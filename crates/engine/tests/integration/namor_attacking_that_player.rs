@@ -278,10 +278,7 @@ fn namor_pump_is_a_resolution_snapshot_cr_611_2c() {
             runner.state(),
             latecomer,
             &namor_pump_filter(&runner, namor),
-            &engine::game::filter::FilterContext {
-                trigger_source: Some(&namor_context),
-                ..engine::game::filter::FilterContext::from_source(runner.state(), namor)
-            },
+            &engine::game::filter::FilterContext::from_trigger_source(&namor_context),
         ),
         "reach guard: the latecomer must MATCH the pump filter live — otherwise \
          this row cannot discriminate a snapshot from a live rescan"

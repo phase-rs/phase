@@ -1035,7 +1035,7 @@ pub(crate) fn settle_forwarded_zone_result(
     }
     let result = if state
         .ability_continuation_at_top_or_parent()
-        .is_some_and(|frame| reads_arrival_controller(&frame.pending.chain))
+        .is_some_and(|frame| reads_arrival_population(&frame.pending.chain))
     {
         forwarded_battlefield_arrivals(settled_records.map_or_else(
             || crate::types::game_state::selected_battlefield_arrivals(group),
@@ -1069,12 +1069,44 @@ fn reads_arrival_controller(ability: &ResolvedAbility) -> bool {
     )
 }
 
-fn forwards_arrival_controller(ability: &ResolvedAbility) -> bool {
+/// CR 611.2e: matches the as-entering grant in lowering's
+/// `mass_move_feeds_entry_rider` consumer shape.
+fn is_plural_arrival_rider(ability: &ResolvedAbility) -> bool {
+    ability.entry_onset == ContinuousEffectOnset::WithEntry
+        && matches!(&ability.effect, Effect::GenericEffect { target: None, static_abilities, .. }
+        if static_abilities.iter().any(|definition| {
+            definition.affected == Some(TargetFilter::ParentTarget)
+        }))
+}
+
+/// A parked rider needs the producer's identity as well as the consumer shape.
+/// After settlement the typed arrival result carries that handoff through resume.
+fn reads_arrival_population(ability: &ResolvedAbility) -> bool {
+    reads_arrival_controller(ability)
+        || (is_plural_arrival_rider(ability)
+            && ability
+                .context
+                .pending_forwarded_zone_result
+                .as_ref()
+                .map_or_else(
+                    || {
+                        ability
+                            .context
+                            .forwarded_result_context
+                            .as_ref()
+                            .is_some_and(|result| result.battlefield_arrivals.is_some())
+                    },
+                    |marker| marker.producer_effect == Some(EffectKind::ChangeZoneAll),
+                ))
+}
+
+fn forwards_arrival_population(ability: &ResolvedAbility) -> bool {
     forwards_battlefield_move(ability)
-        && ability
-            .sub_ability
-            .as_deref()
-            .is_some_and(reads_arrival_controller)
+        && ability.sub_ability.as_deref().is_some_and(|child| {
+            reads_arrival_controller(child)
+                || (matches!(ability.effect, Effect::ChangeZoneAll { .. })
+                    && is_plural_arrival_rider(child))
+        })
 }
 
 fn forwarded_battlefield_arrivals(
@@ -1098,6 +1130,9 @@ fn forwards_battlefield_move(ability: &ResolvedAbility) -> bool {
             Effect::ChangeZone {
                 destination: Zone::Battlefield,
                 ..
+            } | Effect::ChangeZoneAll {
+                destination: Zone::Battlefield,
+                ..
             }
         )
 }
@@ -1106,7 +1141,7 @@ fn forwards_battlefield_move(ability: &ResolvedAbility) -> bool {
 /// an ungrouped one from the single member its replacement choice paused.
 fn pending_forwarded_zone_result(
     state: &GameState,
-    producer: ObjectId,
+    ability: &ResolvedAbility,
     parked_group: Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
 ) -> crate::types::ability::PendingForwardedZoneResult {
     let group = parked_group.or_else(|| {
@@ -1129,7 +1164,15 @@ fn pending_forwarded_zone_result(
         .flatten()
         .map(|delivery| vec![delivery.member]);
     crate::types::ability::PendingForwardedZoneResult {
-        producer,
+        producer: ability.source_id,
+        producer_effect: matches!(
+            ability.effect,
+            Effect::ChangeZoneAll {
+                destination: Zone::Battlefield,
+                ..
+            }
+        )
+        .then_some(EffectKind::ChangeZoneAll),
         selected,
         group,
     }
@@ -1343,6 +1386,11 @@ fn bind_arrival_result_recipient(child: &mut ResolvedAbility) {
     child.replace_target_occurrences(occurrences);
 }
 
+fn bind_completed_arrival_population(child: &mut ResolvedAbility, result: ForwardedResultContext) {
+    bind_forwarded_zone_result(child, result, Vec::new());
+    bind_arrival_result_recipient(child);
+}
+
 fn arrival_guard_controller(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -1463,8 +1511,7 @@ fn bind_moved_objects_to_child(
     result: ForwardedResultContext,
 ) {
     if result.battlefield_arrivals.is_some() {
-        bind_forwarded_zone_result(child, result, Vec::new());
-        bind_arrival_result_recipient(child);
+        bind_completed_arrival_population(child, result);
         return;
     }
     let moved: Vec<ObjectId> = result
@@ -1713,7 +1760,8 @@ fn park_forwarded_zone_result_on_active_continuation(
 ) {
     // CR 400.7j: the continuation may sit immediately below the staged batch
     // child; the bounded top-or-parent accessor is the exact neighbour.
-    if !forwards_battlefield_move(ability)
+    if !matches!(ability.effect, Effect::ChangeZone { .. })
+        || !forwards_battlefield_move(ability)
         || !state
             .ability_continuation_at_top_or_parent()
             .is_some_and(|frame| {
@@ -1731,7 +1779,7 @@ fn park_forwarded_zone_result_on_active_continuation(
     if let Some(frame) = state.ability_continuation_at_top_or_parent_mut() {
         bind_forwarded_generic_self_ref(&mut frame.pending.chain);
     }
-    let marker = pending_forwarded_zone_result(state, ability.source_id, None);
+    let marker = pending_forwarded_zone_result(state, ability, None);
     let result = forwarded_zone_result_from_events(state, None, producer_events.iter());
     if marker.group.is_some()
         || (result.object_incarnations.is_empty()
@@ -1772,7 +1820,7 @@ pub(crate) fn settle_replaced_forwarded_zone_delivery(
     if owns_delivery {
         let result = if state
             .ability_continuation_at_top_or_parent()
-            .is_some_and(|frame| reads_arrival_controller(&frame.pending.chain))
+            .is_some_and(|frame| reads_arrival_population(&frame.pending.chain))
         {
             forwarded_battlefield_arrivals(
                 delivery_events
@@ -1810,15 +1858,13 @@ pub(crate) fn settle_empty_forwarded_zone_result(state: &mut GameState, producer
             .is_some_and(|marker| marker.producer == producer)
         {
             bind_forwarded_generic_self_ref(child);
-            child.context.pending_forwarded_zone_result = None;
-            if reads_arrival_controller(child) {
-                bind_forwarded_zone_result(
+            if reads_arrival_population(child) {
+                bind_completed_arrival_population(
                     child,
                     forwarded_battlefield_arrivals(Vec::new()),
-                    Vec::new(),
                 );
-                bind_arrival_result_recipient(child);
             } else {
+                child.context.pending_forwarded_zone_result = None;
                 child.context.forwarded_result_context = Some(Box::new(ForwardedResultContext {
                     targets: Vec::new(),
                     object_incarnations: Vec::new(),
@@ -1906,8 +1952,14 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
     // The continuation — the completed ChangeZone's chained downstream, or any
     // other parked chain — runs only once the inner iteration finished without
     // re-pausing on a further per-target replacement choice.
+    // CR 608.2c: a Hero Event's parked damage is the boundary of this child
+    // drain. The Hero Event owns its resume and the remaining Event steps.
     if !waits_for_resolution_choice(&state.waiting_for)
-        && state.active_ability_continuation().is_some()
+        && state
+            .active_ability_continuation()
+            .is_some_and(|continuation| {
+                !crate::game::boss::hero_event_owns_damage_batch(state, continuation)
+            })
     {
         // Each sidecar channel is extended only when it is live: the linked
         // batch when the detached tail holds a linked-exile consumer, the
@@ -2051,7 +2103,7 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
         join_token_population_on_resume(state, &chain);
         // An unsettled moved-object referent must never fall back to the original source.
         if chain.context.pending_forwarded_zone_result.is_some()
-            && !reads_arrival_controller(&chain)
+            && !reads_arrival_population(&chain)
         {
             bind_forwarded_generic_self_ref(&mut chain);
             chain.context.pending_forwarded_zone_result = None;
@@ -2077,7 +2129,7 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
                     attach::resume_reflexive_attach_members(state, &chain, operation, events)
                         .inspect_err(|_| execution_failed = true)
                         .ok();
-            } else if !reads_arrival_controller(&chain)
+            } else if !reads_arrival_population(&chain)
                 && bound_result_is_empty(&chain)
                 && ability_chain_depends_on_missing_forward_result(&chain)
             {
@@ -2576,6 +2628,9 @@ pub(crate) fn resume_resolution_frames(state: &mut GameState, events: &mut Vec<G
     let entry_position = state.resolution_stack.position();
 
     match frame {
+        ResolutionFrame::UnlessCompletion(_) => {
+            super::stack::settle_answered_unless_reports(state, events)
+        }
         ResolutionFrame::AbilityContinuation(_) | ResolutionFrame::ChangeZone(_) => {
             drain_pending_continuation(state, events)
         }
@@ -2660,7 +2715,7 @@ pub(crate) fn resume_resolution_frames(state: &mut GameState, events: &mut Vec<G
             vote::drain_active_vote_ballot(state, events);
         }
         ResolutionFrame::PerPlayerZoneChoice(_) => {
-            choose_from_zone::drain_active_per_player_zone_choice(state, &[], events);
+            choose_from_zone::drain_active_per_player_zone_choice(state, None, events);
         }
         ResolutionFrame::PerCategoryZoneChoice(_) => {
             let _ = choose_from_zone::drain_active_per_category_zone_choice(state, &[], events);
@@ -5022,7 +5077,8 @@ pub(super) fn resume_damage_delivery<T>(
     let scope = DamageDeliveryScope::enter(owner);
     let result = resume(state);
     if let Some(owner) = owner {
-        fold_snapshots_into_stack_awaiting_delivery(state, owner, &scope.take_records());
+        let records = scope.take_records();
+        fold_snapshots_into_stack_awaiting_delivery(state, owner, &records);
     }
     result
 }
@@ -5693,6 +5749,7 @@ fn try_begin_deferred_else_branch_target_selection(
                 state,
             ));
             state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                prior_choices: Default::default(),
                 player: else_resolved.controller,
                 cards: candidates,
                 count: 1,
@@ -6714,6 +6771,17 @@ pub(crate) fn apply_parent_chain_context(
     effect_context_object: Option<&CostPaidObjectSnapshot>,
     state: &mut GameState,
 ) {
+    let handed = state.last_parent_target_missing_reason.take();
+    bind_parent_chain_context(child, parent, effect_context_object, handed, state);
+}
+
+fn bind_parent_chain_context(
+    child: &mut ResolvedAbility,
+    parent: &ResolvedAbility,
+    effect_context_object: Option<&CostPaidObjectSnapshot>,
+    handed: Option<crate::types::ability::ParentTargetMissingReason>,
+    state: &GameState,
+) {
     // The face-down Exile marker is authored on the exact ChangeZone node by
     // the parser.  Ordinary chain context handoff replaces the child's
     // context wholesale, so preserve the node-local intent while inheriting
@@ -6856,7 +6924,6 @@ pub(crate) fn apply_parent_chain_context(
     // RevealHand reveal-choice/ExileTop/RevealUntil/library search coming up
     // with nothing. Consume it at this real parent->child hand-off, then give
     // that fresh result precedence over an inherited missing referent.
-    let handed = state.last_parent_target_missing_reason.take();
     inherit_missing_parent_referent(child, parent);
     if let Some(reason) = handed {
         child.parent_target_missing_reason = Some(reason);
@@ -7156,7 +7223,47 @@ fn change_zone_forwards_chosen_attach_host(sub: &ResolvedAbility) -> bool {
         )
 }
 
+/// CR 608.2c + CR 608.2d: these prompts carry an instruction's outstanding
+/// choice themselves. Even the last instruction, with no continuation to
+/// resume, is unfinished until its answer has been applied.
+pub(super) fn waits_for_instruction_choice(waiting_for: &WaitingFor) -> bool {
+    use crate::types::game_state::{CollectEvidenceResume, CostResume, ManaChoiceContext};
+
+    match waiting_for {
+        WaitingFor::CollectEvidenceChoice { resume, .. } => matches!(
+            resume.as_ref(),
+            CollectEvidenceResume::Effect { .. } | CollectEvidenceResume::Resolution { .. }
+        ),
+        WaitingFor::ChooseManaColor {
+            context: ManaChoiceContext::ResolvingEffect(_),
+            ..
+        }
+        | WaitingFor::PayCost {
+            resume: CostResume::Resolution | CostResume::TeamTapPayment { .. },
+            ..
+        }
+        | WaitingFor::PairChoice { .. }
+        // CR 608.2c: the "if you win" rider reads the result after the contest settles.
+        | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::TimeTravelChoice { .. }
+        | WaitingFor::ChooseObjectsSelection { .. }
+        | WaitingFor::ExploreChoice { .. }
+        | WaitingFor::DistributeAmong { .. }
+        | WaitingFor::MoveCountersDistribution { .. }
+        // CR 608.2c + CR 608.2h: Tetravus's token creation reads the answered removal count.
+        | WaitingFor::RemoveCountersChoice { .. }
+        | WaitingFor::RetargetChoice { .. }
+        | WaitingFor::ReturnAsAuraTarget { .. }
+        // CR 608.2c: token creation still needs its host, then any entry replacement choices.
+        | WaitingFor::ChooseTokenHost { .. } => true,
+        _ => false,
+    }
+}
+
 fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
+    if waits_for_instruction_choice(waiting_for) {
+        return true;
+    }
     matches!(
         waiting_for,
         WaitingFor::MeldPairChoice { .. }
@@ -7215,7 +7322,6 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::OptionalEffectChoice { .. }
             | WaitingFor::UnlessPayment { .. }
             | WaitingFor::UnlessPaymentChooseCost { .. }
-            | WaitingFor::PairChoice { .. }
             | WaitingFor::OpponentMayChoice { .. }
             | WaitingFor::TributeChoice { .. }
             | WaitingFor::CastOffer {
@@ -7240,26 +7346,11 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
                 kind: CastOfferKind::FreeCastWindow { .. },
                 ..
             }
-            // CR 608.2c: a contest's "if you win" rider must read the settled
-            // result, so every later instruction waits in the continuation until the
-            // host drives the contest to a terminal state (`game::contest::settle`).
-            | WaitingFor::PhysicalContest { .. }
             | WaitingFor::TopOrBottomChoice { .. }
             | WaitingFor::ProliferateChoice { .. }
             // CR 701.54a + CR 608.2c: later instructions read the settled bearer.
             | WaitingFor::ChooseRingBearer { .. }
-            | WaitingFor::TimeTravelChoice { .. }
-            | WaitingFor::ChooseObjectsSelection { .. }
-            | WaitingFor::ExploreChoice { .. }
             | WaitingFor::CopyRetarget { .. }
-            | WaitingFor::DistributeAmong { .. }
-            | WaitingFor::MoveCountersDistribution { .. }
-            // CR 608.2c + CR 608.2h: a "remove any number of counters" prompt
-            // pauses resolution; Tetravus's chained "create that many ... tokens"
-            // sub-ability must run only after the removal count is known, so
-            // stash it as a continuation here (drained after the removal stamps
-            // `last_effect_count`).
-            | WaitingFor::RemoveCountersChoice { .. }
             | WaitingFor::PayAmountChoice { .. }
             // CR 118.12 + CR 608.2c: resolution-time costs that need object
             // selection, such as "you may tap two untapped creatures you
@@ -7268,7 +7359,6 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::PayCost { .. }
             // CR 701.59a: the evidence to exile is chosen during resolution.
             | WaitingFor::CollectEvidenceChoice { .. }
-            | WaitingFor::RetargetChoice { .. }
             | WaitingFor::ChooseFromZoneChoice { .. }
             // CR 608.2d + CR 608.2e: the controller's pick of WHICH opponent
             // will make a `ChooseFromZone` selection is itself a resolution
@@ -7280,11 +7370,6 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
             // exactly like the `ChooseFromZoneChoice` pause it precedes.
             | WaitingFor::ChooseFromZoneOpponentChooser { .. }
             | WaitingFor::ChooseOneOfBranch { .. }
-            | WaitingFor::ReturnAsAuraTarget { .. }
-            // CR 608.2c: a "one of them" host choice pauses token creation;
-            // anything chained after it must wait for the host (and any
-            // replacement work the resumed creation opens).
-            | WaitingFor::ChooseTokenHost { .. }
             | WaitingFor::ChooseManaColor { .. }
             | WaitingFor::ManifestDreadChoice { .. }
             | WaitingFor::DiscardChoice { .. }
@@ -7806,6 +7891,7 @@ fn batch_completion_matches(
             resolved_chain_matches(ability, query)
         }
         BatchCompletion::ChangeZonePopulationSettled { .. }
+        | BatchCompletion::CounterDelivery { .. }
         | BatchCompletion::DestroyEventsOnlySettled
         | BatchCompletion::StateBasedDestroyPopulationSettled { .. } => false,
         BatchCompletion::LibrarySearchDeliverySettled { resume }
@@ -7954,6 +8040,7 @@ fn frame_matches(frame: &ResolutionFrame, query: LaterInstructionQuery) -> bool 
         | ResolutionFrame::ConniveReentry(_)
         | ResolutionFrame::LifeTotalAssignment(_)
         | ResolutionFrame::SpellResolution(_)
+        | ResolutionFrame::UnlessCompletion(_)
         | ResolutionFrame::MutateMerge(_)
         | ResolutionFrame::CipherEncode(_)
         | ResolutionFrame::EntryAttackSeat(_) => false,
@@ -9328,6 +9415,14 @@ pub(super) fn resolve_optional_effect_decision(
     resolve_optional_effect_decision_step(state, ability, choice, events, depth).map(|_| ())
 }
 
+/// CR 608.2d: accepting an optional counter placement retains its feasibility
+/// requirement through the subsequent recipient choice.
+pub(super) fn lower_accepted_optional_effect(ability: &mut ResolvedAbility) {
+    ability.accepted_counter_placement = counters::awaits_resolution_recipient_choice(ability)
+        .then_some(crate::types::ability::AcceptedCounterPlacement {});
+    ability.optional = false;
+}
+
 fn resolve_optional_effect_decision_step(
     state: &mut GameState,
     mut ability: ResolvedAbility,
@@ -9342,9 +9437,11 @@ fn resolve_optional_effect_decision_step(
     // answer, a remembered answer, a payment-branch choice — lands here before
     // optionality lowers and any head component is spent, so an option no
     // probed funding confirms resolves declined, never partially paid.
+    // CR 608.2d: recheck the optional loss when accepting a restored choice.
     if choice == AutoMayChoice::Accept
         && ability.optional
-        && !accepted_conjunction_commits(state, &ability)
+        && (!accepted_conjunction_commits(state, &ability)
+            || life::optional_loss_is_infeasible(state, &ability, None))
     {
         return resolve_optional_effect_decision_step(
             state,
@@ -9402,8 +9499,28 @@ fn resolve_optional_effect_decision_step(
             depth,
         );
     }
+    // CR 608.2d + CR 118.12 + CR 800.4a: a recipient can leave with its
+    // owner while the offer is open. Decline before recording acceptance.
+    if choice == AutoMayChoice::Accept
+        && ability.optional
+        && ability.optional_for.is_none()
+        && counters::awaits_resolution_recipient_choice(&ability)
+        && counters::resolution_recipient_candidates(state, &ability).is_empty()
+    {
+        return resolve_optional_effect_decision_step(
+            state,
+            ability,
+            AutoMayChoice::Decline,
+            events,
+            depth,
+        );
+    }
     let accepted_move = AcceptedOptionalMove::qualify(state, &ability);
-    ability.optional = false;
+    if choice == AutoMayChoice::Accept {
+        lower_accepted_optional_effect(&mut ability);
+    } else {
+        ability.optional = false;
+    }
     // CR 608.2c: the enclosing repeat driver owns progression. This answer
     // performs only its current iteration, retaining optionality on the parent.
     ability.repeat_until = None;
@@ -11225,6 +11342,7 @@ fn instruction_outlives_declined_gate(
         duration,
         declares_chosen_group,
         reads_chosen_group,
+        linked_exile_role,
         declares_return_result,
         reads_return_result,
         announced_usage_key: _,
@@ -11242,6 +11360,7 @@ fn instruction_outlives_declined_gate(
         optional_player,
         optional_for,
         optional,
+        accepted_counter_placement: _, // resolution-only acceptance
         unless_pay,
         modal,
         mode_abilities,
@@ -11330,6 +11449,7 @@ fn instruction_outlives_declined_gate(
         && declares_chosen_group
             .is_none_or(crate::types::ability::ChosenGroupId::is_declared_player)
         && reads_chosen_group.is_none()
+        && linked_exile_role.is_none()
         && declares_return_result.is_none()
         && reads_return_result.is_none()
         && else_ability.is_none()
@@ -12347,15 +12467,19 @@ fn effect_fields_read_filter_population(
     // CR 608.2c + CR 611.2a: the cast-this-way gains rider — its modifications
     // apply to the spell cast under the permission, and its printed
     // spell-quality predicate is matched against that spell at cast
-    // finalization (CR 601.2a), so both positions are read later.
+    // finalization (CR 601.2a), so both positions are read later; its stated
+    // duration (CR 611.2a) is read when the grant is installed and expires.
     // Destructured without `..`: a new rider field is a compile error here
     // until it is classified.
     let has_pending_enters = |rider: &crate::types::ability::PendingEntersModifications| {
         let crate::types::ability::PendingEntersModifications {
             modifications,
             cast_filter,
+            duration,
         } = rider;
-        modifications.iter().any(has_modification) || cast_filter.as_ref().is_some_and(has_filter)
+        modifications.iter().any(has_modification)
+            || cast_filter.as_ref().is_some_and(has_filter)
+            || duration.as_deref().is_some_and(has_duration)
     };
     // CR 202.3 + CR 601.2e: the mana-value bound a later cast is checked against.
     let has_cast_constraint =
@@ -13461,6 +13585,7 @@ fn trigger_matchers_read_filter_population(
         valid_subject_player,
         valid_source,
         spell_cast_origin: _,
+        play_origin_qualifier: _,
         description: _,
         constraint,
         condition,
@@ -14046,6 +14171,7 @@ fn static_mode_reads_filter_population(
         | StaticMode::CantAttackOrBlock
         | StaticMode::AttackOnlyNeighbor
         | StaticMode::CantBecomeSuspected
+        | StaticMode::CantBeAttacked
         | StaticMode::MaxAttackersEachCombat { .. }
         | StaticMode::MaxBlockersEachCombat { .. }
         | StaticMode::CantBeTargeted { .. }
@@ -16202,6 +16328,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         modal: _,
         mode_abilities: _,
         // ---- inert for a seat: bound `_` with a one-line justification ----
+        accepted_counter_placement: _,   // resolution-only acceptance
         optional_player: _, // selects the optional actor; `optional` records the choice
         sibling_condition: _, // replication marker for `condition`, evaluates nothing itself
         instruction_join: _, // CR 608.2c instruction-identity marker, read only by the instruction scope
@@ -16216,6 +16343,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         targets: _,       // announced targets, already resolved
         declares_chosen_group: _, // announce-time identity
         reads_chosen_group: _, // bound selected targets
+        linked_exile_role: _, // printed operand binding; no per-seat choice
         declares_return_result: _, // publication marker
         reads_return_result: _, // consumes a settled value
         source_id: _,     // object id
@@ -16948,6 +17076,19 @@ impl ResolutionProgress {
             Self::Queued | Self::Waiting => true,
         }
     }
+
+    /// CR 608.2c: a sequence of instructions is pending while any of them is.
+    /// A parked player choice outranks queued work, which outranks completion.
+    fn combined_with(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Waiting, Self::Complete | Self::Queued | Self::Waiting)
+            | (Self::Complete | Self::Queued, Self::Waiting) => Self::Waiting,
+            (Self::Queued, Self::Complete | Self::Queued) | (Self::Complete, Self::Queued) => {
+                Self::Queued
+            }
+            (Self::Complete, Self::Complete) => Self::Complete,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17136,17 +17277,27 @@ fn resolve_effect_step(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<EffectStep, EffectError> {
+    resolve_effect_step_with_damage_run(state, ability, None, events)
+}
+
+fn resolve_effect_step_with_damage_run(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    joined_damage: Option<(&ResolvedAbility, Vec<deal_damage::DamagePortion>)>,
+    events: &mut Vec<GameEvent>,
+) -> Result<EffectStep, EffectError> {
     crate::game::zones::within_instruction(
         state,
         events,
         Some(crate::game::zones::InstructionNode::of(ability)),
-        |state, events| resolve_effect_node(state, ability, events),
+        |state, events| resolve_effect_node(state, ability, joined_damage, events),
     )
 }
 
 fn resolve_effect_node(
     state: &mut GameState,
     ability: &ResolvedAbility,
+    joined_damage: Option<(&ResolvedAbility, Vec<deal_damage::DamagePortion>)>,
     events: &mut Vec<GameEvent>,
 ) -> Result<EffectStep, EffectError> {
     match &ability.effect {
@@ -17184,8 +17335,13 @@ fn resolve_effect_node(
         // reports the same contract.
         effect if deal_damage::is_multi_event_damage_instruction(effect) => {
             let (tail, progress) = LegacyEffectBoundary::run(state, ability, |state, boundary| {
-                let tail = deal_damage::resolve_instruction(state, ability, events)
-                    .expect("multi-event damage instruction dispatches")?;
+                let tail = match joined_damage {
+                    Some((anchor, portions)) => deal_damage::resolve_joined_damage_run(
+                        state, ability, anchor, portions, events,
+                    ),
+                    None => deal_damage::resolve_instruction(state, ability, events)
+                        .expect("multi-event damage instruction dispatches"),
+                }?;
                 retire_empty_replacement_frames(state, boundary);
                 Ok(tail)
             })?;
@@ -17201,7 +17357,7 @@ fn resolve_effect_node(
             })
         }
         Effect::ChangeZone { .. } => {
-            let mut battlefield_arrivals = forwards_arrival_controller(ability).then(Vec::new);
+            let mut battlefield_arrivals = forwards_arrival_population(ability).then(Vec::new);
             let mut parked_zone_group = None;
             let (result, progress) =
                 LegacyEffectBoundary::run(state, ability, |state, boundary| {
@@ -17232,6 +17388,31 @@ fn resolve_effect_node(
                 battlefield_arrivals,
                 parked_zone_group,
                 tail,
+            })
+        }
+        Effect::ChangeZoneAll { .. } if forwards_arrival_population(ability) => {
+            let mut battlefield_arrivals = Some(Vec::new());
+            let mut parked_zone_group = None;
+            let ((), progress) = LegacyEffectBoundary::run(state, ability, |state, boundary| {
+                change_zone::resolve_all_with_arrivals(
+                    state,
+                    ability,
+                    events,
+                    &mut battlefield_arrivals,
+                    &mut parked_zone_group,
+                )?;
+                retire_empty_replacement_frames(state, boundary);
+                Ok(())
+            })?;
+            if progress == ResolutionProgress::Waiting {
+                battlefield_arrivals = None;
+            }
+            Ok(EffectStep {
+                progress,
+                result: None,
+                battlefield_arrivals,
+                parked_zone_group,
+                tail: TailOwnership::Caller,
             })
         }
         _ => {
@@ -17950,6 +18131,7 @@ fn park_resolution_object_choice(
 ) -> ResolutionProgress {
     state.park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
     state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+        prior_choices: Default::default(),
         player: ability.controller,
         cards,
         count: 1,
@@ -18008,16 +18190,22 @@ pub(super) fn publish_settled_mill_to_continuation_reader(
     }
 }
 
-/// CR 608.2d: the objects a parked untargeted `TargetOnly` choice ("choose a
-/// creature you control") may pick NOW, when that choice owns the open
+/// CR 608.2d: the objects a parked untargeted choice or counter placement
+/// may pick now, when that instruction owns the open
 /// `ChooseFromZoneChoice` prompt. The candidates stored on the prompt were
 /// scanned when it was raised; objects can leave or change controller while it
 /// is open (CR 800.4a: a player who leaves the game takes the objects they own,
 /// and control effects they owned end), and a player can't choose an illegal or
 /// impossible option. `None` when the open prompt is not such a choice.
 pub(crate) fn open_resolution_object_choice_candidates(state: &GameState) -> Option<Vec<ObjectId>> {
-    let (chain, target) = open_resolution_object_choice(state)?;
-    Some(resolution_choice_candidates(state, chain, target, |_| true))
+    let chain = open_resolution_object_choice(state)?;
+    match &chain.effect {
+        Effect::TargetOnly { target } => {
+            Some(resolution_choice_candidates(state, chain, target, |_| true))
+        }
+        Effect::PutCounter { .. } => Some(counters::resolution_recipient_candidates(state, chain)),
+        _ => None,
+    }
 }
 
 /// CR 109.5 + CR 608.2c + CR 800.4a: the player an open resolution-time object
@@ -18031,7 +18219,12 @@ pub(crate) fn open_resolution_object_choice_candidates(state: &GameState) -> Opt
 pub(crate) fn rebind_open_resolution_object_choice_to_live_controller(
     state: &mut GameState,
 ) -> Option<PlayerId> {
-    open_resolution_object_choice(state)?;
+    let chain = open_resolution_object_choice(state)?;
+    // CR 608.2c: a scoped placement asks that seat, even when another player
+    // controls the resolving ability.
+    if matches!(chain.effect, Effect::PutCounter { .. }) && chain.scoped_player.is_some() {
+        return None;
+    }
     rebind_parked_ability_to_live_controller(state, |state| {
         Some(
             state
@@ -18059,15 +18252,17 @@ fn rebind_parked_ability_to_live_controller(
     Some(live)
 }
 
-fn open_resolution_object_choice(state: &GameState) -> Option<(&ResolvedAbility, &TargetFilter)> {
+fn open_resolution_object_choice(state: &GameState) -> Option<&ResolvedAbility> {
     if !matches!(state.waiting_for, WaitingFor::ChooseFromZoneChoice { .. }) {
         return None;
     }
     let chain = &state.active_ability_continuation_frame()?.pending.chain;
-    let Effect::TargetOnly { target } = &chain.effect else {
-        return None;
+    let awaits_choice = match &chain.effect {
+        Effect::TargetOnly { .. } => awaits_resolution_object_choice(chain),
+        Effect::PutCounter { .. } => counters::awaits_resolution_recipient_choice(chain),
+        _ => false,
     };
-    awaits_resolution_object_choice(chain).then_some((chain.as_ref(), target))
+    awaits_choice.then_some(chain.as_ref())
 }
 
 /// CR 608.2c + CR 608.2d: once its resolution-time object choice is answered,
@@ -21530,6 +21725,7 @@ fn drive_empty_reciprocal_producer(
         _ => {
             prepend_to_pending_continuation(state, consumer.clone());
             state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+                prior_choices: Default::default(),
                 player: ability.controller,
                 candidates: opponents,
                 ability: Box::new(consumer.clone()),
@@ -22334,7 +22530,7 @@ fn optional_conjunction_head(
                 // undecided until that choice and the hand is not decided.
                 (_, true)
                 // An unresolvable payer falls to the PayCost affordability arm
-                // of [`optional_effect_is_infeasible`].
+                // of [`OptionalFeasibility::optional_effect_is_infeasible`].
                 | (None, _) => {
                     prefix.hand_may_grow = true;
                     Some((prefix, ConjunctionHeadFunding::Unfunded))
@@ -22595,24 +22791,8 @@ fn conjunct_steps_are_infeasible(
     false
 }
 
-/// CR 608.2d: "A player can't choose an impossible option." An optional effect
-/// whose only reachable outcome is a no-op must not be offered as a "you may"
-/// prompt at all. Each arm below proves infeasibility through its authoritative
-/// typed state: a missing chosen counter kind, no removable matching counter,
-/// an exact `ParentTarget` hand-off (including a `ParentTarget` `Bounce`) that
-/// records no produced object, a self-referent or event-referent move whose
-/// object can no longer move, an untargeted "it" whose inferred referent is a
-/// source the ability can no longer find (CR 400.7), a resolution-time zone pick
-/// with no eligible object, a reveal of a library top that would reveal no card,
-/// a blight with no creature that can take the counters, a sacrifice with no
-/// legal candidate permanent (CR 701.21a), an unbound linked-exile referent
-/// ("the exiled card") with no card in exile, or a conjoined step that can't be
-/// performed in full
-/// ([`optional_conjunction_is_infeasible`]). Suppressing the prompt lets the
-/// effect resolve as its defined no-op instead.
-fn optional_effect_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
-    optional_effect_infeasibility(state, ability).is_some()
-}
+#[cfg(test)]
+use tests::optional_effect_is_infeasible;
 
 /// Why an optional instruction can't be chosen
 /// ([`optional_effect_infeasibility`]).
@@ -22625,11 +22805,12 @@ enum OptionalInfeasibility {
     Instruction,
 }
 
-/// [`optional_effect_is_infeasible`] with the reason, so a caller that routes
+/// [`OptionalFeasibility::optional_effect_is_infeasible`] with the reason, so a caller that routes
 /// on it judges the conjunction once.
 fn optional_effect_infeasibility(
     state: &GameState,
     ability: &ResolvedAbility,
+    pending: Option<&crate::types::game_state::StackEntry>,
 ) -> Option<OptionalInfeasibility> {
     // CR 603.5 + CR 608.2d: an optional instruction on the source's
     // "enchanted/equipped X" is decided as it resolves; with no live host to
@@ -22647,12 +22828,18 @@ fn optional_effect_infeasibility(
     if optional_conjunction_is_infeasible(state, ability) {
         return Some(OptionalInfeasibility::Conjunction);
     }
-    optional_instruction_is_infeasible(state, ability).then_some(OptionalInfeasibility::Instruction)
+    optional_instruction_is_infeasible(state, ability, pending)
+        .then_some(OptionalInfeasibility::Instruction)
 }
 
-/// The instruction-level arms of [`optional_effect_is_infeasible`].
-fn optional_instruction_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
+/// The instruction-level arms of [`OptionalFeasibility::optional_effect_is_infeasible`].
+fn optional_instruction_is_infeasible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    pending: Option<&crate::types::game_state::StackEntry>,
+) -> bool {
     match &ability.effect {
+        Effect::LoseLife { .. } => life::optional_loss_is_infeasible(state, ability, pending),
         // CR 101.2 + CR 608.2d: declining a prohibited search also skips its
         // optional delivery and shuffle.
         Effect::SearchLibrary { .. } => {
@@ -23077,6 +23264,13 @@ fn optional_instruction_is_infeasible(state: &GameState, ability: &ResolvedAbili
             deal_damage::awaits_resolution_recipient_choice(ability)
                 && deal_damage::resolution_recipient_candidates(state, ability).is_empty()
         }
+        // CR 608.2d + CR 118.12 + CR 614.17b: an optional placement
+        // requires an object that can receive the counters.
+        Effect::PutCounter { .. } => {
+            ability.optional_for.is_none()
+                && counters::awaits_resolution_recipient_choice(ability)
+                && counters::resolution_recipient_candidates(state, ability).is_empty()
+        }
         // CR 121.2b + CR 121.3a + CR 608.2d: "target opponent may have you
         // draw N cards" cannot be chosen when N exceeds the drawing player's
         // remaining allowance for the turn.
@@ -23234,8 +23428,9 @@ pub(crate) fn opponent_may_selection_pool(
 /// CR 608.2d + CR 701.68b + CR 701.21a + CR 701.26a: the seat-bound options a seat
 /// can't take — an exact counted graveyard exile it lacks the cards for, a blight
 /// with no creature that can take the counters (`blight::blighting_player_cannot_blight`,
-/// judged for the seat this offer binds), or a sacrifice/tap with no legal
-/// pool. The only per-seat feasibility judgment, asked when a seat is offered
+/// judged for the seat this offer binds), an optional counter placement with no
+/// legal recipient, or a sacrifice/tap with no legal pool.
+/// The only per-seat feasibility judgment, asked when a seat is offered
 /// (through `next_offerable_seat`) and again when it accepts. `ability` is the
 /// unbound offer; the seat is bound on a clone.
 pub(crate) fn offered_seat_cannot_accept(
@@ -23247,6 +23442,8 @@ pub(crate) fn offered_seat_cannot_accept(
     bind_accepting_seat(&mut bound, seat);
     change_zone::exact_scoped_graveyard_exile_is_infeasible(state, &bound) == Some(true)
         || blight::blighting_player_cannot_blight(state, &bound)
+        || (counters::awaits_resolution_recipient_choice(&bound)
+            && counters::resolution_recipient_candidates(state, &bound).is_empty())
         || opponent_may_selection_pool(state, &bound, seat)
             .is_some_and(|pool| pool.legal.is_empty())
         || seat_cannot_pay_offered_cost(state, &bound, seat)
@@ -23382,22 +23579,46 @@ pub(crate) fn declined_by_every_seat_branch(ability: &ResolvedAbility) -> Option
 /// `resolve_chain_body` has ALREADY run the probe by the time it reaches the gate — it needs
 /// the value for the `CastFromZone` decline early-return that precedes both the CR 101.4
 /// fan-out and the gate — so it passes [`OptionalFeasibility::Known`] and production never
-/// probes twice. That matters: [`optional_effect_is_infeasible`]'s `CastFromZone` arm clones
+/// probes twice. That matters: [`OptionalFeasibility::optional_effect_is_infeasible`]'s `CastFromZone` arm clones
 /// the whole `GameState` per bound object and runs a full `cast_from_zone::resolve` dry-run.
-/// Every other caller passes [`OptionalFeasibility::Probe`], which runs only after the cheap
-/// conjuncts have all passed.
-///
-/// A TWO-VARIANT DOMAIN ENUM RATHER THAN `Option<bool>`, and the reason is naming, not
-/// CLAUDE.md's `bool` prohibition (`Option<T>` is on its approved list): `Known(bool)` says
-/// *"the caller already ran the probe and this is its answer"* while `Probe` says *"run it
-/// here, after the cheap conjuncts"*. With `Option<bool>`, `None` would mean "probe here" only
-/// by convention — undocumented at every call site and indistinguishable from "no opinion".
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OptionalFeasibility {
-    /// The caller ran [`optional_effect_is_infeasible`] and hands its answer over.
+/// The shortcut enumerator probes a specific pending entry after the cheaper gate
+/// checks. Its trigger event supplies the prospective recipient before resolution.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OptionalFeasibility<'a> {
+    /// The caller ran [`OptionalFeasibility::optional_effect_is_infeasible`] and hands its answer over.
     Known(bool),
     /// Run the probe here, LAST — after every cheap conjunct has passed.
+    #[cfg(test)]
     Probe,
+    /// Judge the trigger against the event carried by this particular stack entry.
+    ProbeEntry(&'a crate::types::game_state::StackEntry),
+}
+
+impl OptionalFeasibility<'_> {
+    /// CR 608.2d: "A player can't choose an impossible option." An optional effect
+    /// whose only reachable outcome is a no-op must not be offered as a "you may"
+    /// prompt at all. Each arm below proves infeasibility through its authoritative
+    /// typed state: a missing chosen counter kind, no removable matching counter,
+    /// an exact `ParentTarget` hand-off (including a `ParentTarget` `Bounce`) that
+    /// records no produced object, a self-referent or event-referent move whose
+    /// object can no longer move, an untargeted "it" whose inferred referent is a
+    /// source the ability can no longer find (CR 400.7), a resolution-time zone pick
+    /// with no eligible object, a reveal of a library top that would reveal no card,
+    /// a blight with no creature that can take the counters, a sacrifice with no
+    /// legal candidate permanent (CR 701.21a), an unbound linked-exile referent
+    /// ("the exiled card") with no card in exile, or a conjoined step that can't be
+    /// performed in full
+    /// ([`optional_conjunction_is_infeasible`]). Suppressing the prompt lets the
+    /// effect resolve as its defined no-op instead.
+    fn optional_effect_is_infeasible(self, state: &GameState, ability: &ResolvedAbility) -> bool {
+        let pending = match self {
+            Self::Known(known) => return known,
+            Self::ProbeEntry(entry) => Some(entry),
+            #[cfg(test)]
+            Self::Probe => None,
+        };
+        optional_effect_infeasibility(state, ability, pending).is_some()
+    }
 }
 
 /// CR 603.5 + CR 608.2c + CR 608.2d + CR 603.12a — THE single authority for *"does this
@@ -23478,7 +23699,7 @@ pub(crate) fn resolution_optional_payment_options(
 pub(crate) fn upfront_optional_gate(
     state: &GameState,
     ability: &ResolvedAbility,
-    feasibility: OptionalFeasibility,
+    feasibility: OptionalFeasibility<'_>,
 ) -> Option<UpfrontOptionalGate> {
     if !ability.optional || ability.optional_for.is_some() {
         return None;
@@ -23494,14 +23715,19 @@ pub(crate) fn upfront_optional_gate(
     if crate::game::triggers::indicated_action_already_taken(state, ability) {
         return None;
     }
-    let infeasible = match feasibility {
-        OptionalFeasibility::Known(known) => known,
-        OptionalFeasibility::Probe => optional_effect_is_infeasible(state, ability),
-    };
-    if infeasible {
+    if feasibility.optional_effect_is_infeasible(state, ability) {
         return None;
     }
-    let prompt_player = optional_prompt_player(state, ability);
+    // CR 102.1 + CR 800.4a: a "may" whose prompt player is the ability's bound
+    // `scoped_player` — a seat leg of an "each player/opponent" instruction, or a
+    // single bound player (the upkeep player of Braids, Conjurer Adept; a damaged or
+    // lone target player) — is offered to no one once that player has left the game,
+    // since they are no longer a player; it resolves as declined (the resolver's
+    // `None` arm). Judged when the offer is reached, as `next_offerable_seat` judges
+    // an any-player offer.
+    let prompt_player = optional_prompt_player(state, ability).filter(|&player| {
+        ability.scoped_player != Some(player) || crate::game::players::is_alive(state, player)
+    });
     Some(UpfrontOptionalGate {
         prompt_player,
         key: ability
@@ -24080,6 +24306,17 @@ pub(crate) fn resolve_player_for_context_ref(
     ability: &ResolvedAbility,
     target_filter: &TargetFilter,
 ) -> Option<PlayerId> {
+    // CR 609.3 + CR 800.4a: the triggering event can still identify a
+    // player who left. The effect cannot act on them or choose another seat.
+    if matches!(target_filter, TargetFilter::TriggeringPlayer) {
+        if let Some(player) = state
+            .current_trigger_event
+            .as_ref()
+            .and_then(|event| crate::game::targeting::extract_player_from_event(event, state))
+        {
+            return crate::game::players::is_alive(state, player).then_some(player);
+        }
+    }
     match target_filter {
         // CR 608.2b: do not manufacture a player from event/source context
         // when the parent announcement is authoritatively empty.
@@ -28142,6 +28379,10 @@ fn resolve_ability_chain_with_root_result(
         return Err(EffectError::ChainTooDeep);
     }
 
+    // Reject malformed distributed choices before root setup changes the
+    // tracked set or either the chosen or random dispatcher runs the chain.
+    choose_from_zone::validate_distributed_choice(&ability.effect)?;
+
     // Clear stale revealed IDs at the top-level chain entry to prevent leaking
     // across unrelated ability resolutions.
     if depth == 0 {
@@ -30863,6 +31104,7 @@ fn resolve_chain_body(
                                     state,
                                 ));
                                 state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                                    prior_choices: Default::default(),
                                     player: chosen,
                                     cards: candidates,
                                     count: 1,
@@ -30884,8 +31126,9 @@ fn resolve_chain_body(
     // choice. This must run after player_scope binding so scoped abilities test
     // conditions relative to the scoped player.
     let reads_arrivals = reads_arrival_controller(ability);
-    if reads_arrivals && ability.context.pending_forwarded_zone_result.is_some() {
-        tracing::debug!("entry controller rider reached resolution with an unsettled move");
+    if reads_arrival_population(ability) && ability.context.pending_forwarded_zone_result.is_some()
+    {
+        tracing::debug!("entry rider reached resolution with an unsettled move");
         return Ok(progress);
     }
     match ability.condition.as_ref() {
@@ -31139,7 +31382,7 @@ fn resolve_chain_body(
     // no committable counter move while a later member remains offerable.
     let optional_infeasibility = (ability.optional
         && !optionality_is_per_iteration(state, ability))
-    .then(|| optional_effect_infeasibility(state, ability))
+    .then(|| optional_effect_infeasibility(state, ability, None))
     .flatten();
     let optional_is_infeasible = optional_infeasibility.is_some();
 
@@ -31197,7 +31440,11 @@ fn resolve_chain_body(
             // declined option, so the printed "If they don't" branch runs and
             // its payload is not suppressed by an impossible accept.
             | Effect::TargetOnly { .. }
-    );
+    ) || (ability.optional_for.is_none()
+        && matches!(
+            &ability.effect,
+            Effect::PutCounter { .. } | Effect::LoseLife { .. }
+        ));
     // CR 608.2d + CR 118.3: an optional sacrifice that cannot be paid in full
     // (no legal selection of the printed count) is a declined option. Falling
     // through would let the resolver sacrifice the short pool and run the
@@ -31317,8 +31564,10 @@ fn resolve_chain_body(
             prompt_player,
             key: may_trigger_key,
         } = gate;
-        // CR 608.2b: an instruction addressed to no one is not performed, which is
-        // how a declined "may" resolves.
+        // CR 608.2b: a declared player target that is illegal is not affected by the
+        // instruction. CR 102.1 + CR 800.4a: a seat that left the game is no longer a
+        // player, so its untargeted "may" is offered to no one. Either way the
+        // instruction is not performed, which is how a declined "may" resolves.
         let Some(prompt_player) = prompt_player else {
             progress = resolve_optional_effect_decision_step(
                 state,
@@ -31605,11 +31854,14 @@ fn resolve_chain_body(
                 }
             }
         }
-        if let Effect::PutCounter { target, .. } | Effect::ChooseCounterKind { target, .. } =
-            &ability.effect
-        {
-            if !target.contains_source_attachment_host() {
-                let legal = resolution_choice_candidates(state, ability, target, |id| {
+        let counter_recipients = match &ability.effect {
+            Effect::PutCounter { target, .. } if !target.contains_source_attachment_host() => {
+                Some(counters::resolution_recipient_candidates(state, ability))
+            }
+            Effect::ChooseCounterKind { target, domain, .. }
+                if !target.contains_source_attachment_host() =>
+            {
+                Some(resolution_choice_candidates(state, ability, target, |id| {
                     // CR 608.2d: "a player can't choose an impossible
                     // option" — an object with no counters offers nothing
                     // to an ON-TARGET choice, so it is not a legal subject.
@@ -31620,49 +31872,47 @@ fn resolve_chain_body(
                     // never gives `Resolution` timing. The predicate names
                     // the domain rather than the effect so that it stays
                     // true if one ever does.
-                    !matches!(
-                        ability.effect,
-                        Effect::ChooseCounterKind {
-                            domain: CounterKindDomain::OnTarget,
-                            ..
+                    *domain != CounterKindDomain::OnTarget
+                        || state
+                            .objects
+                            .get(&id)
+                            .is_some_and(|object| object.counters.values().any(|count| *count > 0))
+                }))
+            }
+            _ => None,
+        };
+        if let Some(legal) = counter_recipients {
+            match legal.len() {
+                0 => {}
+                1 => {
+                    let mut bound = ability.clone();
+                    if let Effect::ChooseCounterKind { target, .. } = &mut bound.effect {
+                        *target = TargetFilter::SpecificObject { id: legal[0] };
+                        if let Some(object) = state.objects.get(&legal[0]) {
+                            bound.set_effect_context_object_recursive(
+                                crate::types::ability::CostPaidObjectSnapshot::capture(
+                                    object,
+                                    object.snapshot_for_mana_spent(),
+                                ),
+                            );
                         }
-                    ) || state
-                        .objects
-                        .get(&id)
-                        .is_some_and(|object| object.counters.values().any(|count| *count > 0))
-                });
-                match legal.len() {
-                    0 => {}
-                    1 => {
-                        let mut bound = ability.clone();
-                        if let Effect::ChooseCounterKind { target, .. } = &mut bound.effect {
-                            *target = TargetFilter::SpecificObject { id: legal[0] };
-                            if let Some(object) = state.objects.get(&legal[0]) {
-                                bound.set_effect_context_object_recursive(
-                                    crate::types::ability::CostPaidObjectSnapshot::capture(
-                                        object,
-                                        object.snapshot_for_mana_spent(),
-                                    ),
-                                );
-                            }
-                        } else {
-                            bound.set_unpinned_targets(vec![TargetRef::Object(legal[0])]);
-                        }
-                        return resolve_ability_chain_with_payment_choice(
-                            state,
-                            &bound,
-                            events,
-                            depth,
-                            payment_choice,
-                        );
+                    } else {
+                        bound.set_unpinned_targets(vec![TargetRef::Object(legal[0])]);
                     }
-                    _ => {
-                        let mut cont = ability.clone();
-                        if matches!(cont.effect, Effect::PutCounter { .. }) {
-                            cont.clear_targets();
-                        }
-                        return Ok(park_resolution_object_choice(state, ability, cont, legal));
+                    return resolve_ability_chain_with_payment_choice(
+                        state,
+                        &bound,
+                        events,
+                        depth,
+                        payment_choice,
+                    );
+                }
+                _ => {
+                    let mut cont = ability.clone();
+                    if matches!(cont.effect, Effect::PutCounter { .. }) {
+                        cont.clear_targets();
                     }
+                    return Ok(park_resolution_object_choice(state, ability, cont, legal));
                 }
             }
         }
@@ -31831,6 +32081,7 @@ fn resolve_chain_body(
                         state,
                     ));
                     state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+                        prior_choices: Default::default(),
                         player: chooser,
                         cards: candidates,
                         count: 1,
@@ -31876,6 +32127,7 @@ fn resolve_chain_body(
     let mut synchronous_searcher = None;
     let mut damage_delivery_owner = None;
     let mut damage_records = None;
+    let mut joined_damage_tail = None;
     // CR 610.3a / CR 610.3b + CR 118.12: per-call verdicts for this node's bounded zone
     // move. Each `resolve_effect` call (one per repeat iteration) is judged on
     // its OWN event window by the resolver's own predicate; the node counts as
@@ -32414,7 +32666,21 @@ fn resolve_chain_body(
                                 )
                             })
                         } else {
-                            resolve_effect_step(state, iter_effective, events)
+                            let portions =
+                                deal_damage::prepare_joined_damage_run(state, iter_effective).map(
+                                    |run| {
+                                        // The joined instruction owns this first hand-off now.
+                                        state.last_parent_target_missing_reason = None;
+                                        joined_damage_tail = Some(run.tail_anchor);
+                                        run.portions
+                                    },
+                                );
+                            resolve_effect_step_with_damage_run(
+                                state,
+                                iter_effective,
+                                joined_damage_tail.as_deref().zip(portions),
+                                events,
+                            )
                         }
                     };
                     let resolved =
@@ -32609,6 +32875,10 @@ fn resolve_chain_body(
             state, events,
         );
     }
+
+    // CR 608.2c + CR 608.2f: the joined instruction has one result. Hand it
+    // to the first unconsumed clause from the last bound damage clause.
+    let ability = joined_damage_tail.as_deref().unwrap_or(ability);
 
     // CR 608.2c: Extract the numeric result emitted by this parent effect for
     // `QuantityRef::PreviousEffectAmount` / `EventContextAmount` in sub-abilities.
@@ -32884,7 +33154,14 @@ fn resolve_chain_body(
     //   - Counter-adding effects → `CounterAdded` (CR 122.1), so "those
     //     creatures" after a mass counter instruction means the permanents that
     //     actually received counters.
-    if resolution_next_needs_tracked_set(state, ability) {
+    // CR 608.2c: a counter which parked on its victim's move owns its
+    // whole result until all physical deliveries have settled. Its first action
+    // already contains the cancellations, but the result is not yet due.
+    let counter_result_pending = matches!(
+        ability.effect,
+        Effect::Counter { .. } | Effect::CounterAll { .. }
+    ) && state.staged_population_parent.is_some();
+    if !counter_result_pending && resolution_next_needs_tracked_set(state, ability) {
         publish_tracked_set_with_damage_delivery(
             state,
             ability,
@@ -33683,17 +33960,7 @@ fn resolve_chain_body(
                         };
                     // CR 603.7a + CR 608.2c: metadata registration must precede
                     // the cast, but completing it does not settle the open offer.
-                    progress = match (progress, tail_progress) {
-                        (ResolutionProgress::Waiting, _) | (_, ResolutionProgress::Waiting) => {
-                            ResolutionProgress::Waiting
-                        }
-                        (ResolutionProgress::Queued, _) | (_, ResolutionProgress::Queued) => {
-                            ResolutionProgress::Queued
-                        }
-                        (ResolutionProgress::Complete, ResolutionProgress::Complete) => {
-                            ResolutionProgress::Complete
-                        }
-                    };
+                    progress = progress.combined_with(tail_progress);
                 }
             }
             return Ok(progress);
@@ -34140,9 +34407,8 @@ fn resolve_chain_body(
                 let awaiting = new_awaiting_damage_result_from_snapshots(state, ability, snapshots);
                 sub_clone.set_direct_damage_result(Some(awaiting), damage_delivery_owner);
             }
-            if forwards_arrival_controller(ability) {
-                let marker =
-                    pending_forwarded_zone_result(state, ability.source_id, parked_zone_group);
+            if forwards_arrival_population(ability) {
+                let marker = pending_forwarded_zone_result(state, ability, parked_zone_group);
                 match battlefield_arrivals.take() {
                     Some(arrivals) if marker.group.is_none() && marker.selected.is_none() => {
                         bind_moved_objects_to_child(
@@ -34155,10 +34421,11 @@ fn resolve_chain_body(
                     }
                     _ => sub_clone.context.pending_forwarded_zone_result = Some(marker),
                 }
-            } else if forwards_battlefield_move(ability) {
+            } else if matches!(ability.effect, Effect::ChangeZone { .. })
+                && forwards_battlefield_move(ability)
+            {
                 bind_forwarded_generic_self_ref(&mut sub_clone);
-                let marker =
-                    pending_forwarded_zone_result(state, ability.source_id, parked_zone_group);
+                let marker = pending_forwarded_zone_result(state, ability, parked_zone_group);
                 let result =
                     forwarded_zone_result_from_events(state, None, events[events_before..].iter());
                 if marker.group.is_some() || result.object_incarnations.is_empty() {
@@ -34322,19 +34589,10 @@ fn resolve_chain_body(
 
         // CR 608.2c: evaluate an entry rider through its ordinary condition entry,
         // after the preceding instruction has bound its own completed result.
-        if reads_arrival_controller(sub) {
+        if let Some(arrivals) = battlefield_arrivals {
             let mut child = sub.as_ref().clone();
             apply_parent_chain_context(&mut child, ability, effect_context_object.as_ref(), state);
-            if let Some(arrivals) = battlefield_arrivals {
-                bind_forwarded_zone_result(
-                    &mut child,
-                    forwarded_battlefield_arrivals(arrivals),
-                    Vec::new(),
-                );
-            } else {
-                child.context.forwarded_result_context = None;
-            }
-            bind_arrival_result_recipient(&mut child);
+            bind_completed_arrival_population(&mut child, forwarded_battlefield_arrivals(arrivals));
             return resolve_ability_chain_step(state, &child, events, depth + 1);
         }
 
@@ -35887,7 +36145,10 @@ pub(crate) fn resolved_unless_cost(
                 (expand_per_counter(base, n), None)
             }
         }
-        AbilityCost::ManaDynamic { quantity } => {
+        AbilityCost::ManaDynamic {
+            quantity,
+            printed: None,
+        } => {
             // CR 107.3a: thread ResolvedAbility.chosen_x so the announced
             // X drives the unless-cost. The plain resolve_quantity path
             // passes chosen_x=None, making a bare {X} unless-cost always
@@ -35980,7 +36241,7 @@ pub(crate) fn unless_payment_prompt(
                 WaitingFor::UnlessPayment {
                     player: payer,
                     cost: available_costs.into_iter().next().unwrap(),
-                    pending_effect: Box::new(pending),
+                    pending_effect: Box::new(pending.into()),
                     trigger_event: state.current_trigger_event.clone(),
                     effect_description: ability.description.clone(),
                     remaining: remaining_payers.to_vec(),
@@ -35991,7 +36252,7 @@ pub(crate) fn unless_payment_prompt(
                 WaitingFor::UnlessPaymentChooseCost {
                     player: payer,
                     costs: available_costs,
-                    pending_effect: Box::new(pending),
+                    pending_effect: Box::new(pending.into()),
                     trigger_event: state.current_trigger_event.clone(),
                     effect_description: ability.description.clone(),
                     remaining_choices: vec![],
@@ -36033,7 +36294,7 @@ pub(crate) fn unless_payment_prompt(
             WaitingFor::UnlessPaymentChooseCost {
                 player: payer,
                 costs: first,
-                pending_effect: Box::new(pending),
+                pending_effect: Box::new(pending.into()),
                 trigger_event: state.current_trigger_event.clone(),
                 effect_description: ability.description.clone(),
                 remaining_choices: queue,
@@ -36044,7 +36305,7 @@ pub(crate) fn unless_payment_prompt(
         cost => WaitingFor::UnlessPayment {
             player: payer,
             cost,
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: state.current_trigger_event.clone(),
             effect_description: ability.description.clone(),
             remaining: remaining_payers.to_vec(),
@@ -36058,6 +36319,8 @@ pub(crate) fn unless_payment_prompt(
 fn unless_cost_is_unpayable(cost: &AbilityCost) -> bool {
     match cost {
         AbilityCost::Mana { cost } => *cost == ManaCost::NoCost,
+        // A printed X definition requires an activation and its paired supplier.
+        AbilityCost::ManaDynamic { printed, .. } => printed.is_some(),
         AbilityCost::Composite { costs } => costs.iter().any(unless_cost_is_unpayable),
         AbilityCost::OneOf { costs } => {
             !costs.is_empty() && costs.iter().all(unless_cost_is_unpayable)
@@ -36069,7 +36332,6 @@ fn unless_cost_is_unpayable(cost: &AbilityCost) -> bool {
         AbilityCost::PerCounter { base, .. } => unless_cost_is_unpayable(base),
         // Un-card: a spoken phrase is always payable by an opted-in player.
         AbilityCost::SayPhrase { .. }
-        | AbilityCost::ManaDynamic { .. }
         | AbilityCost::Tap
         | AbilityCost::Untap
         | AbilityCost::Loyalty { .. }
@@ -38171,6 +38433,7 @@ pub(crate) fn evaluate_condition(
                 trigger_source: ability.trigger_source.clone(),
                 stack_trigger_context: None,
                 recipient: None,
+                threshold_candidate: None,
                 scoped_player: ability.scoped_player,
                 damage_source: None,
                 // No spell scope at a condition gate; a resolving ability is
@@ -38840,6 +39103,14 @@ fn resolve_add_pending_enters_modifications(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) fn optional_effect_is_infeasible(
+        state: &GameState,
+        ability: &ResolvedAbility,
+    ) -> bool {
+        OptionalFeasibility::Probe.optional_effect_is_infeasible(state, ability)
+    }
+
     use crate::database::synthesis::synthesize_extort;
     use crate::game::scenario::{GameScenario, P0, P1};
     use crate::types::ability::{
@@ -43668,6 +43939,8 @@ mod tests {
             enter_tapped: false,
             enters_attacking: false,
             source,
+            enter_with_counters: vec![],
+            second_keep: None,
         };
         let reveal_top = |player: TargetFilter| Effect::RevealTop { player, count: 1 };
         let player = |id: u8| TargetRef::Player(PlayerId(id));
@@ -51472,6 +51745,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         let mut events = Vec::new();
@@ -51637,6 +51911,7 @@ mod tests {
         ability.chosen_x = Some(3);
         ability.unless_pay = Some(crate::types::ability::UnlessPayModifier {
             cost: AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::Variable {
                         name: "X".to_string(),
@@ -65090,6 +65365,8 @@ mod tests {
                     enter_tapped: false,
                     enters_attacking: false,
                     source: DigSource::Library,
+                    enter_with_counters: vec![],
+                    second_keep: None,
                 }),
             ),
             (
@@ -66357,6 +66634,7 @@ mod tests {
                             crate::types::ability::PendingEntersModifications {
                                 modifications: vec![],
                                 cast_filter: Some(filter),
+                                duration: None,
                             },
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
@@ -66374,6 +66652,7 @@ mod tests {
                         rider: crate::types::ability::PendingEntersModifications {
                             modifications: vec![],
                             cast_filter: Some(filter),
+                            duration: None,
                         },
                     }
                 })),
@@ -66427,6 +66706,8 @@ mod tests {
                     enter_tapped: false,
                     enters_attacking: false,
                     source: crate::types::ability::DigSource::Library,
+                    enter_with_counters: vec![],
+                    second_keep: None,
                 })),
             ),
             (
@@ -75048,6 +75329,8 @@ mod tests {
                 enter_tapped: false,
                 enters_attacking: false,
                 source: DigSource::Library,
+                enter_with_counters: vec![],
+                second_keep: None,
             },
         )
         .sub_ability(sub)
@@ -76496,6 +76779,8 @@ mod tests {
                 enter_tapped: false,
                 enters_attacking: false,
                 source: DigSource::Library,
+                enter_with_counters: vec![],
+                second_keep: None,
             },
         )
         .sub_ability(cast_sub);
@@ -76555,6 +76840,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         assert!(
@@ -77031,6 +77317,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         // The caster (seat 0) and its teammate (seat 1) are NOT opponents.
@@ -79616,6 +79903,32 @@ mod resolution_progress_contract_tests {
         )
     }
 
+    /// CR 608.2c: a sequence of instructions is pending while any of them is —
+    /// a parked choice outranks queued work, which outranks completion, in
+    /// either operand order.
+    #[test]
+    fn combined_progress_keeps_the_most_pending_operand() {
+        use ResolutionProgress::{Complete, Queued, Waiting};
+        let table = [
+            (Complete, Complete, Complete),
+            (Complete, Queued, Queued),
+            (Complete, Waiting, Waiting),
+            (Queued, Complete, Queued),
+            (Queued, Queued, Queued),
+            (Queued, Waiting, Waiting),
+            (Waiting, Complete, Waiting),
+            (Waiting, Queued, Waiting),
+            (Waiting, Waiting, Waiting),
+        ];
+        for (left, right, expected) in table {
+            assert_eq!(
+                left.combined_with(right),
+                expected,
+                "{left:?} combined with {right:?}"
+            );
+        }
+    }
+
     #[test]
     fn pending_false_conditional_tail_keeps_the_typed_parent_waiting() {
         for sibling in [false, true] {
@@ -82087,6 +82400,8 @@ mod parser_oracle_effect_tests {
                 enter_tapped: false,
                 enters_attacking: false,
                 source: crate::types::ability::DigSource::default(),
+                enter_with_counters: vec![],
+                second_keep: None,
             },
             Effect::ExileHaunting {
                 target: TargetFilter::Any,

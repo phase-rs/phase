@@ -6532,13 +6532,11 @@ fn renowned_creature_damage_subject_keeps_designation_filter() {
     ));
 }
 
-/// MSH Wave 2 (Molten Lavamancer): the batched "one or more of your opponents"
-/// recipient must parse as a noncombat damage trigger whose recipient is an
-/// opponent. Without the new `parse_opponent_player_recipient` arm, the
-/// recipient is unmatched, `try_parse_source_deals_damage_trigger` bails on the
-/// `valid_target.is_none()` guard, and `mode != DamageDone`.
+/// Molten Lavamancer: the batched "one or more of your opponents" recipient,
+/// the "during your turn" event window (CR 603.2) and the once-each-turn limit
+/// must all survive the source-led damage head.
 #[test]
-fn molten_lavamancer_one_or_more_opponents_recipient_parses() {
+fn molten_lavamancer_keeps_damage_window_recipient_and_limit() {
     let def = parse_trigger_line(
         "Whenever a source you control deals noncombat damage to one or more of your \
              opponents during your turn, you create a 1/1 red Elemental creature token. \
@@ -6553,6 +6551,18 @@ fn molten_lavamancer_one_or_more_opponents_recipient_parses() {
             TypedFilter::default().controller(ControllerRef::Opponent)
         )),
         "recipient must be an opponent-controlled player filter"
+    );
+    assert_eq!(
+        def.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller,
+        }))
+    );
+    assert_eq!(
+        def.constraint,
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        })
     );
 }
 
@@ -19123,6 +19133,7 @@ fn trigger_esper_sentinel_unless_pay() {
     assert_eq!(
         unless_pay.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: crate::types::ability::ObjectScope::Source
@@ -22071,6 +22082,7 @@ fn trigger_unless_pay_for_each_uses_dynamic_generic_cost() {
         matches!(
             unless_pay.cost,
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref { .. }
             }
         ),
@@ -23940,12 +23952,25 @@ fn trigger_may_have_self_become_named_equipment_if_you_do() {
     assert!(execute.optional);
 
     let Effect::GenericEffect {
-        static_abilities, ..
+        static_abilities,
+        duration,
+        ..
     } = execute.effect.as_ref()
     else {
         panic!("expected GenericEffect, got {:?}", execute.effect);
     };
+    assert_eq!(*duration, Some(Duration::Permanent));
     let modifications = &static_abilities[0].modifications;
+    assert!(modifications.iter().any(|modification| matches!(
+        modification,
+        ContinuousModification::SetCardTypes { core_types } if core_types == &[CoreType::Artifact]
+    )));
+    assert!(modifications.iter().any(|modification| matches!(
+        modification,
+        ContinuousModification::AddSupertype {
+            supertype: Supertype::Legendary
+        }
+    )));
     assert!(
         modifications.iter().any(|modification| matches!(
             modification,
@@ -28580,6 +28605,7 @@ fn trigger_dreadhound_dies_or_library_to_graveyard_two_clauses() {
     assert_eq!(c2.origin, OriginConstraint::Equals(Zone::Library));
     assert_eq!(c2.destination, Some(Zone::Graveyard));
     assert!(c2.valid_card.is_some());
+    assert_eq!(battlefield_to_graveyard_pair(&def), None);
 }
 
 /// Regression for issue #311: Undead Alchemist class. "Whenever a creature
@@ -45178,6 +45204,7 @@ fn champions_may_pay_decline_routes_to_unless_pay() {
     assert_eq!(
         cost,
         &AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::HandSize {
                     player: PlayerScope::ScopedPlayer,
@@ -45339,6 +45366,7 @@ fn may_pay_decline_accepts_non_hand_quantity() {
         matches!(
             modifier.cost,
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::Power { .. },
                 },
@@ -45365,6 +45393,7 @@ fn may_pay_decline_rebinds_that_player_hand() {
     assert_eq!(
         modifier.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::HandSize {
                     player: PlayerScope::ScopedPlayer,
@@ -45391,6 +45420,7 @@ fn may_pay_decline_rebinds_discarded_this_turn() {
     assert_eq!(
         modifier.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::CardsDiscardedThisTurn {
                     player: PlayerScope::ScopedPlayer,
@@ -47122,6 +47152,133 @@ fn peel_trailing_event_window_splits_only_a_trailing_window() {
             })
         )
     );
+}
+
+#[test]
+fn aetherspark_granted_damage_trigger_keeps_attached_source_and_turn_window() {
+    let def = parse_trigger_line(
+        "Whenever equipped creature deals combat damage during your turn, put that many loyalty counters on The Aetherspark.",
+        "The Aetherspark",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDone);
+    assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(def.valid_source, Some(TargetFilter::AttachedTo));
+    assert_eq!(
+        def.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller,
+        }))
+    );
+}
+
+#[test]
+fn quilled_greatwurm_keeps_controlled_creature_source_and_turn_window() {
+    let def = parse_trigger_line(
+        "Whenever a creature you control deals combat damage during your turn, put that many +1/+1 counters on it. (It must survive to get the counters.)",
+        "Quilled Greatwurm",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDone);
+    assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(
+        def.valid_source,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You)
+        ))
+    );
+    assert_eq!(
+        def.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller,
+        }))
+    );
+}
+
+/// Synthetic heads: no printed card has an untyped window on a damage trigger
+/// head, or any window on a "this creature deals damage" head. The nearest
+/// printed cards are Quilled Greatwurm ("Whenever a creature you control deals
+/// combat damage during your turn") for the source-led route and Kashi-Tribe
+/// Elite ("Whenever this creature deals combat damage to a creature") for the
+/// subject-led route. The test pins that both routes decline a window they
+/// can't type instead of firing ungated.
+#[test]
+fn damage_event_heads_reject_untyped_windows_in_both_routes() {
+    for subject in ["a creature you control", "this creature"] {
+        let supported =
+            format!("Whenever {subject} deals damage to a player during your turn, draw a card.");
+        let def = parse_trigger_line(&supported, "Damage Window Test");
+        assert_eq!(def.mode, TriggerMode::DamageDone, "{supported}");
+        assert_eq!(def.valid_target, Some(TargetFilter::Player), "{supported}");
+        assert_eq!(
+            def.condition,
+            Some(event_time(TriggerCondition::DuringPlayersTurn {
+                player: PlayerFilter::Controller,
+            })),
+            "{supported}"
+        );
+
+        let unsupported =
+            format!("Whenever {subject} deals damage to a player during your upkeep, draw a card.");
+        let def = parse_trigger_line(&unsupported, "Damage Window Test");
+        assert!(matches!(def.mode, TriggerMode::Unknown(_)), "{def:?}");
+    }
+}
+
+#[test]
+fn o_kagachi_retains_unsupported_intervening_if_on_damage_trigger() {
+    let def = parse_trigger_line(
+        "Whenever O-Kagachi deals combat damage to a player, if that player attacked you during their last turn, exile target nonland permanent that player controls.",
+        "O-Kagachi, Vengeful Kami",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDone);
+    assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(def.valid_source, Some(TargetFilter::SelfRef));
+    assert_eq!(def.valid_target, Some(TargetFilter::Player));
+    assert_eq!(def.condition, None);
+    let body = def.execute.expect("O-Kagachi trigger body");
+    assert!(
+        matches!(body.effect.as_ref(), Effect::Unimplemented { name, .. } if name == "unparsed_condition"),
+        "{body:?}"
+    );
+}
+
+#[test]
+fn kashi_tribe_elite_keeps_untap_duration_in_damage_trigger_body() {
+    let def = parse_trigger_line(
+        "Whenever this creature deals combat damage to a creature, tap that creature and it doesn't untap during its controller's next untap step.",
+        "Kashi-Tribe Elite",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDone);
+    assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(def.valid_source, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        def.valid_target,
+        Some(TargetFilter::Typed(TypedFilter::creature()))
+    );
+    assert_eq!(def.condition, None);
+    let body = def.execute.expect("Kashi-Tribe Elite trigger body");
+    assert!(matches!(
+        body.effect.as_ref(),
+        Effect::SetTapState {
+            target: TargetFilter::EventTarget,
+            state: TapStateChange::Tap,
+            ..
+        }
+    ));
+    let freeze = body
+        .sub_ability
+        .expect("Kashi-Tribe Elite untap restriction");
+    assert_eq!(
+        freeze.duration,
+        Some(Duration::UntilNextStepOf {
+            step: Phase::Untap,
+            player: PlayerScope::Controller,
+        })
+    );
+    assert!(matches!(
+        freeze.effect.as_ref(),
+        Effect::GenericEffect { static_abilities, .. }
+            if matches!(static_abilities.as_slice(), [restriction] if restriction.mode == StaticMode::CantUntap)
+    ));
 }
 
 /// CR 603.2 + CR 603.4 (#9179 A): verbatim dies/enters heads carry the window
@@ -50086,6 +50243,354 @@ fn source_owner_shuffle_requires_the_proven_trigger_antecedent() {
     }
 }
 
+/// Shared-quality reference reader for the issue #11519 pins: the `reference`
+/// of the first `SharesQuality` property on a typed filter, if any.
+fn shares_quality_reference(filter: &TargetFilter) -> Option<TargetFilter> {
+    let TargetFilter::Typed(tf) = filter else {
+        return None;
+    };
+    tf.properties.iter().find_map(|p| match p {
+        FilterProp::SharesQuality { reference, .. } => reference.as_deref().cloned(),
+        _ => None,
+    })
+}
+
+/// Issue #11519 — Titan of Littjara's self-trigger shares-"it" binds the
+/// trigger event's subject (CR 608.2k: the source's own firing incarnation),
+/// not the parent target: the body declares no target, so `ParentTarget`
+/// resolved to nothing and the count was always zero.
+#[test]
+fn titan_of_littjara_self_trigger_shares_it_binds_triggering_source() {
+    use crate::types::ability::EffectOutcomeSignal;
+
+    let def = parse_trigger_line(
+        "Whenever this creature enters or attacks, you may draw a card for each other creature you control that shares a creature type with it. If you do, discard a card.",
+        "Titan of Littjara",
+    );
+    assert_eq!(def.mode, TriggerMode::EntersOrAttacks);
+    assert_eq!(def.valid_card, Some(TargetFilter::SelfRef));
+    let execute = def.execute.as_deref().expect("Titan trigger execute");
+    assert!(execute.optional, "`you may draw` must stay optional");
+    let Effect::Draw { count, .. } = execute.effect.as_ref() else {
+        panic!("expected a Draw effect, got {:?}", execute.effect);
+    };
+    let QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter },
+    } = count
+    else {
+        panic!("expected an ObjectCount draw, got {count:?}");
+    };
+    let TargetFilter::Typed(tf) = filter else {
+        panic!("expected a typed creature filter, got {filter:?}");
+    };
+    assert!(
+        tf.properties.contains(&FilterProp::Another),
+        "`other creature` must exclude the source, got {:?}",
+        tf.properties
+    );
+    assert_eq!(
+        shares_quality_reference(filter),
+        Some(TargetFilter::TriggeringSource),
+        "self-trigger shares-`it` with no declared target must bind the firing source"
+    );
+    // Reach-guard: the if-you-do discard survives with its outcome gate.
+    let discard = execute
+        .sub_ability
+        .as_deref()
+        .expect("if-you-do discard sub-ability");
+    assert!(
+        matches!(discard.effect.as_ref(), Effect::Discard { .. }),
+        "expected a Discard sub-ability, got {:?}",
+        discard.effect
+    );
+    assert_eq!(
+        discard.condition,
+        Some(AbilityCondition::EffectOutcome {
+            signal: EffectOutcomeSignal::OptionalEffectPerformed,
+        })
+    );
+    assert_no_unimplemented(execute);
+
+    // Full-Oracle reach-guard: the whole card (as-enters choice, chosen-type
+    // static, trigger) parses with zero `Unimplemented`, and the full-card
+    // trigger carries the same binding as the isolated line.
+    let full = parse_oracle_text(
+        "As this creature enters, choose a creature type.\nThis creature is the chosen type in addition to its other types.\nWhenever this creature enters or attacks, you may draw a card for each other creature you control that shares a creature type with it. If you do, discard a card.",
+        "Titan of Littjara",
+        &[],
+        &["Creature".to_string()],
+        &["Illusion".to_string()],
+    );
+    assert_eq!(full.triggers.len(), 1);
+    assert_eq!(full.statics.len(), 1);
+    assert_eq!(full.replacements.len(), 1);
+    let trigger = &full.triggers[0];
+    assert_eq!(trigger.mode, TriggerMode::EntersOrAttacks);
+    let execute = trigger.execute.as_deref().expect("full-card execute");
+    assert!(!has_unimplemented(execute));
+    for replacement in &full.replacements {
+        if let Some(execute) = replacement.execute.as_deref() {
+            assert!(!has_unimplemented(execute));
+        }
+    }
+    let Effect::Draw { count, .. } = execute.effect.as_ref() else {
+        panic!("expected a Draw effect, got {:?}", execute.effect);
+    };
+    let QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter },
+    } = count
+    else {
+        panic!("expected an ObjectCount draw, got {count:?}");
+    };
+    assert_eq!(
+        shares_quality_reference(filter),
+        Some(TargetFilter::TriggeringSource)
+    );
+}
+
+/// Issue #11519 — Tajuru Paragon is the second flip: its self-ETB
+/// shares-"it" (no declared target) binds `TriggeringSource`, so the kicked
+/// search can match the entering creature's types.
+#[test]
+fn tajuru_paragon_self_trigger_shares_it_binds_triggering_source() {
+    use crate::types::ability::AdditionalCostPaymentSource;
+
+    let def = parse_trigger_line(
+        "When this creature enters, if it was kicked, reveal the top six cards of your library. You may put a card that shares a creature type with it from among them into your hand. Put the rest on the bottom of your library in a random order.",
+        "Tajuru Paragon",
+    );
+    assert_eq!(def.mode, TriggerMode::ChangesZone);
+    assert_eq!(def.valid_card, Some(TargetFilter::SelfRef));
+    let execute = def.execute.as_deref().expect("Tajuru trigger execute");
+    let Effect::Dig { filter, .. } = execute.effect.as_ref() else {
+        panic!("expected a Dig effect, got {:?}", execute.effect);
+    };
+    assert_eq!(
+        shares_quality_reference(filter),
+        Some(TargetFilter::TriggeringSource),
+        "self-trigger shares-`it` with no declared target must bind the firing source"
+    );
+
+    // Full-Oracle reach-guard: the kicked gate is intact, zero
+    // `Unimplemented`, and the full-card trigger carries the same binding.
+    let full = parse_oracle_text(
+        "Tajuru Paragon is also a Cleric, Rogue, Warrior, and Wizard.\nKicker {3}\nWhen this creature enters, if it was kicked, reveal the top six cards of your library. You may put a card that shares a creature type with it from among them into your hand. Put the rest on the bottom of your library in a random order.",
+        "Tajuru Paragon",
+        &["Kicker".to_string()],
+        &["Creature".to_string()],
+        &["Elf".to_string()],
+    );
+    assert_eq!(full.triggers.len(), 1);
+    assert_eq!(full.statics.len(), 1);
+    let trigger = &full.triggers[0];
+    assert!(
+        matches!(
+            trigger.condition,
+            Some(TriggerCondition::AdditionalCostPaid {
+                source: AdditionalCostPaymentSource::Kicker,
+                ..
+            })
+        ),
+        "`if it was kicked` must gate the trigger, got {:?}",
+        trigger.condition
+    );
+    let execute = trigger.execute.as_deref().expect("full-card execute");
+    assert!(!has_unimplemented(execute));
+    let Effect::Dig { filter, .. } = execute.effect.as_ref() else {
+        panic!("expected a Dig effect, got {:?}", execute.effect);
+    };
+    assert_eq!(
+        shares_quality_reference(filter),
+        Some(TargetFilter::TriggeringSource)
+    );
+}
+
+/// Issue #11519 hold — Daring Thief's exchange slots parse through the
+/// context-free `try_parse_exchange_control_targets` (default context, no
+/// subject), so its shares-"it" stays `ParentTarget` (slot A's chosen target).
+///
+/// Known boundary: an intra-choose-head first-target shares-anaphor ("choose
+/// target A and target B that shares ... with it" under a self-trigger) would
+/// need slot A recorded before slot B parses — but zero printed cards take
+/// that path (corpus census; Daring Thief uses the context-free exchange
+/// path), so the gate does not model it. If one prints, record slot A first.
+#[test]
+fn daring_thief_exchange_shares_it_stays_parent_target() {
+    let def = parse_trigger_line(
+        "Whenever this creature becomes untapped, you may exchange control of target nonland permanent you control and target permanent an opponent controls that shares a card type with it.",
+        "Daring Thief",
+    );
+    assert_eq!(def.mode, TriggerMode::Untaps);
+    let execute = def.execute.as_deref().expect("Daring Thief execute");
+    let Effect::ExchangeControl { target_a, target_b } = execute.effect.as_ref() else {
+        panic!("expected ExchangeControl, got {:?}", execute.effect);
+    };
+    // Reach-guard: slot A intact (nonland permanent you control).
+    assert!(
+        matches!(
+            target_a,
+            TargetFilter::Typed(tf) if tf.controller == Some(ControllerRef::You)
+        ),
+        "slot A must stay your nonland permanent, got {target_a:?}"
+    );
+    assert_eq!(
+        shares_quality_reference(target_b),
+        Some(TargetFilter::ParentTarget),
+        "exchange-slot shares-`it` must stay the chosen-target anaphor"
+    );
+    assert_no_unimplemented(execute);
+
+    // Full-Oracle reach-guard: same binding, zero `Unimplemented`.
+    let full = parse_oracle_text(
+        "Inspired — Whenever this creature becomes untapped, you may exchange control of target nonland permanent you control and target permanent an opponent controls that shares a card type with it.",
+        "Daring Thief",
+        &["Inspired".to_string()],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Rogue".to_string()],
+    );
+    assert_eq!(full.triggers.len(), 1);
+    let execute = full.triggers[0]
+        .execute
+        .as_deref()
+        .expect("full-card execute");
+    assert!(!has_unimplemented(execute));
+    let Effect::ExchangeControl { target_b, .. } = execute.effect.as_ref() else {
+        panic!("expected ExchangeControl, got {:?}", execute.effect);
+    };
+    assert_eq!(
+        shares_quality_reference(target_b),
+        Some(TargetFilter::ParentTarget)
+    );
+}
+
+/// Issue #11519 hold — Cleansing Beam's Radiance fan-out still shares a color
+/// with the chosen target (`ParentTarget`): the spell declares a target, so
+/// the self-trigger gate does not fire.
+#[test]
+fn cleansing_beam_radiance_fanout_shares_it_stays_parent_target() {
+    let full = parse_oracle_text(
+        "Radiance — Cleansing Beam deals 2 damage to target creature and each other creature that shares a color with it.",
+        "Cleansing Beam",
+        &["Radiance".to_string()],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert_eq!(full.abilities.len(), 1);
+    let ability = &full.abilities[0];
+    assert!(!has_unimplemented(ability));
+    let Effect::DealDamage {
+        amount,
+        target: TargetFilter::Typed(_),
+        ..
+    } = ability.effect.as_ref()
+    else {
+        panic!("expected a DealDamage primary, got {:?}", ability.effect);
+    };
+    assert_eq!(*amount, QuantityExpr::Fixed { value: 2 });
+    let sub = ability
+        .sub_ability
+        .as_ref()
+        .expect("Radiance fan-out sub-ability");
+    let Effect::DamageAll {
+        amount: fan_amount,
+        target,
+        ..
+    } = sub.effect.as_ref()
+    else {
+        panic!("expected a DamageAll fan-out, got {:?}", sub.effect);
+    };
+    assert_eq!(*fan_amount, QuantityExpr::Fixed { value: 2 });
+    assert_eq!(
+        shares_quality_reference(target),
+        Some(TargetFilter::ParentTarget),
+        "Radiance fan-out must share a color with the chosen target"
+    );
+    let TargetFilter::Typed(fan_tf) = target else {
+        panic!("expected a typed fan-out filter, got {target:?}");
+    };
+    assert!(
+        fan_tf.properties.iter().any(|p| matches!(
+            p,
+            FilterProp::DistinctFrom { reference }
+                if matches!(**reference, TargetFilter::ParentTarget)
+        )),
+        "fan-out must exclude the chosen target, got {:?}",
+        fan_tf.properties
+    );
+}
+
+/// Issue #11519 hold — Coat of Arms' static shares-anaphor keeps `ParentTarget`
+/// (the `None`-subject arm is untouched); mirrors the existing
+/// `coat_of_arms_velis_vel_static_shared_type_no_dynamic_qty_warning` shape.
+#[test]
+fn coat_of_arms_static_shares_it_stays_parent_target() {
+    let full = parse_oracle_text(
+        "Each creature gets +1/+1 for each other creature on the battlefield that shares at least one creature type with it. (For example, if two Goblin Warriors and a Goblin Shaman are on the battlefield, each gets +2/+2.)",
+        "Coat of Arms",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    assert_eq!(full.statics.len(), 1);
+    let static_def = &full.statics[0];
+    assert_eq!(
+        static_def.affected,
+        Some(TargetFilter::Typed(TypedFilter::creature()))
+    );
+    assert_eq!(static_def.modifications.len(), 2);
+    for modification in &static_def.modifications {
+        let value = match modification {
+            ContinuousModification::AddDynamicPower { value }
+            | ContinuousModification::AddDynamicToughness { value } => value,
+            other => panic!("expected dynamic P/T mods, got {other:?}"),
+        };
+        let QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { filter },
+        } = value
+        else {
+            panic!("expected an ObjectCount quantity, got {value:?}");
+        };
+        assert_eq!(
+            shares_quality_reference(filter),
+            Some(TargetFilter::ParentTarget),
+            "static shares-`it` must stay the recipient anaphor"
+        );
+    }
+}
+
+/// Issue #11519 hold — Braids' end-step shares-anaphor (`Any`-subject phase
+/// trigger) keeps `ParentTarget`.
+#[test]
+fn braids_arisen_nightmare_shares_it_stays_parent_target() {
+    let def = parse_trigger_line(
+        "At the beginning of your end step, you may sacrifice an artifact, creature, enchantment, land, or planeswalker. If you do, each opponent may sacrifice a permanent of their choice that shares a card type with it. For each opponent who doesn't, that player loses 2 life and you draw a card.",
+        "Braids, Arisen Nightmare",
+    );
+    assert_eq!(def.mode, TriggerMode::Phase);
+    let execute = def.execute.as_deref().expect("Braids execute");
+    assert!(
+        matches!(execute.effect.as_ref(), Effect::Sacrifice { .. }),
+        "sacrifice head must stay intact, got {:?}",
+        execute.effect
+    );
+    let mut found = None;
+    let mut node = Some(execute);
+    while let Some(current) = node {
+        if let Effect::Sacrifice { target, .. } = current.effect.as_ref() {
+            if let Some(reference) = shares_quality_reference(target) {
+                found = Some(reference);
+            }
+        }
+        node = current.sub_ability.as_deref();
+    }
+    assert_eq!(
+        found,
+        Some(TargetFilter::ParentTarget),
+        "phase-trigger shares-`it` must stay the chosen-target anaphor"
+    );
+    assert_no_unimplemented(execute);
+}
+
 #[test]
 fn colfenors_urn_parses_its_linked_end_step_return() {
     let parsed = parse_oracle_text(
@@ -50895,5 +51400,315 @@ fn attacks_a_player_alone_fails_closed_on_unsupported_shapes_cr_506_6() {
             "{label}: unsupported post-target 'alone' must fail closed to Unknown, got {:?}",
             def.mode
         );
+    }
+}
+
+#[test]
+fn covenant_threshold_binds_the_departure_and_preserves_its_graveyard_suffix() {
+    let trigger = parse_trigger_line(
+        "Whenever a creature you control with a counter on it dies, you may return another target permanent card with mana value less than or equal to the number of counters on that creature from your graveyard to your hand. Do this only once each turn.",
+        "Puca's Covenant",
+    );
+    let ability = trigger.execute.expect("Covenant trigger body");
+    let Effect::ChangeZone {
+        target,
+        origin,
+        destination,
+        ..
+    } = ability.effect.as_ref()
+    else {
+        panic!("expected a graveyard return, got {ability:?}");
+    };
+    assert_eq!(*origin, Some(Zone::Graveyard));
+    assert_eq!(*destination, Zone::Hand);
+    assert!(filter_contains_filter_prop(target, &|prop| matches!(
+        prop,
+        FilterProp::OtherThanTriggerObject
+    )));
+    assert!(filter_contains_filter_prop(target, &|prop| matches!(
+        prop,
+        FilterProp::Cmc {
+            comparator: Comparator::LE,
+            value: QuantityExpr::Ref {
+                qty: QuantityRef::CountersOn {
+                    scope: ObjectScope::EventSource,
+                    counter_type: None
+                },
+            },
+        },
+    )));
+}
+
+#[test]
+fn sporogenesis_token_count_binds_the_departure_and_fungus_kind() {
+    let trigger = parse_trigger_line(
+        "Whenever a creature with a fungus counter on it dies, create a 1/1 green Saproling creature token for each fungus counter on that creature.",
+        "Sporogenesis",
+    );
+    let ability = trigger.execute.expect("Sporogenesis trigger body");
+    let Effect::Token { count, .. } = ability.effect.as_ref() else {
+        panic!("expected a token creation, got {ability:?}");
+    };
+    assert_eq!(
+        *count,
+        QuantityExpr::Ref {
+            qty: QuantityRef::CountersOn {
+                scope: ObjectScope::EventSource,
+                counter_type: Some(crate::types::counter::CounterType::Generic("fungus".into())),
+            },
+        }
+    );
+}
+
+/// Synthetic parser shape: no printed card declares a target between a death
+/// and a count of "counters on that creature". The nearest printed card is
+/// Puca's Covenant, whose threshold this extends with "tap target creature.
+/// Draw a card." It isolates the guard that keeps the earlier target as the
+/// referent when another clause comes in between.
+#[test]
+fn covenant_threshold_does_not_bind_departure_after_an_intervening_draw() {
+    let trigger = parse_trigger_line(
+        "Whenever a creature you control with a counter on it dies, tap target creature. Draw a card. You may return another target permanent card with mana value less than or equal to the number of +1/+1 counters on that creature from your graveyard to your hand.",
+        "Test",
+    );
+    let ability = trigger.execute.expect("trigger body");
+    let mut effects = std::iter::successors(Some(&ability), |node| node.sub_ability.as_ref())
+        .map(|node| node.effect.as_ref());
+    assert!(matches!(effects.next(), Some(Effect::SetTapState { .. })));
+    assert!(matches!(effects.next(), Some(Effect::Draw { .. })));
+    let Some(Effect::ChangeZone { target, .. }) = effects.next() else {
+        panic!("expected a graveyard return after the draw, got {ability:?}");
+    };
+    assert!(filter_contains_filter_prop(target, &|prop| matches!(
+        prop,
+        FilterProp::Another
+    )));
+    assert!(!filter_contains_filter_prop(target, &|prop| matches!(
+        prop,
+        FilterProp::OtherThanTriggerObject
+    )));
+    assert!(filter_contains_filter_prop(target, &|prop| matches!(
+        prop,
+        FilterProp::Cmc {
+            comparator: Comparator::LE,
+            value: QuantityExpr::Ref {
+                qty: QuantityRef::CountersOn {
+                    scope: ObjectScope::Target,
+                    counter_type: Some(crate::types::counter::CounterType::Plus1Plus1),
+                },
+            },
+        }
+    )));
+}
+
+/// Synthetic parser shape, as in the threshold test above: the nearest printed
+/// card is Sporogenesis, whose "for each fungus counter on that creature" this
+/// extends with the same earlier target and draw. It isolates the same guard on
+/// the for-each route.
+#[test]
+fn sporogenesis_count_does_not_bind_departure_after_an_intervening_draw() {
+    let trigger = parse_trigger_line(
+        "Whenever a creature with a fungus counter on it dies, tap target creature. Draw a card. Create a 1/1 green Saproling creature token for each fungus counter on that creature.",
+        "Test",
+    );
+    let ability = trigger.execute.expect("trigger body");
+    let mut effects = std::iter::successors(Some(&ability), |node| node.sub_ability.as_ref())
+        .map(|node| node.effect.as_ref());
+    assert!(matches!(effects.next(), Some(Effect::SetTapState { .. })));
+    assert!(matches!(effects.next(), Some(Effect::Draw { .. })));
+    let Some(Effect::Token { count, .. }) = effects.next() else {
+        panic!("expected a token creation after the draw, got {ability:?}");
+    };
+    assert_eq!(
+        *count,
+        QuantityExpr::Ref {
+            qty: QuantityRef::CountersOn {
+                scope: ObjectScope::Target,
+                counter_type: Some(crate::types::counter::CounterType::Generic("fungus".into())),
+            },
+        }
+    );
+}
+
+#[test]
+fn departure_counter_binding_preserves_counter_multiplication_referents() {
+    fn multiplies_counters_on(ability: &AbilityDefinition, expected: &TargetFilter) -> bool {
+        matches!(ability.effect.as_ref(), Effect::MultiplyCounter { target, .. } if target == expected)
+            || ability
+                .sub_ability
+                .as_deref()
+                .is_some_and(|child| multiplies_counters_on(child, expected))
+            || ability
+                .else_ability
+                .as_deref()
+                .is_some_and(|child| multiplies_counters_on(child, expected))
+    }
+
+    for (name, oracle, target) in [
+        (
+            "Sazh Katzroy",
+            "Whenever Sazh Katzroy attacks, put a +1/+1 counter on target creature, then double the number of +1/+1 counters on that creature.",
+            TargetFilter::ParentTarget,
+        ),
+        (
+            "Sword of Hours",
+            "Whenever equipped creature deals combat damage, roll a d12. If the result is greater than the damage dealt or the result is 12, double the number of +1/+1 counters on that creature.",
+            TargetFilter::TriggeringSource,
+        ),
+    ] {
+        let trigger = parse_trigger_line(oracle, name);
+        let ability = trigger.execute.expect("counter multiplication trigger body");
+        assert!(multiplies_counters_on(&ability, &target), "{name}: {ability:?}");
+    }
+}
+
+#[test]
+fn cz309_brainstealer_binds_owner_and_entrant_separately() {
+    let parsed = parse_oracle_text(
+        "Flying\nAt the beginning of your end step, exile the top card of each opponent's library. You may play those cards for as long as they remain exiled. If you cast a spell this way, you may spend mana as though it were mana of any color to cast it.\nWhenever a nonland permanent an opponent owns enters the battlefield under your control, they lose life equal to its mana value.",
+        "Brainstealer Dragon",
+        &[],
+        &["Creature".to_owned()],
+        &["Dragon".to_owned(), "Horror".to_owned()],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.mode == TriggerMode::ChangesZone)
+        .expect("the permanent entry trigger");
+    assert!(trigger.valid_target.is_none());
+    assert!(
+        matches!(
+            trigger_chain_effects(trigger).as_slice(),
+            [Effect::LoseLife {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectManaValue {
+                        scope: ObjectScope::EventSource
+                    }
+                },
+                target: Some(TargetFilter::ParentTargetOwner),
+            }]
+        ),
+        "{trigger:?}"
+    );
+}
+
+#[test]
+fn cz309_death_returns_compare_against_the_event_object() {
+    // Jackdaw stays in the census because “another” must exclude the departed object’s graveyard card (CR 400.7).
+    for (name, types, oracle) in [
+        ("Scrap Trawler", &["Artifact", "Creature"][..], "Whenever this creature dies or another artifact you control is put into a graveyard from the battlefield, return to your hand target artifact card in your graveyard with lesser mana value."),
+        ("Havi, the All-Father", &["Creature"][..], "Havi has indestructible as long as there are four or more historic cards in your graveyard. (Artifacts, legendaries, and Sagas are historic.)\nSage Project — Whenever Havi or another legendary creature you control dies, return target legendary creature card with lesser mana value from your graveyard to the battlefield tapped."),
+        ("Jackdaw Savior", &["Creature"][..], "Flying\nWhenever this creature or another creature you control with flying dies, return another target creature card with lesser mana value from your graveyard to the battlefield."),
+        ("Orah, Skyclave Hierophant", &["Creature"][..], "Lifelink\nWhenever Orah or another Cleric you control dies, return target Cleric card with lesser mana value from your graveyard to the battlefield."),
+    ] {
+        let types = types.iter().map(|kind| (*kind).to_owned()).collect::<Vec<_>>();
+        let parsed = parse_oracle_text(oracle, name, &[], &types, &[]);
+        let [trigger] = parsed.triggers.as_slice() else {
+            panic!("{name}: expected one trigger, got {:?}", parsed.triggers);
+        };
+        assert_no_unimplemented(trigger.execute.as_deref().expect("return instruction"));
+        let target = trigger_chain_effects(trigger)
+            .into_iter()
+            .find_map(|effect| effect.target_filter().filter(|filter| {
+                filter_contains_filter_prop(filter, &|prop| matches!(prop, FilterProp::Cmc {
+                    comparator: Comparator::LT,
+                    value: QuantityExpr::Ref { qty: QuantityRef::ObjectManaValue { scope: ObjectScope::EventSource } },
+                }))
+            }));
+        assert!(target.is_some(), "{name}: {trigger:?}");
+    }
+}
+
+#[test]
+fn departure_counter_binding_leaves_jackdaws_return_filter_alone() {
+    let trigger = parse_trigger_line(
+        "Whenever this creature or another creature you control with flying dies, return another target creature card with lesser mana value from your graveyard to the battlefield.",
+        "Jackdaw Savior",
+    );
+    let ability = trigger.execute.expect("Jackdaw Savior trigger body");
+    let Effect::ChangeZone { target, .. } = ability.effect.as_ref() else {
+        panic!("expected a graveyard return, got {ability:?}");
+    };
+    assert!(filter_contains_filter_prop(target, &|prop| matches!(
+        prop,
+        FilterProp::Another
+    )));
+    assert!(filter_contains_filter_prop(target, &|prop| matches!(
+        prop,
+        FilterProp::Cmc {
+            comparator: Comparator::LT,
+            value: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectManaValue {
+                    scope: ObjectScope::EventSource
+                },
+            },
+        },
+    )));
+}
+
+#[test]
+fn cz309_aura_end_step_compares_the_attached_creature() {
+    for (name, text) in [
+        ("Arachnus Web", "Enchant creature\nEnchanted creature can't attack or block, and its activated abilities can't be activated.\nAt the beginning of the end step, if enchanted creature's power is 4 or greater, destroy this Aura."),
+        ("Domestication", "Enchant creature\nYou control enchanted creature.\nAt the beginning of your end step, if enchanted creature's power is 4 or greater, sacrifice this Aura."),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &["Enchantment".to_owned()], &["Aura".to_owned()]);
+        let [trigger] = parsed.triggers.as_slice() else {
+            panic!("{name}: expected one trigger, got {:?}", parsed.triggers);
+        };
+        assert!(matches!(
+            &trigger.condition,
+            Some(TriggerCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref { qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::And { filters },
+                } },
+                comparator: Comparator::GT,
+                rhs: QuantityExpr::Fixed { value: 0 },
+            }) if matches!(filters.as_slice(), [TargetFilter::AttachedTo, TargetFilter::Typed(creature)]
+                if matches!(creature.properties.as_slice(), [FilterProp::PtComparison {
+                    stat: PtStat::Power, scope: PtValueScope::Current, comparator: Comparator::GE,
+                    value: QuantityExpr::Fixed { value: 4 },
+                }]))
+        ), "{name}: {trigger:?}");
+    }
+}
+
+#[test]
+fn cz309_entrant_owner_draw_uses_entrant_mana_value() {
+    // Brainstealer Dragon is the nearest printed analogue. Substituting “draw”
+    // for “lose life” verifies that the rebind is independent of the effect.
+    let trigger = parse_trigger_line(
+        "Whenever a nonland permanent an opponent owns enters the battlefield under your control, they draw cards equal to its mana value.",
+        "Owner Draw Probe",
+    );
+    assert!(
+        matches!(
+            trigger_chain_effects(&trigger).as_slice(),
+            [Effect::Draw {
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectManaValue {
+                        scope: ObjectScope::EventSource
+                    },
+                },
+                target: TargetFilter::ParentTargetOwner,
+            }]
+        ),
+        "{trigger:?}"
+    );
+}
+
+#[test]
+fn cz309_death_phrase_and_parsed_departure_agree_on_pure_death_heads() {
+    for head in [
+        "whenever ~ dies",
+        "whenever creatures you control die",
+        "whenever ~ is put into a graveyard from the battlefield",
+        "whenever artifacts you control are put into a graveyard from the battlefield",
+    ] {
+        let (_, definition) = parse_trigger_condition(head, &mut ParseContext::default());
+        let phrase = trigger_head_dies_zone_change(head);
+        assert_eq!(phrase, Some((Zone::Battlefield, Zone::Graveyard)), "{head}");
+        assert_eq!(battlefield_to_graveyard_pair(&definition), phrase, "{head}");
     }
 }

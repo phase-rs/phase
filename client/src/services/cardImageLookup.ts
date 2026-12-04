@@ -1,4 +1,4 @@
-import type { CardPrinting, GameObject, PrintedRef, TokenArtDescriptor } from "../adapter/types.ts";
+import type { CardPrinting, FoilTreatment, GameObject, PrintedRef, TokenArtDescriptor } from "../adapter/types.ts";
 import type { TokenSearchFilters } from "./scryfall.ts";
 
 /**
@@ -36,7 +36,7 @@ export function automaticArtCatalogVersion(printing: CardPrinting | null | undef
     : null;
 }
 
-export type DisplayFinish = "standard" | "etched" | "surge";
+export type DisplayFinish = "etched" | FoilTreatment;
 
 export function displayFinish(printing: CardPrinting | null | undefined): DisplayFinish | undefined {
   const finish = printing?.resolved_finish;

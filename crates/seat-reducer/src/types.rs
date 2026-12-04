@@ -195,6 +195,9 @@ pub enum SeatError {
     SeatClaimed,
     /// Start attempted when not all seats are filled.
     NotFull,
+    /// The roster after the change would not be a legal table for the format
+    /// (for example a Horde whose survivor life pool is below 1).
+    InvalidRoster(String),
     DeckResolutionFailed(String),
 }
 

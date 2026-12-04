@@ -936,7 +936,8 @@ fn v21d_unless_payment_prompt_hides_the_face_down_cause() {
             Vec::new(),
             proctor,
             P0,
-        )),
+        ))
+        .into(),
         trigger_event: Some(firing),
         effect_description: None,
         remaining: Vec::new(),
@@ -1022,7 +1023,8 @@ fn v21e_paused_mana_ability_resume_hides_the_face_down_cause() {
                     Vec::new(),
                     proctor,
                     P0,
-                )),
+                ))
+                .into(),
                 trigger_event: Some(firing),
                 effect_description: None,
                 remaining: Vec::new(),
@@ -1129,7 +1131,8 @@ fn v21f_pay_cost_discard_resume_hides_the_face_down_cause() {
                         Vec::new(),
                         proctor,
                         P1,
-                    )),
+                    ))
+                    .into(),
                     trigger_event: Some(firing),
                     effect_description: None,
                     remaining: Vec::new(),

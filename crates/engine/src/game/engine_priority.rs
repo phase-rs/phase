@@ -34,15 +34,8 @@ pub(super) fn run_post_action_pipeline(
     )
 }
 
-/// CR 117.3c + CR 117.5: the ordinary pass of a priority-window action taken by
-/// a player who is not the active player.
-///
-/// `ordinary_action_actor` is the player who took the action while holding
-/// priority. If the pass opens an ordering or construction prompt, the named
-/// player is persisted so the construction finisher returns priority to them
-/// once the batch is fully announced. The no-prompt stack-growth exit keeps the
-/// active seat (or a pre-existing carried recipient); it never infers the
-/// ordinary actor. `None` is exactly `run_post_action_pipeline`.
+/// CR 117.3c + CR 117.4 + CR 117.5: a completed priority action starts
+/// a new pass sequence before state-based actions and trigger construction.
 pub(super) fn run_post_action_pipeline_after_ordinary_action(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -51,7 +44,10 @@ pub(super) fn run_post_action_pipeline_after_ordinary_action(
     skip_deferred_trigger_drain: bool,
     ordinary_action_actor: Option<PlayerId>,
 ) -> Result<WaitingFor, EngineError> {
-    run_post_action_pipeline_from_with_policy(
+    if ordinary_action_actor.is_some() {
+        super::priority::clear_priority_passes(state);
+    }
+    let produced = run_post_action_pipeline_from_with_policy(
         state,
         events,
         0,
@@ -67,7 +63,14 @@ pub(super) fn run_post_action_pipeline_after_ordinary_action(
         None,
         None,
         ordinary_action_actor,
-    )
+    )?;
+    if let Some(actor) = ordinary_action_actor {
+        if triggers::is_settlement_pass_prompt(&produced) {
+            let recipient = priority_recipient_after_departure(state, Some(actor));
+            triggers::preserve_trigger_construction_priority_recipient(state, recipient);
+        }
+    }
+    Ok(produced)
 }
 
 /// Run the normal post-action settlement while scanning only events produced at
@@ -433,23 +436,8 @@ pub(super) fn run_post_action_pipeline_after_spell_final_part(
     )
 }
 
-/// The shared post-action settlement core. Every ordinary wrapper reaches it
-/// through the wrappers above, with `carried_priority_recipient == None`,
-/// which preserves their current stack-growth fallback. CR 117.3b + CR 117.5:
-/// an ordinary wrapper's pass can also persist the synchronized active player
-/// of an exact carrier this core itself retired (or, once that player has left
-/// the game, the next player in turn order still in it, CR 800.4j), and — via
-/// the dedicated wrapper — the non-active priority-window actor (CR 117.3c).
-///
-/// `carried_priority_recipient` is `Some(player)` only for a settled-Priority
-/// convergence whose activator was not the active player (CR 117.3c + CR 117.5).
-/// `ordinary_action_actor` is `Some(player)` only for a priority-window action
-/// taken by a player who is not the active player (CR 117.3c + CR 117.5). A
-/// carried recipient takes precedence; both change the wait computed at the
-/// no-choice stack-growth exit (a carried recipient) and the fact that any
-/// ordering or construction prompt the pipeline opens persists that player so
-/// the construction finisher can hand priority back to them once the batch is
-/// fully announced. The ordinary actor alone never changes the no-prompt exit.
+/// CR 117.3b + CR 117.3c + CR 117.5: a carried recipient or completed ordinary actor
+/// receives priority after automatic placement or a construction prompt.
 #[allow(clippy::too_many_arguments)]
 fn run_post_action_pipeline_from_with_policy(
     state: &mut GameState,
@@ -745,6 +733,7 @@ fn run_post_action_pipeline_core(
                     state,
                     &filtered_events,
                     Some(action_departures),
+                    events,
                 );
             }
         }
@@ -1159,15 +1148,11 @@ fn run_post_action_pipeline_core(
     }
 
     if state.stack.len() > stack_before {
-        // CR 117.3b + CR 117.5 + CR 800.4j: no prompt opened, so this is the
-        // ordinary stack-growth exit. Use only the carried recipient — the
-        // announcement settlement wrapper supplies the announcer there; the
-        // ordinary priority-window actor does not widen this exit, which falls
-        // back to the active seat through `priority_recipient_after_departure`.
+        // CR 117.5: trigger placement precedes the scheduled priority grant.
         let outgoing = flush_pending_priority_intercepts(
             state,
             WaitingFor::Priority {
-                player: priority_recipient_after_departure(state, carried_priority_recipient),
+                player: priority_recipient_after_departure(state, priority_recipient),
             },
             effective_default.acting_player(),
         );
@@ -1322,9 +1307,9 @@ fn hold_pass_triggers(
     );
 }
 
-/// A resolving spell that still owes its final part owns their placement.
+/// Unfinished instructions or terminal delivery own this resolution's placement.
 fn pass_hold_origin(state: &GameState) -> triggers::DeferredTriggerBatchOrigin {
-    if super::stack::resolving_spell_owes_final_part(state) {
+    if super::stack::resolving_spell_owes_completion(state) {
         triggers::DeferredTriggerBatchOrigin::Ordinary
     } else {
         triggers::DeferredTriggerBatchOrigin::PriorityBoundary
@@ -1475,13 +1460,20 @@ pub(super) fn settle_pending_resolution_completion(
         state.pending_resolution_completion = completion;
         return false;
     }
+    if matches!(
+        state.resolving_stack_outcome,
+        Some(crate::types::game_state::StackReportDebt::SpellDelivery { .. })
+    ) {
+        state.pending_resolution_completion = completion;
+        return false;
+    }
     ensure_terminal_cast_spell_triggers_collected(state, final_cast);
     // CR 608.2n: the rippled spell's own final part runs first, through the
     // single final-part authority; should it park a question of its own, the
     // carrier stays and the parked triggers wait for the ordinary
     // priority-boundary drain instead of the post-announcement one. A carrier
     // that owes no final part is retired here as at any completed resolution.
-    if super::stack::resolving_spell_owes_final_part(state) {
+    if super::stack::resolving_spell_owes_completion(state) {
         super::engine::run_spell_final_part_if_due(state, events);
     } else {
         super::engine::settle_resolving_stack_entry_after_continuation_resume(state);
@@ -1515,7 +1507,7 @@ fn ensure_terminal_cast_spell_triggers_collected(
     let Some(object) = state.objects.get(&object_id) else {
         return;
     };
-    let event = GameEvent::spell_cast(object, object.controller);
+    let event = GameEvent::spell_cast(state, object, object.controller);
     triggers::collect_triggers_into_deferred(state, &[event]);
 }
 
@@ -1929,6 +1921,7 @@ mod tests {
             prevention_tally: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
+            unpreventable_counter_riders: Vec::new(),
             phase_c_remnant: None,
         }));
         let wf = combat_state.waiting_for.clone();
@@ -2169,6 +2162,146 @@ mod tests {
             DeferredTriggerBatchOrigin::StateBasedActionChoice,
             "SBA delayed trigger must be stamped StateBasedActionChoice"
         );
+    }
+
+    use crate::types::events::StackResolutionOutcome;
+    use crate::types::game_state::{CastingVariant, StackEntry, StackEntryKind, StackReportDebt};
+    use crate::types::identifiers::ObjectId;
+
+    #[test]
+    fn completion_debts_hold_the_ordinary_batch() {
+        let mut state = GameState::new_two_player(42);
+        for debt in [
+            StackReportDebt::Instructions { entry: ObjectId(1) },
+            StackReportDebt::SpellDelivery {
+                spell: ObjectIncarnationRef::of(ObjectId(1), 0),
+                destination: Zone::Graveyard,
+                outcome: StackResolutionOutcome::Resolved,
+            },
+        ] {
+            state.resolving_stack_outcome = Some(debt);
+            assert!(matches!(
+                pass_hold_origin(&state),
+                triggers::DeferredTriggerBatchOrigin::Ordinary
+            ));
+        }
+        state.resolving_stack_outcome = None;
+        assert!(matches!(
+            pass_hold_origin(&state),
+            triggers::DeferredTriggerBatchOrigin::PriorityBoundary
+        ));
+        state.resolving_stack_entry = Some(StackEntry {
+            id: ObjectId(1),
+            source_id: ObjectId(1),
+            controller: state.active_player,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        state.resolving_spell_final_part =
+            Some(crate::types::game_state::OwedSpellFinalPart { spell: ObjectId(1) });
+        assert!(matches!(
+            pass_hold_origin(&state),
+            triggers::DeferredTriggerBatchOrigin::Ordinary
+        ));
+    }
+
+    #[test]
+    fn priority_alone_does_not_settle_terminal_delivery() {
+        let mut state = GameState::new_two_player(42);
+        let source = ObjectId(1);
+        state.waiting_for = WaitingFor::Priority {
+            player: state.active_player,
+        };
+        state.resolving_stack_entry = Some(StackEntry {
+            id: source,
+            source_id: source,
+            controller: state.active_player,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        state.resolving_stack_outcome = Some(StackReportDebt::SpellDelivery {
+            spell: ObjectIncarnationRef::of(source, 0),
+            destination: Zone::Graveyard,
+            outcome: StackResolutionOutcome::Resolved,
+        });
+        state.pending_resolution_completion =
+            Some(crate::types::game_state::PendingResolutionCompletion {
+                player: state.active_player,
+                source_id: source,
+                final_cast: None,
+            });
+        let marker = state.pending_resolution_completion.clone();
+        let debt = state.resolving_stack_outcome;
+        let mut events = Vec::new();
+        assert!(!settle_pending_resolution_completion(
+            &mut state,
+            &mut events
+        ));
+        assert_eq!(state.pending_resolution_completion, marker);
+        assert_eq!(state.resolving_stack_outcome, debt);
+        assert_eq!(state.resolving_stack_entry.as_ref().unwrap().id, source);
+        assert!(events.is_empty());
+    }
+    #[test]
+    fn an_unfinished_instruction_marker_survives_but_a_completed_one_publishes() {
+        let mut state = GameState::new_two_player(42);
+        let source = ObjectId(1);
+        state.waiting_for = WaitingFor::Priority {
+            player: state.active_player,
+        };
+        state.resolving_stack_entry = Some(StackEntry {
+            id: source,
+            source_id: source,
+            controller: state.active_player,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry: source });
+        state.pending_resolution_completion =
+            Some(crate::types::game_state::PendingResolutionCompletion {
+                player: state.active_player,
+                source_id: source,
+                final_cast: Some(ObjectId(2)),
+            });
+        let marker = state.pending_resolution_completion.clone();
+        let mut events = Vec::new();
+        assert!(!settle_pending_resolution_completion(
+            &mut state,
+            &mut events
+        ));
+        assert_eq!(state.pending_resolution_completion, marker);
+        assert!(events.is_empty());
+        state
+            .pending_resolution_completion
+            .as_mut()
+            .unwrap()
+            .final_cast = None;
+        assert!(settle_pending_resolution_completion(
+            &mut state,
+            &mut events
+        ));
+        assert_eq!(
+            events,
+            [GameEvent::StackResolved {
+                object_id: source,
+                outcome: StackResolutionOutcome::Resolved
+            }]
+        );
+        assert!(state.resolving_stack_entry.is_none());
+        assert!(state.resolving_stack_outcome.is_none());
+        assert!(state.pending_resolution_completion.is_none());
     }
 }
 

@@ -734,6 +734,10 @@ fn visibility(event: &GameEvent) -> LogVisibility {
 /// Covers hidden-information leaks and low-signal stack bookkeeping.
 fn should_exclude_event(event: &GameEvent) -> bool {
     match event {
+        GameEvent::PowerToughnessChanged {
+            kind: crate::types::events::PowerToughnessChangeKind::BoundaryPresentation,
+            ..
+        } => true,
         GameEvent::HiddenSearchViewed { .. } => true,
         // CR 701.17a + CR 701.17c: the paired `ZoneChanged` already names the milled
         // card; this event exists for mill triggers, so narrating it would duplicate
@@ -1333,7 +1337,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             vec![card_seg(state, *source_id), text("'s ability triggered")]
         }
 
-        GameEvent::StackResolved { object_id } => {
+        GameEvent::StackResolved { object_id, .. } => {
             vec![card_seg(state, *object_id), text(" resolves")]
         }
 
@@ -2231,6 +2235,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             toughness,
             power_delta,
             toughness_delta,
+            ..
         } => vec![
             card_seg(state, *object_id),
             text(&format!(
@@ -2530,6 +2535,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         assert!(!should_exclude_event(&cast));
     }
@@ -2682,6 +2688,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         let entries = resolve_log_entries(&[event], &state, &state);
         assert_eq!(entries.len(), 1);
@@ -3509,6 +3516,8 @@ mod tests {
             },
             GameEvent::PowerToughnessChanged {
                 object_id: ObjectId(1),
+                incarnation: Some(0),
+                kind: crate::types::events::PowerToughnessChangeKind::LayerReevaluation,
                 power: 4,
                 toughness: 5,
                 power_delta: 2,
@@ -4545,5 +4554,33 @@ mod counter_count_log_tests {
             is_redundant_log_event(&pair(i32::MAX - 1), 0),
             "an exact loss one below the clamp still folds into its damage row"
         );
+    }
+}
+
+#[cfg(test)]
+mod pt_publication_log_tests {
+    #[test]
+    fn boundary_power_toughness_is_not_narrated_again_in_a_mixed_stream() {
+        // Giant Growth: "Target creature gets +3/+3 until end of turn."
+        // Grizzly Bears is textless; both reports describe its 2/2 -> 5/5 boundary.
+        let state = crate::types::game_state::GameState::new_two_player(42);
+        let events = ["LayerReevaluation", "BoundaryPresentation"].map(|kind| {
+            serde_json::from_value::<crate::types::events::GameEvent>(serde_json::json!({
+                "type":"PowerToughnessChanged","data":{
+                    "object_id":7,"incarnation":0,"kind":kind,
+                    "power":5,"toughness":5,"power_delta":3,"toughness_delta":3
+                }
+            }))
+            .unwrap()
+        });
+        let entries = super::resolve_log_entries(&events, &state, &state);
+        assert_eq!(
+            entries.len(),
+            1,
+            "keep the layer narration, never duplicate it for presentation"
+        );
+        assert!(entries[0].segments.iter().any(|segment| matches!(
+            segment, crate::types::log::LogSegment::Text(text) if text.contains("5/5")
+        )));
     }
 }

@@ -29,7 +29,7 @@ use crate::types::ability::{
     RepeatContinuation, RuntimeHandler, SeatDirection, TurnJournalKind, VoteTally, VoteVisibility,
     VoterScope,
 };
-use crate::types::card_type::CoreType;
+use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::mana::{ManaCost, ManaCostShard};
 use crate::types::statics::CostModifyMode;
 
@@ -10233,6 +10233,7 @@ fn effect_counter_unless_pays_for_each_uses_dynamic_cost() {
         matches!(
             &unless_pay.cost,
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::ZoneCardCount {
                         zone: ZoneRef::Graveyard,
@@ -10263,6 +10264,7 @@ fn effect_counter_unless_pays_for_each_multiplies_generic_cost() {
         matches!(
             &unless_pay.cost,
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Multiply {
                     factor: 3,
                     inner,
@@ -10298,6 +10300,7 @@ fn effect_counter_unless_pays_plus_additional_for_each_spell_stutter() {
     assert!(matches!(*def.effect, Effect::Counter { .. }));
     let unless_pay = def.unless_pay.expect("should attach unless_pay");
     let AbilityCost::ManaDynamic {
+        printed: None,
         quantity: QuantityExpr::Sum { exprs },
     } = &unless_pay.cost
     else {
@@ -10345,6 +10348,7 @@ fn effect_counter_unless_pays_plus_additional_for_each_concerted_defense() {
     assert!(matches!(*def.effect, Effect::Counter { .. }));
     let unless_pay = def.unless_pay.expect("should attach unless_pay");
     let AbilityCost::ManaDynamic {
+        printed: None,
         quantity: QuantityExpr::Sum { exprs },
     } = &unless_pay.cost
     else {
@@ -10378,6 +10382,7 @@ fn effect_counter_unless_plus_additional_offbattlefield_rider_counts_graveyard()
     assert_eq!(
         def.unless_pay.expect("unless_pay").cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Sum {
                 exprs: vec![
                     QuantityExpr::Fixed { value: 2 },
@@ -10617,6 +10622,7 @@ fn unless_mana_cost_tail_cells() {
         matches!(
             &creatures,
             Some(AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::ObjectCount { .. }
                 }
@@ -10630,6 +10636,7 @@ fn unless_mana_cost_tail_cells() {
         matches!(
             &doubled,
             Some(AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Multiply { factor: 2, .. }
             })
         ),
@@ -10646,6 +10653,7 @@ fn unless_mana_cost_tail_cells() {
             matches!(
                 &scaled,
                 Some(AbilityCost::ManaDynamic {
+                    printed: None,
                     quantity: QuantityExpr::Ref {
                         qty: QuantityRef::CountersOn { .. }
                     }
@@ -11262,6 +11270,7 @@ fn effect_counter_unless_pays_x_where_x_is_devotion() {
     assert_eq!(
         unless_pay.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::Devotion {
                     colors: crate::types::ability::DevotionColors::Fixed(vec![ManaColor::Blue,]),
@@ -11292,6 +11301,7 @@ fn effect_counter_unless_pays_x_where_x_is_source_stat() {
         assert_eq!(
             unless_pay.cost,
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref { qty: expected },
             }
         );
@@ -11325,6 +11335,7 @@ fn effect_counter_unless_pays_bare_x_uses_announced_variable() {
     assert_eq!(
         unless_pay.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::Variable {
                     name: "X".to_string(),
@@ -11349,6 +11360,7 @@ fn effect_resolution_unless_pays_bare_x_uses_announced_variable() {
     assert_eq!(
         unless_pay.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::Variable {
                     name: "X".to_string(),
@@ -46119,6 +46131,713 @@ fn paid_chosen_target_cast_is_during_resolution_for_each_supported_zone() {
     }
 }
 
+/// CR 701.20a + CR 608.2c + CR 122.6 + CR 614.1c: the WHOLE Wakanda Forever!
+/// card (verbatim Oracle text) parses to an honest, fully-supported AST — a
+/// reveal-six Dig whose FIRST keep routes a permanent to the battlefield with
+/// an indestructible counter and whose SECOND keep routes a permanent to hand,
+/// rest to graveyard. No Effect::Unimplemented anywhere and no parse warnings.
+/// (Previously the first keep was silently overwritten by the second and the
+/// counter tail was silently dropped.)
+#[test]
+fn wakanda_forever_full_card_double_keep_with_counter() {
+    let parsed = parse_oracle_text(
+        "Reveal the top six cards of your library. You may put a permanent card from among them onto the battlefield with an indestructible counter on it. You may put a permanent card from among them into your hand. Put the rest into your graveyard.",
+        "Wakanda Forever!",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one spell ability, got {:?}",
+        parsed.abilities.len()
+    );
+    match &*parsed.abilities[0].effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            reveal,
+            enter_with_counters,
+            second_keep,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 6 }),
+                "reveal six, got {count:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Battlefield));
+            assert_eq!(*keep_count, Some(1));
+            assert!(*up_to, "first keep is optional");
+            assert!(*reveal, "reveal-six is public");
+            assert!(
+                matches!(filter, TargetFilter::Typed(f) if f.type_filters == vec![TypeFilter::Permanent]),
+                "first keep filters permanents, got {filter:?}"
+            );
+            assert_eq!(*rest_destination, Some(Zone::Graveyard));
+            assert_eq!(
+                enter_with_counters.len(),
+                1,
+                "one entry counter, got {enter_with_counters:?}"
+            );
+            assert!(
+                matches!(
+                    &enter_with_counters[0],
+                    (
+                        crate::types::counter::CounterType::Keyword(kind),
+                        QuantityExpr::Fixed { value: 1 }
+                    ) if *kind == crate::types::keywords::KeywordKind::Indestructible
+                ),
+                "indestructible counter, got {:?}",
+                enter_with_counters[0]
+            );
+            let second = second_keep
+                .as_ref()
+                .expect("the hand keep must lower to a second keep, not overwrite the first");
+            assert_eq!(second.destination, Some(Zone::Hand));
+            assert_eq!(second.keep_count, Some(1));
+            assert!(second.up_to, "second keep is optional");
+            assert!(
+                second.enter_with_counters.is_empty(),
+                "no counters on the hand keep, got {:?}",
+                second.enter_with_counters
+            );
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
+    }
+}
+
+/// CR 701.20e + CR 608.2d + CR 608.2c: the WHOLE Choco, Seeker of Paradise
+/// card (verbatim Oracle text) parses to an honest, fully-supported AST — a
+/// `YouAttack` trigger whose Dig keeps up to one looked-at card to hand (the
+/// declinable "you may" pick) with a second any-number land keep to the
+/// battlefield tapped, rest to graveyard, plus the landfall pump trigger. No
+/// `Effect::Unimplemented` anywhere and no parse warnings: the fix flips
+/// top-level `up_to`, which satisfies the `Optional_YouMay` swallow detector
+/// (`swallow_check.rs`'s `Effect::Dig { up_to: true, .. }` arm).
+#[test]
+fn choco_seeker_of_paradise_full_card_optional_hand_keep() {
+    use crate::types::triggers::TriggerMode;
+
+    let parsed = parse_oracle_text(
+        "Whenever one or more Birds you control attack, look at that many cards from the top of your library. You may put one of them into your hand. Then put any number of land cards from among them onto the battlefield tapped and the rest into your graveyard.\nLandfall — Whenever a land you control enters, Choco gets +1/+0 until end of turn.",
+        "Choco, Seeker of Paradise",
+        &[],
+        &["Legendary".to_string(), "Creature".to_string()],
+        &["Bird".to_string()],
+    );
+    // Reach-guard for the confirmed-misparse removal: zero `Unimplemented`
+    // first, proving the clause is honestly supported.
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
+    }
+    for t in &parsed.triggers {
+        let exec = t
+            .execute
+            .as_deref()
+            .expect("every Choco trigger carries an execute body");
+        crate::parser::test_support::assert_no_unimplemented(exec);
+    }
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    assert_eq!(
+        parsed.triggers.len(),
+        2,
+        "the attack trigger plus landfall, got {:?}",
+        parsed.triggers.len()
+    );
+    let trig = &parsed.triggers[0];
+    assert_eq!(trig.mode, TriggerMode::YouAttack);
+    let exec = trig
+        .execute
+        .as_deref()
+        .expect("the YouAttack trigger carries an execute body");
+    match &*exec.effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            second_keep,
+            ..
+        } => {
+            assert_eq!(
+                *count,
+                QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount
+                },
+                "\"that many\" binds the attacker count, got {count:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Hand));
+            assert_eq!(*keep_count, Some(1));
+            assert!(*up_to, "the hand keep is optional");
+            assert!(
+                matches!(filter, TargetFilter::Any),
+                "the bare keep is unfiltered, got {filter:?}"
+            );
+            assert_eq!(*rest_destination, Some(Zone::Graveyard));
+            let second = second_keep
+                .as_ref()
+                .expect("the land keep must lower to a second keep");
+            assert_eq!(second.destination, Some(Zone::Battlefield));
+            assert_eq!(second.keep_count, Some(u32::MAX));
+            assert!(second.up_to, "the any-number land keep is optional");
+            assert!(
+                matches!(second.filter, TargetFilter::Typed(ref f) if f.type_filters == vec![TypeFilter::Land]),
+                "the land keep filters lands, got {:?}",
+                second.filter
+            );
+            assert!(second.enter_tapped, "the land keep enters tapped");
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+    let landfall = &parsed.triggers[1];
+    assert_eq!(landfall.mode, TriggerMode::ChangesZone);
+    let landfall_exec = landfall
+        .execute
+        .as_deref()
+        .expect("landfall carries an execute body");
+    match &*landfall_exec.effect {
+        Effect::Pump {
+            power,
+            toughness,
+            target,
+            ..
+        } => {
+            assert_eq!(power, &PtValue::Fixed(1));
+            assert_eq!(toughness, &PtValue::Fixed(0));
+            assert_eq!(target, &TargetFilter::SelfRef);
+        }
+        other => panic!("landfall must parse to a Pump, got {other:?}"),
+    }
+}
+
+/// CR 701.20e + CR 614.1a + CR 608.2c + CR 601.2a + CR 707.10: the WHOLE See
+/// the Truth card (verbatim Oracle text) parses to a DigAlt root — a keep-all
+/// Dig to hand with `rest None`, gated on the copy-correct
+/// `And[WasCast{None}, Not(WasCast{Hand})]`, with the keep-1 base as
+/// `else_ability`. No `Effect::Unimplemented` anywhere and no parse warnings.
+/// (Previously the cast-origin condition was seen, then dropped into an
+/// unconditional keep-all second keep.)
+#[test]
+fn see_the_truth_full_card_cast_origin_dig_alternative() {
+    let parsed = parse_oracle_text(
+        "Look at the top three cards of your library. Put one of those cards into your hand and the rest on the bottom of your library in any order. If this spell was cast from anywhere other than your hand, put each of those cards into your hand instead.",
+        "See the Truth",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one spell ability, got {:?}",
+        parsed.abilities.len()
+    );
+    // Reach-guard: zero `Unimplemented` on both branches first, proving the
+    // clause is honestly supported (the helper walks the sub chain only, so
+    // the else base is checked explicitly below).
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
+    }
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    let root = &parsed.abilities[0];
+    match &*root.effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            second_keep,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 3 }),
+                "alt branch looks at three, got {count:?}"
+            );
+            assert_eq!(*keep_count, Some(u32::MAX), "alt branch keeps all");
+            assert!(!*up_to, "alt branch is exact (not up-to)");
+            assert!(
+                matches!(filter, TargetFilter::Any),
+                "alt branch is unfiltered, got {filter:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Hand));
+            assert_eq!(
+                *rest_destination, None,
+                "alt inherits the look-only head's rest (no trailing PutRest), got {rest_destination:?}"
+            );
+            assert!(
+                second_keep.is_none(),
+                "no unconditional second keep, got {second_keep:?}"
+            );
+        }
+        other => panic!("alt branch must parse to a Dig, got {other:?}"),
+    }
+    assert_eq!(
+        root.condition,
+        Some(AbilityCondition::And {
+            conditions: vec![
+                AbilityCondition::WasCast { zone: None },
+                AbilityCondition::Not {
+                    condition: Box::new(AbilityCondition::WasCast {
+                        zone: Some(Zone::Hand)
+                    }),
+                },
+            ],
+        }),
+        "cast-origin gate must be the copy-correct And-wrap, got {:?}",
+        root.condition
+    );
+    let base = root
+        .else_ability
+        .as_deref()
+        .expect("base See the Truth Dig must be stored as else_ability");
+    crate::parser::test_support::assert_no_unimplemented(base);
+    match &*base.effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            rest_order,
+            second_keep,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 3 }),
+                "base branch looks at three, got {count:?}"
+            );
+            assert_eq!(*keep_count, Some(1));
+            assert!(!*up_to, "base branch is exact-1 (not up-to)");
+            assert!(
+                matches!(filter, TargetFilter::Any),
+                "base branch is unfiltered, got {filter:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Hand));
+            assert_eq!(*rest_destination, Some(Zone::Library));
+            assert_eq!(*rest_order, DigRestOrder::PlayerChoice);
+            assert!(
+                second_keep.is_none(),
+                "no unconditional second keep, got {second_keep:?}"
+            );
+        }
+        other => panic!("base branch must parse to a Dig, got {other:?}"),
+    }
+}
+
+/// CR 601.2a + CR 614.1a: same-value REG pin — Delayed Blast Fireball's bare
+/// "was cast from exile" instead-condition keeps lowering through
+/// `parse_condition_text` to `ConditionInstead{WasCast{Some(Exile)}}` on the
+/// 5-damage sub-ability. The negated-only fragment must not steal it with a
+/// different value. Green at base and after.
+#[test]
+fn delayed_blast_fireball_bare_exile_instead_unchanged() {
+    let parsed = parse_oracle_text(
+        "Delayed Blast Fireball deals 2 damage to each opponent and each creature they control. If this spell was cast from exile, it deals 5 damage to each opponent and each creature they control instead.\nForetell {4}{R}{R} (During your turn, you may pay {2} and exile this card from your hand face down. Cast it on a later turn for its foretell cost.)",
+        "Delayed Blast Fireball",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one spell ability, got {:?}",
+        parsed.abilities.len()
+    );
+    let root = &parsed.abilities[0];
+    match &*root.effect {
+        Effect::DamageAll { amount, .. } => {
+            assert_eq!(
+                *amount,
+                QuantityExpr::Fixed { value: 2 },
+                "base deals 2, got {amount:?}"
+            );
+        }
+        other => panic!("base must parse to DamageAll, got {other:?}"),
+    }
+    let sub = root
+        .sub_ability
+        .as_deref()
+        .expect("the instead branch must lower to a sub-ability");
+    match &*sub.effect {
+        Effect::DamageAll { amount, .. } => {
+            assert_eq!(
+                *amount,
+                QuantityExpr::Fixed { value: 5 },
+                "instead branch deals 5, got {amount:?}"
+            );
+        }
+        other => panic!("instead branch must parse to DamageAll, got {other:?}"),
+    }
+    assert_eq!(
+        sub.condition,
+        Some(AbilityCondition::ConditionInstead {
+            inner: Box::new(AbilityCondition::WasCast {
+                zone: Some(Zone::Exile)
+            }),
+        }),
+        "Fireball's bare exile gate must keep its value, got {:?}",
+        sub.condition
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// CR 701.20e + CR 608.2d + CR 608.2c: the WHOLE Planar Genesis card (verbatim
+/// Oracle text) parses to a Dig with the first keep intact (optional land to
+/// the battlefield tapped, rest to library bottom random) and NO unconditional
+/// second keep — the conditional hand keep fences to an explicit sibling
+/// receipt. No parse warnings: the fenced unit owns its receipt so its own
+/// detectors stay silent. (Previously the conditional keep entered the
+/// unconditional second-keep path with zero warnings — the silent lie.)
+#[test]
+fn planar_genesis_full_card_conditional_second_keep_fenced() {
+    let parsed = parse_oracle_text(
+        "Look at the top four cards of your library. You may put a land card from among them onto the battlefield tapped. If you don't, put a card from among them into your hand. Put the rest on the bottom of your library in a random order.",
+        "Planar Genesis",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one spell ability, got {:?}",
+        parsed.abilities.len()
+    );
+    let root = &parsed.abilities[0];
+    match &*root.effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            rest_order,
+            enter_tapped,
+            second_keep,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 4 }),
+                "look at four, got {count:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Battlefield));
+            assert_eq!(*keep_count, Some(1));
+            assert!(*up_to, "the land keep is optional");
+            assert!(
+                matches!(filter, TargetFilter::Typed(f) if f.type_filters == vec![TypeFilter::Land]),
+                "the land keep filters lands, got {filter:?}"
+            );
+            assert!(*enter_tapped, "the land keep enters tapped");
+            assert_eq!(*rest_destination, Some(Zone::Library));
+            assert_eq!(*rest_order, DigRestOrder::Random);
+            assert!(
+                second_keep.is_none(),
+                "the conditional hand keep must not enter the unconditional carrier, got {second_keep:?}"
+            );
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+    let sibling = root
+        .sub_ability
+        .as_deref()
+        .expect("the fenced keep must lower to a sibling receipt");
+    let Effect::Unimplemented { name, .. } = &*sibling.effect else {
+        panic!(
+            "sibling must be the fence receipt, got {:?}",
+            sibling.effect
+        );
+    };
+    assert_eq!(
+        name,
+        super::sequence::CONDITIONAL_SECOND_KEEP_UNSUPPORTED_SHAPE,
+        "sibling must mint the conditional-second-keep receipt"
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// P1.6 guard-arm pin: Mitotic Manipulation keeps routing the dedicated
+/// same-name arm (`Up(1)` + `NameMatchesAnyPermanent` to the battlefield),
+/// untouched by the bare-arm fix.
+#[test]
+fn mitotic_manipulation_same_name_arm_unchanged() {
+    let parsed = parse_oracle_text(
+        "Look at the top seven cards of your library. You may put one of those cards onto the battlefield if it has the same name as a permanent. Put the rest on the bottom of your library in any order.",
+        "Mitotic Manipulation",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1);
+    match &*parsed.abilities[0].effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 7 }),
+                "look at seven, got {count:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Battlefield));
+            assert_eq!(*keep_count, Some(1));
+            assert!(*up_to, "the same-name keep is optional");
+            assert!(
+                matches!(
+                    filter,
+                    TargetFilter::Typed(f) if f.type_filters.is_empty()
+                        && f.properties.iter().any(|p| matches!(
+                            p,
+                            FilterProp::NameMatchesAnyPermanent { controller: None }
+                        ))
+                ),
+                "same-name filter, got {filter:?}"
+            );
+            assert_eq!(*rest_destination, Some(Zone::Library));
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+}
+
+/// P1.6 guard-arm pin: Sage of Days keeps routing the dedicated on-top arm
+/// (`Up(1)` back to the library), untouched by the bare-arm fix. Canonical
+/// of the five on-top forms (Gurmag Nightwatch, Gutless Plunderer, Devourer
+/// of Destiny, Voda Sea Scavenger).
+#[test]
+fn sage_of_days_on_top_arm_unchanged() {
+    use crate::types::triggers::TriggerMode;
+
+    let parsed = parse_oracle_text(
+        "When this creature enters, look at the top three cards of your library. You may put one of those cards back on top of your library. Put the rest into your graveyard.",
+        "Sage of Days",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.triggers.len(), 1);
+    let trig = &parsed.triggers[0];
+    assert_eq!(trig.mode, TriggerMode::ChangesZone);
+    let exec = trig
+        .execute
+        .as_deref()
+        .expect("the enter trigger carries an execute body");
+    match &*exec.effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 3 }),
+                "look at three, got {count:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Library));
+            assert_eq!(*keep_count, Some(1));
+            assert!(*up_to, "the on-top keep is optional");
+            assert!(
+                matches!(filter, TargetFilter::Any),
+                "the on-top keep is unfiltered, got {filter:?}"
+            );
+            assert_eq!(*rest_destination, Some(Zone::Graveyard));
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+}
+
+/// P1.6 guard-arm pin: the Search for Blex face keeps routing the bare
+/// any-number arm (`AnyNumber` to hand), untouched by the bare-arm explicit-count `Up`/`Exactly` fix.
+#[test]
+fn search_for_blex_any_number_arm_unchanged() {
+    let parsed = parse_oracle_text(
+        "Look at the top five cards of your library. You may put any number of them into your hand and the rest into your graveyard. You lose 3 life for each card you put into your hand this way.",
+        "Search for Blex",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.abilities.len(), 1);
+    match &*parsed.abilities[0].effect {
+        Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            rest_destination,
+            ..
+        } => {
+            assert!(
+                matches!(count, QuantityExpr::Fixed { value: 5 }),
+                "look at five, got {count:?}"
+            );
+            assert_eq!(*destination, Some(Zone::Hand));
+            assert_eq!(*keep_count, Some(u32::MAX));
+            assert!(*up_to, "the any-number keep is optional");
+            assert_eq!(*rest_destination, Some(Zone::Graveyard));
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+}
+
+/// P1.6 guard pin: Zurgo and Ojutai clause 1 keeps its mandatory `Exactly(1)`
+/// bare keep (the reach-guard proving the bare arm was reached), while clause
+/// 3 ("to its owner's hand") fails the destination guard and routes to
+/// `Bounce` — never to a second keep.
+#[test]
+fn zurgo_and_ojutai_destination_guard_unchanged() {
+    use crate::types::triggers::TriggerMode;
+
+    let parsed = parse_oracle_text(
+        "Flying, haste\nZurgo and Ojutai has hexproof as long as it entered this turn.\nWhenever one or more Dragons you control deal combat damage to a player or battle, look at the top three cards of your library. Put one of them into your hand and the rest on the bottom of your library in any order. You may return one of those Dragons to its owner's hand.",
+        "Zurgo and Ojutai",
+        &["Flying".to_string(), "Haste".to_string()],
+        &["Legendary".to_string(), "Creature".to_string()],
+        &["Dragon".to_string()],
+    );
+    assert_eq!(parsed.triggers.len(), 1);
+    let trig = &parsed.triggers[0];
+    assert_eq!(trig.mode, TriggerMode::DamageDoneOnceByController);
+    let exec = trig
+        .execute
+        .as_deref()
+        .expect("the damage trigger carries an execute body");
+    match &*exec.effect {
+        Effect::Dig {
+            keep_count,
+            up_to,
+            destination,
+            rest_destination,
+            second_keep,
+            ..
+        } => {
+            assert_eq!(*keep_count, Some(1));
+            assert!(!up_to, "clause 1 is mandatory");
+            assert_eq!(*destination, Some(Zone::Hand));
+            assert_eq!(*rest_destination, Some(Zone::Library));
+            assert!(
+                second_keep.is_none(),
+                "clause 3 must not route a second keep, got {second_keep:?}"
+            );
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+    let sub = exec
+        .sub_ability
+        .as_deref()
+        .expect("clause 3 lowers to a sub-ability");
+    assert!(
+        matches!(&*sub.effect, Effect::Bounce { .. }),
+        "clause 3 routes to Bounce, got {:?}",
+        sub.effect
+    );
+}
+
+/// CR 701.20e + CR 122.6 + CR 614.1c: Elspeth Resplendent's -3 (verbatim
+/// Oracle text) — a single battlefield keep WITH a shield counter — lowers
+/// the counter onto the Dig's `enter_with_counters` instead of dropping it.
+/// Same class as Wakanda Forever!'s first keep, without the second keep.
+#[test]
+fn elspeth_resplendent_minus_three_keep_carries_shield_counter() {
+    let parsed = parse_oracle_text(
+        "[\u{2212}3]: Look at the top seven cards of your library. You may put a permanent card with mana value 3 or less from among them onto the battlefield with a shield counter on it. Put the rest on the bottom of your library in a random order.",
+        "Elspeth Resplendent",
+        &[],
+        &["Planeswalker".to_string()],
+        &["Elspeth".to_string()],
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        1,
+        "one loyalty ability, got {:?}",
+        parsed.abilities.len()
+    );
+    match &*parsed.abilities[0].effect {
+        Effect::Dig {
+            destination,
+            keep_count,
+            rest_destination,
+            enter_with_counters,
+            second_keep,
+            ..
+        } => {
+            assert_eq!(*destination, Some(Zone::Battlefield));
+            assert_eq!(*keep_count, Some(1));
+            assert_eq!(*rest_destination, Some(Zone::Library));
+            assert_eq!(
+                enter_with_counters.len(),
+                1,
+                "one entry counter, got {enter_with_counters:?}"
+            );
+            assert!(
+                matches!(
+                    &enter_with_counters[0],
+                    (
+                        crate::types::counter::CounterType::Shield,
+                        QuantityExpr::Fixed { value: 1 }
+                    )
+                ),
+                "shield counter, got {:?}",
+                enter_with_counters[0]
+            );
+            assert!(
+                second_keep.is_none(),
+                "single keep only, got {second_keep:?}"
+            );
+        }
+        other => panic!("must parse to a Dig, got {other:?}"),
+    }
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "no parse warnings, got {:?}",
+        parsed.parse_warnings
+    );
+    for a in &parsed.abilities {
+        crate::parser::test_support::assert_no_unimplemented(a);
+    }
+}
+
 /// CR 305.1 + CR 602.5d + CR 608.2g: the WHOLE Conduit of Worlds card (verbatim
 /// Oracle text) parses to an honest, fully-supported AST — line 1 to a
 /// `GraveyardCastPermission` (play lands), line 2 to a sorcery-speed activated
@@ -51522,6 +52241,7 @@ fn reveal_until_unsafe_intervening_span_fails_closed() {
             destination: Zone::Library,
             rest_order: DigRestOrder::Random,
         },
+        None,
         AbilityKind::Spell,
         &env,
     );
@@ -51576,6 +52296,7 @@ fn reveal_until_all_to_zone_splits_even_when_reveal_has_prelinked_child() {
             destination: Zone::Library,
             rest_order: DigRestOrder::Random,
         },
+        None,
         AbilityKind::Spell,
         &env,
     );
@@ -57380,24 +58101,31 @@ fn parse_next_spell_has_cascade() {
 
 #[test]
 fn parse_next_spell_has_affinity() {
-    // Saheeli, the Gifted pattern
-    let def = parse_effect_chain(
-        "The next spell you cast this turn has affinity for artifacts",
-        AbilityKind::Spell,
-    );
+    let line = "The next spell you cast this turn has affinity for artifacts";
+    let def = parse_effect_chain(line, AbilityKind::Spell);
     assert!(
         matches!(
             *def.effect,
             Effect::GrantNextSpellAbility {
                 modifier: crate::types::game_state_kinds::NextSpellModifier::HasKeyword {
-                    keyword: Keyword::Affinity(..),
+                    keyword: Keyword::Affinity(ref filter),
                 },
                 ..
-            }
+            } if *filter == TypedFilter::new(TypeFilter::Artifact)
         ),
-        "Expected GrantNextSpellAbility(HasKeyword(Affinity)), got {:?}",
+        "expected Saheeli's exact Artifact filter, got {:?}",
         def.effect
     );
+    // SHAPE: Saheeli, the Gifted supplies the base clause. Neither suffix appears
+    // on a printed next-spell Affinity grant.
+    for suffix in [" that entered this turn", ". It also gains flying."] {
+        let hostile = format!("{line}{suffix}");
+        let lower = hostile.to_lowercase();
+        assert!(
+            try_parse_grant_next_spell_ability(TextPair::new(&hostile, &lower)).is_none(),
+            "{hostile}"
+        );
+    }
 }
 
 #[test]
@@ -65069,6 +65797,7 @@ fn cast_this_way_enters_with_finality_counter_rider_parses() {
                     subtype: "Vampire".to_string(),
                 }],
                 cast_filter: None,
+                duration: None,
             },
         },
         "the type tail must lower to AddSubtype(Vampire)"
@@ -65518,6 +66247,9 @@ fn cast_this_way_gains_rider_prefix_and_body_grammar() {
         clause.condition.is_none(),
         "the \"this way\" prefix is a CR 608.2c back-reference, not a condition"
     );
+    // CR 611.2a: Strago's rider states no duration — the grant lasts until the
+    // end of the game.
+    assert_eq!(rider.duration, None, "Strago's rider states no duration");
 
     // Positive — the copy-route wording (The Mysterious Sphere): the quoted
     // sentence is not trigger-voiced, so it classifies as GrantAbility; the
@@ -65594,15 +66326,107 @@ fn cast_this_way_gains_rider_prefix_and_body_grammar() {
             .is_none(),
         "the no-quality wording must decline"
     );
-    // Negative — a stated duration has no carrier channel (CR 611.2a). Paired
-    // with the identical duration-free positive above.
+    // Positive — CR 611.3d: a stated "until end of turn" is carried on the
+    // rider payload (Thundermane Dragon's sentence), with and without the
+    // sentence period. Paired with the identical duration-free positive above.
+    for text in [
+        "if you cast a creature spell this way, it gains haste until end of turn",
+        "if you cast a creature spell this way, it gains haste until end of turn.",
+    ] {
+        let (remainder, rider) = parse_cast_this_way_gains_rider(text)
+            .unwrap_or_else(|| panic!("the duration-bound rider must parse for {text:?}"));
+        assert!(remainder.trim().is_empty(), "the rider consumes {text:?}");
+        assert_eq!(
+            rider,
+            crate::types::ability::PendingEntersModifications {
+                modifications: vec![ContinuousModification::AddKeyword {
+                    keyword: Keyword::Haste
+                }],
+                cast_filter: Some(TargetFilter::Typed(
+                    TypedFilter::default().with_type(TypeFilter::Creature)
+                )),
+                duration: Some(Box::new(Duration::UntilEndOfTurn)),
+            },
+            "the payload must carry the modifications, quality and stated duration for {text:?}"
+        );
+        // The effect route delegates to the same payload authority.
+        let clause = try_parse_cast_this_way_gains_rider(text)
+            .unwrap_or_else(|| panic!("the effect route must accept {text:?}"));
+        assert_eq!(
+            clause.effect,
+            Effect::AddPendingEntersModifications { rider },
+            "the effect route must lower to the shared payload for {text:?}"
+        );
+    }
+    // The next three inputs are synthetic: no printed card carries them, and
+    // each isolates one way the rider must decline. The nearest printed cards are
+    // Thundermane Dragon ("If you cast a creature spell this way, it gains haste
+    // until end of turn.") and, for the no-quality head, Bolas's Citadel ("If you
+    // cast a spell this way, pay life equal to its mana value rather than pay its
+    // mana cost.").
+    // Negative — a duration not at the sentence tail leaves the body
+    // incomplete. Paired with the duration positive above.
     assert!(
-        try_parse_cast_this_way_gains_rider(
-            "if you cast a creature spell this way, it gains haste until end of turn"
+        parse_cast_this_way_gains_rider(
+            "if you cast a creature spell this way, it gains haste until end of turn and frobnicates"
         )
         .is_none(),
-        "a duration-bound body must decline rather than lower to a permanent grant"
+        "a duration followed by unconsumed text must decline"
     );
+    // Negative — the no-quality wording stays declined with a duration too.
+    assert!(
+        parse_cast_this_way_gains_rider(
+            "if you cast a spell this way, it gains haste until end of turn"
+        )
+        .is_none(),
+        "the no-quality wording must decline with a duration"
+    );
+    // Negative — empty modifications before the duration.
+    assert!(
+        parse_cast_this_way_gains_rider(
+            "if you cast a creature spell this way, it frobnicates until end of turn"
+        )
+        .is_none(),
+        "an unclassifiable body must decline with a duration"
+    );
+    // F3 negative — CR 611.3d + CR 611.2a: a host-bound stated duration cannot
+    // be carried (the install keys the grant to the cast object, not to the
+    // permission's host), so the exhaustive duration gate declines it. No
+    // printed card carries a host- or source-bound duration on this rider; the
+    // nearest printed card is Thundermane Dragon ("…it gains haste until end of
+    // turn.").
+    let host_bound =
+        "if you cast a creature spell this way, it gains haste for as long as ~ remains on the battlefield.";
+    // Reach guard (a): the identical sentence ending "until end of turn." parses.
+    assert_eq!(
+        parse_cast_this_way_gains_rider(
+            "if you cast a creature spell this way, it gains haste until end of turn."
+        )
+        .map(|(_, rider)| rider.duration),
+        Some(Some(Box::new(Duration::UntilEndOfTurn))),
+        "reach guard: the until-end-of-turn twin of the host-bound sentence parses"
+    );
+    // Reach guard (b): the duration authority DOES read the host-bound tail, so
+    // the decline below is the duration gate's, not the body grammar's.
+    assert_eq!(
+        strip_trailing_duration("haste for as long as ~ remains on the battlefield."),
+        ("haste", Some(Duration::WhileHostOnBattlefield)),
+        "reach guard: the host-bound duration is recognized at the tail"
+    );
+    assert!(
+        parse_cast_this_way_gains_rider(host_bound).is_none(),
+        "a host-bound stated duration must decline the rider"
+    );
+    // Hostile siblings: other host/source-bound tails decline at the same gate.
+    for text in [
+        "if you cast a creature spell this way, it gains haste until ~ leaves the battlefield.",
+        "if you cast a creature spell this way, it gains haste for as long as you control ~.",
+    ] {
+        assert!(
+            parse_cast_this_way_gains_rider(text).is_none(),
+            "a host/source-bound stated duration must decline for {text:?}"
+        );
+    }
     // Negative — an unclassifiable bare body. Paired with the keyword positive.
     assert!(
         try_parse_cast_this_way_gains_rider(
@@ -65746,8 +66570,9 @@ fn cast_this_way_gains_rider_consumed_len_requires_a_complete_clause() {
 #[test]
 fn gains_rider_body_span_is_text_relative_with_trailing_whitespace() {
     let text = "it gains haste and \"granted\". leftover \n";
-    let (remainder, modifications) = try_parse_cast_this_way_gains_rider_body(text)
+    let (remainder, modifications, duration) = try_parse_cast_this_way_gains_rider_body(text)
         .expect("the partial body must still classify its consumed span");
+    assert_eq!(duration, None, "the body states no duration");
     assert_eq!(
         remainder, " leftover \n",
         "the remainder must be a suffix of the original text"
@@ -65978,14 +66803,14 @@ fn unclassifiable_gains_rider_stays_unimplemented() {
     );
 }
 
-/// CR 611.2a (row 3.6): Alaundo the Seer's duration-bound rider is declined, so
-/// no gains-modifications carrier is carved out of its base representation. The
-/// direct recognizer declines the duration-bound sentence (discriminator), and
-/// the card's quoted ability remains represented as an honest `Unimplemented`
-/// clause at this head (reach guard) — the rider must never be half-claimed as
-/// a permanent grant.
+/// CR 611.2a (row 3.6): Alaundo the Seer's duration-bound rider sits inside its
+/// quoted granted trigger, whose intervening-if head stays an honest
+/// `Unimplemented` clause (reach guard), so no gains-modifications carrier is
+/// carved out of its base representation. The block is upstream of the rider
+/// recognizer: the recognizer itself now reads the same sentence with its
+/// carried duration (CR 611.2a), documented by the discriminator below.
 #[test]
-fn alaundo_duration_bound_rider_is_not_claimed() {
+fn alaundo_rider_stays_inside_unimplemented_trigger() {
     const ALAUNDO: &str = "{T}: Draw a card, then exile a card from your hand and put a number of time counters on it equal to its mana value. It gains \"When the last time counter is removed from this card, if it's exiled, you may cast it without paying its mana cost. If you cast a creature spell this way, it gains haste until end of turn.\" Then remove a time counter from each other card you own in exile.";
     let parsed = parse_oracle_text(
         ALAUNDO,
@@ -66018,23 +66843,26 @@ fn alaundo_duration_bound_rider_is_not_claimed() {
             .map(|node| format!("{:?}", node.effect))
             .collect::<Vec<_>>()
     );
-    // Discriminator: the recognizer itself declines the duration-bound body
-    // rather than lowering it to a permanent grant.
-    assert!(
-        try_parse_cast_this_way_gains_rider(
+    // Discriminator: the recognizer itself accepts the sentence with its
+    // stated duration, so the negative above holds because the quoted trigger
+    // never reaches the recognizer — not because the recognizer declines.
+    assert_eq!(
+        parse_cast_this_way_gains_rider(
             "if you cast a creature spell this way, it gains haste until end of turn"
         )
-        .is_none(),
-        "the duration-bound rider sentence must decline at the recognizer"
+        .map(|(_, rider)| rider.duration),
+        Some(Some(Box::new(Duration::UntilEndOfTurn))),
+        "the recognizer must carry the rider's stated duration"
     );
 }
 
-/// CR 611.2a (row 3.7): Thundermane Dragon's rider sentence is consumed by the
-/// static route (`TopOfLibraryCastPermission`) and never reaches the effect-path
-/// recognizer; the card keeps only its two statics and no gains rider carrier.
-/// The direct recognizer declines the duration-bound body as well.
+/// CR 611.3d + CR 400.7b (row 3.7): Thundermane Dragon's rider sentence is
+/// consumed by the static route and carried on the
+/// `TopOfLibraryCastPermission` itself — modifications, printed quality and
+/// stated duration — never as an effect-path gains rider carrier. The
+/// duration-swallow warning clears because the duration is represented.
 #[test]
-fn thundermane_static_route_rider_is_not_claimed() {
+fn thundermane_static_route_carries_duration_rider() {
     const THUNDERMANE: &str = "Flying\nYou may look at the top card of your library any time.\nYou may cast creature spells with power 4 or greater from the top of your library. If you cast a creature spell this way, it gains haste until end of turn.";
     let parsed = parse_oracle_text(
         THUNDERMANE,
@@ -66043,17 +66871,67 @@ fn thundermane_static_route_rider_is_not_claimed() {
         &["Creature".to_string()],
         &["Dragon".to_string()],
     );
+    // The rider rides the static, never an effect-path carrier — paired with
+    // the static's rider being present below.
     assert!(
         !has_gains_rider_carrier(&parsed),
-        "the static-route rider must not be claimed by the gains rider"
+        "the static-route rider must not be claimed by the effect-path carrier"
     );
+    let permission = parsed
+        .statics
+        .iter()
+        .find(|stat| matches!(stat.mode, StaticMode::TopOfLibraryCastPermission { .. }))
+        .unwrap_or_else(|| {
+            panic!(
+                "reach guard: the cast-permission static must parse, got {:?}",
+                parsed.statics
+            )
+        });
+    let StaticMode::TopOfLibraryCastPermission {
+        play_mode,
+        alt_cost,
+        enters_modifications,
+        ..
+    } = &permission.mode
+    else {
+        unreachable!("matched above");
+    };
+    assert_eq!(*play_mode, CardPlayMode::Cast);
+    assert_eq!(*alt_cost, None, "Thundermane's rider is not a cost");
+    // Reach guard: the permission filter (creature, power 4 or greater) is
+    // unchanged by the rider — identical to the rider-free permission sentence.
+    let rider_free = parse_oracle_text(
+        "You may cast creature spells with power 4 or greater from the top of your library.",
+        "Thundermane Dragon",
+        &[],
+        &["Creature".to_string()],
+        &["Dragon".to_string()],
+    );
+    let rider_free_affected = rider_free
+        .statics
+        .iter()
+        .find(|stat| matches!(stat.mode, StaticMode::TopOfLibraryCastPermission { .. }))
+        .and_then(|stat| stat.affected.clone());
     assert!(
-        parsed
-            .statics
-            .iter()
-            .any(|stat| matches!(stat.mode, StaticMode::TopOfLibraryCastPermission { .. })),
-        "reach guard: the cast-permission static must parse, got {:?}",
-        parsed.statics
+        rider_free_affected.is_some(),
+        "reach guard: the rider-free permission must carry a filter"
+    );
+    assert_eq!(
+        permission.affected, rider_free_affected,
+        "the rider must not change the permission filter"
+    );
+    assert_eq!(
+        *enters_modifications,
+        crate::types::ability::PendingEntersModifications {
+            modifications: vec![ContinuousModification::AddKeyword {
+                keyword: Keyword::Haste
+            }],
+            cast_filter: Some(TargetFilter::Typed(
+                TypedFilter::default().with_type(TypeFilter::Creature)
+            )),
+            duration: Some(Box::new(Duration::UntilEndOfTurn)),
+        },
+        "the static must carry the gains rider with its stated duration"
     );
     assert!(
         parsed
@@ -66063,11 +66941,15 @@ fn thundermane_static_route_rider_is_not_claimed() {
         "the look-at-top static must remain"
     );
     assert!(
-        try_parse_cast_this_way_gains_rider(
-            "if you cast a creature spell this way, it gains haste until end of turn"
-        )
-        .is_none(),
-        "the duration-bound body must decline even if the static route ever fed it here"
+        !parsed.parse_warnings.iter().any(|warning| matches!(
+            warning,
+            crate::parser::oracle_ir::diagnostic::OracleDiagnostic::SwallowedClause {
+                detector,
+                ..
+            } if detector == "Duration_UntilEndOfTurn"
+        )),
+        "the represented duration must clear the duration-swallow warning, got {:?}",
+        parsed.parse_warnings
     );
 }
 
@@ -91783,6 +92665,7 @@ fn sentence_two_broadcast_and_player_subjects_stay_declined_while_anaphoric_clai
             champions_trigger.unless_pay,
             Some(UnlessPayModifier {
                 cost: AbilityCost::ManaDynamic {
+                    printed: None,
                     quantity: QuantityExpr::Ref {
                         qty: QuantityRef::HandSize {
                             player: PlayerScope::ScopedPlayer,
@@ -115789,8 +116672,15 @@ fn each_of_them_binding_preserves_adjacent_target_shapes() {
 
 #[test]
 fn each_player_chosen_graveyard_group_binds_its_mover() {
+    let oracle = "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nFor each player, choose up to one target creature card in that player's graveyard. Put those cards onto the battlefield under your control. They're Zombies in addition to their other types.";
+    for oracle in [oracle.to_owned(), oracle.replace("They're", "They’re")] {
+        assert_afterlife_mover_and_rider(&oracle);
+    }
+}
+
+fn assert_afterlife_mover_and_rider(oracle: &str) {
     let parsed = parse_oracle_text(
-        "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nFor each player, choose up to one target creature card in that player's graveyard. Put those cards onto the battlefield under your control. They're Zombies in addition to their other types.",
+        oracle,
         "Afterlife from the Loam",
         &[],
         &["Sorcery".to_string()],
@@ -115818,10 +116708,146 @@ fn each_player_chosen_graveyard_group_binds_its_mover() {
         ),
         "{mover:#?}"
     );
-    assert!(matches!(
-        mover.sub_ability.as_deref().expect("Zombie rider").effect.as_ref(),
-        Effect::Unimplemented { name, .. } if name == "unrecognized_clause_head"
-    ));
+    assert_plural_entry_rider(
+        mover,
+        &ContinuousModification::AddSubtype {
+            subtype: "Zombie".into(),
+        },
+    );
+}
+
+fn assert_plural_entry_rider(mover: &AbilityDefinition, modification: &ContinuousModification) {
+    assert!(mover.forward_result, "{mover:#?}");
+    let rider = mover
+        .sub_ability
+        .as_deref()
+        .expect("move has an entry rider");
+    assert_eq!(rider.reads_chosen_group, None);
+    assert_eq!(
+        rider.entry_onset,
+        crate::types::ability::ContinuousEffectOnset::WithEntry
+    );
+    assert_eq!(rider.duration, Some(Duration::Permanent));
+    let Effect::GenericEffect {
+        static_abilities,
+        target: None,
+        duration: Some(Duration::Permanent),
+        ..
+    } = rider.effect.as_ref()
+    else {
+        panic!("expected a permanent untargeted static grant, got {rider:#?}");
+    };
+    let [grant] = static_abilities.as_slice() else {
+        panic!("expected one entry grant, got {static_abilities:#?}");
+    };
+    assert_eq!(grant.affected, Some(TargetFilter::ParentTarget));
+    assert_eq!(grant.modifications, std::slice::from_ref(modification));
+}
+
+#[test]
+fn war_in_heaven_chapter_three_forwards_arrivals_to_plural_entry_rider() {
+    let oracle = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — You draw three cards and you lose 3 life.\nII — Mill three cards.\nIII — Choose up to three target creature cards with total mana value 8 or less in your graveyard. Return each of them to the battlefield with a necrodermis counter on it. They're artifacts in addition to their other types.";
+    for oracle in [oracle.to_owned(), oracle.replace("They're", "They’re")] {
+        let parsed = parse_oracle_text(
+            &oracle,
+            "The War in Heaven",
+            &[],
+            &["Enchantment".into()],
+            &["Saga".into()],
+        );
+        let chapter = parsed
+            .triggers
+            .iter()
+            .find(|trigger| trigger.saga_chapter == Some(3))
+            .and_then(|trigger| trigger.execute.as_deref())
+            .expect("chapter III ability");
+        let mover = std::iter::successors(Some(chapter), |node| node.sub_ability.as_deref())
+            .find(|node| {
+                matches!(
+                    *node.effect,
+                    Effect::ChangeZoneAll {
+                        destination: Zone::Battlefield,
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    }
+                )
+            })
+            .unwrap_or_else(|| panic!("missing battlefield move in {chapter:#?}"));
+        assert_plural_entry_rider(
+            mover,
+            &ContinuousModification::AddType {
+                core_type: CoreType::Artifact,
+            },
+        );
+    }
+}
+
+#[test]
+fn summon_the_pack_rider_parses_while_the_booster_instruction_stays_unsupported() {
+    let oracle = "Open a sealed Magic booster pack, reveal the cards, and put all creature cards revealed this way onto the battlefield under your control. They're Zombies in addition to their other types. (Remove those cards from your deck before beginning a new game.)";
+    for oracle in [oracle.to_owned(), oracle.replace("They're", "They’re")] {
+        let parsed = parse_card(&oracle, "Summon the Pack", &[], &["Sorcery"]);
+        let nodes: Vec<_> = std::iter::successors(Some(&parsed.abilities[0]), |node| {
+            node.sub_ability.as_deref()
+        })
+        .collect();
+        assert!(
+            nodes
+                .iter()
+                .any(|node| matches!(*node.effect, Effect::Unimplemented { .. })),
+            "the booster instruction has no implementation: {nodes:#?}"
+        );
+        let mover = nodes
+            .iter()
+            .find(|node| {
+                matches!(
+                    *node.effect,
+                    Effect::ChangeZoneAll {
+                        destination: Zone::Battlefield,
+                        ..
+                    }
+                )
+            })
+            .unwrap_or_else(|| panic!("missing battlefield move in {nodes:#?}"));
+        assert_plural_entry_rider(
+            mover,
+            &ContinuousModification::AddSubtype {
+                subtype: "Zombie".into(),
+            },
+        );
+    }
+}
+
+// Synthetic grammar controls: no printed card has these wordings. The move is
+// Grimoire of the Dead's, whose rider is "They're black Zombies in addition to
+// their other colors and types."
+#[test]
+fn plural_entry_rider_declines_without_a_move_or_the_additive_tail() {
+    for rider in [
+        "They're Zombies in addition to their other types.",
+        "They’re Zombies in addition to their other types.",
+    ] {
+        let unbound = parse_card(rider, "Grimoire of the Dead", &[], &["Sorcery"]);
+        assert!(matches!(
+            *unbound.abilities[0].effect,
+            Effect::Unimplemented { .. }
+        ));
+    }
+
+    let mover_text =
+        "Put all creature cards from all graveyards onto the battlefield under your control.";
+    for rider in [
+        "They're Zombies.",
+        "They're a Zombie in addition to their other types.",
+    ] {
+        let oracle = format!("{mover_text} {rider}");
+        let parsed = parse_card(&oracle, "Grimoire of the Dead", &[], &["Sorcery"]);
+        let rider = parsed.abilities[0]
+            .sub_ability
+            .as_deref()
+            .expect("the rejected rider remains visible");
+        assert!(matches!(*rider.effect, Effect::Unimplemented { .. }));
+    }
 }
 
 #[test]
@@ -115843,10 +116869,133 @@ When this creature enters, for each player, choose up to one other target artifa
         .as_deref()
         .expect("modify chosen permanents");
     assert_eq!(rider.reads_chosen_group, Some(group));
-    assert!(
-        matches!(*rider.effect, Effect::GenericEffect { .. }),
-        "{rider:#?}"
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = rider.effect.as_ref()
+    else {
+        panic!("expected a continuous rider, got {rider:#?}");
+    };
+    assert!(static_abilities[0].modifications.windows(3).any(|mods| {
+        matches!(
+            mods,
+            [
+                ContinuousModification::SetCardTypes { core_types },
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Artifact
+                },
+                ContinuousModification::AddSubtype { subtype },
+            ] if core_types == &[CoreType::Artifact] && subtype == "Treasure"
+        )
+    }));
+}
+
+#[test]
+fn domesticated_watercourse_becomes_equipment_artifact_until_end_of_turn() {
+    let parsed = parse_card(
+        "Domesticated Watercourse enters tapped.\n\
+         {T}: Add {U} or {B}.\n\
+         {U}{B}: Until end of turn, Domesticated Watercourse becomes an Equipment artifact with equip {2}.\n\
+         Whenever equipped creature deals combat damage to a player, draw a card.",
+        "Domesticated Watercourse",
+        &[],
+        &["Land"],
     );
+    assert!(
+        parsed.abilities.iter().any(|ability| {
+            ability.kind == AbilityKind::Activated
+                && matches!(
+                    ability.effect.as_ref(),
+                    Effect::GenericEffect {
+                        static_abilities,
+                        duration: Some(Duration::UntilEndOfTurn),
+                        ..
+                    } if static_abilities.iter().any(|definition| {
+                        definition.affected == Some(TargetFilter::SelfRef)
+                            && definition.modifications.windows(3).any(|mods| matches!(
+                                mods,
+                                [
+                                    ContinuousModification::SetCardTypes { core_types },
+                                    ContinuousModification::RemoveAllSubtypes {
+                                        set: SubtypeSet::Artifact
+                                    },
+                                    ContinuousModification::AddSubtype { subtype },
+                                ] if core_types == &[CoreType::Artifact] && subtype == "Equipment"
+                            ))
+                    })
+                )
+        }),
+        "{parsed:#?}"
+    );
+}
+
+#[test]
+fn captain_rex_nebula_replaces_target_card_types_and_preserves_crash_land_gap() {
+    let parsed = parse_card(
+        r#"At the beginning of combat on your turn, choose target nonland permanent you control. Until end of turn, it becomes a Vehicle artifact with base power and toughness each equal to its mana value, and it gains crew 2 and "Crash Land — Whenever this Vehicle deals damage, roll a six-sided die. If the result is equal to this Vehicle's mana value, sacrifice this Vehicle, then it deals that much damage to any target.""#,
+        "Captain Rex Nebula",
+        &[],
+        &["Legendary", "Creature"],
+    );
+    let choose = parsed.triggers[0]
+        .execute
+        .as_deref()
+        .expect("combat trigger");
+    assert!(matches!(choose.effect.as_ref(), Effect::TargetOnly { .. }));
+    let rider = choose.sub_ability.as_deref().expect("Vehicle rider");
+    let Effect::GenericEffect {
+        static_abilities,
+        target: Some(TargetFilter::ParentTarget),
+        duration: Some(Duration::UntilEndOfTurn),
+        ..
+    } = rider.effect.as_ref()
+    else {
+        panic!("expected targeted Vehicle rider, got {rider:#?}");
+    };
+    let modifications = &static_abilities[0].modifications;
+    assert!(modifications.windows(3).any(|mods| matches!(
+        mods,
+        [
+            ContinuousModification::SetCardTypes { core_types },
+            ContinuousModification::RemoveAllSubtypes {
+                set: SubtypeSet::Artifact
+            },
+            ContinuousModification::AddSubtype { subtype },
+        ] if core_types == &[CoreType::Artifact] && subtype == "Vehicle"
+    )));
+    assert!(modifications.iter().any(|modification| {
+        matches!(
+            modification,
+            ContinuousModification::GrantAbility { definition }
+                if matches!(
+                    definition.effect.as_ref(),
+                    Effect::Unimplemented { name, description: Some(description) }
+                        if name == "unrecognized_clause_head"
+                            && description == "Crash Land — Whenever ~ deals damage"
+                )
+        )
+    }));
+}
+
+#[test]
+fn argent_mutation_adds_artifact_to_existing_card_types() {
+    let parsed = parse_card(
+        "Target permanent becomes an artifact in addition to its other types until end of turn.\nDraw a card.",
+        "Argent Mutation",
+        &[],
+        &["Instant"],
+    );
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = parsed.abilities[0].effect.as_ref()
+    else {
+        panic!("expected the type grant, got {parsed:#?}");
+    };
+    assert!(matches!(
+        static_abilities[0].modifications.as_slice(),
+        [ContinuousModification::AddType {
+            core_type: CoreType::Artifact
+        }]
+    ));
 }
 
 /// CR 701.23a + CR 701.23e + CR 701.20a + CR 701.20b: a search that only
