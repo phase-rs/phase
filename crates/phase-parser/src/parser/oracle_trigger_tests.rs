@@ -51526,3 +51526,81 @@ fn cz309_death_phrase_and_parsed_departure_agree_on_pure_death_heads() {
         assert_eq!(battlefield_to_graveyard_pair(&definition), phrase, "{head}");
     }
 }
+
+#[test]
+fn intervening_kicker_etb_payment_grammar() {
+    let blue = ManaCost::Cost {
+        generic: 2,
+        shards: vec![ManaCostShard::Blue],
+    };
+    for (clause, source, minimum, cost) in [
+        (
+            "if he was kicked",
+            AdditionalCostPaymentSource::Kicker,
+            1,
+            None,
+        ),
+        (
+            "if she was kicked",
+            AdditionalCostPaymentSource::Kicker,
+            1,
+            None,
+        ),
+        (
+            "if they were kicked twice",
+            AdditionalCostPaymentSource::Kicker,
+            2,
+            None,
+        ),
+        (
+            "if it was kicked with its {2}{U} kicker",
+            AdditionalCostPaymentSource::Kicker,
+            1,
+            Some(blue),
+        ),
+        (
+            "if ~ was bargained",
+            AdditionalCostPaymentSource::NonKicker,
+            1,
+            None,
+        ),
+    ] {
+        let text = format!("{clause}, draw a card. You gain 1 life.");
+        let parsed = extract_if_condition_with_card_name(
+            &text,
+            "Test",
+            Some(&TargetFilter::SelfRef),
+            None,
+            true,
+            None,
+        );
+        assert_eq!(parsed.text, "draw a card. You gain 1 life");
+        assert_eq!(
+            parsed.condition,
+            Some(TriggerCondition::AdditionalCostPaid {
+                source,
+                origin: (source == AdditionalCostPaymentSource::NonKicker)
+                    .then_some(AdditionalCostOrigin::Bargain),
+                origin_ordinal: None,
+                variant: None,
+                kicker_cost: cost,
+                min_count: minimum,
+            })
+        );
+    }
+    for clause in [
+        "if they was kicked,",
+        "if another creature was kicked,",
+        "if it was kicked twice more,",
+        "if it was kicked twice",
+        "if it was kicked with its {2}{XX} kicker,",
+        "draw a card, then if it was kicked,",
+        "draw a card. If it was kicked,",
+    ] {
+        assert!(
+            parse_additional_cost_intervening_if(clause, true).is_err(),
+            "{clause}"
+        );
+    }
+    assert!(parse_additional_cost_intervening_if("if he was kicked,", false).is_err());
+}
