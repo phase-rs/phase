@@ -731,14 +731,39 @@ fn declaration_offerable_with_payment_root(
             usize::MAX,
             &|objects| {
                 let reservation = super::casting::PaymentReservation { life: 0, objects };
-                super::casting::reserved_assignment_payable(
-                    probe,
-                    player,
-                    pending.object_id,
-                    &total,
-                    &reservation,
-                ) || super::casting::reserved_payment_state(probe, player, &reservation)
-                    .is_some_and(|held| other_mana(&held))
+                let Some(mut held) =
+                    super::casting::reserved_payment_state(probe, player, &reservation)
+                else {
+                    return super::casting::reserved_assignment_payable(
+                        probe,
+                        player,
+                        pending.object_id,
+                        &total,
+                        &reservation,
+                    );
+                };
+                // CR 601.2g + CR 601.2h: a mana ability may tap a creature
+                // reserved for sacrifice, but must leave it available to pay.
+                let mut root = pending.clone();
+                root.deferred_sacrificed_permanents
+                    .extend(objects.iter().map(|&(object_id, _)| {
+                        DeferredSpellSacrifice::Selected {
+                            object_id,
+                            filter: TargetFilter::SpecificObject { id: object_id },
+                            instance: None,
+                            payment_start: None,
+                        }
+                    }));
+                with_payment_root(&mut held, Some(&root), |held| {
+                    super::casting::can_feasibly_pay_mana_cost_with_options(
+                        held,
+                        player,
+                        Some(pending.object_id),
+                        &total,
+                        super::casting::PausedManaPayment::Unresumable,
+                        super::mana_sources::CapacityUse::ReservedOffer,
+                    ) || other_mana(held)
+                })
             },
         )
         .unwrap_or(false)

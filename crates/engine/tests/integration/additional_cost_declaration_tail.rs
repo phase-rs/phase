@@ -4404,6 +4404,7 @@ fn asmo_after_discard_can_be_paid_with_skirge_familiar_in_the_mana_window() {
 mod printed_additional_cost {
     use super::*;
     use engine::types::ability::{AbilityCost, AdditionalCost, AdditionalCostOrigin};
+    use engine::types::game_state::{ManaChoice, PayCostKind};
     use engine::types::keywords::Keyword;
 
     const EATEN: &str = "As an additional cost to cast this spell, sacrifice a creature or pay {3}{B}.\nExile target creature or planeswalker.";
@@ -4533,6 +4534,145 @@ mod printed_additional_cost {
             }
             assert_eq!(zone(&r, opponent), Zone::Battlefield);
         }
+    }
+
+    #[test]
+    fn morkrut_and_food_chain_require_distinct_creatures() {
+        for count in 0..=2 {
+            let mut s = board();
+            let spell = morkrut(&mut s);
+            let chain = s.add_enchantment_from_oracle(P0, "Food Chain",
+                "Exile a creature you control: Add X mana of any one color, where X is 1 plus the exiled creature's mana value. Spend this mana only to cast creature spells.")
+                .with_mana_cost(cost(2, &[ManaCostShard::Green]))
+                .with_color(vec![ManaColor::Green])
+                .id();
+            let memnites: Vec<_> = (0..count)
+                .map(|_| {
+                    s.add_creature(P0, "Memnite", 1, 1)
+                        .as_artifact_creature()
+                        .with_subtypes(vec!["Construct"])
+                        .with_mana_cost(cost(0, &[]))
+                        .id()
+                })
+                .collect();
+            s.with_mana_pool(P0, mana(&[(ManaType::Black, 4)]));
+            let mut r = s.build();
+            assert_eq!(offered(&r, spell), count == 2, "{count} Memnites");
+            let result = r.act(manual_spell_action(&r, spell));
+            let [reserved, exiled] = memnites.as_slice() else {
+                assert!(matches!(
+                    result,
+                    Err(engine::game::engine::EngineError::ActionNotAllowed(_))
+                ));
+                assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+                assert!(r.state().pending_cast.is_none());
+                assert!(r.state().stack.is_empty());
+                assert_eq!(zone(&r, spell), Zone::Hand);
+                assert_eq!(pool(&r), 4);
+                assert_eq!(
+                    r.state().players[0].mana_pool.count_color(ManaType::Black),
+                    4
+                );
+                for id in memnites.iter().chain([&chain]) {
+                    assert_eq!(zone(&r, *id), Zone::Battlefield);
+                    assert!(!r.state().objects[id].tapped);
+                }
+                continue;
+            };
+            result.unwrap();
+            assert!(matches!(&r.state().waiting_for, WaitingFor::PayCost {
+                player: P0, kind: PayCostKind::Sacrifice, choices, count: 1, ..
+            } if choices.len() == 2 && memnites.iter().all(|id| choices.contains(id))));
+            r.act(GameAction::SelectCards {
+                cards: vec![*reserved],
+            })
+            .unwrap();
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ));
+            assert!(memnites.iter().all(|id| zone(&r, *id) == Zone::Battlefield));
+            r.act(GameAction::ActivateAbility {
+                source_id: chain,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+            assert!(matches!(&r.state().waiting_for, WaitingFor::PayCost {
+                player: P0, kind: PayCostKind::ExileFromManaZone { zone: Zone::Battlefield },
+                choices, count: 1, ..
+            } if choices.as_slice() == [*exiled]));
+            r.act(GameAction::SelectCards {
+                cards: vec![*exiled],
+            })
+            .unwrap();
+            r.act(GameAction::ChooseManaColor {
+                choice: ManaChoice::SingleColor(ManaType::Black),
+                count: 1,
+            })
+            .unwrap();
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ));
+            assert_eq!(zone(&r, *reserved), Zone::Battlefield);
+            assert_eq!(zone(&r, *exiled), Zone::Exile);
+            r.act(GameAction::PassPriority).unwrap();
+            assert_eq!(zone(&r, spell), Zone::Stack);
+            assert_eq!(zone(&r, *reserved), Zone::Graveyard);
+            assert_eq!(zone(&r, *exiled), Zone::Exile);
+            assert_eq!(pool(&r), 0);
+            finish(&mut r);
+            assert_eq!(zone(&r, spell), Zone::Battlefield);
+        }
+    }
+
+    fn manual_spell_action(r: &GameRunner, spell: ObjectId) -> GameAction {
+        GameAction::CastSpell {
+            object_id: spell,
+            card_id: r.state().objects[&spell].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        }
+    }
+
+    #[test]
+    fn morkrut_can_tap_its_reserved_creature_for_mana() {
+        let mut s = board();
+        let spell = morkrut(&mut s);
+        let elf = s
+            .add_creature_from_oracle(P0, "Llanowar Elves", 1, 1, "{T}: Add {G}.")
+            .with_mana_cost(cost(0, &[ManaCostShard::Green]))
+            .with_color(vec![ManaColor::Green])
+            .with_subtypes(vec!["Elf", "Druid"])
+            .id();
+        s.with_mana_pool(P0, mana(&[(ManaType::Black, 4)]));
+        let mut r = s.build();
+        assert!(offered(&r, spell));
+        r.act(manual_spell_action(&r, spell)).unwrap();
+        r.act(GameAction::SelectCards { cards: vec![elf] }).unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ManaPayment { player: P0, .. }
+        ));
+        r.act(GameAction::ActivateAbility {
+            source_id: elf,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+        assert!(r.state().objects[&elf].tapped);
+        assert_eq!(zone(&r, elf), Zone::Battlefield);
+        assert_eq!(
+            r.state().players[0].mana_pool.count_color(ManaType::Green),
+            1
+        );
+        r.act(GameAction::PassPriority).unwrap();
+        assert_eq!(zone(&r, spell), Zone::Stack);
+        assert_eq!(zone(&r, elf), Zone::Graveyard);
+        assert_eq!(pool(&r), 0);
+        finish(&mut r);
+        assert_eq!(zone(&r, spell), Zone::Battlefield);
     }
 
     #[test]
