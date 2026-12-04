@@ -253,30 +253,6 @@ fn prowl_draws_for_the_owner_playing_its_card() {
 }
 
 #[test]
-fn prowl_observes_a_linked_cast_authorized_by_another_source() {
-    let mut board = prowl_board();
-    let sailor = board
-        .runner
-        .state_mut()
-        .objects
-        .get_mut(&board.sailors[0])
-        .unwrap();
-    assert_eq!(sailor.casting_permissions.len(), 1);
-    let CastingPermission::PlayFromExile { source_id, .. } = &mut sailor.casting_permissions[0]
-    else {
-        panic!("Prowl grants a play permission");
-    };
-    assert_eq!(*source_id, Some(board.prowl));
-    // Model an independently granted permission as the only authorization.
-    // The printed attack supplied the linked exile, which remains intact.
-    *source_id = Some(board.islands[0]);
-    cast_first_sailor(&mut board);
-    assert_eq!(payoffs(&board.runner, board.prowl), 1);
-    board.runner.resolve_top();
-    assert!(board.runner.state().objects[&board.prowl].transformed);
-}
-
-#[test]
 fn prowl_back_face_does_not_observe_its_remaining_exiled_card() {
     let mut board = prowl_board();
     exile_second_sailor(&mut board);
@@ -402,4 +378,53 @@ fn visionary_transforms_before_its_linked_spell_resolves() {
     runner.resolve_top();
     assert!(runner.state().objects[&visionary].transformed);
     assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+}
+
+#[test]
+fn visionary_observes_a_linked_card_cast_under_its_own_permission() {
+    let db = shared_card_db().expect("integration fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let visionary = scenario.add_real_card(P0, VISIONARY, Zone::Battlefield, oracle_fixture());
+    let scourge = scenario.add_real_card(P0, "Eternal Scourge", Zone::Library, db);
+    scenario.add_real_card(P0, "Mountain", Zone::Library, db);
+    scenario.add_real_card(P1, "Mountain", Zone::Library, db);
+    let mountains: [_; 3] =
+        std::array::from_fn(|_| scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db));
+    let mut runner = scenario.build();
+    let turn = runner.state().turn_number;
+    visionary_exile(&mut runner, visionary, scourge);
+    assert!(runner.state().objects[&scourge]
+        .casting_permissions
+        .iter()
+        .any(|permission| matches!(permission,
+            CastingPermission::PlayFromExile { source_id: Some(source), granted_to, .. }
+                if *source == visionary && *granted_to == P0
+        )));
+
+    // CR 514.2: Visionary's "this turn" permission ends during cleanup.
+    for player in [P1, P0] {
+        runner.advance_to_end_step();
+        assert_eq!(runner.state().phase, Phase::End);
+        runner.advance_to_phase(Phase::PreCombatMain);
+        assert_eq!(runner.state().phase, Phase::PreCombatMain);
+        assert_eq!(runner.state().active_player, player);
+        priority(&runner, player);
+    }
+    assert_eq!(runner.state().turn_number, turn + 2);
+    linked_supplier(&runner, visionary, scourge);
+    assert!(!runner.state().objects[&scourge]
+        .casting_permissions
+        .iter()
+        .any(|permission| matches!(permission, CastingPermission::PlayFromExile { .. })));
+    assert!(!runner.state().objects[&visionary].transformed);
+
+    for mountain in mountains {
+        tap_land(&mut runner, mountain);
+    }
+    cast(&mut runner, scourge, vec![]);
+    assert_eq!(payoffs(&runner, visionary), 1);
+    runner.resolve_top();
+    assert!(runner.state().objects[&visionary].transformed);
+    assert_eq!(runner.state().objects[&scourge].zone, Zone::Stack);
 }
