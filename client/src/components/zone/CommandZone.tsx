@@ -1,4 +1,5 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
+import { AbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -256,6 +257,11 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
           : undefined
       }
     >
+      <AbilityChoiceRing
+        objectId={activeMember?.id}
+        coveredIds={group.members.map((member) => member.id)}
+        radiusClass="rounded-[6px]"
+      />
       {/* No-delay custom hover tooltip — the chip is too small to show "where
           it came from" and "what it does" inline. A tap on an activatable chip
           activates it, so only an inert chip opens its tooltip on a tap. */}
