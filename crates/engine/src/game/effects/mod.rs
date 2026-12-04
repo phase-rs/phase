@@ -2628,6 +2628,9 @@ pub(crate) fn resume_resolution_frames(state: &mut GameState, events: &mut Vec<G
     let entry_position = state.resolution_stack.position();
 
     match frame {
+        ResolutionFrame::UnlessCompletion(_) => {
+            super::stack::settle_answered_unless_reports(state, events)
+        }
         ResolutionFrame::AbilityContinuation(_) | ResolutionFrame::ChangeZone(_) => {
             drain_pending_continuation(state, events)
         }
@@ -7209,7 +7212,47 @@ fn change_zone_forwards_chosen_attach_host(sub: &ResolvedAbility) -> bool {
         )
 }
 
+/// CR 608.2c + CR 608.2d: these prompts carry an instruction's outstanding
+/// choice themselves. Even the last instruction, with no continuation to
+/// resume, is unfinished until its answer has been applied.
+pub(super) fn waits_for_instruction_choice(waiting_for: &WaitingFor) -> bool {
+    use crate::types::game_state::{CollectEvidenceResume, CostResume, ManaChoiceContext};
+
+    match waiting_for {
+        WaitingFor::CollectEvidenceChoice { resume, .. } => matches!(
+            resume.as_ref(),
+            CollectEvidenceResume::Effect { .. } | CollectEvidenceResume::Resolution { .. }
+        ),
+        WaitingFor::ChooseManaColor {
+            context: ManaChoiceContext::ResolvingEffect(_),
+            ..
+        }
+        | WaitingFor::PayCost {
+            resume: CostResume::Resolution | CostResume::TeamTapPayment { .. },
+            ..
+        }
+        | WaitingFor::PairChoice { .. }
+        // CR 608.2c: the "if you win" rider reads the result after the contest settles.
+        | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::TimeTravelChoice { .. }
+        | WaitingFor::ChooseObjectsSelection { .. }
+        | WaitingFor::ExploreChoice { .. }
+        | WaitingFor::DistributeAmong { .. }
+        | WaitingFor::MoveCountersDistribution { .. }
+        // CR 608.2c + CR 608.2h: Tetravus's token creation reads the answered removal count.
+        | WaitingFor::RemoveCountersChoice { .. }
+        | WaitingFor::RetargetChoice { .. }
+        | WaitingFor::ReturnAsAuraTarget { .. }
+        // CR 608.2c: token creation still needs its host, then any entry replacement choices.
+        | WaitingFor::ChooseTokenHost { .. } => true,
+        _ => false,
+    }
+}
+
 fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
+    if waits_for_instruction_choice(waiting_for) {
+        return true;
+    }
     matches!(
         waiting_for,
         WaitingFor::MeldPairChoice { .. }
@@ -7268,7 +7311,6 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::OptionalEffectChoice { .. }
             | WaitingFor::UnlessPayment { .. }
             | WaitingFor::UnlessPaymentChooseCost { .. }
-            | WaitingFor::PairChoice { .. }
             | WaitingFor::OpponentMayChoice { .. }
             | WaitingFor::TributeChoice { .. }
             | WaitingFor::CastOffer {
@@ -7293,26 +7335,11 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
                 kind: CastOfferKind::FreeCastWindow { .. },
                 ..
             }
-            // CR 608.2c: a contest's "if you win" rider must read the settled
-            // result, so every later instruction waits in the continuation until the
-            // host drives the contest to a terminal state (`game::contest::settle`).
-            | WaitingFor::PhysicalContest { .. }
             | WaitingFor::TopOrBottomChoice { .. }
             | WaitingFor::ProliferateChoice { .. }
             // CR 701.54a + CR 608.2c: later instructions read the settled bearer.
             | WaitingFor::ChooseRingBearer { .. }
-            | WaitingFor::TimeTravelChoice { .. }
-            | WaitingFor::ChooseObjectsSelection { .. }
-            | WaitingFor::ExploreChoice { .. }
             | WaitingFor::CopyRetarget { .. }
-            | WaitingFor::DistributeAmong { .. }
-            | WaitingFor::MoveCountersDistribution { .. }
-            // CR 608.2c + CR 608.2h: a "remove any number of counters" prompt
-            // pauses resolution; Tetravus's chained "create that many ... tokens"
-            // sub-ability must run only after the removal count is known, so
-            // stash it as a continuation here (drained after the removal stamps
-            // `last_effect_count`).
-            | WaitingFor::RemoveCountersChoice { .. }
             | WaitingFor::PayAmountChoice { .. }
             // CR 118.12 + CR 608.2c: resolution-time costs that need object
             // selection, such as "you may tap two untapped creatures you
@@ -7321,7 +7348,6 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::PayCost { .. }
             // CR 701.59a: the evidence to exile is chosen during resolution.
             | WaitingFor::CollectEvidenceChoice { .. }
-            | WaitingFor::RetargetChoice { .. }
             | WaitingFor::ChooseFromZoneChoice { .. }
             // CR 608.2d + CR 608.2e: the controller's pick of WHICH opponent
             // will make a `ChooseFromZone` selection is itself a resolution
@@ -7333,11 +7359,6 @@ fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
             // exactly like the `ChooseFromZoneChoice` pause it precedes.
             | WaitingFor::ChooseFromZoneOpponentChooser { .. }
             | WaitingFor::ChooseOneOfBranch { .. }
-            | WaitingFor::ReturnAsAuraTarget { .. }
-            // CR 608.2c: a "one of them" host choice pauses token creation;
-            // anything chained after it must wait for the host (and any
-            // replacement work the resumed creation opens).
-            | WaitingFor::ChooseTokenHost { .. }
             | WaitingFor::ChooseManaColor { .. }
             | WaitingFor::ManifestDreadChoice { .. }
             | WaitingFor::DiscardChoice { .. }
@@ -7859,6 +7880,7 @@ fn batch_completion_matches(
             resolved_chain_matches(ability, query)
         }
         BatchCompletion::ChangeZonePopulationSettled { .. }
+        | BatchCompletion::CounterDelivery { .. }
         | BatchCompletion::DestroyEventsOnlySettled
         | BatchCompletion::StateBasedDestroyPopulationSettled { .. } => false,
         BatchCompletion::LibrarySearchDeliverySettled { resume }
@@ -8007,6 +8029,7 @@ fn frame_matches(frame: &ResolutionFrame, query: LaterInstructionQuery) -> bool 
         | ResolutionFrame::ConniveReentry(_)
         | ResolutionFrame::LifeTotalAssignment(_)
         | ResolutionFrame::SpellResolution(_)
+        | ResolutionFrame::UnlessCompletion(_)
         | ResolutionFrame::MutateMerge(_)
         | ResolutionFrame::CipherEncode(_)
         | ResolutionFrame::EntryAttackSeat(_) => false,
@@ -24238,6 +24261,17 @@ pub(crate) fn resolve_player_for_context_ref(
     ability: &ResolvedAbility,
     target_filter: &TargetFilter,
 ) -> Option<PlayerId> {
+    // CR 609.3 + CR 800.4a: the triggering event can still identify a
+    // player who left. The effect cannot act on them or choose another seat.
+    if matches!(target_filter, TargetFilter::TriggeringPlayer) {
+        if let Some(player) = state
+            .current_trigger_event
+            .as_ref()
+            .and_then(|event| crate::game::targeting::extract_player_from_event(event, state))
+        {
+            return crate::game::players::is_alive(state, player).then_some(player);
+        }
+    }
     match target_filter {
         // CR 608.2b: do not manufacture a player from event/source context
         // when the parent announcement is authoritatively empty.
@@ -33047,7 +33081,14 @@ fn resolve_chain_body(
     //   - Counter-adding effects → `CounterAdded` (CR 122.1), so "those
     //     creatures" after a mass counter instruction means the permanents that
     //     actually received counters.
-    if resolution_next_needs_tracked_set(state, ability) {
+    // CR 608.2c: a counter which parked on its victim's move owns its
+    // whole result until all physical deliveries have settled. Its first action
+    // already contains the cancellations, but the result is not yet due.
+    let counter_result_pending = matches!(
+        ability.effect,
+        Effect::Counter { .. } | Effect::CounterAll { .. }
+    ) && state.staged_population_parent.is_some();
+    if !counter_result_pending && resolution_next_needs_tracked_set(state, ability) {
         publish_tracked_set_with_damage_delivery(
             state,
             ability,
@@ -36124,7 +36165,7 @@ pub(crate) fn unless_payment_prompt(
                 WaitingFor::UnlessPayment {
                     player: payer,
                     cost: available_costs.into_iter().next().unwrap(),
-                    pending_effect: Box::new(pending),
+                    pending_effect: Box::new(pending.into()),
                     trigger_event: state.current_trigger_event.clone(),
                     effect_description: ability.description.clone(),
                     remaining: remaining_payers.to_vec(),
@@ -36135,7 +36176,7 @@ pub(crate) fn unless_payment_prompt(
                 WaitingFor::UnlessPaymentChooseCost {
                     player: payer,
                     costs: available_costs,
-                    pending_effect: Box::new(pending),
+                    pending_effect: Box::new(pending.into()),
                     trigger_event: state.current_trigger_event.clone(),
                     effect_description: ability.description.clone(),
                     remaining_choices: vec![],
@@ -36177,7 +36218,7 @@ pub(crate) fn unless_payment_prompt(
             WaitingFor::UnlessPaymentChooseCost {
                 player: payer,
                 costs: first,
-                pending_effect: Box::new(pending),
+                pending_effect: Box::new(pending.into()),
                 trigger_event: state.current_trigger_event.clone(),
                 effect_description: ability.description.clone(),
                 remaining_choices: queue,
@@ -36188,7 +36229,7 @@ pub(crate) fn unless_payment_prompt(
         cost => WaitingFor::UnlessPayment {
             player: payer,
             cost,
-            pending_effect: Box::new(pending),
+            pending_effect: Box::new(pending.into()),
             trigger_event: state.current_trigger_event.clone(),
             effect_description: ability.description.clone(),
             remaining: remaining_payers.to_vec(),

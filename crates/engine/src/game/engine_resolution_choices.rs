@@ -13418,6 +13418,11 @@ pub(crate) fn run_batch_completion(
             crate::game::meld::finish_deferred_meld_resolution(state, source_id, events);
             crate::game::zone_pipeline::BatchMoveResult::Done
         }
+        BatchCompletion::CounterDelivery {
+            victims,
+            population,
+            ..
+        } => effects::counter::resume_counter_delivery(state, victims, *population, events),
         BatchCompletion::DestroyPopulationSettled {
             ability,
             settled_destroyed,
@@ -13904,6 +13909,7 @@ mod tests {
             state.park_ability_continuation(pending);
             events.push(GameEvent::StackResolved {
                 object_id: ObjectId(999),
+                outcome: crate::types::events::StackResolutionOutcome::Resolved,
             });
 
             let mut expected_wait = state.waiting_for.clone();

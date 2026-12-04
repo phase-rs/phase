@@ -3328,7 +3328,7 @@ export type WaitingFor =
   // to pay (or declines all). Drives Tergrid's Lantern and the broader
   // "unless they X or Y" punisher class.
   | { type: "UnlessPaymentChooseCost"; data: { player: PlayerId; costs: UnlessCost[]; pending_effect: unknown; trigger_event?: unknown; effect_description?: string; affected_object?: ObjectId } }
-  | { type: "WardDiscardChoice"; data: { player: PlayerId; cards: ObjectId[]; pending_effect: unknown; remaining: number; filter?: unknown } }
+  | { type: "WardDiscardChoice"; data: { player: PlayerId; cards: ObjectId[]; pending_effect: unknown; remaining: number; filter?: unknown; trigger_event?: unknown } }
   | { type: "WardSacrificeChoice"; data: { player: PlayerId; permanents: ObjectId[]; pending_effect: unknown; remaining: number; min_total_power?: number | null; trigger_event?: unknown } }
   | { type: "UnlessBounceChoice"; data: { player: PlayerId; permanents: ObjectId[]; pending_effect: unknown; remaining: number } }
   | { type: "UnlessBlightChoice"; data: { player: PlayerId; counters: number; creatures: ObjectId[]; pending_effect: unknown; cost: SerializedAbilityCost; trigger_event?: unknown; effect_description?: string | null; remaining: PlayerId[]; affected_object?: ObjectId | null } }
@@ -4078,6 +4078,13 @@ export type LossReason =
   | "EffectStatedLoss"
   | "OpponentWon";
 
+export type StackResolutionOutcome =
+  | "Resolved"
+  | "AllTargetsIllegal"
+  | "InterveningIfFalse"
+  | "NoLegalTarget"
+  | "Countered";
+
 export type GameEvent =
   | { type: "GameStarted" }
   | {
@@ -4126,7 +4133,7 @@ export type GameEvent =
         causes: GameEvent[];
       };
     }
-  | { type: "StackResolved"; data: { object_id: ObjectId } }
+  | { type: "StackResolved"; data: { object_id: ObjectId; outcome?: StackResolutionOutcome } }
   // CR 714.2: a Saga's chapter ability finished resolving. Bookkeeping the
   // engine publishes for meta-triggers (Narci, Fable Singer); non-visual, since
   // the chapter ability's own effects already animate.

@@ -6540,6 +6540,37 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(stateUpdate!.logEntries).toEqual(logEntries);
   });
 
+  it.each(["Resolved", "AllTargetsIllegal", "InterveningIfFalse", "NoLegalTarget", "Countered", undefined] as const)(
+    "guest forwards StackResolved outcome %s unchanged", async (outcome) => {
+      const { peer } = createFakePeer();
+      const conn = new FakeDataConnection();
+      const adapter = new P2PGuestAdapter(
+        { player: { main_deck: [], sideboard: [] } }, peer as unknown as Peer,
+        "host-peer", conn as unknown as DataConnection,
+      );
+      await adapter.initialize();
+      await conn.simulateData({
+        type: "game_setup", wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+        assignedPlayerId: 1, playerToken: "seat-token", state: remoteState("setup"),
+        events: [], legalActions: [], autoPassRecommended: false, manaPaymentShortcutActions: [],
+      });
+      await adapter.initializeGame();
+      const events: GameEvent[] = [{
+        type: "StackResolved",
+        data: { object_id: 17, ...(outcome === undefined ? {} : { outcome }) },
+      }];
+      const pending = adapter.submitAction({ type: "PassPriority" }, 1);
+      const requestId = await lastRequestId(conn, "action");
+      await conn.simulateData({
+        type: "state_update", requestId, state: remoteState("completed"), events,
+        logEntries: [], legalActions: [], autoPassRecommended: false, manaPaymentShortcutActions: [],
+      });
+      const result = await pending;
+      expect(result.events).toEqual(events);
+      adapter.dispose();
+    },
+  );
+
   it("guest receive path exposes state_update log entries for pending and unsolicited updates", async () => {
     const { peer } = createFakePeer();
     const conn = new FakeDataConnection();

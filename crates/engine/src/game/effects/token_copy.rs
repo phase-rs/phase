@@ -1034,6 +1034,7 @@ pub(crate) fn copy_token_co_entrants(
                 | crate::types::resolution::ResolutionFrame::ConniveReentry(..)
                 | crate::types::resolution::ResolutionFrame::LifeTotalAssignment(..)
                 | crate::types::resolution::ResolutionFrame::SpellResolution(..)
+                | crate::types::resolution::ResolutionFrame::UnlessCompletion(..)
                 | crate::types::resolution::ResolutionFrame::MutateMerge(..)
                 | crate::types::resolution::ResolutionFrame::CipherEncode(..)
                 | crate::types::resolution::ResolutionFrame::EntryAttackSeat(..)
