@@ -10150,6 +10150,9 @@ fn finish_legacy_authored_damage_reader(runner: &mut GameRunner) -> (Vec<(Target
 /// CR 608.2c: this synthetic spell combines Pyroclasm-style grouped damage
 /// with a Corrupt-style result reader, using the delivered total for a second
 /// hit. The old untagged frame owes that reader after the group's completion.
+/// The nearest printed card is Brightflame ("You gain life equal to the damage
+/// dealt this way."); it reads the total for a life gain, and its Radiance clause
+/// is still a confirmed misparse, so it can't produce this save.
 #[test]
 fn unpreventable_polukranos_legacy_authored_damage_reader_keeps_its_result() {
     let mut runner = restore_unpreventable_legacy_save(include_bytes!(
