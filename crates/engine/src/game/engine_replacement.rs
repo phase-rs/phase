@@ -2190,7 +2190,6 @@ fn handle_replacement_choice_inner(
     });
     // CR 616.1 + CR 615.5: an answer a parked damage batch awaits is one of its original
     // choices, so the chosen replacement's action or rider waits with the batch's held work.
-    let mut adopted_damage_prompt = None;
     let (result, viewed_choice) = if impossible_parked_draw {
         let proposed = state
             .pending_replacement
@@ -2213,17 +2212,7 @@ fn handle_replacement_choice_inner(
             // board's re-scan can hold riders.
             None => (
                 effects::resume_damage_delivery(state, parked_damage_owner, |state| {
-                    if effects::deal_damage::adopt_legacy_damage_batch(state) {
-                        let pending = state
-                            .pending_replacement
-                            .as_ref()
-                            .expect("adopting a damage batch retains its pending question");
-                        adopted_damage_prompt = Some((
-                            pending.proposed.clone(),
-                            pending.candidates.clone(),
-                            super::replacement::pending_replacement_chooser(state, pending),
-                        ));
-                    }
+                    effects::deal_damage::adopt_legacy_damage_batch(state);
                     effects::deal_damage::hold_riders_for_awaited_portion(state, |state| {
                         operation(state, events)
                     })
@@ -3374,23 +3363,7 @@ fn handle_replacement_choice_inner(
                     }
                 }
             }
-            // CR 616.1f: refreshing the original question after adopting a saved
-            // instruction applied no replacement. Offer that question again
-            // before consulting any untouched siblings of the adopted batch.
-            let refreshed_adopted_choice =
-                adopted_damage_prompt
-                    .as_ref()
-                    .is_some_and(|(proposal, candidates, chooser)| {
-                        *chooser == player
-                            && state.pending_replacement.as_ref().is_some_and(|pending| {
-                                pending.damage_delivery_owner == parked_damage_owner
-                                    && &pending.proposed == proposal
-                                    && &pending.candidates != candidates
-                            })
-                    });
-            if !refreshed_adopted_choice
-                && super::effects::deal_damage::defer_choice_behind_earlier_players(state, player)
-            {
+            if super::effects::deal_damage::defer_choice_behind_earlier_players(state, player) {
                 state.waiting_for = WaitingFor::Priority {
                     player: state.active_player,
                 };

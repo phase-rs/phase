@@ -8526,6 +8526,140 @@ fn removed_plus_counters(events: &[GameEvent], host: ObjectId) -> Vec<(usize, u3
         .collect()
 }
 
+/// CR 608.2f + CR 615.5 + CR 615.12: Pariah sends the player portion to
+/// Polukranos. Dralnu's simultaneous substitution (CR 614.6) lets its
+/// controller sacrifice Polukranos before the counter removal. The Ozolith
+/// receives the departing counters (CR 122.8).
+fn assert_joined_damage_preserves_counters_after_pariah(
+    add_source: impl FnOnce(&mut GameScenario) -> ObjectId,
+    target: Option<TargetRef>,
+    redirected_amount: u32,
+) {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    let host = scenario.add_real_card(P1, "Polukranos, Unchained", Zone::Battlefield, db);
+    let dralnu = scenario.add_real_card(P1, "Dralnu, Lich Lord", Zone::Battlefield, db);
+    let ozolith = scenario.add_real_card(P1, "The Ozolith", Zone::Battlefield, db);
+    let pariah = scenario.add_real_card(P1, "Pariah", Zone::Hand, db);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Hand, db);
+    let source = add_source(&mut scenario);
+    scenario.add_card_to_library_top(P0, "Forest");
+    for _ in 0..6 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    for _ in 0..3 {
+        scenario.add_basic_land(P1, ManaColor::White);
+    }
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    runner.cast(pariah).target_object(host).resolve();
+    assert_settled(&runner);
+    assert_eq!(
+        runner.state().objects[&pariah].attached_to,
+        Some(AttachTarget::Object(host))
+    );
+
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_settled(&runner);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    let stomp = runner
+        .cast(giant)
+        .adventure_face(false)
+        .target_player(P0)
+        .resolve();
+    crate::support::assert_damage_dealt(stomp.events(), giant, TargetRef::Player(P0), 2, false);
+    assert_settled(&runner);
+    assert_eq!(plus_counters(&runner, host), 6);
+    assert_eq!(plus_counters(&runner, ozolith), 0);
+    let opponent_life_before = life(&runner, P1);
+
+    let mut events = cast(&mut runner, source, target.into_iter().collect());
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        count,
+        effect_kind,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Dralnu's sacrifice choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(
+        (*player, *count, *effect_kind),
+        (P1, 1, EffectKind::Sacrifice)
+    );
+    assert!(cards.contains(&host) && cards.contains(&dralnu));
+    events.extend(
+        runner
+            .act(GameAction::SelectCards { cards: vec![host] })
+            .unwrap()
+            .events,
+    );
+    drive(&mut runner, &mut Vec::new(), &mut events);
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&host].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&pariah].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&dralnu].zone, Zone::Battlefield);
+    assert_eq!(
+        plus_counters(&runner, ozolith),
+        6,
+        "The Ozolith receives the counters from Polukranos's departure"
+    );
+    let damage_to_host: u32 = dealt(&events, source, host)
+        .into_iter()
+        .map(|(_, amount)| amount)
+        .sum();
+    assert_eq!(damage_to_host, redirected_amount + 1);
+    assert!(dealt(&events, source, dralnu).is_empty());
+    assert!(removed_plus_counters(&events, host).is_empty());
+    assert_eq!(life(&runner, P1), opponent_life_before);
+}
+
+#[test]
+fn unpreventable_dagger_caster_sacrifice_preserves_polukranos_counters() {
+    const ORACLE: &str = "When this creature enters, it deals 1 damage to each opponent and 1 damage to each creature your opponents control.";
+    assert_joined_damage_preserves_counters_after_pariah(
+        |scenario| {
+            scenario
+                .add_creature_to_hand_from_oracle(P0, "Dagger Caster", 2, 3, ORACLE)
+                .with_subtypes(vec!["Lizard", "Rogue"])
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red],
+                    generic: 3,
+                })
+                .id()
+        },
+        None,
+        1,
+    );
+}
+
+#[test]
+fn unpreventable_radiating_lightning_sacrifice_preserves_polukranos_counters() {
+    const ORACLE: &str = "Radiating Lightning deals 3 damage to target player and 1 damage to each creature that player controls.";
+    assert_joined_damage_preserves_counters_after_pariah(
+        |scenario| {
+            scenario
+                .add_spell_to_hand_from_oracle(P0, "Radiating Lightning", true, ORACLE)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red],
+                    generic: 3,
+                })
+                .id()
+        },
+        Some(TargetRef::Player(P1)),
+        3,
+    );
+}
+
 /// CR 602.2 + CR 613.4c: Hexmage removes all six counters and Glorious Anthem
 /// keeps Polukranos alive as a 1/1. Its prevention requires a +1/+1 counter,
 /// so ordinary Lightning Bolt damage is lethal (CR 120.4b + CR 704.5g).
@@ -9017,8 +9151,7 @@ fn refresh_legacy_damage_prompt(
         .filter(|event| {
             matches!(
                 event,
-                GameEvent::ReplacementApplied { .. }
-                    | GameEvent::DamageDealt { .. }
+                GameEvent::DamageDealt { .. }
                     | GameEvent::CounterRemoved { .. }
                     | GameEvent::EffectResolved { .. }
             )
@@ -9108,6 +9241,324 @@ fn unpreventable_polukranos_resumes_a_legacy_helix_before_its_life_gain() {
     assert_eq!(life(&runner, P0), 39);
     assert_eq!(prevented(&events), 0);
     assert_eq!(runner.state().objects[&host].zone, Zone::Graveyard);
+}
+
+/// CR 608.2f + CR 615.5 + CR 615.12: the additional counter removal belongs
+/// after both of Chandra's Outrage's simultaneous damage portions.
+#[test]
+fn unpreventable_outrage_hits_both_recipients_before_counter_removal() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = main_phase();
+    let host = scenario.add_real_card(P1, "Polukranos, Unchained", Zone::Battlefield, db);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Hand, db);
+    let outrage = scenario.add_real_card(P0, "Chandra's Outrage", Zone::Hand, db);
+    for _ in 0..6 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    let mut runner = scenario.build();
+    resolve_polukranos_witness_stomp(&mut runner, giant, 2);
+    assert_eq!(plus_counters(&runner, host), 6);
+    let events = cast(&mut runner, outrage, vec![TargetRef::Object(host)]);
+    assert_settled(&runner);
+    let hits = dealt(&events, outrage, host);
+    let [(creature_hit, 4)] = hits.as_slice() else {
+        panic!("{hits:?}")
+    };
+    let player_hits = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Player(P1),
+                amount,
+                ..
+            } if *source_id == outrage => Some((index, *amount)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [(player_hit, 2)] = player_hits.as_slice() else {
+        panic!("{player_hits:?}")
+    };
+    let removals = removed_plus_counters(&events, host);
+    let [(removal, 4)] = removals.as_slice() else {
+        panic!("{removals:?}")
+    };
+    assert!(
+        creature_hit < removal && player_hit < removal,
+        "both hits must precede removal"
+    );
+    assert_eq!(prevented(&events), 0);
+    assert_eq!(runner.state().objects[&host].zone, Zone::Graveyard);
+    assert_eq!(life(&runner, P1), 16);
+}
+
+/// CR 608.2f + CR 615.5 + CR 615.12: Dralnu's redirected portion is handled
+/// before the counter rider. CR 122.8: The Ozolith gets the departing marks.
+#[test]
+fn unpreventable_outrage_sacrifice_preserves_polukranos_counters_for_the_ozolith() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = main_phase();
+    let host = scenario.add_real_card(P1, "Polukranos, Unchained", Zone::Battlefield, db);
+    let dralnu = scenario.add_real_card(P1, "Dralnu, Lich Lord", Zone::Battlefield, db);
+    let ozolith = scenario.add_real_card(P1, "The Ozolith", Zone::Battlefield, db);
+    let pariah = scenario.add_real_card(P1, "Pariah", Zone::Hand, db);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Hand, db);
+    let outrage = scenario.add_real_card(P0, "Chandra's Outrage", Zone::Hand, db);
+    for _ in 0..6 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    let land = scenario.add_basic_land(P1, ManaColor::White);
+    for _ in 0..2 {
+        scenario.add_basic_land(P1, ManaColor::White);
+    }
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    runner.cast(pariah).target_object(dralnu).resolve();
+    assert_settled(&runner);
+    assert_eq!(
+        runner.state().objects[&pariah].attached_to,
+        Some(AttachTarget::Object(dralnu))
+    );
+    runner.act(GameAction::PassPriority).unwrap();
+    let stomp = runner
+        .cast(giant)
+        .adventure_face(false)
+        .target_player(P0)
+        .resolve();
+    crate::support::assert_damage_dealt(stomp.events(), giant, TargetRef::Player(P0), 2, false);
+    assert_settled(&runner);
+    runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(plus_counters(&runner, host), 6);
+    assert_eq!(plus_counters(&runner, ozolith), 0);
+
+    let mut events = cast(&mut runner, outrage, vec![TargetRef::Object(host)]);
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        count,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Dralnu's sacrifice choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!((*player, *count), (P1, 2));
+    assert!(cards.contains(&host) && cards.contains(&land));
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![host, land],
+            })
+            .unwrap()
+            .events,
+    );
+    drive(&mut runner, &mut Vec::new(), &mut events);
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&host].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&land].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&dralnu].zone, Zone::Battlefield);
+    assert!(dealt(&events, outrage, dralnu).is_empty());
+    assert_eq!(life(&runner, P1), 20);
+    assert_eq!(
+        plus_counters(&runner, ozolith),
+        6,
+        "The Ozolith receives the counters from Polukranos's departure"
+    );
+    assert!(removed_plus_counters(&events, host).is_empty());
+}
+
+/// CR 608.2f + CR 615.5: the targeted hit and the same-controller
+/// population receive damage together before either prevention rider runs.
+#[test]
+fn unpreventable_joined_target_and_population_finish_before_counter_removal() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = main_phase();
+    let host = scenario.add_real_card(P1, "Polukranos, Unchained", Zone::Battlefield, db);
+    let ugin = scenario.add_real_card(P1, "Ugin's Conjurant", Zone::Battlefield, db);
+    scenario.with_counter(ugin, CounterType::Plus1Plus1, 6);
+    let spell = scenario.add_real_card(P0, "Fear, Fire, Foes!", Zone::Hand, db);
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    let mut runner = scenario.build();
+    let events = runner
+        .cast(spell)
+        .x(2)
+        .target_object(host)
+        .resolve()
+        .events()
+        .to_vec();
+    assert_settled(&runner);
+    let host_hits = dealt(&events, spell, host);
+    let [(host_hit, 2)] = host_hits.as_slice() else {
+        panic!("{host_hits:?}")
+    };
+    let ugin_hits = dealt(&events, spell, ugin);
+    let [(ugin_hit, 1)] = ugin_hits.as_slice() else {
+        panic!("{ugin_hits:?}")
+    };
+    let host_removals = removed_plus_counters(&events, host);
+    let [(host_removal, 2)] = host_removals.as_slice() else {
+        panic!("{host_removals:?}")
+    };
+    let ugin_removals = removed_plus_counters(&events, ugin);
+    let [(ugin_removal, 1)] = ugin_removals.as_slice() else {
+        panic!("{ugin_removals:?}")
+    };
+    assert!(host_hit.max(ugin_hit) < host_removal.min(ugin_removal));
+    assert_eq!(plus_counters(&runner, host), 4);
+    assert_eq!(plus_counters(&runner, ugin), 5);
+    assert_eq!(prevented(&events), 0);
+}
+
+/// CR 608.2c + CR 608.2f: Neonate's Rush draws once after its entire paused
+/// damage action and the held counter removal, rather than at the pause.
+#[test]
+fn unpreventable_joined_damage_preserves_the_draw_after_a_replacement_choice() {
+    const NEONATES_RUSH: &str = "This spell costs {1} less to cast if you control a Vampire.\nNeonate's Rush deals 1 damage to target creature and 1 damage to its controller. Draw a card.";
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = main_phase();
+    let host = scenario.add_real_card(P1, "Polukranos, Unchained", Zone::Battlefield, db);
+    let furnace = scenario.add_real_card(P0, "Furnace of Rath", Zone::Battlefield, db);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Hand, db);
+    let rush = scenario
+        .add_spell_to_hand_from_oracle(P0, "Neonate's Rush", true, NEONATES_RUSH)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 2,
+        })
+        .id();
+    let top = scenario.add_card_to_library_top(P0, "Forest");
+    for _ in 0..5 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    let mut runner = scenario.build();
+    resolve_polukranos_witness_stomp(&mut runner, giant, 4);
+    let mut events = cast(&mut runner, rush, vec![TargetRef::Object(host)]);
+    assert_order_prompt(&runner, P1, &[host, furnace], "Rush damage order");
+    assert_witness_damage_proposal(&runner, rush, host, 1);
+    assert_eq!(runner.state().objects[&top].zone, Zone::Library);
+    assert!(dealt(&events, rush, host).is_empty());
+    answer_one(&mut runner, Pick::From(host), host, &mut events);
+    assert_settled(&runner);
+    let hits = dealt(&events, rush, host);
+    let [(creature_hit, 2)] = hits.as_slice() else {
+        panic!("{hits:?}")
+    };
+    let player_hits = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Player(P1),
+                amount,
+                ..
+            } if *source_id == rush => Some((index, *amount)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [(player_hit, 2)] = player_hits.as_slice() else {
+        panic!("{player_hits:?}")
+    };
+    let removals = removed_plus_counters(&events, host);
+    let [(removal, 1)] = removals.as_slice() else {
+        panic!("{removals:?}")
+    };
+    let draws = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| match event {
+            GameEvent::CardDrawn {
+                player_id: P0,
+                object_id,
+                ..
+            } => Some((index, *object_id)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [(draw, drawn)] = draws.as_slice() else {
+        panic!("{draws:?}")
+    };
+    assert_eq!(*drawn, top);
+    assert!(creature_hit.max(player_hit) < removal && removal < draw);
+    assert_eq!(runner.state().objects[&top].zone, Zone::Hand);
+    assert_eq!(life(&runner, P1), 14);
+}
+
+/// CR 616.1 + CR 101.4: loading an older Pyroclasm order question gives
+/// the active player the first choice among the remaining simultaneous hits.
+#[test]
+fn legacy_damage_authority_orders_the_refreshed_pyroclasm_choices() {
+    let mut runner = restore_unpreventable_legacy_save(include_bytes!(
+        "../fixtures/polukranos_unpreventable/pyroclasm-apnap-before-order.json.gz"
+    ));
+    let host = legacy_save_object(&runner, "Polukranos, Unchained");
+    let ugin = legacy_save_object(&runner, "Ugin's Conjurant");
+    let spell = legacy_save_object(&runner, "Pyroclasm");
+    let furnace = legacy_save_object(&runner, "Furnace of Rath");
+    let torbran = legacy_save_object(&runner, "Torbran, Thane of Red Fell");
+    assert_order_prompt(&runner, P1, &[furnace, torbran], "saved Pyroclasm order");
+    assert_witness_damage_proposal(&runner, spell, host, 2);
+    let original = runner
+        .state()
+        .pending_replacement
+        .as_ref()
+        .unwrap()
+        .proposed
+        .clone();
+    let mut events = Vec::new();
+    answer_one(&mut runner, Pick::From(furnace), host, &mut events);
+    assert_order_prompt(
+        &runner,
+        P0,
+        &[furnace, ugin],
+        "active player's Pyroclasm order",
+    );
+    assert_witness_damage_proposal(&runner, spell, ugin, 2);
+    answer_one(&mut runner, Pick::From(ugin), ugin, &mut events);
+    assert_order_prompt(
+        &runner,
+        P1,
+        &[furnace, torbran, host],
+        "refreshed Pyroclasm order",
+    );
+    assert_eq!(
+        runner
+            .state()
+            .pending_replacement
+            .as_ref()
+            .unwrap()
+            .proposed,
+        original
+    );
+    assert!(dealt(&events, spell, host).is_empty() && dealt(&events, spell, ugin).is_empty());
+    answer_one(&mut runner, Pick::From(host), host, &mut events);
+    assert_order_prompt(
+        &runner,
+        P1,
+        &[furnace, torbran],
+        "Pyroclasm after choosing removal",
+    );
+    answer_one(&mut runner, Pick::From(furnace), host, &mut events);
+    assert_settled(&runner);
+    assert!(matches!(dealt(&events, spell, host).as_slice(), [(_, 6)]));
+    assert!(matches!(dealt(&events, spell, ugin).as_slice(), [(_, 4)]));
+    assert!(matches!(
+        removed_plus_counters(&events, host).as_slice(),
+        [(_, 2)]
+    ));
+    assert!(matches!(
+        removed_plus_counters(&events, ugin).as_slice(),
+        [(_, 2)]
+    ));
+    assert_eq!(resolutions_of(&events, EffectKind::DamageAll).len(), 1);
 }
 
 /// CR 608.2c + CR 615.12 + CR 616.1f: an old Pyroclasm may still owe

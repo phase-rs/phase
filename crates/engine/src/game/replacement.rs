@@ -8724,12 +8724,12 @@ pub(crate) fn damage_may_have_unpreventable_rider(state: &GameState, source: Obj
 
 /// CR 615.12 + CR 400.7: bind the physical recipient at selection. An
 /// unowned legacy route must not offer a rider it could not finish.
-fn unpreventable_counter_removal<'a>(
+fn unpreventable_counter_removal(
     state: &GameState,
     event: &ProposedEvent,
     rid: ReplacementId,
-    definition: &'a ReplacementDefinition,
-) -> Option<(&'a AbilityDefinition, ObjectIncarnationRef)> {
+    definition: &ReplacementDefinition,
+) -> Option<ObjectIncarnationRef> {
     let ProposedEvent::Damage {
         target: TargetRef::Object(recipient),
         amount,
@@ -8749,10 +8749,10 @@ fn unpreventable_counter_removal<'a>(
     {
         return None;
     }
-    let action = proportional_counter_removal(definition)?;
+    proportional_counter_removal(definition)?;
     let host = state.objects.get(recipient)?;
     host.is_phased_in_permanent()
-        .then(|| (action, ObjectIncarnationRef::from_object(host)))
+        .then(|| ObjectIncarnationRef::from_object(host))
 }
 
 /// CR 615.12 + CR 615.12a: record the selection without reducing damage or
@@ -8762,7 +8762,7 @@ fn hold_unpreventable_counter_removal(
     state: &mut GameState,
     proposed: &mut ProposedEvent,
     rid: ReplacementId,
-    action: AbilityDefinition,
+    post: PostReplacementContinuation,
     host: ObjectIncarnationRef,
     controller: PlayerId,
     events: &mut Vec<GameEvent>,
@@ -8790,7 +8790,7 @@ fn hold_unpreventable_counter_removal(
         authority: controller,
         timing: RiderTiming::AfterEvent,
         drain: mandatory_post_drain(
-            PostReplacementContinuation::Template(Box::new(action)),
+            post,
             host.object_id,
             Some(controller),
             proposed.applied_set().clone(),
@@ -14305,24 +14305,14 @@ fn apply_single_replacement(
     }
 
     let repl_def_ref = stored_replacement_definition(state, rid);
-    if branch == ReplacementBranch::Execute && is_prevention_disabled(state, &proposed) {
-        if let Some((definition, (action, host))) = repl_def_ref.and_then(|definition| {
-            unpreventable_counter_removal(state, &proposed, rid, definition)
-                .map(|selection| (definition, selection))
-        }) {
-            let controller = replacement_ability_controller(state, rid, definition);
-            hold_unpreventable_counter_removal(
-                state,
-                &mut proposed,
-                rid,
-                action.clone(),
-                host,
-                controller,
-                events,
-            );
-            return Ok(proposed);
-        }
-    }
+    let unpreventable_removal_host = if branch == ReplacementBranch::Execute
+        && is_prevention_disabled(state, &proposed)
+    {
+        repl_def_ref
+            .and_then(|definition| unpreventable_counter_removal(state, &proposed, rid, definition))
+    } else {
+        None
+    };
     // CR 109.5: snapshot the replacing ability's controller HERE, while
     // `repl_def_ref`'s borrow is still live. The stash sites below run after the
     // applier has taken `&mut state`, so they cannot re-read the definition —
@@ -14827,6 +14817,22 @@ fn apply_single_replacement(
             }
             None => return Ok(proposed),
         };
+
+    // CR 615.12: the mandatory continuation still applies to damage that
+    // can't be prevented. Hold it for the batch without invoking prevention.
+    if let Some(host) = unpreventable_removal_host {
+        hold_unpreventable_counter_removal(
+            state,
+            &mut proposed,
+            rid,
+            mandatory_post_effect
+                .expect("proportional counter removal has a mandatory continuation"),
+            host,
+            ability_controller.expect("selected counter removal has a controller"),
+            events,
+        );
+        return Ok(proposed);
+    }
 
     // CR 615.5 + CR 609.7: Snapshot the *prevented event's* damage source
     // before the applier consumes `proposed`. Stashed below at the `Prevented`

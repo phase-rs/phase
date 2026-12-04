@@ -4123,7 +4123,7 @@ pub(crate) fn park_damage_batch(
 /// additional action was supported can move to an owned batch before its
 /// answer. Preserve the presented options; the ordinary stale-candidate
 /// check re-proposes the unchanged event if they now differ.
-pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) -> bool {
+pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) {
     let identity = state.pending_replacement.as_ref().and_then(|pending| {
         let ProposedEvent::Damage {
             source_id,
@@ -4146,23 +4146,23 @@ pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) -> bool {
         .then_some((*source_id, *incarnation, owner))
     });
     let Some((source, incarnation, owner)) = identity else {
-        return false;
+        return;
     };
     if awaiting_batch(state, source, Some(incarnation), Some(owner)).is_some()
         || !replacement::damage_may_have_unpreventable_rider(state, source)
     {
-        return false;
+        return;
     }
     let Some((carrier, replaced_depth)) =
         legacy_damage_batch_carrier(state, source, incarnation, owner)
     else {
-        return false;
+        return;
     };
     if let Some(depth) = replaced_depth {
         // The match and this update are synchronous. Nothing can move the matched
         // top frame while the carrier is built from the immutable state.
         if state.resolution_stack.capture_child_boundary() != depth {
-            return false;
+            return;
         }
         let frame = state
             .active_ability_continuation_frame_mut()
@@ -4172,7 +4172,6 @@ pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) -> bool {
     } else {
         state.park_ability_continuation(PendingContinuation::new(Box::new(carrier), state));
     }
-    true
 }
 
 fn legacy_damage_batch_carrier(
@@ -4943,7 +4942,12 @@ fn next_damage_clause(node: &ResolvedAbility) -> Option<&ResolvedAbility> {
         .filter(|sub| sub.sub_link == SubAbilityLink::ContinuationStep)?;
     match &sub.condition {
         None => Some(sub),
-        Some(condition) if condition.is_instead_override() => sub.else_ability.as_deref(),
+        Some(condition) if condition.is_instead_override() => {
+            match super::instead_declined_continuation(sub) {
+                Some(super::InsteadDeclined::Else(base)) => Some(base),
+                _ => None,
+            }
+        }
         Some(_) => None,
     }
 }
@@ -4958,6 +4962,187 @@ fn joins_next_damage_clause(node: &ResolvedAbility) -> bool {
     next_damage_clause(node).is_some_and(|next| {
         named_damage_dealer(&node.effect).is_some()
             && named_damage_dealer(&node.effect) == named_damage_dealer(&next.effect)
+    })
+}
+
+pub(super) type DamagePortion = (DamageContext, TargetRef, u32);
+
+pub(super) struct JoinedDamageRun {
+    pub(super) tail_anchor: Box<ResolvedAbility>,
+    pub(super) portions: Vec<DamagePortion>,
+}
+
+/// CR 608.2f + CR 120.4b + CR 615.12: a same-source joined instruction
+/// delivers its damage before any prevention effect's additional action.
+/// Bind its destinations against the same state, before any portion acts.
+#[inline(never)]
+pub(super) fn prepare_joined_damage_run(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<JoinedDamageRun> {
+    if !joins_next_damage_clause(ability) || !can_collect_joined_damage(ability) {
+        return None;
+    }
+    let source = single_damage_source(state, ability, named_damage_dealer(&ability.effect)?)?;
+    if !replacement::damage_may_have_unpreventable_rider(state, source.source_id) {
+        return None;
+    }
+
+    let mut tail_anchor: Option<Box<ResolvedAbility>> = None;
+    let mut portions = Vec::new();
+    let mut missing_referent = state.last_parent_target_missing_reason;
+    loop {
+        let parent = tail_anchor.as_deref().unwrap_or(ability);
+        if !joins_next_damage_clause(parent) {
+            break;
+        }
+        let next = next_damage_clause(parent).expect("joined clause has a successor");
+        // An announced player is bound on the resolving stack entry. A child
+        // that reads a preceding result amount still needs that result first.
+        if next.condition.is_some()
+            || !can_collect_joined_damage(next)
+            || super::effect_relays_the_shared_amount(&next.effect)
+            || next.source_id != ability.source_id
+            || next.controller != ability.controller
+        {
+            break;
+        }
+        let mut bound = Box::new(next.clone());
+        let subject = super::one_sided_fight_subject_binding(parent, next);
+        if subject.is_none() && super::should_propagate_parent_targets(parent, next) {
+            bound.replace_target_occurrences(super::inherited_parent_occurrences(parent, next));
+        }
+        super::bind_parent_chain_context(&mut bound, parent, None, missing_referent, state);
+        if let Some(subject) = subject {
+            super::bind_one_sided_fight_subject(&mut bound, subject);
+        }
+        let bound = match crate::game::targeting::bind_resolution_attachment_hosts(state, &bound) {
+            crate::game::targeting::ResolutionHostBinding::Bound(bound) => bound,
+            crate::game::targeting::ResolutionHostBinding::NotApplicable => bound,
+            _ => break,
+        };
+        if bound
+            .sub_ability
+            .as_deref()
+            .is_some_and(|sub| super::instead_swap_applies(state, &bound, sub))
+        {
+            break;
+        }
+        let effective = super::hydrate_event_context_targets(state, &bound);
+        if super::fails_shared_quality(state, &effective) {
+            break;
+        }
+        let Some(next_source) = named_damage_dealer(&effective.effect)
+            .and_then(|dealer| single_damage_source(state, &effective, dealer))
+        else {
+            break;
+        };
+        if (next_source.source_id, next_source.source_incarnation)
+            != (source.source_id, source.source_incarnation)
+        {
+            break;
+        }
+        let Some(next_portions) = collect_joined_damage_portions(state, &effective, next_source)
+        else {
+            break;
+        };
+        // Any accepted first hand-off receives the pending relay. Inside the
+        // run nothing writes a new relay between the remaining hand-offs.
+        missing_referent = None;
+        portions.extend(next_portions);
+        tail_anchor = Some(bound);
+    }
+
+    let tail_anchor = tail_anchor?;
+    let mut first_portions = collect_joined_damage_portions(state, ability, source)?;
+    first_portions.append(&mut portions);
+    Some(JoinedDamageRun {
+        tail_anchor,
+        portions: first_portions,
+    })
+}
+
+fn can_collect_joined_damage(ability: &ResolvedAbility) -> bool {
+    !super::is_damage_continuation_node(ability)
+        && ability.context.parked_damage_batch.is_none()
+        && !ability.optional
+        && ability.optional_for.is_none()
+        && ability.unless_pay.is_none()
+        && ability.repeat_for.is_none()
+        && ability.repeat_until.is_none()
+        && ability.player_scope.is_none()
+        && !ability.forward_result
+        && ability.modal_instruction_ordinal.is_none()
+        && ability.reads_chosen_group.is_none()
+        && !awaits_resolution_recipient_choice(ability)
+        && (ability.distribution.is_some()
+            || crate::game::ability_utils::resolution_time_division(ability).is_none())
+        && named_damage_dealer(&ability.effect) != Some(Some(DamageSource::EachTarget))
+}
+
+fn collect_joined_damage_portions(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    mut ctx: DamageContext,
+) -> Option<Vec<DamagePortion>> {
+    match &ability.effect {
+        Effect::DealDamage { amount, excess, .. } => {
+            ctx.excess_recipient = active_excess_recipient(state, &ctx, *excess);
+            let amount = resolve_quantity_with_targets(state, amount, ability).max(0) as u32;
+            Some(collect_deal_damage_portions(
+                ability,
+                &ctx,
+                damage_recipients(state, ability),
+                amount,
+            ))
+        }
+        Effect::DamageAll { .. } => {
+            let CollectedDamage {
+                context,
+                recipient_amounts,
+            } = collect_all_damage(state, ability).ok()??;
+            Some(
+                recipient_amounts
+                    .into_iter()
+                    .map(|(target, amount)| (context.clone(), target, amount))
+                    .collect(),
+            )
+        }
+        Effect::DamageEachPlayer { .. } => {
+            let CollectedPlayerDamage {
+                context,
+                amount,
+                players,
+            } = collect_each_player_damage(state, ability).ok()??;
+            Some(collect_player_damage_portions(
+                state, ability, &context, amount, players,
+            ))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn resolve_joined_damage_run(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    tail_anchor: &ResolvedAbility,
+    portions: Vec<DamagePortion>,
+    events: &mut Vec<GameEvent>,
+) -> Result<DamageTail, EffectError> {
+    let kind = EffectKind::from(&ability.effect);
+    let schedule = DamageBatchSchedule {
+        origin: DamageBatchOrigin::IndividualDamageInstruction,
+        pause_observers: DamagePauseObservers::All,
+        ..DamageBatchSchedule::default()
+    };
+    replacement::with_damage_batch(state, ability, |state| {
+        // The stash hands off from the last bound node. Its targets exclude
+        // dispatch-only hydration, which preparation used only to collect hits.
+        let previously_hydrated =
+            std::mem::take(&mut state.current_step_targets_hydrated_from_event_context);
+        let result = run_object_damage_batch(state, tail_anchor, kind, schedule, portions, events);
+        state.current_step_targets_hydrated_from_event_context = previously_hydrated;
+        result
     })
 }
 
@@ -5291,16 +5476,7 @@ fn resolve_with_splice(
     // "fall back when targets are empty" semantic.
     let effective_targets = damage_recipients(state, ability);
     if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
-        let portions = match &ability.distribution {
-            Some(distribution) => distribution
-                .iter()
-                .map(|(target, amount)| (ctx.clone(), target.clone(), *amount))
-                .collect(),
-            None => effective_targets
-                .into_iter()
-                .map(|target| (ctx.clone(), target, num_dmg))
-                .collect(),
-        };
+        let portions = collect_deal_damage_portions(ability, &ctx, effective_targets, num_dmg);
         return run_object_damage_batch(
             state,
             ability,
@@ -5394,6 +5570,24 @@ fn resolve_with_splice(
     });
 
     Ok(DamageTail::Caller)
+}
+
+fn collect_deal_damage_portions(
+    ability: &ResolvedAbility,
+    ctx: &DamageContext,
+    recipients: Vec<TargetRef>,
+    amount: u32,
+) -> Vec<DamagePortion> {
+    match &ability.distribution {
+        Some(distribution) => distribution
+            .iter()
+            .map(|(target, amount)| (ctx.clone(), target.clone(), *amount))
+            .collect(),
+        None => recipients
+            .into_iter()
+            .map(|target| (ctx.clone(), target, amount))
+            .collect(),
+    }
 }
 
 /// CR 120.3 + CR 120.4b: Resume applying a damage event that already completed
@@ -6140,6 +6334,88 @@ fn resolve_all_portions(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
+    let Some(CollectedDamage {
+        context: ctx,
+        recipient_amounts,
+    }) = collect_all_damage(state, ability)?
+    else {
+        no_damage_source_resolved(ability, events);
+        return Ok(DamageTail::Caller);
+    };
+
+    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
+        let portions = recipient_amounts
+            .into_iter()
+            .map(|(target, amount)| (ctx.clone(), target, amount))
+            .collect();
+        return run_object_damage_batch(
+            state,
+            ability,
+            EffectKind::from(&ability.effect),
+            schedule,
+            portions,
+            events,
+        );
+    }
+
+    let boundary = state.resolution_stack.capture_child_boundary();
+    let dealing_from = damage_delivery_mark();
+    for (i, (target, num_dmg)) in recipient_amounts.iter().enumerate() {
+        match apply_damage_to_target(state, &ctx, target.clone(), *num_dmg, false, events)? {
+            // CR 608.2c + CR 616.1: a rider that left its prompt standing (Dralnu, Lich Lord's
+            // sacrifice) holds the remaining recipients behind its answer.
+            DamageResult::Applied(_)
+                if replacement::damage_batch_has_paused_rider(state)
+                    && park_recipients_behind_paused_rider(
+                        state,
+                        ability,
+                        recipient_amounts[i + 1..]
+                            .iter()
+                            .map(|(t, a)| (ctx.source_id, t.clone(), *a)),
+                        boundary,
+                    )? =>
+            {
+                return Ok(DamageTail::Caller);
+            }
+            DamageResult::Applied(_) => {}
+            DamageResult::NeedsChoice => {
+                // CR 120.3 + CR 616.1e: Remaining batch recipients must resume after
+                // the replacement choice resolves — chain them as DealDamage
+                // continuations keyed to the same damage-source id.
+                let remaining = recipient_amounts[i + 1..].iter().cloned();
+                stash_remaining_damage_chain(
+                    state,
+                    ability,
+                    ctx.source_id,
+                    remaining,
+                    &damage_deliveries_since(dealing_from),
+                );
+                // Tag the stashed chain with the parent `EffectKind::DamageAll` so the
+                // drain re-emits the parent event the non-pause tail fires.
+                mark_pending_continuation_parent(state, EffectKind::DamageAll);
+                return Ok(DamageTail::Stashed);
+            }
+        }
+    }
+
+    events.push(GameEvent::EffectResolved {
+        kind: EffectKind::from(&ability.effect),
+        source_id: ability.source_id,
+        subject: None,
+    });
+
+    Ok(DamageTail::Caller)
+}
+
+struct CollectedDamage {
+    context: DamageContext,
+    recipient_amounts: Vec<(TargetRef, u32)>,
+}
+
+fn collect_all_damage(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<Option<CollectedDamage>, EffectError> {
     let (amount, target_filter, player_filter, damage_source): (
         &QuantityExpr,
         TargetFilter,
@@ -6217,12 +6493,8 @@ fn resolve_all_portions(
     // than the spell/ability host, and the recipient filter and damage context
     // can never disagree about which object deals the damage. `None` means a
     // `Target` subject was illegal: the clause deals no damage at all.
-    let ctx = match single_damage_source(state, ability, damage_source) {
-        Some(source_ctx) => source_ctx,
-        None => {
-            no_damage_source_resolved(ability, events);
-            return Ok(DamageTail::Caller);
-        }
+    let Some(ctx) = single_damage_source(state, ability, damage_source) else {
+        return Ok(None);
     };
     // CR 120.1 + CR 400.7 + CR 608.2c: When `damage_source` overrides the
     // dealer (Chandra's Ignition, Arcbond, Mount Keralia), rebind `Another`
@@ -6335,68 +6607,10 @@ fn resolve_all_portions(
         })
         .collect();
 
-    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
-        let portions = recipient_amounts
-            .into_iter()
-            .map(|(target, amount)| (ctx.clone(), target, amount))
-            .collect();
-        return run_object_damage_batch(
-            state,
-            ability,
-            EffectKind::from(&ability.effect),
-            schedule,
-            portions,
-            events,
-        );
-    }
-
-    let boundary = state.resolution_stack.capture_child_boundary();
-    let dealing_from = damage_delivery_mark();
-    for (i, (target, num_dmg)) in recipient_amounts.iter().enumerate() {
-        match apply_damage_to_target(state, &ctx, target.clone(), *num_dmg, false, events)? {
-            // CR 608.2c + CR 616.1: a rider that left its prompt standing (Dralnu, Lich Lord's
-            // sacrifice) holds the remaining recipients behind its answer.
-            DamageResult::Applied(_)
-                if replacement::damage_batch_has_paused_rider(state)
-                    && park_recipients_behind_paused_rider(
-                        state,
-                        ability,
-                        recipient_amounts[i + 1..]
-                            .iter()
-                            .map(|(t, a)| (ctx.source_id, t.clone(), *a)),
-                        boundary,
-                    )? =>
-            {
-                return Ok(DamageTail::Caller);
-            }
-            DamageResult::Applied(_) => {}
-            DamageResult::NeedsChoice => {
-                // CR 120.3 + CR 616.1e: Remaining batch recipients must resume after
-                // the replacement choice resolves — chain them as DealDamage
-                // continuations keyed to the same damage-source id.
-                let remaining = recipient_amounts[i + 1..].iter().cloned();
-                stash_remaining_damage_chain(
-                    state,
-                    ability,
-                    ctx.source_id,
-                    remaining,
-                    &damage_deliveries_since(dealing_from),
-                );
-                // Tag the stashed chain with the parent `EffectKind::DamageAll` so the
-                // drain re-emits the parent event the non-pause tail fires.
-                mark_pending_continuation_parent(state, EffectKind::DamageAll);
-                return Ok(DamageTail::Stashed);
-            }
-        }
-    }
-
-    events.push(GameEvent::EffectResolved {
-        kind: EffectKind::from(&ability.effect),
-        source_id: ability.source_id,
-        subject: None,
-    });
-
-    Ok(DamageTail::Caller)
+    Ok(Some(CollectedDamage {
+        context: ctx,
+        recipient_amounts,
+    }))
 }
 
 /// CR 101.4 + CR 616.1: the living players in APNAP order, starting with the active player.
@@ -6715,6 +6929,118 @@ fn resolve_each_player_portions(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
+    let Some(CollectedPlayerDamage {
+        context: ctx,
+        amount: amount_expr,
+        players: player_ids,
+    }) = collect_each_player_damage(state, ability)?
+    else {
+        no_damage_source_resolved(ability, events);
+        return Ok(DamageTail::Caller);
+    };
+
+    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
+        let portions =
+            collect_player_damage_portions(state, ability, &ctx, amount_expr, player_ids);
+        return run_object_damage_batch(
+            state,
+            ability,
+            EffectKind::from(&ability.effect),
+            schedule,
+            portions,
+            events,
+        );
+    }
+
+    let boundary = state.resolution_stack.capture_child_boundary();
+    let dealing_from = damage_delivery_mark();
+    for (i, pid) in player_ids.iter().enumerate() {
+        // CR 120.3: Resolve quantity scoped to this player. Thread the ability's
+        // object targets so an `ObjectManaValue { scope: Target }` leaf (Lady
+        // Loki's "that nonland card's mana value" — the injected exile-until hit)
+        // resolves against the hit rather than to 0.
+        let dmg = crate::game::quantity::resolve_quantity_scoped_for_ability(
+            state,
+            amount_expr,
+            ability,
+            *pid,
+        )
+        .max(0) as u32;
+        if dmg > 0 {
+            let result =
+                apply_damage_to_target(state, &ctx, TargetRef::Player(*pid), dmg, false, events)?;
+            let rider_paused = crate::game::replacement::damage_batch_has_paused_rider(state);
+            if matches!(result, DamageResult::NeedsChoice) || rider_paused {
+                // CR 120.3 + CR 616.1e: Remaining players must resume after the
+                // replacement choice resolves. Pre-resolve per-player amounts now
+                // so each continuation node carries a Fixed quantity.
+                let remaining: Vec<(TargetRef, u32)> = player_ids[i + 1..]
+                    .iter()
+                    .filter_map(|&next_pid| {
+                        // Thread `ability.targets` here too — otherwise every
+                        // opponent AFTER the first (once a replacement pause
+                        // occurs) would pre-resolve an `ObjectManaValue
+                        // { scope: Target }` leaf to 0.
+                        let next_dmg = crate::game::quantity::resolve_quantity_scoped_for_ability(
+                            state,
+                            amount_expr,
+                            ability,
+                            next_pid,
+                        )
+                        .max(0) as u32;
+                        (next_dmg > 0).then_some((TargetRef::Player(next_pid), next_dmg))
+                    })
+                    .collect();
+                // CR 608.2c + CR 616.1: this player's rider left its prompt standing; the
+                // remaining players wait behind it. With none left, the chain already
+                // parks the spell's later instructions behind the paused rider.
+                if !matches!(result, DamageResult::NeedsChoice) {
+                    if park_recipients_behind_paused_rider(
+                        state,
+                        ability,
+                        remaining
+                            .into_iter()
+                            .map(|(target, amount)| (ctx.source_id, target, amount)),
+                        boundary,
+                    )? {
+                        return Ok(DamageTail::Caller);
+                    }
+                    continue;
+                }
+                stash_remaining_damage_chain(
+                    state,
+                    ability,
+                    ctx.source_id,
+                    remaining,
+                    &damage_deliveries_since(dealing_from),
+                );
+                // Tag the stashed chain with the parent `EffectKind::DamageEachPlayer`
+                // so the drain re-emits the parent event the non-pause tail fires.
+                mark_pending_continuation_parent(state, EffectKind::DamageEachPlayer);
+                return Ok(DamageTail::Stashed);
+            }
+        }
+    }
+
+    events.push(GameEvent::EffectResolved {
+        kind: EffectKind::from(&ability.effect),
+        source_id: ability.source_id,
+        subject: None,
+    });
+
+    Ok(DamageTail::Caller)
+}
+
+struct CollectedPlayerDamage<'a> {
+    context: DamageContext,
+    amount: &'a QuantityExpr,
+    players: Vec<PlayerId>,
+}
+
+fn collect_each_player_damage<'a>(
+    state: &GameState,
+    ability: &'a ResolvedAbility,
+) -> Result<Option<CollectedPlayerDamage<'a>>, EffectError> {
     let (amount_expr, player_filter, damage_source) = match &ability.effect {
         Effect::DamageEachPlayer {
             amount,
@@ -6741,8 +7067,7 @@ fn resolve_each_player_portions(
     // damage-source authority. When `Target` has no legal subject, deal no
     // damage and emit EffectResolved.
     let Some(ctx) = single_damage_source(state, ability, damage_source) else {
-        no_damage_source_resolved(ability, events);
-        return Ok(DamageTail::Caller);
+        return Ok(None);
     };
 
     // CR 115.1 + CR 608.2c + CR 109.4 (R3): resolve an `AllExcept`
@@ -7009,107 +7334,30 @@ fn resolve_each_player_portions(
         .map(|p| p.id)
         .collect();
 
-    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
-        let portions = player_ids
-            .into_iter()
-            .map(|player| {
-                let amount = crate::game::quantity::resolve_quantity_scoped_for_ability(
-                    state,
-                    amount_expr,
-                    ability,
-                    player,
-                )
-                .max(0) as u32;
-                (ctx.clone(), TargetRef::Player(player), amount)
-            })
-            .collect();
-        return run_object_damage_batch(
-            state,
-            ability,
-            EffectKind::from(&ability.effect),
-            schedule,
-            portions,
-            events,
-        );
-    }
+    Ok(Some(CollectedPlayerDamage {
+        context: ctx,
+        amount: amount_expr,
+        players: player_ids,
+    }))
+}
 
-    let boundary = state.resolution_stack.capture_child_boundary();
-    let dealing_from = damage_delivery_mark();
-    for (i, pid) in player_ids.iter().enumerate() {
-        // CR 120.3: Resolve quantity scoped to this player. Thread the ability's
-        // object targets so an `ObjectManaValue { scope: Target }` leaf (Lady
-        // Loki's "that nonland card's mana value" — the injected exile-until hit)
-        // resolves against the hit rather than to 0.
-        let dmg = crate::game::quantity::resolve_quantity_scoped_for_ability(
-            state,
-            amount_expr,
-            ability,
-            *pid,
-        )
-        .max(0) as u32;
-        if dmg > 0 {
-            let result =
-                apply_damage_to_target(state, &ctx, TargetRef::Player(*pid), dmg, false, events)?;
-            let rider_paused = crate::game::replacement::damage_batch_has_paused_rider(state);
-            if matches!(result, DamageResult::NeedsChoice) || rider_paused {
-                // CR 120.3 + CR 616.1e: Remaining players must resume after the
-                // replacement choice resolves. Pre-resolve per-player amounts now
-                // so each continuation node carries a Fixed quantity.
-                let remaining: Vec<(TargetRef, u32)> = player_ids[i + 1..]
-                    .iter()
-                    .filter_map(|&next_pid| {
-                        // Thread `ability.targets` here too — otherwise every
-                        // opponent AFTER the first (once a replacement pause
-                        // occurs) would pre-resolve an `ObjectManaValue
-                        // { scope: Target }` leaf to 0.
-                        let next_dmg = crate::game::quantity::resolve_quantity_scoped_for_ability(
-                            state,
-                            amount_expr,
-                            ability,
-                            next_pid,
-                        )
-                        .max(0) as u32;
-                        (next_dmg > 0).then_some((TargetRef::Player(next_pid), next_dmg))
-                    })
-                    .collect();
-                // CR 608.2c + CR 616.1: this player's rider left its prompt standing; the
-                // remaining players wait behind it. With none left, the chain already
-                // parks the spell's later instructions behind the paused rider.
-                if !matches!(result, DamageResult::NeedsChoice) {
-                    if park_recipients_behind_paused_rider(
-                        state,
-                        ability,
-                        remaining
-                            .into_iter()
-                            .map(|(target, amount)| (ctx.source_id, target, amount)),
-                        boundary,
-                    )? {
-                        return Ok(DamageTail::Caller);
-                    }
-                    continue;
-                }
-                stash_remaining_damage_chain(
-                    state,
-                    ability,
-                    ctx.source_id,
-                    remaining,
-                    &damage_deliveries_since(dealing_from),
-                );
-                // Tag the stashed chain with the parent `EffectKind::DamageEachPlayer`
-                // so the drain re-emits the parent event the non-pause tail fires.
-                mark_pending_continuation_parent(state, EffectKind::DamageEachPlayer);
-                return Ok(DamageTail::Stashed);
-            }
-        }
-    }
-
-    events.push(GameEvent::EffectResolved {
-        kind: EffectKind::from(&ability.effect),
-        source_id: ability.source_id,
-        subject: None,
-    });
-
-    Ok(DamageTail::Caller)
+fn collect_player_damage_portions(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    ctx: &DamageContext,
+    amount: &QuantityExpr,
+    players: Vec<PlayerId>,
+) -> Vec<DamagePortion> {
+    players
+        .into_iter()
+        .map(|player| {
+            let amount = crate::game::quantity::resolve_quantity_scoped_for_ability(
+                state, amount, ability, player,
+            )
+            .max(0) as u32;
+            (ctx.clone(), TargetRef::Player(player), amount)
+        })
+        .collect()
 }
 
 /// CR 120.1 + CR 120.3: "Up to two target creatures you control each deal damage
