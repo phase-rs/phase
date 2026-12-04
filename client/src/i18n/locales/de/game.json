@@ -1275,7 +1275,11 @@
       "backToDraft": "Zurück zum Draft",
       "continueRun": "Run fortsetzen",
       "backToLobby": "Zurück zur Lobby",
-      "rematch": "Revanche"
+      "rematch": "Revanche",
+      "viewBoard": "Spielfeld ansehen",
+      "showResults": "Ergebnis anzeigen",
+      "reviewBanner": "Spiel vorbei: Spielfeld wird angesehen",
+      "finalBoardUnavailable": "Endgültiges Spielfeld nicht verfügbar"
     },
     "abilityChoice": {
       "subtitleSneak": "Wähle, welcher Angreifer zurückkehrt (Sneak-Kosten)",

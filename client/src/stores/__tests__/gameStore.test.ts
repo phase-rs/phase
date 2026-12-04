@@ -11,6 +11,7 @@ import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactor
 import {
   buildGameState,
   buildStackEntry,
+  waitingForFactory,
 } from "../../test/factories/gameStateFactory";
 import { undoLastAction } from "../../game/dispatch";
 import type { GameMode } from "../gameStore";
@@ -455,6 +456,36 @@ describe("gameStore", () => {
 
     expect(adapter.restoreState).toHaveBeenCalledOnce();
     expect(adapter.restoreState).toHaveBeenCalledWith(envelope);
+  });
+
+  // Once the game has ended (CR 104.1) it is not rewound, as the engine refuses
+  // a takeback then (`game/takeback.rs`) — not by the HUD button, which
+  // reviewing the board leaves clickable, nor by the `Z` shortcut. The case
+  // above is the paired positive: the same checkpointed pass mid-game undoes.
+  it("undo does not rewind a finished game", async () => {
+    const state1 = buildGameState({ turn_number: 1 });
+    const finished = buildGameState({
+      turn_number: 2,
+      waiting_for: waitingForFactory.gameOver(1).build(),
+    });
+    const envelope = { state: state1, precast_shortcut_runtime: null };
+    const adapter = buildEngineAdapterMock(state1, {
+      exportPersistenceState: vi.fn().mockResolvedValue(JSON.stringify(envelope)),
+    });
+
+    await act(() => useGameStore.getState().initGame("test-id", adapter));
+    adapter.getState.mockResolvedValue(finished);
+    await act(() => useGameStore.getState().dispatch({ type: "PassPriority" }));
+
+    // Reach guard: the pass that ended the game was checkpointed, so only the
+    // GameOver gate stands between this press and a restore.
+    expect(useGameStore.getState().waitingFor?.type).toBe("GameOver");
+    expect(useGameStore.getState().stateHistory).toHaveLength(1);
+
+    await act(() => undoLastAction());
+
+    expect(adapter.undoToCheckpoint).not.toHaveBeenCalled();
+    expect(useGameStore.getState().waitingFor?.type).toBe("GameOver");
   });
 
   it("undo with no adapter does nothing", () => {
