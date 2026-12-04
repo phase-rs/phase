@@ -748,6 +748,11 @@ export function resolveDeckPrintingFinishes(inputs: any): any;
 export function respond_takeback_js(actor: number, approve: boolean, ai_players: Uint8Array): any;
 
 /**
+ * Restore a local checkpoint while its game is still the active playable game.
+ */
+export function restore_game_checkpoint(json_str: string): void;
+
+/**
  * Restore the game state from a JSON string.
  * Uses serde_json which handles string-keyed maps (from localStorage round-trip)
  * correctly deserializing into HashMap<ObjectId, V>.
@@ -757,11 +762,6 @@ export function respond_takeback_js(actor: number, approve: boolean, ai_players:
  * game on the wire. Undo is a single-player affordance only.
  */
 export function restore_game_state(json_str: string): void;
-
-/**
- * Restore a local checkpoint while its game is still the active playable game.
- */
-export function restore_game_checkpoint(json_str: string): void;
 
 /**
  * Resume a multiplayer host session from a persisted `GameState`.
