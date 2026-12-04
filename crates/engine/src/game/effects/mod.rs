@@ -12400,15 +12400,19 @@ fn effect_fields_read_filter_population(
     // CR 608.2c + CR 611.2a: the cast-this-way gains rider — its modifications
     // apply to the spell cast under the permission, and its printed
     // spell-quality predicate is matched against that spell at cast
-    // finalization (CR 601.2a), so both positions are read later.
+    // finalization (CR 601.2a), so both positions are read later; its stated
+    // duration (CR 611.2a) is read when the grant is installed and expires.
     // Destructured without `..`: a new rider field is a compile error here
     // until it is classified.
     let has_pending_enters = |rider: &crate::types::ability::PendingEntersModifications| {
         let crate::types::ability::PendingEntersModifications {
             modifications,
             cast_filter,
+            duration,
         } = rider;
-        modifications.iter().any(has_modification) || cast_filter.as_ref().is_some_and(has_filter)
+        modifications.iter().any(has_modification)
+            || cast_filter.as_ref().is_some_and(has_filter)
+            || duration.as_deref().is_some_and(has_duration)
     };
     // CR 202.3 + CR 601.2e: the mana-value bound a later cast is checked against.
     let has_cast_constraint =
@@ -17000,6 +17004,19 @@ impl ResolutionProgress {
         match self {
             Self::Complete => false,
             Self::Queued | Self::Waiting => true,
+        }
+    }
+
+    /// CR 608.2c: a sequence of instructions is pending while any of them is.
+    /// A parked player choice outranks queued work, which outranks completion.
+    fn combined_with(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Waiting, Self::Complete | Self::Queued | Self::Waiting)
+            | (Self::Complete | Self::Queued, Self::Waiting) => Self::Waiting,
+            (Self::Queued, Self::Complete | Self::Queued) | (Self::Complete, Self::Queued) => {
+                Self::Queued
+            }
+            (Self::Complete, Self::Complete) => Self::Complete,
         }
     }
 }
@@ -23580,7 +23597,16 @@ pub(crate) fn upfront_optional_gate(
     if infeasible {
         return None;
     }
-    let prompt_player = optional_prompt_player(state, ability);
+    // CR 102.1 + CR 800.4a: a "may" whose prompt player is the ability's bound
+    // `scoped_player` — a seat leg of an "each player/opponent" instruction, or a
+    // single bound player (the upkeep player of Braids, Conjurer Adept; a damaged or
+    // lone target player) — is offered to no one once that player has left the game,
+    // since they are no longer a player; it resolves as declined (the resolver's
+    // `None` arm). Judged when the offer is reached, as `next_offerable_seat` judges
+    // an any-player offer.
+    let prompt_player = optional_prompt_player(state, ability).filter(|&player| {
+        ability.scoped_player != Some(player) || crate::game::players::is_alive(state, player)
+    });
     Some(UpfrontOptionalGate {
         prompt_player,
         key: ability
@@ -31397,8 +31423,10 @@ fn resolve_chain_body(
             prompt_player,
             key: may_trigger_key,
         } = gate;
-        // CR 608.2b: an instruction addressed to no one is not performed, which is
-        // how a declined "may" resolves.
+        // CR 608.2b: a declared player target that is illegal is not affected by the
+        // instruction. CR 102.1 + CR 800.4a: a seat that left the game is no longer a
+        // player, so its untargeted "may" is offered to no one. Either way the
+        // instruction is not performed, which is how a declined "may" resolves.
         let Some(prompt_player) = prompt_player else {
             progress = resolve_optional_effect_decision_step(
                 state,
@@ -33763,17 +33791,7 @@ fn resolve_chain_body(
                         };
                     // CR 603.7a + CR 608.2c: metadata registration must precede
                     // the cast, but completing it does not settle the open offer.
-                    progress = match (progress, tail_progress) {
-                        (ResolutionProgress::Waiting, _) | (_, ResolutionProgress::Waiting) => {
-                            ResolutionProgress::Waiting
-                        }
-                        (ResolutionProgress::Queued, _) | (_, ResolutionProgress::Queued) => {
-                            ResolutionProgress::Queued
-                        }
-                        (ResolutionProgress::Complete, ResolutionProgress::Complete) => {
-                            ResolutionProgress::Complete
-                        }
-                    };
+                    progress = progress.combined_with(tail_progress);
                 }
             }
             return Ok(progress);
@@ -51545,6 +51563,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         let mut events = Vec::new();
@@ -66432,6 +66451,7 @@ mod tests {
                             crate::types::ability::PendingEntersModifications {
                                 modifications: vec![],
                                 cast_filter: Some(filter),
+                                duration: None,
                             },
                         mana_spend_permission: None,
                         cast_cost_modifier: None,
@@ -66449,6 +66469,7 @@ mod tests {
                         rider: crate::types::ability::PendingEntersModifications {
                             modifications: vec![],
                             cast_filter: Some(filter),
+                            duration: None,
                         },
                     }
                 })),
@@ -76636,6 +76657,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         assert!(
@@ -77112,6 +77134,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         // The caster (seat 0) and its teammate (seat 1) are NOT opponents.
@@ -79695,6 +79718,32 @@ mod resolution_progress_contract_tests {
             ObjectId(100),
             PlayerId(0),
         )
+    }
+
+    /// CR 608.2c: a sequence of instructions is pending while any of them is —
+    /// a parked choice outranks queued work, which outranks completion, in
+    /// either operand order.
+    #[test]
+    fn combined_progress_keeps_the_most_pending_operand() {
+        use ResolutionProgress::{Complete, Queued, Waiting};
+        let table = [
+            (Complete, Complete, Complete),
+            (Complete, Queued, Queued),
+            (Complete, Waiting, Waiting),
+            (Queued, Complete, Queued),
+            (Queued, Queued, Queued),
+            (Queued, Waiting, Waiting),
+            (Waiting, Complete, Waiting),
+            (Waiting, Queued, Waiting),
+            (Waiting, Waiting, Waiting),
+        ];
+        for (left, right, expected) in table {
+            assert_eq!(
+                left.combined_with(right),
+                expected,
+                "{left:?} combined with {right:?}"
+            );
+        }
     }
 
     #[test]

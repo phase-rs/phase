@@ -13429,6 +13429,25 @@ fn ability_carries_duration(def: &AbilityDefinition) -> bool {
     })
 }
 
+/// CR 611.3d: a cast-permission static whose "If you cast a
+/// <quality> spell this way, it gains … until end of turn" rider states a
+/// duration (Thundermane Dragon). The duration lives on the rider carried by
+/// the permission (installed at cast finalization), not on the static itself,
+/// so it credits the line's duration text.
+fn static_cast_rider_states_duration(mode: &StaticMode) -> bool {
+    match mode {
+        StaticMode::TopOfLibraryCastPermission {
+            enters_modifications,
+            ..
+        }
+        | StaticMode::GraveyardCastPermission {
+            enters_modifications,
+            ..
+        } => enters_modifications.duration.is_some(),
+        _ => false,
+    }
+}
+
 fn oracle_line_mentions_counter_type(lower: &str, counter_type: &CounterType) -> bool {
     match counter_type {
         CounterType::Plus1Plus1 => lower.contains("+1/+1 counter"),
@@ -14150,7 +14169,11 @@ impl<'a> ParsedElement<'a> {
                 .execute
                 .as_ref()
                 .is_some_and(|e| ability_tree_any(e, &ability_carries_duration)),
-            ParsedElement::Static(s) => s.condition.is_some(), // ForAsLongAs uses condition
+            // ForAsLongAs uses condition; a cast-permission static's "this way"
+            // gains rider carries its own stated duration.
+            ParsedElement::Static(s) => {
+                s.condition.is_some() || static_cast_rider_states_duration(&s.mode)
+            }
             ParsedElement::Replacement(_) => false,
         }
     }
@@ -27322,6 +27345,74 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert!(
             has_dropped_duration(&face),
             "a Permanent grant drops the line's \"until end of turn\" and must be flagged",
+        );
+    }
+
+    /// CR 611.3d: Thundermane Dragon's "If you cast a creature spell
+    /// this way, it gains haste until end of turn." states its duration on the
+    /// top-of-library permission's rider, not on an ability. The audit must
+    /// credit that carried duration, and must still flag the line when the rider
+    /// carries none.
+    #[test]
+    fn test_audit_per_line_credits_static_cast_rider_duration() {
+        const NAME: &str = "Thundermane Dragon";
+        const ORACLE: &str = "Flying\nYou may look at the top card of your library any time.\n\
+                              You may cast creature spells with power 4 or greater from the top \
+                              of your library. If you cast a creature spell this way, it gains \
+                              haste until end of turn.";
+        let parsed = crate::parser::parse_oracle_text(
+            ORACLE,
+            NAME,
+            &[],
+            &["Creature".to_string()],
+            &["Dragon".to_string()],
+        );
+        let mut face = make_face();
+        face.name = NAME.to_string();
+        face.oracle_text = Some(ORACLE.to_string());
+        face.abilities = parsed.abilities;
+        face.static_abilities = parsed.statics;
+
+        let rider_durations = |face: &CardFace| -> Vec<Option<Duration>> {
+            face.static_abilities
+                .iter()
+                .filter_map(|def| match &def.mode {
+                    StaticMode::TopOfLibraryCastPermission {
+                        enters_modifications,
+                        ..
+                    } => Some(enters_modifications.duration.as_deref().cloned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let has_dropped_duration = |face: &CardFace| {
+            audit_card_lines(ORACLE, face)
+                .iter()
+                .any(|finding| matches!(finding, SemanticFinding::DroppedDuration { .. }))
+        };
+
+        // Reach guard: the permission parsed with its rider's stated duration.
+        assert_eq!(rider_durations(&face), vec![Some(Duration::UntilEndOfTurn)]);
+        assert!(
+            !has_dropped_duration(&face),
+            "the rider's carried \"until end of turn\" must satisfy the line's duration text",
+        );
+
+        // Negative control: the same face with the rider's duration removed is
+        // flagged, proving the audit reaches the static arm.
+        for def in &mut face.static_abilities {
+            if let StaticMode::TopOfLibraryCastPermission {
+                enters_modifications,
+                ..
+            } = &mut def.mode
+            {
+                enters_modifications.duration = None;
+            }
+        }
+        assert_eq!(rider_durations(&face), vec![None]);
+        assert!(
+            has_dropped_duration(&face),
+            "a rider without a stated duration drops the line's \"until end of turn\"",
         );
     }
 

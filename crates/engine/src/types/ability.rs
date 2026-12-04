@@ -482,6 +482,7 @@ mod resolution_cast_face_policy_serde_tests {
             cast_filter: Some(TargetFilter::Typed(
                 TypedFilter::default().with_type(TypeFilter::Creature),
             )),
+            duration: None,
         };
 
         // FreeCastWindow — an empty rider is skipped on the wire and the
@@ -532,6 +533,7 @@ mod resolution_cast_face_policy_serde_tests {
         let unqualified = PendingEntersModifications {
             modifications: rider.modifications.clone(),
             cast_filter: None,
+            duration: None,
         };
         let encoded_unqualified = serde_json::to_value(&unqualified).unwrap();
         assert!(

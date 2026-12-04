@@ -54,6 +54,7 @@ mod departed_active_player_priority;
 mod departed_recipient_control_exchange;
 mod departure_completed_announcement_settlement;
 mod departure_pin_narrowed;
+mod departure_refreshes_open_zone_choice;
 mod descendants_path_shared_creature_type_gate;
 mod desperate_futurescribe_instead;
 mod destroy_and_change_zone_batch;

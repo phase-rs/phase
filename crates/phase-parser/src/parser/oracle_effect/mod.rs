@@ -6466,6 +6466,9 @@ fn try_parse_cast_this_way_enters_rider(lower: &str) -> Option<ParsedEffectClaus
                 // The counter rider's type tail is an unconditional grant; the
                 // printed quality gate exists only on the gains-rider prefix.
                 cast_filter: None,
+                // No stated duration: the type tail lasts as long as the
+                // permanent does (CR 611.2a).
+                duration: None,
             },
         },
     )));
@@ -6579,14 +6582,15 @@ fn rider_remainder_is_complete(remainder: &str) -> bool {
 /// parent context can require a cast grant.
 ///
 /// Invoked at the top of `parse_effect_clause`, BEFORE the clause shell peels a
-/// trailing duration: the carrier has no duration channel, so the recognizer
-/// must see (and refuse) a stated duration itself rather than let the peel hide
-/// it and the shell re-apply it to a mis-claimed permanent grant.
+/// trailing duration: the rider's stated duration belongs to the rider payload
+/// (`PendingEntersModifications::duration`, CR 611.2a), so the recognizer reads
+/// it itself rather than let the peel hide it and the shell re-apply it to the
+/// clause.
 ///
 /// Declines, each for a stated reason:
-///   * a stated duration (`strip_trailing_duration` in the body helper) — the
-///     metadata carrier has no duration channel, so a duration-bound body must
-///     not be misrepresented as permanent (CR 611.2a);
+///   * a stated duration the rider cannot carry (`cast_this_way_rider_duration`
+///     in the body helper) — a host- or source-bound duration would be keyed to
+///     the wrong object by the install (CR 611.2a);
 ///   * the no-quality wording ("if you cast a spell this way, ") — owned by the
 ///     chain-level `strip_cast_this_way_gate`, whose reading is a CR 603.7
 ///     delayed trigger for the classes it serves; accepting the same text here
@@ -6594,18 +6598,65 @@ fn rider_remainder_is_complete(remainder: &str) -> bool {
 ///   * a partially-consumed or unclassifiable body — falls through to the
 ///     existing lowering, never a silent drop.
 fn try_parse_cast_this_way_gains_rider(lower: &str) -> Option<ParsedEffectClause> {
-    let text = lower.trim_start();
+    let (_, rider) = parse_cast_this_way_gains_rider(lower)?;
+    Some(parsed_clause(Effect::AddPendingEntersModifications {
+        rider,
+    }))
+}
+
+/// CR 608.2c + CR 611.2a + CR 611.3d: the single payload authority of the
+/// gains-modifications rider — composes the prefix (printed spell-quality gate)
+/// and body (modifications + stated duration) authorities into the typed
+/// [`PendingEntersModifications`] and accepts only a COMPLETE rider sentence
+/// (`rider_remainder_is_complete`). Shared by the effect route
+/// (`try_parse_cast_this_way_gains_rider`) and the static route (the
+/// top-of-library permission's trailing rider, Thundermane Dragon), so both
+/// routes produce the same typed reading. Returns the unconsumed tail (empty
+/// modulo whitespace) and the payload.
+///
+/// [`PendingEntersModifications`]: crate::types::ability::PendingEntersModifications
+pub(crate) fn parse_cast_this_way_gains_rider(
+    text: &str,
+) -> Option<(&str, crate::types::ability::PendingEntersModifications)> {
+    let text = text.trim_start();
     let (rest, cast_filter) = parse_cast_this_way_gains_rider_prefix(text)?;
-    let (remainder, modifications) = try_parse_cast_this_way_gains_rider_body(rest)?;
-    if rider_remainder_is_complete(remainder) {
-        Some(parsed_clause(Effect::AddPendingEntersModifications {
-            rider: crate::types::ability::PendingEntersModifications {
-                modifications,
-                cast_filter,
-            },
-        }))
-    } else {
-        None
+    let (remainder, modifications, duration) = try_parse_cast_this_way_gains_rider_body(rest)?;
+    rider_remainder_is_complete(remainder).then_some((
+        remainder,
+        crate::types::ability::PendingEntersModifications {
+            modifications,
+            cast_filter,
+            duration: duration.map(Box::new),
+        },
+    ))
+}
+
+/// CR 611.3d + CR 611.2a: the stated durations a cast-this-way gains rider
+/// may carry. The rider is installed on the cast object (the spell and the
+/// permanent it becomes, CR 400.7b), so the only admitted duration is one
+/// whose meaning does not reference the permission's host or source:
+/// "until end of turn" (Thundermane Dragon; CR 514.2). Every other variant
+/// declines — host/source-bound readings ("for as long as ~ remains on the
+/// battlefield", "until ~ leaves the battlefield", "for as long as you
+/// control ~") would be keyed to the wrong object by the install, and no
+/// printed card carries any other duration on this rider. Exhaustive: a new
+/// `Duration` variant must be classified here.
+fn cast_this_way_rider_duration(duration: Duration) -> Option<Duration> {
+    match duration {
+        Duration::UntilEndOfTurn => Some(duration),
+        Duration::UntilEndOfCombat
+        | Duration::UntilNextTurnOf { .. }
+        | Duration::UntilEndOfNextTurnOf { .. }
+        | Duration::UntilEndOfGrantedTurn { .. }
+        | Duration::UntilHostLeavesPlay
+        | Duration::WhileHostOnBattlefield
+        | Duration::WhileControllingHost
+        | Duration::UntilNextStepOf { .. }
+        | Duration::ForAsLongAs { .. }
+        | Duration::UntilSourceExilesAnotherCard
+        | Duration::UntilOpponentBecomesMonarch
+        | Duration::UntilEvent { .. }
+        | Duration::Permanent => None,
     }
 }
 
@@ -6674,10 +6725,12 @@ pub(crate) fn cast_this_way_gains_rider_sentence_quality(
 /// remainder AND the typed modifications from the same pass, so the detector's
 /// consumed span and the lowering's accepted span cannot drift apart.
 ///
-/// CR 611.2a: a stated duration declines — `AddPendingEntersModifications`
-/// carries no duration and is applied as `Duration::Permanent`, so a
-/// duration-bound body (Alaundo the Seer's "gains haste until end of turn")
-/// must stay on its existing lowering rather than be claimed as permanent.
+/// CR 611.3d + CR 611.2a: a stated duration is part of the rider payload — it
+/// is returned (`Some(d)`) and installed for that duration at cast
+/// finalization; `None` means no stated duration (until end of game). Only a
+/// duration admitted by `cast_this_way_rider_duration` is carried, and only
+/// when the body grammar consumes the whole pre-duration body; any other
+/// stated duration declines the rider (the line keeps its existing lowering).
 ///
 /// Values come from the shared `parse_continuous_modifications` authority (the
 /// same classifier the existing counter/type rider family and the static route
@@ -6688,7 +6741,7 @@ pub(crate) fn cast_this_way_gains_rider_sentence_quality(
 /// GrantAbility carrying Unimplemented, never silently dropped.
 pub(crate) fn try_parse_cast_this_way_gains_rider_body(
     text: &str,
-) -> Option<(&str, Vec<ContinuousModification>)> {
+) -> Option<(&str, Vec<ContinuousModification>, Option<Duration>)> {
     let text = text.trim_start();
     // Anaphoric subject for the spell/permanent cast under the granted
     // permission. `~` is the normalized self-reference form; the literal
@@ -6713,18 +6766,31 @@ pub(crate) fn try_parse_cast_this_way_gains_rider_body(
     // into the unconsumed tail).
     let rest_offset = text.len() - rest.len();
     let (body, duration) = strip_trailing_duration(rest);
-    if duration.is_some() {
-        return None;
-    }
+    let duration = match duration {
+        None => None,
+        Some(stated) => Some(cast_this_way_rider_duration(stated)?),
+    };
     let body_offset = rest_offset + (rest.len() - rest.trim_start().len());
     let (remainder, ()) = parse_cast_this_way_gains_rider_body_grammar(body).ok()?;
+    // A stated duration sits at the sentence end (`strip_trailing_duration`
+    // consumed it and its period), so the body before it must be consumed
+    // whole — a partial body would leave text between the modifications and
+    // the duration unaccounted for.
+    if duration.is_some() && !rider_remainder_is_complete(remainder) {
+        return None;
+    }
     let consumed_len = body_offset + (body.len() - remainder.len());
     let modifications =
         crate::parser::oracle_static::parse_continuous_modifications(&text[..consumed_len]);
     if modifications.is_empty() {
         return None;
     }
-    Some((&text[consumed_len..], modifications))
+    if duration.is_some() {
+        // The duration phrase and its period were consumed by
+        // `strip_trailing_duration`; the rider consumed the whole sentence.
+        return Some((&text[text.len()..], modifications, duration));
+    }
+    Some((&text[consumed_len..], modifications, duration))
 }
 
 /// The gains-rider body grammar: one or more modification segments (an
@@ -6804,7 +6870,7 @@ pub(crate) fn cast_this_way_gains_rider_consumed_len(text: &str) -> Option<usize
     // changed any character's byte length would corrupt the span.
     let lower = text.to_ascii_lowercase();
     let (rest, _cast_filter) = parse_cast_this_way_gains_rider_prefix(&lower)?;
-    let (remainder, _modifications) = try_parse_cast_this_way_gains_rider_body(rest)?;
+    let (remainder, _modifications, _duration) = try_parse_cast_this_way_gains_rider_body(rest)?;
     let span = text.len() - remainder.len();
     if rider_remainder_is_complete(remainder) {
         return Some(span);
@@ -8014,6 +8080,7 @@ fn parse_standing_top_library_permission(input: &str) -> OracleResult<'_, Effect
                         frequency: CastFrequency::Unlimited,
                         alt_cost: None,
                         mana_spend_permission: None,
+                        enters_modifications: Default::default(),
                     },
                     target,
                 )
@@ -11940,11 +12007,11 @@ fn parse_effect_clause_with_damage_context_inner(
     // — the gains-modifications cast-permission rider (Strago and Relm; The
     // Mysterious Sphere). Attaches as the `CastFromZone`/`CastCopyOfCard`
     // sub-ability, consumed as permission metadata. Like the temporary-attack
-    // recognizer above, it OWNS ITS DURATION (the carrier has no duration
-    // channel), so it must dispatch BEFORE the clause shell peels a trailing
-    // duration off the clause — otherwise a duration-bound body (Alaundo the
-    // Seer's "it gains haste until end of turn") reaches the recognizer with
-    // its duration already removed and would be claimed as a permanent grant.
+    // recognizer above, it OWNS ITS DURATION (CR 611.2a: the rider payload
+    // carries its stated duration, `PendingEntersModifications::duration`), so
+    // it must dispatch BEFORE the clause shell peels a trailing duration off
+    // the clause — otherwise the duration would be stripped from the rider and
+    // re-applied to the clause instead of the cast object's grant (CR 611.2a).
     {
         let gains_lower = text.to_lowercase();
         if let Some(clause) = try_parse_cast_this_way_gains_rider(&gains_lower) {
@@ -55742,7 +55809,7 @@ fn parse_effect_chain_ir_body(
             .is_some_and(AbilityCondition::is_optional_effect_performed)
             && chain_most_recent_clause_is_cast_grant(builder.clauses())
         {
-            if let Some((remainder, modifications)) =
+            if let Some((remainder, modifications, duration)) =
                 try_parse_cast_this_way_gains_rider_body(&text)
             {
                 if rider_remainder_is_complete(remainder) {
@@ -55756,6 +55823,8 @@ fn parse_effect_chain_ir_body(
                                     // printed spell-quality condition; the gate is the
                                     // optional-effect-performed condition itself.
                                     cast_filter: None,
+                                    // CR 611.2a: the body's stated duration, if any.
+                                    duration: duration.map(Box::new),
                                 },
                             }),
                             chunk.boundary_after,

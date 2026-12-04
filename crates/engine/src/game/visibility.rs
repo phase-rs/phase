@@ -4181,6 +4181,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // Apply the same cast mask to retained events and rebuilt prompt copies.
     let mut redact_cast = |event: &mut GameEvent| redact_spell_cast_event(event, state, viewer);
     filtered.for_each_trigger_event_carrier_mut(&mut redact_cast);
+    for (_, entry) in filtered.departed_triggered_abilities.iter_mut() {
+        if let StackEntryKind::TriggeredAbility {
+            trigger_event: Some(event),
+            ..
+        } = &mut entry.kind
+        {
+            redact_cast(event);
+        }
+    }
     filtered
         .waiting_for
         .for_each_prompt_trigger_event_mut(&mut |event| {
@@ -4474,11 +4483,6 @@ pub fn filter_events_for_viewer(
             event_visible_to_viewer(event, state, viewer, hidden_search_viewers)
         })
         .map(|(event, _)| match event {
-            GameEvent::SpellCast { .. } => {
-                let mut cast = event.clone();
-                redact_spell_cast_event(&mut cast, state, Some(viewer));
-                cast
-            }
             // CR 401.2: a revealed card that now sits in a library at a hidden
             // position keeps its name (reveal order, no position) but loses the
             // object id that would locate it in the projected library order.
@@ -4520,6 +4524,10 @@ pub fn filter_events_for_viewer(
                 causes: Vec::new(),
             },
             other => other.clone(),
+        })
+        .map(|mut event| {
+            redact_spell_cast_event(&mut event, state, Some(viewer));
+            event
         })
         .collect()
 }
@@ -5009,20 +5017,25 @@ fn redact_spell_cast_event(event: &mut GameEvent, state: &GameState, viewer: Opt
             cast_mana_value,
             cast_mana_spent,
             cast_incarnation,
-        } if !viewer.is_some_and(|viewer| {
-            viewer_has_private_access_to_player(state, viewer, *controller)
-        }) && (viewer
-            .is_none_or(|viewer| !state.players.iter().any(|player| player.id == viewer))
-            || state
-                .objects
-                .get(object_id)
-                .is_some_and(|object| object.face_down)) =>
-        {
-            *card_id = CardId(0);
-            *cast_mana_value = None;
-            *cast_mana_spent = None;
-            *cast_incarnation = None;
+            linked_exile,
+        } => {
+            linked_exile.clear();
+            if !viewer.is_some_and(|viewer| {
+                viewer_has_private_access_to_player(state, viewer, *controller)
+            }) && (viewer
+                .is_none_or(|viewer| !state.players.iter().any(|player| player.id == viewer))
+                || state
+                    .objects
+                    .get(object_id)
+                    .is_some_and(|object| object.face_down))
+            {
+                *card_id = CardId(0);
+                *cast_mana_value = None;
+                *cast_mana_spent = None;
+                *cast_incarnation = None;
+            }
         }
+        GameEvent::LandPlayed { linked_exile, .. } => linked_exile.clear(),
         GameEvent::AbilityTriggered { causes, .. } => {
             for cause in causes {
                 redact_spell_cast_event(cause, state, viewer);
@@ -5302,6 +5315,7 @@ fn redact_pending_cast_payment(
     hidden_ids: &HashSet<ObjectId>,
 ) {
     redact_ability_payment(&mut pending.ability, hidden_ids);
+    pending.linked_exile.clear();
     pending.prepaid_finalization = None;
 }
 
@@ -5866,6 +5880,7 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
         .chain(state.spells_cast_this_game_by_player.values_mut())
     {
         for record in records.iter_mut() {
+            record.linked_exile.clear();
             if record
                 .spell_object_id
                 .is_some_and(|id| hidden_ids.contains(&id))
@@ -5963,6 +5978,7 @@ fn redact_linked_exile_snapshot(member: &mut crate::types::game_state::LinkedExi
 /// link (no name, characteristics or LKI) and is kept; stable-id tracking is out of scope.
 fn redact_spell_cast_record(record: &mut crate::types::game_state::SpellCastRecord) {
     let crate::types::game_state::SpellCastRecord {
+        linked_exile: _,
         name,
         core_types: _,
         supertypes: _,
@@ -9659,6 +9675,7 @@ mod tests {
         caster: PlayerId,
     ) -> Box<PendingCast> {
         Box::new(PendingCast {
+            linked_exile: Vec::new(),
             alternative_cost_keyword: None,
             object_id,
             card_id,
@@ -10451,7 +10468,7 @@ mod tests {
                 }
                 spell.mana_spent_to_cast_amount = spent;
                 spell.incarnation = incarnation;
-                let event = GameEvent::spell_cast(spell, controller);
+                let event = GameEvent::spell_cast(&state, &state.objects[&object_id], controller);
                 assert_eq!(
                     event,
                     GameEvent::SpellCast {
@@ -10461,6 +10478,7 @@ mod tests {
                         cast_mana_value: Some(mana_value),
                         cast_mana_spent: Some(spent),
                         cast_incarnation: Some(incarnation),
+                        linked_exile: Vec::new(),
                     }
                 );
                 event
@@ -10485,6 +10503,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }
     }
 
@@ -14111,6 +14130,7 @@ mod tests {
                         },
                     ],
                     cast_filter: None,
+                    duration: None,
                 },
                 member_pool: vec![hand_candidate],
             },
@@ -16551,6 +16571,7 @@ mod tests {
             play_mode: CardPlayMode::Cast,
             frequency: CastFrequency::Unlimited,
             alt_cost: None,
+            enters_modifications: Default::default(),
         });
         def.affected = Some(TargetFilter::Any);
         def
