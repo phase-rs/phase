@@ -21,7 +21,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
  *
  * Fictional names only for the synthetic abilities — never attach a made-up
  * ability to a real card. The Crew, Saddle and Station cases use the printed
- * cards that have those abilities.
+ * cards that have those abilities, with no body or ability of the pinger's.
  */
 function makeTestPinger(overrides: Partial<GameObject> = {}): GameObject {
   return {
@@ -185,7 +185,17 @@ describe("confirmActivations preference", () => {
     ["Exploration Broodship", { type: "ActivateStation", data: { spacecraft_id: 1, creature_id: 2 } }],
   ])("on: a %s action keeps its own creature-choice prompt", (name, action) => {
     usePreferencesStore.setState({ confirmActivations: true });
-    const object = makeTestPinger({ name });
+    // A printed name with none of the synthetic pinger's body or ability: these
+    // actions are not abilities of `object.abilities`, so it carries none.
+    const object = makeTestPinger({
+      name,
+      power: null,
+      toughness: null,
+      abilities: [],
+      card_types: name === "Exploration Broodship"
+        ? { supertypes: [], core_types: ["Artifact"], subtypes: ["Spacecraft"] }
+        : { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Mount"] },
+    });
     expect(requiresConfirmation(action, object)).toBe(false);
     expect(resolveSingleActionDispatch([action], object)).toBe(action);
   });
@@ -194,6 +204,9 @@ describe("confirmActivations preference", () => {
     usePreferencesStore.setState({ confirmActivations: true });
     const object = makeTestPinger({
       name: "Smuggler's Copter",
+      power: null,
+      toughness: null,
+      abilities: [],
       card_types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Vehicle"] },
     });
     expect(requiresConfirmation(crewAction, object)).toBe(false);

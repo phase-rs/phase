@@ -641,9 +641,10 @@ describe("GamePage — ability chooser keyboard handoff", () => {
     render(gamePageElement());
     await focusedChooserOption();
 
-    // Fatestitcher ("{T}: You may tap or untap another target permanent." and
-    // "Unearth {U}") dies: the same object id is in the graveyard, where the
-    // engine publishes Unearth (CR 702.84a) and no longer the tap ability.
+    // Modelled on Fatestitcher ("{T}: You may tap or untap another target
+    // permanent." and "Unearth {U}"), played by the synthetic object: it dies,
+    // and the same object id is in the graveyard, where the engine publishes
+    // Unearth (CR 702.84a) and no longer the activated ability.
     const UNEARTH: ObjectAction = {
       type: "ActivateAbility",
       data: { source_id: ENGINE_ID, ability_index: 1 },
@@ -655,7 +656,7 @@ describe("GamePage — ability chooser keyboard handoff", () => {
           ...state,
           objects: {
             ...state.objects,
-            [ENGINE_ID]: { ...state.objects[ENGINE_ID], name: "Fatestitcher", zone: "Graveyard" },
+            [ENGINE_ID]: { ...state.objects[ENGINE_ID], zone: "Graveyard" },
           },
         },
         legalActionsByObject: { [String(ENGINE_ID)]: [UNEARTH] },
