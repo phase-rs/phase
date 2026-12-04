@@ -1347,6 +1347,14 @@ pub(crate) fn event_context_incarnation(
                 attacker,
                 attacker_incarnation: Some(incarnation),
             } if *attacker == id => Some(ObjectIncarnationRef::of(id, *incarnation)),
+            // CR 400.7 + CR 701.50b: the completion event's subject snapshot is the
+            // exact incarnation that connived (its LKI if it had already left); a
+            // card that has since changed zones at the same id is a new object and
+            // receives nothing.
+            GameEvent::EffectResolved {
+                subject: Some(subject),
+                ..
+            } if subject.identity.object_id == id => Some(subject.identity),
             _ => None,
         },
         TargetFilter::EventTarget => match event {
@@ -4051,6 +4059,14 @@ pub(crate) fn extract_source_from_event(
         // generic `BlockersDeclared` arm above returned before these firings were
         // re-typed to the dedicated per-blocker event).
         GameEvent::AttackerBecameBlockedByFilteredBlocker { blocker, .. } => Some(*blocker),
+        // CR 608.2k: an effect completion that recorded the object it happened to
+        // (`subject` — e.g. the conniving permanent, CR 701.50f) names that object as
+        // the trigger event's object; "that creature" in "whenever a creature you
+        // control connives, put a +1/+1 counter on that creature" is that object.
+        GameEvent::EffectResolved {
+            subject: Some(subject),
+            ..
+        } => Some(subject.identity.object_id),
         _ => None,
     }
 }
@@ -5558,7 +5574,20 @@ mod tests {
     #[test]
     fn event_context_incarnation_pins_only_the_events_own_object() {
         use crate::types::identifiers::ObjectIncarnationRef;
-        let (named, other) = (ObjectId(7), ObjectId(8));
+        let mut state = GameState::new_two_player(42);
+        let named = crate::game::zones::create_object(
+            &mut state,
+            CardId(7),
+            PlayerId(0),
+            "Conniver".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&named).unwrap().incarnation = 3;
+        let other = ObjectId(named.0 + 1);
+        let connive_subject = state
+            .capture_connive_subject(named)
+            .expect("battlefield object yields a connive subject")
+            .snapshot;
         let mut entry = crate::types::game_state::ZoneChangeRecord::test_minimal(
             named,
             Some(Zone::Hand),
@@ -5600,6 +5629,11 @@ mod tests {
                 source_incarnation: Some(3),
                 target_incarnation: None,
             },
+            GameEvent::EffectResolved {
+                kind: crate::types::ability::EffectKind::Connive,
+                source_id: named,
+                subject: Some(Box::new(connive_subject)),
+            },
         ];
         for event in &events {
             let pin = |id| event_context_incarnation(&TargetFilter::TriggeringSource, event, id);
@@ -5610,6 +5644,46 @@ mod tests {
             );
             assert_eq!(pin(other), None, "{event:?}");
         }
+    }
+
+    /// CR 608.2k + CR 701.50f: an effect completion that recorded its subject
+    /// names that subject as the trigger event's object, keyed on the recorded
+    /// `subject` rather than the effect kind or the raw `source_id`; a
+    /// subject-less completion names nothing.
+    #[test]
+    fn effect_resolved_names_its_recorded_subject() {
+        use crate::types::ability::EffectKind;
+        let mut state = GameState::new_two_player(42);
+        let conniver = crate::game::zones::create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Conniver".to_string(),
+            Zone::Battlefield,
+        );
+        let unrelated_source = ObjectId(conniver.0 + 100);
+        let subject = state
+            .capture_connive_subject(conniver)
+            .expect("battlefield object yields a connive subject")
+            .snapshot;
+        for kind in [EffectKind::Connive, EffectKind::Attach] {
+            let event = GameEvent::EffectResolved {
+                kind,
+                source_id: unrelated_source,
+                subject: Some(Box::new(subject.clone())),
+            };
+            assert_eq!(
+                extract_source_from_event(&event),
+                Some(subject.identity.object_id),
+                "{event:?}"
+            );
+        }
+        let subjectless = GameEvent::EffectResolved {
+            kind: EffectKind::Explore,
+            source_id: conniver,
+            subject: None,
+        };
+        assert_eq!(extract_source_from_event(&subjectless), None);
     }
 
     /// CR 108.3 + CR 400.7: "that card's owner" after a rebound move is the
