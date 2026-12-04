@@ -344,6 +344,7 @@ function buildDefaultPreferences(): PreferencesState {
     cardPreviewHoverDelayMs: 0,
     showCardPreviewFooter: true,
     showOwnerPrintings: true,
+    showFoilEffects: true,
     showOpponentsSleeves: true,
     receiveSharedSleeves: false,
     shareOwnSleeves: false,
@@ -470,6 +471,7 @@ interface PreferencesState {
   showCardPreviewFooter: boolean;
   /** The viewer's display choice, not an owner's submitted printing. */
   showOwnerPrintings: boolean;
+  showFoilEffects: boolean;
   showOpponentsSleeves: boolean;
   receiveSharedSleeves: boolean;
   shareOwnSleeves: boolean;
@@ -586,6 +588,7 @@ interface PreferencesActions {
   setCardPreviewHoverDelayMs: (ms: number) => void;
   setShowCardPreviewFooter: (show: boolean) => void;
   setShowOwnerPrintings: (show: boolean) => void;
+  setShowFoilEffects: (show: boolean) => void;
   setShowOpponentsSleeves: (show: boolean) => void;
   setReceiveSharedSleeves: (receive: boolean) => void;
   setShareOwnSleeves: (share: boolean) => void;
@@ -779,6 +782,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       setShareOwnSleeves: (share) => set({ shareOwnSleeves: share }),
       setDefaultSleeve: (design) => set({ defaultSleeve: design }),
       setShowOwnerPrintings: (show) => set({ showOwnerPrintings: show }),
+      setShowFoilEffects: (show) => set({ showFoilEffects: show }),
       setAiSeatDifficulty: (index, difficulty) =>
         set((state) => {
           if (index < 0 || index >= state.aiSeats.length) return state;
@@ -1313,6 +1317,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           shareOwnSleeves: typeof saved.shareOwnSleeves === "boolean"
             ? saved.shareOwnSleeves
             : current.shareOwnSleeves,
+          showFoilEffects: typeof saved.showFoilEffects === "boolean" ? saved.showFoilEffects : true,
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide
             : "right",

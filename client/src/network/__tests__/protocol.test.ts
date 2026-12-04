@@ -556,6 +556,7 @@ describe("encodeWireMessage / decodeWireMessage", () => {
                   type: "Typed",
                   type_filters: [{ type: "Creature" }],
                 },
+                duration: "UntilEndOfTurn",
               },
             },
           },

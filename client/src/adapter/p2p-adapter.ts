@@ -1430,6 +1430,13 @@ function seatStateToView(state: SeatState): SeatView {
   };
 }
 
+// Match the native lobby's recipient view: AI deck choices belong to the host.
+function guestSeatKind(kind: SeatKind): SeatKind {
+  return kind.type === "Ai"
+    ? { type: "Ai", data: { difficulty: kind.data.difficulty, deck: { type: "Random" } } }
+    : kind;
+}
+
 function occupiedSeatCount(state: SeatState): number {
   return state.seats.filter((seat) => seat.type !== "WaitingHuman").length;
 }
@@ -2665,8 +2672,9 @@ export class P2PHostAdapter implements EngineAdapter {
 
   private broadcastSeatSnapshot(): void {
     if (!this.ownsAuthority()) return;
+    const view = { ...this.pregameSeatView, seats: this.pregameSeatView.seats.map(guestSeatKind) };
     for (const session of this.guestSessions.values()) {
-      void this.send(session, { type: "seat_snapshot", view: this.pregameSeatView });
+      void this.send(session, { type: "seat_snapshot", view });
     }
     this.emit({ type: "playerSlotsUpdated", slots: this.getPlayerSlots() });
   }
@@ -2766,8 +2774,18 @@ export class P2PHostAdapter implements EngineAdapter {
       }
       await this.refreshPregameSeatView();
       this.saveSession();
+      const guestMutation: SeatMutation = mutation.type === "SetKind"
+        ? {
+            type: "SetKind",
+            data: {
+              ...mutation.data,
+              kind: guestSeatKind(mutation.data.kind),
+              expectedKind: mutation.data.expectedKind && guestSeatKind(mutation.data.expectedKind),
+            },
+          }
+        : mutation;
       for (const session of this.guestSessions.values()) {
-        void this.send(session, { type: "seat_mutate", mutation });
+        void this.send(session, { type: "seat_mutate", mutation: guestMutation });
       }
       this.broadcastSeatSnapshot();
       this.syncLobbyMetadata();
@@ -3381,6 +3399,9 @@ export class P2PHostAdapter implements EngineAdapter {
         // page, doubling host footprint past iOS Safari's per-tab memory
         // ceiling and silently OOM-reloading the host tab.
         const result = await this.wasm.evaluateDeckFormatGate({
+          attraction_deck: deck.attraction_deck ?? [],
+          contraption_deck: deck.contraption_deck ?? [],
+          sticker_sheets: deck.sticker_sheets ?? [],
           main_deck: deck.main_deck,
           sideboard: deck.sideboard,
           commander: deck.commander ?? [],

@@ -69,8 +69,9 @@ use super::oracle_static::{
     typed_filter_for_subtype,
 };
 use super::oracle_target::{
-    attachment_kinds_filter_prop, parse_attachment_kind_disjunction, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, starts_with_type_list_continuation, starts_with_type_word,
+    attachment_kinds_filter_prop, is_object_host_filter, parse_attachment_kind_disjunction,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
+    starts_with_type_list_continuation, starts_with_type_word,
 };
 use super::oracle_trigger_cause::classify_trigger_cause;
 use super::oracle_util::{
@@ -91,8 +92,8 @@ use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
     AdditionalCostOrigin, AdditionalCostPaymentSource, AttachmentKind, AttachmentReferent,
     AttackersDeclaredCountSubject, BlockPairDirection, BlockerCountThreshold, CardSelectionMode,
-    CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoinFlipResult,
-    CombatRelation, CombatRelationSubject, Comparator, ControllerRef, CountScope,
+    CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid, CoAttackerScope,
+    CoinFlipResult, CombatRelation, CombatRelationSubject, Comparator, ControllerRef, CountScope,
     CounterTriggerFilter, DamageAmountScope, DamageAmountThreshold, DamageChannel,
     DamageKindFilter, DamageReceivedGrouping, DelayedTriggerCondition, DestinationConstraint,
     DieResultFilter, Duration, Effect, EffectScope, FilterProp, GameRestriction,
@@ -13413,8 +13414,8 @@ fn parse_event_verb_start(input: &str) -> OracleResult<'_, ()> {
         parse_event_word("exploits"),
         parse_event_word("mutates"),
         parse_event_word("transforms"),
-        // Digital-only Specialize — not in the Comprehensive Rules (absent from
-        // both the pinned 2026-09-25 edition and the 2026-11-06 latest edition).
+        // Digital-only Specialize — absent from the pinned Comprehensive Rules.
+        //
         // Admitted so `split_or_event_compound` sees the second event in
         // "When this creature enters or specializes, …" (Lae'zel, Blessed /
         // Callous / Wrathful Warrior, Illithid Thrall, Primal Warrior). The
@@ -17195,6 +17196,25 @@ fn battlefield_scope_permanent(subject: &TargetFilter) -> TargetFilter {
     gate(subject)
 }
 
+/// CR 701.3a + CR 603.2e: host of an external-attachment trigger ("Whenever
+/// [an Aura] becomes attached to [host]"). A self-reference host stays
+/// `SelfRef` (Bramble Elemental, Brood Keeper); otherwise the host must be a
+/// fully consumed object type phrase ("a creature you control"). A player-axis
+/// or empty host (`Any`) fails closed, and so does any unconsumed qualifier
+/// (Eriette, the Beguiler's "with mana value less than or equal to that Aura's
+/// mana value"), so the trigger never widens past its printed host.
+fn parse_external_attach_host(remaining: &str, ctx: &ParseContext) -> Option<TargetFilter> {
+    if all_consuming(parse_attachment_self_host)
+        .parse(remaining)
+        .is_ok()
+    {
+        return Some(TargetFilter::SelfRef);
+    }
+    let (filter, rest) =
+        parse_type_phrase_folding_with_ctx(remaining, &mut ctx.clone_player_antecedents());
+    (rest.trim().is_empty() && is_object_host_filter(&filter)).then_some(filter)
+}
+
 fn parse_attachment_self_host(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
@@ -17396,9 +17416,9 @@ fn strip_attack_unblocked_qualifier(after: &str) -> (bool, &str) {
     (false, after)
 }
 
-/// CR 506.5: Strip a trailing " alone" qualifier from attack trigger event
-/// text ("attacks alone", Exalted / Sharon Carter class). Encoded as
-/// `Not(MinCoAttackers { minimum: 1 })` — zero same-controller co-attackers.
+/// CR 506.5 + CR 506.6: Strip a trailing " alone" qualifier from attack trigger
+/// event text — either pre-target ("attacks alone", CR 506.5, `CoAttackerScope::Any`)
+/// or post-target ("attacks a player alone", CR 506.6, `CoAttackerScope::SameAttackTarget`).
 fn strip_attack_alone_qualifier(after: &str) -> (bool, &str) {
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>(" alone").parse(after) {
         (true, rest)
@@ -17691,11 +17711,12 @@ fn try_parse_event(
     }
 
     // CR 120.1 + CR 120.3 + CR 603.2: Subject-led damage trigger —
-    //   "deal[s] [combat|noncombat] [N or more] damage [to <recipient>]".
-    // Composed from three independent axes:
+    //   "deal[s] [combat|noncombat] [N or more] damage [to <recipient>] [during <window>]".
+    // Composed from independent axes:
     //   * damage-kind adjective   → `DamageKindFilter::{CombatOnly, NoncombatOnly}`
     //   * "N or more" quantifier  → `damage_amount = Some({GE, N, PerSource})`
     //   * recipient "to <…>"      → `valid_target` via `parse_damage_to_qualifier`
+    //   * event window            → `TriggerCondition::EventTime`
     // Singular ("deals") and plural ("deal", for &-names) collapse into one
     // verb alternative. Unlocks Deus of Calamity ("~ deals 6 or more damage to
     // an opponent") in addition to the established "deals damage" / "deals
@@ -17707,6 +17728,9 @@ fn try_parse_event(
     .parse(rest)
     {
         if let Ok((after_damage, (kind, amount))) = parse_damage_predicate_tail(after_verb) {
+            let Some((after_damage, window)) = parse_damage_event_window(after_damage) else {
+                return Some(unknown_trigger_definition(full_lower));
+            };
             let mut def = make_base();
             def.mode = TriggerMode::DamageDone;
             def.damage_kind = kind;
@@ -17725,6 +17749,7 @@ fn try_parse_event(
             def.valid_source = Some(subject.clone());
             if let Ok((_, filter)) = parse_damage_player_relative_recipient(after_damage, ctx) {
                 def.valid_target = Some(filter);
+                attach_event_window(&mut def, window);
                 return Some((TriggerMode::DamageDone, def));
             }
             // CR 120.1 + CR 208.1 + CR 603.4: Taii Wakeen's damage==recipient-P/T
@@ -17772,6 +17797,7 @@ fn try_parse_event(
             if has_unmodelled_damage_recipient_predicate(after_damage) {
                 return Some(unknown_trigger_definition(full_lower));
             }
+            attach_event_window(&mut def, window);
             return Some((TriggerMode::DamageDone, def));
         }
     }
@@ -17793,6 +17819,7 @@ fn try_parse_event(
                 def.condition = Some(TriggerCondition::MinCoAttackers {
                     minimum: n,
                     filter: None,
+                    scope: CoAttackerScope::Any,
                 });
                 return Some((TriggerMode::Attacks, def));
             }
@@ -17814,7 +17841,7 @@ fn try_parse_event(
         });
     if let Some(after) = attacks_result {
         let (attacks_and_unblocked, after) = strip_attack_unblocked_qualifier(after);
-        let (attacks_alone, after) = strip_attack_alone_qualifier(after);
+        let (pre_target_alone, after) = strip_attack_alone_qualifier(after);
         // CR 603.2 + CR 508.1m: `strip_while_state_clause` consumes complete
         // event-time gates before this attack branch. If a `while` qualification
         // remains, its state was unrecognized or only partly parsed; a broad
@@ -17922,6 +17949,36 @@ fn try_parse_event(
             TriggerMode::AttackersDeclared
         } else {
             TriggerMode::Attacks
+        };
+        // CR 506.6: "attacks <player target> alone" — post-target " alone" scopes
+        // aloneness to co-attackers attacking the SAME player (not all attackers
+        // globally, as CR 506.5's pre-target "attacks alone" does). Restricted to
+        // per-attacker creature-subject `TriggerMode::Attacks` triggers targeting a
+        // player destination (`Player` | `Monarch`), guarded by `peek_clause_terminator`.
+        // If post-target " alone" is present on any unsupported shape, fail closed
+        // (`return None`) rather than silently dropping the qualifier.
+        let (post_target_alone, attack_target_parsed) = match attack_target_parsed {
+            Some((rest_after_target, filter)) => {
+                let (alone, after_alone) = strip_attack_alone_qualifier(rest_after_target);
+                if alone {
+                    if !pre_target_alone
+                        && !subject_is_player(subject)
+                        && matches!(def.mode, TriggerMode::Attacks)
+                        && matches!(
+                            filter,
+                            AttackTargetFilter::Player | AttackTargetFilter::Monarch
+                        )
+                        && nom_primitives::peek_clause_terminator(after_alone).is_ok()
+                    {
+                        (true, Some((after_alone, filter)))
+                    } else {
+                        return None;
+                    }
+                } else {
+                    (false, Some((rest_after_target, filter)))
+                }
+            }
+            None => (false, None),
         };
         // CR 508.1a + CR 508.5: player-subject attack triggers scope the attacking
         // player via `valid_source`, not `valid_card` — `TargetFilter::Player` never
@@ -18062,12 +18119,21 @@ fn try_parse_event(
         {
             def.valid_target = Some(TargetFilter::Controller);
         }
-        if attacks_alone {
-            // CR 506.5: attacks alone — zero same-controller co-attackers.
+        let co_attacker_scope = if pre_target_alone {
+            Some(CoAttackerScope::Any)
+        } else if post_target_alone {
+            Some(CoAttackerScope::SameAttackTarget)
+        } else {
+            None
+        };
+        if let Some(scope) = co_attacker_scope {
+            // CR 506.5 (`Any`) / CR 506.6 (`SameAttackTarget`): attacks [a player] alone
+            // — zero qualifying co-attackers.
             def.condition = Some(TriggerCondition::Not {
                 condition: Box::new(TriggerCondition::MinCoAttackers {
                     minimum: 1,
                     filter: None,
+                    scope,
                 }),
             });
         }
@@ -19336,14 +19402,8 @@ fn try_parse_event(
                         def.valid_target = Some(filter);
                     }
                 } else {
-                    // Pattern 2: "Whenever [an Aura] becomes attached to ~"
-                    if all_consuming(parse_attachment_self_host)
-                        .parse(remaining)
-                        .is_err()
-                    {
-                        return None;
-                    }
-                    def.valid_target = Some(TargetFilter::SelfRef);
+                    // Pattern 2: "Whenever [an Aura] becomes attached to [~ | object phrase]"
+                    def.valid_target = Some(parse_external_attach_host(remaining, ctx)?);
                 }
             }
         }
@@ -20014,10 +20074,17 @@ fn parse_die_roll_result(input: &str) -> OracleResult<'_, DieResultFilter> {
     Ok((rest, DieResultFilter::Exact(vec![first])))
 }
 
+/// CR 603.2: Peel the damage event's window before interpreting its recipient.
+/// A residual window must leave the claimed damage head unsupported.
+fn parse_damage_event_window(after_damage: &str) -> Option<(&str, Option<TriggerCondition>)> {
+    let (recipient, window) = peel_trailing_event_window(after_damage);
+    (!has_untyped_event_window(recipient)).then_some((recipient, window))
+}
+
 /// CR 120.1 + CR 120.3 + CR 603.2: "Whenever a source [you control] deals
-/// [combat/noncombat] [N or more] damage [to <recipient>], …" — the source-led
-/// damage-event trigger class. Composes four independent axes (source filter ×
-/// damage kind × amount threshold × recipient filter) so adding a new
+/// [combat/noncombat] [N or more] damage [to <recipient>] [during <window>], …"
+/// — the source-led damage-event trigger class. Composes independent axes
+/// (source, kind, amount, recipient, and window) so adding a new
 /// recipient or a new source qualifier is a one-line change to the relevant
 /// sub-combinator, not a new arm here.
 ///
@@ -20039,13 +20106,14 @@ fn try_parse_source_deals_damage_trigger(lower: &str) -> Option<(TriggerMode, Tr
 
     // Shared predicate tail: optional kind, optional "N or more", "damage".
     let (after_damage, (damage_kind, threshold)) = parse_damage_predicate_tail(rest).ok()?;
+    let Some((after_damage, window)) = parse_damage_event_window(after_damage) else {
+        return Some(unknown_trigger_definition(lower));
+    };
     // CR 603.2: this grammar is SOURCE-led — it names the damaging source, so
     // its threshold reads only that source's share and never aggregates across
     // simultaneous sources (Dragonborn Champion must not fire on two 3-damage
     // sources; Ghyrson Starn's "exactly 1" would break entirely under an
-    // aggregate reading). Built once here so all five recipient-axis exits
-    // below share one explicit construction rather than five copies of it, and
-    // so no exit can silently fall back on `DamageAmountScope`'s `#[default]`.
+    // aggregate reading). Every recipient branch shares this explicit scope.
     let threshold = threshold.map(|(comparator, threshold)| DamageAmountThreshold {
         comparator,
         threshold,
@@ -20055,13 +20123,14 @@ fn try_parse_source_deals_damage_trigger(lower: &str) -> Option<(TriggerMode, Tr
     let mut def = make_base();
     def.mode = TriggerMode::DamageDone;
     def.damage_kind = damage_kind;
+    def.damage_amount = threshold;
     def.valid_source = Some(source_filter);
     let mut recipient_ctx = ParseContext::default();
     if let Ok((_, filter)) =
         parse_damage_player_relative_recipient(after_damage, &mut recipient_ctx)
     {
         def.valid_target = Some(filter);
-        def.damage_amount = threshold;
+        attach_event_window(&mut def, window);
         return Some((TriggerMode::DamageDone, def));
     }
     // CR 120.1 + CR 208.1 + CR 603.4: Taii Wakeen's damage==recipient-P/T shape
@@ -20079,7 +20148,7 @@ fn try_parse_source_deals_damage_trigger(lower: &str) -> Option<(TriggerMode, Tr
             comparator: Comparator::EQ,
             rhs: QuantityExpr::Ref { qty: recipient_pt },
         });
-        def.damage_amount = threshold;
+        attach_event_window(&mut def, window);
         return Some((TriggerMode::DamageDone, def));
     }
 
@@ -20091,7 +20160,7 @@ fn try_parse_source_deals_damage_trigger(lower: &str) -> Option<(TriggerMode, Tr
             def.condition.take(),
             TriggerCondition::DamagedPlayerIsEventSourceOwner,
         ));
-        def.damage_amount = threshold;
+        attach_event_window(&mut def, window);
         return Some((TriggerMode::DamageDone, def));
     }
     // CR 115.10a + CR 120.1 + CR 120.3: "to a permanent or player" scopes the
@@ -20099,7 +20168,7 @@ fn try_parse_source_deals_damage_trigger(lower: &str) -> Option<(TriggerMode, Tr
     // create a static `valid_target` filter. The event carries the exact
     // recipient for the resolving effect.
     if parse_damage_to_permanent_or_player(after_damage).is_ok() {
-        def.damage_amount = threshold;
+        attach_event_window(&mut def, window);
         return Some((TriggerMode::DamageDone, def));
     }
     // CR 120.3: bare object recipient ("to a creature") — scope valid_target. The
@@ -20108,7 +20177,7 @@ fn try_parse_source_deals_damage_trigger(lower: &str) -> Option<(TriggerMode, Tr
     // qualifier below.
     if let Ok((_, filter)) = parse_object_recipient_filter(after_damage) {
         def.valid_target = Some(filter);
-        def.damage_amount = threshold;
+        attach_event_window(&mut def, window);
         return Some((TriggerMode::DamageDone, def));
     }
 
@@ -20127,7 +20196,7 @@ fn try_parse_source_deals_damage_trigger(lower: &str) -> Option<(TriggerMode, Tr
         return None;
     }
     def.valid_target = valid_target;
-    def.damage_amount = threshold;
+    attach_event_window(&mut def, window);
     Some((TriggerMode::DamageDone, def))
 }
 
@@ -24111,6 +24180,17 @@ fn parse_player_action_phrase_nom(input: &str) -> OracleResult<'_, PlayerActionK
             alt((tag("surveils"), tag("surveil"))),
         ),
         value(PlayerActionKind::Scry, alt((tag("scries"), tag("scry")))),
+        // "Face(s) a dilemma" — choosing one or more modes for a spell or ability.
+        value(
+            PlayerActionKind::FaceDilemma,
+            (
+                alt((tag("faces"), tag("face"))),
+                space1,
+                tag("a"),
+                space1,
+                tag("dilemma"),
+            ),
+        ),
         // CR 701.61a: Forage — exile three cards from your graveyard or
         // sacrifice a Food.
         value(

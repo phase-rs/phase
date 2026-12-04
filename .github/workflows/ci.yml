@@ -271,10 +271,97 @@ jobs:
         with:
           tool: cargo-nextest
 
+      - name: Add swap for parallel test-binary compilation
+        id: swap
+        # The large test crates compile at the same time and can need more than
+        # the runner's 16 GB. GitHub places some jobs on AWS hosts, which reportedly
+        # have no swap on ubuntu-26.04 (Azure hosts have 3 GiB), and there the
+        # runner itself dies: "The hosted runner lost communication with the server".
+        # A job cannot choose its host, and the build can still fit without swap,
+        # so a failure here does not fail the job.
+        continue-on-error: true
+        run: |
+          if [ -z "$(swapon --show --noheadings)" ]; then
+            echo "built-in=none" >> "$GITHUB_OUTPUT"
+          fi
+          cat /proc/vmstat > "$RUNNER_TEMP/vmstat-before-build"
+          df -h /
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          swapon --show
+          free -h
+
+      - name: Use two build jobs on a runner without built-in swap
+        # A runner was still lost with the swap step in place, so also compile fewer
+        # large test crates at once on the hosts that ship without swap. A lost
+        # runner's log is gone, but whether this step ran or was skipped stays visible.
+        if: steps.swap.outputs.built-in == 'none'
+        run: |
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+          # Cap the build 2.5 GB below the machine's memory. If it needs more, the
+          # kernel kills a compiler instead of starving the runner, and the log survives.
+          cgroup=/sys/fs/cgroup/archive-build
+          sudo mkdir "$cgroup"
+          awk '/^MemTotal:/ { printf "%d\n", ($2 - 2500000) * 1024 }' /proc/meminfo | sudo tee "$cgroup/memory.max"
+          echo "BUILD_CGROUP=$cgroup" >> "$GITHUB_ENV"
+
+      - name: Record the state of a runner without built-in swap
+        # Temporary: remove this step and the upload once the cause of the lost
+        # runners is known.
+        if: steps.swap.outputs.built-in == 'none'
+        run: |
+          {
+            echo "swap step: ${{ steps.swap.outcome }}"
+            swapon --show
+            free -m
+            df -h /
+            lsblk
+            sudo dmsetup table
+            sudo dmsetup status
+            cat /sys/fs/cgroup/archive-build/memory.max
+            systemctl is-active systemd-oomd earlyoom
+            sudo dmesg | tail -n 40
+          } > "$RUNNER_TEMP/runner-state.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/runner-state.txt"
+
+      - name: Upload the runner state
+        # Uploaded before the build because a lost runner's log is gone.
+        if: steps.swap.outputs.built-in == 'none'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: archive-build-runner-state-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runner-state.txt
+          retention-days: 7
+
       - name: Build test archive
+        id: test-archive
         # This is the only Rust test compilation. The archive includes all
         # test binaries and their runtime dependencies for the shard jobs.
-        run: cargo nextest archive --profile ci --workspace --exclude phase-tauri --features engine/proptest --archive-file nextest-archive.tar.zst
+        run: |
+          if [ -n "$BUILD_CGROUP" ]; then
+            while sleep 15; do
+              echo "[build memory] $(cat "$BUILD_CGROUP/memory.current") swap $(cat "$BUILD_CGROUP/memory.swap.current") $(grep MemAvailable /proc/meminfo) $(head -n 1 /proc/pressure/io) $(df --output=avail -h / | tail -n 1)"
+            done &
+            sampler=$!
+            trap 'kill "$sampler"; cat "$BUILD_CGROUP/memory.events"' EXIT
+            echo $$ | sudo tee "$BUILD_CGROUP/cgroup.procs" > /dev/null
+          fi
+          cargo nextest archive --profile ci --workspace --exclude phase-tauri --features engine/proptest --archive-file nextest-archive.tar.zst
+
+      - name: Report memory and disk use from the archive build
+        # /proc/vmstat counts from boot, so print the change since just before the
+        # build. The counters cover the whole system: nonzero pswpout means pages
+        # were swapped out during the build, not that it would have failed without swap.
+        if: always() && steps.test-archive.outcome != 'skipped'
+        run: |
+          df -h /
+          free -h
+          awk '$1 ~ /^(pswpin|pswpout|oom_kill)$/ {
+            if (NR == FNR) before[$1] = $2
+            else print $1, $2 - before[$1]
+          }' "$RUNNER_TEMP/vmstat-before-build" /proc/vmstat
 
       - name: Build binaries launched by integration tests
         # `CARGO_BIN_EXE_*` embeds target/debug paths. Nextest's archive does

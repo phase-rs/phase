@@ -109,6 +109,93 @@ function validPrintingEntry() {
   };
 }
 
+describe("exact printing frame metadata", () => {
+  const witnessOracle = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
+  const witnessId = "39704000-65d3-4d39-849e-a3b617376bbc";
+  const neighborId = "362b72b5-4f63-43e2-bd09-4398b6aef5f3";
+  const seedshipOracle = "003d9c17-5d5c-469f-ad87-d78faf55e025";
+  const seedshipId = "2fc7946d-37b0-4dc8-9daa-8d2204d8e4d2";
+  const seedshipImage = `https://cards.scryfall.io/normal/front/2/f/${seedshipId}.jpg`;
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("returns the selected Eternal Witness row with string, absent, or null frame and rejects malformed frames", async () => {
+    const witness = {
+      ...validPrintingEntry(),
+      id: witnessId, set: "cmm", set_name: "Commander Masters",
+      collector_number: "286", released_at: "2023-08-04",
+      games: ["paper"], finishes: ["nonfoil", "foil"], promo_types: [],
+    };
+    const neighbor = {
+      ...witness,
+      id: neighborId, set: "sld", set_name: "Secret Lair Drop",
+      collector_number: "1522", released_at: "2024-02-05", frame: "2015",
+    };
+    for (const frame of ["2015", undefined, null, 2015]) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(jsonResponse({
+        [witnessOracle]: [neighbor, { ...witness, frame }],
+      })));
+      const { getCardPrintings, findPrintingById } = await loadScryfallModule();
+      const rows = await getCardPrintings(witnessOracle);
+      if (typeof frame === "number") {
+        expect(rows).toEqual([]);
+      } else {
+        expect(rows.map((row) => row.id)).toEqual([neighborId, witnessId]);
+        const selected = findPrintingById(rows, witnessId)!;
+        expect([selected.set, selected.collector_number, selected.id, selected.frame])
+          .toEqual(["cmm", "286", witnessId, frame]);
+        expect("frame" in selected).toBe(frame !== undefined);
+      }
+    }
+  });
+
+  it("binds the Seedship Agrarian singleton to its canonical image and accepts only optional string or null frames", async () => {
+    const singleton = {
+      ...validPrintingEntry(),
+      id: seedshipId, set: "eoe", set_name: "Edge of Eternities",
+      collector_number: "204", released_at: "2025-08-01",
+      faces: [{ normal: seedshipImage }],
+      games: ["paper", "arena", "mtgo"], finishes: ["nonfoil", "foil"], promo_types: [],
+    };
+    const cases = [
+      { frame: "2015", image: seedshipImage, matches: true },
+      { frame: undefined, image: seedshipImage, matches: true },
+      { frame: null, image: seedshipImage, matches: true },
+      { frame: 2015, image: seedshipImage, matches: false },
+      { frame: "2015", image: `https://cards.scryfall.io/normal/front/3/9/${witnessId}.jpg`, matches: false },
+    ];
+    for (const { frame, image, matches } of cases) {
+      const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+        if (url === __SCRYFALL_DATA_URL__) {
+          return jsonResponse({
+            [seedshipOracle]: {
+              oracle_id: seedshipOracle, name: "Seedship Agrarian",
+              mana_cost: "{3}{G}", cmc: 4, type_line: "Creature — Insect Scientist",
+              colors: ["G"], color_identity: ["G"], keywords: ["Landfall"],
+              face_names: ["seedship agrarian"], faces: [{ normal: image }],
+            },
+          });
+        }
+        if (url === __SCRYFALL_PRINTINGS_SINGLETONS_URL__) {
+          return jsonResponse({ [seedshipOracle]: { ...singleton, frame } });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const { getCanonicalFinishPrinting } = await loadScryfallModule();
+      const selected = await getCanonicalFinishPrinting(seedshipOracle, []);
+      expect(fetchMock).toHaveBeenCalledWith(__SCRYFALL_PRINTINGS_SINGLETONS_URL__);
+      if (matches) {
+        expect([selected?.set, selected?.collector_number, selected?.id, selected?.frame])
+          .toEqual(["eoe", "204", seedshipId, frame]);
+        expect("frame" in selected!).toBe(frame !== undefined);
+      } else {
+        expect(selected).toBeUndefined();
+      }
+    }
+  });
+});
+
 describe("local Scryfall data authorities", () => {
   beforeEach(() => {
     vi.restoreAllMocks();

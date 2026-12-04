@@ -787,7 +787,12 @@ export type DeckSection =
   | "main_deck" | "sideboard" | "commander" | "companion" | "attraction_deck"
   | "planar_deck" | "scheme_deck" | "contraption_deck" | "signature_spell" | "unknown";
 
-export type CardFinish = "nonfoil" | "etched" | { foil: "standard" | "surge" };
+export type FoilTreatment =
+  | "standard" | "surge" | "fracture" | "galaxy" | "retro" | "ripple" | "rainbow"
+  | "double_rainbow" | "halo" | "confetti" | "oil_slick" | "step_and_compleat"
+  | "mana" | "textured" | "masterpiece" | "first_place" | "chocobo_track";
+
+export type CardFinish = "nonfoil" | "etched" | { foil: FoilTreatment };
 
 /** Mirrors the engine's `CardPrinting`. */
 export interface CardPrinting {
@@ -815,6 +820,7 @@ export interface ReplayPlayerDeckList {
   commander: string[];
   planar_deck: string[];
   scheme_deck: string[];
+  attraction_deck: string[];
   contraption_deck: string[];
   sticker_sheets: string[];
   signature_spell: string[];
@@ -2967,6 +2973,8 @@ export type SpellStackToGraveyardReplacement =
 export type PendingEntersModifications = {
   modifications?: ContinuousModification[];
   cast_filter?: TargetFilter;
+  /** The rider's stated duration; omitted when none is stated. */
+  duration?: string | Record<string, unknown>;
 };
 
 export type CastOfferKind =
@@ -4054,7 +4062,8 @@ export type PlayerActionKind =
   | "Proliferate"
   | "Investigate"
   | "Draw"
-  | "Forage";
+  | "Forage"
+  | "FaceDilemma";
 
 /** CR 602.2 + CR 605.1a + CR 606.1: which kind of activated ability was activated. */
 export type ActivatedAbilityKind = "Normal" | "Loyalty" | "Mana";
@@ -4195,6 +4204,7 @@ export type GameEvent =
   | { type: "DungeonCompleted"; data: { player_id: PlayerId; dungeon: DungeonId } }
   | { type: "InitiativeTaken"; data: { player_id: PlayerId } }
   | { type: "CardPredicateGuessMade"; data: { player_id: PlayerId; source_id: ObjectId | null; choice: string } }
+  | { type: "FaceDilemmaPlaced"; data: { player_id: PlayerId } }
   | { type: "CardNamed"; data: { player_id: PlayerId; source_id: ObjectId | null; name: string } }
   | { type: "DebugActionUsed"; data: { player_id: PlayerId; description: string } }
   | { type: "DebugPermissionGranted"; data: { host: PlayerId; player_id: PlayerId } }
@@ -4869,6 +4879,11 @@ export interface DerivedViews {
    * infer game logic from raw abilities.
    */
   stack_entry_details?: Record<string, StackEntryDisplay>;
+  /** Viewer-filtered snapshots of departed spells offered in a copy-order prompt. */
+  departed_copy_order_details?: Record<
+    string,
+    Pick<StackEntryDisplay, "source_name" | "kind_label" | "ability_description">
+  >;
   /**
    * CR 701.20a: the card names each stack entry keeps revealed, keyed by stack
    * entry id. Engine-authored and deliberately unindexed (CR 401.2): a revealed

@@ -1652,7 +1652,8 @@ pub fn spell_casting_option_is_cast_stable_for_pre_cast(option: &SpellCastingOpt
 /// This is a positive proof over the complete permission payload. Scalar
 /// provenance, turn stamps, and fixed mana costs do not observe the cast;
 /// dynamic conditions, non-mana costs, card filters, permission lifetimes,
-/// and ETB modifications delegate to their existing stability authorities.
+/// and ETB modifications (their modifications, spell-quality gate and stated
+/// duration) delegate to their existing stability authorities.
 pub fn casting_permission_is_cast_stable_for_pre_cast(permission: &CastingPermission) -> bool {
     let lifetime_is_stable = permission
         .lifetime()
@@ -1668,21 +1669,32 @@ pub fn casting_permission_is_cast_stable_for_pre_cast(permission: &CastingPermis
             enters_with_modifications,
             ..
         } => {
+            // Destructured without `..`: a new rider field is a compile error
+            // here until its pre-cast stability is classified.
+            let crate::types::ability::PendingEntersModifications {
+                modifications,
+                cast_filter,
+                duration,
+            } = enters_with_modifications;
             constraint
                 .as_ref()
                 .is_none_or(cast_permission_constraint_is_cast_stable_for_pre_cast)
-                && enters_with_modifications
-                    .modifications
+                && modifications
                     .iter()
                     .all(continuous_modification_is_cast_stable_for_pre_cast)
                 // The printed spell-quality gate ("If you cast a creature spell
                 // this way") must be a context-free type population for the
                 // permission to be pre-cast stable; any filter the positive
                 // proof does not cover keeps the cast.
-                && enters_with_modifications
-                    .cast_filter
+                && cast_filter
                     .as_ref()
                     .is_none_or(target_filter_is_property_free_population)
+                // CR 611.2a: the rider's stated duration is part of the
+                // permission payload; delegate to the duration stability
+                // authority.
+                && duration
+                    .as_deref()
+                    .is_none_or(duration_is_cast_stable_for_pre_cast)
         }
         CastingPermission::PlayFromExile {
             card_filter,
@@ -5251,6 +5263,9 @@ pub(crate) fn object_count_matching_ids(
     // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
     let filter_ctx = &filter_ctx.scoped_to(&pile);
+    if filter.is_stack_exclusive() {
+        return crate::game::filter::matching_pending_stack_entry_ids(state, filter, filter_ctx);
+    }
     object_count_matching_candidate_ids(
         state,
         matching_object_ids_in_filter_universe(state, filter, filter_ctx),
@@ -9387,21 +9402,9 @@ where
     })
     .and_then(obj_extract)
     .or_else(|| match expected_incarnation {
-        Some(expected) => state
-            .lki_by_incarnation
-            .get(&id)
-            .and_then(|history| history.get(&expected).and_then(lki_extract))
-            .or_else(|| {
-                // Saves written before incarnation-versioned LKI have only
-                // the legacy cache. Once any versioned history exists for
-                // this ObjectId, fail closed instead of reading a different
-                // incarnation through the overwritten legacy slot.
-                if state.lki_by_incarnation.contains_key(&id) {
-                    None
-                } else {
-                    state.lki_cache.get(&id).and_then(lki_extract)
-                }
-            }),
+        Some(expected) => crate::game::filter::exit_lki_for_incarnation(state, id, expected)
+            .or_else(|| crate::game::filter::legacy_lki_for_unversioned_object(state, id))
+            .and_then(lki_extract),
         None => state.lki_cache.get(&id).and_then(lki_extract),
     })
     .or_else(|| {
@@ -12391,6 +12394,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
         let count_for = |source: ObjectId| {
             let context = crate::game::triggers::trigger_source_context_for_latch(
@@ -21207,6 +21211,7 @@ mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Creature],
                     supertypes: vec![Supertype::Legendary],
@@ -21224,6 +21229,7 @@ mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Artifact],
                     supertypes: vec![],
@@ -21297,6 +21303,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         let expr = QuantityExpr::Ref {
@@ -21341,6 +21348,7 @@ mod tests {
 
         fn dummy_spell() -> SpellCastRecord {
             SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],
@@ -21738,6 +21746,7 @@ mod tests {
             cast_mana_value: Some(6),
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         assert_eq!(
             resolve_quantity_with_targets(&state, &expr, &ability),
@@ -21752,6 +21761,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         assert_eq!(
             resolve_quantity_with_targets(&state, &expr, &ability),
@@ -22516,6 +22526,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         let event_source_expr = QuantityExpr::Ref {
             qty: QuantityRef::ObjectColorCount {

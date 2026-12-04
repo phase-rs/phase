@@ -57,9 +57,9 @@ use engine::ai_support::{
     with_viewer_actions as engine_with_viewer_actions,
 };
 use engine::database::{CardDatabase, ComboTable};
+use engine::game::deck_validation::validate_player_deck_for_format;
 use engine::game::derived_views::derive_filtered_views;
 use engine::game::interaction::{derive_viewer_interaction, object_action_payloads};
-use engine::game::validate_name_deck_for_format_full;
 use engine::types::action_rejection::{ActionRejection, ActionRejectionCode};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -6425,15 +6425,9 @@ fn ai_seat_setups(
     for (seat, effective) in seats.into_iter().zip(effective_decks) {
         let effective = effective.expect("every unresolved AI seat was assigned a deck");
         if let Some(fc) = format_config {
-            if let Err(reasons) = validate_name_deck_for_format_full(
+            if let Err(reasons) = validate_player_deck_for_format(
                 db,
-                &effective.main_deck,
-                &effective.sideboard,
-                &effective.commander,
-                &effective.companion,
-                &effective.planar_deck,
-                &effective.scheme_deck,
-                &effective.signature_spell,
+                effective.clone().into(),
                 // Constructed play: no draft, no concession.
                 &[],
                 fc,
@@ -13765,15 +13759,9 @@ async fn handle_client_message(
                             )));
                         }
                         // Server-hosted constructed play has no draft set list.
-                        if let Err(reasons) = validate_name_deck_for_format_full(
+                        if let Err(reasons) = validate_player_deck_for_format(
                             &card_db,
-                            &deck.main_deck,
-                            &deck.sideboard,
-                            &deck.commander,
-                            &deck.companion,
-                            &deck.planar_deck,
-                            &deck.scheme_deck,
-                            &deck.signature_spell,
+                            deck.clone().into(),
                             &[],
                             format,
                             Some(match_type),
@@ -20235,6 +20223,10 @@ mod issue_4548_full_create_tests {
     /// Connects to a fresh full-mode server, hellos, sends one AI-seat
     /// settings-create frame under `format`, and returns the first reply.
     async fn ai_create_first_reply(format: engine::types::format::FormatConfig) -> ServerMessage {
+        settings_create_first_reply(ai_create_frame(format)).await
+    }
+
+    async fn settings_create_first_reply(frame: ClientMessage) -> ServerMessage {
         let (url, server, _temp_dir, _game_db) = spawn_full_mode_server().await;
         let result = tokio::time::timeout(Duration::from_secs(2), async {
             let (mut socket, _) = tokio_tungstenite::connect_async(url)
@@ -20245,12 +20237,31 @@ mod issue_4548_full_create_tests {
                 ServerMessage::ServerHello { .. }
             ));
             send_test_message(&mut socket, &hello_frame(), false).await;
-            send_test_message(&mut socket, &ai_create_frame(format), false).await;
+            send_test_message(&mut socket, &frame, false).await;
             recv_server_message(&mut socket).await
         })
         .await;
         server.abort();
         result.expect("create reply must arrive before the timeout")
+    }
+
+    #[tokio::test]
+    async fn supplementary_gate_rejects_a_host_registration_on_an_engine_supplied_seat() {
+        let mut frame = ai_create_frame(engine::types::format::FormatConfig::dandan());
+        let ClientMessage::CreateGameWithSettings { deck, ai_seats, .. } = &mut frame else {
+            unreachable!()
+        };
+        ai_seats.clear();
+        deck.sticker_sheets.push("Unknown sheet".into());
+        let reply = settings_create_first_reply(frame).await;
+        let ServerMessage::Error { code, message } = reply else {
+            panic!("unexpected {reply:?}")
+        };
+        assert_eq!(code, Some(ServerErrorCode::DeckRejected));
+        assert!(
+            message.contains("Sticker sheets: unknown sheet"),
+            "{message}"
+        );
     }
 
     /// `Planechase` with AI seats is refused before deck validation runs.
@@ -25878,14 +25889,19 @@ mod game_submission_tests {
     async fn full_websocket_admits_constructed_finishes_by_section_for_both_decks() {
         use engine::types::card_printing::CardPrinting;
         use engine::types::format::FormatConfig;
+        use futures_util::StreamExt;
         use serde_json::{json, Value};
 
-        let commander = "Isamaru, Hound of Konda";
+        let commander = "Raff Capashen, Ship's Mage";
         let mut cards = serde_json::Map::new();
         for (fixture, key) in [
             (
+                include_str!("../../engine/tests/fixtures/integration_cards/r.jsonl"),
+                "raff capashen, ship's mage",
+            ),
+            (
                 include_str!("../../engine/tests/fixtures/integration_cards/i.jsonl"),
-                "isamaru, hound of konda",
+                "island",
             ),
             (
                 include_str!("../../engine/tests/fixtures/integration_cards/p.jsonl"),
@@ -25901,24 +25917,27 @@ mod game_submission_tests {
         }
         let db = CardDatabase::from_json_str(&Value::Object(cards).to_string()).unwrap();
         let (url, server, _temp_dir, app) = spawn_full_mode_server_with_db(db).await;
-        let result =
-            tokio::time::timeout(Duration::from_secs(10), async {
+        for (name, set, collector, submitted, admitted) in [
+            ("Island", "fic", "479", "chocobo_track", "chocobo_track"),
+            ("Plains", "m21", "260", "future-treatment", "standard"),
+        ] {
+            let result = tokio::time::timeout(Duration::from_secs(10), async {
                 let mut host = connect_and_hello(url.clone()).await;
                 let deck: DeckData = serde_json::from_value(json!({
-                    "main_deck": vec!["Plains"; 99],
+                    "main_deck": vec![name; 99],
                     "commander": [commander],
                     "printings": [
                         {"section":"commander", "name":commander, "count":1,
-                         "printing":{"set_code":"chk","collector_number":"19","finish":{"foil":"standard"}}},
-                        {"section":"main_deck", "name":"Plains", "count":99,
-                         "printing":{"set_code":"m21","collector_number":"260","finish":{"foil":"standard"}}}
+                         "printing":{"set_code":"dom","collector_number":"202","finish":{"foil":"standard"}}},
+                        {"section":"main_deck", "name":name, "count":99,
+                         "printing":{"set_code":set,"collector_number":collector,"finish":{"foil":submitted}}}
                     ],
                 }))
                 .unwrap();
-                let mut commander_art = CardPrinting::owner("chk", "19");
+                let mut commander_art = CardPrinting::owner("dom", "202");
                 commander_art.finish = Some(json!({"foil":"standard"}));
-                let mut main_art = CardPrinting::owner("m21", "260");
-                main_art.finish = Some(json!({"foil":"standard"}));
+                let mut main_art = CardPrinting::owner(set, collector);
+                main_art.finish = Some(json!({"foil":admitted}));
                 let (game_code, player_token, full_key) = create_started_ai_game(
                     &mut host,
                     None,
@@ -25952,7 +25971,7 @@ mod game_submission_tests {
                     }
                 }
 
-                let mut current = connect_and_hello(url).await;
+                let mut current = connect_and_hello(url.clone()).await;
                 send_test_message(
                     &mut current,
                     &ClientMessage::Reconnect {
@@ -25964,7 +25983,46 @@ mod game_submission_tests {
                 )
                 .await;
                 loop {
-                    match recv_server_message(&mut current).await {
+                    let frame = current
+                        .next()
+                        .await
+                        .expect("reconnect message")
+                        .expect("reconnect frame");
+                    let WsMessage::Text(text) = frame else {
+                        panic!("expected JSON reconnect frame, got {frame:?}");
+                    };
+                    let raw: Value = serde_json::from_str(&text).expect("reconnect JSON");
+                    if raw["type"] == "GameStarted" {
+                        let state = &raw["data"]["state"];
+                        let objects = state["objects"].as_object().expect("wire objects");
+                        let commander_object = objects
+                            .values()
+                            .find(|obj| obj["owner"] == 0 && obj["name"] == commander)
+                            .expect("visible commander");
+                        let hand = state["players"][0]["hand"].as_array().expect("wire hand");
+                        let main_object = hand
+                            .iter()
+                            .filter_map(|id| objects.get(&id.to_string()))
+                            .find(|obj| obj["owner"] == 0 && obj["name"] == name)
+                            .expect("visible main-deck card in the reconnecting player's hand");
+                        for (object, printing) in [
+                            (commander_object, &commander_art),
+                            (main_object, &main_art),
+                        ] {
+                            let wire = &object["printing"];
+                            assert_eq!(wire["set_code"], printing.set_code);
+                            assert_eq!(wire["collector_number"], printing.collector_number);
+                            let expected = printing.finish.as_ref().expect("fixture finish");
+                            assert_eq!(wire.get("finish"), Some(expected), "{}", object["name"]);
+                            assert_eq!(
+                                wire.get("resolved_finish"),
+                                Some(expected),
+                                "{}",
+                                object["name"]
+                            );
+                        }
+                    }
+                    match serde_json::from_str::<ServerMessage>(&text).expect("reconnect message") {
                         ServerMessage::GameStarted {
                             state, your_player, ..
                         } => {
@@ -25973,7 +26031,7 @@ mod game_submission_tests {
                                 .objects
                                 .values()
                                 .filter(|object| object.owner == your_player);
-                            assert!(visible.any(|object| object.name == "Plains"
+                            assert!(visible.any(|object| object.name == name
                                 && object.printing.get().as_deref() == Some(&main_art)));
                             break;
                         }
@@ -25985,8 +26043,9 @@ mod game_submission_tests {
                 }
             })
             .await;
+            result.expect("Full WebSocket construction and projection timed out");
+        }
         server.abort();
-        result.expect("Full WebSocket construction and projection timed out");
     }
 
     #[tokio::test]
@@ -30048,6 +30107,39 @@ mod ai_seat_setup_tests {
                 .len(),
             setups[0].resolved.main_deck.len()
         );
+    }
+
+    #[test]
+    fn supplementary_gate_checks_the_configured_ai_deck() {
+        let db = db_with(&["Forest"]);
+        let mut choice = list(&["Forest"; 60]);
+        for legal in [true, false] {
+            if !legal {
+                let DeckChoice::DeckList(deck) = &mut choice else {
+                    unreachable!()
+                };
+                deck.sticker_sheets.push("Unknown sheet".into());
+            }
+            let result = ai_seat_setups(
+                &db,
+                &ComboTable::default(),
+                &[request(Some(choice.clone()), None)],
+                2,
+                Some(&FormatConfig::standard()),
+                MatchType::Bo1,
+                1,
+                AiDeckManifest::bundled(),
+            );
+            if legal {
+                assert_eq!(result.unwrap().len(), 1);
+            } else {
+                let reason = result.unwrap_err();
+                assert!(
+                    reason.contains("seat 1") && reason.contains("Sticker sheets: unknown sheet"),
+                    "{reason}"
+                );
+            }
+        }
     }
 
     #[test]

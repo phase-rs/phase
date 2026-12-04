@@ -28,6 +28,163 @@ use crate::types::statics::{
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
 
+const AETHERSPARK_STATIC_ORACLE: &str = r#"As long as The Aetherspark is attached to a creature, The Aetherspark can't be attacked and has "Whenever equipped creature deals combat damage during your turn, put that many loyalty counters on The Aetherspark.""#;
+
+#[test]
+fn aetherspark_static_keeps_attack_restriction_and_trigger_under_attachment_condition() {
+    use crate::types::ability::TriggerCondition;
+
+    let oracle = crate::parser::oracle_util::normalize_card_name_refs(
+        AETHERSPARK_STATIC_ORACLE,
+        "The Aetherspark",
+    );
+    let defs = parse_static_line_multi(&oracle);
+    let [def] = defs.as_slice() else {
+        panic!("expected one conditional static, got {defs:?}");
+    };
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::SourceAttachedToCreature)
+    );
+    let [ContinuousModification::AddStaticMode {
+        mode: StaticMode::CantBeAttacked,
+    }, ContinuousModification::GrantTrigger { trigger }] = def.modifications.as_slice()
+    else {
+        panic!(
+            "expected the restriction and trigger, got {:?}",
+            def.modifications
+        );
+    };
+    assert_eq!(trigger.mode, TriggerMode::DamageDone);
+    assert_eq!(trigger.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(trigger.valid_source, Some(TargetFilter::AttachedTo));
+    assert_eq!(
+        trigger.condition,
+        Some(TriggerCondition::EventTime {
+            condition: Box::new(TriggerCondition::DuringPlayersTurn {
+                player: PlayerFilter::Controller,
+            }),
+        })
+    );
+}
+
+/// Synthetic condition: The Aetherspark's printed line with its condition
+/// replaced by one no card prints, so the parser cannot type it. It pins that
+/// the line then takes the fallback, which marks the condition unrecognized.
+#[test]
+fn inverted_self_restriction_with_unknown_condition_uses_fallback() {
+    let oracle = crate::parser::oracle_util::normalize_card_name_refs(
+        AETHERSPARK_STATIC_ORACLE,
+        "The Aetherspark",
+    )
+    .replace("~ is attached to a creature", "the moon smiles");
+    let def = parse_static_line(&oracle).expect("expected an inverted conditional fallback");
+    assert_eq!(def.mode, StaticMode::Continuous);
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::Unrecognized {
+            text: "the moon smiles".to_string(),
+        })
+    );
+    assert!(matches!(
+        def.modifications.as_slice(),
+        [ContinuousModification::GrantTrigger { .. }]
+    ));
+}
+
+/// Synthetic line: no printed permanent has a qualified "can't be attacked".
+/// The nearest printed card is Island Sanctuary ("you can't be attacked except
+/// by creatures with flying and/or islandwalk"), which protects a player. The
+/// test pins that an exception never becomes the unqualified restriction.
+#[test]
+fn conditional_cant_be_attacked_with_exception_does_not_grant_unqualified_restriction() {
+    assert_eq!(
+        parse_restriction_modes("can't be attacked"),
+        Some(vec![StaticMode::CantBeAttacked])
+    );
+    assert!(parse_restriction_modes("can't be attacked except by creatures with flying").is_none());
+    let oracle = AETHERSPARK_STATIC_ORACLE.replace(
+        "can't be attacked",
+        "can't be attacked except by creatures with flying",
+    );
+    let oracle = crate::parser::oracle_util::normalize_card_name_refs(&oracle, "The Aetherspark");
+    assert!(parse_static_line(&oracle).is_none_or(|def| {
+        def.mode != StaticMode::CantBeAttacked
+            && !def.modifications.iter().any(|modification| {
+                matches!(
+                    modification,
+                    ContinuousModification::AddStaticMode {
+                        mode: StaticMode::CantBeAttacked,
+                    }
+                )
+            })
+    }));
+}
+
+/// Pins the printed card end to end. Its first Oracle line is claimed whole by
+/// the enters-with replacement gap, so "You can't be attacked." does not reach
+/// the player-subject guard in `build_restriction_clause`; that guard is pinned
+/// by `bare_players_subject_is_not_a_permanent_attack_restriction`.
+#[test]
+fn personal_decoy_player_protection_is_not_a_permanent_restriction() {
+    let parsed = parse_card(
+        concat!(
+            "Personal Decoy enters with a number of loyalty counters on it equal to your life total. ",
+            "If it would leave the battlefield, exile it instead of putting it anywhere else. ",
+            "You can't be attacked.\n[+1]: You gain 1 life.\n[−4]: Draw a card.",
+        ),
+        "Personal Decoy",
+        &[],
+        &["Planeswalker"],
+        &["Duck"],
+    );
+    assert!(!parsed.abilities.is_empty());
+    assert_no_permanent_attack_restriction(&parsed);
+}
+
+/// Pins the printed card end to end. The "except by" tail fails the restriction
+/// list before any subject guard runs; the paired positive control is in
+/// `conditional_cant_be_attacked_with_exception_does_not_grant_unqualified_restriction`.
+#[test]
+fn island_sanctuary_player_protection_is_not_a_permanent_restriction() {
+    let parsed = parse_card(
+        concat!(
+            "If you would draw a card during your draw step, instead you may skip that draw. ",
+            "If you do, until your next turn, you can't be attacked except by creatures with flying and/or islandwalk.",
+        ),
+        "Island Sanctuary",
+        &[],
+        &["Enchantment"],
+        &[],
+    );
+    assert_no_permanent_attack_restriction(&parsed);
+}
+
+/// Synthetic line: no printed card says players can't be attacked. The nearest
+/// printed card is Everybody Lives! ("Players can't lose life this turn and
+/// players can't lose the game or win the game this turn."). It pins the
+/// player-subject guard in `build_restriction_clause`.
+#[test]
+fn bare_players_subject_is_not_a_permanent_attack_restriction() {
+    let parsed = parse_card(
+        "Players can't be attacked this turn.",
+        "Bare Players Probe",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    assert_no_permanent_attack_restriction(&parsed);
+}
+
+fn assert_no_permanent_attack_restriction(parsed: &crate::parser::oracle::ParsedAbilities) {
+    // Inspect the whole AST, including any static generated by a replacement rider.
+    let parsed = serde_json::to_string(parsed).expect("serializable Oracle AST");
+    assert!(!parsed.contains("\"CantBeAttacked\""), "{parsed}");
+}
+
 fn dynamic_power_value(modification: &ContinuousModification) -> Option<&QuantityExpr> {
     match modification {
         ContinuousModification::AddDynamicPower { value } => Some(value),
@@ -18402,6 +18559,53 @@ fn exile_cast_permission_rejects_missing_this_turn_suffix() {
     assert!(
         try_parse_exile_cast_permission(text, &lower).is_none(),
         "Open-ended exile filter must not match the per-turn class"
+    );
+}
+
+#[test]
+fn dawnhand_dissident_static_keeps_the_turn_gate_and_additional_cost() {
+    use crate::types::ability::{AbilityCost, CounterCostSelection};
+    use crate::types::counter::CounterMatch;
+    use crate::types::statics::CastCostMode;
+
+    let text = "During your turn, you may cast creature spells from among cards you own exiled with this creature by removing three counters from among creatures you control in addition to paying their other costs.";
+    let definition = parse_static_line(text).expect("printed exile permission parses");
+    let StaticMode::ExileCastPermission {
+        frequency: CastFrequency::Unlimited,
+        play_mode: CardPlayMode::Cast,
+        cost: ExileCastCost::PayNormalCost,
+        pool: ExileCardPool::Persistent,
+        timing: ExileCastTiming::YourTurnOnly,
+        extra_cost: Some(extra),
+        ..
+    } = definition.mode
+    else {
+        panic!(
+            "expected turn-gated exile permission: {:?}",
+            definition.mode
+        );
+    };
+    assert_eq!(extra.mode, CastCostMode::Additional);
+    let AbilityCost::RemoveCounter {
+        count: 3,
+        counter_type: CounterMatch::Any,
+        target: Some(TargetFilter::Typed(payment)),
+        selection: CounterCostSelection::AmongObjects,
+    } = extra.cost
+    else {
+        panic!("expected three counters among creatures: {:?}", extra.cost);
+    };
+    assert_eq!(payment.type_filters, [TypeFilter::Creature]);
+    assert_eq!(payment.controller, Some(ControllerRef::You));
+    let Some(TargetFilter::Typed(card)) = definition.affected else {
+        panic!("expected typed creature permission");
+    };
+    assert_eq!(card.type_filters, [TypeFilter::Creature]);
+    assert_eq!(
+        card.properties,
+        [FilterProp::Owned {
+            controller: ControllerRef::You
+        }]
     );
 }
 
@@ -37577,6 +37781,7 @@ fn top_of_library_frequency_display_roundtrip() {
         play_mode: CardPlayMode::Cast,
         frequency: CastFrequency::Unlimited,
         alt_cost: None,
+        enters_modifications: Default::default(),
     };
     let once = StaticMode::TopOfLibraryCastPermission {
         library: crate::types::ability::ControllerRef::You,
@@ -37584,6 +37789,7 @@ fn top_of_library_frequency_display_roundtrip() {
         play_mode: CardPlayMode::Cast,
         frequency: CastFrequency::OncePerTurn,
         alt_cost: None,
+        enters_modifications: Default::default(),
     };
     // Unlimited keeps the historical compact form (no freq= segment).
     assert_eq!(unlimited.to_string(), "TopOfLibraryCastPermission(Cast)");
@@ -37601,6 +37807,231 @@ fn top_of_library_frequency_display_roundtrip() {
     assert_eq!(
         StaticMode::from_str("TopOfLibraryCastPermission").unwrap(),
         unlimited
+    );
+}
+
+/// The gains rider a top-of-library permission carries, if any.
+fn top_of_library_rider(
+    def: &crate::types::ability::StaticDefinition,
+) -> Option<&crate::types::ability::PendingEntersModifications> {
+    let StaticMode::TopOfLibraryCastPermission {
+        enters_modifications,
+        ..
+    } = &def.mode
+    else {
+        return None;
+    };
+    Some(enters_modifications)
+}
+
+/// CR 611.3d + CR 400.7b + CR 400.7h: the static-route building block — a
+/// top-of-library permission's trailing "If you cast a <quality> spell this
+/// way, it gains …" rider is carried on the permission with its quality gate
+/// and stated duration, on every perimeter form (standard, disjunctive), while
+/// the same permission without the rider carries none.
+#[test]
+fn top_of_library_permission_carries_gains_rider() {
+    let haste_until_eot = crate::types::ability::PendingEntersModifications {
+        modifications: vec![ContinuousModification::AddKeyword {
+            keyword: Keyword::Haste,
+        }],
+        cast_filter: Some(TargetFilter::Typed(
+            TypedFilter::default().with_type(TypeFilter::Creature),
+        )),
+        duration: Some(Box::new(Duration::UntilEndOfTurn)),
+    };
+    // Standard form (Thundermane Dragon, verbatim line).
+    let standard = parse_static_line(
+        "You may cast creature spells with power 4 or greater from the top of your library. If you cast a creature spell this way, it gains haste until end of turn.",
+    )
+    .expect("Thundermane Dragon's permission line must parse");
+    assert_eq!(top_of_library_rider(&standard), Some(&haste_until_eot));
+    // Standard form without a duration: the rider is carried with none stated
+    // (CR 611.3d: until end of game). No printed top-of-library permission
+    // carries a duration-free gains rider; the nearest printed card is
+    // Thundermane Dragon ("…it gains haste until end of turn."), and the
+    // duration-free body is Strago and Relm's ("…it gains haste and …").
+    let no_duration = parse_static_line(
+        "You may cast creature spells from the top of your library. If you cast a creature spell this way, it gains haste.",
+    )
+    .expect("the duration-free rider line must parse");
+    assert_eq!(
+        top_of_library_rider(&no_duration).map(|rider| rider.duration.clone()),
+        Some(None)
+    );
+    assert_eq!(
+        top_of_library_rider(&no_duration).map(|rider| rider.modifications.clone()),
+        Some(haste_until_eot.modifications.clone())
+    );
+    // Disjunctive form. No printed disjunctive top-of-library permission carries
+    // a gains rider; the nearest printed card is Thundermane Dragon (standard
+    // form, same rider sentence verbatim).
+    let disjunctive = parse_static_line(
+        "You may play lands and cast creature spells from the top of your library. If you cast a creature spell this way, it gains haste until end of turn.",
+    )
+    .expect("the disjunctive permission line must parse");
+    assert_eq!(top_of_library_rider(&disjunctive), Some(&haste_until_eot));
+    // Negative — the permission without the rider carries none. Paired with the
+    // positives above (same permission shape).
+    let bare = parse_static_line(
+        "You may cast creature spells with power 4 or greater from the top of your library.",
+    )
+    .expect("the bare permission line must parse");
+    assert!(top_of_library_rider(&bare).is_some_and(|rider| rider.is_empty()));
+    // Negative — a host-bound stated duration declines the rider (the exhaustive
+    // duration gate); the permission itself still parses. No printed card
+    // carries a host-bound duration on this rider; the nearest printed card is
+    // Thundermane Dragon ("…it gains haste until end of turn.").
+    let host_bound = parse_static_line(
+        "You may cast creature spells from the top of your library. If you cast a creature spell this way, it gains haste for as long as ~ remains on the battlefield.",
+    );
+    assert!(
+        matches!(
+            host_bound.as_ref().map(|def| &def.mode),
+            Some(StaticMode::TopOfLibraryCastPermission { .. })
+        ),
+        "reach guard: the host-bound permission line must still parse, got {host_bound:?}"
+    );
+    assert!(
+        host_bound
+            .as_ref()
+            .and_then(top_of_library_rider)
+            .is_some_and(|rider| rider.is_empty()),
+        "a host-bound duration must not be carried, got {host_bound:?}"
+    );
+}
+
+/// CR 614.1c / CR 601.3b / CR 603.2 + CR 118.9: the class siblings whose
+/// "this way" riders are NOT gains riders keep their current lowering: no gains
+/// rider is attached (Mikey & Don's enters-with counter, Elsha's flash timing,
+/// Galea's cast trigger), and Bolas's Citadel keeps its alternative cost.
+#[test]
+fn top_of_library_non_gains_riders_stay_unclaimed() {
+    use crate::parser::oracle::parse_oracle_text;
+    let cases: [(&str, &str, &[&str], &[&str]); 4] = [
+        (
+            "Mikey & Don, Party Planners",
+            "Ward {2}\nYou may look at the top card of your library any time.\nYou may play lands and cast Mutant, Ninja, or Turtle spells from the top of your library. If you cast a creature spell this way, that creature enters with an additional +1/+1 counter on it.",
+            &["Creature"],
+            &["Mutant", "Ninja", "Turtle"],
+        ),
+        (
+            "Elsha of the Infinite",
+            "Prowess\nYou may look at the top card of your library any time.\nYou may cast noncreature spells from the top of your library. If you cast a spell this way, you may cast it as though it had flash.",
+            &["Creature"],
+            &["Djinn", "Monk"],
+        ),
+        (
+            "Galea, Kindler of Hope",
+            "Vigilance\nYou may look at the top card of your library any time.\nYou may cast Aura and Equipment spells from the top of your library. When you cast an Equipment spell this way, it gains \"When this Equipment enters, attach it to target creature you control.\"",
+            &["Creature"],
+            &["Elf", "Knight"],
+        ),
+        (
+            "Bolas's Citadel",
+            "You may look at the top card of your library any time.\nYou may play lands and cast spells from the top of your library. If you cast a spell this way, pay life equal to its mana value rather than pay its mana cost.\n{T}, Sacrifice ten nonland permanents: Each opponent loses 10 life.",
+            &["Artifact"],
+            &[],
+        ),
+    ];
+    for (name, oracle, types, subtypes) in cases {
+        let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+        let subtypes: Vec<String> = subtypes.iter().map(|t| t.to_string()).collect();
+        let parsed = parse_oracle_text(oracle, name, &[], &types, &subtypes);
+        let permission = parsed
+            .statics
+            .iter()
+            .find(|def| matches!(def.mode, StaticMode::TopOfLibraryCastPermission { .. }))
+            .unwrap_or_else(|| {
+                panic!(
+                    "reach guard: {name}'s permission must parse, got {:?}",
+                    parsed.statics
+                )
+            });
+        assert!(
+            permission.affected.is_some(),
+            "reach guard: {name}'s permission keeps its filter"
+        );
+        assert!(
+            top_of_library_rider(permission).is_some_and(|rider| rider.is_empty()),
+            "{name}'s rider is not a gains rider and must not be attached, got {:?}",
+            permission.mode
+        );
+        let StaticMode::TopOfLibraryCastPermission { alt_cost, .. } = &permission.mode else {
+            unreachable!("matched above");
+        };
+        assert_eq!(
+            alt_cost.is_some(),
+            name == "Bolas's Citadel",
+            "only Bolas's Citadel carries the alternative-cost rider ({name})"
+        );
+        if name == "Mikey & Don, Party Planners" {
+            assert!(
+                parsed.parse_warnings.iter().any(|warning| matches!(
+                    warning,
+                    crate::parser::oracle_ir::diagnostic::OracleDiagnostic::SwallowedClause {
+                        detector,
+                        ..
+                    } if detector == "Replacement"
+                )),
+                "Mikey & Don's unrepresented counter rider stays honestly flagged, got {:?}",
+                parsed.parse_warnings
+            );
+        }
+    }
+}
+
+/// CR 611.3d: the gains rider is serde-carried on the static (not the Display
+/// round-trip). A populated rider round-trips; an empty rider omits the key, so
+/// payloads written before the field existed keep deserializing.
+#[test]
+fn top_of_library_gains_rider_serde_round_trip() {
+    let with_rider = StaticMode::TopOfLibraryCastPermission {
+        library: ControllerRef::You,
+        mana_spend_permission: None,
+        play_mode: CardPlayMode::Cast,
+        frequency: CastFrequency::Unlimited,
+        alt_cost: None,
+        enters_modifications: crate::types::ability::PendingEntersModifications {
+            modifications: vec![ContinuousModification::AddKeyword {
+                keyword: Keyword::Haste,
+            }],
+            cast_filter: Some(TargetFilter::Typed(
+                TypedFilter::default().with_type(TypeFilter::Creature),
+            )),
+            duration: Some(Box::new(Duration::UntilEndOfTurn)),
+        },
+    };
+    let encoded = serde_json::to_value(&with_rider).unwrap();
+    assert_eq!(
+        serde_json::from_value::<StaticMode>(encoded).unwrap(),
+        with_rider
+    );
+
+    let without_rider = StaticMode::TopOfLibraryCastPermission {
+        library: ControllerRef::You,
+        mana_spend_permission: None,
+        play_mode: CardPlayMode::Cast,
+        frequency: CastFrequency::Unlimited,
+        alt_cost: None,
+        enters_modifications: Default::default(),
+    };
+    let encoded = serde_json::to_value(&without_rider).unwrap();
+    // Reach guard: the variant payload object is where the key would live.
+    let payload = encoded
+        .get("TopOfLibraryCastPermission")
+        .unwrap_or_else(|| panic!("the variant payload must be present, got {encoded}"));
+    assert!(
+        payload.get("play_mode").is_some(),
+        "reach guard: the payload carries its fields, got {payload}"
+    );
+    assert!(
+        payload.get("enters_modifications").is_none(),
+        "an empty rider omits the key, got {payload}"
+    );
+    assert_eq!(
+        serde_json::from_value::<StaticMode>(encoded).unwrap(),
+        without_rider
     );
 }
 
@@ -46224,4 +46655,73 @@ Krishna — Equip {3}"#,
             if matches!(&definition.cost, Some(crate::types::ability::AbilityCost::Mana { cost })
                 if *cost == crate::types::mana::ManaCost::generic(8))
     ));
+}
+
+/// Expected `affected` filter for Umbra Mystic: every Aura whose host is a
+/// permanent you control.
+fn auras_attached_to_permanents_you_control() -> TargetFilter {
+    TargetFilter::Typed(
+        TypedFilter::default()
+            .subtype("Aura".to_string())
+            .properties(vec![FilterProp::AttachedTo {
+                to: crate::types::ability::AttachmentReferent::Host {
+                    filter: Box::new(TargetFilter::Typed(
+                        TypedFilter::permanent().controller(ControllerRef::You),
+                    )),
+                },
+            }]),
+    )
+}
+
+/// CR 303.4b + CR 701.3a + CR 702.89a: Umbra Mystic grants umbra armor to
+/// every Aura attached to a permanent you control, under both the current
+/// "umbra armor" and the obsolete "totem armor" printing (CR 702.89b).
+#[test]
+fn auras_attached_to_host_class_grant_umbra_armor() {
+    for line in [
+        "Auras attached to permanents you control have umbra armor. (If an enchanted permanent you control would be destroyed, instead remove all damage from it and destroy an Aura attached to it.)",
+        "Auras attached to permanents you control have totem armor. (If an enchanted permanent you control would be destroyed, instead remove all damage from it and destroy an Aura attached to it.)",
+    ] {
+        let def = parse_static_line(&strip_reminder_text(line))
+            .unwrap_or_else(|| panic!("Umbra Mystic line must parse: {line}"));
+        assert_eq!(def.mode, StaticMode::Continuous, "{line}");
+        assert_eq!(
+            def.affected,
+            Some(auras_attached_to_permanents_you_control()),
+            "{line}"
+        );
+        assert_eq!(
+            def.modifications,
+            vec![ContinuousModification::AddKeyword {
+                keyword: Keyword::TotemArmor,
+            }],
+            "{line}"
+        );
+    }
+}
+
+/// CR 303.4b + CR 701.3a: the attached-to subject grammar admits only the
+/// printed shape — bare "Auras" attached to a bare object class — and fails
+/// closed for every other subject, host, or article/determiner-led host.
+#[test]
+fn attached_to_host_subject_filter_fails_closed_off_the_printed_shape() {
+    assert_eq!(
+        parse_continuous_subject_filter("Auras attached to permanents you control"),
+        Some(auras_attached_to_permanents_you_control())
+    );
+    for subject in [
+        "Auras attached to it",
+        "Curses attached to players",
+        "Creatures attached to permanents you control",
+        "Auras attached to Hakim",
+        "Equipment attached to creatures you control",
+        "Auras you control attached to creatures you control",
+        "each Aura attached to a creature",
+    ] {
+        assert_eq!(
+            parse_continuous_subject_filter(subject),
+            None,
+            "{subject} must not parse as an attached-to subject"
+        );
+    }
 }

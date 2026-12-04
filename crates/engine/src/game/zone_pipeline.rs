@@ -8757,9 +8757,11 @@ fn unhosted_aura_outcome(entrant: Option<&GameObject>, from: Zone) -> AuraHostPo
 /// enters (the CR 303.4f enumeration: enchant filter, CR 303.4d, CR 701.3a +
 /// CR 702.16c, phasing, player existence); otherwise it does not happen at all,
 /// with the CR 303.4g dispositions, before delivery, so CR 704.5m never sees
-/// an entered Aura. CR 303.4i's undefined host is not covered: a named host
-/// that is gone reaches the consult as no host, and one that became a new
-/// object (CR 400.7) is not detected (#11713).
+/// an entered Aura. CR 303.4i's undefined host is not covered here: a named
+/// host that is gone reaches the consult as no host, and one that became a new
+/// object (CR 400.7) is not detected (#11713). The targeted "attached to that
+/// creature" / "attached to enchanted creature" returns detect it before the
+/// entry (`effects::change_zone::resolve`) and keep such an Aura out of it.
 ///
 /// CR 614.12 + CR 712.14a: legality is judged on the Aura as it would exist
 /// on the battlefield ([`aura_entry_view`]), back face up for a transformed
@@ -20051,6 +20053,7 @@ mod staged_batch_tests {
             kept_delivery: Default::default(),
             continuation_targets: Vec::new(),
             rest_delivery: Default::default(),
+            second_keep: None,
         });
         put_owner(&mut state, owner);
         state.waiting_for = WaitingFor::Priority {

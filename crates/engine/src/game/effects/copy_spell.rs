@@ -40,8 +40,8 @@ pub fn resolve(
     // CR 707.10c / CR 115.1: arm retarget selection only when the copy effect
     // explicitly granted "you may choose new targets". Otherwise the copy keeps
     // the original spell's declared targets and resolution proceeds without a
-    // player choice. Whether there is anything to choose is the chain census
-    // (`chain_retarget_slots`), not the root node's own `targets`.
+    // player choice. The walk discovers the declared positions in the copied
+    // ability chain or keyword payload.
     if may_retarget(ability)
         && super::copy_choice::open_copy_retarget_walk(
             state,
@@ -331,6 +331,10 @@ fn prepare_from_source(
             .stack_trigger_firings
             .get(&top_entry.entry.id)
             .copied(),
+        trigger_event_batch: state
+            .stack_trigger_event_batches
+            .get(&top_entry.entry.id)
+            .cloned(),
     }))
 }
 
@@ -350,6 +354,11 @@ pub(super) fn may_retarget(ability: &ResolvedAbility) -> bool {
 fn publish(state: &mut GameState, copy: StagedSpellCopy, events: &mut Vec<GameEvent>) {
     if let Some(object) = copy.object {
         state.objects.insert(copy.entry.id, *object);
+    }
+    if let Some(batch) = copy.trigger_event_batch {
+        state
+            .stack_trigger_event_batches
+            .insert(copy.entry.id, batch);
     }
     crate::game::stack::push_copy_to_stack(state, copy.entry, copy.copied_trigger_firing, events);
 }
@@ -421,7 +430,12 @@ pub(super) fn publish_batch(
         }
         emit_copy_resolved(source_id, events);
     }
-    drain_spell_copied_observer_triggers(state, events, copied_spell);
+    // CR 603.3 + CR 608.2c: publishing one instruction's copies is not a
+    // priority boundary. Leave observers queued through the remaining instructions,
+    // including when the batch publishes inline with no parked choice frame.
+    if state.resolving_stack_entry.is_none() {
+        drain_spell_copied_observer_triggers(state, events, copied_spell);
+    }
 }
 
 /// CR 707.9 + CR 707.2: Stamp copy exceptions onto a spell copy's GameObject at
@@ -1415,6 +1429,7 @@ mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             });
             // A hostile sibling stack entry whose `source_id` equals the
             // departed spell's id — must not be mistaken for it.
@@ -1529,6 +1544,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         let ability = ResolvedAbility::new(
@@ -1585,6 +1601,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         let ability = ResolvedAbility::new(
             Effect::CopySpell {
@@ -1667,6 +1684,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         let mut resolving_ability =
             ResolvedAbility::new(Effect::NoOp, vec![], krark_id, PlayerId(0));
@@ -1746,6 +1764,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         let mut resolving_ability =
             ResolvedAbility::new(Effect::NoOp, vec![], krark_id, PlayerId(0));
@@ -1846,6 +1865,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         // No `resolving_stack_entry` at all — no pin available.
 
@@ -2898,6 +2918,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         let copy_ability = ResolvedAbility::new(
@@ -3002,6 +3023,7 @@ mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }),
         );
 
@@ -3560,6 +3582,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         assert!(
             crate::game::targeting::triggering_activation(&state).is_none(),
@@ -4360,6 +4383,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         let mut events = Vec::new();
         resolve(&mut state, &copy, &mut events).expect("automatic copy must resolve");

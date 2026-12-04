@@ -142,9 +142,7 @@ pub fn deck_data_from_payload(db: &CardDatabase, payload: &PlayerDeckPayload) ->
         scheme_deck: expand_entries(db, &payload.scheme_deck),
         contraption_deck: expand_entries(db, &payload.contraption_deck),
         signature_spell: expand_entries(db, &payload.signature_spell),
-        // CR 123.2c: a player has access to only the stickers on the chosen
-        // sheets, so dropping this changes which stickers a restored player may
-        // use. Reaches `engine::game::stickers::set_player_sticker_sheets`.
+        // Preserve the full registration for the engine's pregame sheet selection.
         sticker_sheets: payload.sticker_sheets.clone(),
         // Decides `validate_cedh_bracket`, which `start_game` runs whenever an
         // AI seat is at cEDH difficulty.

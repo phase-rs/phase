@@ -3,6 +3,7 @@ import { SleevePicker } from "../card/SleevePicker.tsx";
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -256,6 +257,9 @@ export function PreferencesModal({
   const setShowOpponentsSleeves = usePreferencesStore((s) => s.setShowOpponentsSleeves);
   const receiveSharedSleeves = usePreferencesStore((s) => s.receiveSharedSleeves);
   const setReceiveSharedSleeves = usePreferencesStore((s) => s.setReceiveSharedSleeves);
+  const foilEffectsHintId = useId();
+  const showFoilEffects = usePreferencesStore((s) => s.showFoilEffects);
+  const setShowFoilEffects = usePreferencesStore((s) => s.setShowFoilEffects);
   const showOwnerPrintings = usePreferencesStore((s) => s.showOwnerPrintings);
   const setShowOwnerPrintings = usePreferencesStore((s) => s.setShowOwnerPrintings);
   const artChain = usePreferencesStore((s) => s.artChain);
@@ -758,6 +762,22 @@ export function PreferencesModal({
                       />
                       {t("sleeves.receiveShared", { ns: "common" })}
                     </label>
+                  </SettingGroup>
+
+                  <SettingGroup label={t("visual.foilCards")}>
+                    <label className="flex min-h-11 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={showFoilEffects}
+                        onChange={(e) => setShowFoilEffects(e.target.checked)}
+                        aria-describedby={foilEffectsHintId}
+                        className="accent-cyan-500"
+                      />
+                      <span className="text-sm text-slate-200">{t("visual.showFoilEffects")}</span>
+                    </label>
+                    <p id={foilEffectsHintId} className="mt-1.5 text-xs text-slate-400">
+                      {t("visual.foilEffectsHint")}
+                    </p>
                   </SettingGroup>
 
                   <SettingGroup label={t("visual.ownerCardArt")}>

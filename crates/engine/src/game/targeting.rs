@@ -4212,6 +4212,7 @@ pub(crate) fn extract_target_object_from_event(
         | GameEvent::Cycled { .. }
         | GameEvent::PlayerPerformedAction { .. }
         | GameEvent::CardPredicateGuessMade { .. }
+        | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::Regenerated { .. }
         | GameEvent::CreatureSuspected { .. }
         | GameEvent::CreatureNoLongerSuspected { .. }
@@ -5123,6 +5124,25 @@ pub(crate) fn pinned_battlefield_target_is_legal(
         && battlefield_target_is_legal(state, target.object_id, filter, &ctx, &source)
 }
 
+/// CR 702.6a: the target of a stack Equip ability is a creature its controller
+/// controls and can target using the pinned Equipment's characteristics.
+pub(super) fn equip_target_is_legal(
+    state: &GameState,
+    target: ObjectIncarnationRef,
+    controller: PlayerId,
+    equipment: ObjectIncarnationRef,
+    source: ProtectionSourceRef<'_>,
+) -> bool {
+    pinned_battlefield_target_is_legal(
+        state,
+        target,
+        &TargetFilter::equip_target(),
+        controller,
+        equipment.object_id,
+        source,
+    )
+}
+
 /// Full battlefield targeting check: shroud + hexproof + protection (CR 702.16b).
 #[cfg(test)]
 fn can_target(
@@ -5569,6 +5589,7 @@ mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: Some(3),
+                linked_exile: Vec::new(),
             },
             GameEvent::DamageDealt {
                 source_id: named,
@@ -6372,6 +6393,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         assert_eq!(
             resolve_event_context_target(&state, &TargetFilter::StackSpell, ObjectId(20)),
@@ -10416,6 +10438,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         assert!(
             triggering_activation(&state).is_none(),
@@ -10508,6 +10531,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         assert!(
             triggering_observed_ability(&state).is_none(),
@@ -11541,6 +11565,7 @@ mod inferred_source_anaphor_tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         assert_eq!(
             referents(&state, &ability, &TargetFilter::ParentTarget),
@@ -11590,6 +11615,7 @@ mod inferred_source_anaphor_tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
     }
 

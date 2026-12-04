@@ -310,6 +310,49 @@ pub(crate) fn tracked_exile_of_acting_incarnation(
             .any(|snap| snap.exiled_id == exiled_id)
 }
 
+/// CR 400.7 + CR 607.2a: Capture the paired suppliers while this exact card
+/// occurrence is still in exile. Live links are pruned on departure. LKI
+/// snapshots also check the card's incarnation before contributing.
+pub(super) fn paired_suppliers_for_play(
+    state: &GameState,
+    object_id: ObjectId,
+    origin: Zone,
+) -> Vec<LinkedAbilitySource> {
+    if origin != Zone::Exile
+        || !state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| obj.zone == Zone::Exile && obj.is_represented_by_a_card())
+    {
+        return Vec::new();
+    }
+
+    let live = state
+        .exile_links
+        .iter()
+        .filter(|link| link.exiled_id == object_id)
+        .map(|link| link.supplier);
+    let mut departed: Vec<_> = state.linked_exile_lki.iter().collect();
+    departed.sort_by_key(|(source, _)| **source);
+    let snapshots = departed
+        .into_iter()
+        .flat_map(|(_, piles)| piles)
+        .flat_map(|pile| &pile.snapshot)
+        .filter(|entry| entry.exiled_id == object_id && entry.is_still_exiled(state))
+        .map(|entry| entry.supplier);
+
+    let mut suppliers = Vec::new();
+    for supplier in live.chain(snapshots).flatten() {
+        let ExileSupplier::Paired(pair) = supplier else {
+            continue;
+        };
+        if !suppliers.contains(&pair) {
+            suppliers.push(pair);
+        }
+    }
+    suppliers
+}
+
 /// CR 607.2a: `exiled_id` as an entry of a "cards exiled with" pile, or `None`
 /// when it is not in exile.
 pub(crate) fn exiled_card_snapshot(
@@ -597,6 +640,67 @@ pub(crate) fn resolving_exile_supplier(
         }
         AbilityProvenance::Granted => Some(ExileSupplier::Granted),
     }
+}
+
+/// CR 607.2a: A permission supplied by the object's characteristic activated
+/// or triggered exile instructions reads that incarnation and characteristic set.
+/// This identifies the printed set, so all its exile suppliers share the pair.
+/// CR 607.2b: a permission on an object whose pile comes from a replacement
+/// effect (Valgavoth, Terror Eater) is linked to that replacement instead. This
+/// reader returns `None` for it, which leaves it on the engine's existing
+/// source-wide lookup.
+pub(crate) fn characteristic_exile_permission_reader(
+    obj: &crate::game::GameObject,
+) -> Option<ExileSupplier> {
+    use crate::types::ability::{AbilityDefinition, AbilityKind, AbilityProvenance, Effect};
+    use crate::types::ability_visit::{visit_ability_def_scoped, ResolutionScope};
+    use crate::types::identifiers::ObjectIncarnationRef;
+    use std::ops::ControlFlow;
+
+    fn exiles(ability: &AbilityDefinition) -> bool {
+        visit_ability_def_scoped(ability, ResolutionScope::OwnResolutionOnly, &mut |effect| {
+            match effect {
+                Effect::ChangeZone {
+                    destination: Zone::Exile,
+                    ..
+                }
+                | Effect::ChangeZoneAll {
+                    destination: Zone::Exile,
+                    ..
+                }
+                | Effect::ExileTop { .. } => ControlFlow::Break(()),
+                _ => ControlFlow::Continue(()),
+            }
+        })
+        .is_break()
+    }
+
+    // CR 607.5 + CR 707.2: read the live abilities of the current copiable
+    // set (a copy's are the copied ones); layer-6 grants (CR 613.1f) never
+    // supply this reader.
+    let characteristic = AbilityProvenance::Characteristic(obj.characteristic_set());
+    let has_supplier = obj
+        .abilities
+        .iter()
+        .enumerate()
+        .filter(|(index, ability)| {
+            ability.kind == AbilityKind::Activated
+                && obj.activated_ability_provenance(*index) == characteristic
+        })
+        .map(|(_, ability)| ability)
+        .chain(
+            obj.trigger_definitions
+                .iter_all()
+                .filter(|entry| entry.occurrence.provenance() == Some(characteristic))
+                .filter_map(|entry| entry.definition.execute.as_deref()),
+        )
+        .any(exiles);
+    has_supplier.then(|| {
+        ExileSupplier::Paired(LinkedAbilitySource {
+            creator: ObjectIncarnationRef::of(obj.id, obj.incarnation),
+            characteristic_set: obj.characteristic_set(),
+        })
+    })
 }
 
 /// CR 607.1d + CR 607.2a + CR 114.4: a card exiled by an object is also

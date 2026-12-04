@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Private-prompt projection (Planar Genesis, Choco): DigChoice gains the additive public_keep_count snapshot fixed at prompt construction; an older peer drops the field and shows the authoritative count until the next prompt, with no lobby handshake change"
+}

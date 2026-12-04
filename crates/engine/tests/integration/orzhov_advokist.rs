@@ -15,7 +15,7 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::phase::Phase;
@@ -136,13 +136,20 @@ fn attack_is_legal(
     declare_attackers(&mut state, &[(attacker, target)], &mut events).is_ok()
 }
 
-/// Drive the real phase-trigger and optional-effect pipeline. P0 and P2 decline;
-/// P1 accepts and selects their first creature for the two counters.
-fn resolve_advokist_upkeep(
+enum OfferAnswer<'a> {
+    Decline,
+    Accept,
+    AcceptAndChoose {
+        chosen: ObjectId,
+        candidates: &'a [ObjectId],
+    },
+}
+
+fn resolve_advokist_upkeep<'a>(
     runner: &mut GameRunner,
     source: ObjectId,
-    p1_creature_a: ObjectId,
-    p1_creature_b: ObjectId,
+    expected_offers: &[PlayerId],
+    answer: impl FnMut(&mut GameRunner, PlayerId) -> OfferAnswer<'a>,
 ) {
     process_triggers(
         runner.state_mut(),
@@ -150,56 +157,100 @@ fn resolve_advokist_upkeep(
             phase: Phase::Upkeep,
         }],
     );
+    finish_advokist_upkeep(runner, source, expected_offers, answer);
+}
 
+fn finish_advokist_upkeep<'a>(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    expected_offers: &[PlayerId],
+    mut answer: impl FnMut(&mut GameRunner, PlayerId) -> OfferAnswer<'a>,
+) {
     let mut optional_players = Vec::new();
+    let mut expected_choice = None;
     for _ in 0..96 {
-        match runner.state().waiting_for.clone() {
+        let action = match runner.state().waiting_for.clone() {
             WaitingFor::OptionalEffectChoice {
                 player, source_id, ..
             } => {
                 assert_eq!(source_id, source, "each offer comes from Advokist");
                 optional_players.push(player);
-                runner
-                    .act(GameAction::DecideOptionalEffect {
-                        accept: player == P1,
-                    })
-                    .expect("answering an Advokist optional offer succeeds");
+                let accept = match answer(runner, player) {
+                    OfferAnswer::Decline => false,
+                    OfferAnswer::Accept => true,
+                    OfferAnswer::AcceptAndChoose { chosen, candidates } => {
+                        assert!(expected_choice
+                            .replace((player, chosen, candidates))
+                            .is_none());
+                        true
+                    }
+                };
+                GameAction::DecideOptionalEffect { accept }
             }
             WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
-                assert_eq!(player, P1, "the accepting player chooses their creature");
-                assert!(cards.contains(&p1_creature_a) && cards.contains(&p1_creature_b));
-                runner
-                    .act(GameAction::SelectCards {
-                        cards: vec![p1_creature_a],
-                    })
-                    .expect("P1 can select their creature for the counters");
-            }
-            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(engine::types::ability::TargetRef::Object(p1_creature_a)),
-                    })
-                    .expect("P1 can target their creature for the counters");
+                let (chooser, chosen, candidates) =
+                    expected_choice.take().expect("unexpected recipient prompt");
+                assert_eq!(player, chooser);
+                assert_eq!(cards.len(), candidates.len());
+                assert!(candidates.iter().all(|candidate| cards.contains(candidate)));
+                GameAction::SelectCards {
+                    cards: vec![chosen],
+                }
             }
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => {
-                assert_eq!(optional_players, vec![P0, P1, P2]);
+                assert_eq!(optional_players, expected_offers);
+                assert!(expected_choice.is_none(), "expected a recipient prompt");
                 return;
             }
-            WaitingFor::Priority { .. } => {
-                runner
-                    .act(GameAction::PassPriority)
-                    .expect("priority progresses the upkeep trigger");
-            }
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
             other => panic!("unexpected Advokist resolution state: {other:?}"),
+        };
+        runner.act(action).expect("Advokist action succeeds");
+        if let WaitingFor::ChooseFromZoneChoice { player, .. } = runner.state().waiting_for {
+            assert!(runner
+                .state()
+                .player_actions_this_way
+                .contains(&(player, PlayerActionKind::AcceptedOptionalEffect,)));
         }
     }
     panic!("Advokist trigger did not finish within the resolution budget");
 }
 
+fn advokist_scenario(players: u8, phase: Phase) -> GameScenario {
+    let mut scenario = GameScenario::new_n_player(players, 42);
+    scenario.at_phase(phase);
+    for seat in 0..players {
+        scenario.with_library_top(PlayerId(seat), &["Forest"]);
+    }
+    scenario
+}
+
+fn assert_restricted_players(runner: &GameRunner, advokist: ObjectId, expected: &[PlayerId]) {
+    let players: Vec<_> = runner
+        .state()
+        .restrictions
+        .iter()
+        .map(|restriction| match restriction {
+            GameRestriction::ProhibitActivity {
+                source,
+                affected_players: RestrictionPlayerScope::SpecificPlayer(player),
+                expiry: RestrictionExpiry::UntilPlayerNextTurn { player: P0 },
+                activity:
+                    ProhibitedActivity::Attack {
+                        defended: AttackTargetFilter::PlayerOrPlaneswalker,
+                        protected_player: Some(P0),
+                        protected_scope: None,
+                    },
+            } if *source == advokist => *player,
+            other => panic!("unexpected restriction: {other:?}"),
+        })
+        .collect();
+    assert_eq!(players, expected);
+}
+
 #[test]
 fn orzhov_advokist_restriction_tracks_acceptance_controller_changes_and_expiry() {
-    let mut scenario = GameScenario::new_n_player(3, 42);
-    scenario.at_phase(Phase::Upkeep);
+    let mut scenario = advokist_scenario(3, Phase::Upkeep);
     let advokist = scenario
         .add_creature_from_oracle(P0, "Orzhov Advokist", 1, 4, ORZHOV_ADVOKIST_ORACLE)
         .id();
@@ -221,7 +272,17 @@ fn orzhov_advokist_restriction_tracks_acceptance_controller_changes_and_expiry()
             .unwrap()
             .summoning_sick = false;
     }
-    resolve_advokist_upkeep(&mut runner, advokist, p1_creature_a, p1_creature_b);
+    let candidates = [p1_creature_a, p1_creature_b];
+    resolve_advokist_upkeep(&mut runner, advokist, &[P0, P1, P2], |_, player| {
+        if player == P1 {
+            OfferAnswer::AcceptAndChoose {
+                chosen: p1_creature_a,
+                candidates: &candidates,
+            }
+        } else {
+            OfferAnswer::Decline
+        }
+    });
 
     assert_eq!(plus_counters(&runner, p1_creature_a), 2);
     assert_eq!(plus_counters(&runner, p1_creature_b), 0);
@@ -338,8 +399,7 @@ fn orzhov_advokist_restriction_tracks_acceptance_controller_changes_and_expiry()
 /// attacks positive sibling cases rather than vacuous negatives.
 #[test]
 fn scoped_advokist_planeswalker_only_restriction_snapshots_controller_provenance() {
-    let mut scenario = GameScenario::new_n_player(3, 42);
-    scenario.at_phase(Phase::Upkeep);
+    let mut scenario = advokist_scenario(3, Phase::Upkeep);
     let source = scenario
         .add_creature_from_oracle(
             P0,
@@ -368,7 +428,17 @@ fn scoped_advokist_planeswalker_only_restriction_snapshots_controller_provenance
             .unwrap()
             .summoning_sick = false;
     }
-    resolve_advokist_upkeep(&mut runner, source, p1_a, p1_b);
+    let candidates = [p1_a, p1_b];
+    resolve_advokist_upkeep(&mut runner, source, &[P0, P1], |_, player| {
+        if player == P1 {
+            OfferAnswer::AcceptAndChoose {
+                chosen: p1_a,
+                candidates: &candidates,
+            }
+        } else {
+            OfferAnswer::Decline
+        }
+    });
 
     assert!(matches!(
         runner.state().restrictions.as_slice(),
@@ -419,4 +489,302 @@ fn scoped_advokist_planeswalker_only_restriction_snapshots_controller_provenance
         ),
         "changing or removing the source cannot mutate the resolved snapshot"
     );
+}
+
+fn check_creatureless_last_seat(players: u8, expected: &[PlayerId]) {
+    let mut scenario = advokist_scenario(players, Phase::Untap);
+    let advokist = scenario
+        .add_creature_from_oracle(P0, "Orzhov Advokist", 1, 4, ORZHOV_ADVOKIST_ORACLE)
+        .id();
+    let p1_creature = (players == 3).then(|| scenario.add_creature(P1, "Bear", 2, 2).id());
+    let mut runner = scenario.build();
+    runner.advance_to_upkeep();
+    assert_eq!(runner.state().stack.len(), 1);
+    finish_advokist_upkeep(&mut runner, advokist, expected, |_, player| {
+        if expected.contains(&player) {
+            OfferAnswer::Accept
+        } else {
+            OfferAnswer::Decline
+        }
+    });
+    assert_eq!(plus_counters(&runner, advokist), 2);
+    if let Some(creature) = p1_creature {
+        assert_eq!(plus_counters(&runner, creature), 2);
+    }
+    assert_restricted_players(&runner, advokist, expected);
+}
+
+#[test]
+fn orzhov_advokist_skips_creatureless_seat_in_duel() {
+    check_creatureless_last_seat(2, &[P0]);
+}
+
+#[test]
+fn orzhov_advokist_skips_creatureless_seat_in_multiplayer() {
+    check_creatureless_last_seat(3, &[P0, P1]);
+}
+
+#[test]
+fn orzhov_advokist_skips_all_offers_under_solemnity() {
+    for solemnity in [false, true] {
+        let mut scenario = advokist_scenario(2, Phase::Upkeep);
+        let advokist = scenario
+            .add_creature_from_oracle(P0, "Orzhov Advokist", 1, 4, ORZHOV_ADVOKIST_ORACLE)
+            .id();
+        let bear = scenario.add_creature(P1, "Bear", 2, 2).id();
+        if solemnity {
+            scenario.add_enchantment_from_oracle(
+                P0,
+                "Solemnity",
+                "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+            );
+        }
+        let mut runner = scenario.build();
+        let expected = if solemnity { &[][..] } else { &[P0, P1][..] };
+        resolve_advokist_upkeep(&mut runner, advokist, expected, |_, _| OfferAnswer::Decline);
+        assert_eq!(plus_counters(&runner, advokist), 0);
+        assert_eq!(plus_counters(&runner, bear), 0);
+        assert_restricted_players(&runner, advokist, &[]);
+    }
+}
+
+#[test]
+fn orzhov_advokist_excludes_prohibited_recipients() {
+    let mut scenario = advokist_scenario(2, Phase::Upkeep);
+    let advokist = scenario
+        .add_creature_from_oracle(P0, "Orzhov Advokist", 1, 4, ORZHOV_ADVOKIST_ORACLE)
+        .id();
+    let keepers = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Melira's Keepers",
+            4,
+            4,
+            "This creature can't have counters put on it.",
+        )
+        .id();
+    let chosen = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let other = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let candidates = [chosen, other];
+    let mut runner = scenario.build();
+    resolve_advokist_upkeep(&mut runner, advokist, &[P0, P1], |_, player| {
+        if player == P1 {
+            OfferAnswer::AcceptAndChoose {
+                chosen,
+                candidates: &candidates,
+            }
+        } else {
+            OfferAnswer::Decline
+        }
+    });
+    assert_eq!(plus_counters(&runner, chosen), 2);
+    assert_eq!(plus_counters(&runner, other), 0);
+    assert_eq!(plus_counters(&runner, keepers), 0);
+    assert_restricted_players(&runner, advokist, &[P1]);
+}
+
+#[test]
+fn orzhov_advokist_rechecks_after_recipient_owner_concedes() {
+    for remaining in [false, true] {
+        let mut scenario = advokist_scenario(3, Phase::Upkeep);
+        let advokist = scenario
+            .add_creature_from_oracle(P0, "Orzhov Advokist", 1, 4, ORZHOV_ADVOKIST_ORACLE)
+            .id();
+        let stolen = scenario
+            .add_creature(P2, "Stolen Bear", 2, 2)
+            .controlled_by(P1)
+            .id();
+        let own = remaining.then(|| scenario.add_creature(P1, "Own Bear", 2, 2).id());
+        let mut runner = scenario.build();
+        resolve_advokist_upkeep(&mut runner, advokist, &[P0, P1], |runner, player| {
+            if player == P0 {
+                return OfferAnswer::Decline;
+            }
+            assert_eq!(runner.state().objects[&stolen].controller, P1);
+            runner
+                .act(GameAction::Concede { player_id: P2 })
+                .expect("P2 can concede during P1's offer");
+            assert!(!runner.state().battlefield.contains(&stolen));
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player: P1, .. }
+            ));
+            OfferAnswer::Accept
+        });
+        assert_eq!(
+            runner
+                .state()
+                .player_actions_this_way
+                .contains(&(P1, PlayerActionKind::AcceptedOptionalEffect)),
+            remaining,
+        );
+        if let Some(own) = own {
+            assert_eq!(plus_counters(&runner, own), 2);
+            assert_restricted_players(&runner, advokist, &[P1]);
+        } else {
+            assert_eq!(plus_counters(&runner, advokist), 0);
+            assert_restricted_players(&runner, advokist, &[]);
+        }
+    }
+}
+
+#[test]
+fn orzhov_advokist_replacement_preserves_acceptance() {
+    for (name, text, count) in [
+        ("Hardened Scales", "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.", 3),
+        ("Doubling Season", "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.\nIf an effect would put one or more counters on a permanent you control, it puts twice that many of those counters on that permanent instead.", 4),
+    ] {
+        let mut scenario = advokist_scenario(2, Phase::Upkeep);
+        let advokist = scenario
+            .add_creature_from_oracle(P0, "Orzhov Advokist", 1, 4, ORZHOV_ADVOKIST_ORACLE)
+            .id();
+        scenario.add_enchantment_from_oracle(P1, name, text);
+        let bear = scenario.add_creature(P1, "Bear", 2, 2).id();
+        let mut runner = scenario.build();
+        resolve_advokist_upkeep(&mut runner, advokist, &[P0, P1], |_, player| {
+            if player == P1 {
+                OfferAnswer::Accept
+            } else {
+                OfferAnswer::Decline
+            }
+        });
+        assert_eq!(plus_counters(&runner, bear), count, "{name}");
+        assert_restricted_players(&runner, advokist, &[P1]);
+    }
+}
+
+#[test]
+fn orzhov_advokist_refreshes_recipients_when_blossombind_owner_concedes() {
+    use engine::game::effects::attach::attach_to;
+    use engine::types::object_data::AttachTarget;
+
+    const BLOSSOMBIND: &str = "Enchant creature\nWhen this Aura enters, tap enchanted creature.\nEnchanted creature can't become untapped and can't have counters put on it.";
+    let mut scenario = advokist_scenario(3, Phase::Untap);
+    let advokist = scenario
+        .add_creature_from_oracle(P0, "Orzhov Advokist", 1, 4, ORZHOV_ADVOKIST_ORACLE)
+        .id();
+    let [first, second, enchanted] =
+        std::array::from_fn(|_| scenario.add_creature(P1, "Grizzly Bears", 2, 2).id());
+    let aura = scenario
+        .add_enchantment_from_oracle(P2, "Blossombind", BLOSSOMBIND)
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant"], BLOSSOMBIND)
+        .id();
+    let mut runner = scenario.build();
+    attach_to(runner.state_mut(), aura, enchanted);
+    assert_eq!(
+        runner.state().objects[&aura].attached_to,
+        Some(AttachTarget::Object(enchanted))
+    );
+
+    runner.advance_to_upkeep();
+    assert_eq!(runner.state().stack.last().unwrap().source_id, advokist);
+    runner.resolve_top();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == advokist
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P1, source_id, .. } if source_id == advokist
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::ChooseFromZoneChoice { player: P1, cards, .. }
+            if cards.len() == 2 && cards.contains(&first) && cards.contains(&second)
+    ));
+
+    runner.act(GameAction::Concede { player_id: P2 }).unwrap();
+    assert!(!runner.state().battlefield.contains(&aura));
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::ChooseFromZoneChoice { player: P1, cards, .. }
+            if cards.len() == 3 && [first, second, enchanted].iter().all(|id| cards.contains(id))
+    ));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![enchanted],
+        })
+        .unwrap();
+    assert_eq!(plus_counters(&runner, enchanted), 2);
+    assert_eq!(plus_counters(&runner, first), 0);
+    assert_eq!(plus_counters(&runner, second), 0);
+    assert_restricted_players(&runner, advokist, &[P1]);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+#[test]
+fn orzhov_advokist_retracts_acceptance_when_all_recipients_leave() {
+    use engine::game::effects::attach::attach_to;
+    use engine::game::scenario_db::GameScenarioDbExt;
+
+    let db = crate::support::shared_card_db().expect("Control Magic and Grizzly Bears fixtures");
+    let mut scenario = advokist_scenario(3, Phase::Untap);
+    let advokist = scenario
+        .add_creature_from_oracle(P0, "Orzhov Advokist", 1, 4, ORZHOV_ADVOKIST_ORACLE)
+        .id();
+    let bears: [_; 2] =
+        std::array::from_fn(|_| scenario.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db));
+    const CONTROL_MAGIC: &str = "Enchant creature\nYou control enchanted creature.";
+    let auras: [_; 2] = std::array::from_fn(|_| {
+        scenario
+            .add_enchantment_from_oracle(P1, "Control Magic", CONTROL_MAGIC)
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], CONTROL_MAGIC)
+            .id()
+    });
+    let mut runner = scenario.build();
+    for (aura, bear) in auras.into_iter().zip(bears) {
+        attach_to(runner.state_mut(), aura, bear);
+    }
+
+    runner.advance_to_upkeep();
+    assert_eq!(runner.state().stack.last().unwrap().source_id, advokist);
+    runner.resolve_top();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == advokist
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P1, source_id, .. } if source_id == advokist
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::ChooseFromZoneChoice { player: P1, cards, .. }
+            if cards.len() == 2 && bears.iter().all(|id| cards.contains(id))
+    ));
+    let acceptance = (P1, PlayerActionKind::AcceptedOptionalEffect);
+    assert!(runner.state().player_actions_this_way.contains(&acceptance));
+
+    runner.act(GameAction::Concede { player_id: P2 }).unwrap();
+    // CR 800.4a: both Bears leave with their owner.
+    assert!(bears
+        .iter()
+        .all(|id| !runner.state().battlefield.contains(id)));
+    // CR 118.12 + CR 608.2d: the impossible placement cannot pay for the restriction.
+    assert!(!runner.state().player_actions_this_way.contains(&acceptance));
+    assert_restricted_players(&runner, advokist, &[]);
+    assert!(runner.state().stack.is_empty());
+    assert!(runner.state().resolving_stack_entry.is_none());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }

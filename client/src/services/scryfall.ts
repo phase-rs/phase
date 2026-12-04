@@ -130,6 +130,7 @@ export interface PrintingEntry {
   finishes?: string[];
   promo_types?: string[];
   games?: string[];
+  frame?: string | null;
   released_at: string;
   border_color: string;
   frame_effects: string[];
@@ -137,7 +138,7 @@ export interface PrintingEntry {
   faces: ScryfallImageFace[];
 }
 
-export type FinishPrintingEntry = Pick<PrintingEntry, "set" | "collector_number" | "finishes" | "promo_types" | "games">;
+export type FinishPrintingEntry = Pick<PrintingEntry, "set" | "collector_number" | "finishes" | "promo_types" | "games" | "frame">;
 
 type ScryfallDataMap = Record<string, ScryfallDataEntry>;
 type PrintingsDataMap = Record<string, PrintingEntry[]>;
@@ -202,6 +203,7 @@ function isPrintingEntry(value: unknown): value is PrintingEntry {
     && typeof entry.collector_number === "string"
     && typeof entry.released_at === "string"
     && typeof entry.border_color === "string"
+    && (entry.frame == null || typeof entry.frame === "string")
     && isStringArray(entry.frame_effects)
     && typeof entry.full_art === "boolean"
     && Array.isArray(entry.faces)
