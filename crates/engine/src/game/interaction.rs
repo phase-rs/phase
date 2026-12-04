@@ -9,13 +9,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::ai_support::{
-    validated_candidate_actions_for_semantic_owner, ActionMetadata, CandidateAction,
-    FilterPipeline, TacticalClass,
+    ActionMetadata, CandidateAction, FilterPipeline, TacticalClass,
+    validated_candidate_actions_for_semantic_owner,
 };
 use crate::analysis::decision_template::{
-    declaration_conforms, recorded_answer, AnnouncementSubject, DecisionGroupKey, DecisionKind,
-    DecisionTemplate, IterationCount, PinnedDecision, Ranking, ReplayMode, TargetPin,
-    TargetSchedule,
+    AnnouncementSubject, DecisionGroupKey, DecisionKind, DecisionTemplate, IterationCount,
+    PinnedDecision, Ranking, ReplayMode, TargetPin, TargetSchedule, declaration_conforms,
+    recorded_answer,
 };
 use crate::types::ability::{
     AggregateFunction, ChoiceType, ChooseFromZoneConstraint, Comparator, CounterCostSelection,
@@ -56,8 +56,9 @@ use crate::types::interaction::{
     InteractionShortcutPointKind, InteractionShortcutPreview, InteractionShortcutPreviewEntry,
     InteractionShortcutPreviewFamily, InteractionShortcutReply, InteractionShortcutResponseCode,
     InteractionSlotKind, InteractionSubmission, InteractionSummaryCode, InteractionWaitingForCode,
-    InteractionWaitingForKind, InteractionZoneCode, SelectionConstraint, SimultaneousDecisionKind,
-    ViewerInteraction, MAX_INTERACTION_LIST_LEN, MAX_SHORTCUT_PREVIEW_ELEMENTS,
+    InteractionWaitingForKind, InteractionZoneCode, MAX_INTERACTION_LIST_LEN,
+    MAX_SHORTCUT_PREVIEW_ELEMENTS, SelectionConstraint, SimultaneousDecisionKind,
+    ViewerInteraction,
 };
 use crate::types::mana::{
     AbilityActivationScope, ManaColor, ManaCost, ManaPipId, ManaPool, ManaRestriction, ManaType,
@@ -69,11 +70,11 @@ use crate::types::zones::Zone;
 
 use super::combat::AttackTarget;
 use super::combat_damage::normal_assignment_total;
-use super::derived_views::{family_of, payload_seat, UnboundedFamily};
+use super::derived_views::{UnboundedFamily, family_of, payload_seat};
 use super::dungeon::DungeonId;
 use super::engine::{
-    action_rejection_for_engine_error, apply_interaction, apply_interaction_for_simulation,
-    apply_interaction_with_rejection, EngineError, MAX_SHORTCUT_CYCLES,
+    EngineError, MAX_SHORTCUT_CYCLES, action_rejection_for_engine_error, apply_interaction,
+    apply_interaction_for_simulation, apply_interaction_with_rejection,
 };
 use super::game_object::{AttachTarget, RoomDoor};
 use super::merge::MergeSide;
@@ -2263,11 +2264,13 @@ fn payment_window_mana_actions(state: &GameState, player: PlayerId) -> Vec<GameA
 }
 
 fn mana_payment_direct_actions(
+    authoritative_state: &GameState,
     state: &GameState,
+    actor: PlayerId,
     player: PlayerId,
     convoke_mode: Option<ConvokeMode>,
 ) -> Result<Vec<GameAction>, InteractionReasonCode> {
-    let has_delve = state.pending_cast.as_ref().is_some_and(|pending| {
+    let delve_spell = state.pending_cast.as_ref().filter(|pending| {
         super::casting::spell_has_delve_payment_for(
             state,
             player,
@@ -2346,15 +2349,32 @@ fn mana_payment_direct_actions(
             .try_fold(0usize, |count, choices| count.checked_add(choices))
             .ok_or(InteractionReasonCode::PayloadTooLarge)?,
     };
-    let delve_upper_bound = if has_delve {
-        state
-            .objects
-            .values()
-            .filter(|object| object.is_delve_eligible(state, player))
-            .count()
-    } else {
-        0
+    let payment_shadow = (delve_spell.is_some()
+        && authoritative_state.payment_transaction.is_some())
+    .then(|| super::payment_transaction::project_for_viewer(authoritative_state, actor));
+    let payment_state = payment_shadow.as_ref().unwrap_or(authoritative_state);
+    let delve_authority = delve_spell.filter(|spell| {
+        matches!(
+            payment_state.waiting_for,
+            WaitingFor::ManaPayment {
+                player: payer,
+                convoke_mode: mode
+            } if payer == player && mode == convoke_mode
+        ) && payment_state
+            .pending_cast
+            .as_ref()
+            .is_some_and(|pending| pending.object_id == spell.object_id)
+    });
+    // CR 601.2h + CR 702.66a: the payment authority excludes cards already
+    // committed to another cost. Only offer independently visible graveyard cards.
+    let delve_choices = || {
+        state.objects.values().filter(|object| {
+            delve_authority.is_some()
+                && object.is_delve_eligible(state, player)
+                && payment_state.is_delve_selectable(player, object.id)
+        })
     };
+    let delve_upper_bound = delve_authority.map_or(0, |_| delve_choices().count());
     let total_upper_bound = actions
         .len()
         .checked_add(tapped_for_mana.len())
@@ -2377,14 +2397,10 @@ fn mana_payment_direct_actions(
             .map(|object_id| GameAction::UntapLandForMana { object_id }),
     );
     actions.extend(pool_pin_actions(&pool.mana_pool, pinned));
-    if has_delve {
-        actions.extend(state.objects.values().filter_map(|object| {
-            state
-                .is_delve_selectable(player, object.id)
-                .then_some(GameAction::TapForConvoke {
-                    object_id: object.id,
-                    mana_type: ManaType::Colorless,
-                })
+    if delve_authority.is_some() {
+        actions.extend(delve_choices().map(|object| GameAction::TapForConvoke {
+            object_id: object.id,
+            mana_type: ManaType::Colorless,
         }));
     }
     match convoke_mode {
@@ -2495,7 +2511,9 @@ fn pool_pin_actions<'a>(
 
 fn direct_choice_projection(
     waiting_for: &WaitingFor,
+    authoritative_state: &GameState,
     state: &GameState,
+    actor: PlayerId,
     semantic_owner: PlayerId,
 ) -> Result<Option<DirectChoiceProjection>, InteractionReasonCode> {
     let actions = match waiting_for {
@@ -2506,7 +2524,7 @@ fn direct_choice_projection(
             if *player != semantic_owner {
                 return Err(InteractionReasonCode::InvalidAuthorityState);
             }
-            mana_payment_direct_actions(state, *player, *convoke_mode)?
+            mana_payment_direct_actions(authoritative_state, state, actor, *player, *convoke_mode)?
         }
         WaitingFor::ManaSourceSelection {
             player, options, ..
@@ -8526,6 +8544,7 @@ fn schema_witness_availability(
     let Ok((action, _)) = materialize_response(
         authoritative_state,
         filtered_state,
+        viewer,
         interaction_id,
         &response,
         crate::game::engine::ShortcutEvidence::Measured,
@@ -9075,7 +9094,9 @@ fn opportunity_for_slot(
         HumanResponseModel::DirectChoices => {
             let projection = match direct_choice_projection(
                 &filtered_state.waiting_for,
+                authoritative_state,
                 filtered_state,
+                viewer,
                 semantic_owner,
             ) {
                 Ok(Some(projection)) => projection,
@@ -11145,7 +11166,7 @@ fn materialize_text_choice_response(
             choice: value.clone(),
         },
         (TextChoiceAction::ChooseOption, _) => {
-            return Err(InteractionReasonCode::ConstraintUnsatisfied)
+            return Err(InteractionReasonCode::ConstraintUnsatisfied);
         }
         (TextChoiceAction::ChooseSecretAgendaNames, names) => GameAction::ChooseSecretAgendaNames {
             names: names.to_vec(),
@@ -11948,6 +11969,7 @@ fn materialize_damage_assignment_response(
 fn materialize_response(
     authoritative_state: &GameState,
     filtered_state: &GameState,
+    actor: PlayerId,
     interaction_id: &InteractionId,
     response: &InteractionResponse,
     evidence: crate::game::engine::ShortcutEvidence,
@@ -12057,7 +12079,9 @@ fn materialize_response(
         HumanResponseModel::DirectChoices => {
             let projection = direct_choice_projection(
                 &filtered_state.waiting_for,
+                authoritative_state,
                 filtered_state,
+                actor,
                 semantic_owner,
             )?
             .ok_or(InteractionReasonCode::UnsupportedResponse)?;
@@ -12196,7 +12220,7 @@ fn preview_action_outcome(
     action: GameAction,
     interaction_id: &InteractionId,
 ) -> Result<InteractionOutcomeCode, EngineError> {
-    use crate::game::engine::{shortcut_step, ShortcutEvidence, ShortcutStep};
+    use crate::game::engine::{ShortcutEvidence, ShortcutStep, shortcut_step};
     if let Some(step) = shortcut_step(state, &action, ShortcutEvidence::Measured) {
         return step.map(|step| match (step, &state.waiting_for) {
             (ShortcutStep::Polls { .. }, WaitingFor::RespondToShortcut { .. }) => {
@@ -12248,6 +12272,7 @@ pub fn preview_interaction(
     let (action, progress) = match materialize_response(
         state,
         &filtered,
+        actor,
         &request.interaction_id,
         &request.response,
         crate::game::engine::ShortcutEvidence::Measured,
@@ -12305,6 +12330,7 @@ pub fn preview_interaction_with_rejection(
     let (action, progress) = materialize_response(
         state,
         &filtered,
+        actor,
         &request.interaction_id,
         &request.response,
         crate::game::engine::ShortcutEvidence::Measured,
@@ -12388,6 +12414,7 @@ fn resolve_with_evidence(
     let (action, _) = materialize_response(
         state,
         &filtered,
+        actor,
         &submission.interaction_id,
         &submission.response,
         evidence,
@@ -12655,33 +12682,71 @@ mod tests {
         use crate::types::mana::ManaCost;
         use crate::types::phase::Phase;
         for (clause, bounded) in [
-            ("Return up to two creature cards with total mana value 4 or less from your graveyard to the battlefield.", true),
-            ("Return any number of artifact creature cards with total mana value 6 or less from your graveyard to the battlefield.", false),
+            (
+                "Return up to two creature cards with total mana value 4 or less from your graveyard to the battlefield.",
+                true,
+            ),
+            (
+                "Return any number of artifact creature cards with total mana value 6 or less from your graveyard to the battlefield.",
+                false,
+            ),
         ] {
             let mut scenario = GameScenario::new();
             scenario.at_phase(Phase::PreCombatMain);
-            let ids: Vec<_> = (0..3).map(|_| scenario.add_creature_to_graveyard(P0, "Memnite", 1, 1)
-                .as_artifact_creature().with_mana_cost(ManaCost::zero()).id()).collect();
-            let spell = scenario.add_spell_to_hand_from_oracle(P0, "Return clause harness", false, clause)
-                .with_mana_cost(ManaCost::zero()).id();
+            let ids: Vec<_> = (0..3)
+                .map(|_| {
+                    scenario
+                        .add_creature_to_graveyard(P0, "Memnite", 1, 1)
+                        .as_artifact_creature()
+                        .with_mana_cost(ManaCost::zero())
+                        .id()
+                })
+                .collect();
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(P0, "Return clause harness", false, clause)
+                .with_mana_cost(ManaCost::zero())
+                .id();
             let mut runner = scenario.build();
             let outcome = runner.cast(spell).resolve();
-            assert!(matches!(outcome.final_waiting_for(), WaitingFor::ChooseFromZoneChoice { cards, .. }
-                if ids.iter().all(|id| cards.contains(id))));
+            assert!(
+                matches!(outcome.final_waiting_for(), WaitingFor::ChooseFromZoneChoice { cards, .. }
+                if ids.iter().all(|id| cards.contains(id)))
+            );
             let projection = selection_projection(&runner.state().waiting_for, runner.state(), P0)
-                .unwrap().unwrap();
+                .unwrap()
+                .unwrap();
             if bounded {
-                assert!(matches!(projection.constraint, SelectionConstraint::EngineValidatedCount { min: 0, max: 2 }));
-                assert!(runner.act(GameAction::SelectCards { cards: ids.clone() }).is_err());
-                for id in &ids { assert_eq!(runner.state().objects[id].zone, Zone::Graveyard); }
-                runner.act(GameAction::SelectCards { cards: ids[..2].to_vec() }).unwrap();
+                assert!(matches!(
+                    projection.constraint,
+                    SelectionConstraint::EngineValidatedCount { min: 0, max: 2 }
+                ));
+                assert!(
+                    runner
+                        .act(GameAction::SelectCards { cards: ids.clone() })
+                        .is_err()
+                );
+                for id in &ids {
+                    assert_eq!(runner.state().objects[id].zone, Zone::Graveyard);
+                }
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: ids[..2].to_vec(),
+                    })
+                    .unwrap();
                 assert_eq!(runner.state().objects[&ids[2]].zone, Zone::Graveyard);
             } else {
-                assert!(matches!(projection.constraint, SelectionConstraint::Aggregate {
-                    function: InteractionAggregateFunction::Sum,
-                    property: InteractionObjectProperty::ManaValue, amount: 6, ..
-                }));
-                runner.act(GameAction::SelectCards { cards: ids.clone() }).unwrap();
+                assert!(matches!(
+                    projection.constraint,
+                    SelectionConstraint::Aggregate {
+                        function: InteractionAggregateFunction::Sum,
+                        property: InteractionObjectProperty::ManaValue,
+                        amount: 6,
+                        ..
+                    }
+                ));
+                runner
+                    .act(GameAction::SelectCards { cards: ids.clone() })
+                    .unwrap();
             }
             assert_eq!(runner.state().objects[&ids[0]].zone, Zone::Battlefield);
             assert_eq!(runner.state().objects[&ids[1]].zone, Zone::Battlefield);

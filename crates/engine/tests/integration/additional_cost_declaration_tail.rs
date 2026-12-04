@@ -29,7 +29,7 @@ use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 
-use crate::blitz_em_dash_graveyard_cast::{add_permission_source, MULDROTHA};
+use crate::blitz_em_dash_graveyard_cast::{MULDROTHA, add_permission_source};
 
 const VILLAGE_RITES: &str =
     "As an additional cost to cast this spell, sacrifice a creature.\nDraw two cards.";
@@ -2091,8 +2091,7 @@ enum SparePriest {
     Untapped,
 }
 
-const PRIEST_OF_YAWGMOTH: &str =
-    "{T}, Sacrifice an artifact: Add an amount of {B} equal to the sacrificed artifact's mana value.";
+const PRIEST_OF_YAWGMOTH: &str = "{T}, Sacrifice an artifact: Add an amount of {B} equal to the sacrificed artifact's mana value.";
 
 /// Zahid with Defiler of Dreams, Sol Ring ("{T}: Add {C}{C}.") and a Plains,
 /// an empty pool and, when `spare` is set, an untapped Ornithopter.
@@ -2421,10 +2420,12 @@ fn accepted_defiler_offers_each_payable_alternative_in_turn() {
     );
     assert_eq!(life(&runner), 18);
     assert_eq!(pool(&runner), 4, "{{0}} is paid");
-    assert!(runner
-        .state()
-        .alt_cost_grant_permissions_used
-        .contains(&foretold));
+    assert!(
+        runner
+            .state()
+            .alt_cost_grant_permissions_used
+            .contains(&foretold)
+    );
 }
 
 /// Choosing the spell's own alternative spends no grant slot.
@@ -2437,10 +2438,12 @@ fn accepted_defiler_then_the_spells_own_alternative_spends_no_grant() {
     assert_cast_completes(&runner, bringer, &trail);
     assert_eq!(trail.prompts, ["DefilerPayment", "OptionalCostChoice"]);
     assert_eq!(pool(&runner), 0, "the spell's own alternative is paid");
-    assert!(!runner
-        .state()
-        .alt_cost_grant_permissions_used
-        .contains(&foretold));
+    assert!(
+        !runner
+            .state()
+            .alt_cost_grant_permissions_used
+            .contains(&foretold)
+    );
 }
 
 /// CR 118.9a: with no Defiler, Bringer's own {W}{U}{B}{R}{G} is payable outright,
@@ -2475,10 +2478,12 @@ fn declined_own_alternative_offers_the_payable_grant() {
     );
     assert_eq!(zone(&runner, bringer), Zone::Stack);
     assert_eq!(pool(&runner), 5, "{{0}} is paid");
-    assert!(runner
-        .state()
-        .alt_cost_grant_permissions_used
-        .contains(&foretold));
+    assert!(
+        runner
+            .state()
+            .alt_cost_grant_permissions_used
+            .contains(&foretold)
+    );
 }
 
 fn wubrg_cost() -> ManaCost {
@@ -2527,10 +2532,12 @@ fn declined_defiler_offers_the_payable_grant() {
     assert_eq!(trail.prompts, ["DefilerPayment", "OptionalCostChoice"]);
     assert_eq!(life(&runner), 20);
     assert_eq!(pool(&runner), 4, "{{0}} is paid");
-    assert!(runner
-        .state()
-        .alt_cost_grant_permissions_used
-        .contains(&foretold));
+    assert!(
+        runner
+            .state()
+            .alt_cost_grant_permissions_used
+            .contains(&foretold)
+    );
 }
 
 /// CR 118.9 + CR 702.8a: Primal Prayers' {E} alternative also lets the spell be
@@ -2901,10 +2908,12 @@ fn granted_alternative_for_a_printed_cost_offers_the_defiler_then_the_choice() {
     assert_cast_completes(&runner, nighthawk, &trail);
     assert_eq!(trail.prompts, ["DefilerPayment", "OptionalCostChoice"]);
     assert_eq!(life(&runner), 18);
-    assert!(runner
-        .state()
-        .alt_cost_grant_permissions_used
-        .contains(&room));
+    assert!(
+        runner
+            .state()
+            .alt_cost_grant_permissions_used
+            .contains(&room)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -3297,9 +3306,11 @@ fn altar_without_spare_fuel_cant_pay_the_floor() {
         (zone(&runner, demon), life(&runner), pool(&runner)),
         (Zone::Hand, 20, 1)
     );
-    assert!(corpses
-        .iter()
-        .all(|&c| zone(&runner, c) == Zone::Battlefield));
+    assert!(
+        corpses
+            .iter()
+            .all(|&c| zone(&runner, c) == Zone::Battlefield)
+    );
 }
 
 /// CR 118.3 + CR 601.2h: Blood Pets ("Sacrifice this creature: Add {B}.") the
@@ -3880,9 +3891,11 @@ fn imposed_life_and_defiler_life_are_held_from_life_for_mana() {
             // Both Defiler answers are refused as unpayable; nothing is paid.
             assert!(trail.refused, "{:?}", trail.prompts);
             assert_eq!(trail.prompts, ["TargetSelection", "DefilerPayment"]);
-            assert!(runner
-                .act(GameAction::DecideOptionalCost { index: 1 })
-                .is_err());
+            assert!(
+                runner
+                    .act(GameAction::DecideOptionalCost { index: 1 })
+                    .is_err()
+            );
             assert_eq!((zone(&runner, enslave), life(&runner)), (Zone::Hand, 5));
         }
     }
@@ -4832,11 +4845,12 @@ mod printed_additional_cost {
                 zone(&r, first),
                 zone(&r, second),
             );
-            assert!(r
-                .act(GameAction::DecideOptionalCost {
+            assert!(
+                r.act(GameAction::DecideOptionalCost {
                     index: usize::from(!stale_sacrifice)
                 })
-                .is_err());
+                .is_err()
+            );
             assert_eq!(
                 serde_json::to_value(&r.state().waiting_for).unwrap(),
                 before
@@ -4948,14 +4962,16 @@ mod printed_additional_cost {
             assert!(self.swamps.iter().all(|id| !r.state().objects[id].tapped));
             assert_eq!((life(r), pool(r)), (20, 0));
             assert_eq!(zone(r, self.food), Zone::Battlefield);
-            assert!(self
-                .graveyard
-                .iter()
-                .all(|id| zone(r, *id) == Zone::Graveyard));
-            assert!(self
-                .targets
-                .iter()
-                .all(|id| zone(r, *id) == Zone::Battlefield));
+            assert!(
+                self.graveyard
+                    .iter()
+                    .all(|id| zone(r, *id) == Zone::Graveyard)
+            );
+            assert!(
+                self.targets
+                    .iter()
+                    .all(|id| zone(r, *id) == Zone::Battlefield)
+            );
             if let Some(grant) = self.grant {
                 assert!(!r.state().alt_cost_grant_permissions_used.contains(&grant));
             }
@@ -4970,15 +4986,18 @@ mod printed_additional_cost {
                     "unexpected offer: {:?}",
                     result.waiting_for
                 );
-                assert!(!result
-                    .events
-                    .iter()
-                    .any(|e| matches!(e, GameEvent::PlayerPerformedAction { .. })));
-                assert!(r
-                    .act(GameAction::ChooseTarget {
+                assert!(
+                    !result
+                        .events
+                        .iter()
+                        .any(|e| matches!(e, GameEvent::PlayerPerformedAction { .. }))
+                );
+                assert!(
+                    r.act(GameAction::ChooseTarget {
                         target: Some(TargetRef::Object(self.targets[1]))
                     })
-                    .is_err());
+                    .is_err()
+                );
             }
             assert_eq!(zone(r, self.feed), Zone::Hand);
             assert!(r.state().stack.is_empty());
@@ -5129,10 +5148,22 @@ mod printed_additional_cost {
 
 mod feed_the_cycle {
     use super::*;
+    use engine::game::interaction::{
+        bind_interaction_authority, derive_viewer_interaction, interaction_action_id,
+        preview_interaction, submit_interaction,
+    };
+    use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
     use engine::types::{
         ability::{AbilityCost, AdditionalCost},
         counter::CounterType,
-        game_state::{DeferredSpellSacrifice, SpellCostSource},
+        game_state::{DeferredSpellSacrifice, GameState, SpellCostSource},
+        interaction::{
+            InteractionChoiceId, InteractionOpportunityResponse, InteractionPresentationSurface,
+            InteractionPreviewRequest, InteractionPreviewStatus, InteractionReasonCode,
+            InteractionResponse, InteractionSessionId, InteractionSubmission, PreviewRequestId,
+            ViewerInteraction,
+        },
+        player::PlayerId,
     };
     const FEED_THE_CYCLE: &str = "As an additional cost to cast this spell, forage or pay {B}. (To forage, exile three cards from your graveyard or sacrifice a Food.)\nDestroy target creature or planeswalker.";
     const CORPSEBERRY_CULTIVATOR: &str = "At the beginning of combat on your turn, you may forage. (Exile three cards from your graveyard or sacrifice a Food.)\nWhenever you forage, put a +1/+1 counter on this creature.";
@@ -5496,23 +5527,26 @@ mod feed_the_cycle {
                         vec![b.grave[1], b.grave[1], b.grave[2]],
                         vec![b.grave[1], b.grave[2], b.foreign],
                     ] {
-                        assert!(b
-                            .runner
-                            .act(GameAction::SelectCards { cards: invalid })
-                            .is_err());
-                        assert!(b
-                            .grave
-                            .iter()
-                            .all(|id| zone(&b.runner, *id) == Zone::Graveyard));
+                        assert!(
+                            b.runner
+                                .act(GameAction::SelectCards { cards: invalid })
+                                .is_err()
+                        );
+                        assert!(
+                            b.grave
+                                .iter()
+                                .all(|id| zone(&b.runner, *id) == Zone::Graveyard)
+                        );
                     }
                     b.select(b.grave[1..].to_vec());
                 } else {
-                    assert!(b
-                        .runner
-                        .act(GameAction::SelectCards {
-                            cards: vec![b.bear]
-                        })
-                        .is_err());
+                    assert!(
+                        b.runner
+                            .act(GameAction::SelectCards {
+                                cards: vec![b.bear]
+                            })
+                            .is_err()
+                    );
                     b.select(vec![b.foods[1]]);
                 }
             }
@@ -5586,21 +5620,24 @@ mod feed_the_cycle {
                 let cast = cast_action(&b.runner, b.spell);
                 b.act(cast);
                 assert_eq!(b.runner.waiting_for_kind(), "TargetSelection");
-                assert!(b
-                    .runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Object(b.bear)),
-                    })
-                    .is_err());
+                assert!(
+                    b.runner
+                        .act(GameAction::ChooseTarget {
+                            target: Some(TargetRef::Object(b.bear)),
+                        })
+                        .is_err()
+                );
                 assert_eq!(zone(&b.runner, b.spell), Zone::Graveyard);
-                assert!(b
-                    .grave
-                    .iter()
-                    .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
-                assert!(b
-                    .swamps
-                    .iter()
-                    .all(|id| !b.runner.state().objects[id].tapped));
+                assert!(
+                    b.grave
+                        .iter()
+                        .all(|&id| zone(&b.runner, id) == Zone::Graveyard)
+                );
+                assert!(
+                    b.swamps
+                        .iter()
+                        .all(|id| !b.runner.state().objects[id].tapped)
+                );
                 assert_eq!(zone(&b.runner, b.bear), Zone::Battlefield);
                 assert_eq!(b.forage_events(), 0);
                 continue;
@@ -5630,10 +5667,11 @@ mod feed_the_cycle {
             assert_eq!(*count, 3);
             assert_eq!(choices.len(), escape.len());
             assert!(escape.iter().all(|id| choices.contains(id)));
-            assert!(b
-                .grave
-                .iter()
-                .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+            assert!(
+                b.grave
+                    .iter()
+                    .all(|&id| zone(&b.runner, id) == Zone::Graveyard)
+            );
             if food {
                 assert_eq!(zone(&b.runner, named[0]), Zone::Battlefield);
             }
@@ -5649,14 +5687,16 @@ mod feed_the_cycle {
                     choices.push(named[0]);
                 }
                 assert!(b.runner.act(invalid).is_err());
-                assert!(b
-                    .grave
-                    .iter()
-                    .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
-                assert!(b
-                    .swamps
-                    .iter()
-                    .all(|id| !b.runner.state().objects[id].tapped));
+                assert!(
+                    b.grave
+                        .iter()
+                        .all(|&id| zone(&b.runner, id) == Zone::Graveyard)
+                );
+                assert!(
+                    b.swamps
+                        .iter()
+                        .all(|id| !b.runner.state().objects[id].tapped)
+                );
                 assert_eq!(b.forage_events(), 0);
             }
             b.select(escape);
@@ -5664,10 +5704,11 @@ mod feed_the_cycle {
                 b.runner.state().objects[&b.spell].mana_spent_to_cast_amount,
                 2
             );
-            assert!(b
-                .swamps
-                .iter()
-                .all(|id| b.runner.state().objects[id].tapped));
+            assert!(
+                b.swamps
+                    .iter()
+                    .all(|id| b.runner.state().objects[id].tapped)
+            );
             assert_eq!(b.forage_events(), 1);
             let receipt = b
                 .events
@@ -5712,19 +5753,21 @@ mod feed_the_cycle {
                 assert!(!offered(&b.runner, b.spell));
                 let cast = cast_action(&b.runner, b.spell);
                 if b.runner.act(cast).is_ok() {
-                    assert!(b
-                        .runner
-                        .act(GameAction::ChooseTarget {
-                            target: Some(TargetRef::Object(b.bear))
-                        })
-                        .is_err());
+                    assert!(
+                        b.runner
+                            .act(GameAction::ChooseTarget {
+                                target: Some(TargetRef::Object(b.bear))
+                            })
+                            .is_err()
+                    );
                 }
                 assert_eq!(zone(&b.runner, b.bear), Zone::Battlefield);
                 assert_eq!(zone(&b.runner, b.spell), Zone::Hand);
-                assert!(b
-                    .swamps
-                    .iter()
-                    .all(|id| !b.runner.state().objects[id].tapped));
+                assert!(
+                    b.swamps
+                        .iter()
+                        .all(|id| !b.runner.state().objects[id].tapped)
+                );
                 assert_eq!(b.counters(), 0);
                 continue;
             }
@@ -5754,10 +5797,11 @@ mod feed_the_cycle {
             .build();
             b.cast(CastPaymentMode::Auto);
             b.target(b.bear);
-            assert!(b
-                .runner
-                .act(GameAction::DecideOptionalCost { index: 2 })
-                .is_err());
+            assert!(
+                b.runner
+                    .act(GameAction::DecideOptionalCost { index: 2 })
+                    .is_err()
+            );
             if swamps == 3 {
                 b.choose(|cost| cost.is_forage() == sacrifice, 2);
             } else {
@@ -5813,18 +5857,21 @@ mod feed_the_cycle {
             .get_mut(&stale)
             .unwrap()
             .controller = P1;
-        assert!(b
-            .runner
-            .act(GameAction::SelectCards { cards: vec![stale] })
-            .is_err());
-        assert!(b
-            .foods
-            .iter()
-            .all(|id| zone(&b.runner, *id) == Zone::Battlefield));
-        assert!(b
-            .swamps
-            .iter()
-            .all(|id| !b.runner.state().objects[id].tapped));
+        assert!(
+            b.runner
+                .act(GameAction::SelectCards { cards: vec![stale] })
+                .is_err()
+        );
+        assert!(
+            b.foods
+                .iter()
+                .all(|id| zone(&b.runner, *id) == Zone::Battlefield)
+        );
+        assert!(
+            b.swamps
+                .iter()
+                .all(|id| !b.runner.state().objects[id].tapped)
+        );
         b.select(vec![b.foods[1]]);
         b.finish();
         assert_eq!(zone(&b.runner, stale), Zone::Battlefield);
@@ -5946,12 +5993,13 @@ mod feed_the_cycle {
                 assert!(!offered(&b.runner, b.spell));
                 let cast = cast_action(&b.runner, b.spell);
                 if b.runner.act(cast).is_ok() {
-                    assert!(b
-                        .runner
-                        .act(GameAction::ChooseTarget {
-                            target: Some(TargetRef::Object(b.bear))
-                        })
-                        .is_err());
+                    assert!(
+                        b.runner
+                            .act(GameAction::ChooseTarget {
+                                target: Some(TargetRef::Object(b.bear))
+                            })
+                            .is_err()
+                    );
                 }
                 assert_eq!(zone(&b.runner, b.foods[0]), Zone::Battlefield);
                 assert!(!b.runner.state().objects[&b.swamps[0]].tapped);
@@ -5979,16 +6027,18 @@ mod feed_the_cycle {
                 };
                 assert!(b.foods.iter().all(|id| choices.contains(id)));
                 if foods == 2 {
-                    assert!(b
-                        .runner
-                        .act(GameAction::SelectCards {
-                            cards: vec![b.foreign]
-                        })
-                        .is_err());
-                    assert!(b
-                        .foods
-                        .iter()
-                        .all(|id| zone(&b.runner, *id) == Zone::Battlefield));
+                    assert!(
+                        b.runner
+                            .act(GameAction::SelectCards {
+                                cards: vec![b.foreign]
+                            })
+                            .is_err()
+                    );
+                    assert!(
+                        b.foods
+                            .iter()
+                            .all(|id| zone(&b.runner, *id) == Zone::Battlefield)
+                    );
                 }
                 b.select(vec![b.foods[elected]]);
             }
@@ -6019,12 +6069,13 @@ mod feed_the_cycle {
                 };
                 assert_eq!(choices.as_slice(), &[complement]);
                 if !doom {
-                    assert!(b
-                        .runner
-                        .act(GameAction::SelectCards {
-                            cards: vec![b.foods[elected]]
-                        })
-                        .is_err());
+                    assert!(
+                        b.runner
+                            .act(GameAction::SelectCards {
+                                cards: vec![b.foods[elected]]
+                            })
+                            .is_err()
+                    );
                 }
                 b.select(vec![complement]);
                 if matches!(
@@ -6045,10 +6096,12 @@ mod feed_the_cycle {
                     assert_eq!(zone(&b.runner, b.foods[elected]), Zone::Battlefield);
                 }
                 assert!(b.runner.state().objects[&goose].tapped);
-                assert!(b.runner.state().players[0]
-                    .mana_pool
-                    .shapes()
-                    .any(|(shape, n)| shape.source_id == goose && n == 1));
+                assert!(
+                    b.runner.state().players[0]
+                        .mana_pool
+                        .shapes()
+                        .any(|(shape, n)| shape.source_id == goose && n == 1)
+                );
                 assert_eq!(b.forage_events(), 0);
                 let selection = engine::game::mana_sources::activatable_mana_source_selections(
                     b.runner.state(),
@@ -6067,10 +6120,11 @@ mod feed_the_cycle {
             b.finish();
             assert_eq!(zone(&b.runner, b.bear), Zone::Graveyard);
             assert_eq!(b.counters(), u32::from(!doom));
-            assert!(b
-                .foods
-                .iter()
-                .all(|id| zone(&b.runner, *id) == Zone::Graveyard));
+            assert!(
+                b.foods
+                    .iter()
+                    .all(|id| zone(&b.runner, *id) == Zone::Graveyard)
+            );
             assert_eq!(
                 b.runner.state().objects[&b.goose.unwrap()].tapped,
                 swamps == 1
@@ -6103,10 +6157,12 @@ mod feed_the_cycle {
                 assert_eq!(pending.object_id, b.spell);
                 let visible =
                     engine::game::visibility::filter_state_for_viewer(b.runner.state(), P1);
-                assert!(visible
-                    .pending_cast
-                    .as_ref()
-                    .is_none_or(|p| p.named_exile().is_none()));
+                assert!(
+                    visible
+                        .pending_cast
+                        .as_ref()
+                        .is_none_or(|p| p.named_exile().is_none())
+                );
 
                 assert_eq!(b.forage_events(), 0);
                 assert!(!b.events.iter().any(|e| matches!(e, GameEvent::ZoneChanged { object_id, .. } if b.grave.contains(object_id))));
@@ -6119,18 +6175,20 @@ mod feed_the_cycle {
                     assert_eq!(pool(&b.runner), 0);
                     assert_eq!(b.counters(), 0);
                     assert_eq!(b.forage_events(), 0);
-                    assert!(b
-                        .grave
-                        .iter()
-                        .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+                    assert!(
+                        b.grave
+                            .iter()
+                            .all(|&id| zone(&b.runner, id) == Zone::Graveyard)
+                    );
                     continue;
                 }
             }
             assert_eq!(b.runner.waiting_for_kind(), "ManaPayment");
-            assert!(b
-                .grave
-                .iter()
-                .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+            assert!(
+                b.grave
+                    .iter()
+                    .all(|&id| zone(&b.runner, id) == Zone::Graveyard)
+            );
             for id in b.swamps.clone() {
                 b.tap(id, None);
             }
@@ -6150,10 +6208,11 @@ mod feed_the_cycle {
             }
             assert_eq!(b.events.iter().filter(|e| matches!(e, GameEvent::ManaAdded { player_id: P0, source_id, mana_type: ManaType::Black, .. } if *source_id==crypt)).count(), 3);
             assert_eq!(pool(&b.runner), 3);
-            assert!(b
-                .grave
-                .iter()
-                .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+            assert!(
+                b.grave
+                    .iter()
+                    .all(|&id| zone(&b.runner, id) == Zone::Graveyard)
+            );
             if b.runner.waiting_for_kind() == "ManaPayment" {
                 b.act(GameAction::PassPriority);
             }
@@ -6231,10 +6290,11 @@ mod feed_the_cycle {
                 });
             }
             assert_eq!(zone(&b.runner, fuel), Zone::Exile);
-            assert!(b
-                .events
-                .iter()
-                .any(|e| matches!(e,GameEvent::ManaAdded {source_id,..} if *source_id==tender)));
+            assert!(
+                b.events
+                    .iter()
+                    .any(|e| matches!(e,GameEvent::ManaAdded {source_id,..} if *source_id==tender))
+            );
             assert_eq!(b.forage_events(), 0);
             b.tap(b.swamps[0], None);
             if stale {
@@ -6316,29 +6376,35 @@ mod feed_the_cycle {
                 b.act(GameAction::ChooseReplacement { index: 0 });
             }
             assert_eq!(b.forage_events(), 1);
-            assert!(b.grave[1..]
-                .iter()
-                .all(|&id| zone(&b.runner, id) == Zone::Hand));
+            assert!(
+                b.grave[1..]
+                    .iter()
+                    .all(|&id| zone(&b.runner, id) == Zone::Hand)
+            );
             assert_eq!(zone(&b.runner, b.grave[0]), Zone::Graveyard);
-            assert!(b
-                .runner
-                .state()
-                .exile_links
-                .iter()
-                .all(|link| !b.grave[1..].contains(&link.exiled_id)));
-            assert!(b
-                .swamps
-                .iter()
-                .all(|id| b.runner.state().objects[id].tapped));
+            assert!(
+                b.runner
+                    .state()
+                    .exile_links
+                    .iter()
+                    .all(|link| !b.grave[1..].contains(&link.exiled_id))
+            );
+            assert!(
+                b.swamps
+                    .iter()
+                    .all(|id| b.runner.state().objects[id].tapped)
+            );
             assert_eq!(b.runner.state().objects[&b.spell].effective_mana_value(), 2);
             assert_eq!(
                 b.runner.state().objects[&b.spell].mana_spent_to_cast_amount,
                 2
             );
-            assert!(b.runner.state().players[0]
-                .mana_pool
-                .shapes()
-                .all(|(shape, _)| !shape.is_convoke_payment()));
+            assert!(
+                b.runner.state().players[0]
+                    .mana_pool
+                    .shapes()
+                    .all(|(shape, _)| !shape.is_convoke_payment())
+            );
             b.finish();
             assert_eq!(b.counters(), 1);
             assert_eq!(zone(&b.runner, b.walker), Zone::Graveyard);
@@ -6369,12 +6435,13 @@ mod feed_the_cycle {
                 ));
                 assert_eq!(proposal.stack.len(), baseline.stack.len() + 1);
                 assert_eq!(proposal.stack.back().unwrap().source_id, b.spell);
-                assert!(b
-                    .runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Object(b.bear))
-                    })
-                    .is_err());
+                assert!(
+                    b.runner
+                        .act(GameAction::ChooseTarget {
+                            target: Some(TargetRef::Object(b.bear))
+                        })
+                        .is_err()
+                );
                 let refused = b.runner.state();
                 assert_eq!(refused.waiting_for, proposal.waiting_for);
                 assert_eq!(refused.stack, proposal.stack);
@@ -6426,9 +6493,11 @@ mod feed_the_cycle {
         b.select(b.grave[1..].to_vec());
         b.finish();
         assert_eq!(zone(&b.runner, b.walker), Zone::Graveyard);
-        assert!(b.grave[1..]
-            .iter()
-            .all(|&id| zone(&b.runner, id) == Zone::Exile));
+        assert!(
+            b.grave[1..]
+                .iter()
+                .all(|&id| zone(&b.runner, id) == Zone::Exile)
+        );
         assert_eq!(b.forage_events(), 0);
         assert_eq!(b.counters(), 0);
     }
@@ -6462,12 +6531,13 @@ mod feed_the_cycle {
                 .unwrap()
                 .bump_incarnation();
             if move_before_answer {
-                assert!(b
-                    .runner
-                    .act(GameAction::SelectCards {
-                        cards: chosen.clone()
-                    })
-                    .is_err());
+                assert!(
+                    b.runner
+                        .act(GameAction::SelectCards {
+                            cards: chosen.clone()
+                        })
+                        .is_err()
+                );
             } else {
                 for id in b.swamps.clone() {
                     b.tap(id, None);
@@ -6527,14 +6597,16 @@ mod feed_the_cycle {
         assert_eq!(zone(&b.runner, b.spell), Zone::Hand);
         assert_eq!(zone(&b.runner, b.bear), Zone::Battlefield);
         assert!(b.runner.state().stack.is_empty());
-        assert!(b
-            .swamps
-            .iter()
-            .all(|id| !b.runner.state().objects[id].tapped));
-        assert!(b
-            .grave
-            .iter()
-            .all(|id| zone(&b.runner, *id) == Zone::Graveyard));
+        assert!(
+            b.swamps
+                .iter()
+                .all(|id| !b.runner.state().objects[id].tapped)
+        );
+        assert!(
+            b.grave
+                .iter()
+                .all(|id| zone(&b.runner, *id) == Zone::Graveyard)
+        );
         assert_eq!(pool(&b.runner), 0);
         assert_eq!((b.forage_events(), b.counters()), (0, 0));
     }
@@ -6579,11 +6651,10 @@ mod feed_the_cycle {
                 b.finish();
                 assert!(b.events.iter().any(|e| matches!(e, GameEvent::ManaAdded { source_id, mana_type: ManaType::Black, .. } if *source_id == familiar)));
                 assert_eq!(zone(&b.runner, discard), Zone::Graveyard);
-                assert!(b
-                    .grave
-                    .iter()
-                    .all(|id| zone(&b.runner, *id)
-                        == if doom { Zone::Graveyard } else { Zone::Exile }));
+                assert!(
+                    b.grave.iter().all(|id| zone(&b.runner, *id)
+                        == if doom { Zone::Graveyard } else { Zone::Exile })
+                );
                 assert_eq!(
                     (zone(&b.runner, b.bear), zone(&b.runner, b.walker)),
                     (Zone::Graveyard, Zone::Battlefield)
@@ -6599,6 +6670,74 @@ mod feed_the_cycle {
             object_id: id,
             mana_type: ManaType::Colorless,
         }
+    }
+
+    fn payment_submission(
+        view: &ViewerInteraction,
+        action: &GameAction,
+    ) -> Option<InteractionSubmission> {
+        let action_id = interaction_action_id(action);
+        view.opportunities.iter().find_map(|opportunity| {
+            let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response
+            else {
+                return None;
+            };
+            let choice = choices.iter().find(|choice| {
+                choice.surfaces.iter().any(|surface| {
+                    matches!(surface, InteractionPresentationSurface::Action { action_id: Some(id), .. } if *id == action_id)
+                })
+            })?;
+            Some(InteractionSubmission {
+                interaction_id: opportunity.interaction_id.clone(),
+                response: InteractionResponse::Choose {
+                    choice_id: choice.id.clone(),
+                },
+            })
+        })
+    }
+
+    fn caster_payment_view(state: &GameState) -> ViewerInteraction {
+        derive_viewer_interaction(state, &filter_state_for_viewer(state, P0), P0)
+    }
+
+    fn submit_delve(b: &mut Board, fuel: ObjectId, stale: InteractionSubmission) {
+        let action = delve(fuel);
+        let fresh = payment_submission(&caster_payment_view(b.runner.state()), &action)
+            .expect("the caster receives a current opaque delve choice");
+        assert_ne!(stale.interaction_id, fresh.interaction_id);
+        let unknown = InteractionSubmission {
+            interaction_id: fresh.interaction_id.clone(),
+            response: InteractionResponse::Choose {
+                choice_id: InteractionChoiceId("not-an-offered-payment".to_owned()),
+            },
+        };
+        let before = serde_json::to_value(b.runner.state()).unwrap();
+        for (actor, submission, reason) in [
+            (P0, stale, InteractionReasonCode::StaleInteraction),
+            (P0, unknown, InteractionReasonCode::UnknownChoice),
+            (P1, fresh.clone(), InteractionReasonCode::NotAuthorized),
+        ] {
+            let err = submit_interaction(b.runner.state_mut(), actor, submission)
+                .expect_err("a stale, unknown or unauthorized payment cannot apply");
+            assert_eq!(err.code, reason);
+            assert_eq!(serde_json::to_value(b.runner.state()).unwrap(), before);
+        }
+        let preview = preview_interaction(
+            b.runner.state(),
+            P0,
+            &InteractionPreviewRequest {
+                request_id: PreviewRequestId("delve-preview".to_owned()),
+                interaction_id: fresh.interaction_id.clone(),
+                response: fresh.response.clone(),
+            },
+        );
+        assert_eq!(preview.status, InteractionPreviewStatus::Confirmable);
+        assert_eq!(serde_json::to_value(b.runner.state()).unwrap(), before);
+        let applied = submit_interaction(b.runner.state_mut(), P0, fresh)
+            .expect("the fresh opaque delve choice applies");
+        assert_eq!(applied.action, action);
+        b.events.extend(applied.result.events);
+        assert!(payment_submission(&caster_payment_view(b.runner.state()), &action).is_none());
     }
 
     #[test]
@@ -6624,46 +6763,59 @@ mod feed_the_cycle {
             }
             b.assert_cost_prompt(SpellCostSource::Forage);
             b.select(b.grave[..3].to_vec());
+            assert!(b.runner.state().payment_transaction.is_none());
             for restore in [false, true] {
                 if restore {
                     b.runner = round_trip(&b.runner);
                 }
+                bind_interaction_authority(
+                    b.runner.state_mut(),
+                    InteractionSessionId("named-exile".into()),
+                )
+                .unwrap();
                 let state = b.runner.state();
-                use engine::game::interaction::{
-                    bind_interaction_authority, derive_viewer_interaction, interaction_action_id,
-                };
-                use engine::game::visibility::filter_state_for_viewer;
-                use engine::types::interaction::{
-                    InteractionOpportunityResponse, InteractionPresentationSurface,
-                    InteractionSessionId,
-                };
-                let mut bound = state.clone();
-                bind_interaction_authority(&mut bound, InteractionSessionId("named-exile".into()))
-                    .unwrap();
-                let view =
-                    derive_viewer_interaction(&bound, &filter_state_for_viewer(&bound, P0), P0);
-                let actions: Vec<_> = view
-                    .opportunities
-                    .iter()
-                    .filter_map(|opportunity| match &opportunity.response {
-                        InteractionOpportunityResponse::ExactChoices { choices } => Some(choices),
-                        _ => None,
-                    })
-                    .flatten()
-                    .flat_map(|choice| &choice.surfaces)
-                    .filter_map(|surface| match surface {
-                        InteractionPresentationSurface::Action {
-                            action_id: Some(id),
-                            ..
-                        } => Some(id),
-                        _ => None,
-                    })
-                    .collect();
+                let filtered = filter_state_for_viewer(state, P0);
+                assert!(
+                    filtered
+                        .pending_cast
+                        .as_ref()
+                        .unwrap()
+                        .spell_cost_selection
+                        .is_none()
+                );
+                let view = derive_viewer_interaction(state, &filtered, P0);
+                assert!(view.can_submit);
+                assert!(payment_submission(&view, &GameAction::PassPriority).is_some());
+                assert!(payment_submission(&view, &GameAction::CancelCast).is_some());
+                let swamp =
+                    engine::game::mana_sources::activatable_mana_source_selections(state, P0)
+                        .into_iter()
+                        .find(|selection| selection.source.object_id == b.swamps[0])
+                        .unwrap();
+                assert!(
+                    payment_submission(&view, &GameAction::TapLandForMana { selection: swamp })
+                        .is_some()
+                );
+                for (viewer, observer_state) in [
+                    (P1, filter_state_for_viewer(state, P1)),
+                    (PlayerId(u8::MAX), filter_state_for_unseated_viewer(state)),
+                ] {
+                    let observation = derive_viewer_interaction(state, &observer_state, viewer);
+                    assert!(!observation.can_submit);
+                    assert!(observation.opportunities.is_empty());
+                    assert!(
+                        b.grave
+                            .iter()
+                            .all(|id| observer_state.graveyard_of(P0).contains(id))
+                    );
+                }
+                assert!(payment_submission(&view, &delve(b.foreign)).is_none());
                 let ai = engine::ai_support::candidate_actions(state);
                 let grouped = engine::ai_support::legal_actions_for_viewer(state, P0).2;
                 for (i, &id) in b.grave.iter().enumerate() {
+                    assert!(filtered.graveyard_of(P0).contains(&id));
                     let action = delve(id);
-                    assert_eq!(actions.contains(&&interaction_action_id(&action)), i == 3);
+                    assert_eq!(payment_submission(&view, &action).is_some(), i == 3);
                     assert_eq!(ai.iter().any(|item| item.action == action), i == 3);
                     assert_eq!(
                         grouped.get(&id).is_some_and(|rows| rows.contains(&action)),
@@ -6671,21 +6823,25 @@ mod feed_the_cycle {
                     );
                     if i < 3 {
                         assert!(b.runner.act(action).is_err());
-                        assert!(b
-                            .runner
-                            .state()
-                            .pending_cast
-                            .as_ref()
-                            .unwrap()
-                            .delved_cards
-                            .is_empty());
+                        assert!(
+                            b.runner
+                                .state()
+                                .pending_cast
+                                .as_ref()
+                                .unwrap()
+                                .delved_cards
+                                .is_empty()
+                        );
                         assert_eq!(pool(&b.runner), 0);
                         assert_eq!(zone(&b.runner, id), Zone::Graveyard);
                     }
                 }
             }
+            let stale = b.grave.get(3).map(|&fuel| {
+                payment_submission(&caster_payment_view(b.runner.state()), &delve(fuel)).unwrap()
+            });
             b.tap(b.swamps[0], None);
-            if let Some(&fuel) = b.grave.get(3) {
+            if let Some(stale) = stale {
                 let mut corrupt = round_trip(&b.runner);
                 let id = b.grave[0];
                 corrupt
@@ -6705,12 +6861,14 @@ mod feed_the_cycle {
                     .expect_err("restored conflicting claim");
                 assert!(err.to_string().contains("pledged"), "{err}");
                 assert_eq!(pool(&corrupt), mana);
-                assert!(b
-                    .grave
-                    .iter()
-                    .all(|id| zone(&corrupt, *id) == Zone::Graveyard));
+                assert!(
+                    b.grave
+                        .iter()
+                        .all(|id| zone(&corrupt, *id) == Zone::Graveyard)
+                );
                 assert!(corrupt.state().pending_replacement.is_none());
-                b.act(delve(fuel));
+                let fuel = b.grave[3];
+                submit_delve(&mut b, fuel, stale);
             } else {
                 b.tap(b.swamps[1], None);
             }
@@ -6749,6 +6907,44 @@ mod feed_the_cycle {
     }
 
     #[test]
+    fn ordinary_granted_delve_submits_its_visible_card() {
+        let mut b = Setup {
+            swamps: 1,
+            grave: 1,
+            teval: true,
+            doom: true,
+            ..Default::default()
+        }
+        .build();
+        b.cast(CastPaymentMode::Manual);
+        b.target(b.bear);
+        bind_interaction_authority(
+            b.runner.state_mut(),
+            InteractionSessionId("ordinary-delve".into()),
+        )
+        .unwrap();
+        let fuel = b.grave[0];
+        let view = caster_payment_view(b.runner.state());
+        assert!(payment_submission(&view, &delve(b.foreign)).is_none());
+        let stale = payment_submission(&view, &delve(fuel)).unwrap();
+        b.tap(b.swamps[0], None);
+        submit_delve(&mut b, fuel, stale);
+        b.act(GameAction::PassPriority);
+        assert_eq!(
+            b.runner.state().objects[&b.spell].mana_spent_to_cast_amount,
+            1
+        );
+        b.finish();
+        assert_eq!(zone(&b.runner, fuel), Zone::Exile);
+        assert_eq!(zone(&b.runner, b.foreign), Zone::Graveyard);
+        assert_eq!(
+            (zone(&b.runner, b.bear), zone(&b.runner, b.walker)),
+            (Zone::Graveyard, Zone::Battlefield)
+        );
+        assert_eq!((b.forage_events(), b.counters()), (0, 0));
+    }
+
+    #[test]
     fn auto_forage_uses_disjoint_graveyard_mana_fuel() {
         use engine::ai_support::{legal_actions, legal_actions_for_viewer};
 
@@ -6781,12 +6977,14 @@ mod feed_the_cycle {
             let state = b.runner.state();
             assert_eq!(state.graveyard_of(P1).len(), 1);
             assert!(!offered(&b.runner, b.spell));
-            assert!(!legal_actions_for_viewer(state, P0)
-                .2
-                .get(&b.spell)
-                .into_iter()
-                .flatten()
-                .any(|action| is_cast(action, b.spell)));
+            assert!(
+                !legal_actions_for_viewer(state, P0)
+                    .2
+                    .get(&b.spell)
+                    .into_iter()
+                    .flatten()
+                    .any(|action| is_cast(action, b.spell))
+            );
         }
 
         let mut b = Setup {
@@ -6834,15 +7032,18 @@ mod feed_the_cycle {
             panic!("Tender must select the remaining card")
         };
         assert_eq!(choices, &vec![b.grave[0]]);
-        assert!(b
-            .grave
-            .iter()
-            .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+        assert!(
+            b.grave
+                .iter()
+                .all(|&id| zone(&b.runner, id) == Zone::Graveyard)
+        );
         b.select(vec![b.grave[0]]);
         assert_eq!(zone(&b.runner, b.grave[0]), Zone::Exile);
-        assert!(b.grave[1..]
-            .iter()
-            .all(|&id| zone(&b.runner, id) == Zone::Graveyard));
+        assert!(
+            b.grave[1..]
+                .iter()
+                .all(|&id| zone(&b.runner, id) == Zone::Graveyard)
+        );
         assert_eq!(b.forage_events(), 0);
         if b.runner.waiting_for_kind() == "ChooseManaColor" {
             b.act(GameAction::ChooseManaColor {
