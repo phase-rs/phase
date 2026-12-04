@@ -20,7 +20,9 @@ import type {
   DeckCardCount,
   FormatConfig,
   GameFormat,
+  GameObject,
   MatchConfig,
+  ObjectAction,
   ObjectId,
   PlayDrawPosition,
   SerializedAbilityCost,
@@ -3588,6 +3590,20 @@ export function projectedManaChoices(
   return choices;
 }
 
+/**
+ * Whether every action a chooser offers is still one the engine publishes for
+ * its object. Actions are compared by value: the engine's published entries
+ * are plain serialized data, and a card that changed zones may publish a
+ * different action under the same id (CR 400.7).
+ */
+function pendingActionsStillPublished(
+  offered: readonly ObjectAction[],
+  published: readonly ObjectAction[],
+): boolean {
+  const live = new Set(published.map((a) => JSON.stringify(a)));
+  return offered.every((a) => live.has(JSON.stringify(a)));
+}
+
 function AbilityChoiceModal() {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
@@ -3627,11 +3643,28 @@ function AbilityChoiceModal() {
   // would leave them dead, or offer an ability the engine would refuse. Every
   // chooser opener (board, hand, command zone, library, zone viewer) builds its
   // actions from this same published map.
+  //
+  // A card can also leave and come back under the same id with different
+  // actions (a destroyed Fatestitcher offers Unearth from the graveyard), so
+  // "has some action" is not enough: the prompt stays only while every action
+  // it offers is still one the engine publishes for the object, and while it is
+  // the same incarnation of the object that the prompt opened on (the client's
+  // object carries no incarnation counter, so a zone change stands for it).
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
+  const openedOn = useRef<{ seq: number; zone: GameObject["zone"] } | null>(null);
+  if (pending != null && obj != null && openedOn.current?.seq !== promptSeq) {
+    openedOn.current = { seq: promptSeq, zone: obj.zone };
+  }
   const sourceGone =
     pending != null
     && hasGameState
-    && (obj == null || collectObjectActions(legalActionsByObject, pending.objectId).length === 0);
+    && (obj == null
+      || (openedOn.current?.seq === promptSeq
+        && openedOn.current.zone !== obj.zone)
+      || !pendingActionsStillPublished(
+        pending.actions,
+        collectObjectActions(legalActionsByObject, pending.objectId),
+      ));
   useEffect(() => {
     if (sourceGone) setPending(null);
   }, [sourceGone, setPending]);

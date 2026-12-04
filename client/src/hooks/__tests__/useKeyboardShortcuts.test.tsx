@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
 import { keepActivationKeysLocal, useKeyboardShortcuts } from "../useKeyboardShortcuts";
-import { undoLastAction } from "../../game/dispatch";
+import { dispatchAction, undoLastAction } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
 import { useUiStore } from "../../stores/uiStore";
 import {
@@ -15,10 +15,15 @@ import {
 } from "../../test/factories/gameStateFactory";
 import type { GameAction, GameEvent } from "../../adapter/types";
 
-vi.mock("../../game/dispatch", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  undoLastAction: vi.fn(),
-}));
+vi.mock("../../game/dispatch", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    undoLastAction: vi.fn(),
+    // Real behaviour, observable: the shortcuts act through this seam.
+    dispatchAction: vi.fn(actual.dispatchAction as never),
+  };
+});
 
 function KeyboardHarness() {
   useKeyboardShortcuts();
@@ -269,8 +274,9 @@ describe("useKeyboardShortcuts while an ability chooser is pending", () => {
     return notPrevented;
   }
 
-  function mountOutsideControls() {
+  function mountOutsideControls(withChooser = true) {
     const gameState = buildGameState();
+    vi.mocked(dispatchAction).mockClear();
     act(() => {
       useGameStore.setState({
         gameState,
@@ -278,7 +284,9 @@ describe("useKeyboardShortcuts while an ability chooser is pending", () => {
         dispatch: vi.fn().mockResolvedValue([]),
         stateHistory: [],
       });
-      useUiStore.setState({ pendingAbilityChoice: { objectId: 1, actions: [] } });
+      useUiStore.setState({
+        pendingAbilityChoice: withChooser ? { objectId: 1, actions: [] } : null,
+      });
     });
     render(<KeyboardHarness />);
     const board = document.body.appendChild(document.createElement("div"));
@@ -288,10 +296,30 @@ describe("useKeyboardShortcuts while an ability chooser is pending", () => {
     return { board, restoreTab, search };
   }
 
-  it("cancels Enter and Space aimed at the board behind the chooser", () => {
+  it("sends no game action for Enter and Space aimed at the board behind the chooser", () => {
     const { board } = mountOutsideControls();
+    // Default-prevented (so no focused control activates natively) and no
+    // action sent; the no-chooser control below prevents default too but does
+    // send, so each assertion alone can fail.
     expect(keydownOn(board, "Enter")).toBe(false);
     expect(keydownOn(board, " ")).toBe(false);
+    expect(dispatchAction).not.toHaveBeenCalled();
+  });
+
+  // Control: the same keys with no chooser do act (auto-pass and pass priority),
+  // and default-prevent too, so the check above cannot rest on default-prevention.
+  it("sends the game action for Enter and Space on the board when no chooser is open", () => {
+    const { board } = mountOutsideControls(false);
+    // This test has no engine behind it: only the call is observed.
+    vi.mocked(dispatchAction).mockResolvedValueOnce(undefined as never).mockResolvedValueOnce(undefined as never);
+    expect(keydownOn(board, "Enter")).toBe(false);
+    expect(dispatchAction).toHaveBeenCalledWith({
+      type: "SetAutoPass",
+      data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } },
+    });
+    vi.mocked(dispatchAction).mockClear();
+    expect(keydownOn(board, " ")).toBe(false);
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" });
   });
 
   it("leaves Enter and Space to the peek restore tab so it works from the keyboard", () => {

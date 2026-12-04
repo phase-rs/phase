@@ -15,10 +15,13 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
  * (so a second tap commits, Esc pays nothing). The entry's existence is the
  * gate — it may carry no description. Runtime-granted abilities with no entry
  * at that index (plot from the library top) keep auto-dispatching: the client
- * has no entry, kind, or cost to present. Mana abilities (CR 605.1a) and land
- * taps stay one tap. Ninjutsu has its own confirmable action type.
+ * has no entry, kind, or cost to present. Mana abilities (CR 605.1a) get no
+ * extra step (a land that must ask which mana to make still asks). Ninjutsu
+ * has its own confirmable action type.
  *
- * Fictional names only — never attach a made-up ability to a real card.
+ * Fictional names only for the synthetic abilities — never attach a made-up
+ * ability to a real card. The Crew, Saddle and Station cases use the printed
+ * cards that have those abilities.
  */
 function makeTestPinger(overrides: Partial<GameObject> = {}): GameObject {
   return {
@@ -178,11 +181,11 @@ describe("confirmActivations preference", () => {
   });
 
   it.each<[string, GameAction]>([
-    ["Saddle", { type: "SaddleMount", data: { mount_id: 1, creature_ids: [2] } }],
-    ["Station", { type: "ActivateStation", data: { spacecraft_id: 1, creature_id: 2 } }],
-  ])("on: a %s action keeps its own creature-choice prompt", (_name, action) => {
+    ["Calamity, Galloping Inferno", { type: "SaddleMount", data: { mount_id: 1, creature_ids: [2] } }],
+    ["Exploration Broodship", { type: "ActivateStation", data: { spacecraft_id: 1, creature_id: 2 } }],
+  ])("on: a %s action keeps its own creature-choice prompt", (name, action) => {
     usePreferencesStore.setState({ confirmActivations: true });
-    const object = makeTestPinger({ name: "Test Mount" });
+    const object = makeTestPinger({ name });
     expect(requiresConfirmation(action, object)).toBe(false);
     expect(resolveSingleActionDispatch([action], object)).toBe(action);
   });
@@ -190,7 +193,7 @@ describe("confirmActivations preference", () => {
   it("on: a keyword action (Crew) is not forced through the chooser", () => {
     usePreferencesStore.setState({ confirmActivations: true });
     const object = makeTestPinger({
-      name: "Test Vehicle",
+      name: "Smuggler's Copter",
       card_types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Vehicle"] },
     });
     expect(requiresConfirmation(crewAction, object)).toBe(false);

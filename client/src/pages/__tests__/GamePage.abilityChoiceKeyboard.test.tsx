@@ -25,6 +25,7 @@ import { useUiStore } from "../../stores/uiStore";
 import { gameObjectFactory } from "../../test/factories/gameObjectFactory";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
 import { setGameStoreForTest } from "../../test/helpers/gameStoreHelpers";
+import { undoLastAction } from "../../game/dispatch.ts";
 
 const ENGINE_ID = 9401 as const;
 const ACTIVATION_ACTION: ObjectAction = {
@@ -633,6 +634,126 @@ describe("GamePage — ability chooser keyboard handoff", () => {
     await waitFor(() => expect(useUiStore.getState().pendingAbilityChoice).toBeNull());
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it("closes a chooser when the destroyed card offers another action under the same id", async () => {
+    seedChooser();
+    render(gamePageElement());
+    await focusedChooserOption();
+
+    // Fatestitcher ("{T}: You may tap or untap another target permanent." and
+    // "Unearth {U}") dies: the same object id is in the graveyard, where the
+    // engine publishes Unearth (CR 702.84a) and no longer the tap ability.
+    const UNEARTH: ObjectAction = {
+      type: "ActivateAbility",
+      data: { source_id: ENGINE_ID, ability_index: 1 },
+    };
+    const state = useGameStore.getState().gameState!;
+    act(() =>
+      useGameStore.setState({
+        gameState: {
+          ...state,
+          objects: {
+            ...state.objects,
+            [ENGINE_ID]: { ...state.objects[ENGINE_ID], name: "Fatestitcher", zone: "Graveyard" },
+          },
+        },
+        legalActionsByObject: { [String(ENGINE_ID)]: [UNEARTH] },
+      }),
+    );
+
+    await waitFor(() => expect(useUiStore.getState().pendingAbilityChoice).toBeNull());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it("closes a chooser when the object changed zones even if its action list is unchanged", async () => {
+    seedChooser();
+    render(gamePageElement());
+    await focusedChooserOption();
+
+    // Same id, same published action, but a different incarnation: it left the
+    // battlefield and came back from the graveyard.
+    const state = useGameStore.getState().gameState!;
+    act(() =>
+      useGameStore.setState({
+        gameState: {
+          ...state,
+          objects: { ...state.objects, [ENGINE_ID]: { ...state.objects[ENGINE_ID], zone: "Graveyard" } },
+        },
+      }),
+    );
+
+    await waitFor(() => expect(useUiStore.getState().pendingAbilityChoice).toBeNull());
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps a chooser open while its offered actions are still published", async () => {
+    seedChooser();
+    render(gamePageElement());
+    await focusedChooserOption();
+
+    // An unrelated change (a new snapshot with the same published action).
+    const state = useGameStore.getState().gameState!;
+    act(() =>
+      useGameStore.setState({
+        gameState: { ...state },
+        legalActionsByObject: { [String(ENGINE_ID)]: [{ ...ACTIVATION_ACTION }] },
+      }),
+    );
+
+    expect(useUiStore.getState().pendingAbilityChoice).not.toBeNull();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("returns focus to the page fallback when undo (Z) on Restore drops the chooser", async () => {
+    seedChooser();
+    render(gamePageElement());
+    await focusedChooserOption();
+
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Move dialog out of the way" }),
+    );
+    const restore = await screen.findByRole("button", { name: "Restore dialog" });
+    restore.focus();
+    expect(restore).toHaveFocus();
+
+    // Undo takes back the change that made the ability legal: the engine
+    // publishes nothing for the object and the chooser closes with Restore focused.
+    vi.mocked(undoLastAction).mockImplementationOnce(async () => {
+      useGameStore.setState({ legalActionsByObject: {} });
+    });
+    fireEvent.keyDown(restore, { key: "z" });
+
+    await waitFor(() => expect(useUiStore.getState().pendingAbilityChoice).toBeNull());
+    const fallback = document.querySelector<HTMLElement>("[data-focus-fallback]");
+    expect(fallback).not.toBeNull();
+    await waitFor(() => expect(fallback).toHaveFocus());
+  });
+
+  it("lets a new prompt replace a peeked chooser whose Restore tab holds focus", async () => {
+    seedChooser();
+    render(gamePageElement());
+    await focusedChooserOption();
+
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Move dialog out of the way" }),
+    );
+    const restore = await screen.findByRole("button", { name: "Restore dialog" });
+    restore.focus();
+
+    // The same permanent opens again: a new prompt, so the peek resets and the
+    // old chooser (with Restore focused) is replaced by a visible one.
+    act(() =>
+      useUiStore.getState().setPendingAbilityChoice({
+        objectId: ENGINE_ID,
+        actions: [ACTIVATION_ACTION],
+      }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Restore dialog" })).toBeNull());
+    await focusedChooserOption();
+    expect(useUiStore.getState().pendingAbilityChoice).not.toBeNull();
   });
 
   it("returns focus to the game page's fallback when nothing opened the chooser", async () => {

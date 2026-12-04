@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -265,6 +266,67 @@ describe("ChoiceModal return focus through peek and a vanished opener", () => {
       await waitFor(() => expect(target === "opener" ? opener : fallback).toHaveFocus());
     },
   );
+
+  // Every way a peeked chooser can go away while its Restore tab holds focus
+  // ends with the shell unmounting, and focus must reach the opener each time,
+  // not only on Escape. The unmount paths differ in what else changes in the
+  // same commit, so each is driven the way the page drives it.
+  describe("closing from the Restore tab by any path", () => {
+    type Close = (view: ReturnType<typeof render>, harness: (open: boolean) => ReactElement) => void;
+
+    const paths: Array<[string, Close]> = [
+      // Escape, or a source that stopped offering the action (the page drops
+      // the prompt): the chooser leaves while the waiting prompt is unchanged.
+      ["the prompt is dropped with the engine prompt unchanged", (view, harness) => {
+        act(() => view.rerender(harness(false)));
+      }],
+      // Undo (Z), a restore or a store reset: the engine prompt changes in the
+      // same commit that removes the chooser, which also resets the peek.
+      ["undo or a store reset changes the prompt and drops the chooser together", (view, harness) => {
+        act(() => {
+          useGameStore.setState({ waitingFor: null });
+          view.rerender(harness(false));
+        });
+      }],
+    ];
+
+    async function openPeekedWithRestoreFocused() {
+      useGameStore.setState({
+        waitingFor: { type: "ModeChoice", data: { player: 0 } } as never,
+      });
+      const harness = (open: boolean) => (
+        <div data-focus-fallback="" tabIndex={-1}>
+          <button type="button">{BACKGROUND_LABEL}</button>
+          <button type="button">Elsewhere</button>
+          <DialogHost>{open ? chooser() : null}</DialogHost>
+        </div>
+      );
+      const view = render(harness(false));
+      const opener = screen.getByRole("button", { name: BACKGROUND_LABEL });
+      opener.focus();
+      view.rerender(harness(true));
+      await waitFor(() => expect(screen.getByRole("button", { name: OPTION_ONE })).toHaveFocus());
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: PEEK_LABEL }));
+      const restore = screen.getByRole("button", { name: "Restore dialog" });
+      restore.focus();
+      expect(restore).toHaveFocus();
+      return { view, harness, opener };
+    }
+
+    it.each(paths)("returns focus to the opener when %s", async (_name, close) => {
+      const { view, harness, opener } = await openPeekedWithRestoreFocused();
+      close(view, harness);
+      await waitFor(() => expect(opener).toHaveFocus());
+    });
+
+    it("leaves focus where the player moved it", async () => {
+      const { view, harness } = await openPeekedWithRestoreFocused();
+      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      elsewhere.focus();
+      act(() => view.rerender(harness(false)));
+      expect(elsewhere).toHaveFocus();
+    });
+  });
 
   it("falls back to the page's focus fallback when the opener left as the chooser opened", async () => {
     const harness = (stage: "closed" | "open") => (

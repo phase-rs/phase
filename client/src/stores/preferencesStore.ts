@@ -416,7 +416,8 @@ interface PreferencesState {
   unCardActionsEnabled: boolean;
   /** Ask before firing a lone non-mana activated ability: the ability chooser
    *  opens so a second tap commits, and Esc/close pays nothing. Mana abilities
-   *  and land taps stay one tap. Off by default — with it off the lone-action
+   *  get no extra step (a land that must ask which mana to make still asks).
+   *  Off by default — with it off the lone-action
    *  click auto-dispatches exactly as before. */
   confirmActivations: boolean;
   /** Whether the in-progress tournament UI appears in app navigation. */

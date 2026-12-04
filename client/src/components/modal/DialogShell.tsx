@@ -147,21 +147,38 @@ export function DialogShell({
     if (!onClose) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      // While peeked the focus scope is off, so nothing returns focus when the
-      // dialog closes. If the focused control (the Restore tab) is about to be
-      // removed with it, hand focus to the stored return target first.
-      if (
-        trapFocus
-        && peek?.peeked === true
-        && document.activeElement?.closest("[data-peek-restore]")
-      ) {
-        returnFocusRef?.current?.focus();
-      }
       onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, trapFocus, peek?.peeked, returnFocusRef]);
+  }, [onClose]);
+
+  // While peeked the focus scope is off, so when the chooser goes away with the
+  // Restore tab focused, nothing returns focus and it falls to the page. Every
+  // way a chooser closes (Escape, the X, a choice, undo, the source leaving, a
+  // store reset, a new prompt replacing it) unmounts this shell, so the handoff
+  // lives here once: track whether the Restore tab holds focus, and on unmount
+  // give focus to the return target unless the player has moved it elsewhere.
+  const returnRef = useRef(returnFocusRef);
+  returnRef.current = returnFocusRef;
+  useEffect(() => {
+    if (!trapFocus) return;
+    let onRestore = false;
+    const track = (e: FocusEvent) => {
+      onRestore = e.target instanceof Element && e.target.closest("[data-peek-restore]") != null;
+    };
+    document.addEventListener("focusin", track);
+    return () => {
+      document.removeEventListener("focusin", track);
+      if (!onRestore) return;
+      const active = document.activeElement;
+      const lost = active == null
+        || active === document.body
+        || !active.isConnected
+        || active.closest("[data-peek-restore]") != null;
+      if (lost) returnRef.current?.current?.focus();
+    };
+  }, [trapFocus]);
 
   // Wrapper class controls dialog width AND provides the positioning
   // context for the peek tab, which sits at the wrapper's right edge so
