@@ -4,19 +4,22 @@ use std::collections::HashSet;
 use crate::support::shared_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{KickerVariant, TargetRef, TriggerCondition};
+use engine::types::ability::{
+    AbilityCost, AdditionalCost, KickerVariant, TargetRef, TriggerCondition,
+};
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
+use engine::types::events::GameEvent;
+use engine::types::game_state::{ActionResult, CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::ManaColor;
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
 const JOSU: &str = "Josu Vess, Lich Knight";
 const VERIX: &str = "Verix Bladewing";
 
-fn cast(runner: &mut GameRunner, card: ObjectId) {
+fn cast(runner: &mut GameRunner, card: ObjectId) -> ActionResult {
     runner
         .act(GameAction::CastSpell {
             object_id: card,
@@ -24,7 +27,7 @@ fn cast(runner: &mut GameRunner, card: ObjectId) {
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
         })
-        .unwrap();
+        .unwrap()
 }
 
 fn pass_or_order(waiting: &WaitingFor) -> GameAction {
@@ -42,6 +45,7 @@ fn token_run(name: &str, paid: bool, doubled: bool, blink: bool) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let card = scenario.add_real_card(P0, name, Zone::Hand, db);
+    let aboleth = scenario.add_real_card(P1, "Aboleth Spawn", Zone::Battlefield, db);
     let (land, cost) = if name == JOSU {
         ("Swamp", 10)
     } else {
@@ -58,7 +62,9 @@ fn token_run(name: &str, paid: bool, doubled: bool, blink: bool) {
         scenario.add_real_card(P0, "Cloudshift", Zone::Hand, db)
     });
     let mut runner = scenario.build();
-    cast(&mut runner, card);
+    let mut result = cast(&mut runner, card);
+    let mut occurrences = 0;
+    let mut copy_offers = 0;
     let mut elections = 0;
     let mut seen = HashSet::new();
     let mut original = None;
@@ -66,6 +72,24 @@ fn token_run(name: &str, paid: bool, doubled: bool, blink: bool) {
     for _ in 0..80 {
         let state = runner.state();
         let source = &state.objects[&card];
+        for event in &result.events {
+            if let GameEvent::AbilityTriggered {
+                source_id, causes, ..
+            } = event
+            {
+                if *source_id == card {
+                    occurrences += 1;
+                    assert!(
+                        causes
+                            .iter()
+                            .any(|cause| matches!(cause, GameEvent::ZoneChanged {
+                        object_id, from: Some(Zone::Stack), to: Zone::Battlefield, ..
+                    } if *object_id == card)),
+                        "only the cast incarnation can trigger"
+                    );
+                }
+            }
+        }
         for entry in &state.stack {
             if entry.source_id == card
                 && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
@@ -104,6 +128,8 @@ fn token_run(name: &str, paid: bool, doubled: bool, blink: bool) {
             assert_eq!(returned, blink);
             let expected = usize::from(paid) * if doubled { 2 } else { 1 };
             assert_eq!(seen.len(), expected);
+            assert_eq!(occurrences, expected, "{name} observer events");
+            assert_eq!(copy_offers, expected, "{name} Aboleth Spawn triggers");
             let tokens: Vec<_> = state
                 .objects
                 .values()
@@ -138,13 +164,22 @@ fn token_run(name: &str, paid: bool, doubled: bool, blink: bool) {
             return;
         }
         if let (Some(shift), WaitingFor::Priority { player: P0 }) = (shift, &state.waiting_for) {
-            if original.is_none() && seen.len() == 1 {
+            if original.is_none() && seen.len() == 1 && copy_offers == 1 {
                 original = Some((*seen.iter().next().unwrap(), source.incarnation));
-                cast(&mut runner, shift);
+                result = cast(&mut runner, shift);
                 continue;
             }
         }
         let action = match &state.waiting_for {
+            WaitingFor::OptionalEffectChoice {
+                player: P1,
+                source_id,
+                ..
+            } => {
+                assert_eq!(*source_id, aboleth);
+                copy_offers += 1;
+                GameAction::DecideOptionalEffect { accept: false }
+            }
             WaitingFor::OptionalCostChoice { .. } => {
                 elections += 1;
                 GameAction::DecideOptionalCost {
@@ -156,7 +191,7 @@ fn token_run(name: &str, paid: bool, doubled: bool, blink: bool) {
             },
             waiting => pass_or_order(waiting),
         };
-        runner.act(action).unwrap();
+        result = runner.act(action).unwrap();
     }
     panic!("failed to settle {name}");
 }
@@ -182,6 +217,95 @@ fn battlemage_payment_selects_only_its_own_targets_and_effects() {
         for second in [false, true] {
             run_ana([first, second]);
         }
+    }
+}
+
+#[test]
+fn stormscape_battlemage_links_each_printed_kicker_to_its_effect() {
+    let db = shared_card_db().expect("card fixture");
+    for (white, black) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut game = GameScenario::new();
+        game.at_phase(Phase::PreCombatMain);
+        let mage = game.add_real_card(P0, "Stormscape Battlemage", Zone::Hand, db);
+        let lions = game.add_real_card(P1, "Savannah Lions", Zone::Battlefield, db);
+        let zombies = game.add_real_card(P1, "Scathe Zombies", Zone::Battlefield, db);
+        for land in [
+            "Island", "Island", "Island", "Island", "Island", "Plains", "Swamp",
+        ] {
+            game.add_real_card(P0, land, Zone::Battlefield, db);
+        }
+        let mut runner = game.build();
+        let life = runner.life(P0);
+        cast(&mut runner, mage);
+        let mut offers = [
+            (ManaCostShard::White, 0, white),
+            (ManaCostShard::Black, 2, black),
+        ]
+        .into_iter();
+        let mut selections = 0;
+        for _ in 0..80 {
+            let state = runner.state();
+            let action = match &state.waiting_for {
+                WaitingFor::OptionalCostChoice {
+                    cost: AdditionalCost::Kicker { costs, .. },
+                    ..
+                } => {
+                    let (shard, generic, pay) = offers.next().expect("two printed kickers");
+                    assert_eq!(
+                        costs.as_slice(),
+                        &[AbilityCost::Mana {
+                            cost: ManaCost::Cost {
+                                shards: vec![shard],
+                                generic
+                            },
+                        }]
+                    );
+                    GameAction::DecideOptionalCost {
+                        index: usize::from(!pay),
+                    }
+                }
+                WaitingFor::TriggerTargetSelection {
+                    source_id,
+                    target_slots,
+                    ..
+                } => {
+                    assert!(black, "unpaid {{2}}{{B}} requested a target");
+                    assert_eq!(*source_id, Some(mage));
+                    assert_eq!(target_slots.len(), 1);
+                    let target = TargetRef::Object(lions);
+                    assert!(target_slots[0].legal_targets.contains(&target));
+                    assert!(!target_slots[0]
+                        .legal_targets
+                        .contains(&TargetRef::Object(zombies)));
+                    selections += 1;
+                    GameAction::SelectTargets {
+                        targets: vec![target],
+                    }
+                }
+                WaitingFor::Priority { .. }
+                    if state.objects[&mage].zone == Zone::Battlefield && state.stack.is_empty() =>
+                {
+                    break
+                }
+                waiting => pass_or_order(waiting),
+            };
+            runner.act(action).unwrap();
+        }
+        let state = runner.state();
+        assert!(state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert_eq!(state.objects[&mage].zone, Zone::Battlefield);
+        assert_eq!(offers.next(), None);
+        assert_eq!(selections, usize::from(black));
+        assert_eq!(runner.life(P0), life + if white { 3 } else { 0 });
+        assert_eq!(
+            state.objects[&lions].zone,
+            if black {
+                Zone::Graveyard
+            } else {
+                Zone::Battlefield
+            }
+        );
+        assert_eq!(state.objects[&zombies].zone, Zone::Battlefield);
     }
 }
 
