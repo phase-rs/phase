@@ -310,10 +310,18 @@ fn ragavan_can_choose_liliana_after_a_defender_concedes() {
         offered_token_destination(&runner, &[defender, target]),
         ragavan
     );
-    runner
+    let result = runner
         .act(GameAction::ChooseEntryAttackTarget { target })
         .expect("choose Liliana from the refreshed destinations");
     assert_ragavan_attack(&runner, ragavan, target, P1);
+    assert!(result.events.iter().any(|event| matches!(
+        event,
+        GameEvent::ZoneChanged { object_id, from: None, to: Zone::Battlefield, .. }
+            if *object_id == ragavan
+    )));
+
+    let events = runner.combat_damage().events().to_vec();
+    assert_ragavan_exiled(&mut runner, ragavan, events);
 }
 
 #[test]

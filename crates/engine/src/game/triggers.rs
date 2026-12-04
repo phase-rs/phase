@@ -13571,6 +13571,16 @@ pub(crate) fn battlefield_entry_in_progress(state: &GameState) -> bool {
         .as_ref()
         .is_some_and(|pending| parked_replacement_modifies_an_entry(state, &pending.proposed))
         || matches!(state.waiting_for, WaitingFor::ReturnAsAuraTarget { .. })
+        // CR 508.4 + CR 603.6a: the destination is chosen during entry.
+        // Keep earlier entrants of this instruction in the same trigger scan.
+        || matches!(
+            state.waiting_for,
+            WaitingFor::EntryAttackTargetChoice {
+                object_id,
+                purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+                ..
+            } if battlefield_entrant_unrecorded(state, object_id)
+        )
         || !state.liminal_entries.is_empty()
         || state.pending_token_battlefield_entry.is_some()
         || state.deferred_entry_events.iter().any(|parked| {

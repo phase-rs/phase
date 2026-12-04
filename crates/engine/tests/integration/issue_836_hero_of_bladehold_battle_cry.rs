@@ -374,6 +374,56 @@ fn soldiers_choose_separate_destinations_and_complete_entry_with_counters_and_tr
     }
 }
 
+#[test]
+fn bess_triggers_once_for_soldiers_choosing_separate_destinations() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let db = shared_card_db().expect("integration card fixture");
+    let hero = scenario.add_real_card(P0, "Hero of Bladehold", Zone::Battlefield, db);
+    let bess = scenario.add_real_card(P0, "Bess, Soul Nourisher", Zone::Battlefield, db);
+    let liliana = scenario.add_real_card(P1, "Liliana of the Veil", Zone::Battlefield, db);
+
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    let player = AttackTarget::Player(P1);
+    let walker = AttackTarget::Planeswalker(liliana);
+    runner
+        .declare_attackers(&[(hero, player)])
+        .expect("declare Hero");
+    order_hero_triggers(&mut runner, false);
+    runner.advance_until_stack_empty();
+
+    let first = choose_token_destination(&mut runner, player, &[player, walker]);
+    let second = choose_token_destination(&mut runner, walker, &[player, walker]);
+    assert_ne!(first, second);
+    let combat = runner.state().combat.as_ref().expect("combat is active");
+    for (id, target) in [(first, player), (second, walker)] {
+        assert!(combat
+            .attackers
+            .iter()
+            .any(|attack| { attack.object_id == id && attack.attack_target == target }));
+        assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+    }
+    let bess_triggers = runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| entry.source_id == bess)
+        .count();
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    // CR 603.2c: both Soldiers satisfy the same "one or more" occurrence.
+    assert_eq!(
+        runner.state().objects[&bess].counters[&CounterType::Plus1Plus1],
+        1
+    );
+    assert_eq!(bess_triggers, 1);
+}
+
 /// CR 508.4 + CR 702.91a + the printed ruling: when the token trigger resolves
 /// FIRST, the Soldiers are already attacking creatures when battle cry resolves,
 /// so each gets +1/+0 — a 1/1 token becomes 2/1.

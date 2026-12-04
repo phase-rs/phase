@@ -6,11 +6,13 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 use super::issue_3883_kari_zev_ragavan::choose_token_destination;
@@ -219,6 +221,75 @@ fn flamerush_rider_copy_can_attack_a_planeswalker_and_is_exiled() {
         WaitingFor::Priority { .. }
     ));
 
+    assert_rider_token_exiled(&mut runner, token);
+}
+
+#[test]
+fn rider_copy_finishes_entering_without_attacking_when_march_leaves() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let db = shared_card_db().expect("integration card fixture");
+    let p2 = PlayerId(2);
+    let rider = scenario.add_real_card(P0, "Flamerush Rider", Zone::Battlefield, db);
+    let source = scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db);
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let march = scenario.add_real_card(p2, "March of the Machines", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    let defender = AttackTarget::Player(P1);
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(rider, defender), (source, defender), (bear, defender)])
+        .expect("declare Rider and the animated Sol Ring among the attackers");
+    resolve_rider_trigger(&mut runner, rider, source, bear);
+    let WaitingFor::EntryAttackTargetChoice {
+        player: P0,
+        object_id: token,
+        valid_targets,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected the animated Sol Ring token's destination choice");
+    };
+    assert_eq!(valid_targets.len(), 2);
+    assert!(valid_targets.contains(&defender));
+    assert!(valid_targets.contains(&AttackTarget::Player(p2)));
+    let token = *token;
+    assert!(runner.state().objects[&token]
+        .card_types
+        .core_types
+        .contains(&CoreType::Creature));
+
+    let result = runner
+        .act(GameAction::Concede { player_id: p2 })
+        .expect("March's owner concedes");
+
+    // CR 800.4a: March leaves the game with its owner.
+    assert!(!runner.state().battlefield.contains(&march));
+    assert!(result.events.iter().any(|event| matches!(
+        event,
+        GameEvent::ZoneChanged { object_id, from: None, to: Zone::Battlefield, .. }
+            if *object_id == token
+    )));
+    let copy = &runner.state().objects[&token];
+    assert_eq!(copy.zone, Zone::Battlefield);
+    assert_eq!(copy.name, "Sol Ring");
+    assert!(copy.is_token && copy.tapped);
+    assert!(!copy.card_types.core_types.contains(&CoreType::Creature));
+    // CR 506.3a: a noncreature copy enters without joining combat.
+    assert!(!runner
+        .state()
+        .combat
+        .as_ref()
+        .expect("combat is active")
+        .attackers
+        .iter()
+        .any(|attack| attack.object_id == token));
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
     assert_rider_token_exiled(&mut runner, token);
 }
 
