@@ -722,3 +722,69 @@ fn orzhov_advokist_refreshes_recipients_when_blossombind_owner_concedes() {
         WaitingFor::Priority { .. }
     ));
 }
+
+#[test]
+fn orzhov_advokist_retracts_acceptance_when_all_recipients_leave() {
+    use engine::game::effects::attach::attach_to;
+    use engine::game::scenario_db::GameScenarioDbExt;
+
+    let db = crate::support::shared_card_db().expect("Control Magic and Grizzly Bears fixtures");
+    let mut scenario = advokist_scenario(3, Phase::Untap);
+    let advokist = scenario
+        .add_creature_from_oracle(P0, "Orzhov Advokist", 1, 4, ORZHOV_ADVOKIST_ORACLE)
+        .id();
+    let bears: [_; 2] =
+        std::array::from_fn(|_| scenario.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db));
+    const CONTROL_MAGIC: &str = "Enchant creature\nYou control enchanted creature.";
+    let auras: [_; 2] = std::array::from_fn(|_| {
+        scenario
+            .add_enchantment_from_oracle(P1, "Control Magic", CONTROL_MAGIC)
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], CONTROL_MAGIC)
+            .id()
+    });
+    let mut runner = scenario.build();
+    for (aura, bear) in auras.into_iter().zip(bears) {
+        attach_to(runner.state_mut(), aura, bear);
+    }
+
+    runner.advance_to_upkeep();
+    assert_eq!(runner.state().stack.last().unwrap().source_id, advokist);
+    runner.resolve_top();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == advokist
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P1, source_id, .. } if source_id == advokist
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::ChooseFromZoneChoice { player: P1, cards, .. }
+            if cards.len() == 2 && bears.iter().all(|id| cards.contains(id))
+    ));
+    let acceptance = (P1, PlayerActionKind::AcceptedOptionalEffect);
+    assert!(runner.state().player_actions_this_way.contains(&acceptance));
+
+    runner.act(GameAction::Concede { player_id: P2 }).unwrap();
+    // CR 800.4a: both Bears leave with their owner.
+    assert!(bears
+        .iter()
+        .all(|id| !runner.state().battlefield.contains(id)));
+    // CR 118.12 + CR 608.2d: the impossible placement cannot pay for the restriction.
+    assert!(!runner.state().player_actions_this_way.contains(&acceptance));
+    assert_restricted_players(&runner, advokist, &[]);
+    assert!(runner.state().stack.is_empty());
+    assert!(runner.state().resolving_stack_entry.is_none());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}

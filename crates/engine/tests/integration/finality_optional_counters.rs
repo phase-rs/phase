@@ -122,3 +122,101 @@ fn lilianas_scrounger_triggers_with_or_without_an_eligible_planeswalker() {
         ));
     }
 }
+
+#[test]
+fn finality_offers_the_returning_controller_the_counter_choice() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::events::PlayerActionKind;
+    use engine::types::player::PlayerId;
+    use engine::types::zones::Zone;
+
+    const P2: PlayerId = PlayerId(2);
+
+    let db = crate::support::shared_card_db().expect("Finality and Commandeer fixtures");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2] {
+        scenario.with_library_top(player, &["Forest"]);
+    }
+    let courser = scenario.add_real_card(P0, "Centaur Courser", Zone::Battlefield, db);
+    let bears: [_; 2] =
+        std::array::from_fn(|_| scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db));
+    let finality = scenario.add_real_card(P0, "Find", Zone::Hand, db);
+    let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db);
+    for (player, colored, generic) in [
+        (P0, [ManaType::Black, ManaType::Green], 4),
+        (P1, [ManaType::Blue, ManaType::Blue], 5),
+    ] {
+        scenario.with_mana_pool(
+            player,
+            colored
+                .into_iter()
+                .chain(std::iter::repeat_n(ManaType::Colorless, generic))
+                .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+    }
+    let mut runner = scenario.build();
+    let mut original = runner.cast(finality).modal_back_face(true).commit();
+    assert_eq!(original.state().objects[&finality].name, "Finality");
+    original.act(GameAction::PassPriority).unwrap();
+    let _response = original.cast(commandeer).target_object(finality).commit();
+    for _ in 0..12 {
+        if runner.state().objects[&commandeer].zone != Zone::Stack {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => runner.act(GameAction::PassPriority),
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner.act(GameAction::DecideOptionalEffect { accept: false })
+            }
+            ref other => panic!("unexpected Commandeer prompt: {other:?}"),
+        }
+        .expect("Commandeer resolves");
+    }
+    assert_eq!(runner.state().objects[&commandeer].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&finality].controller, P1);
+    runner.resolve_top();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P1, source_id, .. } if source_id == finality
+        ),
+        "P1 should receive Finality's offer, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::ChooseFromZoneChoice { player: P1, cards, .. }
+            if cards.len() == 2 && bears.iter().all(|id| cards.contains(id))
+    ));
+
+    runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    // CR 800.4a + CR 109.5 + CR 608.2d: Finality asks its returning controller.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == finality
+        ),
+        "P0 should receive a fresh offer, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(!runner
+        .state()
+        .player_actions_this_way
+        .contains(&(P1, PlayerActionKind::AcceptedOptionalEffect)));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    // CR 704.5f: without the counters, Finality reduces the Courser to negative toughness.
+    assert_eq!(runner.state().objects[&courser].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&finality].zone, Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
