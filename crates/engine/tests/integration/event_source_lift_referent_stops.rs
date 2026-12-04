@@ -17,7 +17,8 @@
 //! Each test drives the real cast → ETB → resolution pipeline with verbatim
 //! Oracle text. Trigger sources are set to cost {0} with
 //! `CardBuilder::with_mana_cost(ManaCost::zero())` so no mana is needed; the
-//! library hits have their printed mana costs.
+//! library hits have their printed mana costs. The required-cost regressions
+//! use the printed Dragonstorm mana cost as well.
 //!
 //! Rows:
 //! * R1 / R2: the declined Dragonstorm and Belzenlok put the exiled card into
@@ -35,7 +36,7 @@ use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -147,6 +148,56 @@ fn answer_dragonstorm_cast_offer(runner: &mut GameRunner, accept: bool) {
     runner
         .act(GameAction::DecideOptionalEffect { accept })
         .expect("answer Dragonstorm's cast offer");
+}
+
+fn resolve_dragonstorm_into_soul_immolation(creature: Option<&str>) -> (GameRunner, ObjectId) {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        (0..5)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    if let Some(creature) = creature {
+        scenario.add_real_card(P0, creature, Zone::Battlefield, db);
+    }
+    let hit = scenario.add_real_card(P0, "Soul Immolation", Zone::Library, db);
+    let storm = scenario.add_real_card(P0, "Breaching Dragonstorm", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(storm).commit();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&storm].zone, Zone::Battlefield);
+    (runner, hit)
+}
+
+/// CR 118.9d + CR 701.68b + CR 608.2d: the free cast still requires blight,
+/// so the trigger puts Soul Immolation into hand if there is no creature.
+#[test]
+fn breaching_dragonstorm_skips_cast_with_unpayable_required_cost() {
+    let (runner, hit) = resolve_dragonstorm_into_soul_immolation(None);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "an unpayable additional cost must skip the cast offer: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().objects[&hit].zone, Zone::Hand);
+}
+
+#[test]
+fn breaching_dragonstorm_offers_cast_with_payable_required_cost() {
+    let (mut runner, hit) = resolve_dragonstorm_into_soul_immolation(Some("Colossal Dreadmaw"));
+    assert_eq!(runner.state().objects[&hit].zone, Zone::Exile);
+    answer_dragonstorm_cast_offer(&mut runner, true);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseXValue { player: P0, .. }
+        ),
+        "accepting the cast must reach the additional cost's X choice: {:?}",
+        runner.state().waiting_for
+    );
 }
 
 /// CR 608.2g: a hit at the ceiling is cast during resolution without mana.

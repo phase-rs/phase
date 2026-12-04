@@ -17466,6 +17466,16 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
             ..
         })
     );
+    let capped_free_cast = policy.constraint.is_some()
+        && matches!(
+            original.casting_permissions.get(permission_index.0),
+            Some(CastingPermission::ExileWithAltCost {
+                cost,
+                cost_provenance: crate::types::ability::ExileGrantCostProvenance::Alternative,
+                alt_ability_cost: None,
+                ..
+            }) if cost.is_without_paying_mana()
+        );
     let mut legality = ResolutionSpellFaceLegality {
         front: false,
         back: false,
@@ -17558,7 +17568,12 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
                 Some(permission_index),
                 CastingMode::Actual,
             )
-            .is_ok();
+            .is_ok_and(|prepared| {
+                !capped_free_cast
+                    || resolution_required_additional_cost_payable(
+                        &projected, player, object, &prepared,
+                    )
+            });
         if back_face {
             legality.back = allowed;
         } else {
@@ -17567,6 +17582,28 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
     }
 
     legality
+}
+
+/// CR 118.9d + CR 608.2d: a capped free cast can be offered only if the
+/// elected face's mandatory additional cost can be paid alongside the grant.
+fn resolution_required_additional_cost_payable(
+    state: &GameState,
+    player: PlayerId,
+    object: &crate::game::game_object::GameObject,
+    prepared: &PreparedSpellCast,
+) -> bool {
+    let costs = match object.additional_cost.as_ref() {
+        Some(AdditionalCost::Required(cost)) => std::slice::from_ref(cost),
+        Some(AdditionalCost::Choice(costs)) => costs.as_slice(),
+        Some(AdditionalCost::Optional { .. } | AdditionalCost::Kicker { .. }) | None => {
+            return true;
+        }
+    };
+    let pending = prepared_declaration_pending(prepared, player);
+    costs.iter().any(|cost| {
+        casting_costs::required_declaration_offerable(state, player, &pending, cost, None)
+            .unwrap_or(false)
+    })
 }
 
 /// Every legal face of a card under the exact temporary permission selected
