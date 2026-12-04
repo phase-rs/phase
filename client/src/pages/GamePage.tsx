@@ -4270,7 +4270,7 @@ function SayPhrasePanel({
     });
   }, [lastAcceptedSeq]);
 
-  // CR 118.12a: the pace is part of the payment. The window times the pause
+  // Toy Boat's digital timing policy measures the pace: the window times the pause
   // *between* sayings, so it only starts once a saying has been made: a single
   // required saying has no pause to measure and must never expire before it is
   // made. It is armed from the host instant of the player's own click, so only
@@ -4350,7 +4350,7 @@ function SayPhrasePanel({
   // on the first click. A restored payment (said > 0) arms from the engine's
   // retained deadline_ms.
   //
-  // CR 118.12a: the pace times the gap BETWEEN sayings. A payment requiring
+  // The digital window measures the gap BETWEEN sayings. A payment requiring
   // only one saying (required === 1) has no gap to measure and must never
   // expire before that saying is made. Once said >= required the payment is
   // complete and no timer runs.

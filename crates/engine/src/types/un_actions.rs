@@ -197,8 +197,8 @@ impl SayPhrasePayment {
             return SayPhraseDisposition::Stale;
         }
         self.clock_ms = self.clock_ms.max(observation.at_ms);
-        // CR 118.12a: the window is part of the payment. Once the clock is past
-        // the stored deadline the payer has paused, which leaves the cost unpaid.
+        // Under the digital timing policy, a payer whose clock is past the stored
+        // deadline has paused, which leaves the cost unpaid.
         if self
             .deadline_ms
             .is_some_and(|deadline| self.clock_ms > deadline)

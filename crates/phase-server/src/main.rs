@@ -13183,7 +13183,7 @@ pub(crate) fn schedule_say_phrase_expiry(
                 return;
             };
             let received_at = Instant::now();
-            // CR 118.12a: only a clock strictly past the deadline is a pause.
+            // The digital deadline is inclusive. Report expiry only after it passes.
             if live_deadline >= epoch_ms_at_ingress(received_at) {
                 deadline_ms = live_deadline;
                 continue;
