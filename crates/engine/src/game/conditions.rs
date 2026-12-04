@@ -66,11 +66,13 @@ pub(crate) fn counter_count_within_bounds(count: u64, minimum: u32, maximum: Opt
 /// CR 110.5b + CR 110.5d: True when the source object is on the battlefield AND tapped.
 /// Use in static-condition evaluation where CR 110.5d requires the zone guard
 /// (cards not on the battlefield are neither tapped nor untapped).
+/// CR 702.26b + CR 702.26f: a phased-out source cannot satisfy this predicate;
+/// a state-bound duration tracking it ends even though its tapped status remains.
 pub(crate) fn eval_source_is_tapped_on_battlefield(state: &GameState, source_id: ObjectId) -> bool {
     state
         .objects
         .get(&source_id)
-        .is_some_and(|obj| obj.zone == Zone::Battlefield && obj.tapped)
+        .is_some_and(|obj| obj.is_phased_in_permanent() && obj.tapped)
 }
 
 /// CR 110.5b: True when the source object is tapped, regardless of zone.
@@ -508,6 +510,17 @@ mod tests {
         );
         state.objects.get_mut(&id).unwrap().tapped = true;
 
+        assert!(eval_source_is_tapped_on_battlefield(&state, id));
+        // CR 702.26b + CR 702.26f: retained tapped status cannot sustain a duration
+        // while the source is phased out. The duration's retirement is tested
+        // through Rubinia Soulsinger's public activation/phasing integration test.
+        state.objects.get_mut(&id).unwrap().phase_status =
+            crate::game::game_object::PhaseStatus::PhasedOut {
+                cause: crate::game::game_object::PhaseOutCause::Directly,
+            };
+        assert!(!eval_source_is_tapped_on_battlefield(&state, id));
+        state.objects.get_mut(&id).unwrap().phase_status =
+            crate::game::game_object::PhaseStatus::PhasedIn;
         assert!(eval_source_is_tapped_on_battlefield(&state, id));
         assert!(eval_source_is_tapped(&state, id));
     }
