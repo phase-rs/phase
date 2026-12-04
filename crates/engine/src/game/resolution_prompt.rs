@@ -734,6 +734,7 @@ pub(crate) fn node_modifiers_offer_choice(a: &ResolvedAbility) -> bool {
         coin_branches: _, // CR 705.1 + CR 601.2c: announced outcome carriers, classified by chain_offers_choice
         // ---- choice-bearing: folded into the verdict below ----
         optional,
+        accepted_counter_placement: _, // records an answered choice
         optional_player: _, // selects the optional actor; `optional` already records the choice
         optional_for,
         optional_targeting,

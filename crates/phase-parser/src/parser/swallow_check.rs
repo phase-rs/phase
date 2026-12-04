@@ -18951,6 +18951,7 @@ mod detect_condition_if_replacement_exemption_tests {
                         keyword: Keyword::Haste,
                     }],
                     cast_filter,
+                    duration: None,
                 },
             },
         );

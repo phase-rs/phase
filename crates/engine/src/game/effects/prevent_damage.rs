@@ -1739,7 +1739,7 @@ mod tests {
             "all 3 combat damage prevented"
         );
         // CR 615.7: the shield aggregated 3 prevented damage.
-        let total: i32 = tally.values().sum();
+        let total: i32 = tally.values().map(|prevented| prevented.amount).sum();
         assert_eq!(total, 3);
 
         // CR 615.13: the aggregate is keyed by (shield, recipient), and this
@@ -1749,7 +1749,7 @@ mod tests {
         // pick a nondeterministic one instead of failing.
         assert_eq!(tally.len(), 1, "one shield, one recipient, one entry");
         // CR 615.5: fire the rider once against the aggregate prevented amount.
-        let ((rid, recipient), &prevented) = tally.iter().next().unwrap();
+        let ((rid, recipient), prevented) = tally.iter().next().unwrap();
         // CR 120.3: the aggregate names the recipient it was prevented for.
         assert_eq!(*recipient, TargetRef::Player(PlayerId(0)));
         let runtime = state
@@ -1760,7 +1760,7 @@ mod tests {
             .cloned()
             .map(Box::new)
             .unwrap();
-        state.last_effect_count = Some(prevented);
+        state.last_effect_count = Some(prevented.amount);
         state.install_ready_continuation(
             crate::types::ability::PostReplacementContinuation::Resolved(runtime),
         );

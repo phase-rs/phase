@@ -3867,6 +3867,7 @@ fn static_mode_projected_count(mode: &crate::types::statics::StaticMode) -> Opti
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock
         | StaticMode::CantBecomeSuspected
+        | StaticMode::CantBeAttacked
         | StaticMode::MaxAttackersEachCombat { .. }
         | StaticMode::MaxBlockersEachCombat { .. }
         | StaticMode::CantBeTargeted { .. }
@@ -7981,6 +7982,7 @@ fn static_mode_references_growing_class(mode: &crate::types::statics::StaticMode
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock
         | StaticMode::CantBecomeSuspected
+        | StaticMode::CantBeAttacked
         | StaticMode::MaxAttackersEachCombat { .. }
         | StaticMode::MaxBlockersEachCombat { .. }
         | StaticMode::CantBeTargeted { .. }
@@ -26367,6 +26369,7 @@ mod tests {
                         cast_mana_value: None,
                         cast_mana_spent: None,
                         cast_incarnation: None,
+                        linked_exile: Vec::new(),
                     }),
                     description: None,
                     source_name: String::new(),

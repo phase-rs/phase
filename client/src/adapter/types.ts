@@ -787,7 +787,12 @@ export type DeckSection =
   | "main_deck" | "sideboard" | "commander" | "companion" | "attraction_deck"
   | "planar_deck" | "scheme_deck" | "contraption_deck" | "signature_spell" | "unknown";
 
-export type CardFinish = "nonfoil" | "etched" | { foil: "standard" | "surge" };
+export type FoilTreatment =
+  | "standard" | "surge" | "fracture" | "galaxy" | "retro" | "ripple" | "rainbow"
+  | "double_rainbow" | "halo" | "confetti" | "oil_slick" | "step_and_compleat"
+  | "mana" | "textured" | "masterpiece" | "first_place" | "chocobo_track";
+
+export type CardFinish = "nonfoil" | "etched" | { foil: FoilTreatment };
 
 /** Mirrors the engine's `CardPrinting`. */
 export interface CardPrinting {
@@ -2968,6 +2973,8 @@ export type SpellStackToGraveyardReplacement =
 export type PendingEntersModifications = {
   modifications?: ContinuousModification[];
   cast_filter?: TargetFilter;
+  /** The rider's stated duration; omitted when none is stated. */
+  duration?: string | Record<string, unknown>;
 };
 
 export type CastOfferKind =

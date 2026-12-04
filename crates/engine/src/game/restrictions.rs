@@ -415,6 +415,7 @@ pub(crate) fn spell_cast_record_for(
 ) -> SpellCastRecord {
     let fused = fused_hint || obj.fused_split_spell;
     SpellCastRecord {
+        linked_exile: Vec::new(),
         name: obj.name.clone(),
         core_types: obj.card_types.core_types.clone(),
         supertypes: obj.card_types.supertypes.clone(),
@@ -4749,6 +4750,7 @@ mod tests {
         state.spells_cast_this_turn_by_player.insert(
             PlayerId(0),
             crate::im::Vector::from(vec![crate::types::game_state::SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Instant],
                 supertypes: Vec::new(),
@@ -4788,6 +4790,7 @@ mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 crate::types::game_state::SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: Vec::new(),
@@ -4805,6 +4808,7 @@ mod tests {
                     prepared_copy_source: None,
                 },
                 crate::types::game_state::SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: Vec::new(),
@@ -4822,6 +4826,7 @@ mod tests {
                     prepared_copy_source: None,
                 },
                 crate::types::game_state::SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: Vec::new(),

@@ -1591,6 +1591,11 @@ fn finish_replacement_execute_epilogue(
     if matches!(waiting_for, WaitingFor::Priority { .. }) && state.pending_hero_event.is_some() {
         match super::boss::drain_pending_hero_event(state, events) {
             super::boss::HeroEventDrainOutcome::Idle => {}
+            super::boss::HeroEventDrainOutcome::InvalidDamageContinuation => {
+                return Err(EngineError::InvalidAction(
+                    "invalid Hero Event damage continuation".into(),
+                ));
+            }
             super::boss::HeroEventDrainOutcome::PausedForReplacement => {
                 waiting_for = state.waiting_for.clone();
                 super::triggers::defer_observer_triggers_for_paused_choice(
@@ -2034,14 +2039,17 @@ fn handle_replacement_choice_inner(
     // CR 101.4 + CR 616.1: the recipient whose life gain this answer settles.
     // The Prevented arm stages a substitute for a life-gain cost that is
     // mid-staging on this recipient, and its payload no longer names them.
-    let parked_life_gain_recipient =
+    let parked_life_gain =
         state
             .pending_replacement
             .as_ref()
             .and_then(|pending| match pending.proposed {
-                ProposedEvent::LifeGain { player_id, .. } => Some(player_id),
+                ProposedEvent::LifeGain { player_id, .. } => {
+                    Some((player_id, pending.damage_delivery_owner))
+                }
                 _ => None,
             });
+    let parked_life_gain_recipient = parked_life_gain.map(|(recipient, _)| recipient);
     // CR 609.3 + CR 614.6: whether this answer settles a token creation. Its
     // replacements are settled before any of its batches is delivered, so a
     // creation the answer prevents has delivered nothing; the Prevented arm
@@ -2156,19 +2164,24 @@ fn handle_replacement_choice_inner(
         .is_some_and(|pending| matches!(pending.proposed, ProposedEvent::RollDice { .. }))
         .then(|| super::pre_entry_view::PreEntryRulesView::of_pending_roll(state))
         .flatten();
-    let parked_damage_owner = state
-        .pending_replacement
-        .as_ref()
-        .filter(|pending| {
-            matches!(
-                pending.proposed,
+    let parked_damage =
+        state
+            .pending_replacement
+            .as_ref()
+            .and_then(|pending| match &pending.proposed {
                 ProposedEvent::Damage {
+                    source_id,
+                    source_incarnation,
                     is_combat: false,
                     ..
-                }
-            )
-        })
-        .and_then(|pending| pending.damage_delivery_owner);
+                } => Some((
+                    *source_id,
+                    *source_incarnation,
+                    pending.damage_delivery_owner,
+                )),
+                _ => None,
+            });
+    let parked_damage_owner = parked_damage.and_then(|(_, _, owner)| owner);
     // CR 400.6: capture child admissions only for the exact owner selected
     // above, before continuation consumes its parked boundary.
     let outer_destructions = staged_consult_owner.map(|_| {
@@ -2502,7 +2515,7 @@ fn handle_replacement_choice_inner(
                     // CR 305.1 + CR 603.2: a played land whose pre-entry
                     // shock/payment choice (`ReplacementResult::NeedsChoice`)
                     // paused this delivery parked its `LandPlayed` occurrence in
-                    // `deferred_entry_events` (`park_land_played_for_deferred_entry`).
+                    // `deferred_entry_events` (`park_pending_entry`).
                     // The land has now entered, so flush the parked events into
                     // this action's `events` for the priority-time trigger scan,
                     // so "play a land" observers (City of Traitors) fire against
@@ -2871,7 +2884,19 @@ fn handle_replacement_choice_inner(
                     // is recorded on its parked batch, not settled: it settles
                     // with the batch's other gains once every choice is made.
                     // Only an unclaimed event settles here.
-                    if let Some(gain) = super::combat_damage::take_staged_answer(state, gain) {
+                    let staged = parked_life_gain.is_some_and(|(player, owner)| {
+                        player == player_id
+                            && super::effects::deal_damage::return_split_lifelink_answer(
+                                state,
+                                owner,
+                                player_id,
+                                Some(amount),
+                            )
+                    });
+                    if let Some(gain) = (!staged)
+                        .then_some(gain)
+                        .and_then(|gain| super::combat_damage::take_staged_answer(state, gain))
+                    {
                         // A settle that parks a prompt (the Horde loss
                         // redirect's mill choice; gain itself never pauses)
                         // early-returns the parked prompt like the Mill arm
@@ -3332,6 +3357,14 @@ fn handle_replacement_choice_inner(
             }
             // CR 616.1 + CR 101.4: a choice handed to a later player waits
             // behind earlier outstanding choices of the same damage batch.
+            if let Some((recipient, Some(owner))) = parked_life_gain {
+                if let Some(pending) = state.pending_replacement.as_mut() {
+                    if matches!(pending.proposed, ProposedEvent::LifeGain { player_id, .. } if player_id == recipient)
+                    {
+                        pending.damage_delivery_owner = Some(owner);
+                    }
+                }
+            }
             if super::effects::deal_damage::defer_choice_behind_earlier_players(state, player) {
                 state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
@@ -3384,6 +3417,19 @@ fn handle_replacement_choice_inner(
             Ok(state.waiting_for.clone())
         }
         super::replacement::ReplacementResult::Prevented => {
+            if let Some((recipient, owner)) = parked_life_gain {
+                super::effects::deal_damage::return_split_lifelink_answer(
+                    state, owner, recipient, None,
+                );
+            }
+            if let Some((source, incarnation, owner)) = parked_damage {
+                super::effects::deal_damage::return_prevented_portion_to_batch(
+                    state,
+                    source,
+                    incarnation,
+                    owner,
+                );
+            }
             if let Some(entry_ref) = parked_outside_game_entry {
                 super::zone_pipeline::prevent_outside_game_card_entry(state, entry_ref, events);
             }
@@ -3890,6 +3936,11 @@ fn handle_replacement_choice_inner(
                 });
                 match super::boss::drain_pending_hero_event(state, events) {
                     super::boss::HeroEventDrainOutcome::Idle => {}
+                    super::boss::HeroEventDrainOutcome::InvalidDamageContinuation => {
+                        return Err(EngineError::InvalidAction(
+                            "invalid Hero Event damage continuation".into(),
+                        ));
+                    }
                     super::boss::HeroEventDrainOutcome::PausedForReplacement => {
                         super::triggers::defer_observer_triggers_for_paused_choice(
                             state,
@@ -6338,7 +6389,7 @@ fn owner_held_delivery_events(state: &mut GameState) -> Vec<GameEvent> {
 /// choice (`ReplacementResult::NeedsChoice`) or delivery-tail counter-order
 /// choice (`ZoneDeliveryResult::NeedsChoice`) paused its entry parked its
 /// `LandPlayed` occurrence in `state.deferred_entry_events`
-/// (`park_land_played_for_deferred_entry`). Once the entry completes, that resume
+/// (`park_pending_entry`). Once the entry completes, that resume
 /// settles to `Priority`, so move the parked events into the action's `events`
 /// for the ordinary priority-time trigger scan (`run_post_action_pipeline`) to
 /// fire "play a land" observers (City of Traitors) against the realized object
@@ -8646,7 +8697,7 @@ pub(crate) fn is_enters_counter_choice(branches: &[AbilityDefinition]) -> bool {
 /// Soul Warden, …) sees the entry against the fully realized post-choice object.
 ///
 /// For a played land, the sibling `GameEvent::LandPlayed` (emitted by
-/// `finalize_committed_land_play` in the land-play path) is captured alongside
+/// `commit_land_play` before it dispatches the continuation) is captured alongside
 /// the entry `ZoneChanged`, so "play a land" observers (City of Traitors'
 /// "When you play another land, sacrifice this land", CR 305.1 + CR 603.2) also
 /// fire against the realized post-choice object rather than being dropped when
@@ -15108,6 +15159,7 @@ mod entry_continuation_release_tests {
             object_id,
             player_id: P0,
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
         let attached = |source_id| GameEvent::EffectResolved {
             kind: EffectKind::Attach,
@@ -15807,6 +15859,7 @@ mod entry_continuation_release_tests {
                         object_id: entrant,
                         player_id: P0,
                         from_zone: Zone::Hand,
+                        linked_exile: Vec::new(),
                     };
                     state.deferred_entry_events = vec![
                         seeded(own.clone(), own_state),
@@ -16453,6 +16506,7 @@ mod entry_continuation_release_tests {
             object_id: x,
             player_id: P0,
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
         let mut owed = seeded(stamped.clone(), PENDING);
         owed.entry_attack = Some(EntryAttackDestination::AnyDefender);

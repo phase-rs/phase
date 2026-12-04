@@ -564,21 +564,23 @@ pub(crate) fn resolve_redirect_recipient(
     }
 }
 
-/// CR 614.9: A redirected-damage recipient is legal only if it is still a
-/// battle, creature, or planeswalker on the battlefield (object recipients), or
-/// still in the game (player recipients). On failure the redirection "does
-/// nothing" — the damage is dealt to the original recipient. Mirrors the
-/// `is_convoke_eligible` core-types-membership style in `game_object.rs`.
+/// CR 614.9 + CR 702.26b + CR 702.26d: a redirect needs a battle, creature,
+/// or planeswalker that exists on the battlefield, or a player who can receive
+/// damage. A phased-out permanent is treated as absent without changing zones.
+/// An illegal recipient leaves the damage on the original recipient.
 pub(crate) fn redirect_recipient_is_legal(state: &GameState, recipient: &TargetRef) -> bool {
     match recipient {
         TargetRef::Object(id) => state.objects.get(id).is_some_and(|obj| {
-            obj.zone == Zone::Battlefield
+            obj.is_phased_in_permanent()
                 && (obj.card_types.core_types.contains(&CoreType::Creature)
                     || obj.card_types.core_types.contains(&CoreType::Planeswalker)
                     || obj.card_types.core_types.contains(&CoreType::Battle))
         }),
-        // CR 614.9: a player recipient must still be in the game (not conceded).
-        TargetRef::Player(pid) => state.players.iter().any(|p| p.id == *pid),
+        TargetRef::Player(pid) => state
+            .players
+            .iter()
+            .find(|player| player.id == *pid)
+            .is_some_and(|player| !player.is_eliminated && !player.is_phased_out()),
     }
 }
 

@@ -692,6 +692,13 @@ pub(crate) enum ContinuationAst {
         /// action-agnostic (`None`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caused_by: Option<ThisWayCause>,
+        /// CR 122.6 + CR 614.1c: entry counters from a "with [N] [type]
+        /// counter(s) on it" tail on the keep clause ("... onto the
+        /// battlefield with an indestructible counter on it" — Wakanda
+        /// Forever!). Patched onto the Dig's `enter_with_counters` (first
+        /// keep) or the second keep's, matching the clause that carried it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        enter_with_counters: Vec<(CounterType, QuantityExpr)>,
     },
     /// CR 708.2a + CR 205.1a: "They're N/M [types] [subtypes] creatures." after a
     /// put-face-down clause — refines the preceding face-down move's profile.

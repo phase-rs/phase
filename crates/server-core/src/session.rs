@@ -8550,6 +8550,7 @@ mod tests {
             library_owner: dig_player,
             cards: top_three.clone(),
             keep_count: 3,
+            public_keep_count: Some(3),
             up_to: false,
             selectable_cards: top_three.clone(),
             kept_destination: Some(Zone::Library),
@@ -8560,6 +8561,9 @@ mod tests {
             source_id: None,
             enter_tapped: false,
             enters_attacking: false,
+            enter_with_counters: vec![],
+            second_keep: None,
+            prior_kept: vec![],
         };
 
         // Non-canonical permutation [c, a, b] — not an enumerated candidate.

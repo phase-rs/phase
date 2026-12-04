@@ -185,8 +185,9 @@ pub(crate) fn resolve_with_face_policy(
     // concrete member pool confines the offer to the current resolution's
     // batch: `ExiledBySource` alone reads the source's complete live
     // linked-exile ledger, which would wrongly re-offer a linked nonland card
-    // left in exile by a PREVIOUS resolution. Empty (Invoke Calamity's
-    // graveyard/hand window — no choose head) means no batch restriction.
+    // left in exile by a PREVIOUS resolution. Empty with no producer
+    // (Invoke Calamity's graveyard/hand window — no choose head) means no batch
+    // restriction; an emptied batch is told apart below.
     let member_pool: Vec<ObjectId> = ability
         .targets
         .iter()
@@ -195,6 +196,28 @@ pub(crate) fn resolve_with_face_policy(
             _ => None,
         })
         .collect();
+
+    // CR 608.2c + CR 609.3: an empty pool is THIS resolution's batch with
+    // nothing in it, not the absence of a batch, when the choice that produces
+    // the batch ran: either it found no card to choose from
+    // (`ParentTargetMissingReason::ChooseFromZone`, Plargg and Nassari exiling
+    // no nonland card) or it completed with no objects
+    // (`SpellContext::forwarded_result_context` is `Some([])`, every card
+    // exiled this way having left the game with a departed player before the
+    // choice was made). Nothing can be cast from it, so the window offers
+    // nothing rather than scanning the source's whole linked exile.
+    if member_pool.is_empty()
+        && (super::bound_result_is_empty(ability)
+            || ability.parent_target_missing_reason
+                == Some(crate::types::ability::ParentTargetMissingReason::ChooseFromZone))
+    {
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::FreeCastFromZones,
+            source_id: ability.source_id,
+            subject: None,
+        });
+        return Ok(());
+    }
 
     // A member pool has already consumed any player-target leg from its parent
     // resolution.  Freeze that residual form into the one policy carried by
@@ -1145,6 +1168,7 @@ mod tests {
                 keyword: Keyword::Haste,
             }],
             cast_filter: None,
+            duration: None,
         };
         let mut events = Vec::new();
         resolve_with_face_policy(

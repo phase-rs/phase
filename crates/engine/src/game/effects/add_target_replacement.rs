@@ -2350,6 +2350,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
         let mut ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {

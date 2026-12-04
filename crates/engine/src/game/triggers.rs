@@ -2579,6 +2579,14 @@ fn occurrence_trigger_events(
             )),
             _ => Some(Vec::new()),
         },
+        // CR 603.2c + CR 508.3a: the attack half of "enters or attacks" is an attack
+        // trigger — one declaration naming several attackers fires once per admitted
+        // attacker, each firing narrowed so an event anaphor ("it") binds that attacker.
+        // CR 603.6a: the enters half fires once on its own zone-change event (`None`).
+        TriggerMode::EntersOrAttacks => match event {
+            GameEvent::AttackersDeclared { .. } => return attack_occurrences(),
+            _ => None,
+        },
         TriggerMode::YouAttack if ability.has_event_source_force_block_recursive() => {
             let matching = m::matching_you_attack_pairs(event, trig_def, source_context, state);
             Some(match event {
@@ -33013,6 +33021,7 @@ pub mod tests {
         });
 
         let prior_record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Sorcery],
             supertypes: Vec::new(),
@@ -33030,6 +33039,7 @@ pub mod tests {
             prepared_copy_source: None,
         };
         let current_record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Instant],
             supertypes: Vec::new(),
@@ -33063,6 +33073,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -34564,6 +34575,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }];
 
         process_triggers(&mut state, &events);
@@ -34620,6 +34632,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }];
 
         process_triggers(&mut state, &events);
@@ -34676,6 +34689,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }];
 
         process_triggers(&mut state, &events);
@@ -36064,6 +36078,7 @@ pub mod tests {
                 object_id: land,
                 player_id: PlayerId(0),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             }
         }
 
@@ -36193,6 +36208,7 @@ pub mod tests {
                 object_id: land,
                 player_id: player,
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             }
         }
 
@@ -36483,6 +36499,7 @@ pub mod tests {
                 object_id: land,
                 player_id: PlayerId(0),
                 from_zone: Zone::Hand,
+                linked_exile: Vec::new(),
             }
         }
 
@@ -40750,6 +40767,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }),
             modal: Some(ModalChoice {
                 min_choices: 1,
@@ -40857,6 +40875,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }),
             modal: Some(ModalChoice {
                 min_choices: 1,
@@ -42816,6 +42835,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: vec![],
@@ -42833,6 +42853,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Creature],
                     supertypes: vec![],
@@ -42859,6 +42880,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         }];
 
         process_triggers(&mut state, &events);
@@ -49532,6 +49554,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         // 2 mana spent: 2 > 3 false, 2 > 4 false — trigger does NOT fire.
@@ -49636,6 +49659,7 @@ pub mod tests {
             cast_mana_value: Some(4),
             cast_mana_spent,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         assert!(
@@ -49707,6 +49731,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         state
@@ -49768,12 +49793,14 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         // Case A: first qualifying spell — record has exactly one X-cost cast.
         state.spells_cast_this_turn_by_player.insert(
             PlayerId(0),
             crate::im::Vector::from(vec![SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Sorcery],
                 supertypes: vec![],
@@ -49800,6 +49827,7 @@ pub mod tests {
         state.spells_cast_this_turn_by_player.insert(
             PlayerId(0),
             crate::im::Vector::from(vec![SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],
@@ -49827,6 +49855,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -49844,6 +49873,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -49874,6 +49904,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -49891,6 +49922,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: vec![],
@@ -49919,6 +49951,7 @@ pub mod tests {
             PlayerId(0),
             crate::im::Vector::from(vec![
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -49936,6 +49969,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Instant],
                     supertypes: vec![],
@@ -49953,6 +49987,7 @@ pub mod tests {
                     prepared_copy_source: None,
                 },
                 SpellCastRecord {
+                    linked_exile: Vec::new(),
                     name: String::new(),
                     core_types: vec![CoreType::Sorcery],
                     supertypes: vec![],
@@ -49981,6 +50016,7 @@ pub mod tests {
     fn nth_spell_you_trigger_matches_source_controller_spell_only() {
         fn spell_record() -> SpellCastRecord {
             SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types: vec![CoreType::Instant],
                 supertypes: vec![],
@@ -50049,6 +50085,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
         assert!(
@@ -50076,6 +50113,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52749,6 +52787,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52797,6 +52836,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52862,6 +52902,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52908,6 +52949,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -52993,6 +53035,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -53052,6 +53095,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -53095,6 +53139,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -53136,6 +53181,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -53219,6 +53265,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -53313,6 +53360,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -53399,6 +53447,7 @@ pub mod tests {
                 cast_mana_value: None,
                 cast_mana_spent: None,
                 cast_incarnation: None,
+                linked_exile: Vec::new(),
             }],
         );
 
@@ -67575,6 +67624,7 @@ pub mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         };
 
         // Attacking: the copy trigger lands on the stack.
@@ -68662,6 +68712,7 @@ mod pending_trigger_pin_reassignment_tests {
                     cast_mana_value: None,
                     cast_mana_spent: None,
                     cast_incarnation: None,
+                    linked_exile: Vec::new(),
                 }),
                 description: None,
                 source_name: String::new(),

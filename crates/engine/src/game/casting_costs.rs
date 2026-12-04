@@ -126,7 +126,6 @@ pub(crate) fn commit_copy_cast(
     let origin = copy
         .cast_from_zone
         .unwrap_or(crate::types::zones::Zone::Exile);
-    events.push(GameEvent::spell_cast(&copy, controller));
     let occurrence = crate::game::restrictions::record_spell_cast_from_zone(
         state,
         controller,
@@ -145,6 +144,11 @@ pub(crate) fn commit_copy_cast(
             ability.set_cast_occurrence_recursive(Some(occurrence));
         }
     });
+    let copy = state
+        .objects
+        .get(&copy_id)
+        .expect("finalized copy remains on the stack");
+    events.push(GameEvent::spell_cast(state, copy, controller));
     Ok(())
 }
 
@@ -200,7 +204,7 @@ fn end_until_event_durations_on_cast(
             })
         })
         .map(|_| super::triggers::trigger_source_context_for_latch(state, spell));
-    let cast = GameEvent::spell_cast(spell, spell.controller);
+    let cast = GameEvent::spell_cast(state, spell, spell.controller);
     let ended: Vec<u64> = state
         .transient_continuous_effects
         .iter()
@@ -11600,6 +11604,7 @@ pub(super) fn check_additional_cost_or_pay(
     cast_timing_permission: Option<CastTimingRoute>,
     origin_zone: Zone,
     payment_mode: CastPaymentMode,
+    linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     alternative_cost_keyword: Option<crate::types::keywords::Keyword>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
@@ -11618,6 +11623,7 @@ pub(super) fn check_additional_cost_or_pay(
         origin_zone,
         payment_mode,
         CostLockInput {
+            linked_exile,
             alternative_cost_keyword,
             ..CostLockInput::default()
         },
@@ -11780,6 +11786,7 @@ pub(super) fn begin_modal_additional_cost_declaration(
     distribute: Option<DistributionUnit>,
     origin_zone: Zone,
     payment_mode: CastPaymentMode,
+    linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     alternative_cost_keyword: Option<crate::types::keywords::Keyword>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
@@ -11805,6 +11812,7 @@ pub(super) fn begin_modal_additional_cost_declaration(
         pending.cast_timing_permission = cast_timing_permission;
         pending.distribute = distribute;
         pending.origin_zone = origin_zone;
+        pending.linked_exile = linked_exile;
         pending.payment_mode = payment_mode;
         pending.target_constraints = target_constraints_from_modal(&capped);
         return Ok(WaitingFor::ModeChoice {
@@ -11823,6 +11831,7 @@ pub(super) fn begin_modal_additional_cost_declaration(
     pending.cast_timing_permission = cast_timing_permission;
     pending.distribute = distribute;
     pending.origin_zone = origin_zone;
+    pending.linked_exile = linked_exile;
     pending.payment_mode = payment_mode;
     pending.deferred_modal_choice = Some(modal);
     pending.additional_cost_flow = Some(AdditionalCost::Kicker {
@@ -11847,6 +11856,7 @@ pub(super) fn begin_target_dependent_additional_cost_declaration(
     distribute: Option<DistributionUnit>,
     origin_zone: Zone,
     payment_mode: CastPaymentMode,
+    linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     alternative_cost_keyword: Option<crate::types::keywords::Keyword>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
@@ -11871,6 +11881,7 @@ pub(super) fn begin_target_dependent_additional_cost_declaration(
             pending.cast_timing_permission = cast_timing_permission;
             pending.distribute = distribute;
             pending.origin_zone = origin_zone;
+            pending.linked_exile = linked_exile;
             pending.payment_mode = payment_mode;
             pending.deferred_target_selection = true;
             pending.additional_cost_flow = Some(AdditionalCost::Kicker {
@@ -11912,6 +11923,7 @@ pub(super) fn begin_target_dependent_additional_cost_declaration(
                 distribute,
                 origin_zone,
                 payment_mode,
+                linked_exile,
                 alternative_cost_keyword,
                 events,
             )
@@ -11941,6 +11953,7 @@ pub(super) fn begin_keyword_queue_before_targets(
     distribute: Option<DistributionUnit>,
     origin_zone: Zone,
     payment_mode: CastPaymentMode,
+    linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     alternative_cost_keyword: Option<crate::types::keywords::Keyword>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
@@ -11952,6 +11965,7 @@ pub(super) fn begin_keyword_queue_before_targets(
     pending.cast_timing_permission = cast_timing_permission;
     pending.distribute = distribute;
     pending.origin_zone = origin_zone;
+    pending.linked_exile = linked_exile;
     pending.payment_mode = payment_mode;
     pending.deferred_target_selection = true;
     pending.keyword_queue_before_targets = true;
@@ -11979,6 +11993,7 @@ pub(super) fn begin_optional_cost_before_targets(
     distribute: Option<DistributionUnit>,
     origin_zone: Zone,
     payment_mode: CastPaymentMode,
+    linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     alternative_cost_keyword: Option<crate::types::keywords::Keyword>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
@@ -11990,6 +12005,7 @@ pub(super) fn begin_optional_cost_before_targets(
     pending.cast_timing_permission = cast_timing_permission;
     pending.distribute = distribute;
     pending.origin_zone = origin_zone;
+    pending.linked_exile = linked_exile;
     pending.payment_mode = payment_mode;
     pending.deferred_target_selection = true;
     pending.additional_cost_flow = Some(optional_cost);
@@ -12035,6 +12051,7 @@ pub(super) fn begin_required_cost_before_targets(
     distribute: Option<DistributionUnit>,
     origin_zone: Zone,
     payment_mode: CastPaymentMode,
+    linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     alternative_cost_keyword: Option<crate::types::keywords::Keyword>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
@@ -12059,6 +12076,7 @@ pub(super) fn begin_required_cost_before_targets(
     // resolved ability carries them, built from its definition.
     pending.target_constraints = pending.ability.target_constraints.clone();
     pending.origin_zone = origin_zone;
+    pending.linked_exile = linked_exile;
     pending.payment_mode = payment_mode;
     pending.deferred_target_selection = true;
     pending.additional_cost_flow = Some(AdditionalCost::Required(required_cost));
@@ -16682,6 +16700,7 @@ pub(super) fn can_pay_jumpstart_additional_cost(
 /// [`CostLockInput::from_pending`] whenever a real `PendingCast` is in hand.
 #[derive(Debug, Clone, Default)]
 pub(super) struct CostLockInput {
+    linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     /// CR 601.2b + CR 601.2f: the mana components of additional costs already
     /// declared for this cast — kicker and every "as an additional cost, pay
     /// {N}" (`split_declared_mana_addition_and_residual`), splice, and
@@ -16716,6 +16735,7 @@ impl CostLockInput {
     /// a newly added `PendingCast` cost input has to be wired up.
     pub(super) fn from_pending(pending: &PendingCast) -> Self {
         Self {
+            linked_exile: pending.linked_exile.clone(),
             declared_mana_additions: pending.declared_mana_additions.clone(),
             accepted: pending.accepted_cost_reductions.clone(),
             election: pending.cost_reduction_election.clone(),
@@ -16732,6 +16752,7 @@ impl CostLockInput {
     /// the `{X}` re-derivation in `apply_post_x_cost_modifiers` reads exactly
     /// these fields.
     fn apply_to(&self, pending: &mut PendingCast) {
+        pending.linked_exile.clone_from(&self.linked_exile);
         pending
             .declared_mana_additions
             .clone_from(&self.declared_mana_additions);
@@ -17675,6 +17696,11 @@ fn finalize_cast_with_phyrexian_choices_inner(
         resume_pending.casting_permission_index = casting_permission_index;
         resume_pending.cast_timing_permission = cast_timing_permission;
         resume_pending.origin_zone = origin_zone;
+        if let Some(pending) = deferred_life_resume_pending {
+            resume_pending
+                .linked_exile
+                .clone_from(&pending.linked_exile);
+        }
         return finish_cost_object_moves(
             state,
             player,
@@ -17791,9 +17817,12 @@ fn finalize_cast_with_phyrexian_choices_inner(
         .context
         .top_of_library_cast_latch
         .take()
-        .map(|latch| (latch.source, latch.frequency))
+        .map(|latch| (latch.source, latch.frequency, latch.enters_modifications))
         .or_else(|| {
-            // Older saved announcements predate the latch.
+            // Older saved announcements predate the latch. This lookup recovers
+            // only the permission's source and frequency. It reads the board at
+            // finalization, so it can't tell which permission the cast was
+            // announced through (CR 400.7h) and must not supply a gains rider.
             if origin_zone != Zone::Library || casting_permission_index.is_some() {
                 return None;
             }
@@ -17803,7 +17832,13 @@ fn finalize_cast_with_phyrexian_choices_inner(
                 object_id,
                 crate::types::ability::CardPlayMode::Cast,
             )
-            .map(|grant| (grant.source, grant.frequency))
+            .map(|grant| {
+                (
+                    grant.source,
+                    grant.frequency,
+                    crate::types::ability::PendingEntersModifications::default(),
+                )
+            })
         });
     let stack_ability = (!is_placeholder).then_some(ability);
     let cast_timing = cast_timing_permission.map(|route| (route.permission(), state.turn_number));
@@ -18113,8 +18148,10 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // CR 205.1b + CR 613.1d: A `CastFromZone` grant whose rider was "… is a
     // [type] in addition to its other types" records the
     // additive type-changing modifications on the granted `ExileWithAltCost`.
-    // Apply them as a `Duration::Permanent` continuous effect (CR 611.2a: no
-    // stated duration → until end of game) scoped to the one cast object
+    // Apply them as a continuous effect for the rider's stated duration
+    // (CR 611.2a for a resolution grant / CR 611.3d for a static permission;
+    // none stated → until end of game, `Duration::Permanent`) scoped to the one
+    // cast object
     // (CR 611.2c: the affected set is fixed at SpecificObject when the effect
     // begins). `source_id = object_id` (self-contained; attribution snapshot is
     // the creature's own name). CR 608.2c: read from the *selected* permission
@@ -18128,18 +18165,40 @@ fn finalize_cast_with_phyrexian_choices_inner(
     //
     // A graveyard cast permission carries the same rider on its own grant
     // (`GraveyardCastPermission::enters_modifications`), latched as the cast
-    // was announced; it applies the same way.
+    // was announced; it applies the same way. So does a top-of-library cast
+    // permission (`TopOfLibraryCastPermission::enters_modifications`, Thundermane
+    // Dragon), read from the elected permission's latch only (CR 400.7h: only a
+    // spell cast "this way" gets the rider).
+    //
+    // CR 611.3d + CR 400.7b: an ability granted to a permanent spell by the
+    // effect that permits its cast lasts as long as stated by that effect and
+    // continues to apply to the permanent the spell becomes — locked to this
+    // object and not ended by the permission's source leaving (an exception to
+    // CR 611.3a–b). CR 611.3d / CR 611.2a (static / resolution grant): with no
+    // stated duration it lasts until the end of the game (`Duration::Permanent`).
     let graveyard_enters_mods = graveyard_permission_latch
         .as_ref()
         .map(|latch| latch.enters_modifications.clone())
         .unwrap_or_default();
+    let library_enters_mods = elected_library_grant
+        .as_ref()
+        .map(|(_, _, enters_modifications)| enters_modifications.clone())
+        .unwrap_or_default();
     let mut rider_installed = false;
-    for rider in [cast_this_way_enters_mods, graveyard_enters_mods] {
+    for rider in [
+        cast_this_way_enters_mods,
+        graveyard_enters_mods,
+        library_enters_mods,
+    ] {
         if enters_rider_applies(state, object_id, &rider) {
             state.add_transient_continuous_effect(
                 object_id,
                 player,
-                crate::types::ability::Duration::Permanent,
+                rider
+                    .duration
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or(crate::types::ability::Duration::Permanent),
                 crate::types::ability::TargetFilter::SpecificObject { id: object_id },
                 rider.modifications,
                 None,
@@ -18252,13 +18311,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
     {
         state.spell_cast_reversal = None;
     }
-    events.push(GameEvent::spell_cast(
-        state
-            .objects
-            .get(&object_id)
-            .expect("finalized spell must remain available for cast event"),
-        player,
-    ));
+    let cast_event_position = events.len();
 
     // CR 608.2c + CR 608.2g + CR 601.2i: A paid during-resolution cast is the
     // "performed optional" the moment its spell is on the stack and its mana is
@@ -18423,7 +18476,8 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // Sight, Bolas's Citadel) authorized the cast — even if a OncePerTurn
     // permission also matched the top card — no bounded slot is spent, so a
     // second matching top spell remains castable this turn.
-    if let Some((source, crate::types::statics::CastFrequency::OncePerTurn)) = elected_library_grant
+    if let Some((source, crate::types::statics::CastFrequency::OncePerTurn, _)) =
+        elected_library_grant
     {
         crate::game::ledger::consume_once_per_turn_permission(
             state,
@@ -18458,14 +18512,12 @@ fn finalize_cast_with_phyrexian_choices_inner(
         .get(&object_id)
         .expect("spell object still exists after stack push")
         .clone();
-    let occurrence = restrictions::record_spell_cast_from_zone(
-        state,
-        player,
-        &obj,
-        source_zone,
-        casting_variant,
-    )
-    .map_err(finalized_spell_cast_ledger_error)?;
+    let mut record = restrictions::spell_cast_record_for(&obj, source_zone, casting_variant, false);
+    if let Some(pending) = deferred_life_resume_pending {
+        record.linked_exile.clone_from(&pending.linked_exile);
+    }
+    let occurrence = super::ledger::record_spell_cast(state, player, record)
+        .map_err(finalized_spell_cast_ledger_error)?;
     stamp_cast_occurrence_on_stack_spell(state, object_id, occurrence, cast_card)?;
     // CR 601.2i: the entry's ability graph carries the occurrence; the
     // finalization below records it in `resulting_kind`.
@@ -18482,6 +18534,14 @@ fn finalize_cast_with_phyrexian_choices_inner(
         .objects
         .get(&object_id)
         .and_then(|object| object.cast_occurrence);
+    let spell = state
+        .objects
+        .get(&object_id)
+        .expect("finalized spell remains on the stack");
+    events.insert(
+        cast_event_position,
+        GameEvent::spell_cast(state, spell, player),
+    );
 
     // Record the resolved-command finalization only after the ledger has minted
     // and the shared authority has stamped the occurrence, so replay reproduces
@@ -22831,6 +22891,12 @@ fn finalize_mana_payment_with_resume(
     // a later spend.)
     state.active_payment_pins = pending.pinned_pool_units.clone();
     state.active_casting_permission_index = pending.casting_permission_index;
+    state.active_exile_cast_route = super::casting::exile_cast_route_for_payment(
+        state,
+        player,
+        pending.object_id,
+        pending.casting_variant,
+    );
     state.active_top_of_library_cast_latch =
         pending.ability.context.top_of_library_cast_latch.clone();
     state.active_graveyard_permission_latch = pending
@@ -23147,6 +23213,7 @@ fn finalize_mana_payment_with_resume(
             pending_resumed.casting_variant = pending.casting_variant;
             pending_resumed.alternative_cost_keyword = pending.alternative_cost_keyword.clone();
             pending_resumed.casting_permission_index = pending.casting_permission_index;
+            pending_resumed.linked_exile = pending.linked_exile.clone();
             pending_resumed.origin_zone = pending.origin_zone;
             pending_resumed.convoked_creatures = pending.convoked_creatures.clone();
             pending_resumed.delved_cards = pending.delved_cards.clone();
@@ -23224,6 +23291,7 @@ fn finalize_mana_payment_with_resume(
     // CR 118.3a: the transient is self-contained — cleared on Ok and Err alike.
     state.active_payment_pins.clear();
     state.active_casting_permission_index = None;
+    state.active_exile_cast_route = None;
     state.active_graveyard_permission_latch = None;
     state.active_top_of_library_cast_latch = None;
     state.active_spend_only_on_x_count = None;
@@ -23328,6 +23396,12 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
     // empty outside an in-progress finalize spend".
     state.active_payment_pins = pending.pinned_pool_units.clone();
     state.active_casting_permission_index = pending.casting_permission_index;
+    state.active_exile_cast_route = super::casting::exile_cast_route_for_payment(
+        state,
+        player,
+        pending.object_id,
+        pending.casting_variant,
+    );
     state.active_top_of_library_cast_latch =
         pending.ability.context.top_of_library_cast_latch.clone();
     state.active_graveyard_permission_latch = pending
@@ -23605,6 +23679,7 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
             pending_resumed.casting_variant = pending.casting_variant;
             pending_resumed.alternative_cost_keyword = pending.alternative_cost_keyword.clone();
             pending_resumed.casting_permission_index = pending.casting_permission_index;
+            pending_resumed.linked_exile = pending.linked_exile.clone();
             pending_resumed.origin_zone = pending.origin_zone;
             pending_resumed.convoked_creatures = pending.convoked_creatures.clone();
             pending_resumed.delved_cards = pending.delved_cards.clone();
@@ -23680,6 +23755,7 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
     // CR 118.3a: the transient is self-contained — cleared on Ok and Err alike.
     state.active_payment_pins.clear();
     state.active_casting_permission_index = None;
+    state.active_exile_cast_route = None;
     state.active_graveyard_permission_latch = None;
     state.active_top_of_library_cast_latch = None;
     state.active_spend_only_on_x_count = None;
@@ -26104,6 +26180,7 @@ mod tests {
             None,
             Zone::Graveyard,
             CastPaymentMode::Auto,
+            Vec::new(),
             None,
             &mut events,
         )
@@ -26975,6 +27052,7 @@ mod tests {
 
     fn make_pending(source_id: ObjectId) -> PendingCast {
         PendingCast {
+            linked_exile: Vec::new(),
             alternative_cost_keyword: None,
             object_id: source_id,
             card_id: CardId(0),
@@ -33524,6 +33602,7 @@ mod tests {
 
         let mut events = Vec::new();
         let pending = PendingCast {
+            linked_exile: Vec::new(),
             alternative_cost_keyword: None,
             object_id: source_id,
             card_id: CardId(900),
@@ -33680,6 +33759,7 @@ mod tests {
         }
 
         let pending = PendingCast {
+            linked_exile: Vec::new(),
             alternative_cost_keyword: None,
             object_id: source_id,
             card_id: CardId(900),
@@ -33805,6 +33885,7 @@ mod tests {
             Zone::Hand,
         );
         let pending = PendingCast {
+            linked_exile: Vec::new(),
             alternative_cost_keyword: None,
             object_id: source_id,
             card_id: CardId(900),
@@ -33920,6 +34001,7 @@ mod tests {
             Zone::Hand,
         );
         let pending = PendingCast {
+            linked_exile: Vec::new(),
             alternative_cost_keyword: None,
             object_id: source_id,
             card_id: CardId(900),
@@ -34068,6 +34150,7 @@ mod tests {
 
         let mut events = Vec::new();
         let pending = PendingCast {
+            linked_exile: Vec::new(),
             alternative_cost_keyword: None,
             object_id: source_id,
             card_id: CardId(900),

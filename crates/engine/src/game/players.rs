@@ -473,16 +473,20 @@ fn pile_reader_pair(state: &GameState, source: &TriggerSourceContext) -> Option<
     crate::game::exile_links::resolving_exile_supplier(state, source.identity.reference.object_id)
 }
 
-/// CR 607.1 + CR 607.5: latched and LKI reads. A characteristic pair
-/// (`Paired`) reads only its own pair's pile (`ExileSupplier::pairs_with`), so
-/// it refuses a granted exile and a different pair's exile. A granted reader
-/// (abilities acquired as a linked pair by one effect, CR 607.5) does not read a
-/// characteristic pile either: a `Paired` supplier is refused, a `Granted` one
-/// admitted. Unknown provenance (`None`) on either side keeps the legacy
+/// CR 607.1 + CR 607.5: compatibility for latched, LKI, and casting-permission
+/// reads. A characteristic reader (`Paired`) matches the exiling object's
+/// incarnation and copiable ability set (`ExileSupplier::pairs_with`), so it
+/// refuses a granted exile and a different characteristic set's exile.
+/// A granted reader (abilities acquired as a linked pair by one effect,
+/// CR 607.5) accepts a `Granted` supplier and refuses a `Paired` one.
+/// Unknown provenance (`None`) on either side keeps the legacy
 /// fail-open behavior. The grant's effect identity is not tracked, so two
-/// unrelated grants on the same object can still share a latched or LKI pile.
+/// unrelated grants on the same object can still share a pile.
 /// The strict-pairing sibling is `ExileSupplier::pairs_with`.
-fn pair_compatible(supplier: Option<ExileSupplier>, reader: Option<ExileSupplier>) -> bool {
+pub(crate) fn pair_compatible(
+    supplier: Option<ExileSupplier>,
+    reader: Option<ExileSupplier>,
+) -> bool {
     use ExileSupplier::{Granted, Paired};
 
     match (supplier, reader) {
