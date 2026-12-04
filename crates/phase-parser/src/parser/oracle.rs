@@ -5835,13 +5835,13 @@ fn detect_definite_exile_copy(items: &[OracleItemIr], relations: &mut Vec<Docume
         let price_only = match tail {
             [] => true,
             [sentence] => nom_on_lower(sentence, &sentence.to_ascii_lowercase(), |i| {
-                value(
-                    (),
-                    all_consuming(terminated(
-                        tag("x is the mana value of that card"),
+                all_consuming(preceded(
+                    tag("x is "),
+                    terminated(
+                        super::oracle_effect::lower::parse_mana_value_of_that_card,
                         opt(tag(".")),
-                    )),
-                )
+                    ),
+                ))
                 .parse(i)
             })
             .is_some(),

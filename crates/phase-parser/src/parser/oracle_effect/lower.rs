@@ -13915,13 +13915,23 @@ fn is_that_card_mana_value_where_x(expression_lower: &str) -> bool {
 /// [`is_that_card_mana_value_where_x`], with the same literal-`card`-only and
 /// mana-value-only restrictions.
 pub(super) fn is_mana_value_of_that_card_where_x(expression_lower: &str) -> bool {
-    all_consuming((
-        tag::<_, _, OracleError<'_>>("the "),
-        alt((tag("mana value"), tag("converted mana cost"))),
-        tag(" of that card"),
-    ))
-    .parse(expression_lower)
-    .is_ok()
+    all_consuming(parse_mana_value_of_that_card)
+        .parse(expression_lower)
+        .is_ok()
+}
+
+/// The property and demonstrative referent shared by resolution quantities
+/// and the printed X definition on a linked exile reader.
+pub(in crate::parser) fn parse_mana_value_of_that_card(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("the "),
+            alt((tag("mana value"), tag("converted mana cost"))),
+            tag(" of that card"),
+        ),
+    )
+    .parse(input)
 }
 
 /// CR 107.3f + CR 113.7: Printed-name possessive in a where-X binding

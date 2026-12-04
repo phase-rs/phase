@@ -158,6 +158,7 @@ mod imprint_copy {
                 break;
             }
             for event in r.act(GameAction::PassPriority).unwrap().events {
+                assert!(!matches!(event, GameEvent::SpellCast { .. }));
                 resolved |= matches!(event, GameEvent::EffectResolved { kind: EffectKind::CopyTokenOf, source_id, .. } if source_id == source);
             }
         }
@@ -181,7 +182,7 @@ mod imprint_copy {
                 .find(|t| t.name == donor.name)
                 .expect("matching donor");
             assert_eq!(token.mana_cost, donor.mana_cost);
-            assert!(!donor.abilities.is_empty());
+            assert!(!donor.abilities.is_empty() || !donor.base_trigger_definitions.is_empty());
             assert_eq!(token.abilities, donor.abilities);
             assert_eq!(token.controller, controller);
         }
@@ -199,16 +200,29 @@ mod imprint_copy {
                 .add_artifact_to_hand_from_oracle(P0, name, text)
                 .with_mana_cost(ManaCost::generic(4))
                 .id();
-            let a = donor(&mut s, "First donor", 2);
+            let a = s.add_creature_to_hand(P0, "Circuit Mender", 2, 3)
+                .as_artifact_creature()
+                .from_oracle_text("When this creature enters, you gain 2 life.\nWhen this creature leaves the battlefield, draw a card.")
+                .with_mana_cost(ManaCost::generic(3)).id();
             let b = donor(&mut s, "Sibling donor", 3);
             let mut r = s.build();
+            let mut cast_control = GameRunner::from_state(r.state().clone());
+            let cast = cast_control.cast(a).resolve();
+            assert!(cast.events().iter().any(
+                |event| matches!(event, GameEvent::SpellCast { object_id, .. } if *object_id == a)
+            ));
+            cast.assert_life_delta(P0, 2);
             cast_to_etb(&mut r, first);
             imprint(&mut r, first, Some(a));
             cast_to_etb(&mut r, sibling);
             let mut declined = GameRunner::from_state(r.state().clone());
             imprint(&mut declined, sibling, None);
-            announce_copy(&mut declined, sibling);
-            finish_copy(&mut declined, sibling, P0, &[]);
+            assert!(declined.state().stack.is_empty());
+            assert!(!declined
+                .state()
+                .exile_links
+                .iter()
+                .any(|link| link.source_id == sibling));
             imprint(&mut r, sibling, Some(b));
             for (source, id) in [(first, a), (sibling, b)] {
                 assert!(r.state().exile_links.iter().any(|l| l.source_id == source
@@ -232,8 +246,16 @@ mod imprint_copy {
                 r.state().waiting_for,
                 WaitingFor::Priority { player: P1 }
             ));
+            let casts_before_copy = r.state().spells_cast_this_turn_by_player.clone();
             announce_copy(&mut r, first);
+            let mut lost = GameRunner::from_state(r.state().clone());
+            move_to_zone(lost.state_mut(), a, Zone::Graveyard, &mut vec![]);
+            assert_eq!(lost.state().objects[&b].zone, Zone::Exile);
+            finish_copy(&mut lost, first, P1, &[]);
+            let life_before_copy = r.state().players[1].life;
             finish_copy(&mut r, first, P1, &[a]);
+            assert_eq!(r.state().players[1].life, life_before_copy + 2);
+            assert_eq!(r.state().spells_cast_this_turn_by_player, casts_before_copy);
         }
     }
 
