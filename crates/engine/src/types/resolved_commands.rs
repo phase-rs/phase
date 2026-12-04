@@ -2032,7 +2032,7 @@ pub enum ResolvedTriggerCollection {
     },
     /// CR 608.2c + CR 603.6a: an instruction completed at zone-ledger length `position`.
     BoundaryMark { position: usize },
-    /// CR 603.3b: a drain holds the queued contexts from `from` on while it places them.
+    /// CR 603.3b: a drain holds the queued contexts from `from` on until its matching `Release`.
     Hold { from: usize, order: StageOrder },
     /// CR 603.3b: the drain's unplaced held contexts rejoin the queue's tail, in order.
     Release,

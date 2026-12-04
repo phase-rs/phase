@@ -1586,7 +1586,7 @@ fn reorder_deferred(state: &mut GameState, order: &[usize]) {
     defer_pending(state, moved);
 }
 
-/// CR 603.3b: holds the queued contexts from `from` on while this drain places them.
+/// CR 603.3b: holds the queued contexts from `from` on until the matching release.
 fn hold_deferred(state: &mut GameState, from: usize, order: StageOrder) {
     resolve_and_apply_trigger_collection(state, ResolvedTriggerCollection::Hold { from, order })
         .expect("a hold built from the live queue fits it");

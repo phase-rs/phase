@@ -3070,6 +3070,8 @@ fn a_crime_during_a_held_dispatch_queues_ahead_of_the_release() {
     ));
 }
 
+const MARCHESA_DEALER_OF_DEATH: &str = "Whenever you commit a crime, you may pay {1}. If you do, look at the top two cards of your library. Put one of them into your hand and the other into your graveyard. (Targeting opponents, anything they control, and/or cards in their graveyards is a crime.)";
+
 const AMULET_OF_SAFEKEEPING: &str = "Whenever you become the target of a spell or ability an opponent controls, counter that spell or ability unless its controller pays {1}.\nCreature tokens get -1/-0.";
 
 /// Whether the queue carries a paused stage's resume mark (its serialized form is then an object).
@@ -3119,9 +3121,26 @@ fn a_flood_answer_resumes_its_settled_stage() {
     assert_eq!(resumes, 23);
 }
 
+/// [`seated_flood`] on a two-player game.
+fn saproling_flood(
+    saprolings: u32,
+    extra: impl FnOnce(
+        &mut engine::game::scenario::GameScenario,
+        &engine::database::CardDatabase,
+        &mut Vec<ObjectId>,
+    ),
+) -> GameState {
+    seated_flood(
+        engine::game::scenario::GameScenario::new(),
+        saprolings,
+        extra,
+    )
+}
+
 /// P0's `saprolings` Saproling tokens, Birds of Paradise and Blood Artist, with whatever `extra`
 /// adds (its tokens pushed onto the list), and P0's Fiery Cannonade cast for {R}{R}{R}.
-fn saproling_flood(
+fn seated_flood(
+    mut scenario: engine::game::scenario::GameScenario,
     saprolings: u32,
     extra: impl FnOnce(
         &mut engine::game::scenario::GameScenario,
@@ -3132,7 +3151,6 @@ fn saproling_flood(
     use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::mana::{ManaType, ManaUnit};
     let db = crate::support::shared_card_db().expect("card db");
-    let mut scenario = engine::game::scenario::GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let mut tokens: Vec<ObjectId> = (0..saprolings)
         .map(|_| scenario.add_creature(P0, "Saproling", 1, 1).id())
@@ -3229,13 +3247,39 @@ fn non_queue_commands(state: &GameState, from: usize) -> Vec<serde_json::Value> 
         .collect()
 }
 
-/// What [`play_both_ways`] saw: answers, actions taken on a marked queue, and each leg's resumes.
+/// What [`play_both_ways`] saw: answers, actions taken on a marked queue, those whose front
+/// holds a P1 context ahead of a P0 context, and each leg's resumes.
 #[derive(Debug)]
 struct BothWays {
     answers: u32,
     marked: u32,
+    p1_ahead_of_p0: u32,
     live_resumes: u64,
     derived_resumes: u64,
+}
+
+/// Whether a marked queue's front, the contexts ahead of its settled rest, holds a P1 context
+/// ahead of a P0 context, read from the queue's serialized form.
+fn p1_ahead_of_p0_in_front(state: &GameState) -> bool {
+    let queue = serde_json::to_value(&state.deferred_triggers).expect("the queue serializes");
+    let (Some(queued), Some(start)) = (
+        queue["queued"].as_array(),
+        queue["resume"]["start"].as_u64(),
+    ) else {
+        return false;
+    };
+    let controllers: Vec<u64> = queued[..start as usize]
+        .iter()
+        .map(|context| {
+            context["pending"]["controller"]
+                .as_u64()
+                .expect("controller")
+        })
+        .collect();
+    controllers
+        .iter()
+        .position(|&controller| controller == 1)
+        .is_some_and(|p1| controllers[p1..].contains(&0))
 }
 
 /// Plays a flood as offered, answering the `n`th target with `answer(n)`, on the live state and on
@@ -3247,6 +3291,7 @@ fn play_both_ways(tag: &str, mut state: GameState, answer: impl Fn(u32) -> Playe
     let mut seen = BothWays {
         answers: 0,
         marked: 0,
+        p1_ahead_of_p0: 0,
         live_resumes: 0,
         derived_resumes: 0,
     };
@@ -3262,6 +3307,7 @@ fn play_both_ways(tag: &str, mut state: GameState, answer: impl Fn(u32) -> Playe
         let mut derived = state.clone();
         if resume_marked(&state) {
             seen.marked += 1;
+            seen.p1_ahead_of_p0 += u32::from(p1_ahead_of_p0_in_front(&state));
             derived.deferred_triggers = unmarked_queue(&state);
         }
         perf_counters::reset();
@@ -3291,9 +3337,11 @@ fn play_both_ways(tag: &str, mut state: GameState, answer: impl Fn(u32) -> Playe
 }
 
 /// CR 603.3b + CR 101.4 + CR 700.13: a stage resumed from its mark plays as the stage derived
-/// again from the queue, on floods whose rest crosses into P1's group (G), takes a crime during the
-/// held dispatch (G2), finds a crime trigger an answer queued behind it (H2, M), and finds one for
-/// each player (MA). A stage ordered at a prompt (B3) is never marked.
+/// again from the queue, on floods whose rest crosses into P1's group (G), takes a crime in the
+/// held dispatch that ends its stage (G2), finds a crime trigger an answer queued behind it (H2,
+/// M), finds one for each player (MA), and resumes behind the crime and target triggers of a held
+/// dispatch, queued ahead of it in interleaved controller order (X). A stage ordered at a prompt
+/// (B3) is never marked.
 #[test]
 fn a_resumed_stage_plays_as_the_derived_stage() {
     use engine::game::scenario_db::GameScenarioDbExt;
@@ -3309,6 +3357,26 @@ fn a_resumed_stage_plays_as_the_derived_stage() {
     let board_h2 = saproling_flood(8, |scenario, db, _| {
         scenario.add_real_card(P0, "Deepmuck Desperado", Zone::Battlefield, db);
     });
+    // P2's hexproof leaves each Bloodwitch trigger P0 as its one target, so the held dispatch
+    // places it: P1's crime triggers Marchesa and P0's Amulet triggers ahead of the held stage.
+    let board_x = seated_flood(
+        engine::game::scenario::GameScenario::new_n_player(3, 7),
+        2,
+        |scenario, db, tokens| {
+            scenario.add_artifact_from_oracle(P0, "Amulet of Safekeeping", AMULET_OF_SAFEKEEPING);
+            tokens.extend((0..2).map(|_| scenario.add_creature(P1, "Saproling", 1, 1).id()));
+            scenario.add_creature_from_oracle(P1, "Vengeful Bloodwitch", 1, 1, VENGEFUL_BLOODWITCH);
+            scenario.add_creature_from_oracle(
+                P1,
+                "Marchesa, Dealer of Death",
+                3,
+                4,
+                MARCHESA_DEALER_OF_DEATH,
+            );
+            scenario.add_real_card(P2, "Blood Artist", Zone::Battlefield, db);
+            scenario.add_real_card(P2, "Leyline of Sanctity", Zone::Battlefield, db);
+        },
+    );
     let resumes = |tag: &str, state: GameState, answer: fn(u32) -> PlayerId| {
         let seen = play_both_ways(tag, state, answer);
         assert!(
@@ -3317,6 +3385,7 @@ fn a_resumed_stage_plays_as_the_derived_stage() {
                 && seen.derived_resumes == 0,
             "{tag}: reach {seen:?}"
         );
+        seen
     };
     resumes("F", cannonade_cast(8), |_| P0);
     resumes("G", board_g, |_| P0);
@@ -3324,6 +3393,8 @@ fn a_resumed_stage_plays_as_the_derived_stage() {
     resumes("H2", board_h2, |n| if n == 1 { P0 } else { P1 });
     resumes("M", crime_board(false), |_| P1);
     resumes("MA", crime_board(true), |_| P1);
+    let x = resumes("X", board_x, |_| P1);
+    assert!(x.p1_ahead_of_p0 > 0, "X: reach {x:?}");
 
     let db = crate::support::shared_card_db().expect("card db");
     let mut scenario = engine::game::scenario::GameScenario::new();

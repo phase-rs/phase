@@ -4828,7 +4828,7 @@ impl AdvanceOperands for ResolvedTriggerCollectionCommand {
                 ReadingSubject::Sequence(Sequence::ZoneChanges),
                 ReadingRef::Usize(position),
             ),
-            // The parked count, so a period whose parked count moves is performed.
+            // The hold position, so a period whose hold position moves is performed.
             ResolvedTriggerCollection::Hold { from, order: _ } => {
                 reading(f, ReadingSubject::Fixed, ReadingRef::Usize(from))
             }

@@ -3406,9 +3406,9 @@ impl LinkedExileLki {
 #[derive(Clone, PartialEq, Eq)]
 pub struct DeferredTriggerQueue {
     queued: Vec<crate::game::triggers::DeferredTrigger>,
-    /// The stages running drains are placing, innermost last; each drain releases its own.
+    /// The stages running drains hold, innermost last; each drain releases its own.
     held: Vec<HeldStage>,
-    /// CR 603.3b: the positions of the rest a paused drain released with its order settled. A
+    /// CR 603.3b: the positions the last release of a settled stage returned to the queue. A
     /// write keeps the mark only while those positions hold that rest unmoved and unre-keyed (an
     /// append behind it, an in-place field recovery); every other write ends it.
     resume: Option<std::ops::Range<usize>>,
@@ -18825,7 +18825,11 @@ fn flag_legacy_unmarked_placement_queue(value: &mut serde_json::Value) {
     };
     let deferred = state
         .get("deferred_triggers")
-        .and_then(serde_json::Value::as_array)
+        .and_then(|queue| {
+            queue
+                .as_array()
+                .or_else(|| queue.get("queued").and_then(serde_json::Value::as_array))
+        })
         .into_iter()
         .flatten();
     let ordered = state
@@ -18909,6 +18913,20 @@ mod legacy_unmarked_placement_queue_tests {
                 "pending_trigger_order": order(vec![marked()]),
             })),
             "a marked order-group context beside an unmarked deferred one"
+        );
+    }
+
+    /// A queue written with its resume mark keeps its contexts under `queued`.
+    #[test]
+    fn reads_the_contexts_of_a_marked_queue() {
+        let paused = |context| json!({ "queued": [context], "resume": { "start": 0, "end": 1 } });
+        assert!(
+            flagged(json!({ "deferred_triggers": paused(unmarked()) })),
+            "unmarked context in a marked queue"
+        );
+        assert!(
+            !flagged(json!({ "deferred_triggers": paused(marked()) })),
+            "marked context in a marked queue"
         );
     }
 
