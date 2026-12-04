@@ -210,9 +210,16 @@ fn resolve_effect_recipients(
     // short-circuited before the `ability.targets` fallback so chained
     // `DealDamage { target: SelfRef }` sub-abilities don't inherit the parent's
     // targets via chain propagation (issue #323 class).
+    //
+    // CR 702.26b: a phased-out permanent "can't affect or be affected by
+    // anything else in the game", so it takes no damage here either — phasing
+    // out changes neither the object's id nor its zone, so the self-reference
+    // binding alone cannot see it. Mirrors the source-side gate in
+    // `damage_source_eligible` (a phased-out subject deals no damage).
     if matches!(target_filter, TargetFilter::SelfRef) {
         return ability
             .self_ref_binding(state)
+            .filter(|id| state.objects.get(id).is_some_and(|obj| obj.is_phased_in()))
             .map(TargetRef::Object)
             .into_iter()
             .collect();
@@ -295,20 +302,6 @@ fn resolve_effect_recipients(
                 .collect();
         }
         return ability.live_object_targets_excluding(state, excluded);
-    }
-    // CR 608.2c + CR 120.1: "~ deals N damage to itself" with no chosen target
-    // (Stuffy Doll, Goblin Bangchuckers) parses as a `DamageSource::Target`
-    // clause with a `ParentTarget` recipient. The damage source falls back to
-    // the ability source (`target_damage_source`), so "itself" is that same
-    // object. The `DamageSource::Target` gate is load-bearing: other untargeted
-    // `ParentTarget` damage ("deals 7 damage to the player", Bronze Bombshell)
-    // names something other than the source and must not be redirected to it.
-    if skip_first_target && matches!(target_filter, TargetFilter::ParentTarget) {
-        return ability
-            .self_ref_binding(state)
-            .map(TargetRef::Object)
-            .into_iter()
-            .collect();
     }
     match target_filter {
         TargetFilter::Controller => vec![TargetRef::Player(ability.controller)],

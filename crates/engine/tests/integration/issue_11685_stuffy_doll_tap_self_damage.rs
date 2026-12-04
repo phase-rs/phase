@@ -1,113 +1,120 @@
 //! Issue #11685: Stuffy Doll's tap ability "{T}: This creature deals 1 damage to
-//! itself" fails to mark damage on the Doll, so the chosen player takes no damage.
-//! The DamageReceived trigger itself works (issue #1342); the initial damage
-//! event from tapping is what fails.
+//! itself" failed to mark damage on the Doll, so the chosen player took no
+//! damage. The DamageReceived trigger itself works (issue #1342); the initial
+//! damage event from tapping is what failed.
 //!
-//! The parsed ability is `DealDamage { amount: 1, target: ParentTarget,
-//! damage_source: Target }`. With no targets chosen for a standalone activated
-//! ability, `ability.targets` is empty. `target_damage_source` falls back to
-//! `ability.source_id` (the Doll), and the recipient "itself" must resolve to
-//! that same object.
+//! The reflexive "itself" recipient now lowers to `TargetFilter::SelfRef` with
+//! no `DamageSource` (the anaphor names the object the ability is on). At
+//! resolution the `None` damage-source path reads the ability source's
+//! LIVE characteristics, so the Doll deals its damage with the keywords it has
+//! as the ability resolves — an equipped infect grant deals -1/-1 counters
+//! (CR 702.90c), not marked damage — and a permanent that phased out after the
+//! activation was announced takes nothing (CR 702.26b: a phased-out permanent
+//! "can't affect or be affected by anything else in the game").
+//!
+//! Every test drives the printed cards through the production pipeline: the
+//! Doll is cast from hand, its "As this creature enters, choose a player"
+//! choice is answered through the public choice action, and the tap ability is
+//! activated through the public activation path.
 
-use engine::game::effects::deal_damage;
-use engine::game::scenario::{GameScenario, P0, P1};
-use engine::types::ability::{
-    ChosenAttribute, DamageSource, Effect, QuantityExpr, TargetFilter, TargetRef,
-};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::turns::start_next_turn;
+use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 
+/// Stuffy Doll, verbatim Oracle text.
 const STUFFY_DOLL: &str = "Indestructible\n\
     As this creature enters, choose a player.\n\
     Whenever this creature is dealt damage, it deals that much damage to the chosen player.\n\
     {T}: This creature deals 1 damage to itself.";
 
-fn stuffy_doll_tap_ability(source_id: ObjectId) -> engine::types::ability::ResolvedAbility {
-    engine::types::ability::ResolvedAbility::new(
-        Effect::DealDamage {
-            amount: QuantityExpr::Fixed { value: 1 },
-            target: TargetFilter::ParentTarget,
-            damage_source: Some(DamageSource::Target),
-            excess: None,
-        },
-        vec![],
-        source_id,
-        P0,
-    )
+/// Grafted Exoskeleton, verbatim Oracle text.
+const GRAFTED_EXOSKELETON: &str = "Equipped creature gets +2/+2 and has infect. (It deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)\nWhenever this Equipment becomes unattached from a permanent, sacrifice that permanent.\nEquip {2}";
+
+/// Slip Out the Back, verbatim Oracle text.
+const SLIP_OUT_THE_BACK: &str = "Put a +1/+1 counter on target creature. It phases out. (Treat it and anything attached to it as though they don't exist until its controller's next turn.)";
+
+fn mana(n: usize, ty: ManaType) -> Vec<ManaUnit> {
+    (0..n)
+        .map(|_| ManaUnit::new(ty, ObjectId(0), false, vec![]))
+        .collect()
 }
 
-#[test]
-fn stuffy_doll_tap_marks_damage_on_itself() {
-    let mut scenario = GameScenario::new();
-    let doll = scenario.add_creature(P0, "Stuffy Doll", 0, 1).id();
-
-    let mut runner = scenario.build();
-    let damage_before = runner.state().objects[&doll].damage_marked;
-
-    let mut events = Vec::new();
-    deal_damage::resolve(
-        runner.state_mut(),
-        &stuffy_doll_tap_ability(doll),
-        &mut events,
-    )
-    .expect("tap damage resolves");
-
-    let damage_after = runner.state().objects[&doll].damage_marked;
-    assert_eq!(
-        damage_after,
-        damage_before + 1,
-        "tapping Stuffy Doll should mark 1 damage on itself"
-    );
-    assert!(
-        events.iter().any(|e| matches!(
-            e,
-            engine::types::events::GameEvent::DamageDealt { target, .. }
-                if *target == engine::types::ability::TargetRef::Object(doll)
-        )),
-        "a DamageDealt event for Stuffy Doll should be emitted"
-    );
+fn cost(shards: &[ManaCostShard], generic: u32) -> ManaCost {
+    ManaCost::Cost {
+        shards: shards.to_vec(),
+        generic,
+    }
 }
 
-#[test]
-fn stuffy_doll_tap_emits_effect_resolved() {
-    let mut scenario = GameScenario::new();
-    let doll = scenario.add_creature(P0, "Stuffy Doll", 0, 1).id();
-
-    let mut runner = scenario.build();
-
-    let mut events = Vec::new();
-    deal_damage::resolve(
-        runner.state_mut(),
-        &stuffy_doll_tap_ability(doll),
-        &mut events,
-    )
-    .expect("tap damage resolves");
-
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, engine::types::events::GameEvent::EffectResolved { .. })),
-        "EffectResolved should be emitted after resolving"
-    );
+fn spell(
+    s: &mut GameScenario,
+    player: PlayerId,
+    name: &str,
+    text: &str,
+    mana_cost: ManaCost,
+) -> ObjectId {
+    s.add_spell_to_hand_from_oracle(player, name, true, text)
+        .with_mana_cost(mana_cost)
+        .id()
 }
 
-/// The reported path: the printed card, activated and resolved from the stack.
-#[test]
-fn stuffy_doll_activation_damages_itself_and_the_chosen_player() {
+/// Casts Stuffy Doll from P0's hand, resolves it, and answers the entering
+/// "choose a player" prompt with `chosen` through the public choice action.
+/// CR 614.1c + CR 608.2c: the replacement's choice is made as the Doll enters.
+fn cast_and_choose_player(chosen: PlayerId) -> (GameRunner, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let doll = scenario
-        .add_creature_from_oracle(P0, "Stuffy Doll", 0, 1, STUFFY_DOLL)
+        .add_creature_to_hand_from_oracle(P0, "Stuffy Doll", 0, 1, STUFFY_DOLL)
+        .with_mana_cost(cost(&[], 5))
         .id();
+    scenario.with_mana_pool(P0, mana(5, ManaType::Colorless));
     let mut runner = scenario.build();
+
+    runner.cast(doll).commit();
+    // CR 601.2a + CR 116.3b: both players pass so the cast resolves.
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    // CR 614.1c: the entering Doll's "choose a player" replacement asks now.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::NamedChoice { player: P0, .. }
+        ),
+        "the entering Doll must ask P0 to choose a player, got {:?}",
+        runner.state().waiting_for
+    );
     runner
-        .state_mut()
-        .objects
-        .get_mut(&doll)
-        .unwrap()
-        .chosen_attributes
-        .push(ChosenAttribute::Player(P1));
+        .act(GameAction::ChooseOption {
+            choice: chosen.0.to_string(),
+        })
+        .expect("choosing a legal player must succeed");
+
+    // CR 302.6: the Doll must have been under its controller's control since
+    // its most recent turn began before "{T}" may be activated — advance
+    // through P1's turn back to P0's.
+    let mut events = Vec::new();
+    start_next_turn(runner.state_mut(), &mut events);
+    start_next_turn(runner.state_mut(), &mut events);
+
+    (runner, doll)
+}
+
+/// The reported path: the printed card, cast, its player choice answered
+/// through a player action, activated and resolved from the stack. The Doll
+/// deals 1 damage to itself, the DamageReceived trigger deals that much damage
+/// to the chosen player (issue #1342), and play returns to priority.
+#[test]
+fn stuffy_doll_activation_damages_itself_and_the_chosen_player() {
+    let (mut runner, doll) = cast_and_choose_player(P1);
     let life_before = runner.life(P1);
 
     let outcome = runner.activate(doll, 0).resolve();
@@ -116,35 +123,193 @@ fn stuffy_doll_activation_damages_itself_and_the_chosen_player() {
         outcome.events().iter().any(|event| matches!(
             event,
             GameEvent::DamageDealt { source_id, target, amount: 1, .. }
-                if *source_id == doll && *target == TargetRef::Object(doll)
+                if *source_id == doll && *target == engine::types::ability::TargetRef::Object(doll)
         )),
         "the Doll should deal 1 damage to itself"
     );
-    runner.advance_until_stack_empty();
-    assert_eq!(runner.state().objects[&doll].damage_marked, 1);
-    assert_eq!(runner.life(P1), life_before - 1);
+    // CR 704.3: with one marked damage the Doll survives (indestructible) and
+    // its trigger (issue #1342) makes the chosen player lose that much life.
+    assert_eq!(
+        runner.life(P1),
+        life_before - 1,
+        "the chosen player loses 1 life to the Doll's trigger"
+    );
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "play returns to priority after the activation resolves"
+    );
 }
 
-/// An untargeted `ParentTarget` recipient without `DamageSource::Target` does
-/// not mean "itself" and must not be redirected to the source.
+/// F1: the self-damage reads the source's live keywords. With Grafted
+/// Exoskeleton equipped ("Equipped creature ... has infect"), the Doll's tap
+/// ability gives it one -1/-1 counter (CR 702.90c) and marks NO damage.
 #[test]
-fn untargeted_parent_target_without_target_source_does_not_damage_the_source() {
-    let mut scenario = GameScenario::new();
-    let source = scenario.add_creature(P0, "Source", 1, 3).id();
-    let mut runner = scenario.build();
-    let mut ability = stuffy_doll_tap_ability(source);
-    ability.effect = Effect::DealDamage {
-        amount: QuantityExpr::Fixed { value: 1 },
-        target: TargetFilter::ParentTarget,
-        damage_source: None,
-        excess: None,
+fn equipped_doll_tap_deals_infect_damage_to_itself() {
+    let (mut scenario, doll) = {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let doll = scenario
+            .add_creature_to_hand_from_oracle(P0, "Stuffy Doll", 0, 1, STUFFY_DOLL)
+            .with_mana_cost(cost(&[], 5))
+            .id();
+        let exoskeleton = scenario
+            .add_artifact_from_oracle(P0, "Grafted Exoskeleton", GRAFTED_EXOSKELETON)
+            .with_mana_cost(cost(&[], 4))
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        (scenario, (doll, exoskeleton))
     };
+    let (doll, exoskeleton) = doll;
+    scenario.with_mana_pool(
+        P0,
+        [mana(5, ManaType::Colorless), mana(2, ManaType::Colorless)].concat(),
+    );
+    let mut runner = scenario.build();
 
+    runner.cast(doll).commit();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. }),
+        "the entering Doll must ask for a player, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseOption {
+            choice: P1.0.to_string(),
+        })
+        .expect("choose a player");
+    // CR 702.6a: equip is an activated ability announced at priority.
+    runner
+        .act(GameAction::Equip {
+            equipment_id: exoskeleton,
+            target_id: doll,
+        })
+        .expect("announce equip");
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(
+        runner.state().objects[&exoskeleton].attached_to,
+        Some(engine::game::game_object::AttachTarget::Object(doll)),
+        "the Exoskeleton must be attached before the activation"
+    );
     let mut events = Vec::new();
-    deal_damage::resolve(runner.state_mut(), &ability, &mut events).expect("damage resolves");
+    start_next_turn(runner.state_mut(), &mut events);
+    start_next_turn(runner.state_mut(), &mut events);
 
-    assert_eq!(runner.state().objects[&source].damage_marked, 0);
-    assert!(!events
-        .iter()
-        .any(|event| matches!(event, GameEvent::DamageDealt { .. })));
+    runner.activate(doll, 0).resolve();
+
+    // CR 702.90c: the infect damage reaches the Doll as a -1/-1 counter, not
+    // as marked damage.
+    let counters = runner.state().objects[&doll]
+        .counters
+        .get(&CounterType::Minus1Minus1)
+        .copied()
+        .unwrap_or(0);
+    assert_eq!(counters, 1, "one -1/-1 counter from infect damage");
+    assert_eq!(
+        runner.state().objects[&doll].damage_marked,
+        0,
+        "infect damage is not marked on the creature"
+    );
+}
+
+/// F2: a permanent that phased out after the activation was announced takes no
+/// damage (CR 702.26b). Slip Out the Back resolves above the activation; the
+/// Doll phases out; the tap ability then resolves dealing nothing, and play
+/// returns to priority.
+#[test]
+fn phased_out_doll_takes_no_self_damage() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let doll = scenario
+        .add_creature_to_hand_from_oracle(P0, "Stuffy Doll", 0, 1, STUFFY_DOLL)
+        .with_mana_cost(cost(&[], 5))
+        .id();
+    let slip_out = spell(
+        &mut scenario,
+        P1,
+        "Slip Out the Back",
+        SLIP_OUT_THE_BACK,
+        cost(&[ManaCostShard::Blue], 0),
+    );
+    scenario.with_mana_pool(P0, mana(5, ManaType::Colorless));
+    scenario.with_mana_pool(P1, mana(1, ManaType::Blue));
+    let mut runner = scenario.build();
+
+    runner.cast(doll).commit();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. }),
+        "the entering Doll must ask for a player, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseOption {
+            choice: P1.0.to_string(),
+        })
+        .expect("choose a player");
+    let mut events = Vec::new();
+    start_next_turn(runner.state_mut(), &mut events);
+    start_next_turn(runner.state_mut(), &mut events);
+
+    // P0 activates the tap ability; P1 responds with Slip Out the Back.
+    // CR 117.3c: the announcing player receives priority again, so P0 passes
+    // first to give P1 the window to respond.
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: doll,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce the tap ability");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    runner.cast(slip_out).target_objects(&[doll]).commit();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    // CR 702.26a: the Doll phased out above the activation.
+    assert!(
+        runner.state().objects[&doll].is_phased_out(),
+        "the Doll must be phased out before the activation resolves"
+    );
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    let resolved = runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert!(
+        !resolved.events.iter().any(|event| matches!(
+            event,
+            GameEvent::DamageDealt { target, .. }
+                if *target == engine::types::ability::TargetRef::Object(doll)
+        )),
+        "a phased-out permanent takes no damage from the resolving activation"
+    );
+    assert_eq!(
+        runner.state().objects[&doll].damage_marked,
+        0,
+        "no damage is marked on the phased-out Doll"
+    );
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "play is back at priority after the activation resolves as a no-op"
+    );
+}
+
+/// Reach guard for the phased-out path: without the response the activation
+/// still marks its damage (the fix did not silence the ability).
+#[test]
+fn unphased_doll_still_marks_its_self_damage() {
+    let (mut runner, doll) = cast_and_choose_player(P1);
+
+    runner.activate(doll, 0).resolve();
+
+    assert_eq!(
+        runner.state().objects[&doll].damage_marked,
+        1,
+        "the plain Doll still takes its 1 damage"
+    );
 }

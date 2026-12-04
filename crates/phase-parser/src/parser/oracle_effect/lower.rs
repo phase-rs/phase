@@ -11839,23 +11839,55 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
             if let Some(qty) = qty {
                 // Route based on target phrase
                 if target_phrase == "itself" {
-                    // CR 608.2k: When the recipient is "itself", an anaphoric
-                    // "its <characteristic>" means that target's value. Only the
-                    // pronoun `Anaphoric` is rebound (across every per-object
-                    // characteristic) — an explicit possessive ("the sacrificed
-                    // creature's power", `CostPaidObject`) or a demonstrative
-                    // ("that creature's toughness", `Demonstrative`) keeps its
-                    // fixed referent.
+                    // Same subject discriminator as the fixed-amount "itself"
+                    // arm: a DECLARED object antecedent means "itself" names
+                    // that object (the clause's damage source, CR 120.1), so
+                    // the clause keeps the historical `ParentTarget` +
+                    // `DamageSource::Target` shape and the anaphoric amount is
+                    // rebound to the target — CR 608.2k: when the recipient is
+                    // "itself", an anaphoric "its <characteristic>" means that
+                    // target's value. Only the pronoun `Anaphoric` is rebound
+                    // (across every per-object characteristic) — an explicit
+                    // possessive ("the sacrificed creature's power",
+                    // `CostPaidObject`) or a demonstrative ("that creature's
+                    // toughness", `Demonstrative`) keeps its fixed referent.
+                    //
+                    // With no declared antecedent the subject is the ability's
+                    // own source, so the clause lowers to `SelfRef` with no
+                    // `DamageSource` (mirroring the fixed-amount arm): the
+                    // resolver's `None` path binds the recipient to the source
+                    // and reads its live characteristics. The anaphoric amount
+                    // stays `Anaphoric` — for a per-subject population ("each
+                    // creature deals damage to itself equal to its
+                    // toughness") the referent is each iterating creature, not
+                    // a single fixed scope, so no parse-time rebinding is
+                    // sound here.
+                    let declared_object_subject =
+                        ctx.object_pronoun_ref.as_ref().is_some_and(|antecedent| {
+                            !matches!(antecedent, TargetFilter::SelfRef)
+                                && !antecedent.is_player_scope()
+                        });
                     let mut qty = qty;
-                    super::rebind_anaphoric_object_scope(
-                        &mut qty,
-                        crate::types::ability::ObjectScope::Target,
-                    );
+                    if declared_object_subject {
+                        super::rebind_anaphoric_object_scope(
+                            &mut qty,
+                            crate::types::ability::ObjectScope::Target,
+                        );
+                        return Some((
+                            Effect::DealDamage {
+                                amount: qty,
+                                target: TargetFilter::ParentTarget,
+                                damage_source: Some(DamageSource::Target),
+                                excess: None,
+                            },
+                            "",
+                        ));
+                    }
                     return Some((
                         Effect::DealDamage {
                             amount: qty,
-                            target: TargetFilter::ParentTarget,
-                            damage_source: Some(DamageSource::Target),
+                            target: TargetFilter::SelfRef,
+                            damage_source: None,
                             excess: None,
                         },
                         "",
@@ -12196,18 +12228,47 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
         ));
     }
 
-    // CR 120.3: "itself" — the source creature is both damage source and recipient.
+    // CR 120.3 + CR 608.2k: "itself" — the source creature is both damage source
+    // and recipient. The recipient parses as `SelfRef` (the reflexive anaphor
+    // names the object the ability is on) with no `DamageSource`, so the
+    // resolver's `None` path reads the source's live characteristics — keywords
+    // granted after the ability was announced (an equipped infect grant) are
+    // honored, which a `DamageSource::Target` clause with no bound subject is
+    // not (its `DamageContext::fallback` clears every damage keyword).
+    //
+    // When the context carries a DECLARED object antecedent the subject is that
+    // object, not the ability's source: "itself" names it, and the clause keeps
+    // the historical `DamageSource::Target` shape with a `ParentTarget`
+    // recipient (CR 120.1: the declared object is the damage source; the
+    // recipient inherits the declared slot). Cut Propulsion's gated "it deals
+    // twice that much damage to itself instead" reaches this arm that way; a
+    // source-subject subject wrapper rebinds the `SelfRef` anaphor for
+    // chosen-subject clauses ("Target creature deals 6 damage to itself").
+    let declared_object_subject = ctx.object_pronoun_ref.as_ref().is_some_and(|antecedent| {
+        !matches!(antecedent, TargetFilter::SelfRef) && !antecedent.is_player_scope()
+    });
     let after_to_lower = after_to.to_lowercase();
     if after_to_lower == "itself"
         || tag::<_, _, OracleError<'_>>("itself ")
             .parse(after_to_lower.as_str())
             .is_ok()
     {
+        if declared_object_subject {
+            return Some((
+                Effect::DealDamage {
+                    amount,
+                    target: TargetFilter::ParentTarget,
+                    damage_source: Some(DamageSource::Target),
+                    excess: None,
+                },
+                "",
+            ));
+        }
         return Some((
             Effect::DealDamage {
                 amount,
-                target: TargetFilter::ParentTarget,
-                damage_source: Some(DamageSource::Target),
+                target: TargetFilter::SelfRef,
+                damage_source: None,
                 excess: None,
             },
             "",
