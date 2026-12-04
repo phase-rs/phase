@@ -739,14 +739,11 @@ pub(crate) fn settle_player_scope_sacrifice_after_departure(
             // pipeline, so the resumed batch's observers ("whenever a creature
             // dies", "whenever a player sacrifices") are collected here, through
             // the authority the answered sacrifice uses for its own batch.
-            if let Some(span) = resume.completed_batch {
-                if let Some(outcome) = batch_or_drain_observer_triggers(
-                    state,
-                    events,
-                    base + span.start,
-                    base + span.end,
-                    false,
-                ) {
+            if matches!(
+                resume,
+                super::engine_replacement::PausedPlayerScopeSacrificeResume::Completed { .. }
+            ) {
+                if let Some(outcome) = finish_sacrifice_answer(state, events, base) {
                     // No reducer adopts a departure's wait; adopt it here.
                     adopt_departure_choice_outcome(state, events, outcome, base);
                 }
@@ -757,7 +754,7 @@ pub(crate) fn settle_player_scope_sacrifice_after_departure(
                         super::triggers::collect_unclaimed_triggers_into_deferred(
                             state,
                             &events[..tail_end],
-                            base + span.end,
+                            base,
                             None,
                         );
                     } else {
@@ -765,7 +762,7 @@ pub(crate) fn settle_player_scope_sacrifice_after_departure(
                     }
                 }
             }
-            // `resume.next_wait` is deliberately not adopted: it is a clone of
+            // The resume's wait is deliberately not adopted: it is a clone of
             // `state.waiting_for` taken inside the helper, and the boundary and
             // collection above may since have replaced that wait.
             Ok(DepartureSettlement::Settled)
@@ -2181,6 +2178,17 @@ fn batch_or_drain_observer_triggers(
     Some(ResolutionChoiceOutcome::WaitingForWithInlineTriggers(
         state.waiting_for.clone(),
     ))
+}
+
+/// CR 603.2 + CR 608.2c: the sacrifice already claimed its ordinary events.
+/// A continuation may prepend or re-park output, so only its typed action
+/// occurrences are collected here, irrespective of the old move positions.
+fn finish_sacrifice_answer(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    start: usize,
+) -> Option<ResolutionChoiceOutcome> {
+    batch_or_drain_observer_triggers(state, events, start, start, false)
 }
 
 /// CR 603.2 + CR 603.3b + CR 701.23: after a search tutor's put/shuffle
@@ -5697,6 +5705,7 @@ pub(super) fn handle_resolution_choice(
                 candidates,
                 ability,
                 purpose,
+                ..
             },
             GameAction::ChooseZoneOpponentChooser { opponent },
         ) => {
@@ -7390,6 +7399,8 @@ pub(super) fn handle_resolution_choice(
                     "A zone-choice card may be selected only once".to_string(),
                 ));
             }
+            effects::choose_from_zone::validate_public_answer(state, player, &chosen)
+                .map_err(|error| EngineError::InvalidAction(format!("{error:?}")))?;
             // CR 608.2d: a resolution-time object choice is validated against the
             // objects eligible now, not only the candidates stored when the
             // prompt was raised (a player can't choose an illegal option).
@@ -7476,7 +7487,9 @@ pub(super) fn handle_resolution_choice(
                     .map(|frame| frame.ability.as_ref().clone())
                     .expect("the active per-player frame was just read");
                 effects::choose_from_zone::drain_active_per_player_zone_choice(
-                    state, &chosen, events,
+                    state,
+                    Some((player, &chosen)),
+                    events,
                 );
                 // Only after every player has been chosen for (the drain leaves
                 // no pending iteration and is no longer waiting on a choice)
@@ -8647,6 +8660,12 @@ pub(super) fn handle_resolution_choice(
                             events_after_sacrifice,
                             sacrificed_count,
                         } => {
+                            super::triggers::collect_sacrifice_answer_observers(
+                                state,
+                                events,
+                                source_id,
+                                events_before_sacrifice..events_after_sacrifice,
+                            );
                             effects::stamp_active_player_action_completion(
                                 state,
                                 source_id,
@@ -8665,13 +8684,7 @@ pub(super) fn handle_resolution_choice(
                             }
                             set_priority(state, player);
                             resume_with_error_propagation(state, events)?;
-                            if let Some(outcome) = batch_or_drain_observer_triggers(
-                                state,
-                                events,
-                                events_before_sacrifice,
-                                events_after_sacrifice,
-                                false,
-                            ) {
+                            if let Some(outcome) = finish_sacrifice_answer(state, events, 0) {
                                 return Ok(outcome);
                             }
                             return Ok(ResolutionChoiceOutcome::WaitingFor(
@@ -8997,6 +9010,12 @@ pub(super) fn handle_resolution_choice(
                             events_after_sacrifice,
                             sacrificed_count,
                         } => {
+                            super::triggers::collect_sacrifice_answer_observers(
+                                state,
+                                events,
+                                source_id,
+                                events_before_sacrifice..events_after_sacrifice,
+                            );
                             effects::stamp_active_player_action_completion(
                                 state,
                                 source_id,
@@ -9021,13 +9040,7 @@ pub(super) fn handle_resolution_choice(
                             // ladder changes (issue #5925).
                             set_priority(state, player);
                             resume_with_error_propagation(state, events)?;
-                            if let Some(outcome) = batch_or_drain_observer_triggers(
-                                state,
-                                events,
-                                events_before_sacrifice,
-                                events_after_sacrifice,
-                                false,
-                            ) {
+                            if let Some(outcome) = finish_sacrifice_answer(state, events, 0) {
                                 return Ok(outcome);
                             }
                             return Ok(ResolutionChoiceOutcome::WaitingFor(
@@ -13418,6 +13431,11 @@ pub(crate) fn run_batch_completion(
             crate::game::meld::finish_deferred_meld_resolution(state, source_id, events);
             crate::game::zone_pipeline::BatchMoveResult::Done
         }
+        BatchCompletion::CounterDelivery {
+            victims,
+            population,
+            ..
+        } => effects::counter::resume_counter_delivery(state, victims, *population, events),
         BatchCompletion::DestroyPopulationSettled {
             ability,
             settled_destroyed,
@@ -13904,6 +13922,7 @@ mod tests {
             state.park_ability_continuation(pending);
             events.push(GameEvent::StackResolved {
                 object_id: ObjectId(999),
+                outcome: crate::types::events::StackResolutionOutcome::Resolved,
             });
 
             let mut expected_wait = state.waiting_for.clone();

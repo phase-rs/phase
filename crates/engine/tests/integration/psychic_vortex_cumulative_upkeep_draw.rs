@@ -187,6 +187,39 @@ fn advance_through_upkeep(runner: &mut GameRunner) {
     runner.advance_until_stack_empty();
 }
 
+fn offer_upkeep_payment(runner: &mut GameRunner, vortex: ObjectId) -> (ObjectId, Vec<GameEvent>) {
+    let mut offered = runner.advance_to_phase_collecting_events(Phase::Upkeep);
+    let trigger = runner
+        .state()
+        .stack
+        .back()
+        .expect("the cumulative upkeep fired");
+    assert_eq!(trigger.source_id, vortex);
+    let entry = trigger.id;
+    for _ in 0..runner.state().players.len() {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        offered.extend(runner.act(GameAction::PassPriority).unwrap().events);
+    }
+    (entry, offered)
+}
+
+fn terminal_outcomes(
+    events: &[GameEvent],
+    entry: ObjectId,
+) -> Vec<engine::types::events::StackResolutionOutcome> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } if *object_id == entry => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Reach guard: the upkeep is waiting on P0's unless payment; returns the offered cost so a test can compare it
 /// after its behavioural rows.
 fn unless_prompt_cost(runner: &GameRunner) -> AbilityCost {
@@ -1907,13 +1940,42 @@ fn a_parked_repeated_payment_survives_a_checked_restore() {
             .add_creature_to_graveyard(P0, "Stinkweed Imp", 1, 2)
             .from_oracle_text(STINKWEED_IMP_ORACLE);
     });
-    advance_through_upkeep(&mut runner);
-    runner
+    let (entry, offered) = offer_upkeep_payment(&mut runner, vortex);
+    let reports = |events: &[GameEvent]| terminal_outcomes(events, entry);
+    assert_draw_cost_prompt(&runner, AGE as usize, 1);
+    let mut before_completion = reports(&offered);
+    let pay = runner
         .act(GameAction::PayUnlessCost { pay: true })
         .expect("choosing the draw cost is legal");
+    before_completion.extend(reports(&pay.events));
     assert_parked_with_owed(&runner, AGE - 1, "the first instruction pauses");
     let saved = serde_json::to_string(&PersistedGameState::Raw(Box::new(runner.state().clone())))
         .expect("the parked payment serializes");
+    let canonical =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let owner = "/state/pending_cost_move_resume/CounterAdditionUnlessPayment/pending_effect/terminal_report/object_id";
+    assert_eq!(
+        canonical.pointer(owner),
+        Some(&serde_json::json!(entry)),
+        "the parked draw cost owns the specific retired upkeep trigger"
+    );
+    assert!(
+        serde_json::from_value::<PersistedGameState>(canonical.clone())
+            .unwrap()
+            .into_game_state()
+            .is_ok()
+    );
+    for invalid in [ObjectId(0), vortex] {
+        let mut corrupt = canonical.clone();
+        *corrupt.pointer_mut(owner).unwrap() = serde_json::json!(invalid);
+        let restored = serde_json::from_value::<PersistedGameState>(corrupt)
+            .ok()
+            .and_then(|saved| saved.into_game_state().ok());
+        assert!(
+            restored.is_none(),
+            "accepted invalid nested payment entry {invalid:?}"
+        );
+    }
     *runner.state_mut() = serde_json::from_str::<PersistedGameState>(&saved)
         .expect("the save decodes")
         .into_game_state()
@@ -1925,11 +1987,30 @@ fn a_parked_repeated_payment_survives_a_checked_restore() {
             AGE - instruction,
             "each restored instruction pauses",
         );
-        runner
+        let result = runner
             .act(GameAction::ChooseReplacement {
                 index: DECLINE_REPLACEMENT,
             })
             .expect("the restored choice is answerable");
+        if instruction < AGE {
+            before_completion.extend(reports(&result.events));
+        } else {
+            assert!(
+                before_completion.is_empty(),
+                "the repeated payment was still open"
+            );
+            assert!(upkeep_ability_resolved(&result.events, vortex));
+            let draw = result
+                .events
+                .iter()
+                .position(|event| matches!(event, GameEvent::CardDrawn { player_id: P0, .. }))
+                .unwrap();
+            assert!(reports(&result.events[..draw]).is_empty());
+            assert_eq!(
+                reports(&result.events[draw + 1..]),
+                [engine::types::events::StackResolutionOutcome::Resolved]
+            );
+        }
     }
     assert!(matches!(
         runner.state().waiting_for,
@@ -2464,26 +2545,34 @@ fn a_payment_at_a_work_slice_boundary_survives_a_checked_restore() {
         .expect("paying is never refused");
     assert_continuation_boundary(&mut runner, 2, "before the save");
 
-    let restore = |state: &GameState| {
+    let decode = |state: &GameState| {
         let saved = serde_json::to_string(&PersistedGameState::Raw(Box::new(state.clone())))
             .expect("the boundary serializes");
         serde_json::from_str::<PersistedGameState>(&saved)
-            .expect("the save decodes")
-            .into_game_state()
     };
     let mut forged = runner.state().clone();
     let WaitingFor::UnlessPayment { repeat, .. } = &mut forged.waiting_for else {
         panic!("reach guard: the continuation prompt is open");
     };
     *repeat = Some(1);
-    let refused = restore(&forged);
-    assert!(
-        refused.as_ref().is_err_and(|error| error
-            .to_string()
-            .contains("repeated payment parked under it")),
-        "a prompt that disagrees with its owner's cursor is refused: {:?}",
-        refused.as_ref().err()
-    );
+    match decode(&forged) {
+        // Changing only the prompt cursor breaks its match with the parked
+        // payment. The decoder can now see two owners of the same report.
+        Err(error) => assert_eq!(
+            error.to_string(),
+            "detached unless report has no unique retired ability"
+        ),
+        Ok(saved) => {
+            let refused = saved.into_game_state();
+            assert!(
+                refused.as_ref().is_err_and(|error| error
+                    .to_string()
+                    .contains("repeated payment parked under it")),
+                "a prompt that disagrees with its owner's cursor is refused: {:?}",
+                refused.as_ref().err()
+            );
+        }
+    }
 
     // The same unsupported draw (its drawer is not the controller) written to
     // the prompt and to the owner agrees with itself, and is refused for what
@@ -2505,7 +2594,9 @@ fn a_payment_at_a_work_slice_boundary_survives_a_checked_restore() {
         panic!("reach guard: the payment is parked");
     };
     *cost = unsupported_draw;
-    let refused = restore(&forged);
+    let refused = decode(&forged)
+        .expect("the matching prompt and owner decode")
+        .into_game_state();
     assert!(
         refused.as_ref().is_err_and(|error| error
             .to_string()
@@ -2514,7 +2605,10 @@ fn a_payment_at_a_work_slice_boundary_survives_a_checked_restore() {
         refused.as_ref().err()
     );
 
-    *runner.state_mut() = restore(runner.state()).expect("the boundary restores");
+    *runner.state_mut() = decode(runner.state())
+        .expect("the genuine boundary decodes")
+        .into_game_state()
+        .expect("the boundary restores");
     assert_continuation_boundary(&mut runner, 2, "after the restore");
     let result = runner
         .act(GameAction::PayUnlessCost { pay: true })
@@ -3087,7 +3181,8 @@ fn a_payer_departing_at_the_last_instructions_prompt_retires_the_payment() {
             OBSTINATE_FAMILIAR_ORACLE,
         );
     });
-    advance_through_upkeep(&mut runner);
+    let (entry, offer) = offer_upkeep_payment(&mut runner, vortex);
+    assert!(terminal_outcomes(&offer, entry).is_empty());
     assert_draw_cost_prompt(&runner, 1, 1);
     runner
         .act(GameAction::PayUnlessCost { pay: true })
@@ -3100,6 +3195,10 @@ fn a_payer_departing_at_the_last_instructions_prompt_retires_the_payment() {
     );
 
     let departure = concede_with_events(&mut runner, P0);
+    assert!(
+        terminal_outcomes(&departure, entry).is_empty(),
+        "the abandoned payment did not complete"
+    );
     assert!(
         !departure
             .iter()
@@ -3149,7 +3248,8 @@ fn a_departing_substitute_chooser_leaves_the_surviving_payer_to_finish_the_payme
         keep_psychosis_crawler_alive(scenario);
         crawler
     });
-    advance_through_upkeep(&mut runner);
+    let (entry, offer) = offer_upkeep_payment(&mut runner, vortex);
+    assert!(terminal_outcomes(&offer, entry).is_empty());
     assert_draw_cost_prompt(&runner, 2, 1);
     let before = ZoneSizes::of(&runner, P0);
     runner
@@ -3170,6 +3270,10 @@ fn a_departing_substitute_chooser_leaves_the_surviving_payer_to_finish_the_payme
     );
 
     let departure = concede_with_events(&mut runner, P1);
+    assert_eq!(
+        terminal_outcomes(&departure, entry),
+        [engine::types::events::StackResolutionOutcome::Resolved]
+    );
     let drawn_by = |player: PlayerId| {
         departure
             .iter()

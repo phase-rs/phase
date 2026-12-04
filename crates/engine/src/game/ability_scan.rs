@@ -402,6 +402,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         targets: _,                // concrete announced target refs (already resolved)
         declares_chosen_group: _,  // definition-local target identity, no live read
         reads_chosen_group: _,     // bound targets above carry the concrete values
+        linked_exile_role: _,      // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect carries its own writes
         reads_return_result,       // instruction-local result is a dynamic read
         source_id: _,              // object id
@@ -5441,6 +5442,9 @@ fn scan_trigger_definition(
         damage_kind: _,
         secondary: _,
         spell_cast_origin: _,
+        // CR 607.2a: compares the trigger occurrence with provenance already
+        // captured on the event. It does not read the live linked pile.
+        play_origin_qualifier: _,
         description: _,
         counter_filter: _,
         saga_chapter: _,
@@ -7766,6 +7770,7 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
         target_prompt: _,
         declares_chosen_group: _,  // definition-local target identity
         reads_chosen_group: _,     // effect and target metadata are scanned above
+        linked_exile_role: _,      // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect carries its own writes
         reads_return_result,       // instruction-local result is a dynamic read
         activation_restrictions: _,
@@ -8032,7 +8037,7 @@ pub(crate) fn quantity_ref_references_projected_resource(qty: &QuantityRef) -> b
 
 fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
     match cost {
-        AbilityCost::ManaDynamic { quantity } => scan_quantity_expr(quantity, mode),
+        AbilityCost::ManaDynamic { quantity, .. } => scan_quantity_expr(quantity, mode),
         AbilityCost::PayLife { amount } => scan_quantity_expr(amount, mode),
         AbilityCost::PayEnergy { amount } => scan_quantity_expr(amount, mode),
         AbilityCost::PaySpeed { amount } => scan_quantity_expr(amount, mode),
@@ -15469,6 +15474,7 @@ mod tests {
         let def = TriggerDefinition {
             unless_pay: Some(UnlessPayModifier {
                 cost: AbilityCost::ManaDynamic {
+                    printed: None,
                     quantity: object_count(),
                 },
                 // Read-free payer, so this row isolates the `cost` sub-surface.

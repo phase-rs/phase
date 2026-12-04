@@ -1076,6 +1076,31 @@ pub enum LossReason {
     OpponentWon,
 }
 
+/// Public terminal classification; each producer owns its rule-specific reason.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StackResolutionOutcome {
+    /// CR 608.2n + CR 608.2p: instructions and removal have completed.
+    #[default]
+    Resolved,
+    /// CR 608.2b: all announced targets were illegal at resolution start.
+    AllTargetsIllegal,
+    /// CR 603.4: the intervening-if recheck removed the ability without resolving.
+    InterveningIfFalse,
+    /// CR 603.3d: a required legal target was unavailable during placement.
+    NoLegalTarget,
+    /// CR 701.6a: the spell or ability was countered and removed from the stack.
+    Countered,
+}
+
+impl StackResolutionOutcome {
+    pub fn counts_as_resolution_attempt(self) -> bool {
+        match self {
+            Self::Resolved | Self::AllTargetsIllegal | Self::InterveningIfFalse => true,
+            Self::NoLegalTarget | Self::Countered => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum GameEvent {
@@ -1269,11 +1294,11 @@ pub enum GameEvent {
         /// gain and `-i32::MAX` for a loss, and the per-turn gained/lost
         /// counters carry the whole amount.
         amount: i32,
-        /// CR 119.1 + CR 119.3: the player's own life total once this change has
-        /// been applied. Emitted so a presentation layer animating a run of life
-        /// changes can show each intermediate total without re-deriving it by
-        /// summing `amount`s — summing cannot reproduce the real sequence once a
-        /// replacement effect alters an amount mid-run.
+        /// CR 119.3 + CR 810.9a: displayed life after this settled change:
+        /// shared-side total for a pooled seat, otherwise individual life.
+        /// Each event carries its intermediate reading, not the final snapshot.
+        /// `player_id` and `amount` still identify the individual gain or loss.
+        /// Missing on older events; clients retain their snapshot fallback.
         #[serde(default, skip_serializing_if = "LifeTotalReading::is_unreported")]
         new_total: LifeTotalReading,
     },
@@ -1507,6 +1532,9 @@ pub enum GameEvent {
     },
     StackResolved {
         object_id: ObjectId,
+        /// Legacy absence decodes lossily as Resolved, not as evidence of success.
+        #[serde(default)]
+        outcome: StackResolutionOutcome,
     },
     Discarded {
         player_id: PlayerId,
@@ -2566,6 +2594,35 @@ mod tests {
         let json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["type"], "TurnStarted");
         assert_eq!(json["data"]["turn_number"], 1);
+    }
+
+    #[test]
+    fn stack_resolution_outcome_codec() {
+        for outcome in [
+            StackResolutionOutcome::Resolved,
+            StackResolutionOutcome::AllTargetsIllegal,
+            StackResolutionOutcome::InterveningIfFalse,
+            StackResolutionOutcome::NoLegalTarget,
+            StackResolutionOutcome::Countered,
+        ] {
+            let event = GameEvent::StackResolved {
+                object_id: ObjectId(7),
+                outcome,
+            };
+            let value = serde_json::to_value(&event).unwrap();
+            assert_eq!(serde_json::from_value::<GameEvent>(value).unwrap(), event);
+        }
+        let legacy = serde_json::json!({"type": "StackResolved", "data": {"object_id": 7}});
+        assert_eq!(
+            serde_json::from_value::<GameEvent>(legacy.clone()).unwrap(),
+            GameEvent::StackResolved {
+                object_id: ObjectId(7),
+                outcome: StackResolutionOutcome::Resolved
+            }
+        );
+        let mut unknown = legacy;
+        unknown["data"]["outcome"] = serde_json::json!("Unknown");
+        assert!(serde_json::from_value::<GameEvent>(unknown).is_err());
     }
 
     #[test]

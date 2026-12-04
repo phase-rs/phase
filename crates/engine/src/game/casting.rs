@@ -990,6 +990,9 @@ pub struct PriorityCastProbe {
     /// castability pass walks each route once and every spell only tests its
     /// own cost against the routes found so far.
     filter_land_routes: RefCell<FilterLandRouteCache>,
+    // These answers depend only on this probe's immutable state and caster.
+    spell_target_verdicts: RefCell<HashMap<ObjectId, bool>>,
+    choosable_spell_modes: RefCell<HashMap<ObjectId, Option<Vec<usize>>>>,
 }
 
 /// Incremental memo behind [`PriorityCastProbe::any_filter_land_route`]: a
@@ -1031,6 +1034,8 @@ impl PriorityCastProbe {
             state: flushed,
             source_cache,
             filter_land_routes: RefCell::default(),
+            spell_target_verdicts: RefCell::default(),
+            choosable_spell_modes: RefCell::default(),
         }
     }
 
@@ -1523,6 +1528,7 @@ pub(crate) fn is_blocked_by_cant_play_lands(
             && match land_filter {
                 Some(filter) => {
                     let ctx = super::filter::FilterContext {
+                        threshold_binding: crate::game::filter::ThresholdBinding::Candidate,
                         source_id: *source,
                         source_controller,
                         ability: None,
@@ -10245,8 +10251,13 @@ fn hand_alternative_cost_keyword_candidates(
         .keywords
         .iter()
         .any(|k| matches!(k, crate::types::keywords::Keyword::Mutate(_)))
-        && !targeting::find_legal_targets(state, &mutate_target_filter(), player, object_id)
-            .is_empty()
+        && !targeting::find_legal_targets(
+            state,
+            &mutate_target_filter(obj.owner),
+            player,
+            object_id,
+        )
+        .is_empty()
     {
         out.push(CastingVariant::Mutate);
     }
@@ -10408,6 +10419,22 @@ fn casting_candidates(
             .casting_permissions
             .iter()
             .any(|p| matches!(p, CastingPermission::ExileWithAltCost { .. }));
+        // CR 702.140a + CR 118.9a: mutate can use a normal-cost exile
+        // permission, but cannot combine with a permission's alternative cost.
+        if obj
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Mutate(_)))
+            && has_exile_cast_permission(
+                state,
+                obj,
+                player,
+                state.turn_number,
+                Some(CastingVariant::Mutate),
+            )
+        {
+            candidates.push(CastingVariant::Mutate);
+        }
         // CR 702.37c / CR 702.168b + CR 708.4: the face-down cast is a
         // candidate from exile exactly when it is a candidate from hand —
         // effective keyword present and the FaceDown prepare admitted
@@ -16355,6 +16382,166 @@ fn project_spell_on_stack(
 mod spell_pt_projection_tests {
     use super::*;
     use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::types::{mana::ManaUnit, phase::Phase};
+
+    #[test]
+    fn targetless_ponder_castability_does_not_project_spell() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let ponder = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Ponder",
+                false,
+                "Look at the top three cards of your library, then put them back in any order. You may shuffle.\nDraw a card.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 0,
+            })
+            .id();
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+        );
+        let runner = scenario.build();
+
+        assert!(combined_spell_ability_def(&runner.state().objects[&ponder]).is_some());
+        SPELL_COST_PROJECTIONS.with(|count| count.set(0));
+        assert!(can_cast_object_now(runner.state(), P0, ponder));
+        assert_eq!(SPELL_COST_PROJECTIONS.with(std::cell::Cell::get), 0);
+    }
+
+    #[test]
+    fn targetless_modal_castability_does_not_project_spell() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::mana::ManaColor;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let spell = scenario.add_real_card(P0, "You See a Pair of Goblins", Zone::Hand, db);
+        for _ in 0..3 {
+            scenario.add_basic_land(P0, ManaColor::Red);
+        }
+        let runner = scenario.build();
+        let obj = &runner.state().objects[&spell];
+        assert_eq!(
+            obj.modal.as_ref().expect("printed modal spell").mode_count,
+            2
+        );
+
+        SPELL_COST_PROJECTIONS.with(|count| count.set(0));
+        assert!(can_cast_object_now(runner.state(), P0, spell));
+        assert_eq!(SPELL_COST_PROJECTIONS.with(std::cell::Cell::get), 0);
+    }
+
+    #[test]
+    fn targeted_castability_projects_only_with_a_zone_dependency() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::mana::ManaColor;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+        let tangletrap = scenario.add_real_card(P0, "Tangletrap", Zone::Hand, db);
+        scenario.add_real_card(P1, "Serra Angel", Zone::Battlefield, db);
+        scenario.add_basic_land(P0, ManaColor::Red);
+        scenario.add_basic_land(P0, ManaColor::Green);
+        scenario.add_basic_land(P0, ManaColor::Green);
+        let runner = scenario.build();
+        let probe = PriorityCastProbe::new(runner.state(), P0);
+
+        SPELL_COST_PROJECTIONS.with(|count| count.set(0));
+        assert!(can_cast_object_now_with_probe(
+            probe.state(),
+            P0,
+            bolt,
+            Some(&probe)
+        ));
+        assert_eq!(SPELL_COST_PROJECTIONS.with(std::cell::Cell::get), 0);
+        assert!(can_cast_object_now_with_probe(
+            probe.state(),
+            P0,
+            tangletrap,
+            Some(&probe)
+        ));
+        assert_eq!(
+            castable_spell_modes_with_probe(probe.state(), tangletrap, P0, Some(&probe)),
+            Some(vec![0])
+        );
+        assert_eq!(SPELL_COST_PROJECTIONS.with(std::cell::Cell::get), 0);
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let dralnu = scenario.add_real_card(P0, "Dralnu, Lich Lord", Zone::Battlefield, db);
+        let cut_down = scenario.add_real_card(P0, "Cut Down", Zone::Library, db);
+        let aura = scenario.add_real_card(P1, "Disturbing Conversion", Zone::Hand, db);
+        scenario.add_basic_land(P1, ManaColor::Blue);
+        scenario.add_basic_land(P1, ManaColor::Blue);
+        scenario.add_basic_land(P0, ManaColor::Black);
+        let mut runner = scenario.build();
+        runner.act(GameAction::PassPriority).expect("pass to P1");
+        runner
+            .cast(aura)
+            .target_object(dralnu)
+            .resolve()
+            .assert_power_toughness(dralnu, 2, 3);
+        assert_eq!(runner.state().objects[&cut_down].zone, Zone::Graveyard);
+
+        SPELL_COST_PROJECTIONS.with(|count| count.set(0));
+        assert!(!spell_has_legal_targets_with_probe(
+            runner.state(),
+            cut_down,
+            P0,
+            None
+        ));
+        assert_eq!(SPELL_COST_PROJECTIONS.with(std::cell::Cell::get), 1);
+    }
+
+    #[test]
+    fn priority_cast_probe_reuses_target_and_mode_projections() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::mana::ManaColor;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+        let tangletrap = scenario.add_real_card(P0, "Tangletrap", Zone::Hand, db);
+        scenario.add_real_card(P1, "Serra Angel", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Maro", Zone::Battlefield, db);
+        scenario.add_basic_land(P0, ManaColor::Red);
+        scenario.add_basic_land(P0, ManaColor::Green);
+        let runner = scenario.build();
+        let probe = PriorityCastProbe::new(runner.state(), P0);
+        let state = probe.state();
+        assert!(state.objects[&tangletrap].modal.is_some());
+
+        for spell in [bolt, tangletrap] {
+            SPELL_COST_PROJECTIONS.with(|count| count.set(0));
+            for _ in 0..2 {
+                assert!(can_cast_object_now_with_probe(
+                    state,
+                    P0,
+                    spell,
+                    Some(&probe)
+                ));
+            }
+            assert_eq!(
+                SPELL_COST_PROJECTIONS.with(std::cell::Cell::get),
+                1,
+                "one projection for {}",
+                state.objects[&spell].name
+            );
+        }
+        assert_eq!(
+            castable_spell_modes_with_probe(state, tangletrap, P0, Some(&probe)),
+            Some(vec![0])
+        );
+        assert_eq!(SPELL_COST_PROJECTIONS.with(std::cell::Cell::get), 1);
+    }
 
     #[test]
     fn cost_snapshot_only_projects_when_a_matching_reducer_reads_spell_pt() {
@@ -18557,15 +18744,10 @@ pub(crate) fn revert_bestow_aura_form(obj: &mut crate::game::game_object::GameOb
     obj.restore_token_art_baseline();
 }
 
-/// CR 702.140a + CR 108.3 (B1): The mutate spell's target — "a non-Human creature
-/// with the same owner as this spell." For a cast spell the owner is the caster,
-/// so this is a non-Human creature the caster owns. Built from existing typed
-/// primitives (no new `FilterProp`/variant): `Creature`, `Non(Subtype("Human"))`,
-/// and `Owned { controller: You }`. Single authority used by both the cast-offer
-/// gate and the target-attachment branch in `continue_with_prepared`. Also reused
-/// by the CR 608.2b resolution-time re-validation in `stack::resolve_top` so the
-/// cast-time and resolution-time legality predicates cannot drift.
-pub(crate) fn mutate_target_filter() -> TargetFilter {
+/// CR 702.140a: mutate targets a non-Human creature with the spell's owner.
+/// The caster/controller can differ from that owner; protection remains
+/// controller-relative in the targeting authority.
+pub(crate) fn mutate_target_filter(owner: PlayerId) -> TargetFilter {
     use crate::types::ability::{ControllerRef, FilterProp, TypeFilter, TypedFilter};
     TargetFilter::Typed(
         TypedFilter::creature()
@@ -18573,7 +18755,7 @@ pub(crate) fn mutate_target_filter() -> TargetFilter {
                 "Human".to_string(),
             ))))
             .properties(vec![FilterProp::Owned {
-                controller: ControllerRef::You,
+                controller: ControllerRef::SpecificPlayer { id: owner },
             }]),
     )
 }
@@ -21801,23 +21983,28 @@ fn continue_cast_after_face_choice(
     // Bestow opt-in flow: mutate is opt-in via `variant_override`, so a
     // fall-through proceeds as a normal creature cast.
     //
-    // Offered from the hand and from the command zone — CR 702.140a places no
-    // zone restriction, and a mutate creature that is also a commander (e.g.
-    // Otrimi, the Ever-Playful) is cast for its mutate cost straight from the
-    // command zone (CR 903.9 cast permission applies; commander tax is added by
-    // the normal cost pipeline).
+    // CR 702.140a + CR 118.9a: exile is also eligible when the existing zone
+    // authority admits mutate's independent alternative cost. An impulse
+    // permission such as Siphon Insight does not require the printed cost;
+    // a without-paying permission cannot be combined with mutate.
     //
-    // CR 702.140a + CR 108.3: "a non-Human creature with the same owner as this
-    // spell" == a non-Human creature the caster owns (for a cast spell the owner
-    // is the caster). B1: `TypeFilter::Non(Subtype("Human"))` +
-    // `FilterProp::Owned { controller: You }` — no new filter prop / variant.
+    // CR 702.140a: bind ownership to the spell, not the caster.
     if let Some(obj) = state.objects.get(&object_id) {
-        if matches!(obj.zone, Zone::Hand | Zone::Command) {
+        if matches!(obj.zone, Zone::Hand | Zone::Command)
+            || (obj.zone == Zone::Exile
+                && has_exile_cast_permission(
+                    state,
+                    obj,
+                    player,
+                    state.turn_number,
+                    Some(CastingVariant::Mutate),
+                ))
+        {
             if let Some(mutate_cost) = obj.keywords.iter().find_map(|k| match k {
                 crate::types::keywords::Keyword::Mutate(cost) => Some(cost.clone()),
                 _ => None,
             }) {
-                let mutate_target_filter = mutate_target_filter();
+                let mutate_target_filter = mutate_target_filter(obj.owner);
                 let has_legal_mutate_target =
                     !targeting::find_legal_targets(state, &mutate_target_filter, player, object_id)
                         .is_empty();
@@ -22347,6 +22534,16 @@ fn announce_spell_on_stack(
         obj.spell_announcement = Some(announcement);
     }
 
+    // CR 601.2a + CR 611.3a: the provisional stack entry changes the zone
+    // counts that continuous effects read before target selection.
+    if super::layers::static_layer_dependency_for_zone_transition(
+        state,
+        prepared.object_id,
+        prepared.origin_zone,
+        Zone::Stack,
+    ) {
+        super::layers::mark_layers_full(state);
+    }
     stack::push_to_stack(
         state,
         StackEntry {
@@ -22402,17 +22599,15 @@ pub(super) fn keyword_spell_target_slot(
         // CR 303.4a + CR 702.5a + CR 702.103b: the selected Aura form
         // (including Bestow) targets what its enchant ability can attach to.
         (filter, EffectKind::Attach)
-    } else if state
-        .objects
-        .get(&object_id)
-        .is_some_and(|obj| obj.mutate_form.is_some())
-    {
+    } else {
+        let obj = state
+            .objects
+            .get(&object_id)
+            .filter(|obj| obj.mutate_form.is_some())?;
         // CR 702.140a + CR 702.140c: Mutate targets a non-Human creature
         // with the same owner as the spell. It merges during resolution, not
         // via an effect, so its slot displays the neutral Choose intent.
-        (mutate_target_filter(), EffectKind::NoOp)
-    } else {
-        return None;
+        (mutate_target_filter(obj.owner), EffectKind::NoOp)
     };
     Some(TargetSelectionSlot {
         legal_targets: targeting::find_legal_targets(state, &filter, controller, object_id),
@@ -22484,11 +22679,10 @@ fn continue_with_prepared(
     // Build the resolved ability from the ability_def, or a placeholder for auras
     // with no spell-level ability (aura targeting is via the Enchant keyword).
     let mut resolved = if let Some(ref ability_def) = prepared.ability_def {
-        // CR 601.2c: The player announcing a spell with modes chooses the mode(s).
+        // CR 601.2b: The player announcing a spell with modes chooses the mode(s).
         if let Some(ref modal_choice) = prepared.modal {
             // CR 613.1: judge the mode selection on characteristics with every
-            // continuous effect applied — the state the castability verdict
-            // (`castable_spell_modes_in_flushed_state` via `with_flushed_cast_state`) read.
+            // continuous effect applied, as in the detached castability probe.
             super::layers::flush_layers(state);
             // CR 700.2a + CR 601.2e: a mode whose targets can't be chosen can't be
             // chosen; a spell whose minimum number of modes can't be met can't be
@@ -23342,7 +23536,21 @@ pub fn spell_has_legal_targets_with_probe(
     player: PlayerId,
     probe: Option<&PriorityCastProbe>,
 ) -> bool {
-    with_flushed_cast_state(state, player, probe, |flushed| {
+    if let Some(probe) = probe.filter(|probe| probe.player() == player && probe.is_for_state(state))
+    {
+        if state.objects.get(&object_id).is_some_and(|obj| {
+            obj.modal.is_some() && !obj.card_types.subtypes.iter().any(|s| s == "Aura")
+        }) {
+            return castable_spell_modes_with_probe(state, object_id, player, Some(probe))
+                .is_some();
+        }
+        return *probe
+            .spell_target_verdicts
+            .borrow_mut()
+            .entry(object_id)
+            .or_insert_with(|| spell_has_legal_targets_in_flushed_state(state, object_id, player));
+    }
+    with_flushed_cast_state(state, player, None, |flushed| {
         spell_has_legal_targets_in_flushed_state(flushed, object_id, player)
     })
 }
@@ -23399,12 +23607,13 @@ pub fn legal_target_slots_for_castable_spell_with_probe(
             probe.state(),
             player,
             object_id,
+            Some(probe),
         )
         .unwrap_or_default();
     }
     let mut simulated = state.clone();
     super::layers::flush_layers(&mut simulated);
-    legal_target_slots_for_castable_spell_in_flushed_state(&simulated, player, object_id)
+    legal_target_slots_for_castable_spell_in_flushed_state(&simulated, player, object_id, None)
         .unwrap_or_default()
 }
 
@@ -23437,6 +23646,7 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
+    probe: Option<&PriorityCastProbe>,
 ) -> Result<Vec<TargetSelectionSlot>, EngineError> {
     if let Some(obj) = state.objects.get(&object_id) {
         // CR 715.3 / CR 720.3 / CR 712.11b: Adventure, Omen, and modal DFC
@@ -23451,11 +23661,11 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
 
     // CR 601.2b: Alternative/additional cost choices are announced before
     // targets, so casts with multiple viable variants are target-ambiguous.
-    let choices = casting_variant_choice_set(state, player, object_id, None);
+    let choices = casting_variant_choice_set(state, player, object_id, probe);
     if choices.options.len() > 1 {
         return Ok(Vec::new());
     }
-    if !can_cast_object_now(state, player, object_id) {
+    if !can_cast_object_now_with_probe(state, player, object_id, probe) {
         return Ok(Vec::new());
     }
 
@@ -23502,8 +23712,36 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
         return Ok(Vec::new());
     };
 
+    let is_aura = obj.card_types.subtypes.iter().any(|s| s == "Aura");
+    let is_mutate = obj.mutate_form.is_some();
+    if !is_aura
+        && !is_mutate
+        && !spell_ability_may_declare_targets(&resolved)
+        && build_target_slots(state, &resolved).is_ok_and(|slots| slots.is_empty())
+    {
+        return Ok(Vec::new());
+    }
+
+    // CR 601.2a + CR 601.2c: Preview targets after the announced spell leaves its origin.
+    let projected;
+    let target_state = if spell_target_projection_needed(obj.zone) {
+        let Some((announced, _)) = project_spell_on_stack(
+            state,
+            player,
+            prepared.object_id,
+            Some(prepared.casting_variant),
+        ) else {
+            return Ok(Vec::new());
+        };
+        projected = announced;
+        &*projected
+    } else {
+        state
+    };
+    let obj = &target_state.objects[&prepared.object_id];
+
     // CR 303.4a: An Aura spell requires a target defined by its enchant ability.
-    if obj.card_types.subtypes.iter().any(|s| s == "Aura") {
+    if is_aura {
         return Ok(obj
             .keywords
             .iter()
@@ -23511,7 +23749,7 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
                 if let Keyword::Enchant(filter) = keyword {
                     Some(TargetSelectionSlot {
                         legal_targets: targeting::find_legal_targets(
-                            state,
+                            target_state,
                             filter,
                             player,
                             prepared.object_id,
@@ -23533,10 +23771,10 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
 
     // CR 702.140a: A mutating creature spell targets a non-Human creature with
     // the same owner as the spell.
-    if obj.mutate_form.is_some() {
+    if is_mutate {
         let legal = targeting::find_legal_targets(
-            state,
-            &mutate_target_filter(),
+            target_state,
+            &mutate_target_filter(obj.owner),
             player,
             prepared.object_id,
         );
@@ -23584,7 +23822,7 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
 
     // CR 601.2c: Once all earlier casting choices are known, enumerate the
     // targets the spell requires.
-    let mut target_slots = build_target_slots(state, &resolved)?;
+    let mut target_slots = build_target_slots(target_state, &resolved)?;
     if !target_slots.is_empty() {
         // CR 601.2b: Declare optional sacrifices before choosing targets.
         if casting_costs::effective_casualty_additional_cost(state, player, prepared.object_id)
@@ -23607,12 +23845,79 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
         }
     }
     super::ability_utils::cap_distribution_target_slots(
-        state,
+        target_state,
         &resolved,
         distribute.as_ref(),
         &mut target_slots,
     );
     Ok(target_slots)
+}
+
+// CR 601.2a + CR 401.5: An announced spell is already on the stack.
+// A library cast offer must retain the visible top card during target checks.
+fn spell_target_projection_needed(origin: Zone) -> bool {
+    !matches!(origin, Zone::Stack | Zone::Library)
+}
+
+fn spell_ability_may_declare_targets(ability: &ResolvedAbility) -> bool {
+    super::ability_utils::chain_has_multi_target_node(ability)
+        || super::ability_utils::chain_has_potential_target_sink(ability)
+}
+
+// CR 601.2a + CR 601.2b + CR 601.2c: Reuse the flushed view when announcement
+// preserves the answers to the mode and target queries.
+fn cast_offer_needs_target_projection(
+    state: &GameState,
+    obj: &GameObject,
+    player: PlayerId,
+    reads_transition: impl FnOnce() -> bool,
+) -> bool {
+    // Transient effects and targeting statics have their own condition and
+    // lifetime checks outside the continuous static layer dependency scan.
+    spell_target_projection_needed(obj.zone)
+        && (obj.controller != player
+            || obj.zone == Zone::Battlefield
+            || obj.face_down
+            || !state.transient_continuous_effects.is_empty()
+            || static_kind_present(state, StaticModeKind::CantBeTargeted)
+            || static_kind_present(state, StaticModeKind::IgnoreHexproof)
+            || super::layers::static_layer_dependency_for_zone_transition(
+                state,
+                obj.id,
+                obj.zone,
+                Zone::Stack,
+            )
+            || reads_transition())
+}
+
+fn spell_ability_targets_read_transition(
+    state: &GameState,
+    obj: &GameObject,
+    player: PlayerId,
+    definition: &AbilityDefinition,
+) -> bool {
+    // Slot specifications describe the current choice. Keep the projected
+    // path when announcement may change how slots, choosers, or constraints
+    // are constructed.
+    let mut node = Some(definition);
+    while let Some(definition) = node {
+        if definition.condition.is_some()
+            || definition.multi_target.is_some()
+            || definition.repeat_for.is_some()
+            || definition.player_scope.is_some()
+            || definition.target_chooser.is_some()
+            || !definition.target_constraints.is_empty()
+        {
+            return true;
+        }
+        node = definition.sub_ability.as_deref();
+    }
+    let ability = build_resolved_from_def(definition, obj.id, player);
+    super::ability_utils::target_slots_read_zone_transition(state, &ability, obj.zone)
+}
+
+fn spell_enchant_filter(obj: &GameObject) -> Option<&TargetFilter> {
+    super::keywords::enchant_restrictions(obj).next()
 }
 
 fn spell_has_legal_targets_in_flushed_state(
@@ -23624,26 +23929,61 @@ fn spell_has_legal_targets_in_flushed_state(
         return false;
     };
 
-    // Aura spells target via the Enchant keyword rather than the effect's target field.
     let is_aura = obj.card_types.subtypes.iter().any(|s| s == "Aura");
-    if is_aura {
-        let enchant_filter = obj.keywords.iter().find_map(|k| {
-            if let crate::types::keywords::Keyword::Enchant(filter) = k {
-                Some(filter.clone())
-            } else {
-                None
-            }
-        });
-        return enchant_filter.is_some_and(|filter| {
-            !targeting::find_legal_targets(state, &filter, player, obj.id).is_empty()
-        });
-    }
-
     // CR 700.2a + CR 601.2b-c: Modal spells are castable only when a legal
     // mode selection exists — enough modes with a legal targeting assignment
     // (or no targets) to meet the spell's minimum.
-    if obj.modal.is_some() {
-        return castable_spell_modes_in_flushed_state(state, obj.id, player).is_some();
+    if !is_aura && obj.modal.is_some() {
+        return projected_castable_spell_modes(state, obj.id, player).is_some();
+    }
+
+    if !is_aura && !obj.abilities.iter().any(|a| a.kind == AbilityKind::Spell) {
+        return true;
+    }
+
+    // CR 601.2c: A targetless spell needs no stack projection. A variable
+    // target count can produce zero slots in the origin zone and change
+    // after announcement, so still project those spells.
+    if !is_aura
+        && spell_target_projection_needed(obj.zone)
+        && combined_spell_ability_def(obj).is_some_and(|ability_def| {
+            let resolved = build_resolved_from_def(&ability_def, obj.id, player);
+            !super::ability_utils::chain_has_multi_target_node(&resolved)
+                && build_target_slots(state, &resolved).is_ok_and(|slots| slots.is_empty())
+        })
+    {
+        return true;
+    }
+
+    // CR 601.2a + CR 601.2c: Choose targets after the spell has left its
+    // origin zone, so continuous effects see the announced spell.
+    let needs_projection = cast_offer_needs_target_projection(state, obj, player, || {
+        if is_aura {
+            spell_enchant_filter(obj).is_some_and(|filter| {
+                targeting::target_filter_reads_cast_transition(filter, obj.zone)
+            })
+        } else {
+            combined_spell_ability_def(obj).is_some_and(|ability| {
+                spell_ability_targets_read_transition(state, obj, player, &ability)
+            })
+        }
+    });
+    let projected;
+    let (state, obj) = if !needs_projection {
+        (state, obj)
+    } else {
+        let Some((announced, _)) = project_spell_on_stack(state, player, object_id, None) else {
+            return false;
+        };
+        projected = announced;
+        (&*projected, &projected.objects[&object_id])
+    };
+
+    // Aura spells target via the Enchant keyword rather than the effect's target field.
+    if is_aura {
+        return spell_enchant_filter(obj).is_some_and(|filter| {
+            !targeting::find_legal_targets(state, filter, player, obj.id).is_empty()
+        });
     }
 
     // Only Spell-kind abilities contribute targets when casting.
@@ -23726,6 +24066,64 @@ pub(super) fn spell_mode_choice(
         mode_abilities,
         unavailable_modes,
     }
+}
+
+/// CR 601.2a + CR 700.2a: A cast offer reads mode legality after the proposed
+/// spell has left its origin zone, as the live mode prompt does.
+fn projected_castable_spell_modes(
+    state: &GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+) -> Option<Vec<usize>> {
+    let obj = state.objects.get(&object_id)?;
+    let modal = obj.modal.as_ref()?;
+    // CR 401.5: The next library card is still hidden during announcement.
+    // Keep the current top-card view, as in the non-modal target check.
+    if !spell_target_projection_needed(obj.zone) {
+        return castable_spell_modes_in_flushed_state(state, object_id, player);
+    }
+    // A fixed modal choice with no target declarations has the same legal
+    // choices in either zone. Constraints can read state or incarnation history.
+    if modal.constraints.is_empty()
+        && modal.dynamic_max_choices.is_none()
+        && super::ability_utils::modal_spell_mode_ability_refs(obj).all(|mode| {
+            let resolved = build_resolved_from_def(mode, object_id, player);
+            !spell_ability_may_declare_targets(&resolved)
+                && build_target_slots(state, &resolved).is_ok_and(|slots| slots.is_empty())
+        })
+    {
+        return castable_spell_modes_in_flushed_state(state, object_id, player);
+    }
+    if !cast_offer_needs_target_projection(state, obj, player, || {
+        !modal.constraints.is_empty()
+            || modal.dynamic_max_choices.is_some()
+            || super::ability_utils::modal_spell_mode_ability_refs(obj)
+                .any(|mode| spell_ability_targets_read_transition(state, obj, player, mode))
+    }) {
+        return castable_spell_modes_in_flushed_state(state, object_id, player);
+    }
+    let (projected, _) = project_spell_on_stack(state, player, object_id, None)?;
+    castable_spell_modes_in_flushed_state(&projected, object_id, player)
+}
+
+fn castable_spell_modes_with_probe(
+    state: &GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+    probe: Option<&PriorityCastProbe>,
+) -> Option<Vec<usize>> {
+    if let Some(probe) = probe.filter(|probe| probe.player() == player && probe.is_for_state(state))
+    {
+        return probe
+            .choosable_spell_modes
+            .borrow_mut()
+            .entry(object_id)
+            .or_insert_with(|| projected_castable_spell_modes(state, object_id, player))
+            .clone();
+    }
+    with_flushed_cast_state(state, player, None, |flushed| {
+        projected_castable_spell_modes(flushed, object_id, player)
+    })
 }
 
 /// CR 700.2a + CR 601.2b-c: The modes a modal spell could choose if it were
@@ -24815,9 +25213,8 @@ fn can_cast_prepared_now_with_probe(
     // manually during cost payment are counted as castable mana sources.
     if let Some(ref modal) = prepared.modal {
         if !modal.mode_costs.is_empty() {
-            let Some(choosable) = with_flushed_cast_state(state, player, probe, |flushed| {
-                castable_spell_modes_in_flushed_state(flushed, obj.id, player)
-            }) else {
+            let Some(choosable) = castable_spell_modes_with_probe(state, obj.id, player, probe)
+            else {
                 return false;
             };
             return choosable.iter().any(|&mode| {
@@ -29241,6 +29638,7 @@ fn apply_mana_spell_grants(
             // `SharesQuality` reference filter would have resolved via an object scan
             // only and could miss a registered-but-uninstantiated commander.
             let filter_ctx = crate::game::filter::FilterContext {
+                threshold_binding: crate::game::filter::ThresholdBinding::Candidate,
                 source_id: unit.source_id,
                 source_controller: Some(caster),
                 ability: None,
@@ -30222,6 +30620,156 @@ fn alternative_keyword_kind(tag: AbilityTag) -> Option<KeywordKind> {
 
 /// Every ability tag [`alternative_keyword_kind`] maps, for the inverse lookup.
 const ALTERNATIVE_KEYWORD_TAGS: [AbilityTag; 2] = [AbilityTag::Equip, AbilityTag::Cycling];
+
+/// CR 602.2b + CR 601.2f: project the selected activation's cost including
+/// text-defined amounts and target-independent modifiers, before payment.
+pub fn activation_cost_before_target_selection(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: usize,
+) -> Option<AbilityCost> {
+    let mut ability = activation_ability_definition(state, source_id, ability_index)?;
+    let cost = ability.cost.take()?;
+    let (prepared, _) =
+        prepare_activation_cost(state, &ability, player, source_id, ability_index, cost).ok()?;
+    ability.cost = Some(prepared);
+    apply_cost_reduction(state, &mut ability, player, source_id);
+    ability.cost
+}
+
+/// CR 607.3 + CR 107.3c: a linked variable sums the answers from its own
+/// supplier. No answer leaves the activation price undefined.
+fn prepare_activation_cost(
+    state: &GameState,
+    ability: &AbilityDefinition,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: usize,
+    mut base: AbilityCost,
+) -> Result<(AbilityCost, Option<u32>), EngineError> {
+    let mut defined_x = None;
+    substitute_defined_activation_x(&mut base, &mut |quantity| {
+        let source = state.objects.get(&source_id)?;
+        let reader = activation_linked_exile_reader(
+            source,
+            ability_index,
+            ability.linked_exile_role.as_ref()?,
+        )?;
+        let value = super::quantity::linked_activation_x(state, reader, quantity)?;
+        defined_x = Some(value);
+        Some(value)
+    })
+    .ok_or_else(|| {
+        EngineError::ActionNotAllowed("The activation's defined X has no payable value".into())
+    })?;
+    Ok((
+        activation_cost_with_alternative_keyword_costs(state, ability, player, source_id, base),
+        defined_x,
+    ))
+}
+
+/// CR 107.3c: substitute the defined number for each printed mana symbol
+/// before the ordinary activation-cost fold sees the cost.
+fn substitute_defined_activation_x(
+    cost: &mut AbilityCost,
+    price: &mut impl FnMut(&QuantityExpr) -> Option<u32>,
+) -> Option<()> {
+    match cost {
+        AbilityCost::ManaDynamic {
+            quantity,
+            printed: Some(printed),
+        } => {
+            if !casting_costs::cost_has_x(printed) {
+                return None;
+            }
+            printed.concretize_x(price(quantity)?);
+            *cost = AbilityCost::Mana {
+                cost: printed.clone(),
+            };
+        }
+        AbilityCost::Composite { costs } => {
+            for leg in costs {
+                substitute_defined_activation_x(leg, price)?;
+            }
+        }
+        AbilityCost::OneOf { .. } | AbilityCost::PerCounter { .. } => {
+            let mut has_definition = false;
+            cost.for_each_cost_node(&mut |leg| {
+                has_definition |= matches!(
+                    leg,
+                    AbilityCost::ManaDynamic {
+                        printed: Some(_),
+                        ..
+                    }
+                )
+            });
+            if has_definition {
+                return None;
+            }
+        }
+        AbilityCost::Mana { .. }
+        | AbilityCost::ManaDynamic { printed: None, .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::Sacrifice(_)
+        | AbilityCost::PayLife { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PayEnergy { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => {}
+    }
+    Some(())
+}
+
+fn build_activation_with_defined_x(
+    ability: &AbilityDefinition,
+    source_id: ObjectId,
+    player: PlayerId,
+    defined_x: Option<u32>,
+) -> ResolvedAbility {
+    let mut resolved = build_resolved_from_def(ability, source_id, player);
+    if let Some(x) = defined_x {
+        resolved.set_chosen_x_recursive(x);
+    }
+    resolved
+}
+
+fn activation_linked_exile_reader(
+    source: &GameObject,
+    ability_index: usize,
+    role: &crate::types::ability::LinkedExileRole,
+) -> Option<super::game_object::PairedExileSupplier> {
+    let crate::types::ability::LinkedExileRole::Reader { supplier } = role else {
+        return None;
+    };
+    source.bind_linked_exile_reader(
+        ObjectIncarnationRef::of(source.id, source.incarnation),
+        Some(source.activated_ability_provenance(ability_index)),
+        supplier,
+    )
+}
 
 /// CR 602.2b + CR 118.9: An active keyword-cost static adds an alternative
 /// activation-cost branch before the shared cost lock. Its condition is already
@@ -32406,14 +32954,20 @@ pub(crate) fn activation_verdict(
         )
         .map_or(ActivationVerdict::Illegal, |_| ActivationVerdict::Legal);
     }
+    let mut defined_x = None;
     if let Some(base_cost) = ability_def.cost.take() {
-        ability_def.cost = Some(activation_cost_with_alternative_keyword_costs(
+        let Ok((base, value)) = prepare_activation_cost(
             state,
             &ability_def,
             player,
             source_id,
+            ability_index,
             base_cost,
-        ));
+        ) else {
+            return ActivationVerdict::Illegal;
+        };
+        ability_def.cost = Some(base);
+        defined_x = value;
     }
     if !matches!(
         activation_structural_eligibility(state, player, source_id, &ability_def),
@@ -32515,6 +33069,7 @@ pub(crate) fn activation_verdict(
         player,
         source_id,
         ability_index,
+        defined_x,
         &life,
     );
     let affordability_cost = ability_def
@@ -32580,7 +33135,7 @@ pub(crate) fn activation_verdict(
         // collection sees `multi_target`, `target_choice_timing`, `player_scope`,
         // and the rest of the ability surface that affects legality. Mirrors the
         // spell-cast path fix from issue #310.
-        let resolved = build_resolved_from_def(&ability_def, source_id, player);
+        let resolved = build_activation_with_defined_x(&ability_def, source_id, player, defined_x);
 
         // CR 613.1: an object's characteristics are determined by starting with
         // the actual object, so when `layers_dirty` is clean the live state IS
@@ -33949,9 +34504,6 @@ fn activate_with_cost_carrier(
     if !state.objects.contains_key(&source_id) {
         return Err(EngineError::InvalidAction("Object not found".to_string()));
     }
-    // CR 602.2a + CR 603.2: the activation's announcement owns this action's
-    // events from here on.
-    super::announcement_triggers::begin_announcement(state, events.len());
 
     // CR 602.2: Only players permitted by `activator_filter` may begin activation.
     let Some(mut ability_def) = activation_ability_definition(state, source_id, ability_index)
@@ -34029,6 +34581,20 @@ fn activate_with_cost_carrier(
     // once (or, resuming the caster's election, take the snapshot its prompt
     // carried) and fold the PREVIEW the gates below read. The ability's cost
     // itself is written only by the lock, further down.
+    let prepared = if carrier.is_none() {
+        ability_def
+            .cost
+            .clone()
+            .map(|cost| {
+                prepare_activation_cost(state, &ability_def, player, source_id, ability_index, cost)
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    // CR 602.2a + CR 603.2: the activation's announcement owns this action's
+    // events from here on.
+    super::announcement_triggers::begin_announcement(state, events.len());
     let mut carrier = match carrier {
         Some(snapshot) => {
             // CR 118.13a + CR 601.2b: only a manual activation resumed from its
@@ -34045,14 +34611,7 @@ fn activate_with_cost_carrier(
             }
             Some(snapshot)
         }
-        None => ability_def.cost.clone().map(|base_cost| {
-            let base_cost = activation_cost_with_alternative_keyword_costs(
-                state,
-                &ability_def,
-                player,
-                source_id,
-                base_cost,
-            );
+        None => prepared.map(|(base_cost, defined_x)| {
             let modifiers = collect_activation_cost_modifiers(
                 state,
                 &ability_def,
@@ -34080,6 +34639,7 @@ fn activate_with_cost_carrier(
             };
             Box::new(ActivationCostSnapshot {
                 base_cost,
+                defined_x,
                 raise_total: modifiers.raise_total,
                 reductions: modifiers.reductions,
                 mana_carrier: ManaCarrier::Whole,
@@ -34088,6 +34648,7 @@ fn activate_with_cost_carrier(
             })
         }),
     };
+    let defined_x = carrier.as_deref().and_then(|snapshot| snapshot.defined_x);
     // CR 601.2c + CR 601.2f + CR 602.2b: an activation whose cost may depend on
     // its targets is locked at target settlement, not here. Its printed cost is
     // carried unfolded, with the target-independent modifiers already collected.
@@ -34228,7 +34789,7 @@ fn activate_with_cost_carrier(
             {
                 let mut root = PendingCast::for_activation(
                     source_id,
-                    build_resolved_from_def(&ability_def, source_id, player),
+                    build_activation_with_defined_x(&ability_def, source_id, player, defined_x),
                     ManaCost::NoCost,
                     ability_index,
                     carrier.clone(),
@@ -34331,7 +34892,7 @@ fn activate_with_cost_carrier(
         let reductions = snapshot.reductions.clone();
         let mut pending = PendingCast::for_activation(
             source_id,
-            build_resolved_from_def(&ability_def, source_id, player),
+            build_activation_with_defined_x(&ability_def, source_id, player, defined_x),
             ManaCost::NoCost,
             ability_index,
             Some(snapshot),
@@ -34491,7 +35052,7 @@ fn activate_with_cost_carrier(
     // `multi_target`, `target_choice_timing`, `unless_pay`, `description`,
     // `else_ability`, and other typed fields survive into resolution
     // (issue #310 — same root cause as the spell-cast path).
-    let mut resolved = build_resolved_from_def(&ability_def, source_id, player);
+    let mut resolved = build_activation_with_defined_x(&ability_def, source_id, player, defined_x);
     // CR 113.7a + CR 602.2a + CR 608.2h + CR 400.7: pin the activation-time
     // source identity (id + announcement incarnation) over the whole chain.
     // This deliberately does NOT build a `TriggerSourceContext`: activated
@@ -35620,6 +36181,23 @@ pub(crate) fn capture_activation_record(
     )
 }
 
+/// CR 602.2a + CR 607.5: capture the selected slot and the linked supplier
+/// it can read before any cost changes the source or its characteristics.
+fn bind_activation_provenance(
+    state: &GameState,
+    source_id: ObjectId,
+    ability_index: usize,
+    ability: &mut ResolvedAbility,
+) {
+    let source = state.objects.get(&source_id);
+    let provenance = source.map(|source| source.activated_ability_provenance(ability_index));
+    ability.set_source_ability_provenance_recursive(provenance);
+    if let Some(role) = &ability.linked_exile_role {
+        ability.context.linked_exile_reader =
+            source.and_then(|source| activation_linked_exile_reader(source, ability_index, role));
+    }
+}
+
 /// CR 602.2a + CR 607.1 + CR 613.1f: bind the facts an activated ability
 /// takes from its announcement — the journal record and whether the
 /// announced slot is a characteristic ability of its source (and of which
@@ -35649,11 +36227,7 @@ pub(crate) fn record_activation_announcement(
     {
         ability.context.loyalty_counters_removed = Some(0);
     }
-    let provenance = state
-        .objects
-        .get(&source_id)
-        .map(|source| source.activated_ability_provenance(ability_index));
-    ability.set_source_ability_provenance_recursive(provenance);
+    bind_activation_provenance(state, source_id, ability_index, ability);
     // CR 400.7 + CR 602.2a: capture the source incarnation at this announcement
     // — the authoritative pre-payment moment (CR 602.2a creates the ability
     // here; CR 602.2b routes the remainder through the spell-casting steps, so
@@ -35758,13 +36332,12 @@ fn capture_settled_targets(state: &GameState, player: PlayerId, pending: &mut Pe
             // CR 602.2a: same announcement-phase binding as the record (before
             // payment).
             if pending.ability.context.source_ability_provenance.is_none() {
-                let provenance = state
-                    .objects
-                    .get(&pending.object_id)
-                    .map(|source| source.activated_ability_provenance(ability_index));
-                pending
-                    .ability
-                    .set_source_ability_provenance_recursive(provenance);
+                bind_activation_provenance(
+                    state,
+                    pending.object_id,
+                    ability_index,
+                    &mut pending.ability,
+                );
             }
         }
     }
@@ -35925,18 +36498,7 @@ pub fn handle_cancel_cast(
         // CR 601.2 + CR 733.1: Remove the placeholder stack entry pushed at announcement.
         // No other player can interject between announce and cancel, so the
         // entry is still the topmost object for this cast.
-        if let Some(pos) = state
-            .stack
-            .iter()
-            .rposition(|entry| entry.id == pending.object_id)
-        {
-            super::stack::remove_nonresolving_stack_entry_at(
-                state,
-                pos,
-                super::lifecycle::DelayedTerminalDisposition::Removed,
-            )
-            .expect("rposition yielded a live stack index");
-        }
+        remove_announced_spell_from_stack(state, pending.object_id);
     }
 
     let restore_swapped_cast_face = pending
@@ -36022,6 +36584,30 @@ pub fn handle_cancel_cast(
             }
         }
     }
+}
+
+/// CR 733.1 + CR 611.3a: withdrawing the announcement restores the card's
+/// contribution to continuous effects in its origin zone.
+pub(super) fn remove_announced_spell_from_stack(state: &mut GameState, object_id: ObjectId) {
+    let Some(pos) = state.stack.iter().rposition(|entry| entry.id == object_id) else {
+        return;
+    };
+    if state.objects.get(&object_id).is_some_and(|obj| {
+        super::layers::static_layer_dependency_for_zone_transition(
+            state,
+            object_id,
+            Zone::Stack,
+            obj.zone,
+        )
+    }) {
+        super::layers::mark_layers_full(state);
+    }
+    super::stack::remove_nonresolving_stack_entry_at(
+        state,
+        pos,
+        super::lifecycle::DelayedTerminalDisposition::Removed,
+    )
+    .expect("rposition yielded a live stack index");
 }
 
 // Cost payment handlers are in casting_costs module.
@@ -37423,6 +38009,7 @@ fn fold_activation_cost_for_feasibility(
     player: PlayerId,
     source_id: ObjectId,
     ability_index: usize,
+    defined_x: Option<u32>,
     life: &ActivationLifeWindow,
 ) -> bool {
     if !may_gain_target_gated_modifiers(state, ability_def, player, source_id) {
@@ -37487,6 +38074,7 @@ fn fold_activation_cost_for_feasibility(
         player,
         source_id,
         ability_index,
+        defined_x,
         &base,
         &independent,
         &mut budget,
@@ -37508,6 +38096,7 @@ pub(crate) fn activation_cost_feasibility_search(
     player: PlayerId,
     source_id: ObjectId,
     ability_index: usize,
+    defined_x: Option<u32>,
     base: &AbilityCost,
     independent: &ActivationCostModifiers,
     budget: &mut super::ability_utils::WorkBudget,
@@ -37519,6 +38108,7 @@ pub(crate) fn activation_cost_feasibility_search(
         player,
         source_id,
         ability_index,
+        defined_x,
         base,
         independent,
         budget,
@@ -37536,6 +38126,7 @@ pub(crate) fn activation_cost_feasibility_search_with_witness(
     player: PlayerId,
     source_id: ObjectId,
     ability_index: usize,
+    defined_x: Option<u32>,
     base: &AbilityCost,
     independent: &ActivationCostModifiers,
     budget: &mut super::ability_utils::WorkBudget,
@@ -37544,7 +38135,7 @@ pub(crate) fn activation_cost_feasibility_search_with_witness(
     if ability_def.modal.is_some() {
         return (ActivationCostFeasibility::Undecided, None);
     }
-    let ability = build_resolved_from_def(ability_def, source_id, player);
+    let ability = build_activation_with_defined_x(ability_def, source_id, player, defined_x);
     let Ok(TargetSlotBuildOutcome::Slots(target_slots)) =
         build_target_slots_for_announcement(state, &ability)
     else {

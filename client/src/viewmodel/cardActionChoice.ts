@@ -5,6 +5,7 @@ import type {
   ObjectId,
   WaitingFor,
 } from "../adapter/types.ts";
+import { usePreferencesStore } from "../stores/preferencesStore.ts";
 
 /**
  * Look up the legal actions whose `source_object()` is `objectId`.
@@ -54,15 +55,44 @@ export function isManaObjectAction(action: GameAction, object: GameObject | unde
  * needs an explicit "Cast <spell>" affordance instead of a silent click.
  *
  * Benign repeatable abilities ({T}: Scry 1, pingers, mana dorks) have
- * `consumes_source === false` and continue to auto-dispatch on a single tap.
+ * `consumes_source === false` and, with `confirmActivations` off, continue to
+ * auto-dispatch on a single tap.
+ *
+ * The `confirmActivations` gameplay preference additionally gates a lone
+ * non-mana `ActivateAbility` (including loyalty) or `ActivateNinjutsu` behind
+ * the same chooser. Ninjutsu and commander ninjutsu each name an attacker
+ * to return; the chooser lets the player confirm before paying that cost.
+ * CR 605.1a mana abilities are exempt. Read the preference at decision time
+ * via `getState()`, since callers dispatch from click handlers.
+ *
+ * Crew, Station and Saddle keep their existing engine creature-choice prompts.
+ * Printed Equip uses `ActivateAbility`, so it is confirmed when the preference
+ * is on; the engine may still select its sole legal target after confirmation.
+ *
+ * For `ActivateAbility`, the preference requires a published ability entry
+ * at `ability_index` (`ability != null`), not that the entry carry a
+ * `description` string — some published abilities serialize without one, and
+ * the entry's existence is the contract. An `ActivateAbility` whose
+ * `ability_index` is past `object.abilities` is runtime-granted (e.g. the plot
+ * special action on the top of the library, CR 702.170f): the engine publishes
+ * no entry, kind, or description for it, so the client cannot justify a
+ * confirm row and keeps the pre-feature auto-dispatch. Kind and cost are never
+ * inferred client-side.
  */
 export function requiresConfirmation(
   action: GameAction,
   object: GameObject | undefined,
 ): boolean {
   if (action.type === "CastPreparedCopy") return true;
+  if (action.type === "ActivateNinjutsu") return usePreferencesStore.getState().confirmActivations;
   if (action.type !== "ActivateAbility") return false;
-  return object?.abilities?.[action.data.ability_index]?.consumes_source === true;
+  const ability = object?.abilities?.[action.data.ability_index];
+  if (ability?.consumes_source === true) return true;
+  return (
+    ability != null
+    && usePreferencesStore.getState().confirmActivations
+    && !isManaObjectAction(action, object)
+  );
 }
 
 /**

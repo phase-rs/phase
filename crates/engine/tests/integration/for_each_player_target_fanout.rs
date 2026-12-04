@@ -715,7 +715,7 @@ fn junker_finishes_announcement_in_reversed_order_after_priority_recipient_conce
         WaitingFor::Priority { player: P2 }
     );
     assert!(complete(&mut runner).iter().any(
-        |event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == trigger)
+        |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == trigger)
     ));
 }
 
@@ -723,7 +723,7 @@ fn helvault_chapter_resolved(runner: &mut GameRunner, saga: ObjectId, chapter: O
     assert!(runner.state().stack.iter().any(|entry| entry.id == chapter));
     let events = complete(runner);
     assert!(events.iter().any(
-        |event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == chapter)
+        |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == chapter)
     ));
     events.iter().any(|event| {
         matches!(

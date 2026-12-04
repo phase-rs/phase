@@ -1288,7 +1288,7 @@ fn ref_less_resolution_mana_cost_records_nothing() {
                 target: None,
             }),
         },
-        pending_effect: Box::new(pending_effect),
+        pending_effect: Box::new(pending_effect).into(),
         trigger_event: None,
         effect_description: None,
         remaining: vec![],

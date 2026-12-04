@@ -9,6 +9,7 @@
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
 
+mod fizzle_resolution_outcome;
 pub mod support;
 
 mod dark_confidant_upkeep;
@@ -66,6 +67,7 @@ mod devour_co_entry_regression;
 mod devour_completion_rest_recovery;
 mod devour_intellect_treasure_rider;
 mod die_result_zero_after_modifier;
+mod dies_journal_threshold;
 mod dig_announced_target_preservation;
 mod dig_impossible_keep_count;
 mod dig_private_prompt_redaction;
@@ -85,6 +87,7 @@ mod disorder_in_the_court_5955;
 mod displacer_kitten_firesinger_loop;
 mod display_identity_serde;
 mod display_of_power_copies_each_target;
+mod disturbing_conversion;
 mod divine_gambit_metamorphose_prompt_8257;
 mod divine_visitation_token_substitution;
 mod djinn_most_common_color_static;
@@ -108,6 +111,7 @@ mod draw_preflight_matches_live_pipeline;
 mod dreadhorde_invasion_amass;
 mod dream_salvage_target_opponent_discards;
 mod dredgers_insight_mill_from_among;
+mod drown_in_the_loch;
 mod druid_of_purification_destroy_chosen_4780;
 mod duggan_private_detective_punch;
 mod duskmantle_seer_each_player_reveal;
@@ -738,5 +742,6 @@ mod issue_5254_declaration_in_stone_clue_owner;
 mod issue_5263_chaos_warp;
 mod issue_5268_invincible_iron_man;
 mod issue_5271_overencumbered_tokens;
+mod optional_single_player_life_loss;
 mod self_named_damage_bindings;
 mod wither_counter_pause_resume;

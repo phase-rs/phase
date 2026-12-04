@@ -5,7 +5,9 @@ use crate::game::arithmetic;
 use crate::game::engine::EngineError;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::replacement::{self, ReplacementResult};
-use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter};
+use crate::types::ability::{
+    Effect, EffectError, EffectKind, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
+};
 use crate::types::events::{GameEvent, LifeTotalReading};
 use crate::types::game_state::{
     GameState, IngressLifeWindow, PendingEffectResolutionEvent, PendingEffectResolved,
@@ -783,15 +785,9 @@ fn settle_life_gain(
     events.push(GameEvent::LifeChanged {
         player_id: pid,
         amount: arithmetic::u32_to_i32_saturating(gain_amount),
-        // CR 119.3: read back after the edit, so a run of life changes carries
-        // each intermediate total rather than only the final snapshot's.
-        new_total: LifeTotalReading(
-            state
-                .players
-                .iter()
-                .find(|player| player.id == pid)
-                .map(|player| player.life),
-        ),
+        // CR 119.3 + CR 810.9a: each settled event carries its intermediate
+        // displayed total, including the shared pool rather than a stored share.
+        new_total: LifeTotalReading(crate::game::players::displayed_life_total(state, pid)),
     });
     Ok(gain_amount)
 }
@@ -1152,15 +1148,9 @@ fn settle_life_loss(
     events.push(GameEvent::LifeChanged {
         player_id: pid,
         amount: -arithmetic::u32_to_i32_saturating(loss_amount),
-        // CR 119.3: read back after the edit, so a run of combat-damage life
-        // losses carries each intermediate total rather than only the final one.
-        new_total: LifeTotalReading(
-            state
-                .players
-                .iter()
-                .find(|player| player.id == pid)
-                .map(|player| player.life),
-        ),
+        // CR 119.3 + CR 810.9a: read the displayed pool after this individual
+        // loss, not the final snapshot or the changed seat's stored share.
+        new_total: LifeTotalReading(crate::game::players::displayed_life_total(state, pid)),
     });
     Ok(loss_amount)
 }
@@ -1379,11 +1369,10 @@ pub fn resolve_lose(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let (amount, target_filter): (i32, Option<&TargetFilter>) = match &ability.effect {
-        Effect::LoseLife { amount, target } => (
-            crate::game::quantity::resolve_quantity_with_targets(state, amount, ability),
-            target.as_ref(),
-        ),
+    let (amount, target_filter) = match &ability.effect {
+        Effect::LoseLife { amount, target } => {
+            (loss_amount(state, ability, amount), target.as_ref())
+        }
         _ => return Err(EffectError::MissingParam("LoseLife amount".to_string())),
     };
 
@@ -1397,7 +1386,7 @@ pub fn resolve_lose(
         return Ok(());
     }
 
-    if apply_life_loss(state, target_player_id, amount.max(0) as u32, events).is_err() {
+    if apply_life_loss(state, target_player_id, amount, events).is_err() {
         return Ok(());
     }
 
@@ -1408,6 +1397,93 @@ pub fn resolve_lose(
     });
 
     Ok(())
+}
+
+fn loss_amount(state: &GameState, ability: &ResolvedAbility, amount: &QuantityExpr) -> u32 {
+    resolve_quantity_with_targets(state, amount, ability).max(0) as u32
+}
+
+/// CR 608.2d: check whether the named player can lose life when the choice is
+/// made. With an “if you do” or “if you don’t” rider, the loss is a resolution
+/// cost (CR 118.12), and a replacement may modify payment (CR 118.11).
+pub(super) fn optional_loss_is_infeasible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    pending: Option<&crate::types::game_state::StackEntry>,
+) -> bool {
+    let Effect::LoseLife {
+        amount,
+        target: Some(filter),
+    } = &ability.effect
+    else {
+        return false;
+    };
+    if ability.optional_for.is_some() {
+        return false;
+    }
+    use crate::types::game_state::StackEntryKind;
+    let event = match pending {
+        Some(entry) => match &entry.kind {
+            StackEntryKind::TriggeredAbility { trigger_event, .. } => trigger_event
+                .as_ref()
+                .or_else(|| state.stack_trigger_event_batches.get(&entry.id)?.first()),
+            StackEntryKind::Spell { .. }
+            | StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => None,
+        },
+        None => state.current_trigger_event.as_ref(),
+    };
+    let event_player = || {
+        // allow-raw-event-referent: CR 608.2h reads the recorded event's player, owner or controller even after departure; only that player can lose life.
+        match crate::game::targeting::resolve_event_context_target_for_event_or_state(
+            state,
+            filter,
+            ability.source_id,
+            event,
+        ) {
+            Some(TargetRef::Player(player)) => Some(player),
+            Some(TargetRef::Object(_)) | None => None,
+        }
+    };
+    // CR 608.2h: a parent binding takes precedence over the triggering event.
+    // Read the latter from its own entry when examining an unresolving trigger.
+    let player = match filter {
+        TargetFilter::ParentTargetOwner | TargetFilter::ParentTargetController
+            if ability.has_authoritative_empty_binding() =>
+        {
+            None
+        }
+        TargetFilter::ParentTargetOwner => {
+            crate::game::ability_utils::parent_target_owner(ability, state).or_else(event_player)
+        }
+        TargetFilter::ParentTargetController => {
+            crate::game::ability_utils::parent_target_controller(ability, state)
+                .or_else(event_player)
+        }
+        TargetFilter::TriggeringPlayer => event_player(),
+        TargetFilter::ScopedPlayer => ability.scoped_player,
+        _ if filter.is_context_ref() => resolve_life_loss_target(state, ability, Some(filter)),
+        _ if ability.has_authoritative_empty_binding() => None,
+        _ if crate::game::ability_utils::primary_announced_player(&ability.targets, ability)
+            .is_some() =>
+        {
+            resolve_life_loss_target(state, ability, Some(filter))
+        }
+        // A filter with no announced player also describes collective actions.
+        // Never infer a single recipient from the historical controller fallback.
+        _ => return false,
+    };
+    let Some(player) = player.filter(|&p| crate::game::players::is_alive(state, p)) else {
+        return true;
+    };
+    if !crate::game::static_abilities::player_has_cant_lose_life(state, player) {
+        return false;
+    }
+    // A pending trigger cannot use a quantity supplied only at resolution to
+    // establish that a locked player's loss would be zero.
+    (pending.is_some() && !matches!(amount, QuantityExpr::Fixed { .. }))
+        || loss_amount(state, ability, amount) > 0
 }
 
 pub(crate) fn resolve_life_loss_target(
@@ -1532,6 +1608,43 @@ pub fn resolve_set_life_total(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_life_loss_classifies_an_announced_player_but_not_an_unbound_group() {
+        use crate::database::card_db::CardDatabase;
+        use crate::game::{
+            ability_utils::build_resolved_from_def,
+            scenario::{GameScenario, P0, P1},
+            scenario_db::GameScenarioDbExt,
+        };
+        use crate::types::zones::Zone;
+        let db = CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/optional_loss_cards.json"),
+        )
+        .unwrap();
+        let mut s = GameScenario::new_n_player(3, 11666);
+        s.add_real_card(P0, "Platinum Emperion", Zone::Battlefield, &db);
+        let group = s.add_real_card(P0, "Faerie Tauntings", Zone::Battlefield, &db);
+        let targeted = s.add_real_card(P1, "Disciple of the Vault", Zone::Battlefield, &db);
+        let r = s.build();
+        let state = r.state();
+        let trigger = |source, controller| {
+            let def = &state.objects[&source].base_trigger_definitions[0];
+            build_resolved_from_def(def.execute.as_ref().unwrap(), source, controller)
+        };
+        let group = trigger(group, P0);
+        assert!(matches!(group.effect, Effect::LoseLife { .. }));
+        assert!(group.targets.is_empty());
+        assert!(!optional_loss_is_infeasible(state, &group, None));
+        let mut targeted = trigger(targeted, P1);
+        assert!(matches!(targeted.effect, Effect::LoseLife { .. }));
+        targeted.targets = vec![TargetRef::Player(P0)];
+        assert!(optional_loss_is_infeasible(state, &targeted, None));
+        targeted.targets = vec![TargetRef::Player(crate::types::player::PlayerId(2))];
+        assert!(!optional_loss_is_infeasible(state, &targeted, None));
+    }
+
     use crate::game::game_object::AttachTarget;
     use crate::game::zones::create_object;
     use crate::types::ability::TurnWindow;

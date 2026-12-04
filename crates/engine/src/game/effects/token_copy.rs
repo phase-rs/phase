@@ -197,6 +197,22 @@ pub(crate) fn resolve_copy_token_specs(
                 .flat_map(|zone| targeting::zone_object_ids(state, zone))
                 .filter(|id| matches_target_filter(state, *id, source_filter, &filter_ctx))
                 .collect()
+        } else if matches!(target_filter, TargetFilter::ExiledBySource)
+            && matches!(
+                ability.linked_exile_role,
+                Some(crate::types::ability::LinkedExileRole::Reader { .. })
+            )
+        {
+            // CR 607.3: the definite operand creates a copy of each card.
+            ability
+                .context
+                .linked_exile_reader
+                .into_iter()
+                .flat_map(|reader| {
+                    crate::game::players::linked_exile_cards_for_supplier(state, reader)
+                })
+                .map(|entry| entry.exiled_id)
+                .collect()
         } else if matches!(target_filter, TargetFilter::ExiledBySource) {
             // CR 607.2a + CR 400.7: read the linked exile of the acting
             // incarnation. A departed trigger source keeps its own pile even
@@ -1034,6 +1050,7 @@ pub(crate) fn copy_token_co_entrants(
                 | crate::types::resolution::ResolutionFrame::ConniveReentry(..)
                 | crate::types::resolution::ResolutionFrame::LifeTotalAssignment(..)
                 | crate::types::resolution::ResolutionFrame::SpellResolution(..)
+                | crate::types::resolution::ResolutionFrame::UnlessCompletion(..)
                 | crate::types::resolution::ResolutionFrame::MutateMerge(..)
                 | crate::types::resolution::ResolutionFrame::CipherEncode(..)
                 | crate::types::resolution::ResolutionFrame::EntryAttackSeat(..)

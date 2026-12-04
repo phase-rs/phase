@@ -41,6 +41,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityTag, Effect, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -184,7 +185,11 @@ fn krond_attacks_while_enchanted_exiles_target_permanent() {
             target: Some(TargetRef::Object(bear)),
         })
         .expect("choosing the opponent's permanent must be accepted");
-    runner.advance_until_stack_empty();
+    let entry = runner.state().stack.back().expect("Krond trigger").id;
+    runner.act(GameAction::PassPriority).unwrap();
+    let done = runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(done.events.iter().filter(|event| matches!(event,
+        GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::Resolved } if *object_id == entry)).count(), 1);
 
     // The chosen permanent is exiled — exactly it, and nothing else.
     assert_eq!(
@@ -414,7 +419,16 @@ fn krond_loses_its_aura_in_response_and_exiles_nothing() {
             .any(|entry| entry.source_id == krond),
         "reach: the waiting trigger is Krond's"
     );
-    committed.resolve();
+    let entry = committed
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == krond)
+        .unwrap()
+        .id;
+    let done = committed.resolve();
+    assert_eq!(done.events().iter().filter(|event| matches!(event,
+        GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::InterveningIfFalse } if *object_id == entry)).count(), 1);
 
     // Rancor's own printed ability returns it to hand when it is put into a
     // graveyard from the battlefield, so the reach evidence that Disenchant
