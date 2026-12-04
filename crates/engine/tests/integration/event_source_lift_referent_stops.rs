@@ -17,7 +17,7 @@
 //! Each test drives the real cast → ETB → resolution pipeline with verbatim
 //! Oracle text. Trigger sources are set to cost {0} with
 //! `CardBuilder::with_mana_cost(ManaCost::zero())` so no mana is needed; the
-//! library hit is Divination at its printed {2}{U} (mana value 3).
+//! library hits have their printed mana costs.
 //!
 //! Rows:
 //! * R1 / R2: the declined Dragonstorm and Belzenlok put the exiled card into
@@ -28,13 +28,18 @@
 //! * H2: a spell that can't be countered is not countered this way (CR 101.2).
 //! * R5: known-gap pin — Transcendent Dragon's free cast is not offered, in agreement with the `counter_exile_rider_tail_dropped` coverage gap; the change that makes the cast run inverts it.
 
-use engine::game::scenario::{GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::EffectKind;
+use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
+use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const BREACHING_DRAGONSTORM: &str = "When this enchantment enters, exile cards from the top of your library until you exile a nonland card. You may cast it without paying its mana cost if that spell's mana value is 8 or less. If you don't, put that card into your hand.\nWhen a Dragon you control enters, return this enchantment to its owner's hand.";
 const DEMONLORD_BELZENLOK: &str = "Flying, trample\nWhen Demonlord Belzenlok enters, exile cards from the top of your library until you exile a nonland card, then put that card into your hand. If the card's mana value is 4 or greater, repeat this process. Demonlord Belzenlok deals 1 damage to you for each card put into your hand this way.";
@@ -102,6 +107,85 @@ fn add_dragonstorm(scenario: &mut GameScenario) -> ObjectId {
         .as_enchantment()
         .with_mana_cost(ManaCost::zero())
         .id()
+}
+
+fn resolve_dragonstorm_etb(hit: &str) -> (GameRunner, ObjectId) {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let hit = scenario.add_real_card(P0, hit, Zone::Library, db);
+    let storm = add_dragonstorm(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(storm).commit();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&storm].zone, Zone::Battlefield);
+    (runner, hit)
+}
+
+/// CR 601.2e + CR 608.2d: Portal exceeds the cast ceiling, so the trigger
+/// moves it to hand without prompting.
+#[test]
+fn breaching_dragonstorm_puts_an_ineligible_hit_into_hand() {
+    let (runner, hit) = resolve_dragonstorm_etb("Portal to Phyrexia");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "an ineligible hit must skip the cast offer: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().objects[&hit].zone, Zone::Hand);
+}
+
+fn answer_dragonstorm_cast_offer(runner: &mut GameRunner, accept: bool) {
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "expected Dragonstorm's cast offer, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept })
+        .expect("answer Dragonstorm's cast offer");
+}
+
+/// CR 608.2g: a hit at the ceiling is cast during resolution without mana.
+#[test]
+fn breaching_dragonstorm_casts_an_accepted_hit_at_the_ceiling() {
+    let (mut runner, hit) = resolve_dragonstorm_etb("Cityscape Leveler");
+    assert!(runner.state().players[0].mana_pool.is_empty());
+    answer_dragonstorm_cast_offer(&mut runner, true);
+    assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+}
+
+#[test]
+fn breaching_dragonstorm_puts_a_declined_hit_at_the_ceiling_into_hand() {
+    let (mut runner, hit) = resolve_dragonstorm_etb("Cityscape Leveler");
+    answer_dragonstorm_cast_offer(&mut runner, false);
+    assert_eq!(runner.state().objects[&hit].zone, Zone::Hand);
+}
+
+/// CR 709.3a: Fuss and Bother each qualify at their own mana value despite
+/// the split card's combined mana value of nine.
+#[test]
+fn breaching_dragonstorm_offers_both_eligible_split_halves() {
+    for (back_face, name) in [(false, "Fuss"), (true, "Bother")] {
+        let (mut runner, hit) = resolve_dragonstorm_etb("Fuss");
+        answer_dragonstorm_cast_offer(&mut runner, true);
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ModalFaceChoice { player: P0, object_id, .. } if object_id == hit
+            ),
+            "expected a choice between split halves, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseModalFace { back_face })
+            .expect("cast the chosen half");
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+        assert_eq!(runner.state().objects[&hit].name, name);
+    }
 }
 
 /// R1 — CR 608.2c + CR 701.13a: declining the free cast puts the exiled card,
