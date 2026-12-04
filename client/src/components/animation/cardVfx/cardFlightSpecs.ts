@@ -1,4 +1,6 @@
 import type { GameState, ManaColor, ObjectId, PlayerId, Zone } from "../../../adapter/types.ts";
+import { libraryBack, objectBack, type BackPresentation } from "../../../services/sleeves.ts";
+import { batchDelayMs } from "../../../animation/batchTiming.ts";
 import { resolvingEntry } from "../../../animation/damageCause.ts";
 import type { AnimationEvent } from "../../../animation/types.ts";
 import {
@@ -17,6 +19,7 @@ export interface CardFlightRoute {
   from: Zone;
   to: FlightDestination;
   ownerId: PlayerId;
+  libraryPileSeat?: PlayerId;
 }
 
 /** The zone changes a card flight presents, by origin. A move between zones
@@ -131,6 +134,8 @@ export interface CardFlightSpec {
   startFace: AnimationImageSnapshot | null;
   /** The face the viewer may see after the event; `null` shows the card back. */
   endFace: AnimationImageSnapshot | null;
+  startBack?: BackPresentation;
+  endBack?: BackPresentation;
   /** The engine's colours for the card after the event, or `null` when the
    *  viewer may not see its face. */
   endColors: readonly ManaColor[] | null;
@@ -243,12 +248,11 @@ function batchIndex(event: AnimationEvent, stepEvents: readonly AnimationEvent[]
 
 /** When a flight leaves after its step starts. Flights of one batch in a step
  *  (a multi-card draw) leave one after another: the nth leaves n gaps in, and
- *  the gaps shrink so the last still leaves within the step's first half. */
+ *  the gaps shrink so the last still leaves within the step's first half. The
+ *  whole batch counts, including any past `FLIGHT_BATCH_MAX` that present
+ *  Classic, so both presenters place their cards in the same order. */
 function delayFor({ index, size }: { index: number; size: number }, pace: number, owningStepMs: number) {
-  if (index === 0) return 0;
-  const flights = Math.min(size, FLIGHT_BATCH_MAX);
-  const gap = Math.min(FLIGHT_STAGGER_MS * pace, owningStepMs / 2 / (flights - 1));
-  return index * gap;
+  return batchDelayMs(FLIGHT_STAGGER_MS, { index, size, stepMs: owningStepMs }, pace);
 }
 
 /** CR 701.6a: a countered spell is removed from the stack and put into its
@@ -286,12 +290,27 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   const endFace = visibleAnimationImageSnapshot(endObject);
   // A token has no face before it exists; it comes out of its source already showing it.
   const startFace = routed.sourceId === objectId ? visibleAnimationImageSnapshot(pre?.objects[objectId]) : endFace;
+  const { from, to } = routed.route;
+  const libraryPile = event.type === "ZoneChanged"
+    ? event.data.record?.library_pile_seat
+    : post?.derived?.stack_library_pile_seats?.[objectId];
+  const prePileBack = libraryBack(pre, libraryPile);
+  const postPileBack = libraryBack(post, libraryPile);
+  const startBack = from === "Library"
+    ? prePileBack
+    : objectBack(pre, routed.sourceId);
+  const endBack = to === "Library"
+    ? postPileBack
+    : objectBack(post, objectId);
   const sweep = tsunamiOf(routed.route, context);
   return {
     kind: "flight",
     ...routed,
+    route: libraryPile === undefined ? routed.route : { ...routed.route, libraryPileSeat: libraryPile },
     startFace,
     endFace,
+    startBack,
+    endBack,
     endColors: endFace && endObject ? endObject.color : null,
     pace,
     owningStepMs,

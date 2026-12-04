@@ -1,5 +1,7 @@
+import basicLandArtCatalog from "../../../crates/engine/data/basic-land-art-v1.json";
 import { findPrintingById, pickOldestPrinting } from "./scryfall.ts";
 import type { PrintingEntry } from "./scryfall.ts";
+import type { DeckSourcePrinting } from "./deckParser";
 // Type-only, so no runtime dependency is created from `services/` back into
 // `hooks/`. `services/deckParser.ts` already sources `SourcePrinting` the same
 // way — the interface stays declared next to the hook that consumes it.
@@ -102,4 +104,32 @@ export function selectedPrinting(
   if (artChain.length > 0) return applyChain(artChain, printings, source);
   if (source) return matchSourcePrinting(printings, source);
   return null;
+}
+
+/** Identities eligible for the engine's automatic basic-land library art. */
+export function hasAutomaticBasicLandArt(oracleId: string): boolean {
+  return Object.prototype.hasOwnProperty.call(basicLandArtCatalog.lands, oracleId);
+}
+
+/** Resolve a per-copy choice before applying the stored preference policy for this card. */
+export function selectSubmissionPrinting(
+  oracleId: string,
+  printings: PrintingEntry[],
+  artChain: ArtChainEntry[],
+  artOverrides: Record<string, CardArtOverride>,
+  source?: DeckSourcePrinting,
+): PrintingEntry | null {
+  if (source?.selection === "explicit") {
+    const explicit = matchSourcePrinting(printings, source);
+    if (explicit) return explicit;
+  }
+
+  if (!hasAutomaticBasicLandArt(oracleId)) {
+    return selectedPrinting(oracleId, printings, artChain, artOverrides, source);
+  }
+
+  const override = artOverrides[oracleId];
+  return (override ? findPrintingById(printings, override.scryfallId) : null)
+    ?? (source ? matchSourcePrinting(printings, source) : null)
+    ?? applyChain(artChain, printings, source);
 }

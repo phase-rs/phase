@@ -1,6 +1,7 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { getCardPrintings } from "../../../services/scryfall";
 import { PrintingPickerModal } from "../PrintingPickerModal";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 
@@ -96,5 +97,82 @@ describe("PrintingPickerModal localized art", () => {
     await waitFor(() => {
       expect(screen.getByRole("img")).toHaveAttribute("src", cardUrl(DE_ID));
     });
+  });
+});
+
+const SHELOB = "Shelob, Child of Ungoliant";
+const SHELOB_ORACLE = "8372115d-c963-4a41-8759-72f7f6a8935a";
+const SHELOB_SURGE = {
+  id: "8d2138bd-da85-46af-8f22-fe8b737f6080", set: "ltr", set_name: "The Lord of the Rings: Tales of Middle-earth",
+  collector_number: "785", finishes: ["foil"], promo_types: ["surgefoil"], games: ["paper", "mtgo"],
+  released_at: "2023-11-03", border_color: "black", frame_effects: [], full_art: false, faces: [],
+};
+const SHELOB_DUAL = {
+  id: "43d427a8-a237-4053-b90d-0f1dd249e9c1", set: "ltr", set_name: "The Lord of the Rings: Tales of Middle-earth",
+  collector_number: "374", finishes: ["nonfoil", "foil"], promo_types: ["universesbeyond", "boosterfun"],
+  games: ["paper", "mtgo"], released_at: "2023-06-23", border_color: "black", frame_effects: [], full_art: false, faces: [],
+};
+
+describe("Choose Art finish choices", () => {
+  afterEach(() => {
+    cleanup();
+    usePreferencesStore.getState().clearArtOverride(SHELOB_ORACLE);
+  });
+
+  it("sets and clears the card-wide pin in the card-wide picker", async () => {
+    vi.mocked(getCardPrintings)
+      .mockResolvedValueOnce([SHELOB_DUAL, SHELOB_SURGE])
+      .mockResolvedValueOnce([SHELOB_DUAL, SHELOB_SURGE]);
+    const onClose = vi.fn();
+    const picker = () => <PrintingPickerModal cardName={SHELOB} oracleId={SHELOB_ORACLE} onClose={onClose} />;
+    const first = render(picker());
+    fireEvent.click(await screen.findByRole("button", { name: /#785/ }));
+    expect(usePreferencesStore.getState().artOverrides[SHELOB_ORACLE]).toEqual({
+      scryfallId: SHELOB_SURGE.id, setCode: "ltr", collectorNumber: "785",
+    });
+    first.unmount();
+
+    render(picker());
+    fireEvent.click(await screen.findByRole("button", { name: "Use Default" }));
+    expect(usePreferencesStore.getState().artOverrides[SHELOB_ORACLE]).toBeUndefined();
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("labels Shelob LTR 785 as Surge foil without offering it as a choice", async () => {
+    vi.mocked(getCardPrintings).mockResolvedValueOnce([SHELOB_SURGE]);
+    render(<PrintingPickerModal cardName={SHELOB} oracleId={SHELOB_ORACLE}
+      entry={{ name: SHELOB, count: 1, sourcePrinting: { setCode: "ltr", collectorNumber: "785" } }}
+      onApplyPrinting={vi.fn()} onClose={vi.fn()}
+    />);
+    expect(await screen.findByText("Surge foil")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Surge foil" })).toBeNull();
+  });
+
+  it("applies a single-finish Surge print as soon as its art is picked", async () => {
+    vi.mocked(getCardPrintings).mockResolvedValueOnce([SHELOB_DUAL, SHELOB_SURGE]);
+    const onApplyPrinting = vi.fn();
+    const onClose = vi.fn();
+    render(<PrintingPickerModal cardName={SHELOB} oracleId={SHELOB_ORACLE}
+      entry={{ name: SHELOB, count: 1 }} onApplyPrinting={onApplyPrinting} onClose={onClose}
+    />);
+    fireEvent.click(await screen.findByRole("button", { name: /#785/ }));
+    expect(onApplyPrinting).toHaveBeenCalledWith("foil", { setCode: "ltr", collectorNumber: "785" });
+    expect(onClose).toHaveBeenCalled();
+    // An edit to one deck copy never sets the card-wide art pin.
+    expect(usePreferencesStore.getState().artOverrides[SHELOB_ORACLE]).toBeUndefined();
+  });
+
+  it("still asks for a finish when the picked print has more than one", async () => {
+    vi.mocked(getCardPrintings).mockResolvedValueOnce([SHELOB_DUAL, SHELOB_SURGE]);
+    const onApplyPrinting = vi.fn();
+    const onClose = vi.fn();
+    render(<PrintingPickerModal cardName={SHELOB} oracleId={SHELOB_ORACLE}
+      entry={{ name: SHELOB, count: 1 }} onApplyPrinting={onApplyPrinting} onClose={onClose}
+    />);
+    fireEvent.click(await screen.findByRole("button", { name: /#374/ }));
+    expect(onApplyPrinting).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "Foil" }));
+    expect(onApplyPrinting).toHaveBeenCalledWith("foil", { setCode: "ltr", collectorNumber: "374" });
   });
 });

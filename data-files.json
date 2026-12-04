@@ -10,6 +10,7 @@
   "card-names.json",
   "changelog.json",
   "changelog-meta.json",
+  "combo-table.json",
   "coverage-data.json",
   "coverage-summary.json",
   "decks.json",
@@ -24,6 +25,7 @@
   "scryfall-images.v2.zh.json",
   "scryfall-token-images.json",
   "scryfall-printings.json",
+  "scryfall-printings-singletons.json",
   "scryfall-sets.json",
   "semantic-audit.json",
   "set-list.json"

@@ -91,6 +91,8 @@ fn free_exile_grant(granted_to: PlayerId) -> CastingPermission {
         enters_with_counter: None,
         enters_with_modifications: Default::default(),
         cast_cost_modifier: None,
+        single_use_group: None,
+        alt_ability_cost: None,
     }
 }
 
@@ -151,9 +153,13 @@ fn finish_cast(runner: &mut GameRunner, pay_alternative: Option<bool>) {
             WaitingFor::OptionalCostChoice { .. } => {
                 offered = true;
                 GameAction::DecideOptionalCost {
-                    pay: pay_alternative.expect(
+                    index: if pay_alternative.expect(
                         "CR 118.9a: this cast must not be offered the printed alternative cost",
-                    ),
+                    ) {
+                        0
+                    } else {
+                        1
+                    },
                 }
             }
             other => engine::ai_support::legal_actions(runner.state())

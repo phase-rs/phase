@@ -1418,9 +1418,7 @@ impl SeatFlags {
     }
 
     pub fn clear(&mut self) {
-        for flag in &mut self.0 {
-            *flag = false;
-        }
+        self.0.fill(false);
     }
 
     pub fn len(&self) -> usize {
@@ -1713,6 +1711,11 @@ pub enum DraftAction {
         /// [`MAX_COMMANDER_DESIGNATIONS`](crate::types::MAX_COMMANDER_DESIGNATIONS).
         #[serde(default)]
         commanders: Vec<String>,
+        /// CR 702.139a: the optional companion card name designated outside the
+        /// main deck from the player's pool. Absent when none is designated, so a
+        /// companion-free submission keeps its pre-companion bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        companion: Option<String>,
         /// Optional owner choices; native ingress bounds them before dispatch.
         /// Name-only and server-generated submissions carry no annotations.
         #[serde(
@@ -2035,6 +2038,9 @@ pub struct DraftDeckSubmission {
     /// `validate_limited_deck`.
     #[serde(default)]
     pub commanders: Vec<String>,
+    /// CR 702.139a: the optional companion designation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion: Option<String>,
     /// Snapshotted with the accepted names. Every accepted resubmission replaces
     /// this vector, including an empty vector clearing previous owner choices.
     #[serde(
@@ -2442,6 +2448,52 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retained_draft_submission_finishes_round_trip_in_actions_and_rows() {
+        use super::{DraftAction, DraftConfig, DraftDeckSubmission, DraftSession};
+        use engine::types::player::PlayerId;
+        use serde_json::json;
+
+        let mut printings = Vec::new();
+        for finish in [
+            None,
+            Some(json!(null)),
+            Some(json!({"foil": "future-treatment"})),
+            Some(json!({"foil": 7})),
+            Some(json!("etched")),
+        ] {
+            let mut row = json!({
+                "section":"main_deck", "name":"Eternal Witness", "count":1,
+                "printing":{"set_code":"cmm", "collector_number":"286"},
+            });
+            if let Some(finish) = finish {
+                row["printing"]["finish"] = finish;
+            }
+            printings.push(row);
+        }
+        let submission = json!({
+            "seat":0, "main_deck":vec!["Eternal Witness"; 5],
+            "commanders":[], "printings":printings,
+        });
+        let retained: DraftDeckSubmission = serde_json::from_value(submission.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&retained).unwrap(), submission);
+        let config: DraftConfig = serde_json::from_value(json!({
+            "set_code":"CMM", "kind":"Premier", "cards_per_pack":14, "pack_count":3, "rng_seed":42,
+        }))
+        .unwrap();
+        let mut session = DraftSession::new(config, Vec::new(), "FNISH1".into());
+        session.submitted_decks.insert(PlayerId(0), retained);
+        let stored = serde_json::to_value(&session).unwrap();
+        let restored: DraftSession = serde_json::from_value(stored).unwrap();
+        assert_eq!(
+            serde_json::to_value(&restored.submitted_decks[&PlayerId(0)]).unwrap(),
+            submission,
+        );
+        let frame = json!({"type":"SubmitDeck", "data":submission});
+        let retained: DraftAction = serde_json::from_value(frame.clone()).unwrap();
+        assert_eq!(serde_json::to_value(retained).unwrap(), frame);
+    }
+
     #[test]
     fn submitted_printings_wire_compatibility() {
         use super::{DraftAction, DraftDeckSubmission};

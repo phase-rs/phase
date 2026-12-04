@@ -47,6 +47,7 @@
     "disconnected": "Rozłączono"
   },
   "connectionToast": {
+    "lobbyOnly": "Ten serwer obsługuje wyłącznie połączenia z poczekalnią.",
     "opponentDisconnected": "Przeciwnik się rozłączył",
     "forfeitCountdown": "— {{seconds}}s do walkowera",
     "retry": "Ponów",
@@ -253,7 +254,9 @@
     "bo3": "BO3",
     "bo3Note": "BO3 jest dostępne tylko dla meczów 2-osobowych.",
     "commanderDamage": "Obrażenia od dowódcy",
+    "poisonCounters": "Znaczniki trucizny",
     "playerSeats": "Miejsca graczy",
+    "archenemySeat": "Archenemy",
     "seat": "Miejsce {{number}}",
     "youHost": "Ty (gospodarz)",
     "ai": "SI",

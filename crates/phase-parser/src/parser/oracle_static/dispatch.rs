@@ -9,7 +9,9 @@ use super::{
     mana_transform::*, restriction::*, same_is_true::*, type_change::*,
 };
 use crate::parser::oracle_nom::target::{controller_phrase_among, ControllerPhrase};
+use crate::types::ability::Designation;
 use crate::types::statics::ProhibitionScope;
+use nom::combinator::peek;
 
 /// CR 201.5: Consume a self-reference subject — `~` (produced by
 /// `normalize_card_name_refs` for "text that refers to the object it's on by
@@ -26,6 +28,38 @@ fn parse_self_reference_subject(input: &str) -> OracleResult<'_, ()> {
         }
     }
     Err(oracle_err(input))
+}
+
+/// CR 611.3a: Keep a self-referential restriction and its accompanying
+/// continuous modifications under the same leading condition.
+fn try_parse_inverted_self_restriction(
+    split: &InvertedSplit,
+    description: &str,
+) -> Option<StaticDefinition> {
+    let lower = split.effect_text.to_lowercase();
+    let ((), predicate) = nom_on_lower(&split.effect_text, &lower, |input| {
+        terminated(
+            parse_self_reference_subject,
+            (space1, peek(alt((tag("can't "), tag("cannot "))))),
+        )
+        .parse(input)
+    })?;
+    let condition = parse_static_condition(&split.condition_text)?;
+    // Every restriction the gate recognizes must survive into the emitted
+    // static; only grant-propagated modes do (`parse_continuous_modifications`).
+    let (modes, continuation) = split_leading_restriction(predicate)?;
+    if !modes.iter().all(static_mode_needs_grant_propagation)
+        || parse_continuous_modifications(continuation).is_empty()
+    {
+        return None;
+    }
+
+    let mut def = StaticDefinition::continuous()
+        .affected(TargetFilter::SelfRef)
+        .modifications(parse_continuous_modifications(predicate))
+        .description(description.to_string());
+    attach_leading_condition(&mut def, condition);
+    Some(def)
 }
 
 /// CR 613.1f + CR 611.3a: a self-referential keyword grant with a trailing
@@ -247,6 +281,17 @@ fn parse_during_their_untap_step_suffix(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+/// CR 611.3a: AND a split leading "As long as" gate with any gate the effect
+/// parser already set, so neither is lost.
+fn attach_leading_condition(def: &mut StaticDefinition, leading: StaticCondition) {
+    def.condition = Some(match def.condition.take() {
+        Some(existing) => StaticCondition::And {
+            conditions: vec![leading, existing],
+        },
+        None => leading,
+    });
+}
+
 /// CR 502.3 + CR 611.3a + CR 604.1: "[As long as <condition>, ]players can't
 /// untap more than <N> <type> during their untap steps[ as long as
 /// <condition>]." — the Smoke / Damping Field / Imi Statue / Stoic Angel
@@ -272,13 +317,20 @@ fn parse_max_untap_per_type_static(tp: &TextPair<'_>, text: &str) -> Option<Stat
         let condition_text = after_cond.original.trim().trim_end_matches('.');
         let mut def = parse_max_untap_per_type_static(&before_cond, text)?;
         // CR 611.3a: MaxUntapPerType has no attached-subject ("enchanted
-        // creature") variant — its condition is always a state check on the
-        // cap's own source, so the self-pronoun rewrite always applies
-        // (unlike parse_continuous_gets_has's SelfRef-only guard).
-        let condition = parse_static_condition(&rewrite_self_pronoun_subject(condition_text))
-            .unwrap_or_else(|| {
-                unparsed_gate_condition(condition_text, ConditionGatePolarity::Positive)
-            });
+        // creature") variant — a singular "it" in its condition is a state
+        // check on the cap's own source, so the self-pronoun rewrite always
+        // applies (unlike parse_continuous_gets_has's SelfRef-only guard).
+        // The printed subject is the players, not the source, so the subject
+        // is `PrintedSubject::Other`: the singular "it" arms still run, but a
+        // plural "they" names the players and must not become the source's
+        // damage-history gate.
+        let condition = parse_static_condition(&rewrite_self_pronoun_subject(
+            condition_text,
+            PrintedSubject::Other,
+        ))
+        .unwrap_or_else(|| {
+            unparsed_gate_condition(condition_text, ConditionGatePolarity::Positive)
+        });
         def.condition = Some(condition);
         return Some(def);
     }
@@ -299,33 +351,115 @@ fn parse_max_untap_per_type_static(tp: &TextPair<'_>, text: &str) -> Option<Stat
     )
 }
 
-fn parse_each_other_players_untap_step_suffix(input: &str) -> OracleResult<'_, ()> {
-    value(
-        (),
-        all_consuming((
-            space1,
+/// CR 102.2 + CR 102.3: the step owner of a Seedborn-class grant — "each other
+/// player's" or "each opponent's". A grant never covers its controller's own
+/// step (the runtime enforces that), so "each other player's" needs no gate;
+/// "each opponent's" also excludes a teammate's step, which is the typed
+/// `StaticCondition::DuringOpponentsTurn` gate the grant carries.
+fn parse_each_other_step_owner(input: &str) -> OracleResult<'_, Option<StaticCondition>> {
+    preceded(
+        tag("each "),
+        terminated(
             alt((
-                tag("during each other player's untap step"),
-                tag("during each other player\u{2019}s untap step"),
+                value(None, tag("other player")),
+                value(Some(StaticCondition::DuringOpponentsTurn), tag("opponent")),
             )),
-            opt(tag(".")),
-            space0,
-        )),
+            alt((tag("'s"), tag("\u{2019}s"))),
+        ),
     )
     .parse(input)
 }
 
+/// CR 502.3: "during each other player's|opponent's untap step" to the end of
+/// the line, preceded by the subject's trailing space. Yields the scope gate.
+fn parse_each_other_players_untap_step_suffix(
+    input: &str,
+) -> OracleResult<'_, Option<StaticCondition>> {
+    all_consuming((
+        space1,
+        tag("during "),
+        parse_each_other_step_owner,
+        tag(" untap step"),
+        opt(tag(".")),
+        space0,
+    ))
+    .map(|(_, _, gate, _, _, _)| gate)
+    .parse(input)
+}
+
+/// CR 504.1: "during each other player's|opponent's draw step" to the end of
+/// the line (word-boundary-anchored by `scan_preceded`). Yields the scope gate.
+fn parse_each_other_players_draw_step_suffix(
+    input: &str,
+) -> OracleResult<'_, Option<StaticCondition>> {
+    all_consuming((
+        tag("during "),
+        parse_each_other_step_owner,
+        tag(" draw step"),
+        opt(tag(".")),
+        space0,
+    ))
+    .map(|(_, gate, _, _, _)| gate)
+    .parse(input)
+}
+
+/// CR 504.1 + CR 113.6 + CR 604.1: "<draw instruction> during each other
+/// player's|opponent's draw step" — Teferi, Who Slows the Sunset's emblem ("You
+/// draw a card during each opponent's draw step."). The instruction is parsed
+/// by the shared effect-clause grammar and the timing clause by the step-owner
+/// grammar above; the static carries the owner's scope gate.
+///
+/// `DrawsDuringEachOtherPlayersDrawStep` is one mandatory draw by the
+/// controller per step, so only a bare one-card controller draw without
+/// optionality, conditions, or chained sub-abilities lowers to it; any other
+/// shape falls through and stays a visible coverage gap. Runtime integration
+/// lives in `turns::execute_draw`.
+fn parse_draws_during_each_other_players_draw_step(
+    tp: &TextPair<'_>,
+    description: &str,
+) -> Option<StaticDefinition> {
+    let (instruction, gate, _) =
+        nom_primitives::scan_preceded(tp.lower, parse_each_other_players_draw_step_suffix)?;
+    let mut ctx = crate::parser::oracle_nom::context::ParseContext::default();
+    let clause =
+        crate::parser::oracle_effect::parse_effect_clause(instruction.trim_end(), &mut ctx);
+    let is_plain_single_controller_draw = !clause.optional
+        && clause.sub_ability.is_none()
+        && clause.condition.is_none()
+        && clause.unless_pay.is_none()
+        && clause.unlowered_guard.is_none()
+        && clause.duration.is_none()
+        && clause.multi_target.is_none()
+        && clause.distribute.is_none()
+        && matches!(
+            clause.effect,
+            crate::types::ability::Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            }
+        );
+    if !is_plain_single_controller_draw {
+        return None;
+    }
+    let mut def = StaticDefinition::new(StaticMode::DrawsDuringEachOtherPlayersDrawStep)
+        .description(description.to_string());
+    def.condition = gate;
+    Some(def)
+}
+
 /// CR 502.3 + CR 611.3a: Single authority for the Seedborn-class untap static —
-/// "untap <subject> during each other player's untap step". Handles both the
-/// typed "untap all <type> you control" form (Seedborn Muse) and the
-/// self-referential "untap this <permanent>" form (Bender's Waterskin). Both
-/// lower to `StaticMode::UntapsDuringEachOtherPlayersUntapStep`; the `affected`
-/// filter distinguishes the class untapped ("permanents/creatures you control")
-/// from the source itself (`SelfRef`). The subject filter for the "all" form
-/// must be controlled by "you" — rules variations outside this ("each player's
-/// permanents") aren't Seedborn semantics and fall through. Runtime integration
-/// lives in `turns::execute_seedborn_statics`, which scans the battlefield for
-/// this variant after the active player's normal untap step.
+/// "untap <subject> during each other player's|opponent's untap step". Handles
+/// both the typed "untap all <type> you control" form (Seedborn Muse; Teferi,
+/// Who Slows the Sunset's emblem) and the self-referential "untap this
+/// <permanent>" form (Bender's Waterskin). Both lower to
+/// `StaticMode::UntapsDuringEachOtherPlayersUntapStep`; the `affected` filter
+/// distinguishes the class untapped ("permanents/creatures you control") from
+/// the source itself (`SelfRef`), and the step owner's scope gate (CR 102.3:
+/// `DuringOpponentsTurn` for "each opponent's") becomes the condition. The
+/// subject filter for the "all" form must be controlled by "you" — rules
+/// variations outside this ("each player's permanents") aren't Seedborn
+/// semantics and fall through. Runtime integration lives in
+/// `turns::untap_permanents`, which folds the grants into the single untap.
 ///
 /// `description` is applied verbatim so callers own the human-readable text:
 /// standalone consumers pass the whole line; the inverted-as-long-as wiring
@@ -342,22 +476,21 @@ fn parse_untaps_during_each_other_players_untap_step(
     if let Some(rest) = nom_tag_tp(tp, "untap all ").or_else(|| nom_tag_tp(tp, "untap each ")) {
         let (filter, remainder) = parse_type_phrase_folding(rest.original);
         let remainder_lower = remainder.to_lowercase();
-        let during_ok = nom_on_lower(
+        let gate = nom_on_lower(
             remainder,
             &remainder_lower,
             parse_each_other_players_untap_step_suffix,
-        )
-        .is_some();
+        );
         let controller_is_you = matches!(
             &filter,
             TargetFilter::Typed(tf) if tf.controller == Some(ControllerRef::You)
         );
-        if during_ok && controller_is_you {
-            return Some(
-                StaticDefinition::new(StaticMode::UntapsDuringEachOtherPlayersUntapStep)
-                    .affected(filter)
-                    .description(description.to_string()),
-            );
+        if let (Some((gate, _)), true) = (gate, controller_is_you) {
+            let mut def = StaticDefinition::new(StaticMode::UntapsDuringEachOtherPlayersUntapStep)
+                .affected(filter)
+                .description(description.to_string());
+            def.condition = gate;
+            return Some(def);
         }
     }
 
@@ -370,18 +503,17 @@ fn parse_untaps_during_each_other_players_untap_step(
             nom_on_lower(rest.original, rest.lower, nom_target::parse_self_reference);
         if let Some((TargetFilter::SelfRef, remainder)) = self_subject {
             let remainder_lower = remainder.to_lowercase();
-            let during_ok = nom_on_lower(
+            if let Some((gate, _)) = nom_on_lower(
                 remainder,
                 &remainder_lower,
                 parse_each_other_players_untap_step_suffix,
-            )
-            .is_some();
-            if during_ok {
-                return Some(
+            ) {
+                let mut def =
                     StaticDefinition::new(StaticMode::UntapsDuringEachOtherPlayersUntapStep)
                         .affected(TargetFilter::SelfRef)
-                        .description(description.to_string()),
-                );
+                        .description(description.to_string());
+                def.condition = gate;
+                return Some(def);
             }
         }
     }
@@ -677,6 +809,38 @@ pub(crate) fn parse_damage_not_removed_during_cleanup(
     )
 }
 
+/// CR 120.6 + CR 704.5g: "Lethal damage dealt to <subject> is determined by their power rather
+/// than their toughness." (Zilortha, Strength Incarnate). Exact grammar on purpose: only the
+/// power-for-toughness substitution is modelled, so any other shape keeps its honest
+/// `Unimplemented`.
+fn parse_lethal_damage_determined_by_power(input: &str) -> OracleResult<'_, TargetFilter> {
+    let (input, _) = tag("lethal damage dealt to ").parse(input)?;
+    let (input, affected) = nom_target::parse_type_phrase(input)?;
+    let (input, _) = tag(" is determined by ").parse(input)?;
+    let (input, _) = nom_filter::parse_pt_possessive(input)?;
+    let (input, _) = tag("power rather than ").parse(input)?;
+    let (input, _) = nom_filter::parse_pt_possessive(input)?;
+    let (input, _) = tag("toughness").parse(input)?;
+    let (input, _) = opt(tag(".")).parse(input)?;
+    eof(input)?;
+    Ok((input, affected))
+}
+
+pub(crate) fn is_lethal_damage_determined_by_power_static(lower: &str) -> bool {
+    parse_lethal_damage_determined_by_power(lower).is_ok()
+}
+
+pub(crate) fn try_parse_lethal_damage_determined_by_power_static(
+    text: &str,
+    lower: &str,
+) -> Option<StaticDefinition> {
+    nom_on_lower(text, lower, parse_lethal_damage_determined_by_power).map(|(affected, _)| {
+        StaticDefinition::new(StaticMode::LethalDamageDeterminedByPower)
+            .affected(affected)
+            .description(text.to_string())
+    })
+}
+
 /// CR 509.1b: "Creatures with power <comparison> <quantity> can't
 /// block this creature." — a can't-be-blocked-by restriction whose blocker
 /// filter gates on a power threshold that may be DYNAMIC (Kraken of the Straits:
@@ -793,23 +957,26 @@ fn parse_attacking_defender_scope<'a>(tp: &TextPair<'a>) -> Option<(&'a str, Con
 }
 
 /// CR 604.1 + CR 611.3a + CR 613.1: a recursed static may carry a composed
-/// leading timing window only when the layer system will actually honor it.
+/// leading timing window only when its runtime consult will actually honor it.
 ///
 /// `StaticMode::Continuous` is the mode whose `condition` is evaluated by
 /// `game::layers::gather_active_continuous_effects` → `evaluate_condition`, so
 /// it is the mode where a composed window is guaranteed to be enforced.
 ///
-/// This is CONSERVATIVE, not necessary, and the cost is measured rather than
-/// assumed: several non-`Continuous` enforcement points DO evaluate `condition`
-/// (`game::combat` for `CantBlock`/`CantAttack` via
-/// `layers::evaluate_condition_with_recipient`; `game::casting` for
-/// `CastWithKeyword` via `layers::evaluate_condition`). Measured today, the
-/// restriction costs ZERO corpus coverage — of the corpus lines this arm would
-/// otherwise reach, none parses to a non-`Continuous` mode — while off-corpus
-/// it declines the `MustAttack` / `CastWithKeyword` / `CantBlock` shapes, which
-/// therefore stay honestly `Effect::Unimplemented`. Widening is per-mode work:
-/// each admitted mode needs its own runtime discriminating test proving its
-/// enforcement point honors the window.
+/// This is CONSERVATIVE, not necessary: several non-`Continuous` enforcement
+/// points DO evaluate `condition` (`game::combat` for `CantBlock`/`CantAttack`
+/// via `layers::evaluate_condition_with_recipient`; `game::casting` for
+/// `CastWithKeyword` via `layers::evaluate_condition`). Widening is per-mode
+/// work: each admitted mode needs its own runtime discriminating test proving
+/// its enforcement point honors the window.
+///
+/// Admitted so far beyond `Continuous`: a tagged
+/// `StaticMode::ActivateAsInstant` permission (CR 602.5e + CR 702.6a, Forge
+/// Anew's "During your turn, you may activate equip abilities any time you
+/// could cast an instant"). Its consult, `game::restrictions`'
+/// `has_activate_as_instant_permission`, scans condition-filtered active
+/// statics, and `forge_anew_equip_timing` proves the window holds. The
+/// untagged loyalty form stays out: no printed card puts it behind a window.
 ///
 /// The non-empty check is the fail-closed half, and it is load-bearing:
 /// measured, Elvish Refueler's remainder parses to a `Continuous` static with an
@@ -817,24 +984,63 @@ fn parse_attacking_defender_scope<'a>(tp: &TextPair<'a>) -> Option<(&'a str, Con
 /// an honest `Effect::Unimplemented` with a silent no-op that reports as
 /// supported — a lying green. Mirrors the fail-closed acceptance bar on
 /// `parse_extra_blockers_static` below.
-/// The third conjunct closes the remaining half of the same hazard. A remainder
-/// can parse to a `Continuous` static that has modifications but whose condition
-/// tree carries `StaticCondition::Unrecognized` (an unparsed `as long as …`
-/// clause). `game::layers::evaluate_condition` maps `Unrecognized` to `true`, so
-/// composing the window onto it would apply the modification for the whole of
-/// the controller's turn while silently discarding the printed condition —
-/// wrong game behavior, not merely missing behavior. `contains_unrecognized`
+/// The last conjunct closes the remaining half of the same hazard. A remainder
+/// can parse to a static whose condition tree carries
+/// `StaticCondition::Unrecognized` (an unparsed `as long as …` clause).
+/// `game::layers::evaluate_condition` maps `Unrecognized` to `true`, so
+/// composing the window onto it would apply the static for the whole of the
+/// controller's turn while silently discarding the printed condition — wrong
+/// game behavior, not merely missing behavior. `contains_unrecognized`
 /// (`types/ability.rs`) is the single authority for that test and already
 /// recurses through `And`/`Or`/`Not`; `game::coverage` uses the same helper to
 /// keep such a static out of the supported set, so refusing here keeps the
 /// parser and the coverage report telling the same story.
-fn is_enforceable_continuous_static(def: &StaticDefinition) -> bool {
-    matches!(def.mode, StaticMode::Continuous)
-        && !def.modifications.is_empty()
+fn can_compose_leading_turn_scope(def: &StaticDefinition) -> bool {
+    // Reject empty continuous definitions and unread conditions so the turn
+    // window cannot turn an unsupported remainder into a supported static.
+    (matches!(def.mode, StaticMode::Continuous) && !def.modifications.is_empty()
+        || matches!(
+            def.mode,
+            StaticMode::ActivateAsInstant {
+                keyword: Some(_),
+                ..
+            }
+        ))
         && !def
             .condition
             .as_ref()
             .is_some_and(StaticCondition::contains_unrecognized)
+}
+
+/// CR 109.2a + CR 115.1: the subject a targeting prohibition ("<subject> can't be
+/// the target of ...") binds to, typed by the shared rule-static subject parser.
+/// `None` when the text before the prohibition is not a subject that parser
+/// types, so callers never default an unread subject to the source.
+fn cant_be_targeted_subject(tp: &TextPair<'_>) -> Option<TargetFilter> {
+    let (before, _, _) = nom_primitives::scan_preceded(tp.lower, |i: &str| {
+        alt((
+            tag("can't be the target"),
+            tag("can’t be the target"),
+            tag("cannot be the target"),
+            tag("can't be targeted"),
+            tag("can’t be targeted"),
+            tag("cannot be targeted"),
+        ))
+        .parse(i)
+    })?;
+    let subject = tp.original.get(..before.len())?.trim();
+    super::shared::parse_rule_static_subject_filter(subject)
+}
+
+/// Inert, coverage-visible gap for a targeting prohibition the engine cannot
+/// model (source-qualified, or a subject no building block types). Never
+/// defaults `affected` to the source for an unread subject.
+fn cant_be_targeted_gap(subject: Option<TargetFilter>, original: &str) -> StaticDefinition {
+    match subject {
+        Some(filter) => super::evasion::source_qualified_cant_be_targeted_gap(filter, original),
+        None => StaticDefinition::new(StaticMode::Other(original.to_string()))
+            .description(original.to_string()),
+    }
 }
 
 pub(crate) fn parse_static_line_inner(
@@ -895,6 +1101,11 @@ pub(crate) fn parse_static_line_inner(
     if let Some(def) = parse_damage_not_removed_during_cleanup(&tp, &text) {
         return Some(def);
     }
+    // CR 120.6 + CR 704.5g: "Lethal damage dealt to [subject] is determined by their power
+    // rather than their toughness." (Zilortha, Strength Incarnate).
+    if let Some(def) = try_parse_lethal_damage_determined_by_power_static(&text, &lower) {
+        return Some(def);
+    }
     // CR 101.2 + CR 109.5: "Each opponent who [did X] this turn can't [Y]" —
     // per-affected-player conditional prohibition (Angelic Arbiter). Must run
     // BEFORE the generic "can't attack" arm and the `parse_cant_cast_type_spells`
@@ -902,6 +1113,17 @@ pub(crate) fn parse_static_line_inner(
     // not misparsed as a SelfRef restriction.
     if let Some(def) = parse_per_player_conditional_prohibition(&tp, &text) {
         return Some(def);
+    }
+    // A leading-if combat restriction whose subject is not the controller is
+    // not owned by the generic subject-combat parser. Decline it here so a
+    // failed subject parse cannot turn a conditional printed clause into an
+    // unconditional SelfRef restriction (Unstickerify is the printed witness).
+    let (leading_condition, leading_body) = split_leading_if_gate(&tp);
+    if leading_condition.is_some()
+        && (nom_primitives::scan_contains(leading_body.lower, "can't attack")
+            || nom_primitives::scan_contains(leading_body.lower, "can't block"))
+    {
+        return None;
     }
     if let Some(def) = parse_every_creature_type_static(&tp, &text) {
         return Some(def);
@@ -934,6 +1156,11 @@ pub(crate) fn parse_static_line_inner(
 
     if let Some(defs) = parse_cost_payment_prohibition_statics(&tp, &text) {
         return defs.into_iter().next();
+    }
+
+    // CR 701.21a: "You can't sacrifice Treasure tokens." (Quark, Humble Proprietor).
+    if let Some(def) = parse_cant_sacrifice_static(&tp, &text) {
+        return Some(def);
     }
 
     if let Some(def) = parse_loyalty_activation_timing_permission(&tp, &text) {
@@ -1007,6 +1234,9 @@ pub(crate) fn parse_static_line_inner(
     // impossible: the rewrite target cannot begin with "as long as ".
     if matches!(inverted, InvertedAsLongAs::Allow) {
         if let Some(split) = try_split_inverted_as_long_as(&tp) {
+            if let Some(def) = try_parse_inverted_self_restriction(&split, &text) {
+                return Some(def);
+            }
             if let Some(def) = try_parse_inverted_attached_subject_grant(&split, &text) {
                 return Some(def);
             }
@@ -1033,7 +1263,7 @@ pub(crate) fn parse_static_line_inner(
                             text: split.condition_text.clone(),
                         },
                     );
-                    def.condition = Some(condition);
+                    attach_leading_condition(&mut def, condition);
                     def.description = Some(text.to_string());
                     return Some(def);
                 }
@@ -1057,7 +1287,7 @@ pub(crate) fn parse_static_line_inner(
                             text: split.condition_text.clone(),
                         },
                     );
-                    def.condition = Some(condition);
+                    attach_leading_condition(&mut def, condition);
                     def.description = Some(text.to_string());
                     return Some(def);
                 }
@@ -1094,7 +1324,7 @@ pub(crate) fn parse_static_line_inner(
                             text: split.condition_text.clone(),
                         },
                     );
-                    def.condition = Some(condition);
+                    attach_leading_condition(&mut def, condition);
                     def.description = Some(text.to_string());
                     return Some(def);
                 }
@@ -1286,6 +1516,17 @@ pub(crate) fn parse_static_line_inner(
         return Some(result);
     }
 
+    // CR 406.2 + CR 122.1 + CR 611.3a: Counter-linked exile-play permission —
+    // "[During your turn, ]you may play|cast <filter> with <counter> counters
+    // on them from exile" (Tinybones, Bauble Burglar). Lowers to
+    // `ExileCastPermission { pool: CounterLinked }`. Runs after the
+    // once-per-turn provenance-gated collection arm above (Evelyn keeps its
+    // marker: this constructor declines that line's prefix regardless), and
+    // after the source-anchored persistent arm (disjoint anchors).
+    if let Some(result) = try_parse_counter_linked_exile_play_permission(&text, &lower) {
+        return Some(result);
+    }
+
     // CR 118.9 + CR 601.2b: "[Once during each of your turns, ]you may cast
     // [filter] by paying life equal to its mana value rather than paying its
     // mana cost." Demon of Fate's Design class. Must precede the free-cast
@@ -1388,12 +1629,22 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // --- Seedborn-class untap statics ---
-    // CR 502.3 + CR 611.3a: "untap <subject> during each other player's untap
-    // step" — Seedborn Muse ("untap all <type> you control ...") and Bender's
-    // Waterskin ("untap this <permanent> ..."). Both forms are detected by the
-    // single authority `parse_untaps_during_each_other_players_untap_step`.
-    // Runtime integration lives in `turns::execute_seedborn_statics`.
+    // CR 502.3 + CR 611.3a: "untap <subject> during each other player's|
+    // opponent's untap step" — Seedborn Muse ("untap all <type> you control
+    // ..."), Bender's Waterskin ("untap this <permanent> ...") and Teferi, Who
+    // Slows the Sunset's emblem (CR 102.3: "each opponent's" carries the
+    // `DuringOpponentsTurn` gate). All forms are detected by the single
+    // authority `parse_untaps_during_each_other_players_untap_step`.
+    // Runtime integration lives in `turns::untap_permanents`.
     if let Some(def) = parse_untaps_during_each_other_players_untap_step(&tp, &text) {
+        return Some(def);
+    }
+
+    // --- Draw-step draw grants ---
+    // CR 504.1 + CR 113.6: "you draw a card during each opponent's draw step"
+    // (Teferi, Who Slows the Sunset emblem).
+    // Runtime integration lives in `turns::execute_draw`.
+    if let Some(def) = parse_draws_during_each_other_players_draw_step(&tp, &text) {
         return Some(def);
     }
 
@@ -1447,6 +1698,38 @@ pub(crate) fn parse_static_line_inner(
                     StaticDefinition::continuous()
                         .affected(TargetFilter::Typed(tf))
                         .modifications(vec![ContinuousModification::ChangeController])
+                        .description(text.to_string()),
+                );
+            }
+        }
+    }
+
+    // --- "The monarch controls enchanted creature" (Fealty to the Realm pattern) ---
+    // CR 303.4e + CR 613.1b + CR 725.5: Aura-based DESIGNATION-anchored
+    // control. Structural twin of the Control Magic arm above — same affected
+    // filter (`parse_type_phrase_folding` + `EnchantedBy`, so any future
+    // "monarch controls enchanted X" printing parses with no new code), but
+    // the controller source is the live monarch
+    // (`ChangeControllerToDesignation`), not the Aura's controller.
+    // Fail-closed: a non-empty remainder (extra clause after the type phrase)
+    // falls through to honest-Unimplemented, never a partial control grant.
+    if let Some(type_word) = nom_tag_lower(
+        tp.lower.trim_end_matches('.'),
+        tp.lower.trim_end_matches('.'),
+        "the monarch controls enchanted ",
+    ) {
+        let (type_filter, remainder) = parse_type_phrase_folding(type_word);
+        if remainder.is_empty() {
+            if let TargetFilter::Typed(mut tf) = type_filter {
+                tf.properties.push(FilterProp::EnchantedBy);
+                return Some(
+                    StaticDefinition::continuous()
+                        .affected(TargetFilter::Typed(tf))
+                        .modifications(vec![
+                            ContinuousModification::ChangeControllerToDesignation {
+                                designation: Designation::Monarch,
+                            },
+                        ])
                         .description(text.to_string()),
                 );
             }
@@ -1614,10 +1897,11 @@ pub(crate) fn parse_static_line_inner(
         let filter =
             TargetFilter::Typed(
                 TypedFilter::creature().properties(vec![FilterProp::Attacking {
+                    scope: Default::default(),
                     defender: Some(defender),
                 }]),
             );
-        if let Some(def) = parse_continuous_gets_has(rest, filter, &text) {
+        if let Some(def) = parse_continuous_gets_has(rest, filter, &text, PrintedSubject::Other) {
             return Some(def);
         }
     }
@@ -1630,7 +1914,9 @@ pub(crate) fn parse_static_line_inner(
     // construction and `TargetFilter::Or` for the union case.
     if let Some(rest) = nom_tag_tp(&tp, "each creature you control that's a ") {
         if let Some((filter, predicate)) = try_parse_thats_a_subtype_list(rest.original) {
-            if let Some(def) = parse_continuous_gets_has(predicate, filter, &text) {
+            if let Some(def) =
+                parse_continuous_gets_has(predicate, filter, &text, PrintedSubject::Other)
+            {
                 return Some(def);
             }
         }
@@ -1662,9 +1948,12 @@ pub(crate) fn parse_static_line_inner(
                 let subject_len = tp.lower.len() - rest.lower.len() + qualifier.len();
                 let (subject, predicate) = tp.split_at(subject_len);
                 if let Some(affected) = parse_continuous_subject_filter(subject.original) {
-                    if let Some(def) =
-                        parse_continuous_gets_has(predicate.original, affected, &text)
-                    {
+                    if let Some(def) = parse_continuous_gets_has(
+                        predicate.original,
+                        affected,
+                        &text,
+                        PrintedSubject::Other,
+                    ) {
                         return Some(def);
                     }
                 }
@@ -1674,6 +1963,7 @@ pub(crate) fn parse_static_line_inner(
                     rest.original,
                     TargetFilter::Typed(TypedFilter::creature()),
                     &text,
+                    PrintedSubject::Other,
                 ) {
                     return Some(def);
                 }
@@ -1881,7 +2171,9 @@ pub(crate) fn parse_static_line_inner(
                 after_prefix,
             )
         };
-        if let Some(def) = parse_continuous_gets_has(predicate_text, filter, &text) {
+        if let Some(def) =
+            parse_continuous_gets_has(predicate_text, filter, &text, PrintedSubject::Other)
+        {
             return Some(def);
         }
     }
@@ -1960,7 +2252,9 @@ pub(crate) fn parse_static_line_inner(
                 after_prefix,
             )
         };
-        if let Some(def) = parse_continuous_gets_has(predicate_text, filter, &text) {
+        if let Some(def) =
+            parse_continuous_gets_has(predicate_text, filter, &text, PrintedSubject::Other)
+        {
             return Some(def);
         }
     }
@@ -2284,9 +2578,16 @@ pub(crate) fn parse_static_line_inner(
             // condition + "has first strike".
             let (effective_predicate, suffix_condition) = strip_suffix_turn_condition(&predicate);
 
-            if let Some(mut def) =
-                parse_continuous_gets_has(&effective_predicate, TargetFilter::SelfRef, tp.original)
-            {
+            // CR 611.3a: `affected` is hardcoded `SelfRef` while the subject
+            // check above is only a negative list ("Enchanted artifact", "Each
+            // artifact", "It" all pass it), so the gate's pronoun scope comes
+            // from the printed subject of the host line, not from `affected`.
+            if let Some(mut def) = parse_continuous_gets_has(
+                &effective_predicate,
+                TargetFilter::SelfRef,
+                tp.original,
+                printed_subject(&tp),
+            ) {
                 if let Some(cond) = suffix_condition {
                     def.condition = Some(cond);
                 }
@@ -2663,6 +2964,14 @@ pub(crate) fn parse_static_line_inner(
 
     // --- "~ can't attack" ---
     if nom_primitives::scan_contains(tp.lower, "can't attack") {
+        // A leading-if restriction is owned by the typed per-player prohibition
+        // parser above. If that parser declines an unsupported gate or tail,
+        // fail closed here instead of turning the line into unconditional
+        // `CantAttack(SelfRef)`; ordinary unconditional attack restrictions
+        // still use the generic fallback below.
+        if split_leading_if_gate(&tp).0.is_some() {
+            return None;
+        }
         // CR 508.1d: Subject-led lines ("Each creature ... can't attack you") must not
         // collapse to SelfRef — `parse_subject_combat_rule_static` handles them above.
         if let Some((subject_lower, _, rest)) =
@@ -2854,28 +3163,42 @@ pub(crate) fn parse_static_line_inner(
         }
     }
 
-    // --- "~ can't be the target" or "~ can't be targeted" ---
-    // CR 702.18a / 702.11a: these descriptive phrasings ARE Shroud / Hexproof.
-    if let Some(scope) = crate::parser::oracle_keyword::classify_cant_be_targeted(tp.lower) {
-        return Some(match scope {
-            // CR 702.11a: "... your opponents control" — grant Hexproof so the
-            // permanent's own controller can still target it.
-            crate::parser::oracle_keyword::CantBeTargetedScope::OpponentsOnly => {
-                StaticDefinition::continuous()
-                    .affected(TargetFilter::SelfRef)
-                    .modifications(vec![ContinuousModification::AddKeyword {
-                        keyword: Keyword::Hexproof,
-                    }])
-                    .description(text.to_string())
-            }
-            // CR 702.18a: blanket — can't be targeted by any player. Enforced in
-            // `targeting.rs::can_target` via the object's active static definitions.
-            crate::parser::oracle_keyword::CantBeTargetedScope::AnyPlayer => {
-                StaticDefinition::new(StaticMode::CantBeTargeted)
-                    .affected(TargetFilter::SelfRef)
-                    .description(text.to_string())
-            }
-        });
+    // --- "<subject> can't be the target" or "<subject> can't be targeted" ---
+    // CR 109.2a + CR 115.1: the prohibition binds the subject it names, not the
+    // source: `affected` is the parsed subject (`~` / "this creature" -> SelfRef,
+    // "creatures you control" -> its typed filter). A subject no existing
+    // building block types (Tomik's two-zone "lands on the battlefield and land
+    // cards in graveyards") makes the line an explicit, inert coverage gap rather
+    // than a prohibition stamped on the source.
+    if nom_primitives::scan_contains(tp.lower, "be the target")
+        || nom_primitives::scan_contains(tp.lower, "be targeted")
+    {
+        let subject = cant_be_targeted_subject(&tp);
+        // CR 115.1: a source-kind / source-quality qualifier ("of spells", "of black
+        // or red spells your opponents control") is not expressible by
+        // `CantBeTargeted { who }`; fail closed rather than emit a blanket mode.
+        if crate::parser::oracle_keyword::is_source_qualified_cant_be_targeted(tp.lower) {
+            return Some(cant_be_targeted_gap(subject, &text));
+        }
+        // CR 702.18a / CR 702.11b / CR 109.5: Descriptive targeting prohibition.
+        if let Some(scope) = crate::parser::oracle_keyword::classify_cant_be_targeted(tp.lower) {
+            let Some(affected) = subject else {
+                return Some(cant_be_targeted_gap(None, &text));
+            };
+            let who = match scope {
+                crate::parser::oracle_keyword::CantBeTargetedScope::OpponentsOnly => {
+                    crate::types::statics::ProhibitionScope::Opponents
+                }
+                crate::parser::oracle_keyword::CantBeTargetedScope::AnyPlayer => {
+                    crate::types::statics::ProhibitionScope::AllPlayers
+                }
+            };
+            return Some(
+                StaticDefinition::new(StaticMode::CantBeTargeted { who })
+                    .affected(affected)
+                    .description(text.to_string()),
+            );
+        }
     }
 
     // --- "~ can't be sacrificed" (CR 701.21) ---
@@ -3114,11 +3437,13 @@ pub(crate) fn parse_static_line_inner(
     // --- "You may look at the top card of your library any time." ---
     if nom_tag_tp(&tp, "you may look at the top card of your library").is_some() {
         return Some(
-            StaticDefinition::new(StaticMode::MayLookAtTopOfLibrary)
-                .affected(TargetFilter::Typed(
-                    TypedFilter::default().controller(ControllerRef::You),
-                ))
-                .description(text.to_string()),
+            StaticDefinition::new(StaticMode::MayLookAtTopOfLibrary {
+                library: crate::types::ability::ControllerRef::You,
+            })
+            .affected(TargetFilter::Typed(
+                TypedFilter::default().controller(ControllerRef::You),
+            ))
+            .description(text.to_string()),
         );
     }
 
@@ -3798,9 +4123,8 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // --- "You may cast [type] spells as though they had flash" (CR 601.3b / CR 702.8a) ---
-    // Emits `CastWithKeyword { Flash }` with the spell-type filter — the only
-    // static mode the flash-timing path (granted_spell_keywords) reads, and the
-    // one that preserves the "creature spells" restriction (issue #1957).
+    // Emits `CastWithFlash` with the spell-type filter, a timing permission read
+    // by `spell_has_effective_flash` that preserves the "creature spells" restriction.
     if let Some(def) = parse_cast_as_though_flash_static(&tp, &text) {
         return Some(def);
     }
@@ -3907,90 +4231,15 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // CR 603.2d: Trigger doubling — "triggers/trigger an additional time".
-    //
-    // Cause classification by phrasing:
-    // - "being dealt damage causes" / "dealt damage causes" — Wayta, Trainer
-    //   Prodigy (ControlledCreatureDealtDamage).
-    // - "attacking causes" — Isshin, Two Heavens as One (CreatureAttacking).
-    // - "entering" / "enters the battlefield" / "enters" — Panharmonicon-class
-    //   (EntersBattlefield). Panharmonicon itself names "artifact or creature
-    //   entering", so both CoreTypes qualify; narrower wordings ("creature
-    //   entering") collapse to [Creature] only.
-    // - Otherwise (e.g. "If a triggered ability ... triggers, it triggers an
-    //   additional time" — Roaming Throne, Strionic Resonator copies) use the
-    //   unrestricted `Any` cause; the doubler's `affected` filter narrows
-    //   which source's triggers qualify.
+    // Cause classification is the shared
+    // `oracle_trigger_cause::classify_trigger_cause` (see its doc for the
+    // phrasing table); a `None` there declines the line to a flagged gap.
+    // The doubler's `affected` filter below narrows which source's triggers
+    // qualify.
     if nom_primitives::scan_contains(tp.lower, "triggers an additional time")
         || nom_primitives::scan_contains(tp.lower, "trigger an additional time")
     {
-        let cause = if let Some((_, spell_qualifier, _)) =
-            nom_primitives::scan_preceded(tp.lower, |i| {
-                // CR 601.2 + CR 707.10: "you casting or copying <types> spell
-                // causes" — Veyran, Voice of Duality class. The qualifier
-                // between the verb pair and " spell causes" names the spell
-                // types ("an instant or sorcery").
-                preceded(
-                    tag::<_, _, OracleError<'_>>("you casting or copying "),
-                    take_until(" spell causes"),
-                )
-                .parse(i)
-            }) {
-            let mut core_types: Vec<CoreType> = Vec::new();
-            if nom_primitives::scan_contains(spell_qualifier, "instant") {
-                core_types.push(CoreType::Instant);
-            }
-            if nom_primitives::scan_contains(spell_qualifier, "sorcery") {
-                core_types.push(CoreType::Sorcery);
-            }
-            if nom_primitives::scan_contains(spell_qualifier, "artifact") {
-                core_types.push(CoreType::Artifact);
-            }
-            if nom_primitives::scan_contains(spell_qualifier, "creature") {
-                core_types.push(CoreType::Creature);
-            }
-            if nom_primitives::scan_contains(spell_qualifier, "enchantment") {
-                core_types.push(CoreType::Enchantment);
-            }
-            // An unqualified "a spell" leaves core_types empty = any spell.
-            TriggerCause::ControllerCastOrCopiedSpell { core_types }
-        } else if nom_primitives::scan_contains(tp.lower, "being dealt damage causes")
-            || nom_primitives::scan_contains(tp.lower, "dealt damage causes")
-        {
-            TriggerCause::ControlledCreatureDealtDamage
-        } else if nom_primitives::scan_contains(tp.lower, "attacking causes") {
-            TriggerCause::CreatureAttacking
-        } else if nom_primitives::scan_contains(tp.lower, "dying causes") {
-            TriggerCause::CreatureDying
-        } else if let Some(cause) = parse_battlefield_transition_cause(tp.lower) {
-            cause
-        } else if nom_primitives::scan_contains(tp.lower, "entering")
-            || nom_primitives::scan_contains(tp.lower, "enters the battlefield")
-        {
-            // CR 603.6a: The entering-permanent's type is named in the
-            // qualifier. "artifact or creature entering" = both; a bare
-            // "creature entering" or "permanent entering" narrows
-            // accordingly.
-            let mut core_types: Vec<CoreType> = Vec::new();
-            if nom_primitives::scan_contains(tp.lower, "artifact") {
-                core_types.push(CoreType::Artifact);
-            }
-            if nom_primitives::scan_contains(tp.lower, "creature") {
-                core_types.push(CoreType::Creature);
-            }
-            if nom_primitives::scan_contains(tp.lower, "enchantment") {
-                core_types.push(CoreType::Enchantment);
-            }
-            if nom_primitives::scan_contains(tp.lower, "land") {
-                core_types.push(CoreType::Land);
-            }
-            if nom_primitives::scan_contains(tp.lower, "planeswalker") {
-                core_types.push(CoreType::Planeswalker);
-            }
-            // Empty core_types (e.g. "a permanent entering") means any type.
-            TriggerCause::EntersBattlefield { core_types }
-        } else {
-            TriggerCause::Any
-        };
+        let cause = crate::parser::oracle_trigger_cause::classify_trigger_cause(tp.lower)?;
         // CR 603.2d: Narrow the doubler to triggers from a specific source when
         // the text names one ("a triggered ability of a Ninja creature you
         // control"). Without this the `affected` filter is `None` and
@@ -4064,7 +4313,7 @@ pub(crate) fn parse_static_line_inner(
         nom_on_lower(tp.original, tp.lower, super::parse_leading_turn_scope)
     {
         if let Some(mut def) = parse_static_line_inner(remainder.trim(), inverted) {
-            if is_enforceable_continuous_static(&def) {
+            if can_compose_leading_turn_scope(&def) {
                 // CR 611.3a: both gates survive.
                 def.condition = Some(match def.condition.take() {
                     Some(existing) => StaticCondition::And {
@@ -4085,55 +4334,6 @@ pub(crate) fn parse_static_line_inner(
     }
 
     None
-}
-
-/// CR 603.6a + CR 603.6c: Extract disjunctive qualifiers on the permanent whose
-/// zone change caused a trigger doubler (Gandalf the White-class).
-fn parse_zone_change_qualifiers(lower: &str) -> Vec<ZoneChangeQualifier> {
-    let mut qualifiers = Vec::new();
-    if nom_primitives::scan_contains(lower, "legendary") {
-        qualifiers.push(ZoneChangeQualifier::Supertype(Supertype::Legendary));
-    }
-    if nom_primitives::scan_contains(lower, "artifact") {
-        qualifiers.push(ZoneChangeQualifier::CoreType(CoreType::Artifact));
-    }
-    if nom_primitives::scan_contains(lower, "creature") {
-        qualifiers.push(ZoneChangeQualifier::CoreType(CoreType::Creature));
-    }
-    if nom_primitives::scan_contains(lower, "enchantment") {
-        qualifiers.push(ZoneChangeQualifier::CoreType(CoreType::Enchantment));
-    }
-    if nom_primitives::scan_contains(lower, "land") {
-        qualifiers.push(ZoneChangeQualifier::CoreType(CoreType::Land));
-    }
-    if nom_primitives::scan_contains(lower, "planeswalker") {
-        qualifiers.push(ZoneChangeQualifier::CoreType(CoreType::Planeswalker));
-    }
-    qualifiers
-}
-
-/// CR 603.6a + CR 603.6c: Parse Gandalf-class battlefield transition causes.
-/// Returns `None` for Panharmonicon-style enter-only lines without a legendary
-/// supertype so the legacy `EntersBattlefield` path stays stable.
-fn parse_battlefield_transition_cause(lower: &str) -> Option<TriggerCause> {
-    let enter = nom_primitives::scan_contains(lower, "entering")
-        || nom_primitives::scan_contains(lower, "enters the battlefield");
-    let leave = nom_primitives::scan_contains(lower, "leaving")
-        || nom_primitives::scan_contains(lower, "leaves the battlefield");
-    if !enter && !leave {
-        return None;
-    }
-
-    let has_legendary = nom_primitives::scan_contains(lower, "legendary");
-    if enter && !leave && !has_legendary {
-        return None;
-    }
-
-    Some(TriggerCause::BattlefieldTransition {
-        enter,
-        leave,
-        qualifiers: parse_zone_change_qualifiers(lower),
-    })
 }
 
 /// CR 309.4c: "Room abilities of dungeons you own trigger(s) an additional time."
@@ -4324,6 +4524,48 @@ fn parse_counters_cant_be_removed_static(
 #[cfg(test)]
 mod structural_marker_tests {
     use super::*;
+
+    /// Synthetic line: no printed permanent joins a targeting restriction to a
+    /// grant under this condition. The nearest printed cards are The Aetherspark
+    /// (the conditional shape) and Karplusan Strider ("This creature can't be the
+    /// target of blue or black spells."). It pins that an unparsed restriction
+    /// declines the whole line instead of keeping only the grants after it.
+    #[test]
+    fn inverted_self_restriction_declines_unsupported_prefix_before_quoted_grant() {
+        let continuation = r#"has "{T}: Draw a card." and is goaded."#;
+        let prefix = "can't be the target of blue spells";
+        assert!(parse_restriction_modes(prefix).is_none());
+        assert!(parse_continuous_modifications(continuation)
+            .iter()
+            .any(|modification| matches!(
+                modification,
+                ContinuousModification::GrantAbility { .. }
+            )));
+
+        let text = format!("As long as ~ is attached to a creature, ~ {prefix} and {continuation}");
+        let lower = text.to_lowercase();
+        let split = try_split_inverted_as_long_as(&TextPair::new(&text, &lower))
+            .expect("expected an inverted conditional");
+        // The old count-based gate could use the unrelated goad modification.
+        assert!(try_parse_inverted_self_restriction(&split, &text).is_none());
+    }
+
+    /// Synthetic line: no printed permanent joins a sacrifice restriction to a
+    /// grant under this condition. The nearest printed cards are The Aetherspark
+    /// (the conditional shape) and Assault Suit ("Equipped creature gets +2/+2,
+    /// has haste, can't attack you or planeswalkers you control, and can't be
+    /// sacrificed.").
+    #[test]
+    fn inverted_self_restriction_declines_a_restriction_it_cannot_carry() {
+        // `CantBeSacrificed` is not grant-propagated, so the shared modification
+        // parser would drop it; the branch must decline rather than keep only
+        // the flying grant.
+        let text = "As long as ~ is attached to a creature, ~ can't be sacrificed and has flying.";
+        let lower = text.to_lowercase();
+        let split = try_split_inverted_as_long_as(&TextPair::new(text, &lower))
+            .expect("expected an inverted conditional");
+        assert!(try_parse_inverted_self_restriction(&split, text).is_none());
+    }
 
     #[test]
     fn attacking_defender_scope_marker() {

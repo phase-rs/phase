@@ -646,19 +646,97 @@ fn trigger_becomes_attached_not_unknown() {
     );
 }
 
-// Regression: non-self attached subjects are not supported by
-// EffectResolved's source-only payload and must not parse as a broad
-// TriggerMode::Attached trigger.
+/// CR 701.3a + CR 603.2e: an external attachment with a filtered object host
+/// ("Whenever an Aura you control becomes attached to a creature you control")
+/// parses as `TriggerMode::Attached` with the subject and host as independent
+/// filters (Siona, Captain of the Pyleas).
 #[test]
-fn trigger_becomes_attached_non_self_subject_stays_unknown() {
+fn trigger_becomes_attached_filtered_subject_and_object_host() {
     let def = parse_trigger_line(
-        "Whenever an Aura you control becomes attached to a creature you control, draw a card.",
+        "Whenever an Aura you control becomes attached to a creature you control, create a 1/1 white Human Soldier creature token.",
         "Siona, Captain of the Pyleas",
+    );
+    assert_eq!(def.mode, TriggerMode::Attached);
+    assert_eq!(
+        def.valid_card,
+        Some(TargetFilter::Typed(
+            TypedFilter::default()
+                .subtype("Aura".to_string())
+                .controller(ControllerRef::You)
+        ))
+    );
+    assert_eq!(
+        def.valid_target,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You)
+        ))
+    );
+    let execute = def.execute.as_ref().expect("token execute");
+    assert!(
+        matches!(&*execute.effect, Effect::Token { name, .. } if name.contains("Soldier")),
+        "expected a Human Soldier token, got {:?}",
+        execute.effect
+    );
+}
+
+/// CR 701.3a: an attach host with an unconsumed qualifier fails closed
+/// (Eriette, the Beguiler's mana-value comparison against "that Aura").
+#[test]
+fn trigger_becomes_attached_unconsumed_host_qualifier_stays_unknown() {
+    let def = parse_trigger_line(
+        "Whenever an Aura you control becomes attached to a nonland permanent an opponent controls with mana value less than or equal to that Aura's mana value, gain control of that permanent for as long as that Aura is attached to it.",
+        "Eriette, the Beguiler",
     );
     assert!(
         matches!(def.mode, TriggerMode::Unknown(_)),
-        "non-self attachment trigger should stay Unknown, got {:?}",
+        "Eriette's host qualifier must leave the trigger Unknown, got {:?}",
         def.mode
+    );
+
+    // Reach: the host helper itself refuses Eriette's host and accepts Siona's,
+    // so the Unknown above comes from the host-remainder refusal.
+    let ctx = ParseContext::default();
+    assert_eq!(
+        parse_external_attach_host(
+            "a nonland permanent an opponent controls with mana value less than or equal to that aura's mana value",
+            &ctx,
+        ),
+        None
+    );
+    assert_eq!(
+        parse_external_attach_host("a creature you control", &ctx),
+        Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You)
+        ))
+    );
+}
+
+/// CR 701.3a: the self-host (Bramble Elemental) and self-subject (Enormous
+/// Energy Blade) attach triggers keep their shapes.
+#[test]
+fn trigger_becomes_attached_self_host_and_self_subject_unchanged() {
+    let bramble = parse_trigger_line(
+        "Whenever an Aura becomes attached to this creature, create two 1/1 green Saproling creature tokens.",
+        "Bramble Elemental",
+    );
+    assert_eq!(bramble.mode, TriggerMode::Attached);
+    assert_eq!(
+        bramble.valid_card,
+        Some(TargetFilter::Typed(
+            TypedFilter::default().subtype("Aura".to_string())
+        ))
+    );
+    assert_eq!(bramble.valid_target, Some(TargetFilter::SelfRef));
+
+    let blade = parse_trigger_line(
+        "Whenever this Equipment becomes attached to a creature, tap that creature.",
+        "Enormous Energy Blade",
+    );
+    assert_eq!(blade.mode, TriggerMode::Attached);
+    assert_eq!(blade.valid_card, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        blade.valid_target,
+        Some(TargetFilter::Typed(TypedFilter::creature()))
     );
 }
 
@@ -1413,4 +1491,39 @@ fn hidetsugu_and_kairi_instant_or_sorcery_gate_keeps_both_legs() {
         }),
         "both printed card-type legs must gate the free cast"
     );
+}
+
+/// CR 603.2 + CR 603.3b (#11338): Firebender Ascension's observer trigger —
+/// full verbatim Oracle ability. Mode/source/valid_card pinned structurally
+/// in `oracle_trigger_tests.rs`; this snapshot pins the whole definition.
+#[test]
+fn trigger_firebender_ascension_observer_snapshot() {
+    let def = parse_trigger_line(
+        "Whenever a creature you control attacking causes a triggered ability of that creature to trigger, put a quest counter on this enchantment. Then if it has four or more quest counters on it, you may copy that ability. You may choose new targets for the copy.",
+        "Firebender Ascension",
+    );
+    insta::assert_json_snapshot!(def);
+}
+
+/// CR 603.2 + CR 603.3b (#11338): Aboleth Spawn's observer trigger. The
+/// "Probing Telepathy — " ability-word prefix is stripped upstream at
+/// priority 14, so this snapshot starts at "Whenever" (see the unit test).
+#[test]
+fn trigger_aboleth_spawn_observer_snapshot() {
+    let def = parse_trigger_line(
+        "Whenever a creature entering under an opponent's control causes a triggered ability of that creature to trigger, you may copy that ability. You may choose new targets for the copy.",
+        "Aboleth Spawn",
+    );
+    insta::assert_json_snapshot!(def);
+}
+
+/// CR 603.2 + CR 603.3b (#11338): Strict Proctor's observer trigger — full
+/// verbatim Oracle ability.
+#[test]
+fn trigger_strict_proctor_observer_snapshot() {
+    let def = parse_trigger_line(
+        "Whenever a permanent entering causes a triggered ability to trigger, counter that ability unless its controller pays {2}.",
+        "Strict Proctor",
+    );
+    insta::assert_json_snapshot!(def);
 }

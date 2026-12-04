@@ -98,6 +98,7 @@ fn set_etb_event(state: &mut GameState, entering: ObjectId) {
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
+            library_pile_seat: Default::default(),
             arrival: engine::types::game_state::ArrivalIdentity {
                 owner: PlayerId(0),
                 controller: PlayerId(0),
@@ -114,6 +115,8 @@ fn set_etb_event(state: &mut GameState, entering: ObjectId) {
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
             co_departed: Vec::new(),
+            co_entered: Vec::new(),
+            instruction_lead: None,
             attached_to: None,
             entered_incarnation: None,
             turn_zone_change_index: 0,
@@ -235,7 +238,9 @@ fn lki_fallback_resolves_source_power_after_zone_change() {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            ring_bearer_of: None,
             attachments: Vec::new(),
+            produceable_mana_types: Vec::new(),
             intensity: 0,
         },
     );

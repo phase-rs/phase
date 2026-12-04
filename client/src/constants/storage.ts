@@ -1,7 +1,14 @@
+import { readDeckSleeve, type DeckSleeveRecord } from "../services/sleeves.ts";
 import { DRAFT_KINDS } from "../adapter/draftKinds";
-import { isCommanderBracket, type CommanderBracket } from "../types/bracket";
+import {
+  isCommanderBracket,
+  isComboDeclaration,
+  UNDECLARED_COMBO,
+  type ComboDeclaration,
+  type CommanderBracket,
+} from "../types/bracket";
 import type { FeedSubscription } from "../types/feed";
-import { repairParsedDeck, type ParsedDeck } from "../services/deckParser";
+import { isCommanderEntryArray, repairParsedDeck, type ParsedDeck } from "../services/deckParser";
 import { projectSavedDeckSpecialSlots } from "../services/savedDeckProjection";
 import {
   savedDeckTxnGate,
@@ -118,6 +125,7 @@ export const DRAFT_WORKSPACE_PREFERENCES_KEY = "phase-draft-workspace-preference
  * profile replacement, defeating the guard it exists to provide.
  */
 export const PROFILE_REPLACEMENT_KEY = "phase-profile-replacement";
+export const PROFILE_REPLACED_EVENT = "phase:profile-replaced";
 
 /** Current profile-replacement generation (see {@link PROFILE_REPLACEMENT_KEY}). */
 export function profileReplacementGeneration(): number {
@@ -159,6 +167,7 @@ export function isUserOwnedStorageKey(key: string): boolean {
 
 export interface DeckMeta {
   addedAt: number;
+  sleeve?: DeckSleeveRecord;
   lastPlayedAt?: number;
   /** Id of the folder this deck lives in. Absent ⇒ "Unfiled". */
   folderId?: string;
@@ -195,7 +204,13 @@ function notifyDecksChanged(): void {
 function loadMetadataStore(): Record<string, DeckMeta> {
   try {
     const raw = localStorage.getItem(DECK_METADATA_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, DeckMeta>) : {};
+    const store = raw ? (JSON.parse(raw) as Record<string, DeckMeta>) : {};
+    for (const meta of Object.values(store)) {
+      const sleeve = readDeckSleeve(meta?.sleeve);
+      if (meta && sleeve) meta.sleeve = sleeve;
+      else if (meta) delete meta.sleeve;
+    }
+    return store;
   } catch {
     return {};
   }
@@ -222,6 +237,14 @@ export function stampDeckMeta(txn: SavedDeckTxn, deckName: string, addedAt?: num
     saveMetadataStore(txn, store);
   }
   clearDeckAutosaveMarker(txn, deckName);
+}
+
+export function setDeckSleeve(txn: SavedDeckTxn, deckName: string, sleeve: DeckSleeveRecord): void {
+  const store = loadMetadataStore();
+  const entry = store[deckName] ?? { addedAt: sleeve.updatedAt };
+  store[deckName] = { ...entry, sleeve };
+  saveMetadataStore(txn, store);
+  notifyDecksChanged();
 }
 
 /** Update the lastPlayedAt timestamp for a deck. Call when starting a game. */
@@ -492,6 +515,7 @@ export function saveBuilderDeck(
   claimsEditor: () => boolean,
   nextName: string,
   data: string,
+  sleeveEdit?: DeckSleeveRecord | (() => DeckSleeveRecord | undefined),
 ): Promise<SavedDeckSnapshot> {
   return withSavedDeckLibrary(async (txn) => {
     const live = savedDeckRef.current;
@@ -513,6 +537,8 @@ export function saveBuilderDeck(
     const pause = savedDeckTxnGate("builder-save-after-data-write");
     if (pause) await pause;
     stampDeckMeta(txn, nextName);
+    const sleeve = typeof sleeveEdit === "function" ? sleeveEdit() : sleeveEdit;
+    if (sleeve) setDeckSleeve(txn, nextName, sleeve);
     if (claimsEditor()) savedDeckRef.current = saved;
     return saved;
   });
@@ -604,6 +630,7 @@ export function loadSavedDeck(deckName: string): ParsedDeck | null {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as ParsedDeck & Record<string, unknown>;
+    if (parsed.commander != null && !isCommanderEntryArray(parsed.commander)) return null;
     return projectSavedDeckSpecialSlots(parsed, repairParsedDeck(parsed));
   } catch {
     return null;
@@ -664,6 +691,45 @@ export function saveSavedDeckBracket(txn: SavedDeckTxn, deckName: string, bracke
   }
 }
 
+/** Read the two-card-combo declaration sidecar from a saved deck. */
+export function loadSavedDeckComboDeclaration(deckName: string): ComboDeclaration {
+  if (isRandomDeckSelection(deckName)) return UNDECLARED_COMBO;
+  const raw = localStorage.getItem(STORAGE_KEY_PREFIX + deckName);
+  if (!raw) return UNDECLARED_COMBO;
+  try {
+    const parsed = JSON.parse(raw) as { combo_declaration?: unknown };
+    return isComboDeclaration(parsed.combo_declaration)
+      ? parsed.combo_declaration
+      : UNDECLARED_COMBO;
+  } catch {
+    return UNDECLARED_COMBO;
+  }
+}
+
+/** Write or remove the two-card-combo declaration sidecar on a saved deck. */
+export function saveSavedDeckComboDeclaration(
+  txn: SavedDeckTxn,
+  deckName: string,
+  value: ComboDeclaration,
+): void {
+  void txn;
+  const storageKey = STORAGE_KEY_PREFIX + deckName;
+  const raw = localStorage.getItem(storageKey);
+  if (!raw) return;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (value.kind === "undeclared") {
+      if (!("combo_declaration" in parsed)) return;
+      delete parsed.combo_declaration;
+    } else {
+      parsed.combo_declaration = value;
+    }
+    localStorage.setItem(storageKey, JSON.stringify(parsed));
+  } catch {
+    // Corrupt JSON: leave it alone. The deck builder will overwrite on save.
+  }
+}
+
 /** Load the currently active deck from localStorage. */
 export function loadActiveDeck(): ParsedDeck | null {
   const activeName = localStorage.getItem(ACTIVE_DECK_KEY);
@@ -681,6 +747,13 @@ export function loadActiveDeckBracket(): CommanderBracket | null {
   const name = localStorage.getItem(ACTIVE_DECK_KEY);
   if (!name || isRandomDeckSelection(name)) return null;
   return loadSavedDeckBracket(name);
+}
+
+/** Single bridge from the active saved deck's sidecar to engine-bound deck data. */
+export function loadActiveDeckComboDeclaration(): ComboDeclaration {
+  const name = localStorage.getItem(ACTIVE_DECK_KEY);
+  if (!name || isRandomDeckSelection(name)) return UNDECLARED_COMBO;
+  return loadSavedDeckComboDeclaration(name);
 }
 
 // --- Feed storage helpers ---

@@ -47,6 +47,7 @@
     "disconnected": "Disconnected"
   },
   "connectionToast": {
+    "lobbyOnly": "This server only supports lobby traffic.",
     "opponentDisconnected": "Opponent disconnected",
     "forfeitCountdown": "— {{seconds}}s to forfeit",
     "retry": "Retry",
@@ -253,7 +254,9 @@
     "bo3": "BO3",
     "bo3Note": "BO3 is available only for 2-player matches.",
     "commanderDamage": "Commander Damage",
+    "poisonCounters": "Poison Counters",
     "playerSeats": "Player Seats",
+    "archenemySeat": "Archenemy",
     "seat": "Seat {{number}}",
     "youHost": "You (Host)",
     "ai": "AI",

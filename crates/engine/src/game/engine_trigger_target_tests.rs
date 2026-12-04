@@ -1,8 +1,9 @@
 use super::*;
 use crate::game::zones::create_object;
 use crate::types::ability::{
-    AbilityDefinition, AbilityKind, ControllerRef, Effect, ModalChoice, ModalSelectionConstraint,
-    QuantityExpr, ResolvedAbility, StaticCondition, TargetFilter, TargetRef, TypedFilter,
+    AbilityDefinition, AbilityKind, CardSelectionMode, ControllerRef, Effect, ModalChoice,
+    ModalSelectionConstraint, QuantityExpr, ResolvedAbility, StaticCondition, TargetFilter,
+    TargetRef, TypedFilter,
 };
 use crate::types::card_type::CoreType;
 use crate::types::game_state::{TargetEffectDetail, TargetSelectionConstraint};
@@ -79,6 +80,7 @@ fn trigger_target_selection_select_targets_pushes_to_stack() {
     // Manually set up the pending trigger state (as process_triggers would)
     let ability = crate::types::ability::ResolvedAbility::new(
         Effect::ChangeZone {
+            actor: crate::types::ability::LibraryInstructionActor::Controller,
             library_shuffle: Default::default(),
             enters_modified_if: None,
             origin: Some(Zone::Battlefield),
@@ -209,6 +211,7 @@ fn trigger_target_selection_rejects_illegal_target() {
         condition: None,
         ability: Box::new(crate::types::ability::ResolvedAbility::new(
             Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
                 library_shuffle: Default::default(),
                 enters_modified_if: None,
                 origin: Some(Zone::Battlefield),
@@ -307,6 +310,9 @@ fn triggered_modal_modes_with_targets_wait_for_target_selection() {
             object_id: ObjectId(98),
             card_id: CardId(98),
             cast_mana_value: None,
+            cast_mana_spent: None,
+            cast_incarnation: None,
+            linked_exile: Vec::new(),
         }),
         modal: Some(ModalChoice {
             min_choices: 2,
@@ -429,7 +435,37 @@ fn vindictive_lich_modal() -> ModalChoice {
     }
 }
 
-fn vindictive_lich_target_opponent_mode() -> AbilityDefinition {
+/// CR 701.21a: "Target opponent sacrifices a creature of their choice" announces
+/// the opponent and has that player pick the creature at resolution.
+fn vindictive_lich_sacrifice_mode() -> AbilityDefinition {
+    AbilityDefinition::new(
+        AbilityKind::Database,
+        Effect::Sacrifice {
+            target: TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::TargetOpponent),
+            ),
+            count: QuantityExpr::Fixed { value: 1 }.into(),
+            min_count: 0,
+        },
+    )
+}
+
+/// CR 701.9a: "Target opponent discards two cards".
+fn vindictive_lich_discard_mode() -> AbilityDefinition {
+    AbilityDefinition::new(
+        AbilityKind::Database,
+        Effect::Discard {
+            count: QuantityExpr::Fixed { value: 2 },
+            target: TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+            selection: CardSelectionMode::Chosen,
+            unless_filter: None,
+            filter: None,
+        },
+    )
+}
+
+/// CR 119.3: "Target opponent loses 5 life".
+fn vindictive_lich_life_mode() -> AbilityDefinition {
     AbilityDefinition::new(
         AbilityKind::Database,
         Effect::LoseLife {
@@ -467,9 +503,9 @@ fn setup_vindictive_lich_pending_trigger(state: &mut GameState) {
         trigger_event: None,
         modal: Some(vindictive_lich_modal()),
         mode_abilities: vec![
-            vindictive_lich_target_opponent_mode(),
-            vindictive_lich_target_opponent_mode(),
-            vindictive_lich_target_opponent_mode(),
+            vindictive_lich_sacrifice_mode(),
+            vindictive_lich_discard_mode(),
+            vindictive_lich_life_mode(),
         ],
         description: Some("When this creature dies".to_string()),
         may_trigger_origin: None,
@@ -490,7 +526,7 @@ fn vindictive_lich_duel_caps_mode_choice_to_one_opponent() {
     let mut state = GameState::new_two_player(42);
     setup_vindictive_lich_pending_trigger(&mut state);
 
-    let waiting = begin_pending_trigger_target_selection(&mut state)
+    let waiting = begin_pending_trigger_target_selection(&mut state, &mut Vec::new())
         .unwrap()
         .expect("modal choice should be required");
 
@@ -514,7 +550,7 @@ fn vindictive_lich_multiplayer_caps_mode_choice_to_opponent_count() {
     let mut state = GameState::new(crate::types::format::FormatConfig::standard(), 3, 42);
     setup_vindictive_lich_pending_trigger(&mut state);
 
-    let waiting = begin_pending_trigger_target_selection(&mut state)
+    let waiting = begin_pending_trigger_target_selection(&mut state, &mut Vec::new())
         .unwrap()
         .expect("modal choice should be required");
 
@@ -532,9 +568,10 @@ fn vindictive_lich_multiplayer_caps_mode_choice_to_opponent_count() {
 fn vindictive_lich_duel_rejects_overselected_modes_and_accepts_one() {
     let mut invalid_state = GameState::new_two_player(42);
     setup_vindictive_lich_pending_trigger(&mut invalid_state);
-    invalid_state.waiting_for = begin_pending_trigger_target_selection(&mut invalid_state)
-        .unwrap()
-        .expect("modal choice should be required");
+    invalid_state.waiting_for =
+        begin_pending_trigger_target_selection(&mut invalid_state, &mut Vec::new())
+            .unwrap()
+            .expect("modal choice should be required");
 
     let invalid = apply_as_current(
         &mut invalid_state,
@@ -549,9 +586,10 @@ fn vindictive_lich_duel_rejects_overselected_modes_and_accepts_one() {
 
     let mut valid_state = GameState::new_two_player(42);
     setup_vindictive_lich_pending_trigger(&mut valid_state);
-    valid_state.waiting_for = begin_pending_trigger_target_selection(&mut valid_state)
-        .unwrap()
-        .expect("modal choice should be required");
+    valid_state.waiting_for =
+        begin_pending_trigger_target_selection(&mut valid_state, &mut Vec::new())
+            .unwrap()
+            .expect("modal choice should be required");
 
     let valid = apply_as_current(
         &mut valid_state,
@@ -590,6 +628,9 @@ fn triggered_modal_modes_without_targets_consume_pending_trigger() {
             object_id: ObjectId(99),
             card_id: CardId(99),
             cast_mana_value: None,
+            cast_mana_spent: None,
+            cast_incarnation: None,
+            linked_exile: Vec::new(),
         }),
         modal: Some(ModalChoice {
             min_choices: 1,
@@ -759,7 +800,7 @@ fn triggered_commander_modal_cap_uses_controller_board_state() {
     state.pending_trigger = Some(Box::new(pending_for_state));
     mark_ordinary_pending_trigger_construction(&mut state, entry_id);
 
-    let waiting = begin_pending_trigger_target_selection(&mut state)
+    let waiting = begin_pending_trigger_target_selection(&mut state, &mut Vec::new())
         .unwrap()
         .expect("modal choice should be required");
     match waiting {
@@ -777,7 +818,7 @@ fn triggered_commander_modal_cap_uses_controller_board_state() {
         Zone::Battlefield,
     );
     state.objects.get_mut(&commander_id).unwrap().is_commander = true;
-    let waiting = begin_pending_trigger_target_selection(&mut state)
+    let waiting = begin_pending_trigger_target_selection(&mut state, &mut Vec::new())
         .unwrap()
         .expect("modal choice should still be required");
     match waiting {
@@ -952,6 +993,7 @@ fn choose_target_action_advances_trigger_selection_from_engine_state() {
         is_combat: true,
         excess: 0,
         source_incarnation: None,
+        target_incarnation: None,
     };
     // CR 603.3c + CR 603.3d "Push first" contract migration.
     let pending = crate::game::triggers::PendingTrigger {
@@ -1087,6 +1129,9 @@ fn triggered_modal_modes_reject_unsatisfiable_target_constraints() {
             object_id: ObjectId(97),
             card_id: CardId(97),
             cast_mana_value: None,
+            cast_mana_spent: None,
+            cast_incarnation: None,
+            linked_exile: Vec::new(),
         }),
         modal: Some(ModalChoice {
             min_choices: 2,
@@ -1248,7 +1293,7 @@ fn all_modes_exhausted_clears_pending_trigger() {
     mark_ordinary_pending_trigger_construction(&mut state, entry_id);
 
     // Call the private function via the engine path.
-    let result = begin_pending_trigger_target_selection(&mut state).unwrap();
+    let result = begin_pending_trigger_target_selection(&mut state, &mut Vec::new()).unwrap();
 
     // CR 700.2b + CR 603.3c: All modes exhausted — no AbilityModeChoice
     // produced, defensive cleanup pops the in-construction entry and
@@ -1371,8 +1416,9 @@ fn no_legal_target_trigger_drop_releases_pending_trigger_event_batch() {
         "fixture must enter the drop path with a populated carrier"
     );
 
-    let waiting = crate::game::engine::begin_pending_trigger_target_selection(&mut state)
-        .expect("no-legal-target drop is not an engine error");
+    let waiting =
+        crate::game::engine::begin_pending_trigger_target_selection(&mut state, &mut Vec::new())
+            .expect("no-legal-target drop is not an engine error");
 
     assert!(
         waiting.is_none(),

@@ -47,6 +47,7 @@
     "disconnected": "Disconnesso"
   },
   "connectionToast": {
+    "lobbyOnly": "Questo server supporta solo le connessioni alla lobby.",
     "opponentDisconnected": "Avversario disconnesso",
     "forfeitCountdown": "— {{seconds}}s alla resa",
     "retry": "Riprova",
@@ -253,7 +254,9 @@
     "bo3": "BO3",
     "bo3Note": "Il BO3 è disponibile solo per le partite a 2 giocatori.",
     "commanderDamage": "Danno da comandante",
+    "poisonCounters": "Segnalini veleno",
     "playerSeats": "Posti giocatore",
+    "archenemySeat": "Archenemy",
     "seat": "Posto {{number}}",
     "youHost": "Tu (Host)",
     "ai": "IA",

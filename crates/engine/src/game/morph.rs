@@ -265,6 +265,9 @@ pub fn apply_face_down_creature_characteristics(
     obj: &mut crate::game::game_object::GameObject,
     profile: &crate::types::ability::FaceDownProfile,
 ) {
+    // CR 708.2: turning face down changes this same permanent's characteristics;
+    // carry its still-live resolution effects across the rebaseline.
+    let carried_live_replacements = obj.replacement_definitions.clone();
     obj.face_down = true;
     obj.name = String::new();
     obj.base_name = String::new();
@@ -319,8 +322,12 @@ pub fn apply_face_down_creature_characteristics(
     obj.base_abilities = Arc::new(Vec::new());
     obj.trigger_definitions = crate::types::definitions::Definitions::default();
     obj.base_trigger_definitions = Arc::new(Vec::new());
-    obj.replacement_definitions = crate::types::definitions::Definitions::default();
     obj.base_replacement_definitions = Arc::new(Vec::new());
+    obj.replacement_definitions =
+        crate::game::game_object::reseed_replacements_carrying_resolution_effects(
+            &carried_live_replacements,
+            &obj.base_replacement_definitions,
+        );
     obj.static_definitions = crate::types::definitions::Definitions::default();
     obj.base_static_definitions = Arc::new(Vec::new());
     obj.color = Vec::new();
@@ -621,7 +628,16 @@ pub(crate) fn handle_turn_face_up(
                     "Failed to turn conspiracy face up".to_string(),
                 ));
             }
-            events.push(GameEvent::TurnedFaceUp { object_id });
+            let (incarnation, zone) = state
+                .objects
+                .get(&object_id)
+                .map(|obj| (Some(obj.incarnation), Some(obj.zone)))
+                .unwrap_or((None, None));
+            events.push(GameEvent::TurnedFaceUp {
+                object_id,
+                incarnation,
+                zone,
+            });
             return Ok(WaitingFor::Priority { player });
         }
     }
@@ -713,6 +729,13 @@ pub(crate) fn handle_turn_face_up(
                     "Unsupported non-mana turn-face-up cost".to_string(),
                 ));
             }
+            super::visibility::snapshot_foreign_library_tops(
+                state,
+                player,
+                crate::types::game_state::ForeignLibraryLookAction::Special(
+                    crate::types::mana::SpecialAction::TurnFaceUp,
+                ),
+            );
             super::costs::pay_ability_cost_for_turn_face_up(
                 state,
                 player,
@@ -799,6 +822,14 @@ fn pay_turn_face_up_cost_object(
                 super::sacrifice::SacrificeOutcome::NeedsReplacementChoice(choice_player) => {
                     Ok(Some(choice_player))
                 }
+                // CR 118.3: a mid-payment bar on the chosen victim fails the
+                // turn-face-up cost instead of recording an unsacrificed
+                // permanent as paid.
+                super::sacrifice::SacrificeOutcome::Prohibited => {
+                    Err(EngineError::ActionNotAllowed(
+                        "Cannot sacrifice this permanent as a cost".to_string(),
+                    ))
+                }
             }
         }
     }
@@ -858,6 +889,7 @@ pub(crate) fn handle_turn_face_up_cost_selection(
                 .collect();
             events.push(GameEvent::CardsRevealed {
                 player,
+                occurrences: state.disclosed_occurrences(chosen),
                 card_ids: chosen.to_vec(),
                 card_names: revealed_names,
             });
@@ -1009,11 +1041,6 @@ pub(crate) fn move_turn_face_up_cost_objects(
             // this fragment's ordinary cost-move observers across the
             // interactive pause until priority can drain them.
             crate::game::triggers::park_observer_triggers_if_paused(
-                state,
-                events,
-                cost_event_start,
-            );
-            crate::game::triggers::park_delayed_observer_triggers_if_paused(
                 state,
                 events,
                 cost_event_start,
@@ -1175,7 +1202,6 @@ pub(crate) fn finish_paid_turn_face_up(
     // established authority for exactly this shape — for the drain once the
     // interposed choice settles. A no-op when the flip completed undisturbed.
     crate::game::triggers::park_observer_triggers_if_paused(state, events, 0);
-    crate::game::triggers::park_delayed_observer_triggers_if_paused(state, events, 0);
     Ok(state.waiting_for.clone())
 }
 
@@ -1237,7 +1263,12 @@ pub fn turn_face_up(
     };
     let _ = crate::game::replacement::replace_event(state, proposed, events);
 
-    events.push(GameEvent::TurnedFaceUp { object_id });
+    let incarnation = state.objects.get(&object_id).map(|obj| obj.incarnation);
+    events.push(GameEvent::TurnedFaceUp {
+        object_id,
+        incarnation,
+        zone: Some(Zone::Battlefield),
+    });
 
     Ok(())
 }
@@ -1824,7 +1855,7 @@ mod tests {
         assert_eq!(obj.name, "Secret Creature");
         assert_eq!(obj.power, Some(4));
         assert_eq!(obj.toughness, Some(5));
-        assert!(obj.card_types.subtypes.contains(&"Beast".to_string()));
+        assert!(obj.card_types.subtypes.iter().any(|i| i == "Beast"));
         assert!(obj.keywords.contains(&Keyword::Trample));
         assert!(obj
             .keywords
@@ -2111,7 +2142,7 @@ mod tests {
 
         assert!(events
             .iter()
-            .any(|e| matches!(e, GameEvent::TurnedFaceUp { object_id } if *object_id == id)));
+            .any(|e| matches!(e, GameEvent::TurnedFaceUp { object_id, .. } if *object_id == id)));
     }
 
     #[test]

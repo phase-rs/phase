@@ -46,7 +46,9 @@ fn install_wayta_doubler(state: &mut GameState) -> engine::types::identifiers::O
     assert_eq!(
         mode,
         StaticMode::DoubleTriggers {
-            cause: TriggerCause::ControlledCreatureDealtDamage
+            cause: TriggerCause::ControlledCreature {
+                event: engine::types::statics::ControlledCreatureEvent::DealtDamage,
+            }
         },
         "Wayta must parse as damage-caused trigger doubling (#2439)"
     );
@@ -99,6 +101,7 @@ fn wayta_parsed_static_doubles_only_damage_caused_triggers() {
         is_combat: false,
         excess: 0,
         source_incarnation: None,
+        target_incarnation: None,
     };
 
     engine::game::triggers::process_triggers(&mut state, &[event]);

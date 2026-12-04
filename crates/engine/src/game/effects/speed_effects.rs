@@ -1,5 +1,6 @@
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::speed::{decrease_speed, increase_speed, set_speed};
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     Effect, EffectError, PlayerFilter, PlayerRelation, ResolvedAbility, SpeedDelta, TargetFilter,
 };
@@ -25,7 +26,9 @@ pub(crate) fn players_for_filter(
         PlayerFilter::DefendingPlayer => {
             crate::game::targeting::resolve_event_context_target_for_event_or_state(
                 state,
-                &crate::types::ability::TargetFilter::DefendingPlayer,
+                &crate::types::ability::TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
                 source_id,
                 state.current_trigger_event.as_ref(),
             )
@@ -57,25 +60,15 @@ pub(crate) fn players_for_filter(
         // no live speed-effect recipient meaning.
         PlayerFilter::OpponentOfTriggeringPlayerNotAttacked => Vec::new(),
         // CR 120.1 + CR 510.1 + CR 120.9 + CR 608.2i + CR 120.2a/120.2b: Each
-        // opponent who was dealt damage of the given kind this turn, optionally
-        // restricted to a matching source.
-        PlayerFilter::OpponentDealtDamage {
-            kind,
-            source,
-            min_sources,
-        } => state
+        // player in `relation` who was dealt damage of the given kind this
+        // turn, optionally restricted to a matching source.
+        PlayerFilter::OpponentDealtDamage { .. } => state
             .players
             .iter()
             .filter(|player| !player.is_eliminated)
             .filter(|player| {
                 crate::game::quantity::opponent_dealt_damage_matches(
-                    state,
-                    player.id,
-                    controller,
-                    *kind,
-                    source,
-                    *min_sources,
-                    source_id,
+                    state, player.id, controller, filter, source_id,
                 )
             })
             .map(|player| player.id)
@@ -293,6 +286,15 @@ pub(crate) fn players_for_filter(
             crate::game::filter::target_player_from_ability_or_root(state, Some(ability))
                 .and_then(|player| live_player(state, player))
                 .into_iter()
+                .collect()
+        }
+        // CR 101.4: order the declared recipients' simultaneous choices in APNAP order.
+        PlayerFilter::DeclaredPlayers { group } => {
+            let players =
+                crate::game::targeting::live_declared_group_players(state, ability, *group);
+            crate::game::players::apnap_order(state)
+                .into_iter()
+                .filter(|player| players.contains(player))
                 .collect()
         }
         // CR 608.2c + CR 109.4: the resolution-scoped chosen player at `index`.
@@ -527,6 +529,21 @@ mod tests {
     use crate::types::game_state::ZoneChangeRecord;
     use crate::types::identifiers::ObjectId;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn declared_players_filter_round_trips() {
+        use crate::types::ability::ChosenGroupId;
+
+        let json = serde_json::json!({"type": "DeclaredPlayers", "group": 0});
+        let filter: PlayerFilter = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(
+            filter,
+            PlayerFilter::DeclaredPlayers {
+                group: ChosenGroupId(0)
+            }
+        );
+        assert_eq!(serde_json::to_value(filter).unwrap(), json);
+    }
 
     #[test]
     fn player_attribute_starting_life_threshold_binds_each_speed_recipient() {

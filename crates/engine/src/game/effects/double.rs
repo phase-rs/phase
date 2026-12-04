@@ -7,6 +7,7 @@ use crate::types::events::{GameEvent, ManaTapState};
 use crate::types::game_state::{GameState, PendingCounterAddition, PendingEffectResolved};
 use crate::types::mana::{ManaColor, ManaType, ManaUnit};
 use crate::types::player::PlayerId;
+use crate::types::proposed_event::CounterCause;
 
 /// CR 701.10d-f: Double counters on a permanent, a player's life total, or mana pool.
 /// Dispatches on `DoubleTarget` variant.
@@ -101,6 +102,8 @@ fn resolve_double_counters(
                 object_id: obj_id,
                 counter_type: ct,
                 count: current_count,
+                // CR 614.16: the double instruction is a resolving effect.
+                cause: CounterCause::ResolvingEffect,
             });
         }
     }
@@ -112,6 +115,7 @@ fn resolve_double_counters(
             object_id,
             counter_type,
             count,
+            cause,
         } = addition
         else {
             continue;
@@ -122,6 +126,7 @@ fn resolve_double_counters(
             object_id,
             counter_type,
             count,
+            cause,
             events,
         ) {
             super::counters::stash_pending_counter_additions(
@@ -160,6 +165,8 @@ fn resolve_double_life(
         return Ok(());
     };
 
+    // Computes from the member's own stored field (CR 810.9a calls for the
+    // team's total).
     let current_life = state
         .players
         .iter()
@@ -184,7 +191,7 @@ fn resolve_double_life(
         if crate::game::effects::life::apply_life_loss(
             state,
             player_id,
-            (-current_life) as u32,
+            current_life.unsigned_abs(),
             events,
         )
         .is_err()
@@ -357,6 +364,7 @@ mod tests {
             target_chooser: None,
             source_id: ObjectId(100),
             cast_occurrence: None,
+            cycling_occurrence: None,
             source_incarnation: None,
             announced_source_incarnation: None,
             trigger_source: None,
@@ -370,6 +378,7 @@ mod tests {
             illegal_target_slots: Vec::new(),
             unjudged_target_slots: Vec::new(),
             illegal_local_target_slots: Vec::new(),
+            declared_player_target_slots: Vec::new(),
             targets,
             kind: AbilityKind::Spell,
             sub_ability: None,
@@ -398,6 +407,7 @@ mod tests {
             selected_mode_labels: Vec::new(),
             modal_instruction_ordinal: None,
             repeat_for: None,
+            repeat_timing: crate::types::ability::RepeatForTiming::Sequential,
             min_x_value: 0,
             announced_x: None,
             cant_be_copied: false,
@@ -415,11 +425,13 @@ mod tests {
             target_reads: Default::default(),
             entry_onset: crate::types::ability::ContinuousEffectOnset::WhenFollowed,
             sibling_condition: crate::types::ability::SiblingCondition::Dependent,
+            instruction_join: Some(crate::types::ability::InstructionJoin::Own),
             modal: None,
             mode_abilities: vec![],
             parent_target_missing_reason: None,
             activation_cost_reduction: None,
             activation_record: None,
+            announced_usage_key: None,
             control_change_instruction: None,
         }
     }
@@ -1092,6 +1104,91 @@ mod tests {
 
         // CR 701.10d: 15 life → 30 life
         assert_eq!(state.players[0].life, 30);
+    }
+
+    /// Beacon of Immortality's verbatim Oracle text (not in the test fixture).
+    const BEACON_OF_IMMORTALITY: &str = "Double target player's life total. Shuffle Beacon of \
+                                         Immortality into its owner's library.";
+
+    /// Beacon of Immortality's spell ability, parsed from its Oracle text,
+    /// targeting P0. This module's `resolve` runs its head effect, the
+    /// doubling; the shuffle is its sub-ability and does not run here.
+    fn beacon_of_immortality_targeting_p0() -> ResolvedAbility {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            BEACON_OF_IMMORTALITY,
+            "Beacon of Immortality",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        let spell = parsed
+            .abilities
+            .first()
+            .expect("Beacon of Immortality's spell ability parses");
+        assert!(
+            matches!(
+                &*spell.effect,
+                Effect::Double {
+                    target_kind: DoubleTarget::LifeTotal,
+                    ..
+                }
+            ),
+            "reach guard: Beacon of Immortality's head effect doubles a life total, got {:?}",
+            spell.effect
+        );
+        crate::game::ability_utils::build_resolved_from_def_with_targets(
+            spell,
+            ObjectId(100),
+            PlayerId(0),
+            vec![TargetRef::Player(PlayerId(0))],
+        )
+    }
+
+    /// CR 701.10d: doubling a negative life total loses its magnitude, so the
+    /// new total is twice the old one. The ability is Beacon of Immortality's
+    /// ("Double target player's life total. Shuffle Beacon of Immortality into
+    /// its owner's library."), targeting P0.
+    #[test]
+    fn double_negative_life_total_loses_its_magnitude() {
+        let mut state = GameState::default();
+        state.players[0].life = -7;
+
+        let mut events = Vec::new();
+        let ability = beacon_of_immortality_targeting_p0();
+
+        resolve(&mut state, &ability, &mut events).unwrap();
+
+        assert_eq!(state.players[0].life, -14);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            GameEvent::LifeChanged { player_id, amount: -7, .. } if *player_id == PlayerId(0)
+        )));
+    }
+
+    /// CR 701.10d: the magnitude of a life total of `i32::MIN` is 2^31, which
+    /// does not fit `i32`; doubling takes it as a `u32` instead of overflowing
+    /// on negation, and the effect resolves. The ability is Beacon of
+    /// Immortality's ("Double target player's life total. Shuffle Beacon of
+    /// Immortality into its owner's library."), targeting P0;
+    /// `life_total_saturation.rs` casts the card on a player at `i32::MIN` in
+    /// `doubling_a_life_total_at_i32_min_reports_the_clamped_loss`.
+    #[test]
+    fn double_life_total_at_i32_min_takes_the_magnitude_without_overflow() {
+        let mut state = GameState::default();
+        state.players[0].life = i32::MIN;
+
+        let mut events = Vec::new();
+        let ability = beacon_of_immortality_targeting_p0();
+
+        assert_eq!(resolve(&mut state, &ability, &mut events), Ok(()));
+        assert_eq!(state.players[0].life, i32::MIN);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: EffectKind::Double,
+                ..
+            }
+        )));
     }
 
     /// CR 701.10d + CR 119.7: Doubling life routes through `apply_life_gain`, so

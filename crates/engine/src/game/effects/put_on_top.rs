@@ -138,8 +138,8 @@ pub fn resolve(
     // for non-slot filters. A dig hand-keep binds `ParentTarget` on the exile
     // tail but must not pre-fill a `TrackedSet` bottom pick with the kept card.
     //
-    // CR 701.13a: A filter that references `ExiledBySource` — the bare Chaos
-    // Wand form or Jodah's `And { ExiledBySource, DistinctFrom { ParentTarget }
+    // CR 701.13a: A filter that references `ExiledBySource` — the bare linked
+    // form or Jodah's `And { ExiledBySource, DistinctFrom { ParentTarget }
     // }` — is a resolution-time EXILE-ZONE SCAN, not a pre-chosen target. On the
     // accept/decline path the cleanup INHERITS the cast's `ability.targets` (the
     // hit, so `DistinctFrom { ParentTarget }` can exclude it). Forwarding that
@@ -152,7 +152,7 @@ pub fn resolve(
         _ => crate::game::effects::effect_object_targets(&target_filter, &effective_targets),
     };
     // CR 701.13a + CR 608.2c: Any filter that references `ExiledBySource` — the
-    // bare form (Chaos Wand's "put the rest on the bottom") or an `And`-composed
+    // bare source-linked form or an `And`-composed
     // form (Jodah's "put the rest" = `And { ExiledBySource, DistinctFrom
     // { ParentTarget } }`, which excludes a declined-and-still-exiled hit) —
     // reads the exiled cards: the batch an exile-until loop handed down, or else
@@ -161,6 +161,10 @@ pub fn resolve(
     // evaluates the full filter, every `And` leg together.
     if collected_targets.is_empty() && target_filter.references_exiled_by_source() {
         let ctx = crate::game::filter::FilterContext::from_ability(ability);
+        // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link
+        // store once for the exile scan, not once per exile card.
+        let pile = crate::game::filter::scan_linked_pile(state, &target_filter, &ctx);
+        let ctx = ctx.scoped_to(&pile);
         // CR 400.7j + CR 608.2c: after an "exile cards … until …" loop, "the
         // other cards exiled this way" (Invasion of Alara) and "put the rest"
         // (Jodah, the Unifier) are found among the exact batch that loop handed
@@ -172,12 +176,8 @@ pub fn resolve(
         //
         // CR 607.2a: Possibility Storm's "all cards exiled with this
         // enchantment" is every card currently exiled with the source, which
-        // adds the spell its trigger exiled before the loop. The other bare
-        // form, "the exiled cards that weren't cast this way" (Gríma,
-        // Saruman's Footman; CR 608.2c), names this resolution's cards; with
-        // the engine's per-source link ledger that is the same set, because no
-        // card of these forms leaves a linked card in exile, unlike a found
-        // card the rest-forms keep.
+        // adds the spell its trigger exiled before the loop. Current-batch
+        // cleanup uses a tracked mass move instead of this source-ledger read.
         let resolution_batch = (!ability.context.exile_until_batch.is_empty()).then(|| {
             ability
                 .context
@@ -250,12 +250,20 @@ pub fn resolve(
         let effective_filter =
             crate::game::targeting::resolve_tracked_set_sentinel(state, target_filter.clone());
         let ctx = crate::game::filter::FilterContext::from_ability(ability);
+        // CR 730.3c: the members, then the components this reader finds (D2, D7, D4);
+        // the library retain below keeps the reader's own zone scope.
         let candidate_ids: Vec<ObjectId> = match &effective_filter {
-            TargetFilter::TrackedSet { id } | TargetFilter::TrackedSetFiltered { id, .. } => state
-                .tracked_object_sets
-                .get(id)
-                .cloned()
-                .unwrap_or_default(),
+            TargetFilter::TrackedSet { id } => {
+                crate::game::merge::tracked_set_found_objects(state, *id, Some(ability), None)
+            }
+            TargetFilter::TrackedSetFiltered { id, caused_by, .. } => {
+                crate::game::merge::tracked_set_found_objects(
+                    state,
+                    *id,
+                    Some(ability),
+                    caused_by.as_ref(),
+                )
+            }
             _ => state.objects.keys().copied().collect(),
         };
         collected_targets = candidate_ids
@@ -346,10 +354,10 @@ pub fn resolve(
     // `Resolution` timing is excluded because those targets are empty by design
     // until the resolution-time choice is made.
     //
-    // This SUBSUMES `ability_utils::is_per_opponent_target_fanout`, whose three
+    // This SUBSUMES `ability_utils::per_player_target_fanout_population`, whose three
     // conjuncts are a strict superset of these two, so the fanout behaviour is
     // preserved rather than changed. That helper is left in place for its other
-    // callers (`grep -rn is_per_opponent_target_fanout crates/engine/src/`).
+    // callers (`grep -rn per_player_target_fanout_population crates/engine/src/`).
     let announced_target_set =
         ability.multi_target.is_some() && ability.target_choice_timing == TargetChoiceTiming::Stack;
     let expected = if announced_target_set {
@@ -382,6 +390,7 @@ pub fn resolve(
                 return Ok(());
             }
             state.waiting_for = WaitingFor::EffectZoneChoice {
+                performed_by: None,
                 player: choosing_player,
                 cards: eligible,
                 count: expected.min(eligible_count),
@@ -405,14 +414,17 @@ pub fn resolve(
                 face_down_in_exile: crate::types::ability::ExileConcealment::Public,
                 // CR 708.2a: library-position selection is not a face-down entry.
                 face_down_profile: None,
+                with_entry_effect: None,
                 enter_with_counters: vec![],
                 conditional_enter_with_counters: vec![],
                 count_param: 0,
                 library_position: Some(position.clone()),
+                library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 mass_library_order: None,
                 is_cost_payment: false,
                 enters_modified_if: None,
                 duration: None,
+                privacy_zones: None,
             };
             return Ok(());
         }
@@ -440,6 +452,7 @@ pub fn resolve(
     // than the placement count allows, prompt before auto-picking the first.
     if collected_targets.len() > expected && expected > 0 {
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            performed_by: None,
             player: ability.controller,
             cards: collected_targets,
             count: expected,
@@ -490,14 +503,17 @@ pub fn resolve(
             track_exiled_by_source: false,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,
             face_down_profile: None,
+            with_entry_effect: None,
             enter_with_counters: vec![],
             conditional_enter_with_counters: vec![],
             count_param: 0,
             library_position: Some(position.clone()),
+            library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             mass_library_order: None,
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            privacy_zones: None,
         };
         return Ok(());
     }
@@ -512,8 +528,8 @@ pub fn resolve(
         // CR 701.13a: Both the bare (`ExiledBySource`) and And-composed (Jodah's
         // `And { ExiledBySource, DistinctFrom { ParentTarget } }`) "put the rest
         // on the bottom" cleanups place their whole pool at once. Jodah's ruling
-        // requires a RANDOM order; the bare Chaos Wand form is likewise
-        // randomized. Detect either via `references_exiled_by_source`.
+        // requires a random order, as does Possibility Storm's source-linked
+        // placement. Detect either via `references_exiled_by_source`.
         if matches!(position, LibraryPosition::Bottom)
             && target_filter.references_exiled_by_source()
         {
@@ -616,12 +632,23 @@ pub fn resolve(
     // library shuffle consumer exists (tracked_set_publication_mode).
     publish_finalized_owner_library_subjects(state, ability, &collected_targets);
 
+    let looked_at_bottom_selection =
+        match crate::game::targeting::resolve_tracked_set_sentinel(state, target_filter) {
+            TargetFilter::TrackedSet { id } | TargetFilter::TrackedSetFiltered { id, .. }
+                if matches!(position, LibraryPosition::Bottom)
+                    && state.chain_tracked_set_id == Some(id) =>
+            {
+                Some((id, to_place.to_vec()))
+            }
+            _ => None,
+        };
     zone_pipeline::move_objects_simultaneously_then(
         state,
         requests,
         Some(BatchCompletion::PutOnTopComplete {
             source_id: ability.source_id,
             removed_exile_links,
+            looked_at_bottom_selection,
         }),
         events,
     );
@@ -1693,6 +1720,7 @@ mod tests {
                 exiled_id,
                 source_id: source,
                 kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
             });
         }
 

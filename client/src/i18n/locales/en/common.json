@@ -72,7 +72,7 @@
   },
   "comboDetector": {
     "label": "Combo Detector (experimental)",
-    "title": "Detect infinite loops: end mandatory loops automatically and show ∞ resources (off by default)",
+    "title": "Detect infinite loops: end mandatory loops automatically, offer shortcuts for loops a player controls, and show ∞ resources (off by default)",
     "off": "Off",
     "interactive": "Interactive"
   },
@@ -132,6 +132,8 @@
     "waiting": "Waiting…",
     "seatLabel": "Seat {{id}}",
     "addAi": "Add AI",
+    "chooseDeck": "Select a deck",
+    "seatRemovalPending": "Wait for the seat removal to finish before editing seats.",
     "remove": "Remove",
     "human": "Human",
     "kick": "Kick",
@@ -331,6 +333,11 @@
     "body": "The app hit an unexpected error and can't continue on this screen. Reloading usually fixes it.",
     "reload": "Reload"
   },
+  "stateCodec": {
+    "actionInterrupted": "State delivery interrupted during action",
+    "submissionNotSent": "State delivery is being recovered; this submission was not sent.",
+    "reconnectSubmissionNotSent": "The connection is being re-established; this action was not sent."
+  },
   "actionError": {
     "title": "{{action}} failed",
     "skipTarget": "Skip target",
@@ -450,5 +457,66 @@
   },
   "savedDeckChanged": {
     "description": "This deck changed before your action ran, so nothing was changed. Check the deck and try again."
+  },
+  "colorPicker": {
+    "square": "Saturation and brightness",
+    "squareKeys": "Use left and right arrows for saturation and up and down arrows for brightness. Hold Shift for larger steps.",
+    "squareValue": "{{saturation}}% saturation, {{brightness}}% brightness",
+    "hue": "Hue",
+    "hex": "Hex color",
+    "invalidHex": "Enter 3 or 6 hexadecimal digits, optionally starting with #."
+  },
+  "sleeves": {
+    "button": "Sleeves",
+    "rename": "Rename {{name}}",
+    "custom": "Custom image {{number}}",
+    "library": "Custom sleeves",
+    "uploadImages": "Upload custom images in Settings → Data",
+    "manageImages": "Manage custom images in Settings → Data",
+    "delete": "Delete",
+    "deleteNamed": "Delete {{name}}",
+    "deleteTitle": "Delete custom sleeve?",
+    "deleteMessage": "Delete this image from this device?",
+    "deleteUsed": "This image is used by {{uses}}. Those selections will fall back to another card back.",
+    "upload": "Upload a sleeve image",
+    "saving": "Saving sleeve…",
+    "errors": {
+      "secureContext": "Custom sleeves need a secure connection (HTTPS or localhost).",
+      "limit": "You can keep up to 3 custom images. Delete one before adding another.",
+      "type": "Choose a PNG, JPEG, or WebP image.",
+      "size": "Choose an image no larger than 5 MB.",
+      "dimensions": "Choose an image no larger than 4096 pixels on either side.",
+      "decode": "This image could not be read.",
+      "storage": "The sleeve could not be saved on this device."
+    },
+    "title": "Card sleeves",
+    "deck": "Deck sleeve",
+    "profile": "Profile sleeve",
+    "inherit": "Use profile default",
+    "default": "Default card back",
+    "showOpponents": "Show opponents' sleeves",
+    "patterns": {
+      "Panel": "Panel",
+      "Slash": "Slash",
+      "Waves": "Waves",
+      "Dunes": "Dunes",
+      "Facets": "Facets",
+      "Orbit": "Orbit",
+      "Lattice": "Lattice"
+    },
+    "colors": {
+      "slate": "Slate",
+      "coral": "Coral",
+      "lagoon": "Lagoon",
+      "moss": "Moss",
+      "dune": "Dune",
+      "frost": "Frost",
+      "orbit": "Orbit",
+      "lattice": "Lattice"
+    },
+    "color": "Color",
+    "customColor": "Custom color",
+    "yourImage": "Your image",
+    "noImage": "None"
   }
 }

@@ -47,6 +47,7 @@
     "disconnected": "切断"
   },
   "connectionToast": {
+    "lobbyOnly": "このサーバーはロビーへの接続のみに対応しています。",
     "opponentDisconnected": "対戦相手が切断しました",
     "forfeitCountdown": "— {{seconds}}秒で投了",
     "retry": "再試行",
@@ -253,7 +254,9 @@
     "bo3": "BO3",
     "bo3Note": "BO3は2人対戦のみ利用できます。",
     "commanderDamage": "統率者ダメージ",
+    "poisonCounters": "毒カウンター",
     "playerSeats": "プレイヤー座席",
+    "archenemySeat": "Archenemy",
     "seat": "座席{{number}}",
     "youHost": "自分（ホスト）",
     "ai": "AI",

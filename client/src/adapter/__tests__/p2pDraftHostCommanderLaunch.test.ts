@@ -237,6 +237,7 @@ describe("P2PDraftHost.commanderSeatDecks + sendCommanderLaunches", () => {
     // The host's own message carries the SAME deck object the caller is handed,
     // which is what "synthesized exactly once" means for the local seat.
     expect(hostLaunch.localDeck).toBe(hostDeck);
+    expect(hostLaunch.localDeck).not.toHaveProperty("printings");
 
     // Conservation: two live human seats, so exactly ONE wire send in total
     // across every seeded session. Seat 0 has no session of its own, so a
@@ -248,6 +249,7 @@ describe("P2PDraftHost.commanderSeatDecks + sendCommanderLaunches", () => {
     // ...and it went to seat 2, carrying seat 2's OWN deck.
     expect(seat2Launches).toHaveLength(1);
     expect(seat2Launches[0].localDeck.commander).toEqual(["Guest Legend"]);
+    expect(seat2Launches[0].localDeck).not.toHaveProperty("printings");
     // The dropped human is engine-piloted: it is not a recipient.
     expect(seat3Launches).toHaveLength(0);
   });

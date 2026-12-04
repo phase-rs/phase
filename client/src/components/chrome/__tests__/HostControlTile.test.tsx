@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
+import { DECK_METADATA_KEY } from "../../../constants/storage";
 
 import { deckChoiceKey, HostControlTile } from "../HostControlTile";
 import { FORMAT_DEFAULTS, useMultiplayerStore } from "../../../stores/multiplayerStore";
@@ -10,6 +11,7 @@ import type { SeatKind } from "../../../multiplayer/seatTypes";
 import echoWire from "../../../test/fixtures/seat-deck-echo-wire.json";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { UNFILED_POOL_GROUP, emptyPoolSelection } from "../../../services/randomPoolSelection";
+import { UNDECLARED_COMBO } from "../../../types/bracketEstimate";
 import { detectAndParseDeck, expandParsedDeck } from "../../../services/deckParser";
 import type * as Scryfall from "../../../services/scryfall";
 import type * as WasmAdapter from "../../../adapter/wasm-adapter";
@@ -34,7 +36,8 @@ const catalogMocks = vi.hoisted(() => ({
   candidates: [] as unknown[],
 }));
 
-vi.mock("../../../services/aiDeckCatalog", () => ({
+vi.mock("../../../services/aiDeckCatalog", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../services/aiDeckCatalog")>(),
   useAiDeckCatalog: () => ({
     candidates: catalogMocks.candidates,
     allCandidates: catalogMocks.candidates,
@@ -360,14 +363,14 @@ describe("HostControlTile", () => {
       await waitFor(() => expect(seatMutate).toHaveBeenCalledWith({
         ...setAi(EMPTY),
         data: { ...setAi(EMPTY).data, expectedKind: { type: "WaitingHuman" } },
-      }));
+      }, []));
     });
 
     it("Replace AI seats an empty deck for Dandan with an empty catalog", async () => {
       vi.stubGlobal("confirm", vi.fn(() => true));
       const { seatMutate } = renderSeats("Dandan", joined);
       fireEvent.click(screen.getByRole("button", { name: "Replace AI" }));
-      await waitFor(() => expect(seatMutate).toHaveBeenCalledWith(setAi(EMPTY)));
+      await waitFor(() => expect(seatMutate).toHaveBeenCalledWith(setAi(EMPTY), []));
     });
 
     it("Fill With AI seats an empty deck and starts for Dandan with an empty catalog", async () => {
@@ -377,12 +380,12 @@ describe("HostControlTile", () => {
       expect(seatMutateAsync).toHaveBeenNthCalledWith(1, {
         ...setAi(EMPTY),
         data: { ...setAi(EMPTY).data, expectedKind: { type: "WaitingHuman" } },
-      });
+      }, []);
     });
 
     it("an AI seat holding Random is promoted to the empty deck for Dandan", async () => {
       const { seatMutate } = renderSeats("Dandan", aiWith({ type: "Random" }));
-      await waitFor(() => expect(seatMutate).toHaveBeenCalledWith(setAi(EMPTY)));
+      await waitFor(() => expect(seatMutate).toHaveBeenCalledWith(setAi(EMPTY), []));
     });
 
     it("a Dandan AI row offers no deck dropdown", () => {
@@ -410,6 +413,20 @@ describe("HostControlTile", () => {
       expect(screen.getAllByRole("combobox")).toHaveLength(2);
       await waitFor(() => expect(seatMutate).toHaveBeenCalledWith(
         setAi({ type: "DeckList", data: expect.objectContaining({ main_deck: ["Forest"] }) }),
+        [],
+      ));
+    });
+
+    it("promotes a catalog deck with its owner's declarations", async () => {
+      const early = { kind: "intended", window: "early_game" } as const;
+      catalogMocks.candidates = [{ ...CATALOG_DECK, declaredBracket: 4, comboDeclaration: early }];
+      const { seatMutate } = renderSeats("Standard", aiWith({ type: "Random" }));
+      await waitFor(() => expect(seatMutate).toHaveBeenCalledWith(
+        setAi({
+          type: "DeckList",
+          data: expect.objectContaining({ bracket_tier: "optimized", combo_declaration: early }),
+        }),
+        [],
       ));
     });
   });
@@ -423,6 +440,7 @@ describe("HostControlTile", () => {
     const A: AiDeckCandidate = {
       id: "saved:A", name: "A", source: { type: "saved" },
       deck: detectAndParseDeck("Deck\n2 Forest (AAA) 001"), coveragePct: 100, archetype: null, bracket: null,
+      declaredBracket: null, comboDeclaration: UNDECLARED_COMBO,
     };
     const B: AiDeckCandidate = { ...A, id: "saved:B", name: "B", deck: detectAndParseDeck("Deck\n2 Forest (BBB) 002") };
     const host: PlayerSlot = { playerId: 0, name: "Host", kind: { type: "HostHuman" } };
@@ -437,7 +455,7 @@ describe("HostControlTile", () => {
 
     function mount(slots = [host, waiting, joined, seated]) {
       catalogMocks.candidates = [A, B];
-      const dispatch = vi.fn<(mutation: SeatMutation) => Promise<void>>().mockResolvedValue(undefined);
+      const dispatch = vi.fn<(mutation: SeatMutation, localSleeve?: readonly string[], deckId?: string) => Promise<void>>().mockResolvedValue(undefined);
       const immediate = vi.fn();
       const startNow = vi.fn().mockResolvedValue(undefined);
       useMultiplayerStore.setState({
@@ -450,24 +468,45 @@ describe("HostControlTile", () => {
       return { ...rendered, dispatch, immediate, startNow };
     }
 
-    it("selects by candidate ID when names collide, excludes only artwork from matching and preserves seated art on difficulty changes", async () => {
+    it("passes an explicitly selected custom sleeve as a private sidecar for the assigned seat", async () => {
+      const custom = "c".repeat(64);
+      const previous = localStorage.getItem(DECK_METADATA_KEY);
+      localStorage.setItem(DECK_METADATA_KEY, JSON.stringify({ B: { addedAt: 1, sleeve: { choice: { custom }, updatedAt: 1 } } }));
+      try {
+        const { dispatch } = mount([host, seated]);
+        fireEvent.change(screen.getAllByRole("combobox")[1], { target: { value: B.id } });
+        await waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
+        const [mutation, localSleeve] = dispatch.mock.calls[0];
+        expect(mutation).toMatchObject({
+          data: { seatIndex: 3, kind: { data: { deck: { data: { sleeve: { type: "Pattern" } } } } } },
+        });
+        expect(JSON.stringify(mutation)).not.toContain(custom);
+        expect(localSleeve).toEqual([custom]);
+      } finally {
+        if (previous === null) localStorage.removeItem(DECK_METADATA_KEY);
+        else localStorage.setItem(DECK_METADATA_KEY, previous);
+      }
+    });
+
+    it("dispatches the picked ID for ambiguous lists and preserves seated art on difficulty changes", async () => {
       const { dispatch, immediate } = mount([host, seated]);
       const picker = screen.getAllByRole("combobox")[1];
-      expect(picker).toHaveValue(A.id);
+      expect(picker).toHaveValue("");
       fireEvent.change(picker, { target: { value: B.id } });
       await waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
       const mutation = dispatch.mock.calls[0][0];
       expect(mutation).toEqual({ type: "SetKind", data: {
-        seatIndex: 3, kind: { type: "Ai", data: { difficulty: "Hard", deck: { type: "DeckList", data: { ...expandParsedDeck(B.deck), printings: printedB } } } },
+        seatIndex: 3, kind: { type: "Ai", data: { difficulty: "Hard", deck: { type: "DeckList", data: { ...expandParsedDeck(B.deck), printings: printedB, bracket_tier: null, combo_declaration: UNDECLARED_COMBO } } } },
       } });
       if (mutation.type !== "SetKind") throw new Error("Expected assignment");
       act(() => useMultiplayerStore.setState({ playerSlots: [host, { ...seated, kind: mutation.data.kind }] }));
       act(() => usePreferencesStore.setState({ artChain: [{ type: "oldest" }] }));
-      expect(picker).toHaveValue(B.id);
+      expect(dispatch.mock.calls[0][2]).toBe(B.id);
+      expect(picker).toHaveValue("");
       expect(dispatch).toHaveBeenCalledOnce();
       fireEvent.change(screen.getAllByRole("combobox")[0], { target: { value: "Easy" } });
       expect(immediate).toHaveBeenCalledWith({ type: "SetKind", data: {
-        seatIndex: 3, kind: { type: "Ai", data: { difficulty: "Easy", deck: { type: "DeckList", data: { ...expandParsedDeck(B.deck), printings: printedB } } } },
+        seatIndex: 3, kind: { type: "Ai", data: { difficulty: "Easy", deck: { type: "DeckList", data: { ...expandParsedDeck(B.deck), printings: printedB, bracket_tier: null, combo_declaration: UNDECLARED_COMBO } } } },
       } });
       // Optional nonprinting sections still distinguish otherwise equal lists.
       const planar = { ...B, id: "saved:Planar", deck: { ...B.deck, planar_deck: ["Plane"] } };
@@ -525,9 +564,9 @@ describe("HostControlTile", () => {
       await waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
       expect(dispatch).toHaveBeenCalledWith({ type: "SetKind", data: {
         seatIndex: 1, kind: { type: "Ai", data: {
-          difficulty: "Hard", deck: { type: "DeckList", data: { ...expandParsedDeck(A.deck), printings: printedB } },
+          difficulty: "Hard", deck: { type: "DeckList", data: { ...expandParsedDeck(A.deck), printings: printedB, bracket_tier: null, combo_declaration: UNDECLARED_COMBO } },
         } },
-      } });
+      } }, []);
       await waitFor(() => expect(screen.getByRole("button", { name: "Start Game" })).toBeEnabled());
       // No transport publication: releasing B's latch cannot promote B again.
       await act(async () => { usePreferencesStore.setState({ artOverrides: {} }); });
@@ -857,11 +896,11 @@ describe("HostControlTile", () => {
             type: "Ai",
             data: {
               difficulty: "Medium",
-              deck: { type: "DeckList", data: expandParsedDeck(DECK_C.deck) },
+              deck: { type: "DeckList", data: { ...expandParsedDeck(DECK_C.deck), bracket_tier: null } },
             },
           },
         },
-      });
+      }, [], DECK_C.id);
 
       echoSeat(echo.companion);
       expect(selectedLabel(deckSelect("A"))).toBe("C");
@@ -894,11 +933,11 @@ describe("HostControlTile", () => {
             type: "Ai",
             data: {
               difficulty: "Medium",
-              deck: { type: "DeckList", data: expandParsedDeck(DECK_IF.deck) },
+              deck: { type: "DeckList", data: { ...expandParsedDeck(DECK_IF.deck), bracket_tier: null } },
             },
           },
         },
-      });
+      }, [], DECK_IF.id);
       expect(expandParsedDeck(DECK_IF.deck).main_deck).toEqual(["Island", "Forest"]);
 
       echoSeat(echo.islandForest);

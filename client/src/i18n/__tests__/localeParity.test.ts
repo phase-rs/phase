@@ -169,6 +169,9 @@ const WORKSPACE_SHELL_KEYS = [
  * English-driven and cannot catch an English family that was never authored.
  */
 const FOUR_FORM_STEMS: ReadonlyArray<{ ns: string; stem: string }> = [
+  { ns: "game.json", stem: "distributeAmong.assignRemainingTo" },
+  { ns: "game.json", stem: "stack.moreTargets" },
+  { ns: "game.json", stem: "lifeTotal.creaturesLeft" },
   { ns: "draft.json", stem: "intro.quantity.packsOpened" },
   { ns: "draft.json", stem: "intro.quantity.cardsContained" },
   { ns: "draft.json", stem: "intro.quantity.packSizeEntry" },
@@ -252,6 +255,17 @@ describe("locale parity", () => {
           expect(target[`${stem}_${suffix}`], `${locale}:${ns}:${stem}_${suffix}`).toEqual(expect.any(String));
         }
       }
+    }
+  });
+
+  it("resolves_polish_stack_overflow_without_english_fallback", async () => {
+    const resources = JSON.parse(readFileSync(join(LOCALES_DIR, "pl", "game.json"), "utf8"));
+    const instance = createInstance();
+    await instance.init({ lng: "pl", fallbackLng: false, resources: { pl: { game: resources } } });
+    for (const count of [1, 2, 5]) {
+      const result = instance.t("stack.moreTargets", { ns: "game", count, returnDetails: true });
+      expect(result.res).toBe(`+${count} więcej`);
+      expect(result.usedLng).toBe("pl");
     }
   });
 

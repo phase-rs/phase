@@ -8,29 +8,28 @@ use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse};
 use engine::analysis::resource::{ResourceAxis, ResourceVector};
 use engine::game::derived_views::{derive_views, DisplayMagnitude, UnboundedResourceView};
-use engine::game::scenario::GameRunner;
+use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastPaymentMode, GameState, LoopDetectionMode, PersistentAxisMaterialization, WaitingFor,
 };
-use engine::types::mana::ManaType;
+use engine::types::mana::{ManaCost, ManaType};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 
 use crate::loop_shortcut::{
-    declare_and_accept, drive_collect, gunzip_dump, restore_dump, setup_2p_drain,
-    setup_2p_optional_drain,
+    declare_and_accept, drive_collect, gunzip_dump, restore_dump, setup_2p_blight_priest_drain,
+    setup_2p_drain,
 };
 use crate::play_trace::{
-    ability, activate, altar_board, cast, chooses_color, is_offer, names, place, settle,
+    ability, activate, altar_board_with, cast, chooses_color, is_offer, names, place, settle,
 };
 use crate::support::shared_card_db;
 
 const P0: PlayerId = PlayerId(0);
 const P1: PlayerId = PlayerId(1);
 const P2: PlayerId = PlayerId(2);
-const P3: PlayerId = PlayerId(3);
 
 fn life(state: &GameState, player: PlayerId) -> i32 {
     state
@@ -56,8 +55,17 @@ fn accept_every_responder(runner: &mut GameRunner) {
 /// Zombie.") and Walking Corpse (a Zombie with no rules text), with Soul Warden ("Whenever another
 /// creature enters, you gain 1 life.") under each named seat, driven to P0's loop offer.
 fn altar_offer(p0_warden: bool, p1_warden: bool) -> (GameRunner, LoopCertificate) {
+    altar_offer_with(p0_warden, p1_warden, |_| {})
+}
+
+fn altar_offer_with(
+    p0_warden: bool,
+    p1_warden: bool,
+    customize: impl FnOnce(&mut GameScenario),
+) -> (GameRunner, LoopCertificate) {
     let db = shared_card_db().expect("card db");
-    let (mut runner, altar, gravecrawler) = altar_board(p0_warden.then_some("Soul Warden"), db);
+    let (mut runner, altar, gravecrawler) =
+        altar_board_with(p0_warden.then_some("Soul Warden"), db, customize);
     if p1_warden {
         place(runner.state_mut(), P1, "Soul Warden", db);
     }
@@ -183,63 +191,207 @@ fn own_life_growth_reads_unbounded_until_the_collapse_lands() {
     );
 }
 
-/// Enduring Tenacity ("Whenever you gain life, target opponent loses that much life.") and
-/// Exquisite Blood ("Whenever an opponent loses life, you gain that much life."): one shortcut
-/// under P0 marks both P0's gain and P3's drain, so only P0's readout is ∞.
+/// CR 732.2a + CR 119.3: An accepted marked shortcut records the agreed count, and an intervening
+/// ordinary action taken during priority before the phase boundary (e.g. Chaplain's Blessing gaining
+/// 5 life) moves life closer to the `i32` limit. A life total stops at that limit rather than
+/// refusing the change, so the boundary prompt still offers the agreed count and the collapse
+/// lands life on the limit (#10543, #10416).
 #[test]
-fn drain_victim_keeps_a_finite_readout_under_a_mixed_mark() {
-    let state = restore_dump(&gunzip_dump(include_bytes!(
-        "../fixtures/tenacity_exquisite_blood_4p.json.gz"
-    )));
-    let WaitingFor::LoopShortcut {
-        proposer,
-        ref schema,
-        ref certificate,
-        ..
-    } = state.waiting_for
-    else {
-        panic!("expected the restored offer, got {:?}", state.waiting_for);
-    };
-    assert_eq!(proposer, P0);
-    assert_eq!(schema.iteration_count, IterationCount::UntilLethal);
-    assert!(schema.points.is_empty());
-    assert_eq!(
-        certificate.unbounded,
-        vec![ResourceAxis::Life(P0), ResourceAxis::Life(P3)]
-    );
+fn marked_shortcut_keeps_the_agreed_count_at_the_boundary_after_intervening_gain() {
+    let (mut runner, certificate) = altar_offer_with(true, false, |s| {
+        s.add_spell_to_hand_from_oracle(P0, "Chaplain's Blessing", false, "You gain 5 life.")
+            .with_mana_cost(ManaCost::zero());
+    });
+    assert_eq!(certificate.unbounded, vec![ResourceAxis::Life(P0)]);
 
-    let mut runner = GameRunner::from_state(state);
+    // Set P0 near the limit where exactly 10 repetitions fit (P0 life = i32::MAX - 10).
+    runner
+        .state_mut()
+        .players
+        .iter_mut()
+        .find(|p| p.id == P0)
+        .expect("P0 exists")
+        .life = i32::MAX - 10;
+
     runner
         .act(GameAction::DeclareShortcut {
-            count: IterationCount::UntilLethal,
+            count: IterationCount::Fixed(10),
             template: None,
         })
-        .expect("declare the shortcut");
+        .expect("declare 10 repetitions");
     accept_every_responder(&mut runner);
 
-    let state = runner.state();
+    // The accepted shortcut marks life growth and returns ordinary priority before the
+    // phase-boundary choice.
     assert!(matches!(
-        state.waiting_for,
-        WaitingFor::GameOver { winner: Some(P0) }
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
     ));
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
     assert_eq!(
-        state.unbounded_resources.get(&P0),
-        Some(&BTreeSet::from([
-            ResourceAxis::Life(P0),
-            ResourceAxis::Life(P3)
-        ]))
+        runner.state().pending_materialization_count.get(&P0),
+        Some(&10)
     );
-    let views = derive_views(state, None);
-    assert!(views.unbounded_resources.contains(&UnboundedResourceView {
-        player: P3,
-        axis: ResourceAxis::Life(P3),
-    }));
-    assert_eq!(
-        views.life_magnitude,
-        BTreeMap::from([(P0, DisplayMagnitude::Unbounded)])
-    );
+
+    // Intervening priority: resolve Chaplain's Blessing ("You gain 5 life.").
+    let blessing = runner
+        .state()
+        .players
+        .iter()
+        .find(|p| p.id == P0)
+        .expect("P0 exists")
+        .hand
+        .iter()
+        .copied()
+        .find(|&id| runner.state().objects[&id].name == "Chaplain's Blessing")
+        .expect("Chaplain's Blessing in hand");
+
+    cast(&mut runner, blessing, vec![], CastPaymentMode::Auto);
+    settle(&mut runner, &|_| 0);
+
+    // P0's life is now i32::MAX - 5; the 10 agreed repetitions would pass the limit.
+    assert_eq!(life(runner.state(), P0), i32::MAX - 5);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+
+    // Pass to the phase boundary. The collapse prompt keeps the agreed 10.
+    pass_to_boundary(&mut runner);
+    let state = runner.state();
+    let WaitingFor::PayAmountChoice {
+        player, min, max, ..
+    } = state.waiting_for
+    else {
+        panic!(
+            "expected PayAmountChoice at boundary, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(player, P0);
+    assert_eq!(min, 0);
+    assert_eq!(max, 10);
+
+    // Submitting 10 succeeds and life stops at i32::MAX.
+    runner
+        .act(GameAction::SubmitPayAmount { amount: 10 })
+        .expect("submit the agreed amount 10");
+    let state = runner.state();
+    assert_eq!(life(state, P0), i32::MAX);
+    assert!(state.unbounded_resources.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }
 
+/// CR 732.2a + CR 119.3: Multiple accepted marked shortcuts in the stash for the same player
+/// each apply their per-cycle gain to the submitted amount at the boundary. Life stops at the
+/// `i32` limit rather than refusing the change, so the aggregated gain (1 + 1 per repetition)
+/// narrows nothing: the prompt offers the agreed count and the collapse lands on the limit
+/// (#10543, #10416).
+#[test]
+fn multiple_accepted_marked_life_batches_saturate_at_the_boundary() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, altar, gravecrawler) = altar_board_with(Some("Soul Warden"), db, |_| {});
+    let score = |a: &GameAction| 2 * names(&[gravecrawler])(a) + chooses_color(ManaType::Black)(a);
+
+    // Drive to the first loop shortcut offer.
+    for _ in 0..6 {
+        cast(&mut runner, gravecrawler, vec![], CastPaymentMode::Auto);
+        settle(&mut runner, &score);
+        if is_offer(runner.state()) {
+            break;
+        }
+        let index = ability(runner.state(), altar, true);
+        activate(&mut runner, altar, index);
+        settle(&mut runner, &score);
+        if is_offer(runner.state()) {
+            break;
+        }
+    }
+    assert!(is_offer(runner.state()));
+    runner
+        .act(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(10),
+            template: None,
+        })
+        .expect("declare first shortcut");
+    accept_every_responder(&mut runner);
+
+    // First shortcut is accepted. Verify 1 pending materialization item.
+    assert_eq!(
+        runner
+            .state()
+            .pending_unbounded_materialization
+            .get(&P0)
+            .map(|v| v.len()),
+        Some(1)
+    );
+
+    // Priority returns to P0 before the phase boundary. Drive to a second loop shortcut offer.
+    for _ in 0..6 {
+        cast(&mut runner, gravecrawler, vec![], CastPaymentMode::Auto);
+        settle(&mut runner, &score);
+        if is_offer(runner.state()) {
+            break;
+        }
+        let index = ability(runner.state(), altar, true);
+        activate(&mut runner, altar, index);
+        settle(&mut runner, &score);
+        if is_offer(runner.state()) {
+            break;
+        }
+    }
+    assert!(is_offer(runner.state()));
+    runner
+        .act(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(10),
+            template: None,
+        })
+        .expect("declare second shortcut");
+    accept_every_responder(&mut runner);
+
+    // Second shortcut is accepted. P0 owns one stash holding both accepted items.
+    assert_eq!(
+        runner
+            .state()
+            .pending_unbounded_materialization
+            .get(&P0)
+            .map(|v| v.len()),
+        Some(2)
+    );
+
+    // Set P0 near the limit: 10 repetitions of 2 life each would pass it.
+    runner
+        .state_mut()
+        .players
+        .iter_mut()
+        .find(|p| p.id == P0)
+        .expect("P0 exists")
+        .life = i32::MAX - 10;
+
+    pass_to_boundary(&mut runner);
+    let state = runner.state();
+    let WaitingFor::PayAmountChoice {
+        player, min, max, ..
+    } = state.waiting_for
+    else {
+        panic!(
+            "expected PayAmountChoice at boundary, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(player, P0);
+    assert_eq!(min, 0);
+    assert_eq!(max, 10, "saturating life narrows nothing");
+
+    // Submitting 10 applies +10 to both items; life stops at i32::MAX.
+    runner
+        .act(GameAction::SubmitPayAmount { amount: 10 })
+        .expect("submit the agreed amount 10");
+    let state = runner.state();
+    assert_eq!(life(state, P0), i32::MAX);
+    assert!(state.unbounded_resources.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+}
 /// Soul Warden's controller ("you") gains on every Gravecrawler P0's loop recasts, so each
 /// Warden controller's life rises under P0's mark and reads ∞ until the collapse lands.
 fn warden_gains_read_unbounded(p0_warden: bool, gaining: &[PlayerId]) {
@@ -312,109 +464,70 @@ fn both_wardens_gains_read_unbounded_under_one_mark() {
     warden_gains_read_unbounded(true, &[P0, P1]);
 }
 
-/// A certificate saved before `rising` existed loads with an empty subset, so the take marks no
-/// seat as rising and no readout claims ∞.
+/// A certificate saved before `rising` existed loads with an empty subset.
 #[test]
-fn a_pre_field_certificate_marks_no_seat_as_rising() {
+fn a_pre_field_certificate_loads_with_no_rising_seat() {
     let mut dump: serde_json::Value = serde_json::from_str(&gunzip_dump(include_bytes!(
         "../fixtures/tenacity_exquisite_blood_4p.json.gz"
     )))
     .expect("dump parses");
-    let removed = dump["gameState"]["waiting_for"]["data"]["certificate"]
+    let rising = |dump: &serde_json::Value| {
+        let state = restore_dump(&dump.to_string());
+        let WaitingFor::LoopShortcut { certificate, .. } = state.waiting_for else {
+            panic!("expected the restored offer, got {:?}", state.waiting_for);
+        };
+        certificate.rising
+    };
+    assert_eq!(
+        rising(&dump),
+        vec![ResourceAxis::Life(P0)],
+        "reach: the save states a rising seat"
+    );
+    dump["gameState"]["waiting_for"]["data"]["certificate"]
         .as_object_mut()
         .expect("the dump stores the offer's certificate")
-        .remove("rising");
-    assert_eq!(removed, Some(serde_json::json!([{ "Life": 0 }])));
-
-    let mut runner = GameRunner::from_state(restore_dump(&dump.to_string()));
-    runner
-        .act(GameAction::DeclareShortcut {
-            count: IterationCount::UntilLethal,
-            template: None,
-        })
-        .expect("declare the shortcut");
-    accept_every_responder(&mut runner);
-
-    let state = runner.state();
-    assert!(matches!(
-        state.waiting_for,
-        WaitingFor::GameOver { winner: Some(P0) }
-    ));
-    assert_eq!(
-        state.unbounded_resources.get(&P0),
-        Some(&BTreeSet::from([
-            ResourceAxis::Life(P0),
-            ResourceAxis::Life(P3)
-        ]))
-    );
-    let views = derive_views(state, None);
-    for seat in [P0, P3] {
-        assert!(views.unbounded_resources.contains(&UnboundedResourceView {
-            player: seat,
-            axis: ResourceAxis::Life(seat),
-        }));
-    }
-    assert!(state.unbounded_rising.is_empty());
-    assert!(views.life_magnitude.is_empty());
+        .remove("rising")
+        .expect("the save carries the field");
+    assert!(rising(&dump).is_empty());
 }
 
-/// A synthetic drain, not a printed board ("Whenever you gain life, each opponent loses 1 life."
-/// and "Whenever an opponent loses life, you gain 1 life."): P0's life rises and P1's falls
-/// (CR 704.5a), so on every crowning producer only P0 reads ∞.
+/// Marauding Blight-Priest and Exquisite Blood with no answer in P1's hand: P0's life rises and
+/// P1's falls (CR 704.5a), so on the mandatory crown only P0 reads ∞. A counted take of the same
+/// drain beside P1's Lightning Bolt ends the game with nothing marked unbounded.
 #[test]
 fn crowned_drains_read_only_the_gaining_seat_as_unbounded() {
-    type Crown = fn() -> GameRunner;
-    let crowns: [(&str, Crown); 3] = [
-        ("On", || {
-            let (mut runner, kickoff) = setup_2p_drain(LoopDetectionMode::On);
-            let _ = runner.cast(kickoff).resolve();
-            let _ = drive_collect(&mut runner, 500);
-            runner
-        }),
-        ("mandatory Interactive", || {
-            let (mut runner, kickoff) = setup_2p_drain(LoopDetectionMode::Interactive);
-            let _ = runner.cast(kickoff).resolve();
-            let _ = drive_collect(&mut runner, 500);
-            runner
-        }),
-        ("UntilLethal", || {
-            let (mut runner, kickoff, _bolt, _cleric) =
-                setup_2p_optional_drain(LoopDetectionMode::Interactive);
-            let _ = runner.cast(kickoff).resolve();
-            let (_events, offer) = drive_collect(&mut runner, 2000);
-            assert!(matches!(offer, WaitingFor::LoopShortcut { .. }));
-            declare_and_accept(&mut runner, IterationCount::UntilLethal);
-            runner
-        }),
-    ];
-    for (route, crown) in crowns {
-        let runner = crown();
-        let state = runner.state();
-        assert_eq!(
-            state.waiting_for,
-            WaitingFor::GameOver { winner: Some(P0) },
-            "{route}"
-        );
-        let marked = state
-            .unbounded_resources
-            .get(&P0)
-            .cloned()
-            .unwrap_or_default();
-        assert!(
-            marked.contains(&ResourceAxis::Life(P0)) && marked.contains(&ResourceAxis::Life(P1)),
-            "{route}: {marked:?}"
-        );
-        assert_eq!(
-            state.unbounded_rising,
-            BTreeMap::from([(P0, BTreeSet::from([ResourceAxis::Life(P0)]))]),
-            "{route}"
-        );
-        assert_eq!(
-            derive_views(state, None).life_magnitude,
-            unbounded(&[P0]),
-            "{route}"
-        );
-    }
+    let (mut runner, kickoff) = setup_2p_drain(LoopDetectionMode::Interactive);
+    let _ = runner.cast(kickoff).resolve();
+    let _ = drive_collect(&mut runner, 500);
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    let marked = state
+        .unbounded_resources
+        .get(&P0)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        marked.contains(&ResourceAxis::Life(P0)) && marked.contains(&ResourceAxis::Life(P1)),
+        "{marked:?}"
+    );
+    assert_eq!(
+        state.unbounded_rising,
+        BTreeMap::from([(P0, BTreeSet::from([ResourceAxis::Life(P0)]))])
+    );
+    assert_eq!(derive_views(state, None).life_magnitude, unbounded(&[P0]));
+
+    let (mut runner, wine, _bolt, _priest) = setup_2p_blight_priest_drain();
+    let _ = runner.cast(wine).resolve();
+    let (_events, offer) = drive_collect(&mut runner, 500);
+    assert!(
+        matches!(offer, WaitingFor::LoopShortcut { .. }),
+        "{offer:?}"
+    );
+    declare_and_accept(&mut runner, IterationCount::Fixed(19));
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    assert!(state.unbounded_resources.is_empty() && state.unbounded_rising.is_empty());
+    assert!(derive_views(state, None).life_magnitude.is_empty());
 }
 
 /// CR 732.2a: the rising subset is `unbounded_axes_for` minus every axis the delta drives down.

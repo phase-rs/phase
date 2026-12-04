@@ -6,8 +6,9 @@
 //! legal FINAL target set (CR 115.7e: "only the final set of targets is
 //! evaluated"). This module answers, for a decided prefix of picks
 //! (`None` = keep, `Some(t)` = choose `t`), whether some completion of the
-//! remaining positions is accepted by THE validator,
-//! [`engine::validate_retarget_submission`] — never by a second legality model.
+//! remaining positions is accepted by the stack payload's retarget validator.
+//! Ordinary abilities use [`validate_retarget_submission`]. Equip uses the same
+//! targeting check as resolution.
 //!
 //! # Witnesses come only from the validator (W1)
 //! The seed is "keep every target" (post == pre), confirmed by the validator
@@ -18,8 +19,9 @@
 //! # Components (W3)
 //! Positions are coupled only by what the validator evaluates across positions:
 //! CR 115.3 distinctness inside a multi-target run, and filters that read
-//! another declared slot. [`retarget_dependencies`] classifies every position's
-//! filter exhaustively; any target-dependent read it does not name
+//! another declared slot or exclude all earlier occurrences.
+//! [`retarget_dependencies`] classifies target-dependent filter reads
+//! exhaustively; any read it does not name
 //! (`SharesQuality`, target-dependent quantities, target-relative
 //! controllers/owners, ...) returns [`RetargetDeps::AllPositions`], which joins
 //! every position into one combined component. Because "keep everything" is a
@@ -43,12 +45,17 @@ use crate::game::ability_utils::{
     retarget_keep_is_distinct, retarget_positions_changed, SlotEnforcement,
 };
 use crate::game::engine::{validate_retarget_submission, EngineError, RetargetProposal};
+use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::target_occurrences::OccurrenceIdentity;
+use crate::game::{keywords, targeting};
 use crate::types::ability::{
-    AttachmentReferent, CombatRelationSubject, ControllerRef, FilterProp, QuantityExpr,
-    ResolvedAbility, TargetFilter, TargetRef, TypeFilter, TypedFilter,
+    AttachmentReferent, CombatRelationSubject, ControllerRef, FilterProp, KeywordAction,
+    QuantityExpr, ResolvedAbility, TargetFilter, TargetRef, TypeFilter, TypedFilter,
 };
-use crate::types::game_state::{GameState, RetargetScope, RetargetSlotAddress};
+use crate::types::game_state::{
+    GameState, RetargetScope, RetargetSlotAddress, StackEntry, StackEntryKind,
+};
+use crate::types::identifiers::ObjectIncarnationRef;
 
 /// What a retarget position's legality reads of the OTHER positions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +153,7 @@ pub(crate) fn retarget_dependencies(filter: &TargetFilter) -> RetargetDeps {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
         | TargetFilter::TriggeringSpellController
@@ -163,7 +171,7 @@ pub(crate) fn retarget_dependencies(filter: &TargetFilter) -> RetargetDeps {
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
-        | TargetFilter::DefendingPlayer
+        | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::AttackedPlayerOrPlaneswalker
         | TargetFilter::HasChosenName
         | TargetFilter::Named { .. }
@@ -202,6 +210,7 @@ fn type_filter_deps(filter: &TypeFilter) -> RetargetDeps {
         | TypeFilter::Kindred
         | TypeFilter::Permanent
         | TypeFilter::Card
+        | TypeFilter::Scheme
         | TypeFilter::Any
         | TypeFilter::Subtype(_) => RetargetDeps::Independent,
     }
@@ -220,7 +229,7 @@ fn controller_deps(controller: &ControllerRef) -> RetargetDeps {
         | ControllerRef::Opponent
         | ControllerRef::ScopedPlayer
         | ControllerRef::EventTargetController
-        | ControllerRef::DefendingPlayer
+        | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::ChosenPlayer { .. }
         | ControllerRef::SourceChosenPlayer
         | ControllerRef::TriggeringPlayer
@@ -262,15 +271,24 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
             AttachmentReferent::Source | AttachmentReferent::Recipient => RetargetDeps::Independent,
         },
         FilterProp::CombatRelation { subject, .. } => match subject {
-            CombatRelationSubject::ParentTarget => RetargetDeps::AllPositions,
-            CombatRelationSubject::Source => RetargetDeps::Independent,
+            // CR 115.7e: both read a declared target. The anaphor owns no slot of its own,
+            // so no class card routes through this dependency, as with the attachment host
+            // above; the conservative all-positions answer is exact.
+            CombatRelationSubject::ParentTarget | CombatRelationSubject::AnaphoricTarget => {
+                RetargetDeps::AllPositions
+            }
+            // Neither reads a declared slot: the resolving object, and the
+            // unannounced event narrowing.
+            CombatRelationSubject::Source | CombatRelationSubject::EventParentTarget => {
+                RetargetDeps::Independent
+            }
         },
-        FilterProp::Attacking { defender } => defender
+        FilterProp::Attacking { defender, .. } => defender
             .as_ref()
             .map_or(RetargetDeps::Independent, controller_deps),
-        FilterProp::ProtectorMatches { controller } | FilterProp::Owned { controller } => {
-            controller_deps(controller)
-        }
+        FilterProp::CastThisTurn { caster: controller }
+        | FilterProp::ProtectorMatches { controller }
+        | FilterProp::Owned { controller } => controller_deps(controller),
         FilterProp::HasAttachment { controller, .. } => controller
             .as_ref()
             .map_or(RetargetDeps::Independent, controller_deps),
@@ -308,11 +326,13 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
         FilterProp::Other { .. } => RetargetDeps::AllPositions,
         FilterProp::Another
         | FilterProp::Unpaired
+        | FilterProp::OtherThanEarlierTargets
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::NotColor { .. }
         | FilterProp::PowerGTSource
         | FilterProp::ColorCount { .. }
+        | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
         | FilterProp::NotSupertype { .. }
@@ -339,6 +359,7 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
         | FilterProp::ControlledContinuouslySinceTurnBegan
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
+        | FilterProp::FoughtThisTurn
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -411,12 +432,44 @@ pub(crate) struct OfferedPicks {
     pub(crate) can_keep: bool,
 }
 
-/// A completion search over one stack entry's addressed retarget positions
-/// (`chain_retarget_slots`), against the reducer's own validator.
+/// The validated target writeback for one stack entry.
+pub(crate) enum RetargetCompletion {
+    Ability(Box<ResolvedAbility>),
+    EquipTarget(ObjectIncarnationRef),
+}
+
+impl RetargetCompletion {
+    pub(crate) fn write_to(self, entry: &mut StackEntry) -> Result<(), EngineError> {
+        match self {
+            Self::Ability(ability) => {
+                if let Some(current) = entry.ability_mut() {
+                    *current = *ability;
+                    return Ok(());
+                }
+            }
+            Self::EquipTarget(pin) => {
+                if let StackEntryKind::KeywordAction {
+                    action:
+                        KeywordAction::Equip {
+                            target_creature, ..
+                        },
+                } = &mut entry.kind
+                {
+                    *target_creature = pin;
+                    return Ok(());
+                }
+            }
+        }
+        Err(EngineError::InvalidAction(
+            "Target completion does not match the stack entry".to_string(),
+        ))
+    }
+}
+
+/// A completion search over one stack entry's declared retarget positions.
 pub(crate) struct RetargetSearch<'s> {
     state: &'s GameState,
-    stack_entry_index: usize,
-    pre: &'s ResolvedAbility,
+    entry: &'s StackEntry,
     current_targets: Vec<TargetRef>,
     slots: Vec<RetargetSlotAddress>,
     slot_pools: Vec<Vec<TargetRef>>,
@@ -429,16 +482,30 @@ pub(crate) struct RetargetSearch<'s> {
 
 impl<'s> RetargetSearch<'s> {
     /// Build the search for the stack entry at `stack_entry_index`; `None`
-    /// when it has no ability or no addressed position.
+    /// when it has no addressed position.
     pub(crate) fn for_stack_entry(state: &'s GameState, stack_entry_index: usize) -> Option<Self> {
-        let entry = state.stack.get(stack_entry_index)?;
+        Self::for_entry(state, state.stack.get(stack_entry_index)?)
+    }
+
+    pub(crate) fn for_entry(state: &'s GameState, entry: &'s StackEntry) -> Option<Self> {
+        if let StackEntryKind::KeywordAction { action } = &entry.kind {
+            return Self::for_keyword_action(state, entry, action);
+        }
         let pre = entry.ability()?;
         let bindings = chain_retarget_slots(pre);
         if bindings.is_empty() {
             return None;
         }
-        let slot_pools =
-            crate::game::effects::change_targets::derive_slot_pools(state, entry, pre, &bindings);
+        let trigger_context = Some(crate::game::targeting::StackTriggerContext::for_entry(
+            state, entry,
+        ));
+        let slot_pools = crate::game::effects::change_targets::derive_slot_pools(
+            state,
+            entry,
+            pre,
+            &bindings,
+            trigger_context,
+        );
         let mut legal_new_targets: Vec<TargetRef> = Vec::new();
         for target in slot_pools.iter().flatten() {
             if !legal_new_targets.contains(target) {
@@ -456,7 +523,8 @@ impl<'s> RetargetSearch<'s> {
         let keep_is_distinct = retarget_keep_is_distinct(state, pre, &slots);
         let runs: Vec<Option<usize>> = bindings.iter().map(|binding| binding.run).collect();
 
-        // CR 115.7e: the coupling graph — runs and declared-slot reads.
+        // CR 115.7e: the coupling graph — runs, earlier-target exclusions,
+        // and declared-slot reads.
         let n = bindings.len();
         let declared = declared_position_addresses(pre);
         let position_of_declared = |slot: usize| -> Option<usize> {
@@ -498,6 +566,13 @@ impl<'s> RetargetSearch<'s> {
                     union(&mut parent, i, j);
                 }
             }
+            if bindings[i].excludes_earlier_targets() {
+                dependent[i] = true;
+                for (j, earlier_dependent) in dependent[..i].iter_mut().enumerate() {
+                    *earlier_dependent = true;
+                    union(&mut parent, i, j);
+                }
+            }
             if let RetargetDeps::Slots(read) = &deps[i] {
                 dependent[i] = true;
                 for slot in read {
@@ -523,8 +598,7 @@ impl<'s> RetargetSearch<'s> {
         }
         let mut search = RetargetSearch {
             state,
-            stack_entry_index,
-            pre,
+            entry,
             current_targets,
             slots,
             slot_pools,
@@ -556,6 +630,65 @@ impl<'s> RetargetSearch<'s> {
             };
         }
         Some(search)
+    }
+
+    fn for_keyword_action(
+        state: &'s GameState,
+        entry: &'s StackEntry,
+        action: &KeywordAction,
+    ) -> Option<Self> {
+        match action {
+            KeywordAction::Equip {
+                equipment,
+                target_creature,
+            } => {
+                let source = keywords::protection_source(
+                    state,
+                    Some(equipment.object_id),
+                    Some(equipment.incarnation),
+                );
+                let legal_new_targets: Vec<_> = state
+                    .battlefield
+                    .iter()
+                    .filter_map(|id| state.objects.get(id))
+                    .map(ObjectIncarnationRef::from_object)
+                    .filter(|&pin| {
+                        targeting::equip_target_is_legal(
+                            state,
+                            pin,
+                            entry.controller,
+                            *equipment,
+                            source,
+                        )
+                    })
+                    .map(|pin| TargetRef::Object(pin.object_id))
+                    .collect();
+
+                Some(Self {
+                    state,
+                    entry,
+                    current_targets: vec![TargetRef::Object(target_creature.object_id)],
+                    slots: vec![RetargetSlotAddress {
+                        path: Vec::new(),
+                        slot: 0,
+                    }],
+                    slot_pools: vec![legal_new_targets.clone()],
+                    legal_new_targets,
+                    keep_is_distinct: vec![!target_creature.is_current(state)],
+                    runs: vec![None],
+                    components: vec![Component {
+                        positions: vec![0],
+                        solver: ComponentSolver::Search,
+                    }],
+                    validator_calls: Cell::new(0),
+                })
+            }
+            // CR 702.122a + CR 702.171a + CR 702.184a: these pay costs with
+            // creatures and declare no targets.
+            KeywordAction::Crew { .. }
+            | KeywordAction::Saddle { .. }
+            | KeywordAction::Station { .. } => None,
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -592,13 +725,39 @@ impl<'s> RetargetSearch<'s> {
         )
     }
 
-    /// THE validator, on a whole pick vector.
-    pub(crate) fn validate(&self, picks: &[RetargetPick]) -> Result<ResolvedAbility, EngineError> {
+    /// Validate the whole pick vector against the copied payload's targeting authority.
+    pub(crate) fn validate(
+        &self,
+        picks: &[RetargetPick],
+    ) -> Result<RetargetCompletion, EngineError> {
         self.validator_calls.set(self.validator_calls.get() + 1);
+        if let StackEntryKind::KeywordAction {
+            action: KeywordAction::Equip {
+                target_creature, ..
+            },
+        } = &self.entry.kind
+        {
+            // CR 707.10c + CR 400.7: keeping preserves the old pin even if it
+            // is illegal. Choosing a legal replacement captures its current incarnation.
+            let pin = match picks {
+                [None] => *target_creature,
+                [Some(target @ TargetRef::Object(id))]
+                    if self.legal_new_targets.contains(target) =>
+                {
+                    ObjectIncarnationRef::from_object(&self.state.objects[id])
+                }
+                _ => {
+                    return Err(EngineError::InvalidAction(
+                        "Illegal Equip retarget".to_string(),
+                    ))
+                }
+            };
+            return Ok(RetargetCompletion::EquipTarget(pin));
+        }
         validate_retarget_submission(
             self.state,
+            self.entry,
             &RetargetProposal {
-                stack_entry_index: self.stack_entry_index,
                 scope: &RetargetScope::All,
                 current_targets: &self.current_targets,
                 slots: &self.slots,
@@ -607,6 +766,7 @@ impl<'s> RetargetSearch<'s> {
                 new_targets: picks,
             },
         )
+        .map(|ability| RetargetCompletion::Ability(Box::new(ability)))
     }
 
     /// W1: the seed — keep every target — confirmed by the validator.
@@ -636,7 +796,9 @@ impl<'s> RetargetSearch<'s> {
     fn changed(&self, position: usize, pick: &RetargetPick) -> bool {
         retarget_positions_changed(
             self.state,
-            self.pre,
+            self.entry
+                .ability()
+                .expect("coupled positions belong to an ordinary ability"),
             std::slice::from_ref(&self.slots[position]),
             std::slice::from_ref(pick),
         )
@@ -649,7 +811,9 @@ impl<'s> RetargetSearch<'s> {
         let changed = self.changed(position, pick);
         retarget_final_identities(
             self.state,
-            self.pre,
+            self.entry
+                .ability()
+                .expect("coupled positions belong to an ordinary ability"),
             std::slice::from_ref(&self.slots[position]),
             std::slice::from_ref(pick),
             &[changed],
@@ -942,5 +1106,33 @@ mod attached_set_retarget_tests {
         }
         .reads_declared_slot());
         assert!(AttachmentReferent::DeclaredTarget { slot: 0 }.reads_declared_slot());
+    }
+
+    /// CR 115.7e: a target subject reads the final target set, in either form, and
+    /// a `Source` subject reads none of it. No board reaches the `AnaphoricTarget`
+    /// row: the arm runs only for a slot's filter, and a slot filter with this
+    /// subject has no legal target at announcement.
+    #[test]
+    fn combat_relation_subject_decides_retarget_dependencies() {
+        for (subject, deps) in [
+            (
+                CombatRelationSubject::AnaphoricTarget,
+                RetargetDeps::AllPositions,
+            ),
+            (
+                CombatRelationSubject::ParentTarget,
+                RetargetDeps::AllPositions,
+            ),
+            (CombatRelationSubject::Source, RetargetDeps::Independent),
+        ] {
+            let prop = FilterProp::CombatRelation {
+                relation: crate::types::ability::CombatRelation::BlockPairing {
+                    direction: crate::types::ability::BlockPairDirection::Either,
+                    scope: Some(crate::types::ability::CombatHistoryScope::ThisTurn),
+                },
+                subject,
+            };
+            assert_eq!(filter_prop_deps(&prop), deps, "{subject:?}");
+        }
     }
 }

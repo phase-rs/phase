@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import {
   canExportAuthoritativeState,
@@ -6,7 +6,7 @@ import {
   useGameStore,
 } from "../stores/gameStore";
 import { useUiStore } from "../stores/uiStore";
-import { dispatchAction } from "../game/dispatch";
+import { dispatchAction, undoLastAction } from "../game/dispatch";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
 import { useAltToggle } from "./useAltToggle";
 import { useShiftHeld } from "./useShiftHeld";
@@ -14,6 +14,19 @@ import {
   copyGameStateDebugSnapshot,
   exportAuthoritativeGameStateZip,
 } from "../services/gameStateExport";
+
+function isActivationKey(key: string): boolean {
+  return key === "Enter" || key === " " || key === "Spacebar";
+}
+
+/**
+ * Keeps Enter/Space on a control that stands in for a dialog but renders
+ * outside it (e.g. a peek restore tab), so they activate the control instead of
+ * also reaching the global game shortcuts. Every other key still propagates.
+ */
+export function keepActivationKeysLocal(event: ReactKeyboardEvent<HTMLElement>): void {
+  if (isActivationKey(event.key)) event.stopPropagation();
+}
 
 /**
  * Registers global keyboard shortcuts for the game.
@@ -78,12 +91,19 @@ export function useKeyboardShortcuts({
         return;
       }
 
+      // Nested dialog/stack controls must not also invoke global game shortcuts.
+      if (
+        isActivationKey(e.key) &&
+        target instanceof Element &&
+        target.closest("[role=dialog], [data-stack-entry]") !== null
+      ) {
+        return;
+      }
+
       const {
         gameState,
         waitingFor,
         dispatch,
-        undo,
-        stateHistory,
         gameMode,
         manaPaymentShortcutActions,
         adapter,
@@ -150,14 +170,12 @@ export function useKeyboardShortcuts({
         case "z":
         case "Z":
           // Only plain Z (no Ctrl/Cmd modifier to avoid conflict with browser undo).
-          // Suppressed in multiplayer — the store's undo() already returns
-          // early in that mode, but gating the shortcut here also avoids
-          // swallowing the keystroke.
+          // Suppressed in multiplayer: undoLastAction() already does nothing
+          // in that mode, but gating the shortcut here also avoids swallowing
+          // the keystroke.
           if (!e.ctrlKey && !e.metaKey && !isAuthorityRemote(gameMode)) {
             e.preventDefault();
-            if (stateHistory.length > 0) {
-              undo();
-            }
+            void undoLastAction();
           }
           break;
 

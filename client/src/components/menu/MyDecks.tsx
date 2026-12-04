@@ -35,11 +35,15 @@ import {
   useFeedCacheSnapshot,
 } from "../../services/feedPersistence";
 import { FeedManagerModal } from "./FeedManagerModal";
+import { FeedAttribution } from "./FeedAttribution";
+import { FEED_REGISTRY } from "../../data/feedRegistry";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { ManaSymbol } from "../mana/ManaSymbol";
 import { useCardImage } from "../../hooks/useCardImage";
-import type { DeckVisualIdentity } from "../../services/deckParser";
+import { useDeckEntryPrinting } from "../deck-builder/deckGrouping";
+import { commanderNames, isCommanderEntryArray, representativeDeckVisual, type DeckVisualIdentity } from "../../services/deckParser";
 import {
+  describeUnsupportedGaps,
   evaluateDeckCompatibilityBatch,
   type DeckCompatibilityResult,
 } from "../../services/deckCompatibility";
@@ -84,7 +88,6 @@ import { BracketEstimateChip, ManualBracketChip } from "../deck-builder/BracketE
 import { MenuSelect } from "../ui/MenuSelect";
 import { TextPromptDialog } from "../ui/TextPromptDialog";
 import { useBracketEstimate } from "../../hooks/useBracketEstimate";
-import { getSharedAdapter } from "../../adapter/wasm-adapter";
 import { isCommanderFamilyFormat, type CommanderBracket } from "../../types/bracket";
 const PRECON_PREFIX = "[Pre-built] ";
 const PRECON_PAGE_SIZE = 12;
@@ -167,7 +170,7 @@ function preconCandidateToDeckEntry(candidate: DeckCatalogCandidate): PreconDeck
     coveragePct: candidate.coveragePct ?? 100,
     mainBoard: candidate.deck.main.map((entry) => ({ name: entry.name, count: entry.count })),
     sideBoard: candidate.deck.sideboard.map((entry) => ({ name: entry.name, count: entry.count })),
-    commander: candidate.deck.commander?.map((name) => ({ name, count: 1 })),
+    commander: candidate.deck.commander && commanderNames(candidate.deck.commander).map((name) => ({ name, count: 1 })),
   };
 }
 
@@ -199,8 +202,11 @@ function savedPreconMatchesSetFilter(deckName: string, setFilter: string): boole
 }
 
 function DeckArtTile({ visual }: { visual: DeckVisualIdentity | null }) {
-  const { src, isLoading, advanceFailedSource } = useCardImage(visual?.name ?? "", {
+  const name = visual?.name ?? "";
+  const { scryfallId } = useDeckEntryPrinting({ name, count: 1, sourcePrinting: visual?.sourcePrinting });
+  const { src, isLoading, advanceFailedSource } = useCardImage(name, {
     size: "art_crop",
+    scryfallId,
     sourcePrinting: visual?.sourcePrinting,
   });
 
@@ -233,9 +239,10 @@ export function StatusBadge({ label, active }: { label: string; active: boolean 
 function EstimatedBracketChipForDeck({ candidate }: { candidate: DeckCatalogCandidate }) {
   const { estimate } = useBracketEstimate({
     deck: candidate.deck,
-    commanders: candidate.deck.commander ?? [],
+    commanders: commanderNames(candidate.deck.commander),
     format: candidate.knownFormat,
-    adapter: getSharedAdapter(),
+    declaredTier: null,
+    comboDeclaration: candidate.comboDeclaration,
   });
   return <BracketEstimateChip tier={estimate?.tier ?? null} />;
 }
@@ -292,8 +299,6 @@ const DeckTile = memo(function DeckTile({ deckName, isActive, compatibility, onC
     : preconDeckOverride
       ? preconDeckOverride.mainBoard.reduce((sum, e) => sum + e.count, 0)
     : getDeckCardCount(deckName);
-  const feedCommander = feedDeckOverride?.commander?.[0];
-  const feedMain = feedDeckOverride?.main.find((entry) => !BASIC_LAND_NAMES.has(entry.name));
   const preconName = preconDeckOverride?.commander?.[0]?.name
     ?? preconDeckOverride?.mainBoard.find((entry) => !BASIC_LAND_NAMES.has(entry.name))?.name;
   const representativeVisual: DeckVisualIdentity | null = preconDeckOverride
@@ -301,11 +306,10 @@ const DeckTile = memo(function DeckTile({ deckName, isActive, compatibility, onC
       ? { name: preconName }
       : null
     : feedDeckOverride
-      ? feedCommander
-        ? { name: feedCommander }
-        : feedMain
-          ? { name: feedMain.name }
-          : null
+      ? representativeDeckVisual({
+          ...feedDeckOverride,
+          commander: isCommanderEntryArray(feedDeckOverride.commander) ? feedDeckOverride.commander : undefined,
+        })
       : getRepresentativeDeckVisual(deckName);
   const feedOrigin = getDeckFeedOrigin(deckName);
   const feedForBadge = useCachedFeed(feedOrigin ?? "");
@@ -465,7 +469,7 @@ const DeckTile = memo(function DeckTile({ deckName, isActive, compatibility, onC
                 title={t("deckTile.unsupportedTitle", {
                   unique: unsupported_cards.length,
                   copies: totalCopiesAffected,
-                  cards: unsupported_cards.map((c) => `${(c.copies ?? 1) > 1 ? `${c.copies}x ` : ""}${c.name}: ${c.gaps.join(", ")}`).join("\n"),
+                  cards: unsupported_cards.map((c) => `${(c.copies ?? 1) > 1 ? `${c.copies}x ` : ""}${c.name}: ${describeUnsupportedGaps(c)}`).join("\n"),
                 })}
                 onMouseEnter={() => setCoverageHovered(true)}
                 onMouseLeave={() => setCoverageHovered(false)}
@@ -1185,6 +1189,15 @@ export function MyDecks({
       bundledDecks: sortNames(bundled),
     };
   }, [sourceFilteredDeckNames, activeSort, sortAsc, compatibilities]);
+
+  // Credit each attributed feed whose decks the grid lists; its tiles are
+  // buttons, so the linked credit sits below the grid rather than on them.
+  const gridAttributions = useMemo(() => {
+    const feedIds = new Set(bundledDecks.map(getDeckFeedOrigin));
+    return FEED_REGISTRY.flatMap((source) =>
+      source.attribution && feedIds.has(source.id) ? [source.attribution] : [],
+    );
+  }, [bundledDecks]);
 
   const randomDeckSelected = activeDeckName === RANDOM_DECK_SELECTION;
   const noDeckSelected = mode === "select"
@@ -2236,6 +2249,9 @@ export function MyDecks({
           )}
         </div>
       )}
+      {gridAttributions.map((attribution) => (
+        <FeedAttribution key={attribution.url} attribution={attribution} />
+      ))}
       </>)}
 
       {activeTab === "subscriptions" && mode === "manage" && (
@@ -2355,6 +2371,7 @@ function SubscriptionsView({
         const feedDecks = feed?.decks ?? [];
         const deckCount = feedDecks.length;
         const lastRefreshed = new Date(sub.lastRefreshedAt).toLocaleDateString();
+        const attribution = FEED_REGISTRY.find((source) => source.id === sub.sourceId)?.attribution;
 
         return (
           <div key={sub.sourceId}>
@@ -2372,6 +2389,7 @@ function SubscriptionsView({
                   {feed?.description} {t("subscriptions.feedMeta", { count: deckCount, date: lastRefreshed })}
                   {sub.error && <span className="ml-2 text-red-400">{t("subscriptions.error", { error: sub.error })}</span>}
                 </p>
+                {attribution && <FeedAttribution attribution={attribution} />}
               </div>
             </div>
             <div className="grid w-full gap-4 grid-cols-[repeat(auto-fill,minmax(15rem,1fr))]">

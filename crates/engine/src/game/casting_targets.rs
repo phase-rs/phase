@@ -5,7 +5,8 @@ use crate::types::ability::{
 use crate::types::casting_costs::SettledTail;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    ActivationTargetSelection, GameState, PendingCast, TargetSelectionSlot, WaitingFor,
+    ActivationTargetSelection, GameState, PendingCast, StackEntryKind, TargetSelectionSlot,
+    WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::keywords::Keyword;
@@ -17,14 +18,14 @@ use super::ability_utils::{
     ability_target_legality_needs_chosen_x, assign_selected_slots_in_chain,
     assign_targets_in_chain, auto_select_targets_for_ability, begin_target_selection_for_ability,
     build_chained_resolved, build_target_slots_labelled, choose_target_for_ability,
-    distribution_targets, ordered_selected_mode_indices, random_select_targets_for_ability,
-    selected_mode_labels, validate_modal_indices, validate_selected_targets_for_ability,
-    TargetSelectionAdvance,
+    distribution_targets, ordered_selected_mode_indices, prompt_actor_for_selection,
+    random_select_targets_for_ability, require_pristine_target_selection, selected_mode_labels,
+    validate_modal_indices, validate_selected_targets_for_ability, TargetSelectionAdvance,
 };
 use super::announcement_triggers::stage_announcement_trigger_events;
 use super::casting_costs::{
-    cost_has_x, drain_deferred_triggers_after_stack_object_announcement, enter_payment_step,
-    finish_pending_cast_cost_or_pay, split_declared_mana_addition_and_residual,
+    cost_has_x, enter_payment_step, finish_pending_cast_cost_or_pay,
+    split_declared_mana_addition_and_residual,
     target_first_activation_defers_interactive_costs_to_payment_boundary,
     TargetFirstPaymentHandoff,
 };
@@ -72,10 +73,10 @@ pub(crate) fn begin_activated_target_selection(
 pub(crate) fn handle_select_modes(
     state: &mut GameState,
     // CR 700.2e: the mode *chooser* (controller for standard modals, the
-    // opponent for "an opponent chooses —"). Used only by the dispatch-layer
-    // authorization check in `engine.rs`; all spell control/cost/targeting
-    // here uses `controller` derived from the pending cast.
-    _mode_chooser: PlayerId,
+    // opponent for "an opponent chooses —"). Authorized by the dispatch layer in
+    // `engine.rs`, and the player who faces the dilemma of this choice; all spell
+    // control/cost/targeting here uses `controller` derived from the pending cast.
+    mode_chooser: PlayerId,
     indices: Vec<usize>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
@@ -159,6 +160,19 @@ pub(crate) fn handle_select_modes(
     // finish_pending_cast_cost_or_pay, deferred-X and deferred-target-selection via
     // PendingCast::new), so the top-level context carries the count to finalize.
     resolved.context.chosen_modes = sorted_indices.clone();
+    // CR 601.2b + CR 700.2a + CR 700.2e + CR 603.2: the mode chooser faces one
+    // dilemma as the modes are announced.
+    // Latch it for the placement commit, and stage a spell's
+    // triggers against the board now; an activation's custody is `end_action`.
+    let dilemma_chooser = super::ability_utils::mode_choice_dilemma_chooser(mode_chooser, &indices);
+    resolved.context.mode_chooser = dilemma_chooser;
+    if let Some(chooser) = dilemma_chooser {
+        let event_start = events.len();
+        super::ability_utils::emit_face_dilemma_event(chooser, events);
+        if pending.activation_ability_index.is_none() {
+            stage_announcement_trigger_events(state, events, event_start);
+        }
+    }
 
     if pending.activation_ability_index.is_none()
         && pending.additional_cost_flow.is_none()
@@ -171,10 +185,12 @@ pub(crate) fn handle_select_modes(
         pending_x.declared_mana_additions = pending.declared_mana_additions.clone();
         pending_x.target_constraints = pending.target_constraints;
         pending_x.casting_variant = pending.casting_variant;
+        pending_x.alternative_cost_keyword = pending.alternative_cost_keyword.clone();
         pending_x.casting_permission_index = pending.casting_permission_index;
         pending_x.cast_timing_permission = pending.cast_timing_permission;
         pending_x.distribute = pending.distribute;
         pending_x.origin_zone = pending.origin_zone;
+        pending_x.linked_exile = pending.linked_exile;
         pending_x.payment_mode = pending.payment_mode;
         pending_x.deferred_target_selection = true;
         pending_x.chosen_modes = sorted_indices.clone();
@@ -292,8 +308,10 @@ pub(crate) fn handle_select_modes(
         pending_sel.declared_mana_additions = pending.declared_mana_additions.clone();
         pending_sel.target_constraints = pending.target_constraints;
         pending_sel.casting_variant = pending.casting_variant;
+        pending_sel.alternative_cost_keyword = pending.alternative_cost_keyword.clone();
         pending_sel.casting_permission_index = pending.casting_permission_index;
         pending_sel.origin_zone = pending.origin_zone;
+        pending_sel.linked_exile = pending.linked_exile;
         pending_sel.additional_cost_flow = pending.additional_cost_flow;
         pending_sel.deferred_target_selection = pending.deferred_target_selection;
         pending_sel.chosen_modes = sorted_indices.clone();
@@ -375,8 +393,16 @@ pub(crate) fn handle_select_targets(
         WaitingFor::TargetSelection {
             pending_cast,
             target_slots,
+            selection,
             ..
         } => {
+            require_pristine_target_selection(
+                state,
+                &pending_cast.ability,
+                target_slots,
+                &pending_cast.target_constraints,
+                selection,
+            )?;
             // CR 601.2c + CR 115.1: when any slot is announced by a player other
             // than the controller ("of an opponent's choice"), the bulk SelectTargets
             // action (which submits every slot at once on the controller's behalf)
@@ -504,10 +530,11 @@ pub(crate) fn handle_choose_target(
             // this slot's announcer ("of an opponent's choice"). Route the prompt to
             // that slot's `chooser`, defaulting to the spell/ability's controller.
             // This is the ONLY place the announcing player flips mid-walk.
-            let next_player = target_slots
-                .get(selection.current_slot)
-                .and_then(|slot| slot.chooser)
-                .unwrap_or(pending.ability.controller);
+            let next_player = prompt_actor_for_selection(
+                &target_slots,
+                selection.current_slot,
+                pending.ability.controller,
+            );
             Ok(WaitingFor::TargetSelection {
                 player: next_player,
                 pending_cast: Box::new(pending),
@@ -517,71 +544,89 @@ pub(crate) fn handle_choose_target(
             })
         }
         TargetSelectionAdvance::Complete(selected_slots) => {
-            let mut ability = pending.ability.clone();
-            assign_selected_slots_in_chain(state, &mut ability, &selected_slots)?;
-            // CR 115.1: regardless of who announced each slot, the spell/ability is
-            // controlled, paid for, and put on the stack by its controller. Volcanic
-            // Offering's final slot is opponent-chosen; without re-anchoring here the
-            // inbound per-slot `player` (the opponent) would pay and stack the spell.
-            let controller = pending.ability.controller;
-            let mut pending = pending;
-            let announced_targets = super::ability_utils::declared_targets_in_chain(&ability);
-            pending.crime_candidate =
-                super::casting::targets_commit_crime(state, &announced_targets, controller);
-
-            // CR 601.2c / CR 602.2b: complete target declaration before later
-            // distribution or cost-payment continuations.
-            // CR 601.2c + CR 603.2: Stage announcement triggers for spells before cost payment.
-            if pending.activation_ability_index.is_none() {
-                let event_start = events.len();
-                super::casting::emit_targeting_events(
-                    state,
-                    &announced_targets,
-                    pending.object_id,
-                    controller,
-                    super::casting::pending_cast_targeter(state, &pending),
-                    events,
-                );
-                stage_announcement_trigger_events(state, events, event_start);
-            } else {
-                super::casting::emit_targeting_events(
-                    state,
-                    &announced_targets,
-                    pending.object_id,
-                    controller,
-                    super::casting::pending_cast_targeter(state, &pending),
-                    events,
-                );
-            }
-
-            if let Some(waiting_for) =
-                maybe_pause_for_cast_distribution(state, controller, &pending, &ability)?
-            {
-                return Ok(waiting_for);
-            }
-
-            if pending.activation_ability_index.is_some() {
-                pending.ability = ability;
-                // CR 601.2c + CR 602.2b: targets are committed; lock the cost
-                // before any interactive cost is surfaced.
-                let waiting_for = super::casting::settle_activation_cost(
-                    state,
-                    controller,
-                    pending,
-                    SettledTail::SurfaceThenBoundary,
-                    events,
-                )?;
-                return Ok(drain_deferred_triggers_after_stack_object_announcement(
-                    state,
-                    events,
-                    waiting_for,
-                ));
-            }
-
-            let cost = pending.cost.clone();
-            finish_pending_cast_cost_or_pay(state, controller, pending, *ability, cost, events)
+            complete_cast_target_selection(state, pending, &selected_slots, events)
         }
     }
+}
+
+/// CR 601.2c + CR 602.2b: finish a target declaration whose slot walk has
+/// completed. Shared by an answered final `ChooseTarget` and by a departure
+/// rebuild that finds its rebuilt walk already complete — the spell/ability must
+/// be announced, distributed, paid for, and put on the stack exactly as if the
+/// last slot had just been answered.
+///
+/// This is NOT the single authority for the announcement tail: the bulk
+/// `SelectTargets` path (`handle_select_targets`) keeps its own copy of the
+/// tail, using the inbound `player` instead of `pending.ability.controller`.
+/// Neither tail places triggers: CR 601.2h + 603.3b leave the announcement's
+/// collected triggers in the deferred queue for the action's settlement pass
+/// (`engine_priority::run_post_action_pipeline_after_announcement`), which runs
+/// SBAs, then one placement batch, then priority to the announcer (CR 117.3c).
+pub(crate) fn complete_cast_target_selection(
+    state: &mut GameState,
+    pending: PendingCast,
+    selected_slots: &[Option<TargetRef>],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let mut ability = pending.ability.clone();
+    assign_selected_slots_in_chain(state, &mut ability, selected_slots)?;
+    // CR 115.1: regardless of who announced each slot, the spell/ability is
+    // controlled, paid for, and put on the stack by its controller. Volcanic
+    // Offering's final slot is opponent-chosen; without re-anchoring here the
+    // inbound per-slot `player` (the opponent) would pay and stack the spell.
+    let controller = pending.ability.controller;
+    let mut pending = pending;
+    let announced_targets = super::ability_utils::declared_targets_in_chain(&ability);
+    pending.crime_candidate =
+        super::casting::targets_commit_crime(state, &announced_targets, controller);
+
+    // CR 601.2c / CR 602.2b: complete target declaration before later
+    // distribution or cost-payment continuations.
+    // CR 601.2c + CR 603.2: Stage announcement triggers for spells before cost payment.
+    if pending.activation_ability_index.is_none() {
+        let event_start = events.len();
+        super::casting::emit_targeting_events(
+            state,
+            &announced_targets,
+            pending.object_id,
+            controller,
+            super::casting::pending_cast_targeter(state, &pending),
+            events,
+        );
+        stage_announcement_trigger_events(state, events, event_start);
+    } else {
+        super::casting::emit_targeting_events(
+            state,
+            &announced_targets,
+            pending.object_id,
+            controller,
+            super::casting::pending_cast_targeter(state, &pending),
+            events,
+        );
+    }
+
+    if let Some(waiting_for) =
+        maybe_pause_for_cast_distribution(state, controller, &pending, &ability)?
+    {
+        return Ok(waiting_for);
+    }
+
+    if pending.activation_ability_index.is_some() {
+        pending.ability = ability;
+        // CR 601.2c + CR 602.2b: targets are committed; lock the cost
+        // before any interactive cost is surfaced.
+        let waiting_for = super::casting::settle_activation_cost(
+            state,
+            controller,
+            pending,
+            SettledTail::SurfaceThenBoundary,
+            events,
+        )?;
+        return Ok(waiting_for);
+    }
+
+    let cost = pending.cost.clone();
+    finish_pending_cast_cost_or_pay(state, controller, pending, *ability, cost, events)
 }
 
 /// CR 602.2b + CR 605.3b + CR 616.1: Resume an automatic activation mana leg
@@ -781,6 +826,25 @@ pub(crate) fn emit_ability_activated(
     announced_zone: crate::types::zones::Zone,
     events: &mut Vec<GameEvent>,
 ) -> usize {
+    let loyalty_counters_removed = if kind == crate::types::events::ActivatedAbilityKind::Loyalty {
+        stack_entry
+            .and_then(|placed| {
+                state.stack.iter().find_map(|entry| {
+                    (entry.id == placed).then_some(match &entry.kind {
+                        StackEntryKind::ActivatedAbility { ability, .. } => {
+                            ability.context.loyalty_counters_removed
+                        }
+                        StackEntryKind::Spell { .. }
+                        | StackEntryKind::TriggeredAbility { .. }
+                        | StackEntryKind::KeywordAction { .. }
+                        | StackEntryKind::CombatDamage { .. } => None,
+                    })
+                })
+            })
+            .flatten()
+    } else {
+        None
+    };
     let departed = announced_zone == Zone::Battlefield
         && state
             .objects
@@ -797,6 +861,7 @@ pub(crate) fn emit_ability_activated(
         trigger_state: crate::types::events::ActivationTriggerState::Pending,
         stack_entry,
         activation_cost,
+        loyalty_counters_removed,
     });
     events.len() - 1
 }
@@ -804,6 +869,9 @@ pub(crate) fn emit_ability_activated(
 /// CR 702.142b + CR 702.177a: If the activated ability at `ability_index` on
 /// the source object has a keyword ability tag, emit the matching activation
 /// event so "whenever you activate a [keyword] ability" triggers can see it.
+/// CR 702.29c + CR 702.29f: Stack placement publishes `Cycled` from the
+/// announced activation. CR 702.29d: The discard cost's `Discarded` event
+/// supplies the single occurrence for "cycle or discard" triggers.
 pub(crate) fn emit_keyword_ability_event_if_tagged(
     state: &GameState,
     source_id: ObjectId,
@@ -819,20 +887,12 @@ pub(crate) fn emit_keyword_ability_event_if_tagged(
         return;
     };
     if let Some(ability_tag) = def.ability_tag {
-        // CR 702.29c: Cycling does not use the generic `KeywordAbilityActivated`
-        // path — activating it emits a dedicated `GameEvent::Cycled` so "When you
-        // cycle this card" triggers fire. The card has already been discarded to
-        // the graveyard as the cycling cost (the zone the trigger fires from).
-        // The cost also emitted a `Discarded` event, so "whenever you discard"
-        // and "cycle or discard" (CR 702.29d, matched on `Discarded`) still fire
-        // exactly once.
+        // CR 702.29c + CR 702.29f: Cycling uses the dedicated placement event.
         if ability_tag == AbilityTag::Cycling {
-            events.push(GameEvent::Cycled {
-                player_id: player,
-                object_id: source_id,
-            });
             return;
         }
+        // CR 702.177a + CR 605.1a + CR 605.3b: Keep the mana route's Exhaust
+        // event distinguishable from activation of an Exhaust stack ability.
         let is_mana_ability =
             ability_tag == AbilityTag::Exhaust && super::mana_abilities::is_mana_ability(def);
         events.push(GameEvent::KeywordAbilityActivated {

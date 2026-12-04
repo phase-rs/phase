@@ -6,24 +6,23 @@
 // angular velocity, then settles showing the requested `face`. Heads and tails
 // each get a labelled CanvasTexture. `onSettle` fires once at rest.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import {
   AmbientLight,
   CanvasTexture,
-  CylinderGeometry,
   DirectionalLight,
   Mesh,
   MeshStandardMaterial,
   PerspectiveCamera,
   Scene,
-  Vector3,
   WebGLRenderer,
 } from "three";
+import { COIN_REST_ANGLE, createCoinGeometry, FLIP_AXIS, type CoinFace } from "./coinGeometry.ts";
 import { useFrameFailure } from "./useFrameFailure.ts";
 
 interface Coin3DProps {
   /** Which face to land on after the flip. */
-  face: "heads" | "tails";
+  face: CoinFace;
   /** Scales animation duration (default 1). */
   speedMultiplier?: number;
   /** Fired once when the coin finishes settling. */
@@ -38,11 +37,6 @@ const DEFAULT_SIZE = 120;
 const TOTAL_MS = 1500;
 const FACE_TEXTURE_PX = 256;
 const DEFAULT_LABELS = { heads: "H", tails: "T" } as const;
-
-// The flip axis: a horizontal axis (X). The coin's flat faces point along ±Y
-// in local space (CylinderGeometry's axis is Y), so flipping about X swaps
-// which flat face points toward the camera.
-const FLIP_AXIS = new Vector3(1, 0, 0);
 
 /** Quadratic ease-out. */
 function easeOutQuad(t: number): number {
@@ -88,6 +82,12 @@ export function Coin3D({
   const onSettleRef = useRef(onSettle);
   onSettleRef.current = onSettle;
   const failFrame = useFrameFailure();
+  const resizeRef = useRef<((size: number) => void) | null>(null);
+  // The size this render starts at. Reading it through a ref keeps `size` out
+  // of the mount effect's dependencies: a resize must not tear the flip down
+  // and replay an already landed coin.
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -104,7 +104,7 @@ export function Coin3D({
     camera.lookAt(0, 0, 0);
 
     const renderer = new WebGLRenderer({ alpha: true, antialias: true });
-    renderer.setSize(size, size);
+    renderer.setSize(sizeRef.current, sizeRef.current);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     container.appendChild(renderer.domElement);
 
@@ -114,7 +114,7 @@ export function Coin3D({
     scene.add(dirLight);
 
     // ─── Coin mesh: flattened cylinder ───
-    // Material group order for CylinderGeometry: [side, top (+Y), bottom (-Y)].
+    // Material group order (see `createCoinGeometry`): [side, heads, tails].
     const headsTexture = makeFaceTexture(labels.heads, "#ffd700");
     const tailsTexture = makeFaceTexture(labels.tails, "#e0c060");
     const sideMaterial = new MeshStandardMaterial({
@@ -133,16 +133,12 @@ export function Coin3D({
       metalness: 0.3,
     });
 
-    const geometry = new CylinderGeometry(1, 1, 0.18, 48);
+    const geometry = createCoinGeometry();
     const mesh = new Mesh(geometry, [sideMaterial, headsMaterial, tailsMaterial]);
 
-    // Orient the coin so its flat faces face the camera at rest. The cylinder's
-    // top (+Y, heads) must point toward +Z (camera). Rotate +90° about X maps
-    // local +Y → +Z, showing heads; rotate -90° about X shows tails (local -Y
-    // → +Z).
-    const headsRest = Math.PI / 2;
-    const tailsRest = -Math.PI / 2;
-    const restAngle = face === "heads" ? headsRest : tailsRest;
+    // The rotation about FLIP_AXIS that rests the requested face toward the
+    // camera, with its label upright.
+    const restAngle = COIN_REST_ANGLE[face];
 
     scene.add(mesh);
 
@@ -198,8 +194,21 @@ export function Coin3D({
 
     rafId = requestAnimationFrame(guardedTick);
 
+    // Resizing clears the drawing buffer, and a landed coin has no next frame:
+    // repaint the scene as it stands, without touching the flip.
+    resizeRef.current = (next) => {
+      try {
+        renderer.setSize(next, next);
+        renderer.render(scene, camera);
+      } catch (error) {
+        cancelAnimationFrame(rafId);
+        failFrame(error);
+      }
+    };
+
     return () => {
       disposed = true;
+      resizeRef.current = null;
       cancelAnimationFrame(rafId);
       geometry.dispose();
       sideMaterial.dispose();
@@ -212,7 +221,19 @@ export function Coin3D({
         container.removeChild(renderer.domElement);
       }
     };
-  }, [face, speedMultiplier, size, labels.heads, labels.tails, failFrame]);
+  }, [face, speedMultiplier, labels.heads, labels.tails, failFrame]);
+
+  // A resize is not a new flip: the caller may shrink the face (the compact
+  // arrangement) while the coin is in the air or already at rest. Resize the
+  // live renderer in place — never remount it, which would replay the flip and
+  // report a second landing. Layout timing keeps the canvas from overflowing
+  // its newly smaller box for a frame.
+  const paintedSizeRef = useRef(size);
+  useLayoutEffect(() => {
+    if (paintedSizeRef.current === size) return;
+    paintedSizeRef.current = size;
+    resizeRef.current?.(size);
+  }, [size]);
 
   return (
     <div

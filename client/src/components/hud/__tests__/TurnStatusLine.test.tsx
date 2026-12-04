@@ -4,7 +4,7 @@
  * asserts on the user-visible English copy, so framing bugs (e.g. "Your
  * priority" shown to a spectator) are caught at the rendered-text level.
  */
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { Phase, StackEntry, WaitingFor } from "../../../adapter/types.ts";
@@ -61,6 +61,27 @@ describe("TurnStatusLine", () => {
     usePreferencesStore.setState({ priorityAlertVisual: initialVisualPreference });
   });
 
+  // The consent dialog is the prompt; calling it priority, or naming the
+  // representative as who is awaited (CR 723.5), would both be wrong.
+  it.each([
+    ["the representative", { seat: 0 }, false],
+    ["another seat", { seat: 1 }, false],
+    ["a spectator", { seat: 0, spectate: true }, false],
+    ["the client holding the answers", { seat: 1 }, true],
+  ])("shows %s no status line for the consent prompt", (_who, viewer, answers) => {
+    setup({
+      ...viewer,
+      waitingFor: { type: "ResolveAllConsent", data: { epoch: 1, representative: 0 } },
+    });
+    useGameStore.setState({
+      legalActions: answers
+        ? [{ type: "RespondResolveAllConsent", data: { epoch: 1, decision: { type: "Grant" } } }]
+        : [],
+    });
+    render(<TurnStatusLine />);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
   it("announces the local player's own priority with the phase reason", () => {
     setup({ seat: 0, waitingFor: { type: "Priority", data: { player: 0 } }, state: { active_player: 0 } });
     render(<TurnStatusLine />);
@@ -86,6 +107,28 @@ describe("TurnStatusLine", () => {
     expect(screen.getByRole("tooltip", { hidden: true })).toHaveTextContent(
       "Waiting for Sorin — responding to the stack",
     );
+  });
+
+  it("compact: shows only a dot and the waited-on name, and still announces the sentence", () => {
+    setup({ seat: 0, waitingFor: { type: "Priority", data: { player: 1 } }, state: { active_player: 1 } });
+    render(<TurnStatusLine compact />);
+    // The sentence moves to screen-reader text; the visible name is hidden from
+    // assistive tech so the live region does not read the name twice. (The
+    // reason tooltip portals to document.body, outside the region.)
+    const region = screen.getByRole("status");
+    expect(region).toHaveTextContent("Waiting for Sorin");
+    expect(within(region).getByText("Sorin", { ignore: ".sr-only *" })).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+  });
+
+  it("compact: names the local player as You on their own decision", () => {
+    setup({ seat: 0, waitingFor: { type: "Priority", data: { player: 0 } }, state: { active_player: 0 } });
+    render(<TurnStatusLine compact />);
+    const region = screen.getByRole("status");
+    expect(region).toHaveTextContent("Your priority");
+    expect(within(region).getByText("You")).toHaveAttribute("aria-hidden", "true");
   });
 
   it("never frames the decision as the spectator's own", () => {

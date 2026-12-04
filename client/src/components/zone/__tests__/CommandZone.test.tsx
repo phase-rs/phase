@@ -77,6 +77,12 @@ const B = "22222222-2222-4222-8222-222222222222";
 const V = "33333333-3333-4333-8333-333333333333";
 const printingA: CardPrinting = { set_code: "own", collector_number: "1" };
 const printingB: CardPrinting = { set_code: "own", collector_number: "2" };
+const garruk = {
+  name: "Garruk, Cursed Huntsman",
+  id: "abef512f-8f1d-4257-b16f-c0eed58670ec",
+  oracle: "e0cef79c-ad47-4cbc-9d73-a913e487ccb7",
+  crop: "https://cards.scryfall.io/art_crop/front/a/b/abef512f-8f1d-4257-b16f-c0eed58670ec.jpg?1783932597",
+};
 let admitCatalog: () => void;
 
 beforeAll(async () => {
@@ -91,19 +97,27 @@ beforeAll(async () => {
   })) };
   catalog[OTHER_ORACLE] = [{ ...catalog[ORACLE][0], id: B,
     faces: [{ normal: `/${B}.jpg`, art_crop: `/${B}-crop.jpg` }] }];
+  catalog[garruk.oracle] = [{ ...catalog[ORACLE][0], id: garruk.id,
+    set: "eld", set_name: "Throne of Eldraine", collector_number: "191", faces: [{ art_crop: garruk.crop }] }];
+  const garrukEntry = { ...entry, oracle_id: garruk.oracle, name: garruk.name, face_names: [garruk.name.toLowerCase()],
+    faces: [{ art_crop: garruk.crop }] };
   const gate = new Promise<Response>((resolve) => {
     admitCatalog = () => resolve(new Response(JSON.stringify(catalog)));
   });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
     new URL(String(input), "http://localhost").pathname === "/scryfall-printings.json"
       ? gate : new Response(JSON.stringify({ [ORACLE]: entry, alpha: entry,
-        [OTHER_ORACLE]: { ...entry, oracle_id: OTHER_ORACLE } }))));
+        [OTHER_ORACLE]: { ...entry, oracle_id: OTHER_ORACLE }, [garruk.oracle]: garrukEntry }))));
   for (const id of [A, B, V]) {
     installed.set(encodeCandidateKey("english_printing", [id, 0, "art_crop", "art_crop"]), [{
       packId: packId("complete"), assetKey: assetKey("asset:v1:exact_printing:QQ"),
       catalogRoot: catalogRoot("a".repeat(64)), url: `/${id}-crop.jpg`, media: "image/jpeg",
     }]);
   }
+  installed.set(encodeCandidateKey("english_printing", [garruk.id, 0, "art_crop", "art_crop"]), [{
+    packId: packId("complete"), assetKey: assetKey("asset:v1:exact_printing:QQ"),
+    catalogRoot: catalogRoot("a".repeat(64)), url: garruk.crop, media: "image/jpeg",
+  }]);
   await loadScryfallData();
 });
 
@@ -477,6 +491,31 @@ describe("CommandZone owner-printing groups", () => {
     return state;
   }
 
+  it("partitions captured Forest art by provenance when enabled", () => {
+    const owner = { set_code: "m21", collector_number: "272" };
+    const automatic = { ...owner, automatic_art_catalog_version: 1 };
+    const state = seedPrintings([owner, automatic], true, true);
+    for (const id of [700, 701]) {
+      const source = state.objects[id].emblem_source!;
+      source.name = "Forest";
+      source.printed_ref = { oracle_id: "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6", face_name: "Forest" };
+    }
+    render(<CommandZone playerId={0} />);
+    const members = () => screen.getAllByTestId("emblem-card").map((chip) => chip.dataset.groupedIds);
+    expect(members()).toEqual(["700", "701"]);
+    act(() => usePreferencesStore.getState().setShowOwnerPrintings(false));
+    expect(members()).toEqual(["700 701"]);
+    fireEvent.click(screen.getByTestId("emblem-card"));
+    expect(dispatchAction).toHaveBeenCalledWith({
+      type: "ActivateAbility", data: { source_id: 701, ability_index: 0 },
+    });
+    act(() => {
+      seedPrintings([automatic, automatic], true, true);
+      usePreferencesStore.getState().setShowOwnerPrintings(true);
+    });
+    expect(members()).toEqual(["700 701"]);
+  });
+
   it("partitions captured source A/A/B before admission and preserves sibling activation through a live cycle", async () => {
     const state = seedPrintings([printingA, { collector_number: "1", set_code: "own" }, printingB], true, true);
     const { container } = render(<CommandZone playerId={0} />);
@@ -607,4 +646,51 @@ describe("CommandZone owner-printing groups", () => {
       type: "ActivateAbility", data: { source_id: 701, ability_index: 0 },
     });
   });
+});
+
+it("partitions identical Garruk emblems by finish and waits for the finished source crop", async () => {
+  admitCatalog();
+  const sourcePrinting: CardPrinting = { set_code: "eld", collector_number: "191" };
+  const emblems = [
+    { ...sourcePrinting, resolved_finish: { foil: "standard" } as const },
+    { ...sourcePrinting, resolved_finish: "nonfoil" as const },
+    sourcePrinting,
+  ].map((printing, index) => ({
+    ...makeEmblem({ id: 760 + index }),
+    static_definitions: [{ description: "Creatures you control get +3/+3 and have trample." }],
+    emblem_source: {
+      name: garruk.name, printed_ref: { oracle_id: garruk.oracle, face_name: garruk.name }, printing,
+    },
+  }));
+  const gameState = buildGameState({
+    players: buildPlayers([0, 1]), objects: buildObjectMap(...emblems), command_zone: emblems.map(({ id }) => id),
+  });
+  useGameStore.setState({ gameMode: "local", gameState, legalActionsByObject: {} });
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+  try {
+    render(<CommandZone playerId={0} />);
+    const chips = screen.getAllByTestId("emblem-card");
+    expect(chips.map((chip) => chip.dataset.groupedIds)).toEqual(["760", "761 762"]);
+    const images = () => chips.map((chip) => chip.querySelector("img"));
+    await waitFor(() => images().forEach((node) => expect(node).toHaveAttribute("src", garruk.crop)));
+    const [marked, normal] = images() as HTMLImageElement[];
+    const load = async (node: HTMLImageElement) => {
+      Object.defineProperties(node, {
+        currentSrc: { value: garruk.crop }, complete: { value: true },
+        naturalWidth: { value: 488, configurable: true }, naturalHeight: { value: 360, configurable: true },
+      });
+      await act(async () => { fireEvent.load(node); });
+    };
+    await load(normal);
+    expect(document.querySelector("[data-card-foil]")).toBeNull();
+    await load(marked);
+    expect(marked.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
+    expect(normal.nextElementSibling?.hasAttribute("data-card-foil") ?? false).toBe(false);
+    Object.defineProperties(marked, { naturalWidth: { value: 0 }, naturalHeight: { value: 0 } });
+    fireEvent.error(marked);
+    expect(document.querySelector("[data-card-foil]")).toBeNull();
+  } finally {
+    cleanup();
+    vi.mocked(HTMLImageElement.prototype.decode).mockRestore();
+  }
 });

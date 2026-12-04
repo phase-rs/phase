@@ -31,7 +31,6 @@
     "accept": "Accept",
     "shorten": "Shorten it",
     "decline": "Decline the shortcut",
-    "untilLethal": "Repeat until the game ends.",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
     "fixedCount_other": "Repeat at most {{count}} times.",
@@ -51,16 +50,13 @@
     "allocationSum": "{{allocated}} de {{total}} repeticiones asignadas.",
     "evenSplit": "Restablecer el reparto equitativo",
     "customDistribution": "Distribución personalizada: el motor no ha previsualizado este reparto.",
-    "announceTitle": "Elige el objetivo que se anuncia en cada repetición:",
-    "announce": "Anunciar",
-    "announceAria": "Anunciar {{subject}}",
     "mayTitle": "Habilidad opcional {{group}}: ¿repetir esta elección en cada iteración?",
     "mayTake": "Aceptarla",
     "mayDecline": "Rechazarla",
     "mayTakeAria": "Aceptar la habilidad opcional {{group}}",
     "mayDeclineAria": "Rechazar la habilidad opcional {{group}}",
     "winKind": {
-      "LethalDamage": "This loop deals lethal damage.",
+      "LethalDamage": "This loop reduces an opponent's life total to 0 or less.",
       "PoisonLoss": "This loop gives lethal poison counters.",
       "Decking": "This loop decks an opponent.",
       "ImmediateWin": "This loop wins the game.",
@@ -70,6 +66,7 @@
     "respondDeclaredTitle": "Declaración propuesta:",
     "respondAllocationEntry": "{{subject}} — ×{{repetitions}}",
     "respondOrderEntry": "{{position}}. {{subject}}",
+    "respondReplacementOrderEntry": "{{position}}. Efecto de reemplazo de {{subject}}",
     "respondDecision": {
       "take": "{{subject}} — se acepta en cada iteración",
       "decline": "{{subject}} — se rechaza en cada iteración"
@@ -155,7 +152,8 @@
     "loading": "Cargando {{name}}",
     "unimplemented": "Sin implementar: {{mechanics}}",
     "dfc": "DFC",
-    "tapped": "Girada"
+    "tapped": "Girada",
+    "reloadArt": "Toca para recargar la ilustración"
   },
   "preview": {
     "holdCtrlBack": "Mantén Ctrl para la cara trasera",
@@ -164,6 +162,8 @@
     "flip": "Girar",
     "report": "Informar de un problema",
     "reported": "Informado ✓",
+    "reportNotSent": "No enviado",
+    "reloadArt": "Recargar ilustración",
     "altParsedAbilities": "Alt: habilidades analizadas",
     "debugId": "ID: {{id}}",
     "engineParse": "Análisis del motor",
@@ -418,6 +418,7 @@
     "playerTarget": "{{name}} (Jugador — {{life}} vidas)",
     "playerTargetProjected": "{{name}} (Jugador — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Jugador — {{life}} → {{projectedLife}} · Letal)",
+    "hordeTarget": "{{name}} (Horda — {{library}} cartas)",
     "planeswalkerTarget": "{{name}} (Planeswalker)",
     "battleTarget": "{{name}} (Batalla)",
     "you": "Tú",
@@ -463,7 +464,11 @@
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
     "libraryLabel": "CARTAS",
-    "libraryTooltip": "La Horda no tiene total de vidas. El daño y la pérdida de vidas la hacen descartar cartas de su biblioteca en su lugar: es derrotada cuando su biblioteca se agota, así que este número es su verdadero reloj."
+    "libraryTooltip": "La Horda no tiene total de vidas — el daño hace que muela su biblioteca en su lugar. La Horda pierde cuando sus bibliotecas están vacías y no controla criaturas (este mazo: {{library}} cartas, {{creatures}} criaturas).",
+    "creaturesLeft_one": "{{count}} criatura restante",
+    "creaturesLeft_few": "{{count}} criaturas restantes",
+    "creaturesLeft_many": "{{count}} criaturas restantes",
+    "creaturesLeft_other": "{{count}} criaturas restantes"
   },
   "phaseStop": {
     "untapLabel": "Paso de enderezar",
@@ -574,7 +579,9 @@
     "dungeonTooltip": "Aventurándose en {{name}}",
     "poisonAriaLabel_one": "{{count}} contador de veneno",
     "poisonAriaLabel_other": "{{count}} contadores de veneno",
-    "poisonTooltip": "Contadores de veneno: {{count}}\nUn jugador con diez o más contadores de veneno pierde la partida.",
+    "poisonTooltip": "Contadores de veneno: {{count}}",
+    "poisonLossPlayer": "Un jugador con {{threshold}} o más contadores de veneno pierde la partida.",
+    "poisonLossTeam": "Un equipo con {{threshold}} o más contadores de veneno pierde la partida.",
     "energyAriaLabel_one": "{{count}} contador de energía",
     "energyAriaLabel_other": "{{count}} contadores de energía",
     "energyTooltip": "Contadores de energía: {{count}}\nLos contadores de energía son un recurso del jugador que las habilidades de cartas pueden gastar.",
@@ -656,6 +663,7 @@
     "onlyForXCosts": "Gastar solo en costes que incluyan {X}",
     "onlyForAny": "Gastar solo en uno de los usos indicados",
     "onlyForSpecialAction": "Gastar solo en una acción especial específica",
+    "onlyForSpellProperty": "Gastar solo para lanzar hechizos con una propiedad específica",
     "impossible": "Este maná no se puede gastar",
     "convokePayment": "Pago de convocar",
     "grantsProperty": "Otorga una propiedad al hechizo",
@@ -671,6 +679,8 @@
     "commander": "Comandante",
     "commanderTitle": "Comandante: {{name}}",
     "commanderTitleTax": "Comandante: {{name}} (Impuesto: +{{tax}})",
+    "boss": "Jefe",
+    "bossTitle": "Jefe: {{name}}",
     "castCommander": "Lanza {{name}} — haz doble clic o arrastra para jugar",
     "castCommanderTax": "Lanza {{name}} (Impuesto: +{{tax}}) — haz doble clic o arrastra para jugar",
     "ninjutsuCommander": "Ninjutsu de comandante: {{name}} — haz clic para devolver un atacante no bloqueado a la mano y poner a este comandante en el campo de batalla girado y atacando",
@@ -828,13 +838,24 @@
     "unsatisfiedMustBlock_one": "{{count}} creature must block",
     "unsatisfiedMustBlock_other": "{{count}} creatures must block",
     "assignDamageTitle": "Asignar {{amount}} de daño de combate",
+    "noDamageToAssignTitle": "No hay daño de combate que asignar",
     "assignDamageSubtitle": "{{name}} — Restante: {{remaining}}",
     "assignDamageButton": "Asignar daño",
+    "damageAssignmentMode": "Modo de asignación de daño",
+    "assignDamageNormally": "Asignar daño normalmente",
+    "assignDamageAsThoughUnblocked": "Asignar daño como si la criatura no hubiera sido bloqueada",
     "lethalLabel": "letal: {{amount}}",
     "lethalBadge": "Letal",
     "planeswalkerLoyalty": "Planeswalker (lealtad: {{loyalty}})",
     "defendingPlayerTrample": "Jugador defensor (Arrollar)",
+    "attackTargetTrample": "{{name}} (Arrollar)",
     "pwControllerTrample": "Controlador del PW (Arrollar sobre el PW)",
+    "lethalButton": "Letal",
+    "clearButton": "Borrar",
+    "assignLethalTo": "Asignar daño letal a {{target}}",
+    "clearDamageFor": "Borrar el daño asignado a {{target}}",
+    "lethalFirstButton": "Daño letal primero",
+    "lethalFirstTitle": "Asigna daño letal a cada criatura bloqueadora en orden y luego asigna el resto",
     "assignRemainingButton": "+{{amount}}",
     "assignRemainingTo_few": "Asignar los {{count}} de daño restantes a {{target}}",
     "assignRemainingTo_many": "Asignar los {{count}} de daño restantes a {{target}}",
@@ -853,7 +874,12 @@
     "readAbility": "Read ability and printed card text",
     "title": "Pila",
     "collapsePanel": "Contraer el panel de la pila",
-    "expandPanel": "Expandir el panel de la pila",
+    "expandPanelWithCount": "Mostrar la pila ({{count}}), siguiente: {{next}}",
+    "allTargets": "Todos los objetivos",
+    "moreTargets_one": "+{{count}} más",
+    "moreTargets_other": "+{{count}} más",
+    "moreTargets_few": "+{{count}} más",
+    "moreTargets_many": "+{{count}} más",
     "dockLeft": "Acoplar la pila a la izquierda",
     "dockRight": "Acoplar la pila a la derecha",
     "casting": "Lanzando…",
@@ -862,10 +888,6 @@
     "activated": "Activada",
     "triggered": "Disparada",
     "triggeredFrom": "Disparada — De {{source}}",
-    "controllerYou": "Tú",
-    "controllerOpp": "Op",
-    "controllerInitialYou": "T",
-    "controllerInitialOpp": "J{{seat}}",
     "targetingLabel": "Apuntando a {{label}}",
     "titleTargets": "Objetivos: {{targets}}",
     "titlePaid": "Pagado: {{paid}}",
@@ -1184,6 +1206,11 @@
       "drawFirst": "Robar primero",
       "drawFirstDescription": "Toma el robo extra en tu primer turno"
     },
+    "startingPlayer": {
+      "title": "Elige quién juega primero",
+      "playerPlaysFirst": "{{name}} juega primero",
+      "opponentChoosing": "{{name}} está eligiendo quién juega primero…"
+    },
     "mulligan": {
       "opponentDeciding": "El oponente está decidiendo su mano inicial…",
       "londonTitle": "Mulligan de Londres ({{count}} tomados)",
@@ -1234,6 +1261,7 @@
       "draw": "EMPATE",
       "victory": "VICTORIA",
       "defeat": "DERROTA",
+      "complete": "FIN DE LA PARTIDA",
       "lifeSummary": "Tú: <player>{{playerLife}}</player> <sep>/</sep> Oponente: <opponent>{{opponentLife}}</opponent>",
       "turns": "Turnos: {{count}}",
       "duration": "Duración: {{time}}",
@@ -1273,9 +1301,17 @@
       "onlyForSpellColor": "Solo para hechizos del color {{color}}.",
       "onlyForSpellFromZone": "Solo para hechizos {{polarity}} {{zone}}.",
       "cannotCastSpellFromZone": "No se puede gastar para lanzar hechizos desde {{zone}}.",
+      "cannotCastSpellsOutsideType": "No se puede gastar para lanzar hechizos que no sean del tipo {{spellType}}.",
       "onlyForFaceDownSpell": "Solo para hechizos boca abajo.",
       "onlyForAny": "Solo para uno de estos usos: {{restrictions}}",
       "onlyForSpecialAction": "Solo para la acción especial {{action}}.",
+      "onlyForSpellProperty": "Solo para {{property}}.",
+      "spellProperty": {
+        "commander": "tu comandante",
+        "notOwnedByCaster": "hechizos que no posees",
+        "noAbilities": "hechizos sin habilidades",
+        "withoutXInManaCost": "hechizos sin {X} en su coste de maná"
+      },
       "impossible": "Este maná no se puede gastar.",
       "convokePayment": "Solo para este pago de convocar.",
       "anySpell": "cualquiera"
@@ -1330,7 +1366,12 @@
         "Ticket": "ticket"
       },
       "generic": "un coste",
-      "pay": "Pagar {{cost}}"
+      "blight": "Plaga {{count}}",
+      "blightBoundedX": "Plaga X (hasta la mayor resistencia entre las criaturas que controlas)",
+      "pay": "Pagar {{cost}}",
+      "draw": "roba una carta",
+      "drawCount_one": "roba {{count}} carta",
+      "drawCount_other": "roba {{count}} cartas"
     },
     "unlessPayment": {
       "defaultEffect": "Contrarrestar a menos que pagues",
@@ -1338,7 +1379,8 @@
       "title": "{{effect}} a menos que pagues",
       "titleChooseOne": "{{effect}} a menos que pagues uno",
       "dontPay": "No pagar",
-      "takeEffect": "Aceptar el efecto"
+      "takeEffect": "Aceptar el efecto",
+      "priorChoice": "Jugador {{id}}: {{choice}}"
     },
     "spliceOffer": {
       "title": "¿Empalmar con arcano?",
@@ -1422,8 +1464,12 @@
     "config": {
       "startingLife": "Vida inicial",
       "commanderDamage": "Daño de comandante",
+      "poisonCounters": "Contadores de veneno",
       "players": "Jugadores",
       "whoGoesFirst": "Quién empieza",
+      "archenemySeat": "Archenemy",
+      "archenemyYou": "Tú",
+      "archenemyOpponent": "Oponente {{number}}",
       "firstPlayer": {
         "random": "Aleatorio",
         "play": "Jugar",
@@ -1442,6 +1488,8 @@
   },
   "cardChoice": {
     "eachPlayerCopyChosen": {
+      "singleTitle": "Elige una criatura para copiar",
+      "singlePrompt": "Se copia la criatura que elijas.",
       "title": "Choose creatures to copy",
       "prompt": "The first creature you choose is copied; if you choose a second, its power becomes +1/+1 counters on the copy.",
       "confirm": "Confirmar",
@@ -1522,9 +1570,11 @@
       "badgeTop": "Arriba {{order}}",
       "badgeBottom": "Fondo",
       "hintSplit": "Arrastra para reordenar · las verdes van arriba (la primera es la superior), las grises al fondo",
-      "moveEarlier": "Mover {{card}} antes",
-      "moveLater": "Mover {{card}} después",
       "hintSplitOrderOnly": "Arrastra o usa las flechas para reordenar dentro de cada montón · otro jugador eligió qué cartas van arriba"
+    },
+    "reorder": {
+      "moveEarlier": "Mover {{card}} en la posición {{position}} hacia delante",
+      "moveLater": "Mover {{card}} en la posición {{position}} hacia atrás"
     },
     "surveil": {
       "title": "Vigilar",
@@ -1535,7 +1585,9 @@
       "titleReveal": "Revelar de la mano",
       "titleOpponentHand": "Mano del oponente",
       "subtitleReveal": "Elige una carta para revelar, o rechaza",
-      "subtitleChoose": "Elige una carta"
+      "subtitleChoose": "Elige una carta",
+      "subtitleRevealAnyNumber": "Elige cualquier cantidad de cartas para revelar",
+      "subtitleChooseCount": "Elige {{count}} cartas"
     },
     "search": {
       "title": "Buscar en la biblioteca",
@@ -1686,6 +1738,7 @@
       "labelConfirm": "Confirmar ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "Elige de {{min}} a {{max}} permanentes para sacrificar",
       "title": "Sacrificar",
       "subtitle_one": "Elige {{count}} permanente para sacrificar",
       "subtitle_other": "Elige {{count}} permanentes para sacrificar"
@@ -1797,7 +1850,12 @@
     },
     "spellCopyOrder": {
       "title": "Ordenar las copias",
-      "subtitle": "Elige el hechizo cuya copia se pone a continuación en la pila"
+      "subtitle": "Elige el hechizo o la habilidad cuya copia se pone a continuación en la pila",
+      "unknownEntry": "Hechizo o habilidad"
+    },
+    "memberOrder": {
+      "title": "Ordena las cartas",
+      "subtitle": "Elige qué carta se procesa a continuación"
     },
     "collectEvidence": {
       "title": "Recabar pruebas",
@@ -1839,6 +1897,13 @@
       "titleExact_one": "Descarta una carta",
       "titleExact_other": "Descarta {{count}} cartas",
       "titleWard": "Guarda — Descarta una carta",
+      "instructionWithReason": "{{reason}}: {{instruction}}",
+      "reason": {
+        "ward": "Guarda",
+        "connive": "Conspirar",
+        "additionalCost": "Coste adicional",
+        "manaAbility": "Habilidad de maná"
+      },
       "subtitleUpTo_one": "Elige hasta {{count}} carta para descartar",
       "subtitleUpTo_other": "Elige hasta {{count}} cartas para descartar",
       "subtitleUnless": "Elige {{count}} cartas o 1 carta que coincida para descartar",
@@ -1923,9 +1988,15 @@
       "title": "Pon el resto en el fondo",
       "subtitle_one": "Pon {{count}} carta mostrada en el fondo de tu biblioteca",
       "subtitle_other": "Pon {{count}} cartas mostradas en el fondo de tu biblioteca en cualquier orden",
-      "hint": "Arrastra para reordenar · la posición 1 queda arriba de este montón",
-      "moveLeft": "Mover a la izquierda",
-      "moveRight": "Mover a la derecha"
+      "hint": "Arrastra para reordenar · la posición 1 queda arriba de este montón"
+    },
+    "libraryArrangement": {
+      "title": "Ordenar cartas de la biblioteca",
+      "subtitle": "Mueve cartas entre las pilas y ordena cada pila de la primera a la última.",
+      "library": "Biblioteca de {{player}}",
+      "moveEarlier": "Mover antes",
+      "moveToTop": "Mover arriba",
+      "moveToBottom": "Mover abajo"
     },
     "heroEvent": {
       "chromeOverload": {
@@ -1998,7 +2069,8 @@
     "scrollLeft": "Desplazar a la izquierda",
     "scrollRight": "Desplazar a la derecha",
     "confirm": "Confirmar",
-    "cancel": "Cancelar"
+    "cancel": "Cancelar",
+    "titleWithInstruction": "{{title}} • {{instruction}}"
   },
   "adventureCast": {
     "eyebrow": "Aventura",
@@ -2122,11 +2194,34 @@
     "title": "Elegir destinatario del regalo",
     "subtitle": "Elige qué oponente recibe el regalo prometido."
   },
+  "costRecipient": {
+    "title": "Elige un oponente",
+    "subtitle": "Elige el oponente para este coste: {{cost}}."
+  },
   "entryController": {
     "title": "Elegir controlador al entrar",
     "subtitle": "Elige qué oponente controla este permanente al entrar."
   },
+  "drawStepOrder": {
+    "title": "Elegir orden de robo",
+    "subtitle": "Elige qué compañero de equipo roba a continuación durante este paso de robar."
+  },
+  "replacementDecisionOrder": {
+    "title": "Elige qué decisión tomar primero",
+    "subtitle": "Estas elecciones de reemplazo ocurren a la vez. Elige cuál tomar primero.",
+    "unknownObject": "Objeto desconocido",
+    "attachedTo": "En {{host}}",
+    "attachments": "Con {{names}}"
+  },
   "optionalCost": {
+    "replicate": {
+      "title": "¿Pagar el coste de reproducir?",
+      "again": "¿Volver a pagar el coste de reproducir? (Pagado {{times}} veces)",
+      "decline": "Listo",
+      "tapSubtype": "Gira un {{subtype}} enderezado que controlas",
+      "tapCreature": "Gira una criatura enderezada",
+      "payEnergy": "Paga {{amount}} de energía"
+    },
     "gift": {
       "title": "¿Prometer un regalo?",
       "pay": "Prometer {{gift}}",
@@ -2197,7 +2292,17 @@
     "decline": "Rechazar",
     "discoverDeclineSuffix": "(pon el resto en el fondo)",
     "cascadeDeclineSuffix": "(baraja todas las cartas exiliadas hacia el fondo)",
-    "graveyardPaidDeclineSuffix": "(dejarla en el cementerio)"
+    "graveyardPaidDeclineSuffix": "(dejarla en el cementerio)",
+    "alternativePaidEyebrow": "Coste alternativo",
+    "subtitleAlternativePaid": "Lanza {{name}} {{cost}} en vez de pagar su coste de maná. O rehúsa y déjala donde está.",
+    "castAlternativeSuffix": "({{cost}} en vez de su coste de maná)",
+    "alternativePaidDeclineSuffix": "(dejarla donde está)",
+    "altCostEnergyAmount": "pagando {{amount}} de energía",
+    "altCostEnergyManaValue": "pagando energía igual a su valor de maná",
+    "altCostLifeAmount": "pagando {{amount}} vidas",
+    "altCostLifeManaValue": "pagando vidas igual a su valor de maná",
+    "altCostDiscard": "descartando una carta",
+    "altCostGeneric": "pagando un coste alternativo"
   },
   "freeCastWindow": {
     "eyebrow": "Lanzamiento gratis",
@@ -2292,6 +2397,13 @@
     "creatureFallback": "Criatura {{id}}"
   },
   "distributeAmong": {
+    "assignRemainingButton": "+{{amount}}",
+    "assignRemainingTo_few": "Asignar los {{count}} restantes a {{target}}",
+    "assignRemainingTo_many": "Asignar los {{count}} restantes a {{target}}",
+    "assignRemainingTo_one": "Asignar el {{count}} restante a {{target}}",
+    "assignRemainingTo_other": "Asignar los {{count}} restantes a {{target}}",
+    "clearButton": "Borrar",
+    "clearTarget": "Borrar la asignación a {{target}}",
     "unitCounter": "contador {{counter}}",
     "unitDamage": "de daño",
     "unitLife": "de vida",
@@ -2420,6 +2532,9 @@
     "optionalTriggers": "Habilidades disparadas opcionales ({{count, number}})",
     "replacementChoices": "Decisiones de reemplazo ({{count, number}})"
   },
+  "choiceModal": {
+    "holdForFullCard": "Mantén pulsado para ver la carta completa"
+  },
   "optionalEffect": {
     "sourceFallback": "Efecto",
     "title": "{{name}} - Efecto opcional",
@@ -2429,6 +2544,10 @@
     "dontAskAgainForSameCard": "Usar esta elección para cada copia de esta carta en esta partida"
   },
   "keywordDetail": {
+    "protectionOr": " o ",
+    "protectionYouControl": "{{quality}} que controlas",
+    "protectionOpponentsControl": "{{quality}} que controlan tus oponentes",
+    "protectionFrom": "contra {{quality}}",
     "selfManaCost": "su coste de maná",
     "selfManaValue": "su valor de maná",
     "manaCostReduced": "su coste de maná reducido en {{reduction}}",
@@ -2476,6 +2595,8 @@
       "zoneHand": "tu mano",
       "discard": "Descarta {{count}} {{cards}}",
       "exile": "Exilia {{count}} {{cards}} de {{zone}}",
+      "haveOpponentGainLife": "Haz que un oponente gane {{amount}} vidas",
+      "haveEachOtherPlayerGainLife": "Haz que cada otro jugador gane {{amount}} vidas",
       "reveal": "Muestra {{count}} {{cards}} de {{zone}}"
     }
   },
@@ -2532,7 +2653,7 @@
     "appliedLast": "Aplicado el último: este prevalece",
     "resultLabel": "Resultado: {{outcome}}",
     "confirmOrder": "Confirmar orden",
-    "dragHint": "Arrastra para reordenar o usa las flechas.",
+    "dragHint": "Arrastra desde el tirador <grip>⠿</grip> para reordenar o usa las flechas.",
     "chooseSubtitle": "Elige qué efecto de reemplazo aplicar.",
     "candidateFallback": "Efecto de reemplazo {{number}}",
     "orderSubtitleComposing": "Todos estos efectos cambian cómo ocurre este evento. Arrastra para fijar el orden en que se aplican: todos se aplican, así que el orden cambia el resultado (CR 616.1).",
@@ -2541,6 +2662,7 @@
     "composesNote": "Todos los efectos se aplican: el orden cambia cómo se combinan.",
     "moveUpNamed": "Mover {{name}} antes",
     "moveDownNamed": "Mover {{name}} después",
+    "dragHandleNamed": "Arrastra {{name}} para reordenar",
     "positionAnnounce": "Posición {{position}} de {{total}}"
   },
   "retargetChoice": {
@@ -2560,6 +2682,9 @@
     "partitionSubtitle": "Separa tus criaturas en dos montones. {{chooser}} elegirá uno.",
     "partitionSubtitleRemaining_one": "Separa tus criaturas en dos montones. {{chooser}} elegirá uno. ({{count}} jugador más después de ti)",
     "partitionSubtitleRemaining_other": "Separa tus criaturas en dos montones. {{chooser}} elegirá uno. ({{count}} jugadores más después de ti)",
+    "partitionInstruction": "{{chooser}} elige uno",
+    "partitionInstructionRemaining_one": "{{chooser}} elige uno ({{count}} jugador más después de ti)",
+    "partitionInstructionRemaining_other": "{{chooser}} elige uno ({{count}} jugadores más después de ti)",
     "pileALabel": "Montón A:",
     "pileBLabel": "Montón B:",
     "pileAria": "{{name}} — montón {{pile}}",
@@ -2641,6 +2766,7 @@
   },
   "outsideGame": {
     "fromExile": "Desde el exilio",
+    "fromCompanion": "Desde el compañero",
     "fromSideboard": "Desde el banquillo",
     "fromBoosterPack": "De un sobre de {{setCode}}",
     "fromCubeBoosterPack": "De un sobre del cube"
@@ -2665,6 +2791,20 @@
     "EndCombat": "Fin del combate",
     "PostCombatMain": "Fase principal 2",
     "End": "Paso final",
+    "Cleanup": "Limpieza"
+  },
+  "phaseShortName": {
+    "Untap": "Enderezar",
+    "Upkeep": "Mantenimiento",
+    "Draw": "Robar",
+    "PreCombatMain": "Principal 1",
+    "BeginCombat": "Combate",
+    "DeclareAttackers": "Atacantes",
+    "DeclareBlockers": "Bloqueadores",
+    "CombatDamage": "Daño",
+    "EndCombat": "Fin combate",
+    "PostCombatMain": "Principal 2",
+    "End": "Final",
     "Cleanup": "Limpieza"
   },
   "counterMoveDistribution": {
@@ -2722,6 +2862,9 @@
       "single": "{{action}} a permanent",
       "exactCount_one": "{{action}} {{count}} permanent",
       "exactCount_other": "{{action}} {{count}} permanents",
+      "protectedObject": "Paga para proteger a {{object}}",
+      "blightCounters_one": "Pon un contador -1/-1 en una criatura que controles",
+      "blightCounters_other": "Pon {{count}} contadores -1/-1 en una criatura que controles",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",
@@ -3031,5 +3174,8 @@
       "laugh": "HA HA HA!",
       "flickCards": "thwip thwip!"
     }
+  },
+  "triggerTag": {
+    "more": "+{{n}} más"
   }
 }

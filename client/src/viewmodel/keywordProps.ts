@@ -1,6 +1,6 @@
 import type { Keyword, ManaCost } from "../adapter/types";
 import i18n from "../i18n";
-import { SHARD_ABBREVIATION, formatKnownCost } from "./costLabel";
+import { SHARD_ABBREVIATION, formatEnergyCost, formatKnownCost, formatTapOneCost } from "./costLabel";
 
 /**
  * Standard reminder text for common keywords, keyed by the display name
@@ -343,7 +343,7 @@ const MANA_COST_KEYWORDS = new Set([
   "Harmonize", "Foretell", "Mutate", "Disturb", "Overload",
   "Spectacle", "Surge", "Encore", "Outlast", "Scavenge", "Fortify",
   "Plot", "Offspring", "LevelUp", "Warp", "Sneak", "WebSlinging", "Squad",
-  "Transmute", "Transfigure", "Recover", "Cleave", "Replicate",
+  "Transmute", "Transfigure", "Recover", "Cleave",
   "MoreThanMeetsTheEye", "Freerunning", "Specialize",
 ]);
 
@@ -446,6 +446,11 @@ export function getKeywordDetail(kw: Keyword): string | null {
   const key = Object.keys(kw)[0];
   const val = kw[key];
 
+  if (key === "Replicate") {
+    if (val?.type === "TapOne") return formatTapOneCost(val.tap_display);
+    if (val?.type === "PayEnergy") return formatEnergyCost(val.amount);
+    return formatKeywordManaCost(val);
+  }
   if (MANA_COST_KEYWORDS.has(key)) return formatKeywordManaCost(val);
   if (MANA_OR_NON_MANA_COST_KEYWORDS.has(key)) return formatManaOrNonManaCost(val);
   if (ABILITY_COST_KEYWORDS.has(key)) return formatKeywordAbilityCost(val);
@@ -514,6 +519,7 @@ function formatProtection(val: unknown): string {
   if (typeof val === "string") {
     if (val === "Multicolored") return "from multicolored";
     if (val === "ChosenColor") return "from chosen color";
+    if (val === "RingBearers") return "from Ring-bearers";
     return `from ${val.toLowerCase()}`;
   }
   if (val && typeof val === "object") {
@@ -521,8 +527,132 @@ function formatProtection(val: unknown): string {
     if ("Color" in obj) return `from ${obj.Color.toLowerCase()}`;
     if ("CardType" in obj) return `from ${obj.CardType.toLowerCase()}s`;
     if ("Quality" in obj) return `from ${obj.Quality}`;
+    if ("Filter" in obj) return formatProtectionFilter(obj.Filter);
   }
   return "";
+}
+
+/**
+ * CR 702.16a + CR 105 + CR 205.4: the word(s) one typed-filter property prints
+ * as within a protection quality ("white", "nonlegendary", "multicolored",
+ * "white or blue"), or null when the shape has no printed form here.
+ */
+function formatProtectionProperty(prop: unknown): string | null {
+  if (!prop || typeof prop !== "object" || !("type" in prop)) return null;
+  const { type } = prop;
+  switch (type) {
+    case "HasSupertype": {
+      if (!("value" in prop) || typeof prop.value !== "string") return null;
+      return prop.value.toLowerCase();
+    }
+    case "NotSupertype": {
+      if (!("value" in prop) || typeof prop.value !== "string") return null;
+      return `non${prop.value.toLowerCase()}`;
+    }
+    case "HasColor": {
+      if (!("color" in prop) || typeof prop.color !== "string") return null;
+      return prop.color.toLowerCase();
+    }
+    case "NotColor": {
+      if (!("color" in prop) || typeof prop.color !== "string") return null;
+      return `non${prop.color.toLowerCase()}`;
+    }
+    case "Not": {
+      if (!("prop" in prop) || !prop.prop || typeof prop.prop !== "object") return null;
+      const inner = prop.prop;
+      if (!("type" in inner)) return null;
+      if (inner.type !== "HasSupertype" && inner.type !== "HasColor") return null;
+      const word = formatProtectionProperty(inner);
+      return word === null ? null : `non${word}`;
+    }
+    case "AnyOf": {
+      if (!("props" in prop) || !Array.isArray(prop.props) || prop.props.length === 0) {
+        return null;
+      }
+      const words = prop.props.map(formatProtectionProperty);
+      if (words.some((word) => word === null)) return null;
+      return words.join(i18n.t("game:keywordDetail.protectionOr"));
+    }
+    case "ColorCount": {
+      if (!("comparator" in prop) || !("count" in prop)) return null;
+      const { comparator, count } = prop;
+      if (typeof count !== "number") return null;
+      if (comparator === "GE") {
+        if (count === 1) return "colored";
+        if (count === 2) return "multicolored";
+        return null;
+      }
+      if (comparator === "EQ") {
+        if (count === 0) return "colorless";
+        if (count === 1) return "monocolored";
+        if (count >= 2) return `${count}-colored`;
+        return null;
+      }
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * CR 702.16a: a typed protection quality prints the engine-provided property
+ * and type words inside localized controller and protection templates. A shape
+ * with no printed form here (a mana-value filter) prints nothing.
+ */
+function formatProtectionFilter(filter: unknown): string {
+  if (!filter || typeof filter !== "object") return "";
+  const typed = filter as {
+    type?: string;
+    type_filters?: unknown[];
+    controller?: unknown;
+    properties?: unknown[];
+  };
+  if (typed.type !== "Typed") return "";
+  const words: string[] = [];
+  for (const prop of typed.properties ?? []) {
+    const word = formatProtectionProperty(prop);
+    if (word === null) return "";
+    words.push(word);
+  }
+  const negations: string[] = [];
+  const subtypes: string[] = [];
+  const cardTypes: string[] = [];
+  for (const typeFilter of typed.type_filters ?? []) {
+    if (typeof typeFilter === "string") {
+      cardTypes.push(typeFilter.toLowerCase());
+      continue;
+    }
+    if (!typeFilter || typeof typeFilter !== "object") return "";
+    const { Non: negated, Subtype: subtype } = typeFilter as {
+      Non?: unknown;
+      Subtype?: unknown;
+    };
+    if (typeof subtype === "string") {
+      subtypes.push(subtype);
+    } else if (typeof negated === "string") {
+      negations.push(`non${negated.toLowerCase()}`);
+    } else if (negated && typeof (negated as { Subtype?: unknown }).Subtype === "string") {
+      negations.push(`non-${(negated as { Subtype: string }).Subtype}`);
+    } else {
+      return "";
+    }
+  }
+  const typeLine = [...negations, ...subtypes, ...cardTypes].join(" ");
+  if (typeLine) {
+    words.push(typeLine.endsWith("y") ? `${typeLine.slice(0, -1)}ies` : `${typeLine}s`);
+  }
+  const base = words.join(" ");
+  if (!base) return "";
+  let quality = base;
+  if (typed.controller === "You") {
+    quality = i18n.t("game:keywordDetail.protectionYouControl", { quality: base }).trim();
+  } else if (typed.controller === "Opponent") {
+    quality = i18n.t("game:keywordDetail.protectionOpponentsControl", { quality: base }).trim();
+  } else if (typed.controller != null) {
+    return "";
+  }
+  return quality ? i18n.t("game:keywordDetail.protectionFrom", { quality }) : "";
 }
 
 function formatWard(val: unknown): string {

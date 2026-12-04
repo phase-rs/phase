@@ -695,6 +695,26 @@ describe("owner-printing battlefield identity", () => {
   const ids = (objects: GameObject[], enabled: boolean) =>
     groupByName(objects, undefined, undefined, undefined, enabled).map((group) => group.ids);
 
+  it("preserves both representatives for one Forest tuple with mixed provenance", () => {
+    const forest = (id: number, version?: number) => buildGameObjectWithCoreTypes(["Land"], {
+      id, name: "Forest", printed_ref: { oracle_id: "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6", face_name: "Forest" },
+      printing: { set_code: "m21", collector_number: "272",
+        ...(version === undefined ? {} : { automatic_art_catalog_version: version }) },
+    });
+    const owner = forest(1);
+    const automatic = forest(2, 1);
+    for (const pair of [[owner, automatic], [automatic, owner]]) {
+      const groups = groupByName(pair, undefined, undefined, undefined, true);
+      expect(groups.map((group) => group.ids)).toEqual(pair.map((member) => [member.id]));
+      expect(groups.map((group) => pair.find((member) => member.id === group.representative.id)?.printing)).toEqual(pair.map((member) => member.printing));
+      expect(ids(pair, false)).toEqual([pair.map((member) => member.id)]);
+    }
+    expect(ids([owner, forest(2)], true)).toEqual([[1, 2]]);
+    expect(ids([forest(1, 1), automatic], true)).toEqual([[1, 2]]);
+    expect(ids([forest(1, 2), automatic], true)).toEqual([[1], [2]]);
+    expect(ids([owner, forest(2, 256)], true)).toEqual([[1, 2]]);
+  });
+
   it("compares both delivered fields by value, with null and omission equal", () => {
     const objects = [
       card(1, a),
@@ -831,4 +851,22 @@ describe("owner-printing battlefield identity", () => {
       });
     }
   });
+});
+
+it("groups the same Eternal Witness printing by its canonical displayed finish when owner art is enabled", () => {
+  const row = { set_code: "cmm", collector_number: "286" };
+  const copies = [
+    row,
+    { ...row, finish: { foil: "surge" }, resolved_finish: "nonfoil" as const },
+    { ...row, finish: { foil: 7 }, resolved_finish: "nonfoil" as const },
+    { ...row, finish: { foil: "standard" }, resolved_finish: { foil: "standard" } as const },
+    { ...row, finish: { foil: "future-treatment" }, resolved_finish: { foil: "standard" } as const },
+  ].map((printing, index) => makeGameObject({
+    id: index + 1, name: "Eternal Witness",
+    printed_ref: { oracle_id: "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c", face_name: "Eternal Witness" },
+    printing,
+  }));
+  const ids = (enabled: boolean) => groupByName(copies, undefined, undefined, undefined, enabled).map((group) => group.ids);
+  expect(ids(true)).toEqual([[1, 2, 3], [4, 5]]);
+  expect(ids(false)).toEqual([copies.map(({ id }) => id)]);
 });

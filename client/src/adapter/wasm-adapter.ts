@@ -2,6 +2,8 @@ import { PLAYER_ID } from "../constants/game";
 import { boundedDiagnosticProbe, recordDiagnostic, registerEngineDiagnostics } from "../services/troubleshooting";
 import type { EngineDiagnosticSnapshot } from "../services/troubleshooting";
 import { trackEvent } from "../services/telemetry";
+import type { SleeveRef } from "../services/sleeves";
+import { draftSessionAuthorityOf } from "../services/draftFormatConfig";
 import type {
   AiActionProposal,
   AiDecisionDiagnosticReceipt,
@@ -11,6 +13,7 @@ import type {
   ContestClickInput,
   ContestDriveResult,
   DebugHandRevealCapability,
+  DeckPrinting,
   EngineAdapter,
   EngineSnapshot,
   FormatConfig,
@@ -19,6 +22,7 @@ import type {
   GameLogEntry,
   GameState,
   LegalActionsResult,
+  LlmClockReading,
   LlmDecisionRequestResult,
   MatchConfig,
   ObjectId,
@@ -47,8 +51,15 @@ import {
   isStateLostMessage,
   nextSnapshotSeq,
 } from "./types";
-import type { BracketDeckRequest, BracketEstimate } from "../types/bracketEstimate";
+import type {
+  BracketDeckRequest,
+  BracketEstimate,
+  BracketEstimateRequest,
+} from "../types/bracketEstimate";
 import { isBracketEstimate } from "../types/bracketEstimate";
+import type { DeckSignals } from "../types/deckSignals";
+import { isDeckSignals } from "../types/deckSignals";
+import { boundedSleeveInput } from "./sleeve-input";
 import { EngineWorkerClient } from "./engine-worker-client";
 import {
   ENGINE_QUERIES,
@@ -67,6 +78,13 @@ import {
   DEFAULT_AI_CARD_DATA_MODE,
   resolveAiPoolCardDbPlan,
 } from "./card-db-subset";
+import {
+  STATE_CODEC_DECODE_TIMEOUT_MS,
+  StateCodecLifecycleError,
+  StateCodecRuntime,
+  type StateCodecDecodeResult,
+  type StateCodecSession,
+} from "./state-codec-runtime";
 
 const INITIALIZATION_CANCELED_MESSAGE = "Adapter initialization was canceled. Please try again.";
 
@@ -169,6 +187,29 @@ async function classifyEngineErrorAsync(
 }
 
 /**
+ * Caller-visible deadline around a queued main-thread operation. The queued
+ * work cannot be cancelled (synchronous WASM), so a late result is dropped by
+ * settling once; whatever cleanup the caller enqueues runs behind it.
+ */
+function withDeadline<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`State codec decode timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
+/**
  * Module-level singleton for AI/local games.
  *
  * Keeping the WASM worker alive across game sessions preserves V8's TurboFan-compiled
@@ -193,6 +234,8 @@ type MainThreadRuntime = {
   nextHostGeneration: number;
   hostGeneration: number | null;
   hostOwner: HostSessionOwner | null;
+  /** Shared decoder-session registry for every fallback facade on this runtime. */
+  codecs: StateCodecRuntime | null;
 };
 
 // Main-thread fallback adapters share one @wasm/engine module instance. Keep
@@ -214,6 +257,7 @@ function getMainThreadRuntime(): Promise<MainThreadRuntime> {
         nextHostGeneration: 0,
         hostGeneration: null,
         hostOwner: null,
+        codecs: null,
       };
     })();
   }
@@ -307,6 +351,13 @@ export class WasmAdapter
 
   // Fallback: direct WASM on main thread (only used if Worker fails)
   private fallback: MainThreadFallback | null = null;
+
+  /**
+   * Close hooks for decoder sessions this facade opened. Sessions belong to a
+   * facade's lifecycle, not to the shared runtime: disposing or replacing one
+   * adapter must not touch another's baseline.
+   */
+  private readonly stateCodecLeases = new Set<() => void>();
 
   // In-flight init dedupe. The `initialized` flag only flips *after* the worker
   // handshake resolves, so without this a second concurrent `initialize()`
@@ -882,6 +933,8 @@ export class WasmAdapter
     playerId: number,
     endpointJson: string,
     historyJson: string,
+    settingsRevision: number,
+    clock: LlmClockReading,
   ): Promise<LlmDecisionRequestResult | null> {
     this.assertInitialized("buildLlmDecisionRequest");
     try {
@@ -891,6 +944,8 @@ export class WasmAdapter
           playerId,
           endpointJson,
           historyJson,
+          settingsRevision,
+          clock,
         );
       }
       return await this.fallback!.buildLlmDecisionRequest(
@@ -898,6 +953,8 @@ export class WasmAdapter
         playerId,
         endpointJson,
         historyJson,
+        settingsRevision,
+        clock,
       );
     } catch (err) {
       throw await classifyEngineErrorAsync(err, this.takePanic);
@@ -907,9 +964,11 @@ export class WasmAdapter
   async getAiActionProposalFromLlmResponse(
     playerId: number,
     fingerprint: string,
+    threadTurn: number | null,
     provider: string,
     status: number,
     responseBody: string,
+    clock: LlmClockReading,
   ): Promise<AiLlmProposalResult | null> {
     this.assertInitialized("getAiActionProposalFromLlmResponse");
     try {
@@ -917,17 +976,21 @@ export class WasmAdapter
         return await this.engine.getAiActionProposalFromLlmResponse(
           playerId,
           fingerprint,
+          threadTurn,
           provider,
           status,
           responseBody,
+          clock,
         );
       }
       return await this.fallback!.getAiActionProposalFromLlmResponse(
         playerId,
         fingerprint,
+        threadTurn,
         provider,
         status,
         responseBody,
+        clock,
       );
     } catch (err) {
       throw await classifyEngineErrorAsync(err, this.takePanic);
@@ -1104,12 +1167,24 @@ export class WasmAdapter
     }
   }
 
-  async restoreState(state: PersistedGameState): Promise<void> {
+  async restoreState(state: PersistedGameState, source?: "external"): Promise<void> {
     this.assertInitialized("restoreState");
     await this.requireCardDb();
     const json = JSON.stringify(state);
-    if (this.engine) await this.engine.restoreState(json);
-    else await this.fallback!.restoreState(json);
+    try {
+      const backend = this.engine ?? this.fallback!;
+      if (source === "external") await backend.restoreState(json, source);
+      else await backend.restoreState(json);
+    } catch (error) {
+      // The restore ingress has a legacy string refusal, unlike init's typed
+      // envelope. Normalize it once for worker and main-thread callers: this
+      // says nothing about the saved data's compatibility.
+      const message = error instanceof Error ? error.message : String(error);
+      if (message === "restore_game_state refused: undo is disabled in multiplayer sessions") {
+        throw new AdapterError(AdapterErrorCode.ENGINE_OCCUPIED, message, false);
+      }
+      throw error;
+    }
     this.invalidateAiDecisionDiagnostics();
   }
 
@@ -1243,12 +1318,24 @@ export class WasmAdapter
     this.invalidateAiDecisionDiagnostics();
   }
 
-  async estimateBracket(deck: BracketDeckRequest): Promise<BracketEstimate | null> {
-    this.assertInitialized("estimateBracket");
+  async estimateBracket(request: BracketEstimateRequest): Promise<BracketEstimate | null> {
+    await this.initialize();
+    await this.requireCardDb();
+    const estimate = this.engine
+      ? await this.engine.estimateBracketForDeck(request)
+      : await this.fallback!.estimateBracketForDeck(request);
+    if (estimate === null || estimate === undefined) return null;
+    if (isBracketEstimate(estimate)) return estimate;
+    throw new Error("estimate_bracket_for_deck returned an invalid bracket estimate");
+  }
+
+  async deckSignals(deck: BracketDeckRequest): Promise<DeckSignals | null> {
+    await this.initialize();
+    await this.requireCardDb();
     if (this.engine) {
-      return this.engine.estimateBracketForDeck(deck);
+      return this.engine.deckSignalsForDeck(deck);
     }
-    return this.fallback!.estimateBracketForDeck(deck);
+    return this.fallback!.deckSignalsForDeck(deck);
   }
 
   /**
@@ -1321,6 +1408,24 @@ export class WasmAdapter
       return this.engine.checkDeckPrintingsBounds(printings);
     }
     return this.fallback!.checkDeckPrintingsBounds(printings);
+  }
+
+  async resolveDeckPrintingFinishes(inputs: unknown): Promise<unknown> {
+    await this.initialize();
+    return (this.engine ?? this.fallback!).resolveDeckPrintingFinishes(inputs);
+  }
+
+  async admitDeckPrintings(printings: unknown): Promise<DeckPrinting[]> {
+    await this.initialize();
+    return await (this.engine ?? this.fallback!).admitDeckPrintings(printings) as DeckPrinting[];
+  }
+
+  async decodeDeckSleeve(sleeve: unknown): Promise<SleeveRef | undefined> {
+    const bounded = boundedSleeveInput(sleeve);
+    if (!bounded) return;
+    await this.initialize();
+    const decoded = await (this.engine ?? this.fallback!).decodeDeckSleeve(bounded);
+    return (decoded ?? undefined) as SleeveRef | undefined;
   }
 
   /**
@@ -1397,10 +1502,10 @@ export class WasmAdapter
    * End a multiplayer host session's hold on this adapter — the single
    * authority for undoing a host session.
    *
-   * A private host adapter is disposed outright (today's behaviour). The
-   * shared adapter keeps its worker — the card database and TurboFan-compiled
-   * code stay resident for the rest of the tab — and instead clears the
-   * multiplayer flag plus any game state the host installed. Branching on
+   * A private host adapter is disposed after its queued reads and release
+   * settle. The shared adapter keeps its worker — the card database and
+   * TurboFan-compiled code stay resident — and clears only the multiplayer
+   * flag plus game state the host installed. Branching on
    * identity (`sharedAdapter === this`) rather than a stored mode flag mirrors
    * `dispose()` below.
    *
@@ -1417,6 +1522,19 @@ export class WasmAdapter
         if (!owner) throw new Error("Main-thread host release requires its owner handle");
         try {
           await this.fallback.releaseHostSession(owner);
+        } finally {
+          this.dispose();
+        }
+        return;
+      }
+      if (claimed && this.engine) {
+        // Final recipient reads may already be posted. Release in worker order,
+        // just like the shared-worker branch, rather than terminating the worker
+        // underneath those reads. No guest receipt participates in this release.
+        const flagCleared = this.setMultiplayerMode(false);
+        const stateCleared = this.resetGameState();
+        try {
+          await Promise.all([flagCleared, stateCleared]);
         } finally {
           this.dispose();
         }
@@ -1451,6 +1569,10 @@ export class WasmAdapter
     // Clear the singleton reference so getSharedAdapter() creates a fresh
     // instance if called after dispose (e.g., error recovery code paths).
     if (sharedAdapter === this) sharedAdapter = null;
+    // Release this facade's decoder sessions before the worker goes away, so
+    // another facade sharing the runtime cannot keep a stale baseline.
+    for (const close of [...this.stateCodecLeases]) close();
+    this.stateCodecLeases.clear();
     this.engine?.dispose();
     this.engine = null;
     this.aiPool?.dispose();
@@ -1473,6 +1595,89 @@ export class WasmAdapter
     return this.fallback!.ping();
   }
 
+  /**
+   * Open one decoder session against this adapter's engine. The endpoint and
+   * lifecycle generation are captured now, so a later `getSharedAdapter()`
+   * lookup, disposal, or replacement runtime cannot retarget the session.
+   *
+   * The returned lease is live until `close()`; closing it never resets the
+   * game, disposes the shared engine, or affects another session.
+   * `ifReady` warms a cold runtime in the background without delaying the
+   * caller or allocating a lease when that startup eventually completes.
+   * A warm runtime still opens its lease asynchronously; best-effort socket
+   * callers must race that promise with capability discovery, not await it.
+   */
+  async openStateCodecSession(
+    startup: "wait" | "ifReady" = "wait",
+  ): Promise<StateCodecSession | null> {
+    if (startup === "ifReady") {
+      if (this.disposed) return null;
+      if (!this.initialized) {
+        void this.initialize().catch(() => undefined);
+        return null;
+      }
+    } else {
+      await this.initialize();
+    }
+    if (this.disposed) return null;
+    const generation = this.lifecycleGeneration;
+    if (this.engine) {
+      const engine = this.engine;
+      const sessionId = await engine.openStateCodec();
+      return this.adoptStateCodecSession(
+        generation,
+        () => engine.closeStateCodec(sessionId),
+        (frame) => engine.decodeStateCodec(sessionId, frame),
+      );
+    }
+    const fallback = this.fallback;
+    if (!fallback) return null;
+    const sessionId = await fallback.openStateCodecSession();
+    return this.adoptStateCodecSession(
+      generation,
+      () => fallback.closeStateCodecSession(sessionId),
+      // The fallback cannot preempt synchronous main-thread WASM; the deadline
+      // is caller-visible only, and a late result is fenced by settle-once.
+      (frame) => withDeadline(
+        fallback.decodeStateCodecSession(sessionId, frame),
+        STATE_CODEC_DECODE_TIMEOUT_MS,
+      ),
+    );
+  }
+
+  private adoptStateCodecSession(
+    generation: number,
+    closeRemote: () => Promise<void>,
+    decodeRemote: (frame: Uint8Array) => Promise<StateCodecDecodeResult>,
+  ): StateCodecSession | null {
+    let released = false;
+    const close = () => {
+      if (released) return;
+      released = true;
+      this.stateCodecLeases.delete(close);
+      void closeRemote().catch(() => undefined);
+    };
+    if (this.disposed || this.lifecycleGeneration !== generation) {
+      // Opened against a runtime this facade no longer owns: release it now
+      // rather than orphaning the session.
+      close();
+      return null;
+    }
+    const session: StateCodecSession = {
+      decode: async (frame) => {
+        if (released) throw new StateCodecLifecycleError("State codec session is closed.");
+        const result = await decodeRemote(frame);
+        if (released || this.disposed || this.lifecycleGeneration !== generation) {
+          throw new StateCodecLifecycleError("State codec session is closed.");
+        }
+        return result;
+      },
+      close,
+    };
+    this.stateCodecLeases.add(close);
+    return session;
+  }
+
   async initializeGame(
     deckData?: unknown,
     formatConfig?: FormatConfig,
@@ -1493,6 +1698,7 @@ export class WasmAdapter
         matchConfig ?? null,
         playerCount,
         firstPlayer,
+        draftSessionAuthorityOf(formatConfig),
       );
       this.invalidateAiDecisionDiagnostics();
       return result;
@@ -1504,6 +1710,7 @@ export class WasmAdapter
       matchConfig ?? null,
       playerCount,
       firstPlayer,
+      draftSessionAuthorityOf(formatConfig),
     );
     this.invalidateAiDecisionDiagnostics();
     return result;
@@ -1524,6 +1731,7 @@ export class WasmAdapter
     matchConfig?: MatchConfig,
     firstPlayer?: number,
     owner?: HostSessionOwner,
+    retainedDeckPrintings?: true,
   ): Promise<SubmitResult> {
     this.assertInitialized("initializeMultiplayerHostGame");
     if (deckData) {
@@ -1538,6 +1746,8 @@ export class WasmAdapter
         matchConfig ?? null,
         playerCount,
         firstPlayer,
+        draftSessionAuthorityOf(formatConfig),
+        retainedDeckPrintings,
       );
       this.invalidateAiDecisionDiagnostics();
       return result;
@@ -1550,6 +1760,8 @@ export class WasmAdapter
       playerCount,
       firstPlayer,
       owner,
+      draftSessionAuthorityOf(formatConfig),
+      retainedDeckPrintings,
     );
     this.invalidateAiDecisionDiagnostics();
     return { events: result.events, log_entries: result.log_entries };
@@ -1624,17 +1836,21 @@ interface MainThreadFallback {
     playerId: number,
     endpointJson: string,
     historyJson: string,
+    settingsRevision: number,
+    clock: LlmClockReading,
   ): Promise<LlmDecisionRequestResult | null>;
   getAiActionProposalFromLlmResponse(
     playerId: number,
     fingerprint: string,
+    threadTurn: number | null,
     provider: string,
     status: number,
     responseBody: string,
+    clock: LlmClockReading,
   ): Promise<AiLlmProposalResult | null>;
   llmProviderCatalog(): Promise<unknown>;
   exportState(): Promise<string>;
-  restoreState(stateJson: string): Promise<void>;
+  restoreState(stateJson: string, source?: "external"): Promise<void>;
   resumeRestoredGameState(viewerId: number): Promise<RestoredFallbackResult>;
   resumeMultiplayerHostState(
     stateJson: string,
@@ -1654,6 +1870,7 @@ interface MainThreadFallback {
     matchConfig: MatchConfig | null,
     playerCount?: number,
     firstPlayer?: number,
+    draftSessionMinDeckSize?: number,
   ): Promise<SubmitResult>;
   initializeMultiplayerHostGame(
     deckData: unknown | null,
@@ -1663,17 +1880,26 @@ interface MainThreadFallback {
     playerCount?: number,
     firstPlayer?: number,
     owner?: HostSessionOwner,
+    draftSessionMinDeckSize?: number,
+    retainedDeckPrintings?: true,
   ): Promise<SubmitResult>;
-  estimateBracketForDeck(deck: BracketDeckRequest): Promise<BracketEstimate | null>;
+  estimateBracketForDeck(request: BracketEstimateRequest): Promise<BracketEstimate | null>;
+  deckSignalsForDeck(deck: BracketDeckRequest): Promise<DeckSignals | null>;
   evaluateDeckCompatibility(request: unknown): Promise<unknown>;
   evaluateDeckFormatGate(request: unknown): Promise<unknown>;
   checkDeckPrintingsBounds(printings: unknown): Promise<void>;
+  resolveDeckPrintingFinishes(inputs: unknown): Promise<unknown>;
+  admitDeckPrintings(printings: unknown): Promise<unknown>;
+  decodeDeckSleeve(sleeve: unknown): Promise<unknown>;
   customFormatFromLobbyConfig(name: string, formatConfig: unknown): Promise<unknown>;
   formatConfigForCustomRules(customRules: unknown): Promise<unknown>;
   getCardFaceData(cardName: string): Promise<unknown>;
   getCardParseDetails(cardName: string): Promise<unknown>;
   getCardRulings(cardName: string): Promise<unknown>;
   canonicalCardNames(names: string[]): Promise<unknown>;
+  openStateCodecSession(): Promise<number>;
+  decodeStateCodecSession(sessionId: number, frame: Uint8Array): Promise<StateCodecDecodeResult>;
+  closeStateCodecSession(sessionId: number): Promise<void>;
   query<K extends EngineQueryName>(name: K, args: EngineQueryArgs<K>): Promise<EngineQueryResult<K>>;
 }
 
@@ -1860,28 +2086,42 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
       playerId: number,
       endpointJson: string,
       historyJson: string,
+      settingsRevision: number,
+      clock: LlmClockReading,
     ) =>
       enqueue(
         () =>
-          (wasm.buildLlmDecisionRequest(difficulty, playerId, endpointJson, historyJson) ??
-            null) as LlmDecisionRequestResult | null,
+          (wasm.buildLlmDecisionRequest(
+            difficulty,
+            playerId,
+            endpointJson,
+            historyJson,
+            settingsRevision,
+            clock.wallMs,
+            clock.monotonicMs,
+          ) ?? null) as LlmDecisionRequestResult | null,
       ),
 
     getAiActionProposalFromLlmResponse: (
       playerId: number,
       fingerprint: string,
+      threadTurn: number | null,
       provider: string,
       status: number,
       responseBody: string,
+      clock: LlmClockReading,
     ) =>
       enqueue(
         () =>
           (wasm.getAiActionProposalFromLlmResponse(
             playerId,
             fingerprint,
+            threadTurn,
             provider,
             status,
             responseBody,
+            clock.wallMs,
+            clock.monotonicMs,
           ) ?? null) as AiLlmProposalResult | null,
       ),
 
@@ -1902,8 +2142,10 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     exportState: () => enqueue(() => wasm.export_game_state_json()),
 
-    restoreState: (stateJson: string) =>
-      enqueue(() => wasm.restore_game_state(stateJson)),
+    restoreState: (stateJson: string, source?: "external") =>
+      enqueue(() => source === "external"
+        ? wasm.import_game_state(stateJson)
+        : wasm.restore_game_state(stateJson)),
 
     resumeRestoredGameState: (viewerId: number) =>
       enqueue(() => ({
@@ -1960,28 +2202,31 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     ping: () => wasm.ping(),
 
-    initializeGame: (
+    initializeGame: async (
       deckData: unknown | null,
       seed: number,
       formatConfig: FormatConfig | null,
       matchConfig: MatchConfig | null,
       playerCount?: number,
       firstPlayer?: number,
-    ) =>
-      enqueue(() => {
-        const r = wasm.initialize_game(
-          deckData,
-          seed,
-          formatConfig,
-          matchConfig,
-          playerCount ?? undefined,
-          firstPlayer ?? undefined,
-        );
+      draftSessionMinDeckSize?: number,
+    ) => {
+      await mainThread.ensureComboTable();
+      return enqueue(() => {
+        const r = draftSessionMinDeckSize === undefined
+          ? wasm.initialize_game(
+            deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
+          )
+          : wasm.initialize_draft_match_game(
+            deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
+            draftSessionMinDeckSize,
+          );
         throwInitFailure(r);
         return { events: r.events ?? [], log_entries: r.log_entries ?? [] };
-      }),
+      });
+    },
 
-    initializeMultiplayerHostGame: (
+    initializeMultiplayerHostGame: async (
       deckData: unknown | null,
       seed: number,
       formatConfig: FormatConfig | null,
@@ -1989,16 +2234,20 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
       playerCount?: number,
       firstPlayer?: number,
       owner?: HostSessionOwner,
-    ) =>
-      enqueue(() => {
-        const r = wasm.initialize_multiplayer_host_game(
-          deckData,
-          seed,
-          formatConfig,
-          matchConfig,
-          playerCount ?? undefined,
-          firstPlayer ?? undefined,
-        );
+      draftSessionMinDeckSize?: number,
+      retainedDeckPrintings?: true,
+    ) => {
+      await mainThread.ensureComboTable();
+      return enqueue(() => {
+        const r = draftSessionMinDeckSize === undefined
+          ? wasm.initialize_multiplayer_host_game(
+            deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
+            retainedDeckPrintings,
+          )
+          : wasm.initialize_draft_match_host_game(
+            deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
+            draftSessionMinDeckSize,
+          );
         throwInitFailure(r);
         if (owner) {
           runtime.hostGeneration = ++runtime.nextHostGeneration;
@@ -2008,14 +2257,21 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
           events: r.events ?? [],
           log_entries: r.log_entries ?? [],
         };
-      }),
+      });
+    },
 
-    estimateBracketForDeck: (deck: BracketDeckRequest) =>
+    estimateBracketForDeck: async (request: BracketEstimateRequest) => {
+      await mainThread.ensureComboTable();
+      return enqueue(() => wasm.estimate_bracket_for_deck(request));
+    },
+
+
+    deckSignalsForDeck: (deck: BracketDeckRequest) =>
       enqueue(() => {
-        const r = wasm.estimate_bracket_for_deck(deck);
+        const r = wasm.deck_signals_for_deck(deck);
         if (r === null || r === undefined) return null;
-        if (isBracketEstimate(r)) return r;
-        throw new Error("estimate_bracket_for_deck returned an invalid bracket estimate");
+        if (isDeckSignals(r)) return r;
+        throw new Error("deck_signals_for_deck returned invalid deck signals");
       }),
 
     // Card DB is loaded into this same `@wasm/engine` module singleton by
@@ -2030,6 +2286,11 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     checkDeckPrintingsBounds: (printings: unknown) =>
       enqueue(() => wasm.checkDeckPrintingsBounds(printings)),
+    resolveDeckPrintingFinishes: (inputs: unknown) =>
+      enqueue(() => wasm.resolveDeckPrintingFinishes(inputs)),
+    admitDeckPrintings: (printings: unknown) =>
+      enqueue(() => wasm.admitDeckPrintings(printings)),
+    decodeDeckSleeve: (sleeve: unknown) => enqueue(() => wasm.decodeDeckSleeve(sleeve)),
 
     customFormatFromLobbyConfig: (name: string, formatConfig: unknown) =>
       enqueue(() => wasm.customFormatFromLobbyConfig(name, formatConfig)),
@@ -2048,6 +2309,26 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     canonicalCardNames: (names: string[]) =>
       enqueue(() => wasm.canonicalCardNames(names)),
+
+    // Decoder sessions share this runtime's registry and its single queue.
+    // Closing one session only drops that session's baseline.
+    openStateCodecSession: () =>
+      enqueue(() => {
+        runtime.codecs ??= new StateCodecRuntime(wasm);
+        return runtime.codecs.open();
+      }),
+
+    decodeStateCodecSession: (sessionId: number, frame: Uint8Array) =>
+      enqueue(() => {
+        const codecs = runtime.codecs;
+        if (!codecs) throw new StateCodecLifecycleError("State codec session was never opened.");
+        return codecs.decode(sessionId, frame);
+      }),
+
+    closeStateCodecSession: (sessionId: number) =>
+      enqueue(() => {
+        runtime.codecs?.close(sessionId);
+      }),
 
     query: <K extends EngineQueryName>(name: K, args: EngineQueryArgs<K>) =>
       enqueue(() => runEngineQuery(wasm, name, args)),

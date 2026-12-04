@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::game::game_object::LinkedAbilitySource;
+use crate::game::game_object::{ExileSupplier, LinkedAbilitySource};
 use crate::types::ability::{AbilityProvenance, Duration, ResolvedAbility};
 use crate::types::game_state::{
     ExileLink, ExileLinkKind, ExiledStopInput, GameState, LibrarySearchDeliveryResume,
@@ -171,7 +171,7 @@ pub(crate) fn link_search_look(
     source_id: Option<ObjectId>,
 ) {
     // A scoped search names a set of searchers, not the one player a fixed grant needs.
-    let searcher = match &state.pending_library_search_delivery {
+    let searcher = match state.pending_library_search_delivery.as_deref() {
         Some(LibrarySearchDeliveryResume::Standard { searcher, .. }) => Some(*searcher),
         Some(LibrarySearchDeliveryResume::Scoped { .. }) | None => None,
     };
@@ -194,6 +194,31 @@ pub(crate) fn link_search_look(
     );
 }
 
+/// Test-support count of flat link-store scans (`links_for_reader`, the one funnel behind both
+/// the live-link read and the trigger-bound pile read). Thread-local so parallel tests cannot
+/// charge one another; a test reads only its own thread's work.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinkStoreWork {
+    pub scans: usize,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static LINK_STORE_WORK: core::cell::Cell<LinkStoreWork> =
+        const { core::cell::Cell::new(LinkStoreWork { scans: 0 }) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn link_store_work() -> LinkStoreWork {
+    LINK_STORE_WORK.with(core::cell::Cell::get)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_link_store_work() {
+    LINK_STORE_WORK.with(|work| work.set(LinkStoreWork::default()));
+}
+
 /// CR 400.7 + CR 607.2a: `source_id`'s links that belong to the object as it
 /// now exists.
 pub(crate) fn live_links_for_source(
@@ -214,6 +239,12 @@ pub(crate) fn links_for_reader(
     source_id: ObjectId,
     reader: Option<u64>,
 ) -> impl Iterator<Item = &ExileLink> {
+    #[cfg(any(test, feature = "test-support"))]
+    LINK_STORE_WORK.with(|work| {
+        work.set(LinkStoreWork {
+            scans: work.get().scans + 1,
+        })
+    });
     let live = state.objects.get(&source_id).map(|obj| obj.incarnation);
     state.exile_links.iter().filter(move |link| {
         link.source_id == source_id
@@ -279,11 +310,55 @@ pub(crate) fn tracked_exile_of_acting_incarnation(
             .any(|snap| snap.exiled_id == exiled_id)
 }
 
+/// CR 400.7 + CR 607.2a: Capture the paired suppliers while this exact card
+/// occurrence is still in exile. Live links are pruned on departure. LKI
+/// snapshots also check the card's incarnation before contributing.
+pub(super) fn paired_suppliers_for_play(
+    state: &GameState,
+    object_id: ObjectId,
+    origin: Zone,
+) -> Vec<LinkedAbilitySource> {
+    if origin != Zone::Exile
+        || !state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| obj.zone == Zone::Exile && obj.is_represented_by_a_card())
+    {
+        return Vec::new();
+    }
+
+    let live = state
+        .exile_links
+        .iter()
+        .filter(|link| link.exiled_id == object_id)
+        .map(|link| link.supplier);
+    let mut departed: Vec<_> = state.linked_exile_lki.iter().collect();
+    departed.sort_by_key(|(source, _)| **source);
+    let snapshots = departed
+        .into_iter()
+        .flat_map(|(_, piles)| piles)
+        .flat_map(|pile| &pile.snapshot)
+        .filter(|entry| entry.exiled_id == object_id && entry.is_still_exiled(state))
+        .map(|entry| entry.supplier);
+
+    let mut suppliers = Vec::new();
+    for supplier in live.chain(snapshots).flatten() {
+        let ExileSupplier::Paired(pair) = supplier else {
+            continue;
+        };
+        if !suppliers.contains(&pair) {
+            suppliers.push(pair);
+        }
+    }
+    suppliers
+}
+
 /// CR 607.2a: `exiled_id` as an entry of a "cards exiled with" pile, or `None`
 /// when it is not in exile.
 pub(crate) fn exiled_card_snapshot(
     state: &GameState,
     exiled_id: ObjectId,
+    supplier: Option<ExileSupplier>,
 ) -> Option<LinkedExileSnapshot> {
     state
         .objects
@@ -296,6 +371,7 @@ pub(crate) fn exiled_card_snapshot(
             // split card records its combined mana value.
             mana_value: obj.effective_mana_value(),
             incarnation: obj.incarnation,
+            supplier,
         })
 }
 
@@ -404,6 +480,10 @@ pub(crate) fn push_with_kind_as(
 ) {
     let live = state.objects.get(&source_id).map(|obj| obj.incarnation);
     let departed_creator = creator.filter(|creator| live != Some(*creator));
+    // CR 607.5 + CR 607.2a: preserve the exile's provenance on the link and
+    // its snapshots so a reader can distinguish its own pair from foreign
+    // abilities, including known grants.
+    let supplier = resolving_exile_supplier(state, source_id);
     let recorded = match (&kind, departed_creator) {
         // CR 610.3 + CR 400.7: the incarnation that made an "until it leaves"
         // exile had already left the battlefield (a copy of its ability put
@@ -413,7 +493,7 @@ pub(crate) fn push_with_kind_as(
         (
             ExileLinkKind::TrackedBySource | ExileLinkKind::UntilSourceLeaves { .. },
             Some(creator),
-        ) => record_departed_linked_exile(state, exiled_id, source_id, creator),
+        ) => record_departed_linked_exile(state, exiled_id, source_id, creator, supplier),
         // The live object's own exile, or a kind that is never diverted: a
         // look link carries its creator (`push_look_link`); a craft material is
         // linked at cost time; a cast-cost link is made while the spell is the
@@ -430,7 +510,7 @@ pub(crate) fn push_with_kind_as(
             | ExileLinkKind::CraftMaterial
             | ExileLinkKind::CastCost,
             _,
-        ) => record_link(state, exiled_id, source_id, kind),
+        ) => record_link(state, exiled_id, source_id, kind, supplier),
     };
     if recorded {
         mirror_link_to_linked_emblems(state, exiled_id, source_id);
@@ -449,9 +529,10 @@ fn record_departed_linked_exile(
     exiled_id: ObjectId,
     source_id: ObjectId,
     creator: u64,
+    supplier: Option<ExileSupplier>,
 ) -> bool {
     // The exile was replaced: nothing was exiled with any incarnation.
-    let Some(snapshot) = exiled_card_snapshot(state, exiled_id) else {
+    let Some(snapshot) = exiled_card_snapshot(state, exiled_id, supplier) else {
         return false;
     };
     let entries = state.linked_exile_lki.entry(source_id).or_default();
@@ -489,6 +570,7 @@ fn record_link(
     exiled_id: ObjectId,
     source_id: ObjectId,
     kind: ExileLinkKind,
+    supplier: Option<ExileSupplier>,
 ) -> bool {
     if let Some(existing) = state
         .exile_links
@@ -506,6 +588,7 @@ fn record_link(
         exiled_id,
         source_id,
         kind,
+        supplier,
     });
     push_exiled_with_source_this_turn(state, exiled_id, source_id);
     true
@@ -526,14 +609,15 @@ pub(crate) fn linked_exile_incarnation(state: &GameState, source_id: ObjectId) -
         .or_else(|| state.objects.get(&source_id).map(|obj| obj.incarnation))
 }
 
-/// CR 607.1 + CR 607.2a + CR 607.5 + CR 113.7a: the pairing identity of the
-/// ability of `source_id` whose instruction is performing the exile being
-/// linked now — the incarnation that put it on the stack and the copiable
-/// set it is characteristic of. `None` when no activated or triggered ability
-/// of `source_id` is resolving (a replacement redirect, a state-based action,
-/// another object's effect, a spell), or when that ability is granted or its
-/// provenance is not attributable: such an exile pairs with no emblem.
-fn resolving_exile_supplier(state: &GameState, source_id: ObjectId) -> Option<LinkedAbilitySource> {
+/// CR 607.1 + CR 607.2a + CR 607.5 + CR 113.7a: attribution of a resolving
+/// ability of `source_id`. A characteristic ability carries the incarnation
+/// that put it on the stack and its copiable set; a granted ability is foreign
+/// to that pair, but its granting effect is unknown. `None` when no activated
+/// or triggered ability of `source_id` is resolving or its provenance is unknown.
+pub(crate) fn resolving_exile_supplier(
+    state: &GameState,
+    source_id: ObjectId,
+) -> Option<ExileSupplier> {
     let entry = state
         .resolving_stack_entry
         .as_ref()
@@ -545,16 +629,77 @@ fn resolving_exile_supplier(state: &GameState, source_id: ObjectId) -> Option<Li
         | StackEntryKind::KeywordAction { .. }
         | StackEntryKind::CombatDamage { .. } => return None,
     };
-    let AbilityProvenance::Characteristic(characteristic_set) =
-        ability.source_ability_provenance()?
-    else {
-        return None;
-    };
-    // CR 400.7 + CR 113.7a: the push-time capture names the object that put
-    // the ability on the stack even after it changed zones.
-    Some(LinkedAbilitySource {
-        creator: ability.source_ref(state)?,
-        characteristic_set,
+    match ability.source_ability_provenance()? {
+        // CR 400.7 + CR 113.7a: the push-time capture names the object that
+        // put the ability on the stack even after it changed zones.
+        AbilityProvenance::Characteristic(characteristic_set) => {
+            Some(ExileSupplier::Paired(LinkedAbilitySource {
+                creator: ability.source_ref(state)?,
+                characteristic_set,
+            }))
+        }
+        AbilityProvenance::Granted => Some(ExileSupplier::Granted),
+    }
+}
+
+/// CR 607.2a: A permission supplied by the object's characteristic activated
+/// or triggered exile instructions reads that incarnation and characteristic set.
+/// This identifies the printed set, so all its exile suppliers share the pair.
+/// CR 607.2b: a permission on an object whose pile comes from a replacement
+/// effect (Valgavoth, Terror Eater) is linked to that replacement instead. This
+/// reader returns `None` for it, which leaves it on the engine's existing
+/// source-wide lookup.
+pub(crate) fn characteristic_exile_permission_reader(
+    obj: &crate::game::GameObject,
+) -> Option<ExileSupplier> {
+    use crate::types::ability::{AbilityDefinition, AbilityKind, AbilityProvenance, Effect};
+    use crate::types::ability_visit::{visit_ability_def_scoped, ResolutionScope};
+    use crate::types::identifiers::ObjectIncarnationRef;
+    use std::ops::ControlFlow;
+
+    fn exiles(ability: &AbilityDefinition) -> bool {
+        visit_ability_def_scoped(ability, ResolutionScope::OwnResolutionOnly, &mut |effect| {
+            match effect {
+                Effect::ChangeZone {
+                    destination: Zone::Exile,
+                    ..
+                }
+                | Effect::ChangeZoneAll {
+                    destination: Zone::Exile,
+                    ..
+                }
+                | Effect::ExileTop { .. } => ControlFlow::Break(()),
+                _ => ControlFlow::Continue(()),
+            }
+        })
+        .is_break()
+    }
+
+    // CR 607.5 + CR 707.2: read the live abilities of the current copiable
+    // set (a copy's are the copied ones); layer-6 grants (CR 613.1f) never
+    // supply this reader.
+    let characteristic = AbilityProvenance::Characteristic(obj.characteristic_set());
+    let has_supplier = obj
+        .abilities
+        .iter()
+        .enumerate()
+        .filter(|(index, ability)| {
+            ability.kind == AbilityKind::Activated
+                && obj.activated_ability_provenance(*index) == characteristic
+        })
+        .map(|(_, ability)| ability)
+        .chain(
+            obj.trigger_definitions
+                .iter_all()
+                .filter(|entry| entry.occurrence.provenance() == Some(characteristic))
+                .filter_map(|entry| entry.definition.execute.as_deref()),
+        )
+        .any(exiles);
+    has_supplier.then(|| {
+        ExileSupplier::Paired(LinkedAbilitySource {
+            creator: ObjectIncarnationRef::of(obj.id, obj.incarnation),
+            characteristic_set: obj.characteristic_set(),
+        })
     })
 }
 
@@ -569,7 +714,7 @@ fn resolving_exile_supplier(state: &GameState, source_id: ObjectId) -> Option<Li
 /// 607.5; CR 607.2a); a replacement-effect supplier (CR 607.2b) is not
 /// attributed and fails closed — no card pairs one with an emblem.
 fn mirror_link_to_linked_emblems(state: &mut GameState, exiled_id: ObjectId, source_id: ObjectId) {
-    let Some(supplier) = resolving_exile_supplier(state, source_id) else {
+    let Some(ExileSupplier::Paired(supplier)) = resolving_exile_supplier(state, source_id) else {
         return;
     };
     let emblems: Vec<ObjectId> = state
@@ -586,7 +731,13 @@ fn mirror_link_to_linked_emblems(state: &mut GameState, exiled_id: ObjectId, sou
         .collect();
     for emblem_id in emblems {
         // `record_link`, not `push_with_kind`: a mirror link never mirrors again.
-        record_link(state, exiled_id, emblem_id, ExileLinkKind::TrackedBySource);
+        record_link(
+            state,
+            exiled_id,
+            emblem_id,
+            ExileLinkKind::TrackedBySource,
+            None,
+        );
     }
 }
 
@@ -938,6 +1089,8 @@ mod tests {
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
+                single_use_group: None,
+                alt_ability_cost: None,
             },
         );
         let play_grant = exiled(
@@ -990,6 +1143,8 @@ mod tests {
                 enters_with_modifications: Default::default(),
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
+                single_use_group: None,
+                alt_ability_cost: None,
             },
         );
 
@@ -1266,6 +1421,7 @@ mod tests {
     fn plain_exile_effect_has_no_linked_exile_consumer() {
         let ability = ResolvedAbility::new(
             Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
                 library_shuffle: Default::default(),
                 origin: Some(Zone::Graveyard),
                 destination: Zone::Exile,
@@ -1302,7 +1458,7 @@ mod tests {
                 alt_ability_cost: None,
                 constraint: None,
                 duration: None,
-                driver: crate::types::ability::CastFromZoneDriver::LingeringPermission,
+                driver: crate::types::ability::CastFromZoneDriver::PER_OBJECT_LINGERING,
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
@@ -1319,9 +1475,12 @@ mod tests {
     fn player_scope_counts_as_linked_exile_consumer() {
         let mut ability = ResolvedAbility::new(
             Effect::Token {
+                enters_blocking: None,
                 name: "Illusion".to_string(),
                 power: crate::types::ability::PtValue::Quantity(QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource {
+                        card_types: Vec::new(),
+                    },
                 }),
                 toughness: crate::types::ability::PtValue::Quantity(QuantityExpr::Fixed {
                     value: 1,
@@ -1339,6 +1498,7 @@ mod tests {
                 supertypes: vec![],
                 static_abilities: vec![],
                 enter_with_counters: vec![],
+                additional_members: Vec::new(),
             },
             vec![],
             ObjectId(1),
@@ -1787,6 +1947,7 @@ mod tests {
         obj.abilities = std::sync::Arc::new(vec![AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
                 library_shuffle: Default::default(),
                 origin: Some(Zone::Exile),
                 destination: Zone::Battlefield,
@@ -2002,6 +2163,15 @@ mod tests {
             .any(|link| link.exiled_id == exiled && link.source_id == source)
     }
 
+    /// The live link for the pair, when `has_link` answered `true`.
+    fn link_of(state: &GameState, exiled: ObjectId, source: ObjectId) -> &ExileLink {
+        state
+            .exile_links
+            .iter()
+            .find(|link| link.exiled_id == exiled && link.source_id == source)
+            .expect("a live link for the pair")
+    }
+
     /// CR 607.1d + CR 607.2a: a card exiled by a characteristic activated
     /// ability of the creator is mirrored to the creator's consumer emblem when
     /// the incarnation and the copiable set match.
@@ -2030,7 +2200,10 @@ mod tests {
         });
         let card = exile_card(&mut state);
         push_tracked_by_source(&mut state, card, source);
-        assert!(has_link(&state, card, source), "reach: the source link");
+        assert!(matches!(
+            link_of(&state, card, source).supplier,
+            Some(ExileSupplier::Granted)
+        ));
         assert!(!has_link(&state, card, emblem), "granted supplier");
     }
 
@@ -2215,28 +2388,98 @@ mod tests {
         let (mut state, source, _) = mirror_fixture(true, 0, CharacteristicSetRef::Own);
         resolving_characteristic(&mut state, source, CharacteristicSetRef::Own);
         state.objects.get_mut(&source).unwrap().incarnation = 5;
-        assert_eq!(
+        assert!(matches!(
             resolving_exile_supplier(&state, source),
-            Some(LinkedAbilitySource {
-                creator: ObjectIncarnationRef::of(source, 4),
+            Some(ExileSupplier::Paired(LinkedAbilitySource {
+                creator,
                 characteristic_set: CharacteristicSetRef::Own,
-            })
-        );
+            })) if creator == ObjectIncarnationRef::of(source, 4)
+        ));
         resolving_as(&mut state, source, ResolvingKind::Activated, |ability| {
             ability.source_incarnation = None;
             ability.set_source_ability_provenance_recursive(Some(
                 AbilityProvenance::Characteristic(CharacteristicSetRef::Own),
             ));
         });
-        assert_eq!(
+        assert!(matches!(
             resolving_exile_supplier(&state, source),
-            Some(LinkedAbilitySource {
-                creator: ObjectIncarnationRef::of(source, 5),
+            Some(ExileSupplier::Paired(LinkedAbilitySource {
+                creator,
                 characteristic_set: CharacteristicSetRef::Own,
-            })
-        );
+            })) if creator == ObjectIncarnationRef::of(source, 5)
+        ));
         state.resolving_stack_entry = None;
-        assert_eq!(resolving_exile_supplier(&state, source), None);
+        assert!(resolving_exile_supplier(&state, source).is_none());
+    }
+
+    #[test]
+    fn resolving_exile_supplier_distinguishes_granted_ability_from_unattributed_exile() {
+        let (mut state, source, _) = mirror_fixture(true, 0, CharacteristicSetRef::Own);
+        resolving_as(&mut state, source, ResolvingKind::Activated, |ability| {
+            ability.set_source_ability_provenance_recursive(Some(AbilityProvenance::Granted));
+        });
+        assert!(matches!(
+            resolving_exile_supplier(&state, source),
+            Some(ExileSupplier::Granted)
+        ));
+
+        resolving_as(&mut state, source, ResolvingKind::Activated, |_| {});
+        assert!(resolving_exile_supplier(&state, source).is_none());
+
+        resolving_as(&mut state, source, ResolvingKind::Spell, |ability| {
+            ability.set_source_ability_provenance_recursive(Some(AbilityProvenance::Granted));
+        });
+        assert!(resolving_exile_supplier(&state, source).is_none());
+    }
+
+    #[test]
+    fn exile_link_and_snapshot_round_trip_supplier_provenance() {
+        let (mut state, source, _) = mirror_fixture(true, 0, CharacteristicSetRef::Own);
+        let card = exile_card(&mut state);
+        let pair = LinkedAbilitySource {
+            creator: ObjectIncarnationRef::of(source, 4),
+            characteristic_set: CharacteristicSetRef::Own,
+        };
+        for (supplier, wire) in [
+            (None, None),
+            (
+                Some(ExileSupplier::Granted),
+                Some(serde_json::json!({ "type": "Granted" })),
+            ),
+            (
+                Some(ExileSupplier::Paired(pair)),
+                Some(serde_json::json!({ "type": "Paired", "data": pair })),
+            ),
+        ] {
+            let link = ExileLink {
+                exiled_id: card,
+                source_id: source,
+                kind: ExileLinkKind::TrackedBySource,
+                supplier,
+            };
+            let snapshot = exiled_card_snapshot(&state, card, supplier).unwrap();
+            let link_json = serde_json::to_value(&link).unwrap();
+            let snapshot_json = serde_json::to_value(&snapshot).unwrap();
+            assert_eq!(link_json.get("supplier"), wire.as_ref());
+            assert_eq!(snapshot_json.get("supplier"), wire.as_ref());
+
+            // Compare the decoded field explicitly: state equality ignores it.
+            // The None row has no field in its input, like a legacy save.
+            let link: ExileLink = serde_json::from_value(link_json).unwrap();
+            let snapshot: LinkedExileSnapshot = serde_json::from_value(snapshot_json).unwrap();
+            for decoded in [link.supplier, snapshot.supplier] {
+                match supplier {
+                    None => assert!(decoded.is_none()),
+                    Some(ExileSupplier::Granted) => {
+                        assert!(matches!(decoded, Some(ExileSupplier::Granted)));
+                    }
+                    Some(ExileSupplier::Paired(pair)) => assert!(matches!(
+                        decoded,
+                        Some(ExileSupplier::Paired(decoded_pair)) if decoded_pair == pair
+                    )),
+                }
+            }
+        }
     }
 
     // ── CR 113.7a write attribution ─────────────────────────────────────
@@ -2265,7 +2508,7 @@ mod tests {
     }
 
     fn snapshot_of(state: &GameState, card: ObjectId) -> LinkedExileSnapshot {
-        exiled_card_snapshot(state, card).expect("the card is in exile")
+        exiled_card_snapshot(state, card, None).expect("the card is in exile")
     }
 
     /// CR 400.7 + CR 113.7a + CR 607.2a: a tracked exile made by an ability of
@@ -2347,6 +2590,71 @@ mod tests {
         push_tracked_by_source(&mut state, card, source);
         assert!(!has_link(&state, card, source));
         assert!(!state.linked_exile_lki.contains_key(&source));
+    }
+
+    /// CR 400.7 + CR 113.7a + CR 607.2a + CR 607.5: the supplier stamped on a
+    /// tracked exile names the ability pair that made it — the push-time
+    /// capture of the departed incarnation for an LKI snapshot, the live
+    /// object's incarnation for a link, and nothing when no ability of the
+    /// source is resolving. `PartialEq` on both `LinkedExileSnapshot` and
+    /// `ExileLink` ignores `supplier`, so each scenario asserts the field
+    /// itself: a `None` stamped anywhere would fail it.
+    #[test]
+    fn a_departed_incarnations_exile_records_the_exiling_pair_on_its_lki_snapshot() {
+        // Stamped 4 with characteristic provenance, live 6: the departed
+        // incarnation's snapshot carries the resolving pair.
+        let (mut state, source) = departed_creator_fixture();
+        resolving_characteristic(&mut state, source, CharacteristicSetRef::Own);
+        let Some(expected @ ExileSupplier::Paired(_)) = resolving_exile_supplier(&state, source)
+        else {
+            panic!("the resolving ability has a characteristic pair");
+        };
+        let card = exile_card(&mut state);
+        push_tracked_by_source(&mut state, card, source);
+        assert!(
+            !has_link(&state, card, source),
+            "the departed incarnation owns the exile"
+        );
+        let entries = &state.linked_exile_lki[&source];
+        assert_eq!(entries.len(), 1, "one LKI entry");
+        assert_eq!(entries[0].snapshot.len(), 1, "the card once");
+        assert!(entries[0].snapshot[0]
+            .supplier
+            .is_some_and(|supplier| supplier.pairs_with(expected)));
+
+        // Stamped 6 (the live object), same provenance: the live link carries
+        // the live object's pair.
+        let (mut state, source) = departed_creator_fixture();
+        resolving_as(&mut state, source, ResolvingKind::Activated, |ability| {
+            ability.source_incarnation = Some(6);
+            ability.set_source_ability_provenance_recursive(Some(
+                AbilityProvenance::Characteristic(CharacteristicSetRef::Own),
+            ));
+        });
+        let card = exile_card(&mut state);
+        push_tracked_by_source(&mut state, card, source);
+        assert!(
+            has_link(&state, card, source),
+            "the live object's own exile"
+        );
+        assert!(matches!(
+            link_of(&state, card, source).supplier,
+            Some(ExileSupplier::Paired(LinkedAbilitySource {
+                creator,
+                characteristic_set: CharacteristicSetRef::Own,
+            })) if creator == ObjectIncarnationRef::of(source, 6)
+        ));
+
+        // No resolving ability: an unattributed exile still links, with no pair.
+        let (mut state, source) = departed_creator_fixture();
+        state.resolving_stack_entry = None;
+        let card = exile_card(&mut state);
+        push_tracked_by_source(&mut state, card, source);
+        assert!(
+            has_link(&state, card, source),
+            "an exile with no resolving ability still links"
+        );
+        assert!(link_of(&state, card, source).supplier.is_none());
     }
 
     /// CR 400.7 + CR 607.2a: a card the departed incarnation exiles, which then
@@ -2477,6 +2785,7 @@ mod tests {
             exiled_id: live_card,
             source_id: source,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
         state.linked_exile_lki.insert(
             source,
@@ -2559,6 +2868,7 @@ mod tests {
                 exiled_id,
                 source_id: source,
                 kind,
+                supplier: None,
             });
         }
         let read = |reader| kinds_of(links_for_reader(&state, source, Some(reader)));

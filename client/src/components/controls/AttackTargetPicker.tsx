@@ -1,18 +1,21 @@
 import type { TFunction } from "i18next";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { Trans, useTranslation } from "react-i18next";
 
 import type { AttackTarget, GameObject, ObjectId } from "../../adapter/types.ts";
+import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { formatLifeReadout, lifeReadout } from "../../hooks/useDisplayedLife.ts";
+import { hordeLibraryCount, seatHasNoLifeTotal } from "../../hooks/useHordeClock.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { formatCounterType } from "../../viewmodel/cardProps.ts";
+import { isTeammateSeat } from "../../viewmodel/gameStateView.ts";
 import {
   type AttackerStack,
   attackTargetKey,
@@ -24,6 +27,7 @@ import {
 import { gameButtonClass } from "../ui/buttonStyles.ts";
 import { PeekTab } from "../modal/DialogShell.tsx";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
+import type { TooltipTouch } from "../ui/GameplayTooltip.tsx";
 
 /** Internal assignment map: every attacker maps to its chosen target, or `null`
  *  while it sits in the Unassigned bucket. */
@@ -89,6 +93,7 @@ export function AttackTargetPicker({
   );
   const [expandedStack, setExpandedStack] = useState<string | null>(null);
   const shouldReduceMotion = useReducedMotion();
+  const titleId = useId();
 
   const gameState = useGameStore((s) => s.gameState);
   const playerNames = useMultiplayerStore((s) => s.playerNames);
@@ -96,7 +101,6 @@ export function AttackTargetPicker({
   const myId = usePlayerId();
   const hoverProps = useInspectHoverProps();
   const seatOrder = gameState?.seat_order;
-  const teamBased = gameState?.format_config?.team_based ?? false;
 
   const sortTargets = useCallback(
     (targets: AttackTarget[]): AttackTarget[] => {
@@ -179,12 +183,24 @@ export function AttackTargetPicker({
 
   function getTargetLabel(target: AttackTarget, showProjectedLife = false): string {
     if (target.type === "Player") {
-      const readout = lifeReadout(gameState, target.data);
       const name = target.data === myId
         ? t("attackTargetPicker.you")
-        : teamBased && Math.floor(target.data / 2) === Math.floor(myId / 2)
+        : isTeammateSeat(gameState, myId, target.data)
           ? t("attackTargetPicker.ally")
           : playerNames.get(target.data) ?? `Opp ${target.data + 1}`;
+      // A seat with no life total (the Horde) gets its current deck count and
+      // NO mill projection: damage mills instead of reducing life, and mill
+      // replacements (Bruvac doubles) apply in the engine pipeline after the
+      // pre-replacement preview this draft reads — so any client-side `N → M`
+      // or Lethal call can contradict the engine result. The per-target
+      // attacker/damage totals below still show (engine-previewed damage).
+      if (seatHasNoLifeTotal(gameState, target.data)) {
+        return t("attackTargetPicker.hordeTarget", {
+          name,
+          library: hordeLibraryCount(gameState, target.data),
+        });
+      }
+      const readout = lifeReadout(gameState, target.data);
       if (readout.magnitude === "Unbounded") {
         return t("attackTargetPicker.playerTarget", { name, life: formatLifeReadout(readout) });
       }
@@ -361,16 +377,20 @@ export function AttackTargetPicker({
             wrapper's right edge OUTSIDE the card. The card clips its own overflow
             (overflow-hidden), so the tab's ~12px `translate-x-1/3` overhang no
             longer forces a stray horizontal scrollbar the way it did when the tab
-            lived inside the scroll container. Mirrors DialogShell. `w-full` +
-            `max-w-*` lets the card shrink to fit narrow phones instead of forcing
-            a fixed 420px that would overflow. */}
+            lived inside the scroll container. Mirrors DialogShell, including
+            being the dialog boundary, so useKeyboardShortcuts leaves Enter/Space
+            to the card's controls and the PeekTab. `w-full` + `max-w-*` lets the
+            card shrink to fit narrow phones instead of forcing a fixed 420px
+            that would overflow. */}
         <div
           className={`relative w-full ${mode === "all" ? "max-w-[420px]" : "max-w-[760px]"}`}
+          role="dialog"
+          aria-labelledby={titleId}
         >
           <div className="flex max-h-[85vh] flex-col overflow-hidden rounded-xl border border-gray-600 bg-gray-900/95 shadow-2xl backdrop-blur-sm">
             {/* Header — pinned, never scrolls */}
             <div className={`shrink-0 pt-5 ${sidePadding}`}>
-              <h3 className="mb-4 text-center text-lg font-bold text-gray-100">
+              <h3 id={titleId} className="mb-4 text-center text-lg font-bold text-gray-100">
                 {t("attackTargetPicker.heading")}
               </h3>
 
@@ -533,7 +553,8 @@ export function AttackTargetPicker({
                             <tr key={stack.key} className="border-t border-white/5">
                               <td className="sticky left-0 z-10 bg-gray-900 px-2 py-1.5">
                                 <div className="flex items-center gap-2">
-                                  <StackLabel stack={stack} t={t} hoverProps={hoverProps} />
+                                  {/* A table cell, so a tap on a counter shows its explanation. */}
+                                  <StackLabel stack={stack} t={t} hoverProps={hoverProps} counterTouch="toggle" />
                                   <button
                                     type="button"
                                     onClick={() => spreadStack(stack)}
@@ -604,7 +625,8 @@ export function AttackTargetPicker({
                             aria-expanded={expanded}
                             className="flex w-full items-center gap-2 px-2 py-2.5 text-left hover:bg-white/5"
                           >
-                            <StackLabel stack={stack} t={t} hoverProps={hoverProps} />
+                            {/* Inside the expand button, so a tap expands the stack. */}
+                            <StackLabel stack={stack} t={t} hoverProps={hoverProps} counterTouch="ignore" />
                             <span
                               className={`ml-auto shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
                                 unassigned > 0 ? "bg-amber-900/70 text-amber-100" : "bg-emerald-900/70 text-emerald-100"
@@ -720,6 +742,7 @@ function RestoreTab({ onClick }: { onClick: () => void }) {
     <motion.button
       type="button"
       onClick={onClick}
+      onKeyDown={keepActivationKeysLocal}
       aria-label={t("attackTargetPicker.restoreDialog")}
       title={t("attackTargetPicker.restoreDialogTitle")}
       initial={{ opacity: 0, scale: 0.9 }}
@@ -859,10 +882,13 @@ interface StackLabelProps {
   stack: AttackerStack;
   t: TFunction<"game">;
   hoverProps: ReturnType<typeof useInspectHoverProps>;
+  /** What a touch tap on a counter does: the caller knows whether the label
+   *  sits in a control whose tap acts (see `GameplayTooltip`). */
+  counterTouch: TooltipTouch;
 }
 
 /** Stack name + count badge + P/T + counter chips, with inspect-on-hover. */
-function StackLabel({ stack, t, hoverProps }: StackLabelProps) {
+function StackLabel({ stack, t, hoverProps, counterTouch }: StackLabelProps) {
   const ptLabel = objectPtLabel(stack.representative ?? undefined);
   // CR 122.1 + CR 306.5c: the engine's counter-display projection is the single authority —
   // it already dropped zero FINITE rows, split the loyalty total out, and ordered the pills. Keyed on
@@ -896,7 +922,7 @@ function StackLabel({ stack, t, hoverProps }: StackLabelProps) {
             // unboundedly — render ∞ instead of the (still-finite) real count.
             const unbounded = isUnbounded(row);
             return (
-              <CounterTooltip key={type} type={type} count={row.count} isUnbounded={unbounded}>
+              <CounterTooltip key={type} type={type} count={row.count} isUnbounded={unbounded} touch={counterTouch}>
                 <span className="rounded bg-sky-900/80 px-1 text-[10px] font-semibold text-sky-100">
                   {formatCounterType(type)} {unbounded ? "∞" : `x${row.count}`}
                 </span>
