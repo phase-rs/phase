@@ -16937,14 +16937,18 @@ mod tests {
             enter_as_copy: None,
         };
 
-        let (scratch, origin, _) =
-            BattlefieldEntrantProjection::place(&state, bolt, &staging(Some(&profile)))
-                .expect("a face-down instant card is placed");
+        let (scratch, origin, _) = BattlefieldEntrantProjection::place(
+            Cow::Borrowed(&state),
+            bolt,
+            &staging(Some(&profile)),
+        )
+        .expect("a face-down instant card is placed");
         assert_eq!(origin, Zone::Graveyard);
         assert_eq!(scratch.objects[&bolt].zone, Zone::Battlefield);
         assert!(scratch.objects[&bolt].face_down);
         assert!(
-            BattlefieldEntrantProjection::place(&state, bolt, &staging(None)).is_none(),
+            BattlefieldEntrantProjection::place(Cow::Borrowed(&state), bolt, &staging(None))
+                .is_none(),
             "sibling: face up, an instant card can't enter the battlefield (CR 400.4a)"
         );
 
