@@ -1640,6 +1640,15 @@ fn legacy_frozen_counts_survive_current_resaves_and_retire_at_delivery() {
             cards: hand.clone(),
         };
         assert!(decode(wire(&fresh)).is_err());
+        if teammate {
+            // Round 3 F3: the old build saved only the representative's prompt, so
+            // the teammate's discard cannot be recovered from the later board.
+            let Err(error) = decode(legacy_prepick(runner.state(), P0, &hand, 8)) else {
+                panic!("an old team prompt with a teammate discard must be refused");
+            };
+            assert!(error.contains("teammate's cleanup discard cannot be recovered"));
+            continue;
+        }
         let mut state = decode(legacy_prepick(runner.state(), P0, &hand, 8)).unwrap();
         assert_eq!(
             state
@@ -2252,21 +2261,16 @@ fn nonterminal_archenemy_departure_prunes_only_the_departed_collection_authority
             let turn = runner.state().turn_number;
             pass_cycle(runner.state_mut(), &HEROES);
             choose_head(runner.state_mut(), P1, &[P1, P2, P3], P1);
-            let mut state = if legacy {
-                decode(legacy_prepick(runner.state(), P1, &hands[0], 8)).unwrap()
-            } else {
-                checked(runner.state())
-            };
             if legacy {
-                assert_eq!(
-                    state
-                        .pending_cleanup_discards
-                        .as_ref()
-                        .unwrap()
-                        .legacy_offered,
-                    Some((P1, 8))
-                );
+                // Round 3 F3: heroes P2 and P3 hold excess hands the old prompt never
+                // recorded, so their discards cannot be recovered from the saved board.
+                let Err(error) = decode(legacy_prepick(runner.state(), P1, &hands[0], 8)) else {
+                    panic!("an old team prompt with teammate discards must be refused");
+                };
+                assert!(error.contains("teammate's cleanup discard cannot be recovered"));
+                continue;
             }
+            let mut state = checked(runner.state());
             if picked {
                 discard(&mut state, P1, &hands[0][..if legacy { 8 } else { 6 }]);
                 assert_eq!(state.players[1].hand.len(), 8);
@@ -3539,6 +3543,192 @@ fn old_save_refusal_names_the_hand_size_emblem_not_an_unrelated_older_one() {
         !error.contains(&format!("emblem {unrelated:?} with")),
         "must not name the unrelated emblem: {error}"
     );
+}
+
+#[test]
+fn a_player_at_zero_life_stays_in_the_game_until_the_cleanup_discard_is_done() {
+    // Yurlok of Scorch Thrash: "A player losing unspent mana causes that player to lose that
+    // much life.\n{1}, {T}: Each player adds {B}{R}{G}." Temple Bell: "{T}: Each player draws
+    // a card." Waylay: "Create three 2/2 white Knight creature tokens. Exile them at the
+    // beginning of the next cleanup step." CR 514.1 + CR 514.2 + CR 104.3b: the cleanup
+    // discard comes before the state-based actions of the repeated cleanup, so P1 (at 3
+    // life, losing 3 to the mana drain) is still in the game at P0's discard prompt.
+    // Fails on the previous code: the player-loss check ended the game at the prompt.
+    let db = crate::support::shared_card_db().unwrap();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::End);
+    sc.with_life(P1, 3);
+    let waylay = sc.add_real_card(P0, "Waylay", Zone::Hand, db);
+    for _ in 0..4 {
+        sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let yurlok = sc.add_real_card(P0, "Yurlok of Scorch Thrash", Zone::Battlefield, db);
+    let bell = sc.add_real_card(P0, "Temple Bell", Zone::Battlefield, db);
+    let hand = islands(&mut sc, P0, 7);
+    sc.with_library_top(P0, &["Island"; 4]);
+    sc.with_library_top(P1, &["Island"; 4]);
+    let mut runner = full_control(sc.build());
+    for _ in 0..3 {
+        tap_plains(&mut runner);
+    }
+    runner.cast(waylay).resolve();
+    pass_cycle(runner.state_mut(), &[P0, P1]);
+    assert_eq!(runner.state().phase, Phase::Cleanup);
+    runner.advance_until_stack_empty();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: bell,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .unwrap();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().players[0].hand.len(), 8);
+    tap_plains(&mut runner);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: yurlok,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .unwrap();
+    pass_cycle(runner.state_mut(), &[P0, P1]);
+    let state = runner.state();
+    assert_eq!(state.players[1].life, 0);
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::DiscardToHandSize {
+                player: P0,
+                count: 1,
+                ..
+            }
+        ),
+        "the discard is offered before the loss: {:?}",
+        state.waiting_for
+    );
+    assert!(!state.players[1].is_eliminated);
+    // Conceding still works at the prompt.
+    let mut conceded = state.clone();
+    apply(&mut conceded, P0, GameAction::Concede { player_id: P0 }).unwrap();
+    assert!(matches!(conceded.waiting_for, WaitingFor::GameOver { .. }));
+    let mut state = state.clone();
+    let hand_now: Vec<_> = state.players[0].hand.iter().copied().collect();
+    assert!(hand_now.iter().any(|id| hand.contains(id)));
+    discard(&mut state, P0, &hand_now[..1]);
+    assert!(
+        matches!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) }),
+        "the game ends only after the discard: {:?}",
+        state.waiting_for
+    );
+}
+
+#[test]
+fn old_save_with_the_competing_hand_size_card_phased_out_is_refused() {
+    // Teferi's Protection phased Null Profusion out (CR 702.26d: it phases back in
+    // with its old timestamp, which beats the emblem's 0). Fails on the previous
+    // code: a phased-out permanent was not seen and the save was accepted.
+    let (mut runner, _emblem) = profusion_then_sea_gate_with_tower(false, false);
+    let profusion = *runner
+        .state()
+        .battlefield
+        .iter()
+        .find(|id| runner.state().objects[id].name == "Null Profusion")
+        .expect("Null Profusion is on the battlefield");
+    let mut events = Vec::new();
+    engine::game::phasing::phase_out_object(
+        runner.state_mut(),
+        profusion,
+        engine::game::game_object::PhaseOutCause::Directly,
+        &mut events,
+    );
+    assert!(runner.state().objects[&profusion].is_phased_out());
+    let Err(error) = decode(wire(runner.state())) else {
+        panic!("the phased-out competing source must still make the old save ambiguous");
+    };
+    assert!(
+        error.contains("relative hand-size order cannot be known"),
+        "{error}"
+    );
+}
+
+#[test]
+fn old_team_prompt_whose_teammate_discard_cannot_be_recovered_is_refused() {
+    // Thought Nibbler: "Your maximum hand size is reduced by two." The old build
+    // saved only the representative's prompt, after until-end-of-turn effects had
+    // ended; the teammate's discard computed on that later board (here P1 holds
+    // seven cards under a Nibbler that the saved board has back) may never have
+    // been owed. Fails on the previous code: the save restored and asked P1 to
+    // discard two.
+    let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    sc.at_phase(Phase::End);
+    sc.add_creature_from_oracle(P1, "Thought Nibbler", 1, 1, NIBBLER);
+    let hand = islands(&mut sc, P0, 8);
+    islands(&mut sc, P1, 7);
+    let mut runner = full_control(sc.build());
+    pass_cycle(runner.state_mut(), &SEATS);
+    choose_head(runner.state_mut(), P0, &[P0, P1], P0);
+    check_discard(runner.state(), P0, &hand, 1);
+    let Err(error) = decode(legacy_prepick(runner.state(), P0, &hand, 1)) else {
+        panic!("an unrecoverable teammate discard must refuse the old team save");
+    };
+    assert!(
+        error.contains("teammate's cleanup discard cannot be recovered"),
+        "{error}"
+    );
+}
+
+#[test]
+fn simultaneous_entry_keeps_no_maximum_whichever_hand_size_card_the_engine_moves_first() {
+    // Spellbook: "You have no maximum hand size." Open the Vaults: "Return all artifact
+    // and enchantment cards from all graveyards to the battlefield under their owners'
+    // control." CR 613.7m: the entry order of simultaneous permanents is the player's
+    // choice, which the engine does not offer, so an invented order must not force a
+    // discard to Null Profusion's two. Fails on the previous code when Null Profusion
+    // is moved last.
+    let db = crate::support::shared_card_db().unwrap();
+    for profusion_first in [false, true] {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PostCombatMain);
+        if profusion_first {
+            sc.add_artifact_to_graveyard(P0, "Null Profusion")
+                .as_enchantment()
+                .from_oracle_text(PROFUSION);
+            sc.add_real_card(P0, "Spellbook", Zone::Graveyard, db);
+        } else {
+            sc.add_real_card(P0, "Spellbook", Zone::Graveyard, db);
+            sc.add_artifact_to_graveyard(P0, "Null Profusion")
+                .as_enchantment()
+                .from_oracle_text(PROFUSION);
+        }
+        let vaults = sc.add_real_card(P0, "Open the Vaults", Zone::Hand, db);
+        for _ in 0..6 {
+            sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+        }
+        islands(&mut sc, P0, 4);
+        sc.with_library_top(P0, &["Island"; 8]);
+        sc.with_library_top(P1, &["Island"; 4]);
+        let mut runner = full_control(sc.build());
+        for _ in 0..6 {
+            tap_plains(&mut runner);
+        }
+        runner.cast(vaults).resolve();
+        let on_battlefield = |name: &str| {
+            runner
+                .state()
+                .battlefield
+                .iter()
+                .any(|id| runner.state().objects[id].name == name)
+        };
+        assert!(on_battlefield("Spellbook") && on_battlefield("Null Profusion"));
+        let mut state = runner.state().clone();
+        let count = state.players[0].hand.len();
+        assert!(count > 2);
+        pass_cycle(&mut state, &[P0, P1]);
+        pass_cycle(&mut state, &[P0, P1]);
+        assert_eq!(state.players[0].hand.len(), count);
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+    }
 }
 
 #[test]

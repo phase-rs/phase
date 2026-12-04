@@ -3728,10 +3728,19 @@ pub(crate) fn restore_legacy_cleanup_choices(state: &mut GameState) -> Result<()
     if player != state.active_player {
         return Err("legacy cleanup offer does not name the active representative".into());
     }
-    let mut choices: VecDeque<_> = cleanup_discard_requirements(state)
-        .filter(|(seat, _)| *seat != player)
-        .collect();
-    choices.push_front((player, count));
+    // CR 514.1 + CR 613.7a: the old build saved one prompt for the team's
+    // representative, after "until end of turn" effects had ended and before the
+    // layers are rebuilt. A teammate's maximum recomputed here can therefore be
+    // wrong (control that had not yet ended, grants whose timestamps are not yet
+    // rebuilt) and force a discard the player never owed. Their discard cannot
+    // be recovered, so refuse the save rather than invent it.
+    if cleanup_discard_requirements(state).any(|(seat, _)| seat != player) {
+        return Err(
+            "old save: a teammate's cleanup discard cannot be recovered from the saved board"
+                .into(),
+        );
+    }
+    let choices: VecDeque<_> = VecDeque::from([(player, count)]);
     state.pending_cleanup_discards = Some(Box::new(PendingCleanupDiscards {
         requirements: choices.iter().copied().collect(),
         choices,
@@ -3758,15 +3767,29 @@ pub(crate) fn validate_cleanup_prompt(state: &GameState) -> Result<(), String> {
     }
 }
 
-pub(crate) fn validate_cleanup_ownership(state: &GameState) -> Result<(), String> {
-    let staged = state.resolution_stack.staged_batch_owners().any(|owner| {
+/// CR 514.1: a cleanup discard's delivery is staged in a batch.
+fn staged_cleanup_delivery(state: &GameState) -> bool {
+    state.resolution_stack.staged_batch_owners().any(|owner| {
         owner.staged.as_ref().is_some_and(|batch| {
             batch.members.iter().any(|member| {
                 member.request.cause
                     == crate::types::game_state::PendingBatchZoneChangeCause::CleanupDiscard
             })
         })
-    });
+    })
+}
+
+/// CR 514.1 + CR 514.2 + CR 104.3b: whether the cleanup step's discard is being
+/// chosen or delivered, before any state-based action of the step.
+pub(crate) fn cleanup_discard_in_progress(state: &GameState) -> bool {
+    matches!(state.phase, Phase::Cleanup)
+        && (state.pending_cleanup_discards.is_some()
+            || matches!(state.waiting_for, WaitingFor::DiscardToHandSize { .. })
+            || staged_cleanup_delivery(state))
+}
+
+pub(crate) fn validate_cleanup_ownership(state: &GameState) -> Result<(), String> {
+    let staged = staged_cleanup_delivery(state);
     if let Some(batch) = &state.pending_cleanup_discards {
         validate_cleanup_selection(state, batch)?;
         if staged
@@ -4629,48 +4652,87 @@ fn hand_size_definitions(
 }
 
 /// CR 613.11: an old emblem's zero timestamp cannot order competing hand-size
-/// effects. A hand-size emblem with timestamp 0 shares a player with a
-/// competing hand-size effect, and at least one of the two sets a specific
-/// maximum, so the lost chronology can change the result (now, or later when
-/// a third source such as Reliquary Tower leaves). Refuse that save whatever
-/// else is in play. An emblem alone, or beside only "no maximum" and
+/// effects. A hand-size emblem with timestamp 0 beside any other permanent
+/// carrying a hand-size effect, where at least one of the pair sets a specific
+/// maximum, is refused whatever else is in play. The competitor is counted
+/// even when it does not function now: phased out (CR 702.26d, it phases back
+/// in with its old timestamp), under another player's control, or behind a
+/// condition that is false. An emblem alone, or beside only "no maximum" and
 /// adjustment effects, is order-independent and restores. No wire version or
 /// field can recover chronology the old writer omitted.
 pub(crate) fn validate_legacy_hand_size_order(
     state: &GameState,
 ) -> Result<(), crate::types::game_state::PersistedRestoreError> {
-    let sets_specific_maximum = |effect: &HandSizeEffect<'_>| {
-        matches!(
-            effect,
-            HandSizeEffect::Setter(HandSizeSetter::SetTo(_) | HandSizeSetter::EqualTo(_))
-        )
-    };
-    for player in state
-        .players
-        .iter()
-        .filter(|player| !player.is_eliminated && !state.eliminated_players.contains(&player.id))
-    {
-        let definitions = hand_size_definitions(state, player.id);
-        // Only emblems that carry a hand-size effect for this player can be
-        // named; an unrelated old emblem never appears in `definitions`.
-        let conflicting = definitions.iter().find(|(_, obj, effect)| {
-            obj.is_emblem
-                && obj.timestamp == 0
-                && definitions.iter().any(|(_, other, other_effect)| {
-                    // Definitions of one object keep their written order, so they cannot conflict.
-                    other.id != obj.id
-                        && (sets_specific_maximum(effect) || sets_specific_maximum(other_effect))
-                })
-        });
-        if let Some((_, emblem, _)) = conflicting {
-            return Err(
-                crate::types::game_state::PersistedRestoreError::AmbiguousLegacyHandSizeOrder {
-                    emblem: emblem.id,
-                },
-            );
-        }
+    fn effects(
+        obj: &crate::game::game_object::GameObject,
+    ) -> smallvec::SmallVec<[HandSizeEffect<'_>; 2]> {
+        obj.static_definitions
+            .iter_all()
+            .filter_map(|def| hand_size_effect(&def.mode))
+            .collect()
     }
-    Ok(())
+    fn sets_specific_maximum(effects: &[HandSizeEffect<'_>]) -> bool {
+        effects.iter().any(|effect| {
+            matches!(
+                effect,
+                HandSizeEffect::Setter(HandSizeSetter::SetTo(_) | HandSizeSetter::EqualTo(_))
+            )
+        })
+    }
+    let holders: smallvec::SmallVec<[_; 4]> = state
+        .battlefield
+        .iter()
+        .chain(state.command_zone.iter())
+        .filter_map(|id| state.objects.get(id))
+        .map(|obj| (obj, effects(obj)))
+        .filter(|(_, effects)| !effects.is_empty())
+        .collect();
+    let conflicting = holders.iter().find(|(emblem, emblem_effects)| {
+        emblem.is_emblem
+            && emblem.timestamp == 0
+            && holders.iter().any(|(other, other_effects)| {
+                other.id != emblem.id
+                    && (sets_specific_maximum(emblem_effects)
+                        || sets_specific_maximum(other_effects))
+            })
+    });
+    match conflicting {
+        Some((emblem, _)) => Err(
+            crate::types::game_state::PersistedRestoreError::AmbiguousLegacyHandSizeOrder {
+                emblem: emblem.id,
+            },
+        ),
+        None => Ok(()),
+    }
+}
+
+/// CR 613.7m: whether two permanents entered the battlefield simultaneously:
+/// the same resolving ability source on the same turn, with no unrelated object
+/// timestamped between them (one batch draws consecutive timestamps).
+fn entered_together(
+    state: &GameState,
+    first: &crate::game::game_object::GameObject,
+    second: &crate::game::game_object::GameObject,
+) -> bool {
+    first.id != second.id
+        && first.zone == crate::types::zones::Zone::Battlefield
+        && second.zone == crate::types::zones::Zone::Battlefield
+        && first.entered_via_ability_source.is_some()
+        && first.entered_via_ability_source == second.entered_via_ability_source
+        && first.entered_battlefield_turn.is_some()
+        && first.entered_battlefield_turn == second.entered_battlefield_turn
+        && {
+            let (low, high) = (
+                first.timestamp.min(second.timestamp),
+                first.timestamp.max(second.timestamp),
+            );
+            state.objects.values().all(|other| {
+                other.timestamp <= low
+                    || other.timestamp >= high
+                    || (other.entered_via_ability_source == first.entered_via_ability_source
+                        && other.entered_battlefield_turn == first.entered_battlefield_turn)
+            })
+        }
 }
 
 /// CR 402.2 + CR 613.7a + CR 613.11: compose rule-changing statics by source
@@ -4684,6 +4746,19 @@ pub(crate) fn maximum_hand_size(state: &GameState, player: PlayerId) -> Option<u
             HandSizeEffect::Adjustment(_) => None,
         })
         .max_by_key(|(key, _, _)| *key);
+    // CR 613.7m: permanents that enter simultaneously are timestamped in an order
+    // their controller chooses, and the engine does not yet offer that choice. A
+    // setter that entered together with a "no maximum" setter therefore has no
+    // known order against it; keep the pre-timestamp result, where "no maximum"
+    // wins, instead of a forced discard from the engine's own entry order.
+    if let Some((_, winner, HandSizeSetter::SetTo(_) | HandSizeSetter::EqualTo(_))) = setter {
+        if definitions.iter().any(|(_, other, effect)| {
+            matches!(effect, HandSizeEffect::Setter(HandSizeSetter::Unlimited))
+                && entered_together(state, winner, other)
+        }) {
+            return None;
+        }
+    }
     let mut value = match setter {
         Some((_, _, HandSizeSetter::Unlimited)) => return None,
         Some((_, _, HandSizeSetter::SetTo(n))) => i64::from(n),

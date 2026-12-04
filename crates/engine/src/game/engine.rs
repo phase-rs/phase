@@ -3545,8 +3545,14 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
     // the #962 emergency only if a chooser will depart. The loss of another
     // player must wait until the resolution finishes and priority can return.
     // Sandbox and priority waits do not have this restriction.
-    let choosing_players = (state.resolving_stack_entry.is_some()
+    // CR 514.1 + CR 514.2 + CR 104.3b: a cleanup discard and the expiry of
+    // "until end of turn" effects come before the state-based actions of the
+    // cleanup step, so while one is being chosen or delivered only the loss of
+    // an acting player (a chooser who must be released, #962) is applied; any
+    // other player at 0 life stays in the game until the discard is done.
+    let choosing_players = ((state.resolving_stack_entry.is_some()
         && !matches!(state.waiting_for, WaitingFor::Priority { .. }))
+        || turns::cleanup_discard_in_progress(state))
     .then(|| state.waiting_for.acting_players());
     let draw_step_draw_pending = state.phase == crate::types::phase::Phase::Draw
         && (state.active_draw_sequence().is_some()
