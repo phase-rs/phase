@@ -11492,9 +11492,10 @@ mod tests {
     use crate::types::counter::{CounterMatch, CounterType};
     use crate::types::player::PlayerCounterKind;
 
-    /// CR 702.41a: a zone-change keyword predicate reads Affinity through the strict
-    /// payload grammar, so an unmodeled qualifier declines instead of becoming a
-    /// subtype-named Affinity condition.
+    /// SHAPE (CR 702.41a): an unmodeled Affinity qualifier declines here instead of
+    /// becoming a subtype. No printed card uses Affinity in a zone-change object
+    /// predicate: Miles "Tails" Prower checks flying on the entering Vehicle, and
+    /// Memnarchitect's spell grant supplies the unsupported payload.
     #[test]
     fn zone_change_keyword_predicate_reads_affinity_strictly() {
         let declined = zone_change_object_predicate_filter(ZoneChangeObjectPredicate::Keyword(

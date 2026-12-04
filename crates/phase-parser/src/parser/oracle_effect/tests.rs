@@ -58116,6 +58116,8 @@ fn parse_next_spell_has_affinity() {
         "expected Saheeli's exact Artifact filter, got {:?}",
         def.effect
     );
+    // SHAPE: Saheeli, the Gifted supplies the base clause. Neither suffix appears
+    // on a printed next-spell Affinity grant.
     for suffix in [" that entered this turn", ". It also gains flying."] {
         let hostile = format!("{line}{suffix}");
         let lower = hostile.to_lowercase();
