@@ -53344,6 +53344,7 @@ fn exiled_source_counter_guard(
     ) || draw.condition.is_some()
         || !SiblingCondition::is_default(&draw.sibling_condition)
         || draw.parsed.condition.is_some()
+        || draw.parsed.unlowered_guard.is_some()
         || draw.parsed.optional
         || draw.parsed.unless_pay.is_some()
         || draw.is_optional
