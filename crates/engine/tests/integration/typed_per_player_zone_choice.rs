@@ -17,7 +17,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::{ObjectId, TrackedSetId};
 use engine::types::mana::ManaColor;
-use engine::types::phase::Phase;
+use engine::types::phase::{Phase, TurnDirection};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use serde_json::{json, Value};
@@ -55,6 +55,15 @@ fn grave(scenario: &mut GameScenario, player: PlayerId, name: &str) -> ObjectId 
 }
 
 fn ability_source(scenario: &mut GameScenario, effects: Vec<Effect>) -> ObjectId {
+    ordered_ability_source(scenario, P0, effects, None)
+}
+
+fn ordered_ability_source(
+    scenario: &mut GameScenario,
+    controller: PlayerId,
+    effects: Vec<Effect>,
+    starting_with: Option<ControllerRef>,
+) -> ObjectId {
     let tail = AbilityDefinition::new(
         AbilityKind::Database,
         Effect::GainLife {
@@ -69,8 +78,9 @@ fn ability_source(scenario: &mut GameScenario, effects: Vec<Effect>) -> ObjectId
         head
     });
     ability.kind = AbilityKind::Activated;
+    ability.starting_with = starting_with;
     scenario
-        .add_artifact_from_oracle(P0, "Choice source", "")
+        .add_artifact_from_oracle(controller, "Choice source", "")
         .with_ability_definition(ability.cost(AbilityCost::Tap))
         .id()
 }
@@ -113,6 +123,7 @@ fn pick(state: &mut GameState, actor: PlayerId, cards: &[ObjectId]) {
 
 fn expect_complete(state: &GameState, before: i32, set: TrackedSetId, members: &[ObjectId]) {
     assert!(state.active_per_player_zone_choice().is_none());
+    assert!(state.stack.is_empty());
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(state.players[0].life, before + 1);
     assert_eq!(state.tracked_object_sets[&set], members);
@@ -197,6 +208,294 @@ fn borrow(state: &mut GameState, id: ObjectId, controller: PlayerId) {
     engine::game::layers::mark_layers_full(state);
     engine::game::layers::evaluate_layers(state);
     assert_eq!(state.objects[&id].controller, controller);
+}
+
+fn four_graves(scene: &mut GameScenario) -> [ObjectId; 4] {
+    [P0, P1, P2, P3].map(|seat| grave(scene, seat, &format!("Grave of {}", seat.0)))
+}
+
+fn start_ordered(
+    mut scene: GameScenario,
+    controller: PlayerId,
+    active: PlayerId,
+    direction: TurnDirection,
+    first: Option<ControllerRef>,
+) -> GameRunner {
+    scene.at_phase(Phase::PreCombatMain);
+    let source = ordered_ability_source(
+        &mut scene,
+        controller,
+        vec![choice(PerPlayerScope::AllPlayers, Zone::Graveyard, false)],
+        first,
+    );
+    let mut runner = scene.build();
+    let state = runner.state_mut();
+    state.active_player = active;
+    state.turn_direction = direction;
+    state.priority_player = controller;
+    state.waiting_for = WaitingFor::Priority { player: controller };
+    activate(&mut runner, source);
+    runner
+}
+
+fn election(state: &GameState, elector: PlayerId, offered: &[PlayerId]) {
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        player, candidates, purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder, ..
+    } if *player == elector && candidates == offered),
+        "got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.active_per_player_zone_choice().unwrap().current, None);
+}
+
+fn elect(state: &mut GameState, elector: PlayerId, next: PlayerId) {
+    apply(
+        state,
+        elector,
+        GameAction::ChooseZoneOpponentChooser { opponent: next },
+    )
+    .unwrap();
+}
+
+fn take_own(state: &mut GameState, seat: PlayerId, graves: &[ObjectId; 4]) -> ObjectId {
+    let card = graves[seat.0 as usize];
+    prompt(state, seat, vec![card]);
+    pick(state, seat, &[card]);
+    card
+}
+
+fn completed_order(
+    state: &GameState,
+    controller: PlayerId,
+    before: i32,
+    set: TrackedSetId,
+    chosen: &[ObjectId],
+) {
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert!(state.active_per_player_zone_choice().is_none());
+    assert!(state.stack.is_empty());
+    assert_eq!(
+        engine::game::players::team_life_total(state, controller),
+        before + 1
+    );
+    assert_eq!(state.tracked_object_sets[&set], chosen);
+}
+
+#[test]
+fn shared_team_election_validates_the_live_frame_and_survives_restore() {
+    let mut scene = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 53);
+    let graves = four_graves(&mut scene);
+    let runner = start_ordered(scene, P0, P0, TurnDirection::Normal, None);
+    election(runner.state(), P0, &[P0, P1]);
+    let mut state = restored(runner.state());
+    election(&state, P0, &[P0, P1]);
+    let life = engine::game::players::team_life_total(&state, P0);
+    let set = TrackedSetId(state.next_tracked_set_id);
+    let original = state.waiting_for.clone();
+    // P2 has an unfinished, legal pool throughout. Only its side is wrong.
+    for (actor, pick, displayed) in [
+        (P0, P2, vec![P0, P1]),
+        (P0, P2, vec![P0, P1, P2]),
+        (P2, P1, vec![P0, P1]),
+    ] {
+        let WaitingFor::ChooseFromZoneOpponentChooser {
+            player, candidates, ..
+        } = &mut state.waiting_for
+        else {
+            unreachable!()
+        };
+        let offered = displayed.contains(&pick);
+        *player = actor;
+        *candidates = displayed;
+        let before = snapshot(&state);
+        let error = apply(
+            &mut state,
+            actor,
+            GameAction::ChooseZoneOpponentChooser { opponent: pick },
+        )
+        .unwrap_err();
+        if offered {
+            assert!(
+                matches!(error, engine::game::engine::EngineError::InvalidAction(ref reason)
+                if reason.contains("invalid election for the current choice group")),
+                "{error:?}"
+            );
+        }
+        assert_eq!(snapshot(&state), before);
+    }
+    state.waiting_for = original;
+    election(&state, P0, &[P0, P1]);
+    elect(&mut state, P0, P1);
+    prompt(&state, P1, vec![graves[1]]);
+    let mut state = restored(&state);
+    let mut chosen = vec![
+        take_own(&mut state, P1, &graves),
+        take_own(&mut state, P0, &graves),
+    ];
+    election(&state, P2, &[P2, P3]);
+    elect(&mut state, P2, P3);
+    chosen.extend([
+        take_own(&mut state, P3, &graves),
+        take_own(&mut state, P2, &graves),
+    ]);
+    completed_order(&state, P0, life, set, &chosen);
+}
+
+#[test]
+fn starting_teammate_personally_chooses_before_the_other_team_orders_its_choices() {
+    let mut scene = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 53);
+    let graves = four_graves(&mut scene);
+    let mut runner = start_ordered(
+        scene,
+        P1,
+        P2,
+        TurnDirection::Normal,
+        Some(ControllerRef::You),
+    );
+    let state = runner.state_mut();
+    let life = engine::game::players::team_life_total(state, P1);
+    let set = TrackedSetId(state.next_tracked_set_id);
+    let mut chosen = vec![take_own(state, P1, &graves), take_own(state, P0, &graves)];
+    election(state, P2, &[P2, P3]);
+    let before = snapshot(state);
+    assert!(apply(
+        state,
+        P2,
+        GameAction::ChooseZoneOpponentChooser { opponent: P1 }
+    )
+    .is_err());
+    assert_eq!(snapshot(state), before);
+    elect(state, P2, P3);
+    chosen.extend([take_own(state, P3, &graves), take_own(state, P2, &graves)]);
+    completed_order(state, P1, life, set, &chosen);
+}
+
+fn heroes() -> GameScenario {
+    let mut format = FormatConfig::archenemy();
+    format.archenemy_player = Some(P0);
+    GameScenario::new_with_format(format, 4, 11682)
+}
+
+#[test]
+fn starting_hero_leaves_the_other_two_choices_to_the_heroes_representative() {
+    for (first, candidates) in [(P1, [P2, P3]), (P2, [P1, P3])] {
+        let mut scene = heroes();
+        let graves = four_graves(&mut scene);
+        let mut runner = start_ordered(
+            scene,
+            first,
+            P0,
+            TurnDirection::Normal,
+            Some(ControllerRef::You),
+        );
+        let state = runner.state_mut();
+        let life = engine::game::players::team_life_total(state, first);
+        let set = TrackedSetId(state.next_tracked_set_id);
+        let mut chosen = vec![take_own(state, first, &graves)];
+        election(state, P1, &candidates);
+        elect(state, P1, P3);
+        for seat in [P3, candidates[0], P0] {
+            chosen.push(take_own(state, seat, &graves));
+        }
+        completed_order(state, first, life, set, &chosen);
+    }
+}
+
+#[test]
+fn restored_heroes_election_refreshes_its_representative_and_preserves_an_elected_chooser() {
+    let mut scene = heroes();
+    let graves = four_graves(&mut scene);
+    let runner = start_ordered(scene, P0, P1, TurnDirection::Normal, None);
+    election(runner.state(), P1, &[P1, P2, P3]);
+    for already_elected in [false, true] {
+        let mut state = restored(runner.state());
+        let life = engine::game::players::team_life_total(&state, P0);
+        let set = TrackedSetId(state.next_tracked_set_id);
+        election(&state, P1, &[P1, P2, P3]);
+        if already_elected {
+            elect(&mut state, P1, P3);
+            prompt(&state, P3, vec![graves[3]]);
+            state = restored(&state);
+            prompt(&state, P3, vec![graves[3]]);
+        }
+        apply(&mut state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+        if !already_elected {
+            election(&state, P2, &[P2, P3]);
+            elect(&mut state, P2, P3);
+        }
+        let chosen = [P3, P2, P0].map(|seat| take_own(&mut state, seat, &graves));
+        completed_order(&state, P0, life, set, &chosen);
+    }
+}
+
+#[test]
+fn reversed_turn_order_walks_from_the_explicit_anchor_even_when_its_pool_is_empty() {
+    for (controller, first, empty, expected) in [
+        (P2, ControllerRef::You, true, vec![P1, P0, P3]),
+        (P2, ControllerRef::You, false, vec![P2, P1, P0, P3]),
+        (
+            P0,
+            ControllerRef::SpecificPlayer { id: P2 },
+            false,
+            vec![P2, P1, P0, P3],
+        ),
+    ] {
+        let mut scene = scenario();
+        let graves = [P0, P1, P2, P3].map(|seat| {
+            if empty && seat == P2 {
+                scene.add_land_to_graveyard(seat, "No legal card").id()
+            } else {
+                grave(&mut scene, seat, "Legal creature")
+            }
+        });
+        let mut runner = start_ordered(scene, controller, P0, TurnDirection::Reversed, Some(first));
+        let state = runner.state_mut();
+        let life = engine::game::players::team_life_total(state, controller);
+        let set = TrackedSetId(state.next_tracked_set_id);
+        let chosen: Vec<_> = expected
+            .into_iter()
+            .map(|seat| take_own(state, seat, &graves))
+            .collect();
+        completed_order(state, controller, life, set, &chosen);
+    }
+}
+
+#[test]
+fn single_maker_can_elect_a_pool_on_a_later_team() {
+    let mut scene = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 53);
+    scene.at_phase(Phase::PreCombatMain);
+    let graves = four_graves(&mut scene);
+    let mut head = choice(PerPlayerScope::AllPlayers, Zone::Graveyard, false);
+    if let Effect::ChooseFromZone { chooser, .. } = &mut head {
+        *chooser = ZoneChoiceChooser::Controller;
+    }
+    let source = ability_source(&mut scene, vec![head]);
+    let mut runner = scene.build();
+    activate(&mut runner, source);
+    let state = runner.state_mut();
+    let life = engine::game::players::team_life_total(state, P0);
+    let set = TrackedSetId(state.next_tracked_set_id);
+    let mut remaining = vec![P0, P1, P2, P3];
+    let mut chosen = vec![];
+    for seat in [P3, P1, P2, P0] {
+        if remaining.len() > 1 {
+            election(state, P0, &remaining);
+            elect(state, P0, seat);
+        }
+        let card = graves[seat.0 as usize];
+        assert!(
+            matches!(&state.waiting_for,WaitingFor::ChooseFromZoneChoice {player,cards,..} if *player==P0 && cards==&[card])
+        );
+        assert_eq!(
+            state.active_per_player_zone_choice().unwrap().current,
+            Some(seat)
+        );
+        pick(state, P0, &[card]);
+        chosen.push(card);
+        remaining.retain(|&id| id != seat);
+    }
+    completed_order(state, P0, life, set, &chosen);
 }
 
 #[test]
