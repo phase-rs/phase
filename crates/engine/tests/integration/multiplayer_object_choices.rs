@@ -10,7 +10,9 @@ use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, GameRng, WaitingFor, ZoneOpponentChooserPurpose};
+use engine::types::game_state::{
+    CastPaymentMode, GameRng, StackEntryKind, WaitingFor, ZoneOpponentChooserPurpose,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -361,8 +363,30 @@ fn planeswalking_to_sans_mercy_destroys_the_three_chosen_creatures_together() {
         }
         events.extend(r.pass_holding_team().unwrap());
     }
-    assert!(events.iter().any(|e|matches!(e,GameEvent::Planeswalked{from:Some(f),to:Some(t),..} if *f==origin && *t==dest)));
-    assert!(r.state().stack.iter().any(|entry| entry.source_id == dest));
+    let movements: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::Planeswalked {
+                player_id,
+                from,
+                to,
+            } => Some((*player_id, *from, *to)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(movements, [(P0, Some(origin), Some(dest))]);
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(r.state().stack.len(), 1, "one arrival for one planeswalk");
+    let StackEntryKind::TriggeredAbility {
+        source_id,
+        description,
+        ..
+    } = &r.state().stack[0].kind
+    else {
+        panic!("expected the destination plane's arrival trigger");
+    };
+    assert_eq!(*source_id, dest);
+    assert_eq!(description.as_deref(), SANS.lines().next());
     for _ in 0..8 {
         if !matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
             break;
@@ -401,7 +425,6 @@ fn planeswalking_to_sans_mercy_destroys_the_three_chosen_creatures_together() {
     for id in unchosen.into_iter().chain(black) {
         assert_eq!(r.state().objects[&id].zone, Zone::Battlefield);
     }
-    r.advance_until_stack_empty();
     assert_eq!(active_plane(r.state()), Some(dest));
     assert_done(&r);
 }
