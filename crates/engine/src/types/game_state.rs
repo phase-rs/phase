@@ -35691,14 +35691,14 @@ declare_game_state! {
     pub(crate) pending_triggered_mana_resume: Option<Box<TriggeredManaResume>>,
 
     /// CR 117.3c + CR 117.5 + CR 605.4a: The player who must receive priority
-    /// once a settled trigger batch finishes announcing, when that player is not
-    /// the active player. Installed by the settled-Priority convergence wrapper
+    /// after settlement completes. Installed by the settled-Priority convergence wrapper
     /// from its own exhaustively validated `WaitingFor::Priority { player }`, by
     /// the announcement settlement wrapper for the announcer it owes
-    /// (CR 117.3c), by the ordinary pass of a priority-window action taken by a
-    /// non-active player, and by an inline ordering return that preempted a
-    /// completion's own `Priority` (CR 603.3b); in every case it is retained
-    /// across each trigger-construction prompt and consumed by the construction
+    /// (CR 117.3c), by a paid turn-face-up action or the ordinary settlement of a completed priority-window action,
+    /// and by an inline ordering return that preempted a completion's own
+    /// `Priority` (CR 603.3b). The paid seat is taken into immediate ordinary
+    /// settlement or retained across a replacement or other settlement pause.
+    /// Across trigger-construction prompts, the seat is consumed by the construction
     /// finisher once the whole construction/deferred tail is exhausted. It is
     /// also retained across the settlement's own state-based-action or
     /// replacement pause (CR 704.3 + CR 903.9a + CR 616.1) and consumed by the
@@ -41039,22 +41039,85 @@ impl GameState {
     /// cost-cursor parents, to a cast's or activation's cost payment, so the
     /// external `pending_cast` is still that announcement.
     fn parked_mana_cost_resumes_pending_cast(&self) -> bool {
+        self.parked_mana_cost_matches(
+            PendingManaAbility::resumes_pending_cast,
+            ManaAbilityResume::resumes_pending_cast,
+        )
+    }
+
+    /// CR 116.3 + CR 702.37e: the payment whose commitment can install a
+    /// turn-face-up recipient during this action, including replacement answers.
+    pub(crate) fn has_turn_face_up_payment(&self) -> bool {
+        fn pending_turn_face_up(pending: &PendingManaAbility) -> bool {
+            pending
+                .suspended_chain()
+                .any(|frame| matches!(frame.resume, ManaAbilityResume::TurnFaceUp { .. }))
+        }
+
+        fn resumes_turn_face_up(resume: &ManaAbilityResume) -> bool {
+            match resume {
+                ManaAbilityResume::TurnFaceUp { .. } => true,
+                ManaAbilityResume::ManaAbilityManaPayment {
+                    pending_mana_ability,
+                } => pending_turn_face_up(pending_mana_ability),
+                ManaAbilityResume::Priority
+                | ManaAbilityResume::CompanionToHand { .. }
+                | ManaAbilityResume::PlanarDieRoll { .. }
+                | ManaAbilityResume::EndContinuousEffect { .. }
+                | ManaAbilityResume::RoomUnlock { .. }
+                | ManaAbilityResume::Foretell { .. }
+                | ManaAbilityResume::ManaPayment { .. }
+                | ManaAbilityResume::ManaSourceSelection { .. }
+                | ManaAbilityResume::UnlessPayment { .. }
+                | ManaAbilityResume::CombatTaxPayment { .. }
+                | ManaAbilityResume::EffectPayCost { .. }
+                | ManaAbilityResume::PhyrexianCastPayment { .. }
+                | ManaAbilityResume::FinalizePendingManaPayment { .. } => false,
+            }
+        }
+
+        matches!(
+            self.waiting_for,
+            WaitingFor::PayCost {
+                resume: CostResume::TurnFaceUp { .. },
+                ..
+            }
+        ) || self
+            .waiting_for
+            .continued_mana_ability()
+            .is_some_and(pending_turn_face_up)
+            || matches!(
+                self.pending_cost_move_resume,
+                Some(PendingCostMoveResume::TurnFaceUpCostMove { .. })
+            )
+            || matches!(
+                self.pending_deferred_life_cost_resume,
+                Some(DeferredLifeCostResume::TurnFaceUp { .. })
+            )
+            || self.parked_mana_cost_matches(pending_turn_face_up, resumes_turn_face_up)
+    }
+
+    fn parked_mana_cost_matches(
+        &self,
+        pending_matches: fn(&PendingManaAbility) -> bool,
+        resume_matches: fn(&ManaAbilityResume) -> bool,
+    ) -> bool {
         let cost_move = self
             .pending_cost_move_resume
             .as_ref()
             .is_some_and(|resume| match resume {
                 PendingCostMoveResume::ManaAbilityPayment { pending, cursor } => {
-                    pending.resumes_pending_cast()
+                    pending_matches(pending)
                         || std::iter::successors(cursor.parent.as_deref(), |parent| {
                             parent.cursor.parent.as_deref()
                         })
-                        .any(|parent| parent.pending.resumes_pending_cast())
+                        .any(|parent| pending_matches(&parent.pending))
                 }
                 PendingCostMoveResume::CollectEvidencePayment { resume, .. } => {
                     match resume.as_ref() {
                         CollectEvidenceResume::ManaAbility {
                             pending_mana_ability,
-                        } => pending_mana_ability.resumes_pending_cast(),
+                        } => pending_matches(pending_mana_ability),
                         CollectEvidenceResume::Casting { .. }
                         | CollectEvidenceResume::Effect { .. }
                         | CollectEvidenceResume::Resolution { .. } => false,
@@ -41080,7 +41143,7 @@ impl GameState {
             .pending_deferred_life_cost_resume
             .as_ref()
             .is_some_and(|resume| match resume {
-                DeferredLifeCostResume::ManaRoot { resume, .. } => resume.resumes_pending_cast(),
+                DeferredLifeCostResume::ManaRoot { resume, .. } => resume_matches(resume),
                 DeferredLifeCostResume::Cast { .. }
                 | DeferredLifeCostResume::PayAmount { .. }
                 | DeferredLifeCostResume::TurnFaceUp { .. } => false,
@@ -81392,6 +81455,44 @@ mod announcement_in_flight_recipient_tests {
             )),
         };
         assert_eq!(state.announcement_in_flight_recipient(), Some(P1));
+    }
+
+    #[test]
+    fn parked_activations_distinguish_live_flip_and_retained_cast_payments() {
+        let flip = ManaAbilityResume::TurnFaceUp {
+            player: P1,
+            source: ObjectIncarnationRef::of(ObjectId(1), 1),
+            cost: ManaCost::NoCost,
+            announced_x: None,
+            cost_source: Default::default(),
+        };
+        let cast = ManaAbilityResume::FinalizePendingManaPayment { player: P1 };
+        let nested = ManaAbilityResume::ManaAbilityManaPayment {
+            pending_mana_ability: Box::new(mana_pending(flip.clone())),
+        };
+        for (live, retained, cast_owner, live_flip) in [
+            (ManaAbilityResume::Priority, None, None, false),
+            (ManaAbilityResume::Priority, Some(cast), Some(P1), false),
+            (ManaAbilityResume::Priority, Some(flip.clone()), None, false),
+            (flip, None, None, true),
+            (nested, None, None, true),
+        ] {
+            let mut state = GameState::new_two_player(42);
+            state.pending_cast = Some(Box::new(pending_cast(P1)));
+            state.waiting_for = replacement_choice();
+            let mut pending = mana_pending(live);
+            pending.cost_move_resume = retained;
+            state.pending_cost_move_resume = Some(PendingCostMoveResume::CollectEvidencePayment {
+                player: P1,
+                chosen: vec![ObjectId(2)],
+                paused_at_index: 0,
+                resume: Box::new(CollectEvidenceResume::ManaAbility {
+                    pending_mana_ability: Box::new(pending),
+                }),
+            });
+            assert_eq!(state.announcement_in_flight_recipient(), cast_owner);
+            assert_eq!(state.has_turn_face_up_payment(), live_flip);
+        }
     }
 
     #[test]

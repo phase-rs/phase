@@ -2365,6 +2365,23 @@ mod intervening_action {
         priority(&runner, P1);
     }
 
+    fn basic_mana_activation(runner: &GameRunner, land: ObjectId, color: ManaColor) -> GameAction {
+        let ability_index = runner.state().objects[&land]
+            .abilities
+            .iter()
+            .position(|ability| {
+                matches!(ability.effect.as_ref(), Effect::Mana {
+                produced: ManaProduction::Fixed { colors, .. }, ..
+            } if colors.as_slice() == [color])
+            })
+            .expect("basic land's mana ability");
+        GameAction::ActivateAbility {
+            source_id: land,
+            ability_index,
+            payment_mode: Default::default(),
+        }
+    }
+
     #[test]
     fn direct_mana_activation_returns_priority_after_opposing_lifetap_triggers() {
         let mut scenario = GameScenario::new();
@@ -2375,22 +2392,8 @@ mod intervening_action {
             .id();
         let mut runner = scenario.build();
         pass(&mut runner, P0);
-        let ability_index = runner.state().objects[&forest]
-            .abilities
-            .iter()
-            .position(|ability| {
-                matches!(ability.effect.as_ref(), Effect::Mana {
-                    produced: ManaProduction::Fixed { colors, .. }, ..
-                } if colors.as_slice() == [ManaColor::Green])
-            })
-            .expect("Forest's green mana ability");
-        runner
-            .act(GameAction::ActivateAbility {
-                source_id: forest,
-                ability_index,
-                payment_mode: Default::default(),
-            })
-            .unwrap();
+        let activate = basic_mana_activation(&runner, forest, ManaColor::Green);
+        runner.act(activate).unwrap();
         assert!(runner.state().objects[&forest].tapped);
         assert_eq!(
             runner.state().players[1]
@@ -2405,6 +2408,80 @@ mod intervening_action {
         pass(&mut runner, P1);
         pass(&mut runner, P0);
         assert_eq!(runner.state().players[0].life, before + 1);
+    }
+
+    #[test]
+    fn controlled_teammates_mana_activation_returns_priority_to_its_owner() {
+        let p3 = PlayerId(3);
+        let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let forest = scenario.add_basic_land(P1, ManaColor::Green);
+        let island = scenario.add_basic_land(P2, ManaColor::Blue);
+        let lifetap = scenario
+            .add_enchantment_from_oracle(P2, "Lifetap", LIFETAP)
+            .id();
+        let mut runner = scenario.build();
+        runner.state_mut().turn_decision_controller = Some(P2);
+        engine::game::public_state::sync_waiting_for(
+            runner.state_mut(),
+            &WaitingFor::Priority { player: P0 },
+        );
+
+        apply(runner.state_mut(), P2, GameAction::PassPriority).unwrap();
+        passes(&runner, &[P0, P1]);
+        let activate = basic_mana_activation(&runner, island, ManaColor::Blue);
+        apply(runner.state_mut(), P2, activate).unwrap();
+        assert!(runner.state().objects[&island].tapped);
+        assert_eq!(
+            runner.state().players[2]
+                .mana_pool
+                .count_color(ManaType::Blue),
+            1
+        );
+        assert!(runner.state().stack.is_empty());
+        passes(&runner, &[]);
+
+        for seat in [P2, p3] {
+            apply(runner.state_mut(), seat, GameAction::PassPriority).unwrap();
+        }
+        passes(&runner, &[P2, p3]);
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        assert_eq!(runner.state().priority_player, P2);
+        bindings(&runner, &[(P0, P2), (P1, P2)]);
+        let activate = basic_mana_activation(&runner, forest, ManaColor::Green);
+        apply(runner.state_mut(), P2, activate).unwrap();
+        assert!(runner.state().objects[&forest].tapped);
+        assert_eq!(
+            runner.state().players[1]
+                .mana_pool
+                .count_color(ManaType::Green),
+            1
+        );
+        assert_eq!(runner.state().stack.len(), 1);
+        assert_eq!(runner.state().stack[0].source_id, lifetap);
+        assert_eq!(runner.state().stack[0].controller, P2);
+        passes(&runner, &[]);
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        );
+        assert_eq!(runner.state().priority_player, P2);
+        bindings(&runner, &[(P0, P2), (P1, P2)]);
+        let before = engine::game::players::team_life_total(runner.state(), P2);
+        apply(runner.state_mut(), P2, GameAction::PassPriority).unwrap();
+        passes(&runner, &[P0, P1]);
+        assert_eq!(runner.state().stack.len(), 1);
+        apply(runner.state_mut(), P2, GameAction::PassPriority).unwrap();
+        assert_eq!(runner.state().stack.len(), 1);
+        apply(runner.state_mut(), p3, GameAction::PassPriority).unwrap();
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(
+            engine::game::players::team_life_total(runner.state(), P2),
+            before + 1
+        );
     }
 
     #[test]

@@ -13514,7 +13514,7 @@ fn ordinary_priority_actor(
     actor: PlayerId,
     produced: &WaitingFor,
 ) -> Option<PlayerId> {
-    if !pre_action_play_window.holds_priority
+    if !pre_action_play_window.holds_priority()
         || !matches!(produced, WaitingFor::Priority { player } if *player == actor)
     {
         return None;
@@ -13544,8 +13544,8 @@ fn ordinary_priority_actor(
 /// boxed `PendingCast` and its slot vector.
 #[derive(Clone, Copy)]
 struct PreActionPlayWindow {
-    /// Whether this action started in a genuine priority window.
-    holds_priority: bool,
+    /// The player whose priority window this action answers, if it answers one.
+    priority_holder: Option<PlayerId>,
     /// Whether the wait chooses a play made before any announcement exists.
     chooses_play_before_announcement: bool,
     /// Whether the wait is a pause the announcement settlement itself opened
@@ -13556,10 +13556,17 @@ struct PreActionPlayWindow {
 impl PreActionPlayWindow {
     fn classify(waiting_for: &WaitingFor) -> Self {
         Self {
-            holds_priority: matches!(waiting_for, WaitingFor::Priority { .. }),
+            priority_holder: match waiting_for {
+                WaitingFor::Priority { player } => Some(*player),
+                _ => None,
+            },
             chooses_play_before_announcement: waiting_for.chooses_play_before_announcement(),
             continues_settlement: super::triggers::is_settlement_pass_prompt(waiting_for),
         }
+    }
+
+    fn holds_priority(self) -> bool {
+        self.priority_holder.is_some()
     }
 }
 
@@ -13574,7 +13581,7 @@ fn announcement_started_now_controller(
     stack_len_before: usize,
     pre_action_play_window: PreActionPlayWindow,
 ) -> Option<PlayerId> {
-    let started_here = pre_action_play_window.holds_priority
+    let started_here = pre_action_play_window.holds_priority()
         || pre_action_play_window.chooses_play_before_announcement;
     if !started_here {
         return None;
@@ -13588,52 +13595,6 @@ fn announcement_started_now_controller(
             | StackEntryKind::KeywordAction { .. } => Some(entry.controller),
             _ => None,
         })
-}
-
-/// CR 116.3 + CR 702.37e: the payment whose commitment can install a
-/// turn-face-up recipient during this action, including replacement answers.
-fn paying_to_turn_face_up(state: &GameState, action: &GameAction) -> bool {
-    use crate::types::game_state::{CollectEvidenceResume, DeferredLifeCostResume};
-    fn resumes_flip(resume: &ManaAbilityResume) -> bool {
-        match resume {
-            ManaAbilityResume::TurnFaceUp { .. } => true,
-            ManaAbilityResume::ManaAbilityManaPayment {
-                pending_mana_ability,
-            } => resumes_flip(&pending_mana_ability.resume),
-            _ => false,
-        }
-    }
-    matches!(action, GameAction::TurnFaceUp { .. })
-        || matches!(
-            state.waiting_for,
-            WaitingFor::PayCost {
-                resume: CostResume::TurnFaceUp { .. },
-                ..
-            }
-        )
-        || state
-            .waiting_for
-            .continued_mana_ability()
-            .is_some_and(|p| resumes_flip(&p.resume))
-        || match state.pending_cost_move_resume.as_ref() {
-            Some(PendingCostMoveResume::TurnFaceUpCostMove { .. }) => true,
-            Some(PendingCostMoveResume::ManaAbilityPayment { pending, cursor }) => {
-                resumes_flip(&pending.resume)
-                    || std::iter::successors(cursor.parent.as_deref(), |p| {
-                        p.cursor.parent.as_deref()
-                    })
-                    .any(|p| resumes_flip(&p.pending.resume))
-            }
-            Some(PendingCostMoveResume::CollectEvidencePayment { resume, .. }) => {
-                matches!(resume.as_ref(), CollectEvidenceResume::ManaAbility { pending_mana_ability } if resumes_flip(&pending_mana_ability.resume))
-            }
-            _ => false,
-        }
-        || match state.pending_deferred_life_cost_resume.as_ref() {
-            Some(DeferredLifeCostResume::TurnFaceUp { .. }) => true,
-            Some(DeferredLifeCostResume::ManaRoot { resume, .. }) => resumes_flip(resume),
-            _ => false,
-        }
 }
 
 fn apply_non_priority_pass_action(
@@ -13658,7 +13619,8 @@ fn apply_non_priority_pass_action(
     // `started_now` reads the stack depth this action began from.
     let pre_announcer = state.announcement_in_flight_recipient();
     let recipient_on_entry = state.pending_trigger_construction_priority_recipient;
-    let turn_up_payment = paying_to_turn_face_up(state, &action);
+    let turn_up_payment =
+        matches!(action, GameAction::TurnFaceUp { .. }) || state.has_turn_face_up_payment();
     let resolution_live = casting::announcement_resolution_live(state, &state.waiting_for);
     let stack_len_before = state.stack.len();
 
