@@ -4204,29 +4204,27 @@ fn an_opposing_push_no_longer_pauses_an_auto_pass_members_session() {
     // Only the Committed policy: a rechecking session decides each window by the
     // ordinary ladder (`standing_priority_pass`), which never reads the Auto-pass
     // mode, so its own policy, not the latch, owns that window.
-    for policy in [StackResolutionPolicy::Committed] {
-        let mut state = auto_pass_state();
-        crate::game::stack::push_to_stack(&mut state, stack_entry(PlayerId(1)), &mut events);
-        assert!(state.priority_passing_interrupted.is_empty());
-        install_stack_resolution_session(
-            &mut state,
-            [PlayerId(0), PlayerId(1)].into_iter().collect(),
-            StackResolutionBudget::Unlimited,
-            policy,
-            BTreeMap::new(),
-        );
-        assert!(
-            matches!(
-                stack_resolution_session_priority_decision(
-                    &mut state,
-                    PlayerId(0),
-                    StackResolutionSessionPassKind::Automatic,
-                ),
-                StackResolutionSessionPriorityDecision::Resolve { .. }
+    let mut state = auto_pass_state();
+    crate::game::stack::push_to_stack(&mut state, stack_entry(PlayerId(1)), &mut events);
+    assert!(state.priority_passing_interrupted.is_empty());
+    install_stack_resolution_session(
+        &mut state,
+        [PlayerId(0), PlayerId(1)].into_iter().collect(),
+        StackResolutionBudget::Unlimited,
+        StackResolutionPolicy::Committed,
+        BTreeMap::new(),
+    );
+    assert!(
+        matches!(
+            stack_resolution_session_priority_decision(
+                &mut state,
+                PlayerId(0),
+                StackResolutionSessionPassKind::Automatic,
             ),
-            "{policy:?}: the opposing push does not pause the session"
-        );
-    }
+            StackResolutionSessionPriorityDecision::Resolve { .. }
+        ),
+        "the opposing push does not pause the session"
+    );
 }
 
 /// CR 117.3d: the engine's recommendation never passes through an interrupted
