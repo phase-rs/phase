@@ -1018,8 +1018,9 @@ pub(super) fn clause_preserves_reveal_population(effect: &Effect) -> bool {
     )
 }
 
-/// CR 608.2c: The destination a "the other cards revealed this way" clause
-/// states, read through the shared partition-destination grammar
+/// CR 608.2c: The destination a "revealed this way" remainder clause states
+/// ("the other cards revealed this way", or "all cards revealed this way that
+/// weren't put <zone>"), read through the shared partition-destination grammar
 /// ([`parse_choice_partition_destination`]) so this path cannot drift from the
 /// engine's single authority for "into your graveyard" / "into their hand" /
 /// "on the bottom of ... library" spellings.
@@ -1029,9 +1030,11 @@ pub(super) fn clause_preserves_reveal_population(effect: &Effect) -> bool {
 /// prompt this instruction does not own, so it stays refused (the caller sees a
 /// parse miss) rather than silently kept in place.
 ///
-/// CR 404.3: an owner-ordered graveyard remainder also needs an ordering prompt
-/// this instruction does not own, so it stays refused rather than silently
-/// delivered in collection order.
+/// A graveyard destination is returned with `DigRestOrder::Preserve`; whether
+/// a CR 404.3 owner-ordered graveyard remainder is accepted is the caller's
+/// decision. The `RevealedRemainder` lowering refuses it, while the complement
+/// `PutRest` caller ([`parse_revealed_not_put_remainder`]) routes it through
+/// the Dig rest pile like every other Dig "put the rest into your graveyard".
 fn parse_revealed_remainder_destination(input: &str) -> OracleResult<'_, (Zone, DigRestOrder)> {
     let (input, destination) = parse_choice_partition_destination(input)?;
     if destination != Zone::Library {
