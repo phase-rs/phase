@@ -1385,9 +1385,9 @@ pub(crate) fn event_context_incarnation(
     }
 }
 
-/// CR 400.7 + CR 701.50b: the exact incarnation an effect-completion event
-/// recorded as its subject (for connive, the conniver's last known information
-/// if it had already left), when that subject is `id`.
+/// The exact incarnation an effect-completion event recorded as its subject
+/// (for connive, the conniver's last known information if it had already
+/// left), when that subject is `id`.
 fn effect_subject_pin(event: &GameEvent, id: ObjectId) -> Option<ObjectIncarnationRef> {
     match event {
         GameEvent::EffectResolved {

@@ -387,7 +387,7 @@ fn blinkable_purpose_scenario(
     });
     let mut runner = scenario.build();
 
-    // CR 613.1: project Opalescence's layer-4/7b effects onto the board.
+    // Project Opalescence's type and base power/toughness effects onto the board.
     runner.state_mut().layers_dirty.mark_full();
     engine::game::layers::evaluate_layers(runner.state_mut());
     {
