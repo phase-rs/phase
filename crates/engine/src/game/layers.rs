@@ -349,12 +349,10 @@ fn apply_changeling_keyword_fixup(state: &mut GameState, ids: impl IntoIterator<
             // CR 205.3d + CR 205.3m: The derived types must still own the creature set.
             obj.has_keyword(&Keyword::Changeling)
                 && core_types_own_subtype_set(&obj.card_types.core_types, SubtypeSet::Creature)
-                && !obj.static_definitions.iter_all().any(|def| {
-                    def.characteristic_defining
-                        && def
-                            .modifications
-                            .contains(&ContinuousModification::AddAllCreatureTypes)
-                })
+                && !obj
+                    .static_definitions
+                    .iter_all()
+                    .any(crate::database::synthesis::is_changeling_cda)
         });
         if needs_fixup {
             let obj = state.objects.get_mut(&id).expect("Changeling still exists");
@@ -11574,31 +11572,15 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, _state: &G
         return true;
     }
 
-    // CR 613.8a + CR 205.3d: an AddAllCreatureTypes grant only applies to objects
-    // that own the creature subtype set (Creature, Kindred, Tribal). If b adds such
-    // a type, it changes what the grant does to its bound recipient, so the grant
-    // depends on b. This handles targeted grants (SpecificObject filter) where the
-    // filter itself doesn't reference a type but the modification requires one.
-    if matches!(a.modification, ContinuousModification::AddAllCreatureTypes) {
-        let b_adds_creature_owning_type = match &b.modification {
-            ContinuousModification::AddType { core_type } => {
-                matches!(
-                    core_type,
-                    CoreType::Creature | CoreType::Kindred | CoreType::Tribal
-                )
-            }
-            ContinuousModification::SetCardTypes { core_types } => core_types.iter().any(|ct| {
-                matches!(
-                    ct,
-                    CoreType::Creature | CoreType::Kindred | CoreType::Tribal
-                )
-            }),
-            ContinuousModification::AddAllCreatureTypes => true, // implies creature types exist
-            _ => false,
-        };
-        if b_adds_creature_owning_type {
-            return true;
-        }
+    // CR 613.8a + CR 205.3d: a grant of every creature type adds nothing to an
+    // object without a card type that owns the creature types, so an effect that
+    // adds such a type changes what the grant does. Its filter needn't test a
+    // type: a targeted grant is bound to its recipient (`SpecificObject`), and a
+    // newer "is a creature" effect on that recipient must still apply first.
+    if matches!(a.modification, ContinuousModification::AddAllCreatureTypes)
+        && adds_creature_type_owner(&b.modification)
+    {
+        return true;
     }
 
     // CR 613.8a + CR 205.3m: a grant of every creature type changes only
@@ -11651,6 +11633,20 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, _state: &G
     );
 
     b_changes_pt && filter_references_pt_stat(&a.affected_filter)
+}
+
+/// CR 205.3d + CR 205.3m: whether `modification` gives an object a card type
+/// whose subtype list is the creature types (Creature, Kindred, Tribal).
+fn adds_creature_type_owner(modification: &ContinuousModification) -> bool {
+    let owns_creature_types =
+        |core_type: &CoreType| core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature);
+    match modification {
+        ContinuousModification::AddType { core_type } => owns_creature_types(core_type),
+        ContinuousModification::SetCardTypes { core_types } => {
+            core_types.iter().any(owns_creature_types)
+        }
+        _ => false,
+    }
 }
 
 /// Check if a TargetFilter references a card type (used for dependency ordering).

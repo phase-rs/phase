@@ -16,7 +16,7 @@
 
 use engine::database::CardDatabase;
 use engine::game::layers::evaluate_layers;
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::card_type::CoreType;
 use engine::types::identifiers::ObjectId;
@@ -490,4 +490,75 @@ fn copy_with_changeling_exception_keeps_changeling_after_type_loss() {
         "the creature types return once the loss effect ends"
     );
     assert!(has_keyword(&runner, omni, &Keyword::Changeling));
+}
+
+/// CR 702.73a + CR 604.3a: the token-copy sibling of the case above. Dominion
+/// Infiltration ("For each of them, create a token that's a copy of that
+/// creature, except it has changeling.") copies an opponent's Lord of Atlantis.
+/// Changeling acquired through the copy effect is the characteristic-defining
+/// ability, so Amoeboid Changeling's "{T}: Target creature loses all creature
+/// types until end of turn" leaves the token with changeling and no creature
+/// types, rather than the keyword fixup adding them all back.
+#[test]
+fn token_copy_with_changeling_exception_keeps_changeling_after_type_loss() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let lord = scenario.add_real_card(P1, "Lord of Atlantis", Zone::Battlefield, db());
+    let infiltration = scenario.add_real_card(P0, "Dominion Infiltration", Zone::Hand, db());
+    let amoeboid = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(
+            &[
+                ManaType::Colorless,
+                ManaType::Red,
+                ManaType::Red,
+                ManaType::Red,
+            ],
+            false,
+        ),
+    );
+    let mut runner = build(scenario);
+
+    runner
+        .cast(infiltration)
+        .x(1)
+        .target_objects(&[lord])
+        .resolve();
+    runner.advance_until_stack_empty();
+
+    let token = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| {
+            object.is_token && object.controller == P0 && object.name == "Lord of Atlantis"
+        })
+        .map(|object| object.id)
+        .expect("Dominion Infiltration creates a copy of Lord of Atlantis");
+    assert!(
+        has_keyword(&runner, token, &Keyword::Changeling),
+        "the copy has changeling"
+    );
+    assert!(
+        has_subtype(&runner, token, "Goblin"),
+        "the copy has every creature type"
+    );
+
+    // "{T}: Target creature loses all creature types until end of turn."
+    runner.activate(amoeboid, 1).target_object(token).resolve();
+    runner.advance_until_stack_empty();
+
+    assert!(
+        has_keyword(&runner, token, &Keyword::Changeling),
+        "loses all creature types, but keeps changeling"
+    );
+    assert!(
+        runner.state().objects[&token]
+            .card_types
+            .subtypes
+            .is_empty(),
+        "no creature types while the loss effect applies: {:?}",
+        runner.state().objects[&token].card_types.subtypes
+    );
 }
