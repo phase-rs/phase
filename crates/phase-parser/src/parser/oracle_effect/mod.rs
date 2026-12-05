@@ -43212,6 +43212,14 @@ fn parse_dig_peek_suffix_mv_constraint(lower: &str) -> Option<CastPermissionCons
     })
 }
 
+fn parse_proposed_spell_mana_value(input: &str) -> OracleResult<'_, QuantityExpr> {
+    preceded(
+        tag("if that spell's mana value is "),
+        nom_quantity::parse_quantity_expr_number,
+    )
+    .parse(input)
+}
+
 /// Beseech-family constraint: `... if that spell's mana value is N or less`.
 /// Post-value suffix comparator (`or less`/`or greater`, else equality).
 fn parse_beseech_mv_constraint(lower: &str) -> Option<CastPermissionConstraint> {
@@ -43219,10 +43227,7 @@ fn parse_beseech_mv_constraint(lower: &str) -> Option<CastPermissionConstraint> 
     let (tail, _) = take_until::<_, _, E>("if that spell's mana value is ")
         .parse(lower)
         .ok()?;
-    let (rest, _) = tag::<_, _, E>("if that spell's mana value is ")
-        .parse(tail)
-        .ok()?;
-    let (after_value, value) = nom_quantity::parse_quantity_expr_number(rest).ok()?;
+    let (after_value, value) = parse_proposed_spell_mana_value(tail).ok()?;
     let after_value = after_value.trim_start();
     let comparator = if tag::<_, _, E>("or less").parse(after_value).is_ok() {
         Comparator::LE

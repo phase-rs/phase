@@ -37,36 +37,6 @@ created card definitions.
 - **Removal trigger** the compile-time tripwire fires after 0.148.x.
 - **Source** `crates/engine/src/game/casting_costs.rs:2812`.
 
-### `LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4`
-
-- **Grep token:** `LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4`
-- **Covers:** the unit `TriggerCause::ControlledCreatureDealtDamage` (Wayta,
-  Trainer Prodigy's doubler cause) written before the "creature you control"
-  doubler causes were parameterized into `TriggerCause::ControlledCreature {
-  event: ControlledCreatureEvent }`. `TriggerCauseWire` (the
-  `#[serde(from)]` deserialize mirror of `TriggerCause`) maps it to
-  `ControlledCreature { event: DealtDamage }`, so persisted games and older
-  card exports still load.
-- **Added in:** 0.126.0.
-- **Removal trigger:** the tripwire fails to compile once the workspace
-  version exceeds 0.140.x. Remove the legacy arm (or the whole
-  `TriggerCauseWire` mirror and `#[serde(from)]`) and the tripwire.
-- **Source:** `crates/phase-ast/src/types/statics.rs:870`
-  (`_LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4`).
-
-### `LEGACY_SPELLS_CAST_LAST_TURN_2026Q4`
-
-- **Covers:** the pre-`TurnWindow` serialized `QuantityRef` shapes: the unit tag
-  `SpellsCastLastTurn` (read as `SpellsCast { scope: All, filter: None, window: LastTurn }`
-  by `quantity_ref_from_value`, at all ten serialized `QuantityRef` positions), and the
-  `SpellsCastThisTurn` / `LifeLostThisTurn` tags (serde aliases onto `SpellsCast` / `LifeLost`,
-  `window` defaulting to `ThisTurn`). Separately, a saved `GameState` carrying a nonzero
-  table-wide `spells_cast_last_turn` is refused at restore (`GameStateDecode`,
-  `LEGACY_SPELLS_CAST_LAST_TURN_ERROR`): the per-player split of that turn cannot be recovered.
-- **Added in:** 0.127.
-- **Removal trigger:** the tripwire const fails the build once the workspace minor version passes 0.140.
-- **Source:** `crates/phase-ast/src/types/ability.rs` (`_LEGACY_SPELLS_CAST_LAST_TURN_2026Q4`).
-
 ### `LEGACY_TAP_COUNT_X_2026Q4`
 
 - **Covers:** numeric and tagged tap counts of `u32::MAX` in activated
@@ -81,6 +51,33 @@ created card definitions.
   and continuation before accepting a parked variable tap selection.
 
 ## Removed shims
+
+### `LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4` — REMOVED after v0.141.0
+
+- **Covers:** the unit `TriggerCause::ControlledCreatureDealtDamage`, read as
+  `ControlledCreature { event: DealtDamage }`.
+- **Added in:** 0.130.0 (first released in v0.131.0).
+- **Removed after:** 0.141.0, whose release tripped the tripwire. The
+  `TriggerCauseWire` deserialize mirror, its `#[serde(from)]`, and the tripwire
+  were deleted. Committed fixtures were rewritten in place:
+  `"cause":"ControlledCreatureDealtDamage"` →
+  `"cause":{"ControlledCreature":{"event":"DealtDamage"}}`.
+
+### `LEGACY_SPELLS_CAST_LAST_TURN_2026Q4` — REMOVED after v0.141.0
+
+- **Covers:** the unit tag `SpellsCastLastTurn` and the `SpellsCastThisTurn` /
+  `LifeLostThisTurn` tags.
+- **Added in:** 0.128.0 (first released in v0.129.0).
+- **Removed after:** 0.141.0. The `SpellsCastLastTurn` arm of
+  `quantity_ref_from_value`, the two serde aliases on `QuantityRef`, and the
+  tripwire were deleted. Committed fixtures were rewritten in place:
+  `"type":"SpellsCastThisTurn"` → `"type":"SpellsCast"`,
+  `"type":"LifeLostThisTurn"` → `"type":"LifeLost"` (no committed fixture
+  carried `SpellsCastLastTurn`). A `scripts/migrate-dump-fixture.sh --control`
+  run on a fixture it produced now differs by these tags.
+- **Kept:** the `GameStateDecode` refusal of a nonzero table-wide
+  `spells_cast_last_turn` (`LEGACY_SPELLS_CAST_LAST_TURN_ERROR`). It refuses a
+  shape rather than accepting one, so no deadline applies.
 
 ### `LEGACY_DESER_ETB_CONTROLLER_2026Q2` — REMOVED in v0.1.54
 
