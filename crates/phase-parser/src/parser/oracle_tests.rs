@@ -41601,8 +41601,6 @@ mod x_in_mana_cost_filter {
         for text in [
             format!("{look} You may {selection}"),
             "Mill five cards. You may put a land card or a card with a striped border from among the cards milled this way into your hand.".to_owned(),
-            format!("{look} You may put a creature card from among them into your hand. If you control a creature, you may instead {selection}"),
-            format!("{look} You may put a creature card from among them into your hand.\nIf you control a creature, you may instead {selection}"),
         ] {
             let card = parse(&text, "Unreadable Selection", &[], &["Sorcery"], &[]);
             assert!(parsed_has_unimplemented(&card), "{text}: {card:#?}");
@@ -41610,11 +41608,120 @@ mod x_in_mana_cost_filter {
             assert!(effects.iter().any(|effect| matches!(effect,
                 Effect::Unimplemented { name, .. } if name == "dig_from_among_filter"
             )), "{text}: {card:#?}");
-            // A creature-only base Dig can still exist in the conditional forms.
             let land = TargetFilter::Typed(TypedFilter::new(TypeFilter::Land));
             assert!(!effects.iter().any(|effect| matches!(effect,
                 Effect::Dig { filter, .. } if *filter == land
             )), "{text}: {card:#?}");
+        }
+    }
+
+    // CR 608.2c: The "instead" selection replaces the base selection when the condition holds.
+    fn dig_instead_branches<'a>(
+        card: &'a ParsedAbilities,
+        separator: &str,
+        condition: AbilityCondition,
+    ) -> (&'a AbilityDefinition, &'a AbilityDefinition) {
+        let [root] = card.abilities.as_slice() else {
+            panic!("expected one spell ability, got {card:#?}");
+        };
+        let (alternative, fallback) = if separator == "\n" {
+            // A cross-line ConditionInstead sub-ability replaces its parent effect.
+            let alternative = root.sub_ability.as_deref().expect("instead selection");
+            assert_eq!(
+                alternative.condition,
+                Some(AbilityCondition::ConditionInstead {
+                    inner: Box::new(condition),
+                }),
+                "{card:#?}"
+            );
+            (alternative, root)
+        } else {
+            assert_eq!(root.condition, Some(condition), "{card:#?}");
+            (root, root.else_ability.as_deref().expect("base selection"))
+        };
+        assert!(fallback.condition.is_none(), "{card:#?}");
+        (alternative, fallback)
+    }
+
+    #[test]
+    fn dig_keeps_instead_selection_conditional() {
+        let creature = TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature));
+        let creature_or_land = TargetFilter::Or {
+            filters: vec![
+                creature.clone(),
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Land)),
+            ],
+        };
+        for separator in [" ", "\n"] {
+            let text = format!(
+                "Infusion — Look at the top four cards of your library. You may reveal a creature or land card from among them and put it into your hand.{separator}If you gained life this turn, you may instead reveal two creature and/or land cards from among them and put them into your hand. Put the rest on the bottom of your library in a random order."
+            );
+            let card = parse(&text, "Follow the Lumarets", &[], &["Sorcery"], &[]);
+            let (alternative, fallback) = dig_instead_branches(
+                &card,
+                separator,
+                AbilityCondition::QuantityCheck {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::LifeGainedThisTurn {
+                            player: PlayerScope::Controller,
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 1 },
+                },
+            );
+            assert!(
+                matches!(
+                    alternative.effect.as_ref(),
+                    Effect::Dig { keep_count: Some(2), filter, .. } if filter == &creature_or_land
+                ),
+                "{text}: {card:#?}"
+            );
+            assert!(
+                matches!(
+                    fallback.effect.as_ref(),
+                    Effect::Dig { keep_count: Some(1), up_to: true, filter, .. } if filter == &creature_or_land
+                ),
+                "{text}: {card:#?}"
+            );
+
+            let text = format!(
+                "Look at the top five cards of your library. You may put a creature card from among them into your hand.{separator}If you control a creature, you may instead reveal a land card or a card with a striped border from among them and put it into your hand."
+            );
+            let card = parse(&text, "Unreadable Selection", &[], &["Sorcery"], &[]);
+            let (alternative, fallback) = dig_instead_branches(
+                &card,
+                separator,
+                AbilityCondition::QuantityCheck {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectCount {
+                            filter: TargetFilter::Typed(
+                                TypedFilter::new(TypeFilter::Creature)
+                                    .controller(ControllerRef::You)
+                                    .properties(vec![FilterProp::InZone {
+                                        zone: Zone::Battlefield,
+                                    }]),
+                            ),
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 1 },
+                },
+            );
+            assert!(
+                matches!(
+                    alternative.effect.as_ref(),
+                    Effect::Unimplemented { name, .. } if name == "dig_from_among_filter"
+                ),
+                "{text}: {card:#?}"
+            );
+            assert!(
+                matches!(
+                    fallback.effect.as_ref(),
+                    Effect::Dig { keep_count: Some(1), up_to: true, filter, .. } if filter == &creature
+                ),
+                "{text}: {card:#?}"
+            );
         }
     }
 
