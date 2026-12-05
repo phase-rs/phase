@@ -24398,8 +24398,10 @@ fn map_keyword_all_creature_types_is_not_a_keyword() {
     // the Changeling keyword. Explicit "changeling" still maps to the keyword.
     assert_eq!(map_keyword("all creature types"), None);
     assert!(is_all_creature_types_phrase("All Creature Types"));
+    // The phrase must be the whole member: Mutavault's "all creature types
+    // until end of turn" is not.
     assert!(!is_all_creature_types_phrase(
-        "all creature types and flying"
+        "all creature types until end of turn"
     ));
     assert_eq!(map_keyword("changeling"), Some(Keyword::Changeling));
 }

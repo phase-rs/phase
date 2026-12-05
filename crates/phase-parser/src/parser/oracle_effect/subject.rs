@@ -10362,20 +10362,39 @@ mod tests {
     /// classifier: "all creature types" is the type grant, not Changeling.
     #[test]
     fn base_pt_set_trailing_list_classifies_the_type_grant() {
-        // Verbatim fragment of Wings of Velis Vel ("Until end of turn, target
-        // creature has base power and toughness 4/4, gains all creature types,
-        // and gains flying"): the tail after the first grant is "and gains flying".
-        assert_eq!(
-            parse_base_pt_set_trailing_grants(" and gains flying"),
-            vec![AnimationGrant::Keyword(Keyword::Flying)]
-        );
-        // Synthetic: no printed card uses the "and they have all creature types"
-        // pronoun tail; the nearest printed clause is Wings of Velis Vel's
-        // "and gains flying" above. Kept to cover the "they have" pronoun branch.
-        assert_eq!(
-            parse_base_pt_set_trailing_grants(", and they have all creature types"),
-            vec![AnimationGrant::AllCreatureTypes]
-        );
+        // Each tail is the printed text after "base power and toughness N/N".
+        for (source, tail, expected) in [
+            // "Until end of turn, that creature has base power and toughness
+            // 4/4 and gains all creature types."
+            (
+                "Glamer Gifter",
+                " and gains all creature types.",
+                vec![AnimationGrant::AllCreatureTypes],
+            ),
+            // "{X}: Until end of turn, creatures you control have base power and
+            // toughness X/X and gain all creature types."
+            (
+                "Mirror Entity",
+                " and gain all creature types.",
+                vec![AnimationGrant::AllCreatureTypes],
+            ),
+            // "As long as there are no cards in your library, this creature has
+            // base power and toughness 10/10 and has flying and vigilance."
+            (
+                "Living Conundrum",
+                " and has flying and vigilance.",
+                vec![
+                    AnimationGrant::Keyword(Keyword::Flying),
+                    AnimationGrant::Keyword(Keyword::Vigilance),
+                ],
+            ),
+        ] {
+            assert_eq!(
+                parse_base_pt_set_trailing_grants(tail),
+                expected,
+                "{source}: {tail}"
+            );
+        }
     }
 
     #[test]

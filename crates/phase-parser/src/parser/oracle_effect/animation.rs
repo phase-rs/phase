@@ -2166,36 +2166,33 @@ mod test_all_creature_types_grant {
         );
     }
 
-    /// Every list position lowers the same way: the grant follows the
-    /// `AddType Creature` it needs (CR 205.3d), and Changeling never appears.
+    /// Every printed animation grant list lowers the same way: the type grant
+    /// follows the `AddType Creature` it needs (CR 205.3d), and Changeling never
+    /// appears. Each body is the printed "becomes …" object phrase, verbatim, with
+    /// its duration removed. No printed animation puts the type grant before a
+    /// keyword; Wings of Velis Vel's interior conjunct ("has base power and
+    /// toughness 4/4, gains all creature types, and gains flying") is a
+    /// coordinated predicate, not an animation, and is covered verbatim by
+    /// `oracle_static::tests::all_creature_types_grant_conjunct_in_every_position`.
     #[test]
     fn every_animation_list_position_lowers_the_type_grant() {
-        // Two cases are verbatim printed animation bodies:
-        // - Mutavault: "This land becomes a 2/2 creature with all creature types
-        //   until end of turn." (sole member).
-        // - Faceless Haven / Soulstone Sanctuary: "This land becomes a 4/3
-        //   creature with vigilance and all creature types until end of turn."
-        //   (last member after a keyword).
-        // The third case is synthetic: `parse_animation_spec`'s base-P/T helper
-        // only accepts the "and gains … and …" form, so the printed Wings of
-        // Velis Vel clause ("target creature has base power and toughness 4/4,
-        // gains all creature types, and gains flying") cannot be fed verbatim
-        // here. The full printed clause is exercised end-to-end by the
-        // integration test `interior_type_grant_conjunct_survives_a_trailing_keyword_grant`.
         for (text, keyword, source) in [
-            // Mutavault: the sole member.
+            // "This land becomes a 2/2 creature with all creature types until
+            // end of turn." The sole member.
             ("a 2/2 creature with all creature types", None, "Mutavault"),
-            // Faceless Haven / Soulstone Sanctuary: the last member after a keyword.
+            // "This land becomes a 4/3 creature with vigilance and all creature
+            // types until end of turn." The last member after a keyword.
             (
                 "a 4/3 creature with vigilance and all creature types",
                 Some(Keyword::Vigilance),
-                "Faceless Haven / Soulstone Sanctuary",
+                "Faceless Haven",
             ),
-            // Wings of Velis Vel: interior member before trailing keyword (synthetic form).
+            // "This land becomes a 3/3 creature with vigilance and all creature
+            // types."
             (
-                "a creature with base power and toughness 4/4 and gains all creature types and flying",
-                Some(Keyword::Flying),
-                "Wings of Velis Vel (synthetic; see note above)",
+                "a 3/3 creature with vigilance and all creature types",
+                Some(Keyword::Vigilance),
+                "Soulstone Sanctuary",
             ),
         ] {
             let spec = spec(text);
@@ -2233,10 +2230,9 @@ mod test_all_creature_types_grant {
         }
     }
 
-    /// The "and it gains …" conjunct tail classifies with the same helper.
-    /// Verbatim from Faceless Haven / Soulstone Sanctuary: "with vigilance and
-    /// all creature types" — the tail after "with" is "vigilance and all
-    /// creature types".
+    /// The "and it gains …" conjunct tail classifies with the same helper. The
+    /// member list is Faceless Haven's and Soulstone Sanctuary's printed "with
+    /// vigilance and all creature types".
     #[test]
     fn conjunct_tail_classifies_the_type_grant() {
         assert_eq!(
