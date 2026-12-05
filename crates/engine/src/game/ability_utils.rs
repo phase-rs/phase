@@ -20,7 +20,7 @@ use crate::types::ability::{
     ModalSelectionConstraint, MultiTargetSpec, ObjectScope, ParentTargetMissingReason,
     PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef, ResolvedAbility,
     SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink, TargetChoiceTiming,
-    TargetFilter, TargetReadOrigin, TargetRef, TypeFilter, TypedFilter,
+    TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -7519,6 +7519,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -10632,11 +10633,7 @@ fn damage_any_target_legal_targets(
     // CR 115.4: "any target" is a creature, player, planeswalker or battle
     let player_targets =
         targeting::find_legal_targets_for_ability(state, &TargetFilter::Player, ability);
-    let mut permanent_filter = TypedFilter::default().with_type(TypeFilter::AnyOf(vec![
-        TypeFilter::Creature,
-        TypeFilter::Planeswalker,
-        TypeFilter::Battle,
-    ]));
+    let mut permanent_filter = TypedFilter::any_target_permanent();
     if let TargetFilter::Typed(tf) = slot.filter() {
         permanent_filter.properties = tf.properties.clone();
     }
