@@ -456,6 +456,27 @@ fn dazzling_reflection_target_power_gain_and_that_creature_prevent() {
     );
 
     let mut runner = scenario.build();
+    // Shrink the chosen Triskelion to power 3 through its own ability, so a
+    // gain that read the unchosen (power 4) creature would fail below. Both
+    // keep counters to activate again afterward.
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: chosen,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the chosen Triskelion");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("aim the chosen Triskelion at P1");
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&chosen].power, Some(3));
+    assert_eq!(runner.state().objects[&unchosen].power, Some(4));
     let p0_before = runner.life(P0);
     runner
         .act(GameAction::CastSpell {
@@ -491,8 +512,12 @@ fn dazzling_reflection_target_power_gain_and_that_creature_prevent() {
         WaitingFor::Priority { .. }
     ));
 
-    let after_gain = p0_before + 4;
-    assert_eq!(runner.life(P0), after_gain, "Triskelion has power 4");
+    let after_gain = p0_before + 3;
+    assert_eq!(
+        runner.life(P0),
+        after_gain,
+        "the gain reads the chosen Triskelion's power (3), not the unchosen one's (4)"
+    );
 
     // After the spell resolves, pass the active player's priority to P1.
     runner
