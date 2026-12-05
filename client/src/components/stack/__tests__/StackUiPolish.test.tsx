@@ -347,8 +347,8 @@ describe("spell target under an ability row", () => {
     expect(stackNameTagTopPx(170)).toBe(25);
     expect(stackNameTagHitTopPx(170, true, true)).toBe(26);
     expect(stackNameTagPillOffsetPx(170, true, true)).toBe(0);
-    // At every size the box under an ability row, and the pill inside it, start below the overlap,
-    // and the pill stays inside its box.
+    // At every size the box under an ability row, and the pill inside it, start at or below the
+    // ability overlap clamped to 16-26px, and the pill stays inside its box.
     for (let height = 100; height <= 700; height += 1) {
       for (const [isSpell, follows] of [[true, true], [false, false], [false, true], [true, false]] as const) {
         const top = stackNameTagHitTopPx(height, isSpell, follows);

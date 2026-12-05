@@ -138,7 +138,8 @@ export function stackNameTagHitTopPx(cardHeight: number, isSpell: boolean, follo
 }
 
 /** The pill's offset inside its hit box: at its usual top, or at the box's top when the box
- *  starts lower (under an ability card's overlap), so the pill is never under that card. */
+ *  starts lower (under an ability card's overlap, which the box clears up to 26px), whichever
+ *  is lower on the card. */
 export function stackNameTagPillOffsetPx(cardHeight: number, isSpell: boolean, followsAbility = false): number {
   return Math.max(0, stackNameTagTopPx(cardHeight) - stackNameTagHitTopPx(cardHeight, isSpell, followsAbility));
 }

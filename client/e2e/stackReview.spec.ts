@@ -828,7 +828,8 @@ test("review F4: covered Shock exposes a full 44px controller trigger without st
 // own controls (castFireball, castOptPair), so the stack and its paid facts are the engine's.
 function preCastBoardState(hand: Array<[number, CardExport]>, lands: Array<[number, CardExport]>, creatures: Array<[number, number, CardExport]>) {
   const template = boardState(false, 0, false).objects[10];
-  // A basic land is colorless (CR 105.2c); these spells' and creatures' colors are their color identities.
+  // Mountain and Island have no colored mana symbols in their mana costs, so they are colorless (CR 202.2b);
+  // these spells' and creatures' colors are their color identities.
   const colors = (card: CardExport) => (card.card_type as { core_types: string[] }).core_types.includes("Land") ? []
     : card.color_identity as string[];
   const object = (id: number, owner: number, zone: "Hand" | "Battlefield", card: CardExport) => {
