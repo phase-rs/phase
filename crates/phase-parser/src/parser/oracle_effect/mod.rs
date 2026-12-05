@@ -57393,6 +57393,7 @@ fn parse_effect_chain_ir_body(
             // as `trigger_zone_change`.
             trigger_condition_objects: ctx.trigger_condition_objects,
             departure_subject_noun: ctx.departure_subject_noun,
+            trigger_mana_value_subject_types: ctx.trigger_mana_value_subject_types.clone(),
             prior_trigger_body_object_target: ctx.prior_trigger_body_object_target,
             // CR 701.38a + CR 608.2c: a caller-bound count belongs to the first
             // chunk's count position only; later chunks read their own text.

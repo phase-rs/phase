@@ -8,7 +8,7 @@ use crate::parser::oracle_nom::target::{ControllerPhrase, ControllerSubject, Pla
 use crate::types::ability::{
     ChosenGroupId, ControllerRef, CostCategory, Duration, MultiTargetSpec, ObjectScope,
     OpponentMayScope, PlayerFilter, PtValue, QuantityExpr, QuantityRef, TargetChoiceTiming,
-    TargetFilter, TargetSelectionMode, ZoneChoiceCandidateSource,
+    TargetFilter, TargetSelectionMode, TypeFilter, ZoneChoiceCandidateSource,
 };
 use crate::types::card_type::CoreType;
 use crate::types::zones::Zone;
@@ -1457,6 +1457,10 @@ pub struct ParseContext {
     /// [`TriggerConditionObjects`].
     pub trigger_condition_objects: TriggerConditionObjects,
 
+    /// Type constraints on the singular event object introduced by the trigger
+    /// head, for binding an explicit mana-value comparand such as "that Aura".
+    pub trigger_mana_value_subject_types: Vec<TypeFilter>,
+
     /// The singular noun named by a proven battlefield-departure trigger.
     pub departure_subject_noun: Option<DepartureSubjectNoun>,
     /// Whether earlier instructions in this trigger body declared an object target.
@@ -1558,8 +1562,17 @@ impl ParseContext {
         })
     }
 
+    pub(crate) fn trigger_mana_value_subject_types(&self) -> &[TypeFilter] {
+        if self.demonstrative_object_ref.is_some()
+            || self.prior_trigger_body_object_target != PriorTriggerBodyTargets::NoObjectTarget
+        {
+            return &[];
+        }
+        &self.trigger_mana_value_subject_types
+    }
+
     /// CR 608.2c: carry the caller's player antecedents and the proven singular
-    /// departure noun for the counter-threshold grammar. Do not carry the
+    /// event subject for characteristic comparisons. Do not carry the
     /// caller's general object anaphors or other mutable clause state.
     pub(crate) fn clone_player_antecedents(&self) -> Self {
         Self {
@@ -1569,6 +1582,7 @@ impl ParseContext {
             prior_player_declaration: self.prior_player_declaration,
             trigger_condition_scope: self.trigger_condition_scope,
             departure_subject_noun: self.departure_subject_noun(),
+            trigger_mana_value_subject_types: self.trigger_mana_value_subject_types().to_vec(),
             ..Self::default()
         }
     }
@@ -1630,6 +1644,7 @@ impl ParseContext {
             trigger_condition_objects: TriggerConditionObjects::Unestablished,
             relative_opponent_scope: None,
             departure_subject_noun: None,
+            trigger_mana_value_subject_types: Vec::new(),
             return_mana_value_comparand: None,
             ..self.clone()
         }
@@ -1651,6 +1666,7 @@ impl ParseContext {
         self.trigger_condition_objects = TriggerConditionObjects::Unestablished;
         self.relative_opponent_scope = None;
         self.departure_subject_noun = None;
+        self.trigger_mana_value_subject_types.clear();
     }
 
     /// CR 608.2c + CR 608.2k: the binding a bare "that spell" anaphor takes here.

@@ -9030,9 +9030,8 @@ fn parse_mana_value_suffix_with_referent(
 
     // CR 202.3 + CR 120.3: Dynamic comparisons referencing the triggering event.
     // "that damage" → `EventContextAmount` (damage amount captured at trigger).
-    // "that <type>" (e.g. "that creature", "that spell") →
-    // `ObjectManaValue { CostPaidObject }` (mana value of the triggering /
-    // cost-paid source object per CR 608.2k).
+    // "that <type>" reads the trigger event's object when the antecedent is
+    // established, with the legacy cost-paid binding for other contexts.
     // Staged checks: first detect "less than" / "greater than", then check for "or equal to".
     type Vbe<'a> = OracleError<'a>;
     let mut try_dynamic = |rest: &str, is_le: bool| -> Option<(FilterProp, usize)> {
@@ -9079,6 +9078,10 @@ fn parse_mana_value_suffix_with_referent(
             nom_primitives::peek_clause_terminator(after.trim_start()).is_ok()
                 || parse_zone_suffix(after.trim_start()).is_some()
         }) {
+            (qty, after)
+        } else if let Ok((after, qty)) =
+            crate::parser::oracle_quantity::parse_trigger_object_mana_value(a, ctx)
+        {
             (qty, after)
         } else if let Ok((a2, _)) = tag::<_, _, Vbe>("that ").parse(a) {
             // CR 120.3: "that damage" — the damage amount captured by the trigger
@@ -9448,12 +9451,21 @@ fn parse_relative_mana_value_suffix<'a>(
     .parse(text)
     .ok()?;
 
+    let parse_reference = |input| {
+        if let Ok((rest, qty)) =
+            crate::parser::oracle_quantity::parse_trigger_object_mana_value(input, ctx)
+        {
+            let expr = apply_mana_value_reference_offset(QuantityExpr::Ref { qty }, rest);
+            return Some((expr, consume_mana_value_reference_offset(rest)));
+        }
+        parse_mana_value_reference_expr(input)
+    };
     let rest = rest.trim_start();
     let (value, after) = if matches!(comparator, Comparator::EQ) {
         let (after_as, _) = tag::<_, _, Vbe>("as ").parse(rest).ok()?;
-        parse_mana_value_reference_expr(after_as)?
+        parse_reference(after_as)?
     } else if let Ok((after_than, _)) = tag::<_, _, Vbe>("than ").parse(rest) {
-        parse_mana_value_reference_expr(after_than)?
+        parse_reference(after_than)?
     } else {
         (
             QuantityExpr::Ref {
@@ -27275,6 +27287,36 @@ mod tests {
             }
         );
         assert_eq!(&input[consumed..], " from among the milled cards");
+    }
+
+    #[test]
+    fn hammerhead_tyrant_compares_its_target_to_the_cast_spell() {
+        let parsed = crate::parser::parse_oracle_text(
+            "Flying\nWhenever you cast a spell, return up to one target nonland permanent an opponent controls with mana value less than or equal to that spell's mana value to its owner's hand.",
+            "Hammerhead Tyrant",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        let bounce = parsed.triggers[0].execute.as_deref().expect("cast trigger");
+        let crate::types::ability::Effect::Bounce {
+            target: TargetFilter::Typed(filter),
+            ..
+        } = bounce.effect.as_ref()
+        else {
+            panic!(
+                "expected bounce with a filtered target, got {:?}",
+                bounce.effect
+            );
+        };
+        assert!(filter.properties.contains(&FilterProp::Cmc {
+            comparator: Comparator::LE,
+            value: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectManaValue {
+                    scope: ObjectScope::EventSource,
+                },
+            },
+        }));
     }
 
     /// CR 202.3: guard — the fixed-parity head must not shadow the RELATIVE

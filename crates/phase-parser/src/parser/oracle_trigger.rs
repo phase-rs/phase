@@ -2259,6 +2259,22 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         // CR 603.1 + CR 608.2k: what the condition names decides whether a
         // bare "it" in the body can only be the ability's own object.
         trigger_condition_objects: trigger_condition_objects(&cond_lower, &partial_def),
+        // CR 603.2 + CR 608.2k: these events identify a singular object that
+        // the mana-value comparand can name by its type.
+        trigger_mana_value_subject_types: match condition {
+            TriggerMode::SpellCast => vec![TypeFilter::Card],
+            TriggerMode::Attacks | TriggerMode::ChangesZone
+                if !partial_def.batched
+                    && (condition == TriggerMode::Attacks
+                        || partial_def.destination == Some(Zone::Battlefield)) =>
+            {
+                match &partial_def.valid_card {
+                    Some(TargetFilter::Typed(subject)) => subject.type_filters.clone(),
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        },
         departure_subject_noun: if !partial_def.batched
             && matches!(partial_def.valid_card, Some(TargetFilter::Typed(_)))
             && (condition == TriggerMode::LeavesBattlefield

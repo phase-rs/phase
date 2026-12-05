@@ -20,7 +20,9 @@ use std::str::FromStr;
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till1, take_until};
-use nom::combinator::{all_consuming, eof, map, map_opt, not, opt, peek, recognize, rest, value};
+use nom::combinator::{
+    all_consuming, eof, map, map_opt, not, opt, peek, recognize, rest, value, verify,
+};
 use nom::multi::separated_list1;
 use nom::sequence::{pair, preceded, terminated};
 use nom::Parser;
@@ -183,6 +185,30 @@ fn parse_cross_player_life_extremum(input: &str) -> OracleResult<'_, QuantityRef
     ))
     .parse(rest)?;
     Ok((rest, QuantityRef::LifeTotal { player }))
+}
+
+/// CR 202.3 + CR 608.2k: bind a mana-value comparand to the event
+/// object only if the trigger introduced an object of the named type.
+pub(crate) fn parse_trigger_object_mana_value<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> OracleResult<'a, QuantityRef> {
+    let subject_types = ctx.trigger_mana_value_subject_types();
+    let (rest, _) = preceded(
+        tag("that "),
+        verify(crate::types::text_grammar::parse_type_filter_word, |noun| {
+            subject_types.contains(noun)
+        }),
+    )
+    .parse(input)?;
+    let (rest, _) = opt(alt((tag("'s mana value"), tag("’s mana value")))).parse(rest)?;
+    not(alt((tag("'"), tag("’")))).parse(rest)?;
+    Ok((
+        rest,
+        QuantityRef::ObjectManaValue {
+            scope: ObjectScope::EventSource,
+        },
+    ))
 }
 
 pub(crate) fn parse_departure_subject_noun(input: &str) -> OracleResult<'_, DepartureSubjectNoun> {
