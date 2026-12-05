@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import init, { clear_game_state, export_game_state_json, initialize_game, submit_action } from "@wasm/engine";
 import { WasmAdapter } from "../../adapter/wasm-adapter";
 import type { GameAction, LocalMutationResult, TrustedGameStateEnvelope } from "../../adapter/types";
+import * as gameStoreModule from "../../stores/gameStore";
 import { getLocalGameBinding, submitLocalMutation, useGameStore } from "../../stores/gameStore";
 import { attemptStateRehydrate } from "../engineRecovery";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -206,13 +207,26 @@ describe("a typed pass whose pair was unreadable", () => {
 });
 
 describe("a typed pass whose board was accepted only as part of a later receipt's", () => {
-  /** The pass is held after the engine applied it; a later preference is applied and published first. */
+  /**
+   * The pass is held at its presentation, after the engine applied it and after the dispatch registered
+   * its publication watcher; a later preference is applied and published first, so the batch commit's
+   * own acceptance callback (not the already-delivered branch) settles the earlier dispatch.
+   */
   async function publishLaterReceiptOnly(gameId: string) {
     await seed(gameId);
     const binding = getLocalGameBinding()!;
-    const { reached, release } = holdMutation();
+    const reached = defer<void>();
+    const release = defer<void>();
+    // The first await after the dispatch registered its publication watcher (a pass has nothing to animate).
+    const capture = gameStoreModule.captureLocalMutation;
+    vi.spyOn(gameStoreModule, "captureLocalMutation").mockImplementationOnce(async (...args) => {
+      reached.resolve();
+      await release.promise;
+      return capture(...args);
+    });
     const pending = dispatchActionWithOutcome(pass, 0);
-    await reached.promise;
+    await Promise.race([reached.promise, pending.then(() => { throw new Error("The pass finished without pausing"); })]);
+    expect(binding.publicationAcceptors.size).toBe(1);
     const later = await submitLocalMutation(binding, {
       kind: "action", actor: 0, action: { type: "SetPhaseStops", data: { stops: [{ phase: "End", scope: "AllTurns" }] } },
     });

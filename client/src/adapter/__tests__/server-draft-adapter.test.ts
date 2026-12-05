@@ -8520,6 +8520,40 @@ describe("ServerDraftAdapter — commands across socket replacement", () => {
       adapter.dispose();
     });
 
+    it.each([
+      { retired: 6, stale: true },
+      { retired: 8, stale: false },
+    ])("answers the retired socket's command with its reply at $retired as stale=$stale when the replacement's board is at 8", async ({ retired, stale }) => {
+      const session = draftCodecSession(decodeEnvelope);
+      const { adapter, ws, provider } = await startCodecDraft(session.session);
+      const events: unknown[] = [];
+      adapter.onEvent((event) => events.push(event));
+      await enterCodecMatch(ws, events);
+
+      const claimed = adapter.submitAction(passPriority, 0);
+      const claimedId = lastSubmissionCommandId(ws);
+      const { replacement } = await replaceSocket(adapter, provider, ws);
+      await enterCodecMatch(replacement, events);
+      replacement.dispatchSynthetic("message", draftFrame("Delta", {
+        type: "StateUpdate",
+        data: { state: matchState("replacement-own"), events: [], full_key: FULL_KEY, state_revision: 8 },
+      }));
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+        type: "gameStateUpdated", state: expect.objectContaining({ label: "replacement-own" }),
+      })));
+
+      ws.dispatchSynthetic("message", draftFrame("Delta", {
+        type: "StateUpdate", command_id: claimedId,
+        data: { state: matchState("retired-answer"), events: [{ marker: "retired-answer" }], full_key: FULL_KEY, state_revision: retired },
+      }));
+      const result = await claimed;
+      expect(result.events).toEqual([{ marker: "retired-answer" }]);
+      // A reply older than the replacement's board is not applied and is not the command's pair.
+      expect(result.delivery).toBe(stale ? "advanced" : undefined);
+      expect(await labelOf(adapter)).toMatchObject({ label: "replacement-own" });
+      adapter.dispose();
+    });
+
     it("lets the replacement's later state supersede the retired reply's cached state", async () => {
       const session = draftCodecSession(decodeEnvelope);
       const { adapter, ws, provider } = await startCodecDraft(session.session);
