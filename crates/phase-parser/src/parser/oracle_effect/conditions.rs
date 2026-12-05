@@ -20990,8 +20990,8 @@ mod spell_copula_tests {
         let cases = [
             // CR 205.3k: Lesson is a spell subtype (Toph, Hardheaded Teacher).
             ("that spell is a lesson", gate(lesson(), false, event)),
-            // SYNTHETIC: the "<type> spell" noun phrase. Nearest printed: Undersimplify ("If
-            // it's a creature spell").
+            // SYNTHETIC: the "<type> spell" noun phrase. Nearest printed: Vivien, Champion of the
+            // Wilds ("you may cast it if it's a creature spell").
             (
                 "that spell is a creature spell",
                 gate(TargetFilter::Typed(TypedFilter::creature()), false, event),
