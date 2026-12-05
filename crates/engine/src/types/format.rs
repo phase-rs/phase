@@ -4006,6 +4006,27 @@ struct LegacyFormatFields {
     uses_commander: Option<bool>,
 }
 
+/// Horde Magic pregame seating, resolved by [`FormatConfig::horde_seating`].
+/// Stateless (it needs no `GameState`), so a lobby can ask before any game
+/// exists; the start paths enforce the same rule through
+/// [`FormatConfig::horde_anchor`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HordeSeating {
+    /// Seats the Horde occupies: one per Horde library.
+    pub roster_size: u8,
+    /// Smallest table that seats the whole roster plus one survivor.
+    pub min_players: u8,
+    /// Seats a hosted lobby reserves as AI for the Horde: the run right
+    /// after the hosting human (seat 0).
+    pub reserved_seats: Vec<PlayerId>,
+    /// Where the Horde anchors under the given AI layout; `None` when no
+    /// contiguous AI run covers the roster, which the start paths refuse.
+    pub anchor: Option<PlayerId>,
+    /// The seats designated as the Horde under `anchor`; empty when `anchor`
+    /// is `None`.
+    pub designated_seats: Vec<PlayerId>,
+}
+
 impl FormatConfig {
     /// CR 702.139a: where this format keeps a designated companion. Derived
     /// from the resolved fields, so a `Custom` format answers from its own
@@ -4381,13 +4402,74 @@ impl FormatConfig {
             return 0..0;
         };
         let first = usize::from(primary.0);
-        let end = first
-            + 1
-            + self
-                .horde_ruleset
-                .as_ref()
-                .map_or(0, |rules| rules.co_horde_decks.len());
+        let end = first + self.horde_roster_size();
         first.min(roster_len)..end.min(roster_len)
+    }
+
+    /// Number of seats the Horde occupies: one per Horde library (the
+    /// primary plus each co-Horde deck — two for the LOTR "Two Towers"
+    /// pairing). A Horde config without a ruleset fields a single Horde.
+    fn horde_roster_size(&self) -> usize {
+        self.horde_ruleset
+            .as_ref()
+            .map_or(1, |r| r.horde_decks().len())
+            .max(1)
+    }
+
+    /// The roster's seats when the Horde is anchored at `primary`.
+    fn horde_seats_from(&self, primary: PlayerId) -> Vec<PlayerId> {
+        (0..self.horde_roster_size())
+            .map(|offset| PlayerId(primary.0.saturating_add(offset as u8)))
+            .collect()
+    }
+
+    /// Horde Magic: the seat to anchor the Horde at for a table whose seat
+    /// `i` is AI-piloted iff `is_ai[i]` — the lowest seat starting one
+    /// contiguous run of AI seats that covers the whole roster, or `None`
+    /// when no such run exists (always `None` for non-Horde formats).
+    ///
+    /// The Horde self-pilots, so every designated seat must be AI; the
+    /// humans are the survivors. There is deliberately no partial-run
+    /// fallback: anchoring a short run would load a challenge library onto a
+    /// human seat, so callers reject a `None` layout instead. Single
+    /// authority for the anchor rule — the server session, the P2P host, and
+    /// the lobby seat display all resolve through here.
+    pub fn horde_anchor(&self, is_ai: &[bool]) -> Option<PlayerId> {
+        if self.format != GameFormat::Horde {
+            return None;
+        }
+        is_ai
+            .windows(self.horde_roster_size())
+            .position(|run| run.iter().all(|&ai| ai))
+            .map(|seat| PlayerId(seat as u8))
+    }
+
+    /// Horde Magic: everything a pregame lobby needs to seat a Horde table,
+    /// resolved from this config and the current AI-seat layout (`is_ai`, as
+    /// in [`Self::horde_anchor`]). `None` for non-Horde formats.
+    pub fn horde_seating(&self, is_ai: &[bool]) -> Option<HordeSeating> {
+        if self.format != GameFormat::Horde {
+            return None;
+        }
+        let roster_size = self.horde_roster_size();
+        let anchor = self.horde_anchor(is_ai);
+        Some(HordeSeating {
+            roster_size: roster_size as u8,
+            // One survivor beyond the roster: a table no larger than the
+            // roster leaves nobody for the Horde to fight, and
+            // `validate_for_player_count` refuses it.
+            min_players: self.min_players.max(roster_size as u8 + 1),
+            // Seat 0 is always the hosting human, a survivor. Reserving the
+            // seats immediately after it puts the roster on the LOWEST
+            // possible AI run, so `horde_anchor` designates exactly these
+            // seats — a host-toggled AI survivor further down can never
+            // steal the designation.
+            reserved_seats: (1..=roster_size).map(|s| PlayerId(s as u8)).collect(),
+            anchor,
+            designated_seats: anchor
+                .map(|primary| self.horde_seats_from(primary))
+                .unwrap_or_default(),
+        })
     }
 
     /// Bounds a runtime seat count against this format's registry range. Owns
@@ -5357,9 +5439,10 @@ impl FormatConfig {
             // ruleset and only fall back to this if a Horde config were built
             // without one. Kept at the community base so that fallback is sane.
             starting_life: 100,
-            // 1 survivor + the Horde seat, up to 4 survivors + the Horde.
+            // 1 survivor + the Horde seat, up to 5 survivors + the Horde
+            // (4 survivors for a two-Horde deck like LOTR Two Towers).
             min_players: 2,
-            max_players: 5,
+            max_players: 6,
             deck_size,
             singleton,
             command_zone: true,
@@ -6434,6 +6517,100 @@ mod tests {
         assert!(cyberman.validate_for_player_count(2).is_ok());
     }
 
+    /// The anchor is the lowest seat starting a contiguous AI run covering
+    /// the whole roster — never a partial run, and never a non-Horde table.
+    #[test]
+    fn horde_anchor_takes_the_lowest_full_ai_run() {
+        let single = FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset());
+        assert_eq!(
+            single.horde_anchor(&[false, true, false]),
+            Some(PlayerId(1))
+        );
+        assert_eq!(
+            single.horde_anchor(&[false, false, true]),
+            Some(PlayerId(2))
+        );
+        assert_eq!(single.horde_anchor(&[false, false]), None);
+        // Two eligible runs: the lower seat wins, not the later run.
+        assert_eq!(
+            single.horde_anchor(&[false, true, false, true]),
+            Some(PlayerId(1))
+        );
+
+        let two_towers = FormatConfig::horde(ChallengeDeck::LotrTwoTowersHorde.default_ruleset());
+        assert_eq!(
+            two_towers.horde_anchor(&[false, true, true]),
+            Some(PlayerId(1))
+        );
+        assert_eq!(
+            two_towers.horde_anchor(&[false, false, true, true]),
+            Some(PlayerId(2))
+        );
+        // Two disjoint full runs (seats 1-2 and 4-5): the lower one anchors.
+        assert_eq!(
+            two_towers.horde_anchor(&[false, true, true, false, true, true]),
+            Some(PlayerId(1))
+        );
+        // A split run is no run: anchoring at seat 1 would put Saruman's
+        // library on the human at seat 2.
+        assert_eq!(two_towers.horde_anchor(&[false, true, false, true]), None);
+        // A run cut off by the table edge is no run either.
+        assert_eq!(two_towers.horde_anchor(&[false, false, true]), None);
+
+        assert_eq!(FormatConfig::commander().horde_anchor(&[false, true]), None);
+    }
+
+    /// Lobby seating: the roster, its survivor floor, the reserved seats
+    /// right after the host, and the designated seats under the live layout.
+    #[test]
+    fn horde_seating_resolves_roster_reservation_and_designation() {
+        let two_towers = FormatConfig::horde(ChallengeDeck::LotrTwoTowersHorde.default_ruleset());
+        let seating = two_towers
+            .horde_seating(&[false, true, true, false])
+            .expect("Horde config");
+        assert_eq!(seating.roster_size, 2);
+        assert_eq!(seating.min_players, 3);
+        assert_eq!(seating.reserved_seats, vec![PlayerId(1), PlayerId(2)]);
+        assert_eq!(seating.anchor, Some(PlayerId(1)));
+        assert_eq!(seating.designated_seats, vec![PlayerId(1), PlayerId(2)]);
+
+        let no_run = two_towers
+            .horde_seating(&[false, true, false])
+            .expect("Horde config");
+        assert_eq!(no_run.anchor, None);
+        assert!(no_run.designated_seats.is_empty());
+        assert_eq!(no_run.reserved_seats, vec![PlayerId(1), PlayerId(2)]);
+
+        let single = FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset())
+            .horde_seating(&[false, true])
+            .expect("Horde config");
+        assert_eq!(single.roster_size, 1);
+        assert_eq!(single.min_players, 2);
+        assert_eq!(single.reserved_seats, vec![PlayerId(1)]);
+
+        assert_eq!(
+            FormatConfig::commander().horde_seating(&[false, true]),
+            None
+        );
+    }
+
+    /// The seats `horde_seating` reports are exactly the seats the engine
+    /// designates once the start path writes the anchor into the config —
+    /// the lobby display and game creation cannot disagree.
+    #[test]
+    fn horde_seating_designation_matches_engine_designation() {
+        for deck in [
+            ChallengeDeck::CybermanHorde,
+            ChallengeDeck::LotrTwoTowersHorde,
+        ] {
+            let mut config = FormatConfig::horde(deck.default_ruleset());
+            let layout = [false, false, true, true, false];
+            let seating = config.horde_seating(&layout).expect("Horde config");
+            config.archenemy_player = seating.anchor;
+            assert_eq!(seating.designated_seats, config.horde_designated_seats());
+        }
+    }
+
     /// Horde survivors act first: for EVERY challenge deck, under both the
     /// engine-default anchor (seat 0) and the transport remap (seat 1), the
     /// starting seat is the lowest seat outside the COMPLETE Horde roster —
@@ -7310,7 +7487,7 @@ mod tests {
             100
         );
         assert_eq!(config.min_players, 2);
-        assert_eq!(config.max_players, 5);
+        assert_eq!(config.max_players, 6);
         assert!(config.command_zone);
         assert!(!config.team_based);
         assert!(!config.uses_commander);

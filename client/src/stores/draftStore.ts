@@ -63,7 +63,7 @@ import {
   addVirtualBasic,
   projectDeckNames,
   projectWorkspaceMainDeck,
-  projectWorkspacePartition,
+  projectWorkspaceSubmission,
   removeVirtualBasic,
 } from "../components/draft/workspace/workspaceProjection";
 import type {
@@ -84,8 +84,10 @@ import {
   publishStagedDraftMatch,
   recordDraftMatchResult,
   resolveDraftRunOpponentSeat,
-  saveDraftRun,
   runLimits,
+  sameAcceptedPrintings,
+  saveDraftRun,
+  validMainPrintings,
   type ActiveQuickDraftMeta,
   type DraftMatchPayload,
   type DraftMatchResult,
@@ -95,7 +97,7 @@ import {
 import { usePreferencesStore } from "./preferencesStore";
 import { useGameStore } from "./gameStore";
 import { getSharedAdapter } from "../adapter/wasm-adapter";
-import type { GameFormat, MatchType } from "../adapter/types";
+import type { DeckPrinting, GameFormat, MatchType } from "../adapter/types";
 
 export type DraftPhase = "setup" | "drafting" | "opening" | "deckbuilding" | "launching" | "playing" | "complete";
 export type DraftResumeOutcome =
@@ -1505,7 +1507,9 @@ function validPersistedStage(run: DraftRunState, draftId: string): boolean {
 }
 
 function validRunAuthority(run: DraftRunState): boolean {
-  return (run.draft_set_codes === undefined || (Array.isArray(run.draft_set_codes)
+  return validMainPrintings(run.playerMainPrintings)
+    && validMainPrintings(run.opponentMainPrintings)
+    && (run.draft_set_codes === undefined || (Array.isArray(run.draft_set_codes)
       && run.draft_set_codes.every((code) => typeof code === "string")))
     && (run.min_deck_size === undefined
       || (Number.isInteger(run.min_deck_size) && run.min_deck_size > 0))
@@ -1560,6 +1564,8 @@ export function isCoherentUnresolvedDraftStage(run: DraftRunState, draftId: stri
     && Array.isArray(stage.opponentDeck)
     && stage.opponentDeck.every((card) => typeof card === "string")
     && arraysEqual(run.opponentDeck, stage.opponentDeck)
+    && validMainPrintings(stage.opponentMainPrintings)
+    && sameAcceptedPrintings(run.opponentMainPrintings, stage.opponentMainPrintings)
     && !run.results.some((entry) => entry.gameId === gameId);
 }
 
@@ -1568,12 +1574,14 @@ function unresolvedStageMatches(
   draftId: string,
   format: DraftRunFormat,
   playerDeck: string[],
+  playerMainPrintings: DeckPrinting[] | undefined,
 ): boolean {
   const stage = run.activeMatch;
   return !!stage
     && isCoherentUnresolvedDraftStage(run, draftId, stage.gameId)
     && run.format === format
-    && arraysEqual(run.playerDeck, playerDeck);
+    && arraysEqual(run.playerDeck, playerDeck)
+    && sameAcceptedPrintings(run.playerMainPrintings, playerMainPrintings);
 }
 
 function draftSetCodes(run: DraftRunState | null, view: DraftPlayerView | null): string[] {
@@ -1695,7 +1703,7 @@ async function selectViableOpponent(
   draftSetCodes: readonly string[],
   selectedMatchType: MatchType,
   fresh: () => boolean,
-): Promise<{ botSeat: number; opponentDeck: string[] }> {
+): Promise<Pick<DraftRunState, "opponentDeck" | "opponentMainPrintings"> & { botSeat: number }> {
   const player = { main_deck: [...playerDeck], sideboard: [], commander: [] };
   let playerAccepted = false;
   let lastOpponentReason = i18n.t("draft:run.startUnavailable");
@@ -1749,7 +1757,7 @@ async function selectViableOpponent(
         continue;
       }
     }
-    return { botSeat, opponentDeck };
+    return { botSeat, opponentDeck, opponentMainPrintings: botDeck.main_printings };
   }
   throw new Error(lastOpponentReason);
 }
@@ -2184,7 +2192,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     }
     const lifecycle = lifecycleGeneration;
     const revision = workspaceRevision;
-    const partition = projectWorkspacePartition(state.workspaceState, state.view.pool);
+    const partition = projectWorkspaceSubmission(state.workspaceState, state.view.pool);
     const fresh = () => isExclusive(token, "submit")
       && lifecycle === lifecycleGeneration && revision === workspaceRevision
       && get().adapter === state.adapter && get().draftId === state.draftId
@@ -2206,7 +2214,9 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       if (!fresh()) throw new Error("Stale draft deck submission");
       const view = await withDraftEngineOperation((lease) => {
         if (!fresh()) throw new Error("Stale draft deck submission");
-        return lease.quickSession(runtime).submitDeck(partition.mainDeck, commanders, Date.now(), companion);
+        return lease.quickSession(runtime).submitDeck(
+          partition.mainDeck, commanders, Date.now(), companion, partition.mainCopySelection,
+        );
       });
       if (!isExclusive(token, "submit") || lifecycle !== lifecycleGeneration) return;
       retireExclusive(token);
@@ -2263,7 +2273,8 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       && get().draftId === state.draftId && get().adapter === state.adapter
       && get().selectedSet === state.selectedSet && get().phase === "launching"
       && get().runFormat === selectedRunFormat && get().runState === null;
-    const playerDeck = projectDeckNames(state.workspaceState, state.view.pool);
+    const acceptedDeck = state.view.submitted_main_deck;
+    const playerMainPrintings = state.view.submitted_main_printings;
     const legacyFacades = workspaceFacades(state.workspaceState, state.view);
     let durableRun: DraftRunState | null | undefined;
     let publicationStarted = false;
@@ -2274,10 +2285,15 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       durableRun = await loadDraftRun(state.draftId);
       if (!fresh()) throw new Error("Stale draft match launch");
       const codes = draftSetCodes(durableRun, state.view);
+      const playerDeck = acceptedDeck ?? durableRun?.playerDeck
+        ?? projectDeckNames(state.workspaceState, state.view.pool);
       let run: DraftRunState;
       let sessionJson: string | null = null;
       if (durableRun) {
-        if (!unresolvedStageMatches(durableRun, state.draftId, selectedRunFormat, playerDeck)
+        if (!unresolvedStageMatches(
+          durableRun, state.draftId, selectedRunFormat, playerDeck,
+          acceptedDeck === undefined ? durableRun.playerMainPrintings : playerMainPrintings,
+        )
           || durableRun.results.length !== 0) throw new Error(i18n.t("draft:run.startUnavailable"));
         const boosterPackPool = await withDraftEngineOperation(
           (lease) => lease.quickSession(runtime).boosterPackPoolForGame(),
@@ -2294,19 +2310,21 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
           };
         });
         sessionJson = prepared.sessionJson;
-        let companion: string | null = null;
-        try {
-          const parsedSession = JSON.parse(prepared.sessionJson) as {
-            submitted_decks?: Record<string, { seat: number; companion?: string | null }>;
-          };
-          const playerSubmitted = Object.values(parsedSession.submitted_decks ?? {}).find(
-            (deck) => deck.seat === 0,
-          );
-          companion = playerSubmitted?.companion ?? null;
-        } catch {
-          companion = null;
+        let companion = state.view.submitted_companion ?? null;
+        if (acceptedDeck === undefined) {
+          try {
+            const parsedSession = JSON.parse(prepared.sessionJson) as {
+              submitted_decks?: Record<string, { seat: number; companion?: string | null }>;
+            };
+            const playerSubmitted = Object.values(parsedSession.submitted_decks ?? {}).find(
+              (deck) => deck.seat === 0,
+            );
+            companion = playerSubmitted?.companion ?? null;
+          } catch {
+            companion = null;
+          }
         }
-        const { botSeat, opponentDeck } = await selectViableOpponent(
+        const { botSeat, opponentDeck, opponentMainPrintings } = await selectViableOpponent(
           runtime, playerDeck, [], state.view, codes, selectedMatchType, fresh,
         );
         if (!fresh()) throw new Error("Stale draft match launch");
@@ -2316,7 +2334,9 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
           booster_pack_pool: prepared.boosterPackPool,
           results: [],
           playerDeck,
+          ...(playerMainPrintings === undefined ? {} : { playerMainPrintings }),
           opponentDeck,
+          opponentMainPrintings,
           companion,
           usedBotSeats: [botSeat],
           lastOpponentSeat: botSeat,
@@ -2329,6 +2349,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
             resultCountAtLaunch: 0,
             botSeat,
             opponentDeck,
+            opponentMainPrintings,
           },
         };
       }
@@ -2462,21 +2483,25 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
         throw new Error(i18n.t("draft:run.resumeUnavailable"));
       }
       const codes = draftSetCodes(durableRun, state.view);
-      const playerDeck = runOnly ? durableRun.playerDeck
-        : projectDeckNames(state.workspaceState!, state.view!.pool);
+      const acceptedDeck = runOnly ? undefined : state.view?.submitted_main_deck;
+      const playerDeck = durableRun.playerDeck;
+      if (acceptedDeck !== undefined && (!arraysEqual(playerDeck, acceptedDeck)
+        || !sameAcceptedPrintings(durableRun.playerMainPrintings, state.view?.submitted_main_printings))) {
+        throw new Error(i18n.t("draft:run.startUnavailable"));
+      }
       if (draftRunPhase(durableRun) === "complete") throw new Error(i18n.t("draft:run.runComplete"));
       if (durableRun.format !== selectedRunFormat) throw new Error(i18n.t("draft:run.startUnavailable"));
       let run = durableRun;
       let saveRun = durableRun !== savedRun;
-      if (durableRun.activeMatch) {
-        if (!unresolvedStageMatches(durableRun, state.draftId, selectedRunFormat, playerDeck)) {
-          throw new Error(i18n.t("draft:run.startUnavailable"));
-        }
-      } else {
+      if (!durableRun.activeMatch) {
         const retainedSeat = resolveDraftRunOpponentSeat(durableRun, state.draftId);
         if (runOnly && retainedSeat === undefined) throw new Error(i18n.t("draft:run.resumeUnavailable"));
-        const { botSeat, opponentDeck } = runOnly
-          ? { botSeat: retainedSeat!, opponentDeck: durableRun.opponentDeck }
+        const { botSeat, opponentDeck, opponentMainPrintings } = runOnly
+          ? {
+              botSeat: retainedSeat!,
+              opponentDeck: durableRun.opponentDeck,
+              opponentMainPrintings: durableRun.opponentMainPrintings,
+            }
           : await selectViableOpponent(
               state.runtime!, playerDeck, durableRun.usedBotSeats, state.view!, codes, selectedMatchType, fresh,
             );
@@ -2488,6 +2513,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
         run = {
           ...durableRun,
           opponentDeck,
+          opponentMainPrintings,
           lastOpponentSeat: botSeat,
           usedBotSeats,
           activeMatch: {
@@ -2497,6 +2523,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
             resultCountAtLaunch: durableRun.results.length,
             botSeat,
             opponentDeck,
+            opponentMainPrintings,
           },
         };
         saveRun = true;
@@ -2504,7 +2531,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       const gameId = run.activeMatch!.gameId;
       const meta = makeMeta({ ...state, runState: run }, "playing", gameId);
       const payload = matchPayload(run);
-      if (durableRun.activeMatch || runOnly || !arraysEqual(run.playerDeck, playerDeck)) {
+      if (durableRun.activeMatch || runOnly) {
         await preflightMatchPayload(
           payload, codes, selectedMatchType, run.min_deck_size ?? state.view?.min_deck_size,
         );

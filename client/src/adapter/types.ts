@@ -564,6 +564,24 @@ export type DeckCopyLimit =
  *  `commander_damage_threshold`). */
 export const U8_MAX = 255;
 
+/**
+ * Horde Magic pregame seating, mirroring the engine's `HordeSeating`
+ * (`FormatConfig::horde_seating`). Engine-resolved: the lobby renders it and
+ * never re-derives the roster or the anchor rule.
+ */
+export interface HordeSeating {
+  /** Seats the Horde occupies: one per Horde library. */
+  roster_size: number;
+  /** Smallest table that seats the whole roster plus one survivor. */
+  min_players: number;
+  /** Seats a hosted lobby reserves as AI for the Horde. */
+  reserved_seats: PlayerId[];
+  /** Where the Horde anchors under the given AI layout; null when no AI run covers the roster. */
+  anchor: PlayerId | null;
+  /** Seats designated as the Horde under `anchor`; empty when `anchor` is null. */
+  designated_seats: PlayerId[];
+}
+
 export interface FormatConfig {
   format: GameFormat;
   starting_life: number;

@@ -1,7 +1,7 @@
 import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ActionRejection, EngineAdapter, GameEvent, LocalMutationResult, PersistedGameState } from "../../adapter/types";
+import type { ActionRejection, EngineAdapter, GameEvent, LocalMutationResult, PersistedGameState, SubmitResult } from "../../adapter/types";
 import { actionRejectionError, persistedGameStateView } from "../../adapter/types";
 import { loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveOwnedLocalGame } from "../../services/gamePersistence";
 import { useAppNotificationStore } from "../../stores/appToastStore";
@@ -339,7 +339,7 @@ describe("gameStore", () => {
     expect(useGameStore.getState().stateHistory[0]).toEqual({ state: envelope, scope: mockLocalPosition(state1).scope, logSeq: 0 });
   });
 
-  it("dispatch drops the checkpoint when the session turns over mid-flight", async () => {
+  it("drops the old board and checkpoint when the session turns over mid-flight", async () => {
     const state1 = buildGameState({ turn_number: 1 });
     const state2 = buildGameState({ turn_number: 2 });
     let resolveExport!: (json: string) => void;
@@ -355,8 +355,9 @@ describe("gameStore", () => {
 
     const inFlight = useGameStore.getState().dispatch({ type: "PassPriority" });
     // Session turns over mid-capture: replacement adapter and generation.
-    const replacement = buildEngineAdapterMock(state2);
-    act(() => useGameStore.setState({ adapter: replacement, gameSessionGeneration: 999 }));
+    const newGame = buildGameState({ turn_number: 9 });
+    const replacement = buildEngineAdapterMock(newGame);
+    act(() => useGameStore.setState({ adapter: replacement, gameSessionGeneration: 999, gameState: newGame }));
 
     await act(async () => {
       resolveExport(JSON.stringify({ state: state1, precast_shortcut_runtime: null }));
@@ -364,6 +365,59 @@ describe("gameStore", () => {
     });
 
     expect(useGameStore.getState().stateHistory).toHaveLength(0);
+    expect(useGameStore.getState().gameState).toBe(newGame);
+  });
+
+  it("a dispatch that finishes while engine recovery restores a save commits nothing", async () => {
+    const state1 = buildGameState({ turn_number: 1 });
+    const state2 = buildGameState({ turn_number: 2 });
+    let finishSubmit!: (result: SubmitResult) => void;
+    const adapter = buildEngineAdapterMock(state1, {
+      submitAction: vi.fn(() => new Promise<SubmitResult>((resolve) => { finishSubmit = resolve; })),
+    });
+    await act(() => useGameStore.getState().initGame("test-id", adapter));
+    adapter.getState.mockResolvedValue(state2);
+
+    const inFlight = useGameStore.getState().dispatch({ type: "PassPriority" });
+    // Recovery starts under the same session; its own commit has not happened.
+    act(() => useGameStore.setState({
+      engineRecoverySession: useGameStore.getState().gameSessionGeneration,
+    }));
+    await act(async () => {
+      finishSubmit({ events: [] });
+      await inFlight;
+    });
+
+    expect(useGameStore.getState().gameState?.turn_number).toBe(1);
+    expect(useGameStore.getState().stateHistory).toHaveLength(0);
+  });
+
+  it("an old session's stale-action recovery cannot commit into the replacement game", async () => {
+    const state1 = buildGameState({ turn_number: 1 });
+    const stale = actionRejectionError({
+      code: "invalid_action",
+      disposition: "stale",
+      message: "Priority moved on",
+      related_object_ids: [],
+    });
+    let rejectSubmit!: (err: unknown) => void;
+    const adapter = buildEngineAdapterMock(state1, {
+      submitAction: vi.fn(() => new Promise<SubmitResult>((_, reject) => { rejectSubmit = reject; })),
+    });
+    await act(() => useGameStore.getState().initGame("test-id", adapter));
+
+    const inFlight = useGameStore.getState().dispatch({ type: "PassPriority" });
+    const newGame = buildGameState({ turn_number: 9 });
+    const replacement = buildEngineAdapterMock(newGame);
+    act(() => useGameStore.setState({ adapter: replacement, gameSessionGeneration: 999, gameState: newGame }));
+
+    await act(async () => {
+      rejectSubmit(stale);
+      await inFlight;
+    });
+
+    expect(useGameStore.getState().gameState).toBe(newGame);
+    expect(useGameStore.getState().adapter).toBe(replacement);
   });
 
   it("dispatch does not push to stateHistory when the stack is non-empty", async () => {

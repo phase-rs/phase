@@ -112,7 +112,7 @@ import {
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { useMultiplayerStore } from "../stores/multiplayerStore";
 import { useMultiplayerDraftStore } from "../stores/multiplayerDraftStore";
-import { isCoherentUnresolvedDraftStage } from "../stores/draftStore";
+import { isCoherentUnresolvedDraftStage, matchPayload } from "../stores/draftStore";
 import {
   TURTLE_TEAMUP_SURVIVOR_IDENTITIES,
   assignRandomAvatars,
@@ -121,6 +121,7 @@ import {
 } from "../services/playerAvatars";
 import type { PlayerAvatarIdentity } from "../services/playerAvatars";
 import { getSeatCount } from "../viewmodel/seatCount";
+import { releaseEngineOnLeave } from "../game/engineRecovery";
 
 /** Build per-seat AI controller bindings for a game about to start. Reads
  *  the session-scoped `aiSeats` snapshot from `ActiveGameMeta` (written at
@@ -445,13 +446,26 @@ async function submitLocalHandoff<T extends {
   player: SubmissionDeck;
   opponent: SubmissionDeck;
   ai_decks: SubmissionDeck[];
-}>(payload: T, presentation: Pick<SubmissionDeck, "sleeve">) {
+}>(
+  payload: T,
+  presentation: Pick<SubmissionDeck, "sleeve">,
+  run: DraftRunState | null,
+) {
   const snapshot = captureSubmissionArtPreferences();
   const human = { ...payload.player, sleeve: presentation.sleeve };
   const [player, opponent, ...ai_decks] = await Promise.all(
     [human, payload.opponent, ...payload.ai_decks].map((deck) => submitDeckList(deck, snapshot)),
   );
-  return { ...payload, player, opponent, ai_decks };
+  // The loader consumes canonical copies first and clamps the following art
+  // rows to the remaining section/name budget.
+  const bindMainPrintings = (deck: typeof player, rows: DraftRunState["playerMainPrintings"]) =>
+    rows === undefined ? deck : { ...deck, printings: [...rows, ...(deck.printings ?? [])] };
+  return {
+    ...payload,
+    player: bindMainPrintings(player, run?.playerMainPrintings),
+    opponent: bindMainPrintings(opponent, run?.opponentMainPrintings),
+    ai_decks,
+  };
 }
 
 /** Restores normal local resume behavior only after native setup has failed. */
@@ -1896,7 +1910,7 @@ export function GameProvider({
             if (cancelled) return;
             if (!matchesPublishedDraftPayload(deckList, run)) throw unavailableDraftStage();
           }
-          const submission = await submitLocalHandoff(deckList, presentation);
+          const submission = await submitLocalHandoff(deckList, presentation, run);
           if (cancelled) return;
           const outcome = await initGame(
             gameId,
@@ -1936,18 +1950,7 @@ export function GameProvider({
         try {
           const run = await loadExactDraftRun();
           if (cancelled) return;
-          const deckList = {
-            booster_pack_pool: run.booster_pack_pool,
-            player: {
-              main_deck: run.playerDeck,
-              sideboard: [],
-              commander: [],
-              companion: run.companion ? [run.companion] : [],
-            },
-            opponent: { main_deck: run.opponentDeck, sideboard: [], commander: [] },
-            ai_decks: [],
-          };
-          const submission = await submitLocalHandoff(deckList, presentation);
+          const submission = await submitLocalHandoff(matchPayload(run), presentation, run);
           if (cancelled) return;
           const outcome = await initGame(
             gameId, adapter, submission, draftMatchFormatConfig(run), playerCount, matchConfig, firstPlayer, "strict", localSetup,
@@ -2201,7 +2204,10 @@ export function GameProvider({
         // Not awaited (cleanup can't be async), but safe: resetGame is posted
         // to the same worker's FIFO message queue, so it executes before any
         // subsequent initializeGame call from the next game session.
-        adapter.resetGameState();
+        // Claims the engine too, so a recovery still reading its save cannot
+        // restore the old game into the worker just cleared.
+        if (localAdapter) releaseEngineOnLeave(adapter);
+        else void adapter.resetGameState();
         // Defer the store clear so a StrictMode remount or dep-change re-run
         // can cancel it before it fires. On real unmount (user navigates
         // away), the timeout fires on the next macrotask and clears the store.

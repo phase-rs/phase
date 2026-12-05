@@ -357,7 +357,8 @@ vi.mock("../../pwa/updateMarker", () => ({
   consumeRecentAutoUpdateMarker: vi.fn(),
 }));
 
-vi.mock("../../services/quickDraftPersistence", () => ({
+vi.mock("../../services/quickDraftPersistence", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../services/quickDraftPersistence")>(),
   loadDraftRun,
   inspectActiveQuickDraftLifecycle,
 }));

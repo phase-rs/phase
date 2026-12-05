@@ -4,9 +4,9 @@ import type {
   InteractionPreviewRequest,
   InteractionSubmission,
 } from "../adapter/generated/interaction";
-import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded } from "../adapter/types";
+import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
-import { attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
+import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
 import { director } from "../animation/director";
 import { SPECTATOR_PLAYER_ID } from "../constants/game";
@@ -24,6 +24,7 @@ import {
   captureLocalMutation,
   captureOwnedLocalPosition,
   capturePlayableCheckpoint,
+  captureTrustedCheckpoint,
   claimLocalImport,
   claimLocalInstallation,
   commitLocalGameSnapshot,
@@ -41,10 +42,12 @@ import {
   useGameStore,
   waitForLocalPublication,
   type LocalGameBinding,
+  type LocalMutationWitness,
   saveAuthoritativeGame,
 } from "../stores/gameStore";
 import { getOpponentDisplayName } from "../stores/multiplayerStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
+import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost, setLostStateHandler } from "../stores/engineRecoveryGate";
 import { useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
@@ -71,6 +74,8 @@ interface PendingLocalAction {
   session: BoundGameSession | null;
   /** WaitingFor object that prompted this local action. */
   waitingFor: WaitingFor | null;
+  selection?: DispatchSelection;
+  retry?: DispatchRetry;
   proposal?: AiActionProposal;
   proposalOutcome?: (outcome: "applied" | "stale") => void;
   /** Loop-issued (auto-pass) rather than player-initiated: no undo checkpoint. */
@@ -115,6 +120,19 @@ function sharedRemoteSettlement(waiters: RemoteWaiter[]): Pick<PendingRemoteUpda
       for (const waiter of waiters.splice(0)) waiter.reject(err);
     },
   };
+}
+
+interface DispatchSelection {
+  binding: LocalGameBinding;
+  position: LocalGamePosition;
+  claim: number;
+  prompt: string;
+  actor: number;
+}
+
+interface DispatchRetry {
+  binding: LocalGameBinding;
+  position: string;
 }
 
 type PendingWork = PendingLocalAction | PendingRemoteUpdate;
@@ -207,7 +225,42 @@ function isDispatchContextCurrent(
   generation: number,
   session: BoundGameSession | null,
 ): boolean {
-  return isCurrentDispatchGeneration(generation) && isBoundGameSessionCurrent(session);
+  // A recovery changes the generation only when it publishes, so while it
+  // restores a save the board this work would publish, save or present is the
+  // one it is replacing.
+  return isCurrentDispatchGeneration(generation)
+    && isBoundGameSessionCurrent(session)
+    && !isEngineRecovering(useGameStore.getState());
+}
+
+/**
+ * A submission that found the engine's state lost (a choice answered through
+ * the store, an interaction response) gets the same recovery as the pipeline's:
+ * the old response is dropped, nothing is replayed, and a restore that fails
+ * shows the reload prompt.
+ */
+async function recoverLostChoice(reason: string): Promise<void> {
+  const recovered = await attemptStateRehydrate(abandonPendingDispatches);
+  if (!recovered) notifyEngineLost(reason);
+}
+setLostStateHandler(recoverLostChoice);
+
+/**
+ * A takeover that fails (a rejected import) has already ended any recovery
+ * that was running, and its own error is all the player would see. If the
+ * engine is still lost, restore the game from the save or show the reload
+ * prompt, as for any other lost choice.
+ */
+async function recoverIfStillLost(adapter: EngineAdapter, claim: number): Promise<void> {
+  try {
+    await adapter.getSnapshot();
+  } catch (err) {
+    // The claim is the failed takeover's own: a later import or restore that
+    // took the engine over while this probe ran owns the recovery, not this.
+    if (isStateLost(err) && useGameStore.getState().adapter === adapter && claim === currentEngineClaim()) {
+      await recoverLostChoice("restore");
+    }
+  }
 }
 
 function sameBoundGameSession(
@@ -220,9 +273,11 @@ function sameBoundGameSession(
 /**
  * Discard every queued and in-flight dispatch and release the mutex.
  *
- * Three callers, each of which abandons the game state the pending work belongs
- * to: `restoreGameState` and `undoLastAction` (the engine state is replaced
- * wholesale) and `clearPromptOverlayState` (a game-session boundary). Bumping
+ * Callers each abandon the game state the pending work belongs to:
+ * `restoreGameState` and `undoLastAction` (the engine state is replaced
+ * wholesale), `clearPromptOverlayState` (a game-session boundary), and engine
+ * recovery, which passes this function as the fence it runs just before it
+ * publishes a board restored from the trusted save. Bumping
  * `dispatchGeneration` makes every downstream `isDispatchContextCurrent` guard
  * decline, so a `processAction` continuation still in flight can neither commit
  * nor release a newer dispatch's mutex. That covers the action and remote
@@ -324,6 +379,9 @@ function waitingForActorMatches(
 
 function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
   if (!isBoundGameSessionCurrent(next.session)) return false;
+  // A click waiting behind the dispatch that lost the engine was chosen on the
+  // board recovery is replacing, and the fence may not have run yet when the
+  // mutex passes to it: `processAction` declines it while recovery runs.
   if (
     next.action.type === "SetPhaseStops"
     || next.action.type === "SetPriorityPassingMode"
@@ -424,7 +482,8 @@ async function processAction(
   proposal?: AiActionProposal,
   proposalOutcome?: (outcome: "applied" | "stale") => void,
   automated = false,
-  expectedPosition?: string,
+  selection?: DispatchSelection,
+  retry?: DispatchRetry,
 ): Promise<"applied" | undefined> {
   if (!isDispatchContextCurrent(generation, session)) return;
   const { adapter, gameState } = useGameStore.getState();
@@ -462,34 +521,62 @@ async function processAction(
   let receipt: Extract<LocalMutationResult, { kind: "completed" }> | undefined;
   let result: Awaited<ReturnType<EngineAdapter["submitAction"]>>;
   let snapshotResult: EngineSnapshot;
+  const sentOwner = useGameStore.getState();
+  const sentClaim = currentEngineClaim();
+  const sentOwnerCurrent = () => {
+    const current = useGameStore.getState();
+    return sentClaim === currentEngineClaim() && current.adapter === adapter
+      && current.gameId === sentOwner.gameId && current.gameSessionGeneration === sentOwner.gameSessionGeneration
+      && current.rewindCount === sentOwner.rewindCount;
+  };
+  if (retry && (binding !== retry.binding || binding.position?.position !== retry.position)) return;
   if (binding) {
     const before = binding.position ?? undefined;
+    let trusted: LocalGameBinding["trusted"];
+    const witness: LocalMutationWitness = { onPost: () => {
+      const current = useGameStore.getState();
+      if (proposal || retry || selection?.binding !== binding || selection.claim !== currentEngineClaim()
+        || selection.actor !== actor || selection.position.position !== binding.position?.position
+        || selection.position.position !== current.localPosition?.position
+        || selection.prompt !== JSON.stringify(current.waitingFor)
+        || !waitingForActorMatches(current.waitingFor, current.gameState, actor)
+        || binding.submitted.size || binding.trusted?.context.position !== selection.position.position) return;
+      trusted = binding.trusted;
+    } };
     let localResult: LocalMutationResult;
     try {
       localResult = await submitLocalMutation(binding, proposal
         ? { kind: "proposal", proposal }
-        : { kind: "action", actor, action }, shouldSaveHistory, expectedPosition);
+        : { kind: "action", actor, action }, shouldSaveHistory, retry?.position, witness);
     } catch (error) {
-      if (!isDispatchContextCurrent(generation, session) || !await waitForLocalPublication(binding)
-        || !isDispatchContextCurrent(generation, session)) return;
+      if (witness.sentClaim !== undefined && (isEnginePanic(error) || isStateLost(error))) {
+        await handleOwnedLocalEngineFailure(error, binding, "submitAction", false, witness.sentClaim, abandonPendingDispatches);
+        return;
+      }
+      if (!isDispatchContextCurrent(generation, session) || !await waitForLocalPublication(binding)) return;
       await handleOwnedLocalEngineFailure(error, binding, "submitAction");
       throw error;
+    }
+    if (localResult.kind === "notApplied" && localResult.disposition === "lost" && witness.sentClaim !== undefined) {
+      const recovery = await attemptOwnedStateRehydrate(binding, abandonPendingDispatches, witness.sentClaim, "submitAction");
+      const proof = recovery.kind === "installed" ? recovery.retryProof : undefined;
+      if (recovery.kind === "installed" && trusted && selection && proof?.source === trusted
+        && proof.oldPosition.installation === selection.position.installation
+        && proof.oldPosition.position === selection.position.position
+        && proof.oldPosition.gameNumber === proof.newPosition.gameNumber
+        && proof.oldPosition.turnNumber === proof.newPosition.turnNumber
+        && selection.prompt === JSON.stringify(persistedGameStateView(trusted.state).waiting_for)
+        && selection.prompt === JSON.stringify(recovery.snapshot.state.waiting_for)
+        && waitingForActorMatches(recovery.snapshot.state.waiting_for, recovery.snapshot.state, actor)
+        && isLocalGameBindingCurrent(recovery.binding)) {
+        return dispatchActionInternal(action, actor, { adapter, generation: recovery.binding.generation },
+          undefined, proposalOutcome, automated, { binding: recovery.binding, position: proof.newPosition.position });
+      }
+      return;
     }
     if (!isDispatchContextCurrent(generation, session) || !await waitForLocalPublication(binding)
       || !isDispatchContextCurrent(generation, session)) return;
     const rejection = localMutationRejection(localResult);
-    if (localResult.kind === "notApplied" && localResult.disposition === "lost") {
-      const recovery = await attemptStateRehydrate(binding);
-      if (recovery.kind === "installed" && !proposal && expectedPosition === undefined
-        && recovery.retryPosition && isLocalGameBindingCurrent(recovery.binding)) {
-        const successor = { adapter, generation: recovery.binding.generation };
-        return processAction(action, actor, generation, successor, undefined, proposalOutcome, automated, recovery.retryPosition);
-      } else if (recovery.kind === "failed" && isLocalGameBindingCurrent(binding)) {
-        notifyEngineLost("submitAction");
-        throw rejection;
-      }
-      return;
-    }
     if (rejection) {
       if (isStaleAction(rejection)
         || (localResult.kind === "completed" && localResult.before.position !== localResult.after?.position)) {
@@ -517,6 +604,25 @@ async function processAction(
     result = localResult.outcome.result;
     snapshotResult = receipt.pair.snapshot;
   } else {
+    const handleLost = async (error: unknown, reason: string) => {
+      if (!sentOwnerCurrent()) return;
+      if (isEnginePanic(error)) {
+        await routePanic(`${reason}-panic`, error.panic, abandonPendingDispatches, sentClaim);
+        if (isDispatchContextCurrent(generation, session)) throw error;
+        return;
+      }
+      if (isStateLost(error)) {
+        const recovered = await attemptStateRehydrate(abandonPendingDispatches, sentClaim);
+        if (!recovered && sentOwnerCurrent() && isDispatchContextCurrent(generation, session)) {
+          notifyEngineLost(reason);
+          throw error;
+        }
+        return;
+      }
+      if (!isDispatchContextCurrent(generation, session) || isStaleAction(error)) return;
+      if (isEngineUnresponsive(error)) notifyEngineLost(`${reason}-timeout`);
+      throw error;
+    };
     try {
       if (!proposal) {
         result = await adapter.submitAction(action, actor);
@@ -525,6 +631,7 @@ async function processAction(
           throw new Error("Current adapter cannot submit engine-issued AI proposals");
         }
         const outcome = await adapter.submitAiActionProposal(proposal);
+        if (!sentOwnerCurrent() || !isDispatchContextCurrent(generation, session)) return;
         if (outcome.status === "stale") {
           proposalOutcome?.("stale");
           return;
@@ -534,24 +641,17 @@ async function processAction(
         proposalOutcome?.("applied");
       }
     } catch (error) {
-      if (!isDispatchContextCurrent(generation, session)) return;
-      if (isStaleAction(error)) return;
-      if (isEnginePanic(error)) await routePanic("submitAction-panic", error.panic, null);
-      else if (isEngineUnresponsive(error)) notifyEngineLost("submitAction-timeout");
-      else if (isStateLost(error)) notifyEngineLost("submitAction");
-      throw error;
+      await handleLost(error, "submitAction");
+      return;
     }
-    if (!isDispatchContextCurrent(generation, session)) return;
+    if (!sentOwnerCurrent() || !isDispatchContextCurrent(generation, session)) return;
     try {
       snapshotResult = await adapter.getSnapshot();
     } catch (error) {
-      if (!isDispatchContextCurrent(generation, session)) return;
-      if (isEnginePanic(error)) await routePanic("getSnapshot-panic", error.panic, null);
-      else if (isEngineUnresponsive(error)) notifyEngineLost("getSnapshot-timeout");
-      else if (isStateLost(error)) notifyEngineLost("getSnapshot");
-      throw error;
+      await handleLost(error, "getSnapshot");
+      return;
     }
-    if (!isDispatchContextCurrent(generation, session)) return;
+    if (!sentOwnerCurrent() || !isDispatchContextCurrent(generation, session)) return;
     const { gameId } = useGameStore.getState();
     if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshotResult.state);
   }
@@ -587,6 +687,9 @@ async function processAction(
     : position?.scope && turnEvent?.data.turn_number === position.turnNumber
       ? await adapter.captureLocalCheckpoint?.(position.position).catch(() => undefined)
       : undefined;
+  if (!binding && !adapter.mutateLocal && turnEvent && turnEvent.data.turn_number !== position?.turnNumber) {
+    await captureTrustedCheckpoint(adapter).catch(() => null);
+  }
   if (!isDispatchContextCurrent(generation, session) || (binding && !await waitForLocalPublication(binding))) return;
 
   // 5. Flash turn banner directly (bypasses animation queue for reliability)
@@ -711,6 +814,8 @@ async function processQueue(generation: number): Promise<void> {
             next.proposal,
             next.proposalOutcome,
             next.automated,
+            next.selection,
+            next.retry,
           );
           next.resolve(outcome);
         } finally {
@@ -794,9 +899,11 @@ async function dispatchActionInternal(
   proposal?: AiActionProposal,
   proposalOutcome?: (outcome: "applied" | "stale") => void,
   automated = false,
+  retry?: DispatchRetry,
 ): Promise<"applied" | undefined> {
   if (!isBoundGameSessionCurrent(session)) return;
   const { gameMode, pendingUndoId } = useGameStore.getState();
+  const engineRecovering = isEngineRecovering(useGameStore.getState());
   if (gameMode === "spectate" || actor === SPECTATOR_PLAYER_ID) {
     return;
   }
@@ -808,11 +915,23 @@ async function dispatchActionInternal(
     debugLog(`dispatch refused during an undo: ${action.type}`, "info");
     return;
   }
+  // The same holds while recovery restores a save: the engine already holds
+  // the restored game and a click on the old board would be dropped with it.
+  if (engineRecovering && session === null) {
+    debugLog(`dispatch refused during engine recovery: ${action.type}`, "info");
+    return;
+  }
 
   const submittedAction = actor === getPlayerId() ? applySpellPaymentPreference(action) : action;
   // Snapshot the prompt object that caused this action. The same action from
   // the same actor is a duplicate only while it answers the same prompt.
-  const currentWaitingFor = useGameStore.getState().waitingFor;
+  const currentDecision = useGameStore.getState();
+  const currentWaitingFor = currentDecision.waitingFor;
+  const binding = getLocalGameBinding();
+  const position = currentDecision.localPosition;
+  const selection = binding && position?.installation === binding.installation
+    ? { binding, position, claim: currentEngineClaim(), actor, prompt: JSON.stringify(currentWaitingFor) }
+    : undefined;
 
   if (isAnimating) {
     // Same action + same actor + same prompt is a duplicate. A changed prompt
@@ -849,6 +968,7 @@ async function dispatchActionInternal(
         actor,
         session,
         waitingFor: currentWaitingFor,
+        selection, retry,
         proposal,
         proposalOutcome,
         automated,
@@ -867,7 +987,7 @@ async function dispatchActionInternal(
     waitingFor: currentWaitingFor,
   };
   try {
-    return await processAction(submittedAction, actor, generation, session, proposal, proposalOutcome, automated);
+    return await processAction(submittedAction, actor, generation, session, proposal, proposalOutcome, automated, selection, retry);
   } catch (e) {
     if (!isDispatchContextCurrent(generation, session)) return;
     debugLog(`dispatch error for ${submittedAction.type}: ${e instanceof Error ? e.message : String(e)}`);
@@ -908,31 +1028,37 @@ export async function dispatchInteraction(
   actor: number = getPlayerId(),
 ): Promise<{ status: "applied" | "stale" }> {
   const { adapter, gameState, gameMode, gameSessionGeneration, pendingUndoId } = useGameStore.getState();
+  const engineRecovering = isEngineRecovering(useGameStore.getState());
   if (!adapter || !gameState || gameMode === "spectate" || actor === SPECTATOR_PLAYER_ID) {
     return { status: "stale" };
   }
   // A response to a prompt on the board an undo is taking back (see `undoLastAction`).
-  if (pendingUndoId !== null) {
-    debugLog("interaction refused during an undo", "info");
+  if (pendingUndoId !== null || engineRecovering) {
+    debugLog("interaction refused during an undo or engine recovery", "info");
     return { status: "stale" };
   }
 
   const generation = dispatchGeneration;
   const session: BoundGameSession = { adapter, generation: gameSessionGeneration };
+  // The claim the request is sent under: a lost-state report that outlives a
+  // takeover starts no recovery.
+  const sentClaim = currentEngineClaim();
 
   const binding = getLocalGameBinding();
   if (!binding && adapter.mutateLocal && !isAuthorityRemote(gameMode)) return { status: "stale" };
   if (binding) {
     const before = binding.position ?? undefined;
+    const witness: LocalMutationWitness = {};
     try {
-      const receipt = await submitLocalMutation(binding, { kind: "interaction", actor, submission });
+      const receipt = await submitLocalMutation(binding, { kind: "interaction", actor, submission }, false, undefined, witness);
+      if (receipt.kind === "notApplied" && receipt.disposition === "lost" && witness.sentClaim !== undefined) {
+        await handleOwnedLocalEngineFailure(localMutationRejection(receipt), binding, "interaction",
+          false, witness.sentClaim, abandonPendingDispatches);
+        return { status: "stale" };
+      }
       if (!await waitForLocalPublication(binding) || !isDispatchContextCurrent(generation, session)) return { status: "stale" };
       const rejection = localMutationRejection(receipt);
       if (rejection) {
-        if (isStateLost(rejection)) {
-          await handleOwnedLocalEngineFailure(rejection, binding, "interaction");
-          return { status: "stale" };
-        }
         if (isStaleAction(rejection) || (receipt.kind === "completed" && receipt.before.position !== receipt.after?.position)) {
           await requestLocalForwardRecovery(binding, before, (error) => {
             void handleOwnedLocalEngineFailure(error, binding, "interaction-resync", true);
@@ -948,6 +1074,10 @@ export async function dispatchInteraction(
       } else retryLocalMutationRead(binding, receipt);
       return { status: "applied" };
     } catch (error) {
+      if (witness.sentClaim !== undefined && (isEnginePanic(error) || isStateLost(error))) {
+        await handleOwnedLocalEngineFailure(error, binding, "interaction", false, witness.sentClaim, abandonPendingDispatches);
+        return { status: "stale" };
+      }
       if (!isLocalGameBindingCurrent(binding) || !isDispatchContextCurrent(generation, session)) return { status: "stale" };
       await handleOwnedLocalEngineFailure(error, binding, "interaction");
       if (!isLocalGameBindingCurrent(binding)) return { status: "stale" };
@@ -977,7 +1107,12 @@ export async function dispatchInteraction(
     });
     return { status: committed ? "applied" : "stale" };
   } catch (err) {
-    if (!isDispatchContextCurrent(generation, session)) return { status: "stale" };
+    if (isEnginePanic(err)) {
+      await routePanic("interaction-panic", err.panic, abandonPendingDispatches, sentClaim);
+      return { status: "stale" };
+    }
+    if (await recoverIfStateLost(err, "interaction", sentClaim)
+      || !isDispatchContextCurrent(generation, session)) return { status: "stale" };
 
     reportActionError(err);
     throw err;
@@ -1006,14 +1141,17 @@ export async function previewInteractionResponse(
 
 /** Dispatch a standing preference only while its captured game lifecycle is
  * still current. A late response from a disposed or resumed session is dropped
- * before snapshot fetch/commit, so it cannot overwrite the replacement game. */
+ * before snapshot fetch/commit, so it cannot overwrite the replacement game.
+ * Resolves true only when the engine applied it: a send that was skipped (the
+ * session ended, an undo or a recovery was running) resolves false and must
+ * not be remembered as sent. */
 export async function dispatchActionForGameSession(
   action: GameSessionPreferenceAction,
   adapter: EngineAdapter,
   generation: number,
   actor: number = getPlayerId(),
-): Promise<"applied" | "unavailable"> {
-  return await dispatchActionInternal(action, actor, { adapter, generation }) ?? "unavailable";
+): Promise<boolean> {
+  return await dispatchActionInternal(action, actor, { adapter, generation }) === "applied";
 }
 
 /**
@@ -1076,7 +1214,9 @@ async function processRemoteUpdateInner(
   // 5. Commit the pair after animations complete — revision-gated, so a remote
   //    update that was superseded while its animation played is dropped rather
   //    than clobbering the newer state.
-  if (!isCurrentDispatchGeneration(generation)) return;
+  // A recovery restoring a save owns the board: this update was queued or
+  // animated for the one it is replacing.
+  if (!isCurrentDispatchGeneration(generation) || isEngineRecovering(useGameStore.getState())) return;
   const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
     events,
     logEntries,
@@ -1204,7 +1344,7 @@ export function restoreGameState(
 ): Promise<string | null>;
 export function restoreGameState(
   state: PersistedGameState,
-  options?: { source?: "external" },
+  options?: { source?: "external"; preserveCheckpoints?: boolean },
 ): Promise<string | null>;
 export async function restoreGameState(
   state: PersistedGameState | LocalCheckpoint,
@@ -1214,7 +1354,8 @@ export async function restoreGameState(
   const { adapter, gameId, localPosition } = store;
   if (!adapter) return "No adapter available";
   const checkpoint = options.preserveCheckpoints && "scope" in state ? state : undefined;
-  if (options.preserveCheckpoints && (!checkpoint?.scope || checkpoint.scope !== localPosition?.scope)) {
+  if (options.preserveCheckpoints && (adapter.mutateLocal || checkpoint)
+    && (!checkpoint?.scope || checkpoint.scope !== localPosition?.scope)) {
     return i18n.t("game:debugPanel.checkpointOutsideActiveGame");
   }
   const restoreFailure = (error: string) => i18n.t("game:gameProvider.resumeReset.restoreFailed", { error });
@@ -1226,6 +1367,7 @@ export async function restoreGameState(
   const provisional = checkpoint ? undefined : claimLocalImport(adapter);
   const admit = checkpoint ? undefined : provisional?.admit ?? claimLocalInstallation(adapter);
   const stillOwnsRestore = () => {
+    if (restoreClaim !== currentEngineClaim()) return false;
     if (checkpoint) return isBoundGameSessionCurrent(session) && (!binding || isLocalGameBindingCurrent(binding));
     const current = useGameStore.getState();
     return current.adapter === adapter && current.gameSessionGeneration === session.generation
@@ -1234,6 +1376,7 @@ export async function restoreGameState(
   const refusal = () => i18n.t("game:debugPanel.checkpointOutsideActiveGame");
   if (checkpoint && (!adapter.undoToCheckpoint || store.pendingUndoId !== null)) return refusal();
   if (checkpoint && adapter.mutateLocal && !binding) return null;
+  const restoreClaim = claimEngine();
   const undoId = checkpoint ? ++latestUndoId : null;
   if (undoId !== null) useGameStore.setState({ pendingUndoId: undoId });
 
@@ -1241,10 +1384,10 @@ export async function restoreGameState(
     if (!stillOwnsRestore()) return;
     const position = snapshot.localPosition;
     if (checkpoint && binding && position?.installation !== binding.installation) return;
-    const preservedCheckpoints = checkpoint
-      ? useGameStore.getState().turnCheckpoints.filter(({ scope }) => scope === position?.scope)
+    const preservedCheckpoints = options.preserveCheckpoints
+      ? useGameStore.getState().turnCheckpoints.filter(({ scope }) => !checkpoint || scope === position?.scope)
       : [];
-    const generation = checkpoint ? session.generation : nextGameSessionGeneration();
+    const generation = options.preserveCheckpoints ? session.generation : nextGameSessionGeneration();
     const { binding: successor } = commitLocalGameSnapshot(adapter, snapshot, {
       extraState: {
         gameSessionGeneration: generation,
@@ -1279,10 +1422,19 @@ export async function restoreGameState(
           predecessor = await provisional.observePredecessor();
           if (!stillOwnsRestore()) return null;
         }
-        await adapter.restoreState(state, options.source, stillOwnsRestore);
+        if (adapter.mutateLocal) await adapter.restoreState(state, options.source, stillOwnsRestore);
+        else if (options.source) await adapter.restoreState(state, options.source);
+        else await adapter.restoreState(state);
       }
     } catch (error) {
-      if (error instanceof LocalInstallationSuperseded || !stillOwnsRestore()) return null;
+      if (error instanceof LocalInstallationSuperseded) return null;
+      if (!stillOwnsRestore()) {
+        // The old importer can receive its own decoder error, but never read,
+        // publish or restore over the new engine owner.
+        if (!adapter.mutateLocal) return error instanceof Error ? error.message
+          : typeof error === "string" ? error : "Failed to restore state";
+        return null;
+      }
       let readFailure: string | undefined;
       if (provisional) {
         const disposition = await provisional.reject(predecessor);
@@ -1303,6 +1455,7 @@ export async function restoreGameState(
         requiresForwardRecovery = true;
         return refusal();
       }
+      if (!checkpoint && !adapter.mutateLocal) await recoverIfStillLost(adapter, restoreClaim);
       if (!checkpoint && typeof error === "string") return error;
       return error instanceof Error ? error.message : readFailure ?? "Failed to restore state";
     }
@@ -1417,6 +1570,7 @@ export async function undoLastAction(): Promise<void> {
 
   // Before the first await: from the restore on, the engine may hold the
   // restored state while the store still shows the one being undone.
+  claimEngine();
   latestUndoId += 1;
   const undoId = latestUndoId;
   useGameStore.setState({ pendingUndoId: undoId });
@@ -1523,15 +1677,18 @@ async function recoverFromFailedUndo(
 }
 
 /**
- * Hand an engine failure during an undo to the recovery path: a panic goes to
- * `routePanic`, and an unresponsive or lost engine goes straight to
- * `notifyEngineLost`. Unlike `processAction`, no rehydrate is tried for a lost
- * engine, because the store's board is the state being undone. Returns false
- * for any other failure, which the caller reports itself.
+ * Hand an engine failure during an undo to the recovery path. An unresponsive
+ * or lost engine goes straight to `notifyEngineLost`, and so does a panic:
+ * `routePanic` refuses to probe or restore while `pendingUndoId` is set, because
+ * the undo owns the engine until it commits and a restore would race it. The
+ * player sees the engine-lost prompt, and a reload resumes from the save.
+ * Unlike `processAction`, no rehydrate is tried for a lost engine, because the
+ * store's board is the state being undone. Returns false for any other
+ * failure, which the caller reports itself.
  */
 async function recoverFromEngineFailure(err: unknown, reason: string): Promise<boolean> {
   if (isEnginePanic(err)) {
-    await routePanic(`${reason}-panic`, err.panic);
+    await routePanic(`${reason}-panic`, err.panic, abandonPendingDispatches);
     return true;
   }
   if (isEngineUnresponsive(err) || isStateLost(err)) {

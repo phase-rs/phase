@@ -18,7 +18,7 @@ const gameState = {} as GameState;
 
 describe("useGameplayPreferencesSync", () => {
   beforeEach(() => {
-    vi.mocked(dispatchActionForGameSession).mockReset().mockResolvedValue("applied");
+    vi.mocked(dispatchActionForGameSession).mockReset().mockResolvedValue(true);
     usePreferencesStore.setState({
       phaseStops: [],
       priorityPassingMode: "Standard",
@@ -113,7 +113,7 @@ describe("useGameplayPreferencesSync", () => {
     // A mode change is still being sent when the game is rewound.
     let finishSend!: () => void;
     vi.mocked(dispatchActionForGameSession).mockImplementationOnce(
-      () => new Promise<"applied">((resolve) => { finishSend = () => resolve("applied"); }),
+      () => new Promise<boolean>((resolve) => { finishSend = () => resolve(true); }),
     );
     act(() => usePreferencesStore.getState().setPriorityPassingMode("SkipLowUseWindows"));
     await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
@@ -134,7 +134,7 @@ describe("useGameplayPreferencesSync", () => {
   it("retries rejected sends without duplicating successful preferences", async () => {
     vi.mocked(dispatchActionForGameSession)
       .mockRejectedValueOnce(new Error("transient"))
-      .mockResolvedValue("applied");
+      .mockResolvedValue(true);
     useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1 });
     renderHook(() => useGameplayPreferencesSync());
 
@@ -168,8 +168,8 @@ describe("useGameplayPreferencesSync", () => {
   it("retries an unavailable preference on the next notification, keeping applied values cached", async () => {
     useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1 });
     vi.mocked(dispatchActionForGameSession)
-      .mockResolvedValueOnce("applied")
-      .mockResolvedValueOnce("unavailable");
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
     renderHook(() => useGameplayPreferencesSync());
     await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(2));
     await act(async () => {});

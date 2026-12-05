@@ -17,7 +17,7 @@ const dispatchMocks = vi.hoisted(() => ({
 }));
 const { dispatchAiActionProposal } = dispatchMocks;
 const notifyEngineLost = vi.fn();
-const attemptStateRehydrate = vi.fn<() => Promise<{ kind: "current" | "installed" | "superseded" | "failed" }>>(async () => ({ kind: "failed" }));
+const attemptStateRehydrate = vi.fn<() => Promise<boolean>>(async () => false);
 const isEnginePanic = vi.fn<(error: unknown) => boolean>(() => false);
 const routePanic = vi.fn<(reason: string, panic?: string) => Promise<void>>(async () => {});
 
@@ -42,6 +42,7 @@ let storeState: {
   } | null;
   gameSessionGeneration: number;
   pendingUndoId: number | null;
+  engineRecoverySession: number | null;
 };
 let storeSubscriber: (() => void) | null = null;
 let randomSpy: ReturnType<typeof vi.spyOn>;
@@ -61,6 +62,7 @@ vi.mock("../../../stores/gameStore", () => ({
   },
 }));
 
+import { claimEngine } from "../../../stores/engineRecoveryGate";
 import { createAIController } from "../aiController";
 
 const PASS = { type: "PassPriority" } as GameAction;
@@ -99,7 +101,7 @@ beforeEach(() => {
   dispatchAiActionProposal.mockReset();
   notifyEngineLost.mockReset();
   attemptStateRehydrate.mockReset();
-  attemptStateRehydrate.mockResolvedValue({ kind: "failed" });
+  attemptStateRehydrate.mockResolvedValue(false);
   isEnginePanic.mockReset();
   isEnginePanic.mockReturnValue(false);
   routePanic.mockReset();
@@ -110,6 +112,7 @@ beforeEach(() => {
     adapter: null,
     gameSessionGeneration: 1,
     pendingUndoId: null,
+    engineRecoverySession: null,
   };
 });
 
@@ -412,7 +415,7 @@ describe("AI proposal controller", () => {
     controller.dispose();
   });
 
-  it.each(["installed", "superseded"] as const)("lets the scheduler replace an AI proposal after %s recovery", async (kind) => {
+  it("rehydrates a lost engine state without applying the old attempt to the restored session", async () => {
     const issued = proposal(PASS);
     const stateLost = new AdapterError(
       AdapterErrorCode.STATE_LOST,
@@ -423,7 +426,11 @@ describe("AI proposal controller", () => {
       .fn<(difficulty: string, playerId: number) => Promise<AiActionProposal | null>>()
       .mockRejectedValueOnce(stateLost)
       .mockResolvedValueOnce(issued);
-    attemptStateRehydrate.mockResolvedValue({ kind });
+    // A real recovery publishes the restored board under a new session.
+    attemptStateRehydrate.mockImplementation(async () => {
+      storeState.gameSessionGeneration += 1;
+      return true;
+    });
     dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
     storeState.adapter = { getAiActionProposal };
 
@@ -432,14 +439,41 @@ describe("AI proposal controller", () => {
     await runOnce();
 
     expect(attemptStateRehydrate).toHaveBeenCalledOnce();
+    // The lost attempt asked once and was dropped: it neither looked the
+    // proposal up again nor dispatched one into the restored session.
     expect(getAiActionProposal).toHaveBeenCalledOnce();
     expect(dispatchAiActionProposal).not.toHaveBeenCalled();
-    storeState.gameSessionGeneration += 1;
+    expect(notifyEngineLost).not.toHaveBeenCalled();
     storeSubscriber?.();
     await runOnce();
     expect(dispatchAiActionProposal).toHaveBeenCalledWith(issued);
-    expect(notifyEngineLost).not.toHaveBeenCalled();
     controller.dispose();
+  });
+
+  it("reports an already-invoked engine lookup panic while the recovery marker hides presentation", async () => {
+    const panic = new AdapterError(AdapterErrorCode.ENGINE_PANIC, "held lookup", false, "exact captured panic");
+    isEnginePanic.mockImplementation((error) => error === panic);
+    let rejectLookup!: (error: unknown) => void;
+    const getAiActionProposal = vi.fn(() => new Promise<AiActionProposal | null>((_resolve, reject) => {
+      rejectLookup = reject;
+    }));
+    storeState.adapter = { getAiActionProposal };
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    try {
+      controller.start();
+      await Promise.resolve();
+      expect(getAiActionProposal).toHaveBeenCalledOnce();
+      storeState.engineRecoverySession = storeState.gameSessionGeneration;
+      storeSubscriber?.();
+      rejectLookup(panic);
+      await runOnce();
+      expect(routePanic).toHaveBeenCalledExactlyOnceWith("ai-getAction-panic", "exact captured panic");
+      expect(getAiActionProposal).toHaveBeenCalledOnce();
+      expect(dispatchAiActionProposal).not.toHaveBeenCalled();
+      expect(notifyEngineLost).not.toHaveBeenCalled();
+    } finally {
+      controller.dispose();
+    }
   });
 
   it("leaves final Resolve All consent automation entirely to the engine", async () => {
@@ -633,6 +667,43 @@ describe("AI proposal controller", () => {
     controller.dispose();
   });
 
+  it("starts no decision while engine recovery restores the session, then decides when it ends", async () => {
+    const issued = proposal(PASS);
+    const getAiActionProposal = vi.fn(async () => issued);
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    storeState.adapter = { getAiActionProposal };
+    storeState.engineRecoverySession = storeState.gameSessionGeneration;
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+    expect(getAiActionProposal).not.toHaveBeenCalled();
+
+    // Recovery ends with the same prompt and session (it failed, or its
+    // session was replaced): nothing else the controller watches changes.
+    storeState.engineRecoverySession = null;
+    storeSubscriber?.();
+    await runOnce();
+
+    expect(getAiActionProposal).toHaveBeenCalled();
+    expect(dispatchAiActionProposal).toHaveBeenCalledWith(issued);
+    controller.dispose();
+  });
+
+  it("is not held back by a recovery that began under an older session", async () => {
+    const getAiActionProposal = vi.fn(async () => proposal(PASS));
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    storeState.adapter = { getAiActionProposal };
+    storeState.engineRecoverySession = storeState.gameSessionGeneration - 1;
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    expect(getAiActionProposal).toHaveBeenCalled();
+    controller.dispose();
+  });
+
   it("does not retry state recovery after a newer game session supersedes the attempt", async () => {
     const pendingFailure = deferred<AiActionProposal | null>();
     const getAiActionProposal = vi
@@ -655,6 +726,31 @@ describe("AI proposal controller", () => {
     expect(attemptStateRehydrate).not.toHaveBeenCalled();
     expect(notifyEngineLost).not.toHaveBeenCalled();
     expect(dispatchAiActionProposal).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("starts no recovery for a lookup error that outlived a restore or import of the same prompt", async () => {
+    const pendingFailure = deferred<AiActionProposal | null>();
+    const getAiActionProposal = vi
+      .fn<() => Promise<AiActionProposal | null>>()
+      .mockReturnValueOnce(pendingFailure.promise)
+      .mockResolvedValueOnce(null);
+    storeState.adapter = { getAiActionProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    vi.advanceTimersByTime(5_000);
+    await Promise.resolve();
+    expect(getAiActionProposal).toHaveBeenCalledOnce();
+
+    // A checkpoint restore keeps the session generation and, for a checkpoint
+    // saved at this very prompt, the prompt itself.
+    claimEngine();
+    pendingFailure.reject(new AdapterError(AdapterErrorCode.STATE_LOST, "engine state lost", true));
+    await runOnce();
+
+    expect(attemptStateRehydrate).not.toHaveBeenCalled();
+    expect(notifyEngineLost).not.toHaveBeenCalled();
     controller.dispose();
   });
 });

@@ -285,6 +285,7 @@ export interface WorkspaceHeaderModel {
 export interface WorkspaceCardImageModel {
   cardName: string;
   sourcePrinting: SourcePrinting | undefined;
+  printing?: DraftCardInstance["printing"];
   alt: string;
   draggable: false;
 }
@@ -979,7 +980,13 @@ export function buildCardPoolBoardModel(
           instanceId,
           name,
           sourcePrinting,
-          image: { cardName: name, sourcePrinting, alt: name, draggable: false },
+          image: {
+            cardName: name,
+            sourcePrinting,
+            ...(zone === "sideboard" && card?.printing ? { printing: card.printing } : {}),
+            alt: name,
+            draggable: false,
+          },
           preview: { name, sourcePrinting },
           isVirtualBasic: card === undefined,
           placement,
