@@ -23,8 +23,8 @@ use crate::types::ability::{
     PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValue, PtValueScope, QuantityExpr,
     QuantityRef, RepeatForTiming, RoundingMode, SeatDirection, SharedQuality, SiblingCondition,
     SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition,
-    TurnJournalKind, TypeFilter, TypedFilter, XModification, ZoneChoiceCandidateSource,
-    ZoneChoiceChooser, ZoneOwner, ZoneRef,
+    TurnJournalKind, TypeFilter, TypedFilter, WheneverEventExpiry, XModification,
+    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner, ZoneRef,
 };
 use crate::types::ability::{
     IllegalTargetsDisposition, NumberQuality, Parity, SpentColor, StaticCondition, StaticDefinition,
@@ -6606,6 +6606,72 @@ fn hunters_insight_class_builds_whenever_event_delayed_trigger() {
         }
     );
     assert_eq!(*target, TargetFilter::Controller);
+}
+
+/// SHAPE — Mage Hunters' Onslaught (verbatim Oracle text). CR 603.2c +
+/// CR 603.7b + CR 509.3a: the spell's second sentence is a multi-fire delayed
+/// watcher for each creature that blocks this turn, not an ordinary printed
+/// trigger. CR 608.2c keeps the first destroy clause and the later watcher in
+/// written order, while the life-loss subject resolves through the blocking
+/// creature's controller.
+#[test]
+fn mage_hunters_onslaught_builds_end_of_turn_block_delayed_trigger() {
+    let parsed = parse_oracle_text(
+        "Destroy target creature or planeswalker.\nWhenever a creature blocks this turn, its controller loses 1 life.",
+        "Mage Hunters' Onslaught",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "verbatim card must parse without warnings: {:?}",
+        parsed.parse_warnings
+    );
+    assert!(
+        parsed.triggers.is_empty(),
+        "the delayed watcher must not become an ordinary printed trigger: {:?}",
+        parsed.triggers
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        2,
+        "the printed sentences remain two top-level spell abilities: {:?}",
+        parsed.abilities
+    );
+
+    let ability = &parsed.abilities[0];
+    assert!(
+        matches!(ability.effect.as_ref(), Effect::Destroy { .. }),
+        "the first clause must remain the destroy head: {:?}",
+        ability.effect
+    );
+    assert_no_unimplemented(ability);
+
+    let delayed = &parsed.abilities[1];
+    let Effect::CreateDelayedTrigger {
+        condition, effect, ..
+    } = delayed.effect.as_ref()
+    else {
+        panic!("expected CreateDelayedTrigger, got {:?}", delayed.effect);
+    };
+    let DelayedTriggerCondition::WheneverEvent { trigger, expiry } = condition else {
+        panic!("expected WheneverEvent, got {condition:?}");
+    };
+    assert_eq!(*expiry, WheneverEventExpiry::EndOfTurn);
+    assert_eq!(trigger.mode, TriggerMode::Blocks);
+    assert_eq!(
+        trigger.valid_card,
+        Some(TargetFilter::Typed(TypedFilter::creature()))
+    );
+
+    let Effect::LoseLife { amount, target } = effect.effect.as_ref() else {
+        panic!("expected LoseLife delayed payload, got {:?}", effect.effect);
+    };
+    assert_eq!(*amount, QuantityExpr::Fixed { value: 1 });
+    assert_eq!(target, &Some(TargetFilter::TriggeringSourceController));
+    assert_no_unimplemented(delayed);
 }
 
 // Thrummingbird: pins the trigger event shape AND the parsed execute body
