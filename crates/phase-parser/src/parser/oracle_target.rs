@@ -38,6 +38,7 @@ use super::oracle_ir::diagnostic::OracleDiagnostic;
 use super::oracle_nom::condition::parse_apostrophe;
 use super::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use super::oracle_nom::filter as nom_filter;
+pub(crate) use super::oracle_nom::filter::parse_zone_word;
 use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_nom::quantity as nom_quantity;
 use super::oracle_nom::target as nom_target;
@@ -1459,15 +1460,8 @@ fn parse_target_with_referent<'a>(
         );
     }
 
-    // "any target" — matches any legal target
-    if let Some((_, rest)) = nom_on_lower(text, &lower, |input| {
-        value(
-            TargetFilter::Any,
-            tag::<_, _, OracleError<'_>>("any target"),
-        )
-        .parse(input)
-    }) {
-        return (TargetFilter::Any, rest, syntax);
+    if let Some((filter, rest)) = parse_any_target(text, &lower) {
+        return (filter, rest, syntax);
     }
 
     // CR 610.3 / CR 406.6: linked exile and counter-marked exile phrases are
@@ -4883,8 +4877,11 @@ fn parse_type_phrase_folding_unbound<'a>(
 
     // "that share(s) a creature type" / "that has/have [keyword]" relative clause.
     if let Some((that_props, consumed)) = parse_that_clause_suffix(&lower[pos..], Some(ctx)) {
-        properties.extend(that_props);
-        pos += consumed;
+        let has_cast_origin = filter_props_include_cast_origin(&that_props);
+        if !has_cast_origin || card_type == Some(TypeFilter::Card) {
+            properties.extend(that_props);
+            pos += consumed;
+        }
     }
 
     // CR 608.2c: "<type> except those that <relative-clause>" / "other than those
@@ -4913,23 +4910,27 @@ fn parse_type_phrase_folding_unbound<'a>(
         {
             let prefix_len = rem.len() - after_those.len();
             if let Some((excl_props, consumed)) = parse_that_clause_suffix(after_those, Some(ctx)) {
-                let negated: Vec<FilterProp> = excl_props
-                    .into_iter()
-                    .map(|prop| FilterProp::Not {
-                        prop: Box::new(prop),
-                    })
-                    .collect();
-                match negated.len() {
-                    0 => {}
-                    1 => properties.push(
-                        negated
-                            .into_iter()
-                            .next()
-                            .expect("len checked to be exactly 1"),
-                    ),
-                    _ => properties.push(FilterProp::AnyOf { props: negated }),
+                if !filter_props_include_cast_origin(&excl_props)
+                    || card_type == Some(TypeFilter::Card)
+                {
+                    let negated: Vec<FilterProp> = excl_props
+                        .into_iter()
+                        .map(|prop| FilterProp::Not {
+                            prop: Box::new(prop),
+                        })
+                        .collect();
+                    match negated.len() {
+                        0 => {}
+                        1 => properties.push(
+                            negated
+                                .into_iter()
+                                .next()
+                                .expect("len checked to be exactly 1"),
+                        ),
+                        _ => properties.push(FilterProp::AnyOf { props: negated }),
+                    }
+                    pos += ws + prefix_len + consumed;
                 }
-                pos += ws + prefix_len + consumed;
             }
         }
     }
@@ -5018,6 +5019,14 @@ fn parse_type_phrase_folding_unbound<'a>(
     // same `ControlledContinuouslySinceTurnBegan` restriction Siren's Call
     // attaches via the ActivePlayerPunisher continuity path.
     if let Some((prop, consumed)) = parse_except_continuity_exemption_suffix(&lower[pos..]) {
+        properties.push(prop);
+        pos += consumed;
+    }
+
+    // CR 601.2a: "spell cast from <zone>" names the spell's cast origin,
+    // not its current stack zone. Consume this before the generic "from
+    // <zone>" suffix so the latter cannot misclassify the origin as InZone.
+    if let Some((prop, consumed)) = parse_cast_from_zone_suffix(&lower[pos..]) {
         properties.push(prop);
         pos += consumed;
     }
@@ -6656,6 +6665,7 @@ fn prop_reads_creature_pt(prop: &FilterProp) -> bool {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -11270,6 +11280,17 @@ fn parse_descriptive_attachment_host<'a>(
         .then(|| (filter, &phrase[end - rest.len()..]))
 }
 
+fn filter_props_include_cast_origin(props: &[FilterProp]) -> bool {
+    props.iter().any(|prop| {
+        matches!(prop, FilterProp::CastFromZone { zone: _ })
+            || matches!(
+                prop,
+                FilterProp::Not { prop }
+                    if matches!(prop.as_ref(), FilterProp::CastFromZone { zone: _ })
+            )
+    })
+}
+
 /// Parse "that [verb phrase]" relative clause suffix on target noun phrases.
 ///
 /// Handles multiple pattern classes:
@@ -11441,6 +11462,28 @@ pub(crate) fn parse_that_clause_suffix<'a>(
 
     let (after_that, _) = tag::<_, _, OracleError<'_>>("that ").parse(trimmed).ok()?;
     let that_len = leading_ws + "that ".len();
+
+    // CR 601.2a: a spell's cast-origin stamp records the zone from which it
+    // was proposed, independently of its current position on the stack. The
+    // shared cast-origin suffix owns the zone vocabulary; this relative clause
+    // only supplies the negated verb frame. Cleave removes this bracketed
+    // clause before this parser sees it.
+    if let Ok((after_verb, verb_len)) = alt((
+        value("wasn't ".len(), tag::<_, _, OracleError<'_>>("wasn't ")),
+        value("wasn’t ".len(), tag("wasn’t ")),
+        value("was not ".len(), tag("was not ")),
+    ))
+    .parse(after_that)
+    {
+        if let Some((FilterProp::CastFromZone { zone }, suffix_len)) =
+            parse_cast_from_zone_suffix(after_verb)
+        {
+            let prop = FilterProp::Not {
+                prop: Box::new(FilterProp::CastFromZone { zone }),
+            };
+            return Some((vec![prop], that_len + verb_len + suffix_len));
+        }
+    }
 
     // --- CR 115.9c: "that targets only [filter]" ---
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("targets only ").parse(after_that) {
@@ -11697,6 +11740,26 @@ pub(crate) fn parse_that_clause_suffix<'a>(
     }
 
     None
+}
+
+/// CR 601.2a: Parse the reduced passive target suffix "cast from <zone>".
+/// This is distinct from the ordinary zone suffix: a spell remains in the
+/// shared Stack zone after casting, while this predicate reads its origin
+/// stamp. The zone vocabulary is intentionally composable and shared across
+/// the printed possessive forms.
+fn parse_cast_from_zone_suffix(input: &str) -> Option<(FilterProp, usize)> {
+    let trimmed = input.trim_start();
+    let leading_ws = input.len() - trimmed.len();
+    let (rest, _) = tag::<_, _, OracleError<'_>>("cast from ")
+        .parse(trimmed)
+        .ok()?;
+    let (rest, _) = parse_zone_qual(rest).ok()?;
+    let (rest, zone) = parse_zone_word(rest).ok()?;
+    let (rest, _) = not::<_, OracleError<'_>, _>(satisfy(|c| c.is_alphanumeric() || c == '_'))
+        .parse(rest)
+        .ok()?;
+    let consumed = leading_ws + trimmed.len() - rest.len();
+    Some((FilterProp::CastFromZone { zone }, consumed))
 }
 
 fn parse_color_relative_clause_suffix(
@@ -12388,6 +12451,31 @@ fn parse_that_isnt_subtype_suffix(text: &str) -> Option<(Vec<TypeFilter>, usize)
             .collect(),
         total,
     ))
+}
+
+#[inline(never)]
+fn parse_any_target<'a>(text: &'a str, lower: &str) -> Option<(TargetFilter, &'a str)> {
+    // "any target" — matches any legal target, optionally narrowed by a trailing
+    // "that isn't a <Subtype>" clause (Wrathful Red Dragon, Wrathful Raptors).
+    let (negated_suffix, rest) = nom_on_lower(text, lower, |input| {
+        let (rest, _) = tag::<_, _, OracleError<'_>>("any target").parse(input)?;
+        Ok((rest, parse_that_isnt_subtype_suffix(rest)))
+    })?;
+    if let Some((negated_types, consumed)) = negated_suffix {
+        // CR 115.4 + CR 205.3: spell "any target" out as a player or a
+        // creature, planeswalker or battle, and exclude the subtype from the
+        // permanents only; a player has no subtypes, so every player stays
+        // legal.
+        let mut permanent = TypedFilter::any_target_permanent();
+        permanent.type_filters.extend(negated_types);
+        return Some((
+            TargetFilter::Or {
+                filters: vec![TargetFilter::Player, TargetFilter::Typed(permanent)],
+            },
+            &rest[consumed..],
+        ));
+    }
+    Some((TargetFilter::Any, rest))
 }
 
 /// One "[a/an] <Subtype>" leg of a relative-clause subtype list. Returns the
@@ -13565,11 +13653,15 @@ fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQu
             ZoneQual::OtherPoss,
             alt((
                 tag("its owner's "),
+                tag("its owner’s "),
                 tag("that player's "),
+                tag("that player’s "),
                 tag("each player's "),
+                tag("each player’s "),
                 // CR 404.1: "a player's graveyard" names a zone without binding an
                 // owner (Lodestone Bauble), so it contributes `InZone` alone.
                 tag("a player's "),
+                tag("a player’s "),
             )),
         ),
         // CR 400.7: Adjective- and quantity-qualified zone references — "all
@@ -13590,38 +13682,6 @@ fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQu
         ),
         // Bare form (e.g., "from exile"): zero-width match so the zone_word combinator runs next.
         value(ZoneQual::Plain, tag("")),
-    ))
-    .parse(i)
-}
-
-/// Recognize a bare zone word (lowercased). Returns the typed `Zone`.
-///
-/// Canonical entry for zone-token parsing — shared by `parse_zone_suffix_nom`
-/// (origin/destination zone phrases in target filters) and by the
-/// source-referential condition parser in `oracle_nom/condition.rs`. New zone
-/// tokens MUST be added here, not duplicated at call sites.
-///
-/// "command zone" (CR 408) is recognized as a two-word token — `Zone::Command`
-/// is a shared zone that always appears with the qualifier "the " in printed
-/// Oracle text ("the command zone"), so it composes the same way as the
-/// bare-word zones at every call site that already strips a `ZoneQual`.
-pub(crate) fn parse_zone_word(i: &str) -> super::oracle_nom::error::OracleResult<'_, Zone> {
-    // Longer (plural / multi-word) variants precede shorter ones so `tag` doesn't
-    // prefix-match "graveyard" out of "graveyards" and leave a stray "s" that
-    // peek_zone_boundary would reject.
-    alt((
-        value(
-            Zone::Battlefield,
-            alt((tag("battlefields"), tag("battlefield"))),
-        ),
-        // CR 408: the command zone — multi-word zone token. Placed before the
-        // bare-word arms because it has no shared prefix with them and the
-        // longest-prefix-first convention keeps additions ordered by length.
-        value(Zone::Command, tag("command zone")),
-        value(Zone::Graveyard, alt((tag("graveyards"), tag("graveyard")))),
-        value(Zone::Exile, alt((tag("exiles"), tag("exile")))),
-        value(Zone::Hand, alt((tag("hands"), tag("hand")))),
-        value(Zone::Library, alt((tag("libraries"), tag("library")))),
     ))
     .parse(i)
 }
@@ -13652,6 +13712,59 @@ mod tests {
     use crate::types::ability::{PtStat, PtValueScope};
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
+
+    /// CR 115.4 + CR 205.3: "any target" with a trailing subtype exclusion. The
+    /// single-subtype case is printed (Wrathful Red Dragon). The list case is
+    /// synthetic: no printed "any target" clause excludes a subtype list, but the
+    /// shared list grammar it reuses is printed (Summon: Leviathan's "that isn't a
+    /// Kraken, Leviathan, Merfolk, Octopus, or Serpent"), so the arm must accept it
+    /// and leave the rest of the sentence, in its original case, unconsumed.
+    #[test]
+    fn any_target_subtype_exclusion_consumes_only_the_suffix() {
+        for (text, excluded, remainder) in [
+            ("any target that isn't a Dragon", &["Dragon"][..], ""),
+            (
+                "Any Target that isn't a Kraken, Leviathan, or Serpent. Keep This",
+                &["Kraken", "Leviathan", "Serpent"][..],
+                ". Keep This",
+            ),
+        ] {
+            let (filter, rest) = parse_target(text);
+            let mut permanent = TypedFilter::new(TypeFilter::AnyOf(vec![
+                TypeFilter::Creature,
+                TypeFilter::Planeswalker,
+                TypeFilter::Battle,
+            ]));
+            permanent
+                .type_filters
+                .extend(excluded.iter().map(|subtype| {
+                    TypeFilter::Non(Box::new(TypeFilter::Subtype((*subtype).to_string())))
+                }));
+            assert_eq!(
+                filter,
+                TargetFilter::Or {
+                    filters: vec![TargetFilter::Player, TargetFilter::Typed(permanent)],
+                }
+            );
+            assert_eq!(rest, remainder);
+        }
+    }
+
+    #[test]
+    fn unrestricted_any_target_forms_preserve_their_filters_and_remainders() {
+        assert_eq!(parse_target("any target"), (TargetFilter::Any, ""));
+        assert_eq!(
+            parse_target("any target that isn't a commander"),
+            (TargetFilter::Any, " that isn't a commander")
+        );
+        assert_eq!(
+            parse_target("any other target"),
+            (
+                TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Another])),
+                "",
+            )
+        );
+    }
 
     #[test]
     fn mass_reanimation_riders_reject_unknown_unicode_graveyard_nouns() {
@@ -20132,6 +20245,87 @@ mod tests {
         }
 
         assert!(parse_that_clause_suffix(" that has an adventures", None).is_none());
+    }
+
+    fn filter_has_property(filter: &TargetFilter, expected: &FilterProp) -> bool {
+        crate::types::ability::filter_contains_filter_prop(filter, &|prop| prop == expected)
+    }
+
+    /// CR 601.2a: cast-origin target qualifiers must not be lowered to the
+    /// current-zone InZone property.
+    #[test]
+    fn parse_target_cast_origin_is_distinct_from_current_zone() {
+        for (text, zone) in [
+            ("target spell cast from a graveyard", Zone::Graveyard),
+            ("target spell cast from your hand", Zone::Hand),
+            ("target spell cast from their library", Zone::Library),
+            ("target spell cast from the command zone", Zone::Command),
+        ] {
+            let (filter, remainder) = parse_target(text);
+            assert_eq!(remainder.trim(), "", "{text}");
+            assert!(filter_has_property(
+                &filter,
+                &FilterProp::CastFromZone { zone }
+            ));
+            assert!(
+                !filter_has_property(&filter, &FilterProp::InZone { zone }),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_that_clause_cast_origin_is_zone_parameterized() {
+        for (text, zone) in [
+            (
+                "target spell that wasn't cast from its owner's hand",
+                Zone::Hand,
+            ),
+            (
+                "target spell that wasn’t cast from a graveyard",
+                Zone::Graveyard,
+            ),
+            (
+                "target spell that was not cast from your library",
+                Zone::Library,
+            ),
+        ] {
+            let (filter, remainder) = parse_target(text);
+            assert_eq!(remainder.trim(), "", "{text}");
+            assert!(filter_has_property(
+                &filter,
+                &FilterProp::Not {
+                    prop: Box::new(FilterProp::CastFromZone { zone }),
+                }
+            ));
+        }
+    }
+
+    /// CR 601.2a + CR 707.10: Wash Away's base mode excludes hand-cast
+    /// spells but still admits a spell copy, while cleave removes the bracketed
+    /// restriction before the second parse.
+    #[test]
+    fn parse_wash_away_base_and_cleave_target_modes() {
+        for text in [
+            "target spell that wasn't cast from its owner's hand",
+            "target spell that wasn’t cast from its owner’s hand",
+        ] {
+            let (base, base_remainder) = parse_target(text);
+            assert_eq!(base_remainder.trim(), "");
+            assert!(filter_has_property(
+                &base,
+                &FilterProp::Not {
+                    prop: Box::new(FilterProp::CastFromZone { zone: Zone::Hand }),
+                }
+            ));
+        }
+
+        let (cleave, cleave_remainder) = parse_target("target spell");
+        assert_eq!(cleave_remainder.trim(), "");
+        assert!(!filter_has_property(
+            &cleave,
+            &FilterProp::CastFromZone { zone: Zone::Hand }
+        ));
     }
 
     #[test]

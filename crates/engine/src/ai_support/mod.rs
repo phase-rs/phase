@@ -2050,6 +2050,13 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
     let mut object_mana_actions: Option<Vec<GameAction>> = None;
     let mut grouped_mana_priority: Option<bool> = None;
 
+    // CR 117.1 + CR 117.3d: a live fence, a bounded request that is passing this
+    // window, or a standing mode decides the window before the ordinary ladder.
+    // `None` leaves it to the ladder below.
+    if let Some(pass) = crate::game::engine::automatic_pass_authorization(state, player) {
+        return pass;
+    }
+
     // A phase stop on the current phase (empty stack = initial priority window)
     // means the authorized decision maker asked to pause here — never recommend
     // auto-pass. Moved
@@ -2062,7 +2069,7 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
     // same authorized submitter as `PriorityPassingMode`; consulting the
     // controlled seat here would both honor the wrong user's preference and
     // reveal it through the viewer-scoped recommendation bit.
-    if state.stack.is_empty() && state.phase_stop_hit(mode_owner) {
+    if state.stack.is_empty() && state.phase_stop_hit(player) {
         return false;
     }
 
@@ -2232,8 +2239,51 @@ pub fn auto_pass_recommended_for_viewer(
     viewer: PlayerId,
     actions: &[GameAction],
 ) -> bool {
-    crate::game::turn_control::is_authorized_submitter(state, viewer)
-        && auto_pass_recommended(state, actions)
+    viewer_pass_recommendation(state, viewer, Some(actions))
+}
+
+/// The viewer's pass recommendation over every pending seat they answer for.
+/// `holder_actions` is the priority holder's already-built action list, when
+/// the caller has one.
+pub(crate) fn viewer_pass_recommendation(
+    state: &GameState,
+    viewer: PlayerId,
+    holder_actions: Option<&[GameAction]>,
+) -> bool {
+    use crate::game::turn_control;
+
+    let WaitingFor::Priority { player } = state.waiting_for else {
+        return false;
+    };
+
+    // CR 805.5b: the representative's action list and recommendation do not
+    // authorize a teammate's pass. A viewer submitting for several seats must
+    // have a pass for each one their submission would pass.
+    let bindings = turn_control::pending_decision_bindings(state);
+    let mut owned = bindings
+        .iter()
+        .filter(|binding| binding.authorized_actor == viewer);
+    let Some(first) = owned.next() else {
+        return false;
+    };
+    std::iter::once(first).chain(owned).all(|binding| {
+        let owner = binding.semantic_owner;
+        if let Some(pass) = crate::game::engine::automatic_pass_authorization(state, owner) {
+            return pass;
+        }
+        if owner == player {
+            return match holder_actions {
+                Some(actions) => auto_pass_recommended(state, actions),
+                None => auto_pass_recommended(state, &flat_priority_actions(state)),
+            };
+        }
+        // Both flat and grouped action queries need this seat's hand,
+        // permanents and costs, never the representative's private list.
+        let mut window = state.clone();
+        window.waiting_for = WaitingFor::Priority { player: owner };
+        window.priority_player = viewer;
+        auto_pass_recommended(&window, &flat_priority_actions(&window))
+    })
 }
 
 /// CR 702.24a: whether the open unless-payment prompt continues a repeated

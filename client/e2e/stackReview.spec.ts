@@ -667,10 +667,13 @@ for (const key of ["Enter", "Space"]) {
     expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
     // Positive reach guard: Space outside the panel really crosses the live
     // engine RPC boundary. A fallback/no-op observer cannot satisfy this.
+    // CR 117.4: the pass answers the engine's pass offer, so it is sent as the
+    // bound interaction mutation the engine issued (`mutateLocal:interaction`), not as a
+    // bare PassPriority.
     await page.mouse.click(2, 2);
     await expect(collapse).not.toBeFocused();
     await page.keyboard.press("Space");
-    await expect.poll(() => page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toContain("PassPriority");
+    await expect.poll(() => page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toContain("mutateLocal:interaction");
   });
 }
 
