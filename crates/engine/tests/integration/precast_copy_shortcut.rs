@@ -771,8 +771,48 @@ fn a_shortened_shortcut_withholds_the_pass_offer_until_a_different_choice() {
     assert_eq!(withheld.pass_destination, None, "no destination for P1");
     assert_eq!(withheld.pass_submission, None, "no pass submission for P1");
 
-    // A different, legal choice ends the restriction.
+    // CR 732.2c + CR 733.1: a different choice that is started and then
+    // reversed is not made. Cancelling the Bolt at target selection leaves the
+    // requirement armed: still no offer, and a bare pass is still rejected.
     let card_id = runner.state().objects[&bolt].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 starts a different instant");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "reach guard: the different cast is unfinished, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::CancelCast)
+        .expect("P1 backs out of the Bolt");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
+    let after_cancel = offer_for_p1(&runner);
+    assert_eq!(
+        after_cancel.pass_destination, None,
+        "a cancelled cast makes no destination for P1"
+    );
+    assert_eq!(
+        after_cancel.pass_submission, None,
+        "a cancelled cast makes no pass submission for P1"
+    );
+    assert!(
+        runner.act(GameAction::PassPriority).is_err(),
+        "a bare pass is still rejected after the cancelled cast"
+    );
+
+    // A different, legal choice that is completed ends the restriction.
     runner
         .act(GameAction::CastSpell {
             object_id: bolt,

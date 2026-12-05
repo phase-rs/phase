@@ -4621,6 +4621,385 @@ fn a_real_copy_of_a_spell_interrupts_an_auto_pass_seat_again() {
     );
 }
 
+/// CR 117.3d: P1 has cast Lightning Bolt at P0, who is on standing Auto-pass and
+/// so is interrupted: P0 holds priority over the Bolt with the interruption
+/// latched. P0 also holds a Lightning Bolt and a red mana of its own. `extra`
+/// adds further cards before the game is built.
+fn p0_interrupted_by_a_bolt(
+    extra: impl FnOnce(&mut crate::game::scenario::GameScenario),
+) -> (crate::game::scenario::GameRunner, ObjectId) {
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+
+    const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+    let red_cost = || ManaCost::Cost {
+        shards: vec![ManaCostShard::Red],
+        generic: 0,
+    };
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for seat in 0..2u8 {
+        for _ in 0..12 {
+            scenario.add_card_to_library_top(PlayerId(seat), "Forest");
+        }
+    }
+    let first_bolt = scenario
+        .add_spell_to_hand_from_oracle(P1, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(red_cost())
+        .id();
+    let second_bolt = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(red_cost())
+        .id();
+    for seat in [P0, P1] {
+        scenario.with_mana_pool(
+            seat,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+        );
+    }
+    extra(&mut scenario);
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P0;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.priority_passes.clear();
+        state.priority_pass_count = 0;
+    }
+    idle_turn::opt_in(runner.state_mut(), [0]);
+    apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
+    let _ = runner.cast(first_bolt).target_player(P0).commit();
+    apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "reach guard: P0 holds priority over the Bolt, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner.state().priority_passing_interrupted,
+        std::collections::BTreeSet::from([P0]),
+        "reach guard: the Bolt interrupted P0"
+    );
+    (runner, second_bolt)
+}
+
+/// CR 602.2b + CR 733.1 + CR 117.3d: crew is activated like a spell is cast, and
+/// backing out of its creature selection reverses the whole action. Cancelling it
+/// leaves the Auto-pass seat interrupted and holding priority over the Bolt;
+/// completing the crew is a response and acknowledges the interruption.
+#[test]
+fn cancelling_a_crew_activation_keeps_the_auto_pass_interruption() {
+    use crate::game::scenario::{P0, P1};
+    use crate::types::keywords::Keyword;
+
+    let mut elves = None;
+    let (mut runner, _) = p0_interrupted_by_a_bolt(|scenario| {
+        elves = Some(
+            scenario
+                .add_creature_from_oracle(P0, "Llanowar Elves", 1, 1, "{T}: Add {G}.")
+                .id(),
+        );
+    });
+    let elves = elves.unwrap();
+    let next_id = runner.state().next_object_id;
+    let copter = create_object(
+        runner.state_mut(),
+        CardId(next_id),
+        P0,
+        "Smuggler's Copter".to_string(),
+        Zone::Battlefield,
+    );
+    {
+        let obj = runner.state_mut().objects.get_mut(&copter).unwrap();
+        obj.card_types.core_types.push(CoreType::Artifact);
+        obj.card_types.subtypes.push("Vehicle".to_string());
+        obj.base_card_types = obj.card_types.clone();
+        obj.keywords.push(Keyword::Crew {
+            power: 1,
+            once_per_turn: None,
+        });
+        obj.power = Some(3);
+        obj.toughness = Some(3);
+        obj.base_power = Some(3);
+        obj.base_toughness = Some(3);
+        obj.summoning_sick = false;
+    }
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&elves)
+        .unwrap()
+        .summoning_sick = false;
+    let _ = P1;
+
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::CrewVehicle {
+            vehicle_id: copter,
+            creature_ids: vec![],
+        },
+    )
+    .expect("P0 starts crewing");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::CrewVehicle { .. }),
+        "reach guard: the crew activation is unfinished, got {:?}",
+        runner.state().waiting_for
+    );
+    apply(runner.state_mut(), P0, GameAction::CancelCast).expect("P0 cancels the crew");
+
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert_eq!(
+        runner.state().priority_passing_interrupted,
+        std::collections::BTreeSet::from([P0]),
+        "a reversed crew activation does not acknowledge the interruption"
+    );
+
+    // A completed crew activation does.
+    for creature_ids in [vec![], vec![elves]] {
+        apply(
+            runner.state_mut(),
+            P0,
+            GameAction::CrewVehicle {
+                vehicle_id: copter,
+                creature_ids,
+            },
+        )
+        .expect("P0 crews");
+    }
+    assert_eq!(runner.stack_names().len(), 2, "{:?}", runner.stack_names());
+    assert!(
+        runner.state().priority_passing_interrupted.is_empty(),
+        "a completed crew activation acknowledges the interruption"
+    );
+}
+
+/// CR 602.2b + CR 733.1 + CR 117.3d: an activated ability is announced like a
+/// spell, so cancelling it at target selection leaves the Auto-pass seat
+/// interrupted with priority over the Bolt, and completing it answers the
+/// interruption.
+#[test]
+fn cancelling_an_activated_ability_keeps_the_auto_pass_interruption() {
+    use crate::game::scenario::P0;
+
+    const PRODIGAL_PYROMANCER: &str = "{T}: Prodigal Pyromancer deals 1 damage to any target.";
+    let mut pyromancer = None;
+    let (mut runner, _) = p0_interrupted_by_a_bolt(|scenario| {
+        pyromancer = Some(
+            scenario
+                .add_creature_from_oracle(P0, "Prodigal Pyromancer", 1, 1, PRODIGAL_PYROMANCER)
+                .id(),
+        );
+    });
+    let pyromancer = pyromancer.unwrap();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&pyromancer)
+        .unwrap()
+        .summoning_sick = false;
+
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::ActivateAbility {
+            source_id: pyromancer,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        },
+    )
+    .expect("P0 starts the activation");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "reach guard: the activation is unfinished, got {:?}",
+        runner.state().waiting_for
+    );
+    apply(runner.state_mut(), P0, GameAction::CancelCast).expect("P0 cancels");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert!(
+        runner.state().priority_passing_interrupted.contains(&P0),
+        "a reversed activation does not acknowledge the interruption"
+    );
+
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::ActivateAbility {
+            source_id: pyromancer,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        },
+    )
+    .expect("P0 starts the activation again");
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::ChooseTarget {
+            target: Some(crate::types::ability::TargetRef::Player(PlayerId(1))),
+        },
+    )
+    .expect("P0 chooses the target");
+    assert_eq!(runner.stack_names().len(), 2, "{:?}", runner.stack_names());
+    assert!(
+        runner.state().priority_passing_interrupted.is_empty(),
+        "a completed activation acknowledges the interruption"
+    );
+}
+
+/// CR 603.3 + CR 702.21a + CR 117.3d: completing a response acknowledges the
+/// interruption it answers, and a trigger the completion causes is a new
+/// opposing object that interrupts the seat afresh. P0 responds to P1's Bolt
+/// with a Bolt at P1's Waterfall Aerialist; its ward trigger goes on the stack
+/// above the response, and P0 holds priority over it.
+#[test]
+fn completing_a_response_leaves_a_fresh_opposing_trigger_interrupting() {
+    use crate::game::scenario::{P0, P1};
+
+    let mut aerialist = None;
+    let (mut runner, second_bolt) = p0_interrupted_by_a_bolt(|scenario| {
+        aerialist = Some(
+            scenario
+                .add_creature_from_oracle(
+                    P1,
+                    "Waterfall Aerialist",
+                    3,
+                    1,
+                    "Flying\nWard {2} (Whenever this creature becomes the target of a spell or ability an opponent controls, counter it unless that player pays {2}.)",
+                )
+                .id(),
+        );
+    });
+    let _ = runner
+        .cast(second_bolt)
+        .target_object(aerialist.unwrap())
+        .commit();
+
+    assert_eq!(
+        runner.stack_names().len(),
+        3,
+        "reach guard: the ward trigger is on the stack above the response, {:?}",
+        runner.stack_names()
+    );
+    assert!(
+        runner.state().priority_passing_interrupted.contains(&P0),
+        "the ward trigger is a new opposing object and interrupts P0 again"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "P0 holds priority over the ward trigger: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// CR 117.3d: choosing a different passing mode ends the interruption, and that
+/// holds while a response is still being announced; re-sending the same mode
+/// changes nothing. Cancelling the response afterwards does not revive it.
+#[test]
+fn a_mode_change_during_a_response_is_not_undone_by_the_announcement() {
+    use crate::game::scenario::P0;
+
+    let (mut runner, second_bolt) = p0_interrupted_by_a_bolt(|_| {});
+    let card_id = runner.state().objects[&second_bolt].card_id;
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::CastSpell {
+            object_id: second_bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: Default::default(),
+        },
+    )
+    .expect("P0 starts the response");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "reach guard: the response is unfinished"
+    );
+    let latched = |runner: &crate::game::scenario::GameRunner| {
+        runner.state().priority_passing_interrupted.contains(&P0)
+    };
+    assert!(
+        latched(&runner),
+        "reach guard: starting the response keeps the latch"
+    );
+
+    let set = |runner: &mut crate::game::scenario::GameRunner, mode| {
+        apply(
+            runner.state_mut(),
+            P0,
+            GameAction::SetPriorityPassingMode { mode },
+        )
+        .expect("the preference is accepted");
+    };
+    set(&mut runner, PriorityPassingMode::AutoPass);
+    assert!(
+        latched(&runner),
+        "re-sending the same mode preserves the interruption"
+    );
+
+    set(&mut runner, PriorityPassingMode::Standard);
+    assert!(!latched(&runner), "a different mode ends the interruption");
+    set(&mut runner, PriorityPassingMode::AutoPass);
+    assert!(!latched(&runner), "switching back does not revive it");
+
+    apply(runner.state_mut(), P0, GameAction::CancelCast).expect("P0 cancels");
+    assert!(!latched(&runner), "cancelling does not revive it either");
+}
+
+/// CR 605.3b + CR 117.3d: a mana ability is no response. An interrupted
+/// Auto-pass seat that taps a land for mana keeps its interruption and priority
+/// over the opposing Bolt, with the mana still in its pool.
+#[test]
+fn a_mana_ability_keeps_the_auto_pass_interruption() {
+    use crate::game::scenario::P0;
+    use crate::types::mana::ManaColor;
+
+    let mut forest = None;
+    let (mut runner, _) = p0_interrupted_by_a_bolt(|scenario| {
+        forest = Some(scenario.add_basic_land(P0, ManaColor::Green));
+    });
+    let forest = forest.unwrap();
+    let selection =
+        crate::game::mana_sources::activatable_mana_source_selections(runner.state(), P0)
+            .into_iter()
+            .find(|selection| selection.source.object_id == forest)
+            .expect("the basic land exposes its mana action");
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::TapLandForMana { selection },
+    )
+    .expect("P0 taps the land");
+
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert!(
+        runner.state().priority_passing_interrupted.contains(&P0),
+        "a mana ability does not acknowledge the interruption"
+    );
+}
+
 /// CR 117.1: toggling Full Control, AutoPass and Full Control again through the
 /// ordinary action refuses the standing pass every time Full Control is on,
 /// and passes again when it is off.

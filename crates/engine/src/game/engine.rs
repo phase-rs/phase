@@ -1611,23 +1611,30 @@ fn apply_action_boundary_core(
     // acknowledges the opposing object (CR 117.3d); required choices do not
     // answer it, and an actor-scoped preference write leaves the window
     // interrupted.
-    // CR 117.3d + CR 733.1: a response that is started and then reversed does
-    // not answer the opposing object. Every action but the plain pass and the
-    // standing-pass consents can open an announcement that a cancel unwinds, so
-    // those settle after the action (`settle_interruption_after_announcement`).
+    // CR 117.3d + CR 733.1: any other action the interrupted seat takes may
+    // start a response that a cancel reverses, or be a special action or mana
+    // ability that is no response at all. The latch is therefore taken at
+    // ingress for every such action and given back after it unless the action
+    // completed an announcement (`settle_interruption_after_announcement`), so
+    // a fresh opposing push the completion causes (CR 603.3) is recorded on a
+    // clean latch rather than erased with the old one.
     let interruption_settle = (state
         .priority_passing_interrupted
         .contains(&authenticated_actor)
+        && !action.is_submitter_scoped()
         && !matches!(
             action,
             GameAction::PassPriority
+                | GameAction::BeginResolveAll { .. }
                 | GameAction::SetAutoPass { .. }
                 | GameAction::RespondResolveAllConsent { .. }
+                | GameAction::RevokeResolveAllConsent { .. }
         ))
     .then_some(authenticated_actor);
-    if (matches!(state.waiting_for, WaitingFor::Priority { .. })
-        && !action.is_submitter_scoped()
-        && !matches!(action, GameAction::RevokeResolveAllConsent { .. }))
+    if interruption_settle.is_some()
+        || (matches!(state.waiting_for, WaitingFor::Priority { .. })
+            && !action.is_submitter_scoped()
+            && !matches!(action, GameAction::RevokeResolveAllConsent { .. }))
         || matches!(
             action,
             GameAction::SetAutoPass { .. }
@@ -3223,22 +3230,74 @@ pub(super) fn emit_power_toughness_presentation(
     }
 }
 
-/// CR 117.3d + CR 733.1: an Auto-pass seat's interruption is answered by a
-/// response that completes. `before` is the state at the start of the action.
-/// A response the action only started (its announcement is still open) or
-/// reversed (a cancel) gives the interruption back; the action that completes
-/// an announcement the seat began earlier answers it.
+/// CR 117.3d + CR 733.1: an Auto-pass seat's interruption is answered only by
+/// a response that completes. Ingress took the latch; `before` is the state at
+/// the start of the action. An action that put the seat's own spell, activated
+/// ability or keyword action on the stack completed an announcement and leaves
+/// the latch taken (any opposing push it caused is already recorded afresh). Any
+/// other action started a response, advanced one, reversed one (a cancel, which
+/// restores the pre-announcement state under CR 733.1), or was a special action
+/// or mana ability that answers nothing, and gives the interruption back.
 fn settle_interruption_after_announcement(
     state: &mut GameState,
     before: &GameState,
     actor: PlayerId,
 ) {
-    let announcing = !state.live_pending_cast_owners().is_empty();
-    let reversed = state.cancelled_casts != before.cancelled_casts;
-    if announcing || reversed {
+    let completed = AnnouncementStep::between(before, state).completed(state, |controller| {
+        super::turn_control::authorized_submitter_for_player(state, controller) == actor
+    });
+    if !completed {
         state.priority_passing_interrupted.insert(actor);
-    } else if !before.live_pending_cast_owners().is_empty() {
-        state.priority_passing_interrupted.remove(&actor);
+    }
+}
+
+/// What one action did to the announcement of a spell or activated ability
+/// (CR 601.2 / CR 602.2): the facts read before it ran and after it ran, shared by
+/// the Auto-pass settlement and the CR 732.2c divergence discharge so both
+/// classify a start, a step, a reversal and a completion the same way.
+struct AnnouncementStep {
+    stack_len_before: usize,
+    /// The wait the action answered.
+    pre_window: PreActionPlayWindow,
+    /// An announcement with a `PendingCast` was in flight before the action.
+    continued_pending_cast: bool,
+    /// The action reversed a pending cast (CR 733.1).
+    reversed: bool,
+    /// An announcement is still open after the action, so its object on the
+    /// stack (CR 601.2a) is not yet a committed play.
+    open_after: bool,
+}
+
+impl AnnouncementStep {
+    fn between(before: &GameState, after: &GameState) -> Self {
+        Self {
+            stack_len_before: before.stack.len(),
+            pre_window: PreActionPlayWindow::classify(&before.waiting_for),
+            continued_pending_cast: before.announcement_in_flight_recipient().is_some()
+                && !casting::announcement_resolution_live(before, &before.waiting_for),
+            reversed: after.cancelled_casts != before.cancelled_casts,
+            open_after: after.announcement_in_flight_recipient().is_some()
+                || after.waiting_for.chooses_play_before_announcement(),
+        }
+    }
+
+    /// CR 601.2i + CR 602.2b + CR 702.122a: whether the action committed a spell,
+    /// activated ability or keyword action of a seat `owns` accepts: it put the
+    /// object on the stack in one step (a prompt-less cast, or a crew or station
+    /// activation after its creature choice), or answered the last step of a
+    /// pending cast that was not reversed. A start, an intermediate answer and a
+    /// cancel complete nothing.
+    fn completed(&self, after: &GameState, owns: impl Fn(PlayerId) -> bool) -> bool {
+        if self.open_after || self.reversed {
+            return false;
+        }
+        self.continued_pending_cast
+            || announcement_started_now_controller(
+                &after.stack,
+                self.stack_len_before,
+                self.pre_window,
+            )
+            .is_some_and(owns)
     }
 }
 
@@ -13875,6 +13934,7 @@ fn apply_non_priority_pass_action(
         matches!(action, GameAction::TurnFaceUp { .. }) || state.has_turn_face_up_payment();
     let resolution_live = casting::announcement_resolution_live(state, &state.waiting_for);
     let stack_len_before = state.stack.len();
+    let cancelled_casts_before = state.cancelled_casts.clone();
 
     // CR 601.2c + CR 601.2f + CR 602.2: an activation whose cost lock waits for
     // its targets is accepted where that lock runs, which is inside whichever
@@ -19070,11 +19130,32 @@ fn apply_non_priority_pass_action(
     // accepted. In particular, a rejected cast/land attempt must leave the
     // CR 732.2c divergence requirement armed; preference actions returned
     // earlier and priority passes never reach this successful-reducer seam.
-    super::precast_copy_shortcut::note_meaningful_action(
-        state,
-        semantic_actor,
-        &action_for_divergence,
-    );
+    //
+    // CR 732.2c + CR 733.1: the different choice must be made, not merely
+    // started. An action that opens, advances or reverses an announcement (a
+    // cancelled spell, ability, crew or station activation) has not committed
+    // one, so it leaves the requirement armed; the action that completes the
+    // announcement, or any other meaningful action, discharges it.
+    let announcement_step = AnnouncementStep {
+        stack_len_before,
+        pre_window: pre_action_play_window,
+        continued_pending_cast: pre_announcer.is_some() && !resolution_live,
+        reversed: state.cancelled_casts != cancelled_casts_before,
+        open_after: waiting_for.has_pending_cast()
+            || waiting_for.chooses_play_before_announcement(),
+    };
+    let announcement_open_before =
+        pre_action_play_window.chooses_play_before_announcement || pre_announcer.is_some();
+    let commits_a_choice = announcement_step
+        .completed(state, |controller| controller == semantic_actor)
+        || !(announcement_step.open_after || announcement_open_before);
+    if commits_a_choice {
+        super::precast_copy_shortcut::note_meaningful_action(
+            state,
+            semantic_actor,
+            &action_for_divergence,
+        );
+    }
 
     // CR 510.2 + CR 510.3a + CR 603.3b: an answer to a parked combat damage batch's
     // choice finishes the batch here, before the pipeline below, so no player
