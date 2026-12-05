@@ -4194,6 +4194,41 @@ fn interrupted_auto_pass_is_not_passed_by_another_players_session() {
     ));
 }
 
+/// CR 117.3b + CR 117.3d: a seat on Auto-pass keeps authorizing a stack-resolution
+/// session over an opponent's new object. The push latches nobody, so a session a
+/// teammate or the seat itself consented to is not paused by it, for a Committed
+/// session as well as a rechecking one.
+#[test]
+fn an_opposing_push_no_longer_pauses_an_auto_pass_members_session() {
+    let mut events = Vec::new();
+    for policy in [
+        StackResolutionPolicy::Committed,
+        StackResolutionPolicy::RecheckNoMeaningfulPriorityAction,
+    ] {
+        let mut state = auto_pass_state();
+        crate::game::stack::push_to_stack(&mut state, stack_entry(PlayerId(1)), &mut events);
+        assert!(state.priority_passing_interrupted.is_empty());
+        install_stack_resolution_session(
+            &mut state,
+            [PlayerId(0), PlayerId(1)].into_iter().collect(),
+            StackResolutionBudget::Unlimited,
+            policy,
+            BTreeMap::new(),
+        );
+        assert!(
+            matches!(
+                stack_resolution_session_priority_decision(
+                    &mut state,
+                    PlayerId(0),
+                    StackResolutionSessionPassKind::Automatic,
+                ),
+                StackResolutionSessionPriorityDecision::Resolve { .. }
+            ),
+            "{policy:?}: the opposing push does not pause the session"
+        );
+    }
+}
+
 /// CR 117.3d: the engine's recommendation never passes through an interrupted
 /// window, and recommends the ordinary pass once it has been answered.
 #[test]
