@@ -1,7 +1,8 @@
 //! Issue #10763: a game paused on the target prompt of a fixed-direction P/T
 //! change (CR 601.2c announcement, CR 613.4c layer 7c modification) survives
 //! save and restore through the production persistence authority, then
-//! resolves on the chosen target (CR 611.2a).
+//! resolves on the chosen target (CR 608.2c), creating an until-end-of-turn
+//! -2/-2 effect on that creature (CR 611.2a).
 //!
 //! The prompt's slot carries `TargetEffectDetail::Modification`, which used to
 //! serialize with a duplicate `"type"` key and fail to decode on restore.
