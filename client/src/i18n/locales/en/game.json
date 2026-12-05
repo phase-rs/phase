@@ -3191,7 +3191,7 @@
     "description": {
       "FullControl": "Stops every time you receive priority.",
       "Standard": "Stops when you can act and at your phase stops.",
-      "SkipLowUseWindows": "Also skips your upkeep, draw and end step with an empty stack. Your phase stops still apply.",
+      "SkipLowUseWindows": "Also skips empty-stack upkeep, draw and end steps on every turn, even with an instant or ability to use. Phase stops still apply.",
       "AutoPass": "Passes until an opponent adds a spell or ability to the stack, you have a choice to make, or you switch it off."
     }
   }
