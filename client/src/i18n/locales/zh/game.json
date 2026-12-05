@@ -1230,6 +1230,7 @@
     "allocationIncreaseAria": "增加{{subject}}的重复次数",
     "allocationSum": "已分配 {{total}} 次重复中的 {{allocated}} 次。",
     "allocationTitle": "将重复次数分配到各目标：",
+    "allocationTitleDefender": "将捷径的攻击宣告分配到各防御者：",
     "confirm": "使用捷径",
     "convokeInfo_one": "每次循环自动横置至多 1 个生物以召集。",
     "convokeInfo_other": "每次循环自动横置至多 {{count}} 个生物以召集。",

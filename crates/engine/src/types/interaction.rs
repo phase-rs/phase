@@ -915,6 +915,9 @@ pub enum InteractionRelationSourceConstraint {
 #[cfg_attr(feature = "interaction-bindings", ts(rename_all = "camelCase"))]
 pub enum InteractionShortcutPointKind {
     Targets,
+    /// CR 508.1b: which player, planeswalker or battle an attacking creature attacks — chosen, not
+    /// targeted (CR 115.10a).
+    Defender,
     ConvokeTaps,
     Mode,
     MayChoice,

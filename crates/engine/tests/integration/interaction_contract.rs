@@ -11331,3 +11331,57 @@ fn p10_row_7_a_restored_multi_entry_ranking_still_loads_and_still_drives_head_on
          refusal from the others this ingress can produce. got {truncated:?}"
     );
 }
+
+/// CR 508.1b + CR 115.10a: the four-seat Hellkite Charger offer projects its defender point as a
+/// `Defender` point, not a `Targets` one, whose choices name the three seats the Charger may
+/// attack.
+#[test]
+fn a_charger_offers_defender_point_projects_as_a_defender_point() {
+    let db = load_db().expect("card db");
+    let (runner, _) = crate::period_confirm_rows::charger_moraug_offer(4, db);
+    let (_, view) = crate::period_confirm_rows::published_to_p0(runner.state());
+    let opportunity = view
+        .opportunities
+        .iter()
+        .find(|opportunity| {
+            matches!(
+                opportunity.response,
+                InteractionOpportunityResponse::Schema {
+                    spec: InteractionResponseSpec::Shortcut { .. },
+                    ..
+                }
+            )
+        })
+        .expect("a shortcut schema");
+    let InteractionOpportunityResponse::Schema {
+        spec: InteractionResponseSpec::Shortcut { points, .. },
+        candidates,
+        ..
+    } = &opportunity.response
+    else {
+        unreachable!("found above");
+    };
+    assert_eq!(
+        points.iter().map(|point| point.kind).collect::<Vec<_>>(),
+        [
+            InteractionShortcutPointKind::MayChoice,
+            InteractionShortcutPointKind::Defender
+        ]
+    );
+    let seats: Vec<Option<u8>> = points[1]
+        .candidate_ids
+        .iter()
+        .map(|id| {
+            candidates
+                .iter()
+                .find(|choice| choice.id == *id)?
+                .surfaces
+                .iter()
+                .find_map(|surface| match surface {
+                    InteractionPresentationSurface::Player { seat, .. } => Some(*seat),
+                    _ => None,
+                })
+        })
+        .collect();
+    assert_eq!(seats, [Some(1), Some(2), Some(3)]);
+}

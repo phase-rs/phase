@@ -244,6 +244,8 @@ pub enum ChoicePoint {
     UnlessBreak,
     /// CR 616.1: which applicable replacement or prevention effect the affected player applies next.
     ReplacementOrder,
+    /// CR 508.1b: which player, planeswalker or battle an attacking creature attacks.
+    AttackTarget,
 }
 
 /// Identifies one free choice within a group, on three axes answering three different
@@ -564,12 +566,13 @@ pub enum DecisionPointKind {
 /// the RESOLVED end of the same pipeline — so this adds no categorical boundary, it gives
 /// the existing one a pre-resolution spelling.
 ///
-/// PROVENANCE, and it is the whole point of the type: a `Seat` here is a TARGET
-/// (CR 601.2c), judged by `game::targeting::player_is_legal_target` — existence PLUS
-/// CR 702.11c hexproof / CR 702.18a shroud / CR 702.16b protection. A merely CHOSEN player
-/// (CR 115.10a — e.g. a CR 701.34a proliferate choice) is NOT this type; it stays
-/// [`TargetPin::Player`] and keeps its existence-only authority. Two questions, two
-/// spellings.
+/// PROVENANCE, and it is the whole point of the type: a `Seat` here is judged by the point
+/// its slot answers. At a target point it is a TARGET (CR 601.2c), judged by
+/// `game::targeting::player_is_legal_target` — existence PLUS CR 702.11c hexproof /
+/// CR 702.18a shroud / CR 702.16b protection. At a [`ChoicePoint::AttackTarget`] point it is
+/// a defender the attacking player chose (CR 508.1b), not a target (CR 115.10a), judged by
+/// existence alone. Any other merely CHOSEN player (e.g. a CR 701.34a proliferate choice)
+/// is NOT this type; it stays [`TargetPin::Player`] and keeps its existence-only authority.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum AnnouncementSubject {
     Object(DecisionSource),
@@ -689,8 +692,9 @@ pub enum TargetPin {
     /// TARGET-class producers emit that spelling —
     /// `game::engine::announced_target_pins` (the engine's own CR 601.2c
     /// announcement) and `game::interaction::materialize_loop_shortcut_response`
-    /// (the human ingress of the same point kind). The spelling IS the provenance, so the
-    /// authority is selected by what the answer IS, never by who submitted it.
+    /// (the human ingress of the same point kind). The spelling and the slot's point ARE the
+    /// provenance, so the authority is selected by what the answer IS, never by who submitted
+    /// it.
     Player(PlayerId),
     Scheduled(TargetSchedule),
 }
@@ -988,11 +992,11 @@ fn resolve_target(
         // does not need to be.
         //
         // THE RESIDUAL'S DEFERRED FIX SHAPE HAS LANDED FOR THE IN-PROCESS SURFACE: the two
-        // classes now have TWO SPELLINGS, so they are distinguishable AT THIS SEAM by the
-        // variant alone. `TargetPin::Player` is the CHOICE class (this arm, existence only);
-        // a CR 601.2c TARGET-class seat is `AnnouncementSubject::Seat` inside a `Ranking`
-        // inside `TargetPin::Scheduled`, resolved by the arm below through
-        // `targeting::player_is_legal_target`. The engine's announcement producer
+        // classes are distinguishable AT THIS SEAM by (spelling, point). `TargetPin::Player`
+        // is the CHOICE class (this arm, existence only); `AnnouncementSubject::Seat` inside a
+        // `Ranking` inside `TargetPin::Scheduled` is resolved by the arm below, through
+        // `targeting::player_is_legal_target` at a CR 601.2c target point and through
+        // existence at a CR 508.1b `ChoicePoint::AttackTarget` point. The engine's announcement producer
         // (`game::engine::announced_target_pins`) and the human ingress of the same point kind
         // (`game::interaction::materialize_loop_shortcut_response`) emit the ranked
         // spelling. So no IN-PROCESS producer can reach this arm with a target any more, and
@@ -1167,28 +1171,45 @@ fn evaluate_schedule(
     match ranking.head() {
         // CR 608.2b: a pinned TARGET object must still be a live battlefield object.
         AnnouncementSubject::Object(src) => resolve_source(src, state).map(ConcreteTarget::Object),
-        // CR 601.2c + CR 115.1: a ranked seat is a TARGET, so it is judged by
-        // `targeting::player_is_legal_target` (existence + CR 702.11c hexproof /
-        // CR 702.18a shroud / CR 702.16b protection) rather than by existence alone. Its two
-        // trailing arguments describe THE ABILITY INSTANCE that would name the seat, not a
-        // target object — hence `resolve_ability_instance` (which admits the command zone —
-        // CR 114.4 / CR 113.6p) and NOT `resolve_source` (battlefield-only).
-        //
-        // A `None` ANYWHERE in this chain falls through to the `ok_or_else` below: with no
-        // live ability instance the engine cannot certify that the object it would ask the
-        // CR 702.11c question about still IS that instance (CR 400.7 / CR 608.2b), and
-        // CR 732.1 + CR 732.2a make refusing a shortcut free — "the player with priority MAY
-        // suggest a shortcut" is a permission, not an obligation, so no declaration published
-        // just means the table plays the loop out manually. (CR 732.2b is the RESPONDER rule
-        // — each OTHER player accepting or shortening a proposal that already exists — so it
-        // cannot govern a proposer that publishes nothing.) Announcing a target we cannot
-        // certify is not free.
-        AnnouncementSubject::Seat(p) => resolve_ability_instance(&slot.source, state)
-            .and_then(|src_id| state.objects.get(&src_id).map(|o| (src_id, o.controller)))
-            .filter(|(src_id, ctrl)| {
-                crate::game::targeting::player_is_legal_target(state, *p, *src_id, *ctrl)
-            })
-            .map(|_| ConcreteTarget::Player(*p)),
+        // The point the slot answers selects the seat's authority.
+        AnnouncementSubject::Seat(p) => match slot.point {
+            // CR 508.1b + CR 115.10a: a defender the attacking player CHOSE is not a target, so
+            // existence alone judges it.
+            ChoicePoint::AttackTarget => crate::game::players::player_exists_for_choice(state, *p)
+                .then_some(ConcreteTarget::Player(*p)),
+            // CR 601.2c + CR 115.1: at every other point a ranked seat is a TARGET, so it is
+            // judged by `targeting::player_is_legal_target` (existence + CR 702.11c hexproof /
+            // CR 702.18a shroud / CR 702.16b protection) rather than by existence alone. Its two
+            // trailing arguments describe THE ABILITY INSTANCE that would name the seat, not a
+            // target object — hence `resolve_ability_instance` (which admits the command zone —
+            // CR 114.4 / CR 113.6p) and NOT `resolve_source` (battlefield-only).
+            //
+            // A `None` ANYWHERE in this chain falls through to the `ok_or_else` below: with no
+            // live ability instance the engine cannot certify that the object it would ask the
+            // CR 702.11c question about still IS that instance (CR 400.7 / CR 608.2b), and
+            // CR 732.1 + CR 732.2a make refusing a shortcut free — "the player with priority MAY
+            // suggest a shortcut" is a permission, not an obligation, so no declaration published
+            // just means the table plays the loop out manually. (CR 732.2b is the RESPONDER rule
+            // — each OTHER player accepting or shortening a proposal that already exists — so it
+            // cannot govern a proposer that publishes nothing.) Announcing a target we cannot
+            // certify is not free.
+            ChoicePoint::AnnouncedTarget
+            | ChoicePoint::MayGate
+            | ChoicePoint::TriggerOrder
+            | ChoicePoint::TapCost
+            | ChoicePoint::ProliferateSet
+            | ChoicePoint::ResolutionSet
+            | ChoicePoint::ManaColor
+            | ChoicePoint::ConvokeTaps
+            | ChoicePoint::Mode
+            | ChoicePoint::UnlessBreak
+            | ChoicePoint::ReplacementOrder => resolve_ability_instance(&slot.source, state)
+                .and_then(|src_id| state.objects.get(&src_id).map(|o| (src_id, o.controller)))
+                .filter(|(src_id, ctrl)| {
+                    crate::game::targeting::player_is_legal_target(state, *p, *src_id, *ctrl)
+                })
+                .map(|_| ConcreteTarget::Player(*p)),
+        },
     }
     .ok_or_else(|| ReplayFailure::IllegalTarget {
         slot: slot.clone(),
@@ -1627,7 +1648,7 @@ pub(crate) fn recorded_answer<'a>(
 ///
 /// Under an every-repetition signature a `Targets` pin at one of its charged slots is the
 /// declaration's own aim, which CR 601.2c lets it choose each repetition (via CR 603.3d), so it
-/// is not compared.
+/// is not compared; neither is a defender pin.
 pub fn validate_recorded_answers(
     template: &DecisionTemplate,
     recorded: &[PinnedDecision],
@@ -1643,8 +1664,10 @@ pub fn validate_recorded_answers(
     };
     for pin in &template.decisions {
         let slot = pin.slot();
-        if matches!(pin, PinnedDecision::Targets { .. })
-            && charged.iter().any(|(aimed, _)| aimed == slot)
+        // CR 508.1b: a defender is the declarer's own choice at each repetition.
+        if slot.point == ChoicePoint::AttackTarget
+            || matches!(pin, PinnedDecision::Targets { .. })
+                && charged.iter().any(|(aimed, _)| aimed == slot)
         {
             continue;
         }

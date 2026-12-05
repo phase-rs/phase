@@ -4587,7 +4587,8 @@ export type ChoicePoint =
   | "ConvokeTaps"
   | "Mode"
   | "UnlessBreak"
-  | "ReplacementOrder";
+  | "ReplacementOrder"
+  | "AttackTarget";
 
 /**
  * Mirrors `engine::analysis::decision_template::DecisionSlot` (`index` is Rust `u8`).

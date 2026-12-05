@@ -49,6 +49,7 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "allocationTitle": "Split the repetitions across targets:",
+    "allocationTitleDefender": "Split the shortcut's attack declarations across defenders:",
     "allocationAria": "Repetitions for {{subject}}",
     "allocationDecreaseAria": "Decrease repetitions for {{subject}}",
     "allocationIncreaseAria": "Increase repetitions for {{subject}}",

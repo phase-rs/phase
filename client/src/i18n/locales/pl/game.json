@@ -49,6 +49,7 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "allocationTitle": "Rozdziel powtórzenia pomiędzy cele:",
+    "allocationTitleDefender": "Rozdziel deklaracje ataku skrótu pomiędzy obrońców:",
     "allocationAria": "Powtórzenia dla {{subject}}",
     "allocationDecreaseAria": "Zmniejsz powtórzenia dla {{subject}}",
     "allocationIncreaseAria": "Zwiększ powtórzenia dla {{subject}}",

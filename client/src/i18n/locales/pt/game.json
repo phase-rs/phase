@@ -49,6 +49,7 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "allocationTitle": "Distribua as repetições entre os alvos:",
+    "allocationTitleDefender": "Distribua as declarações de ataque do atalho entre os defensores:",
     "allocationAria": "Repetições para {{subject}}",
     "allocationDecreaseAria": "Diminuir as repetições para {{subject}}",
     "allocationIncreaseAria": "Aumentar as repetições para {{subject}}",

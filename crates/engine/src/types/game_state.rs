@@ -51318,7 +51318,9 @@ impl GameState {
             | ChoicePoint::ManaColor
             | ChoicePoint::ConvokeTaps
             | ChoicePoint::Mode
-            | ChoicePoint::UnlessBreak => return self.tally_loop_decision(answer),
+            | ChoicePoint::UnlessBreak
+            // CR 115.10a: a defender is chosen, not targeted, so it is no `AnnouncedTarget` count.
+            | ChoicePoint::AttackTarget => return self.tally_loop_decision(answer),
         };
         match answer {
             AnswerOptionality::Mandatory => self.tally(provable),

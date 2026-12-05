@@ -4522,7 +4522,7 @@ fn truncate_to_declared_seats(
 ///   gets a compile-time visit here instead of a silent pin; every non-`Targets` kind returns
 ///   `None` rather than `unreachable!` because what keeps an aim off those slots is a key-shape
 ///   agreement between publisher and observation, not a type guarantee.
-fn build_bounded_declaration(
+pub(crate) fn build_bounded_declaration(
     state: &GameState,
     proposer: PlayerId,
     schema: &crate::analysis::decision_template::ShortcutDecisionSchema,
@@ -4575,7 +4575,7 @@ fn build_bounded_declaration(
 /// NOT A PUBLISHER: the returned template is unvalidated, so `is_some()` here means "every point
 /// has an answer", never "the declare handler will take this" — that reading
 /// belongs to [`build_bounded_declaration`], which is where step (5) runs.
-fn pin_observed_declaration(
+pub(crate) fn pin_observed_declaration(
     state: &GameState,
     proposer: PlayerId,
     points: &[crate::analysis::decision_template::DecisionPoint],
@@ -4702,6 +4702,29 @@ pub(crate) fn pinned_decisions_to_points(
                 DecisionPoint {
                     slot: slot.clone(),
                     kind: DecisionPointKind::ConvokeTaps { tappable },
+                }
+            }
+            // CR 508.1b: a defender point's legal set is every player, planeswalker and battle the
+            // active player may attack, whichever one the pin names.
+            PinnedDecision::Targets { slot, .. }
+                if slot.point == crate::analysis::decision_template::ChoicePoint::AttackTarget =>
+            {
+                let legal_targets = super::combat::get_valid_attack_targets(state)
+                    .into_iter()
+                    .map(|target| match target {
+                        super::combat::AttackTarget::Player(p) => TargetRef::Player(p),
+                        super::combat::AttackTarget::Planeswalker(id)
+                        | super::combat::AttackTarget::Battle(id) => TargetRef::Object(id),
+                    })
+                    .collect();
+                DecisionPoint {
+                    slot: slot.clone(),
+                    kind: DecisionPointKind::Targets {
+                        legal_targets,
+                        min_targets: 1,
+                        max_targets: 1,
+                        ordered: true,
+                    },
                 }
             }
             // FIX-1 (B1): reify the recorded fixed in-cycle choices.
@@ -8508,6 +8531,13 @@ fn handle_declare_shortcut(
         ShortcutEvidence::Performed,
     )?;
     let template = template.cloned();
+    // CR 732.2a: a declaration no offer record holds is bounded by its own receipt.
+    let period = match &template {
+        Some(declared) => offer
+            .period
+            .admitting_declared(declared, state.state_revision),
+        None => offer.period.clone(),
+    };
     let proposal = crate::analysis::loop_check::ShortcutProposal {
         proposer: offer.proposer,
         predicted_winner: offer.predicted_winner,
@@ -8528,7 +8558,7 @@ fn handle_declare_shortcut(
         published_declaration: offer.declaration.cloned(),
         leading_aims: offer.schema.leading_aims.clone(),
         counted_take: offer.counted_take,
-        period: offer.period.clone(),
+        period,
         deliverable_capacity: Some(deliverable_capacity),
     };
     advance_shortcut(state, &mut result, proposal, step)?;

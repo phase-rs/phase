@@ -49,6 +49,7 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "allocationTitle": "反復を対象に分配:",
+    "allocationTitleDefender": "ショートカットの攻撃宣言を防御側に分配:",
     "allocationAria": "{{subject}}への反復回数",
     "allocationDecreaseAria": "{{subject}}への反復回数を減らす",
     "allocationIncreaseAria": "{{subject}}への反復回数を増やす",

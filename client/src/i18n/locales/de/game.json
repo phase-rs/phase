@@ -49,6 +49,7 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "allocationTitle": "Verteile die Wiederholungen auf die Ziele:",
+    "allocationTitleDefender": "Verteile die Angriffserklärungen des Shortcuts auf die Verteidiger:",
     "allocationAria": "Wiederholungen für {{subject}}",
     "allocationDecreaseAria": "Wiederholungen für {{subject}} verringern",
     "allocationIncreaseAria": "Wiederholungen für {{subject}} erhöhen",

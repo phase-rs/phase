@@ -2299,4 +2299,108 @@ mod tests {
             "loop_shortcut_declare_buys_only_mana_and_combats"
         );
     }
+
+    /// CR 508.1b + CR 732.2a: Hellkite Charger ("Whenever this creature attacks, you may pay
+    /// {5}{R}{R}. If you do, untap all attacking creatures and after this phase, there is an
+    /// additional combat phase.") wearing Bear Umbra beside Moraug, Fury of Akoum on four seats is
+    /// offered with a defender point, and the seats that do not search declare the offer's own
+    /// defender schedule: P1, then P2 from repetition 13, then P3 from repetition 21.
+    #[test]
+    fn a_charger_offer_is_declared_with_the_defenders_it_publishes() {
+        use engine::game::combat::AttackTarget;
+        use engine::game::scenario::GameScenario;
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::game_state::LoopDetectionMode;
+        use engine::types::phase::Phase;
+
+        let db = integration_card_db();
+        let mut scenario = GameScenario::new_n_player(4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for seat in (0..4).map(PlayerId) {
+            if seat != P0 {
+                scenario.with_life(seat, 200);
+            }
+            scenario.with_library_top(seat, &["Island"; 25]);
+        }
+        let charger = scenario.add_real_card(P0, "Hellkite Charger", Zone::Battlefield, &db);
+        for _ in 0..7 {
+            scenario.add_real_card(P0, "Mountain", Zone::Battlefield, &db);
+        }
+        scenario.add_real_card(P0, "Moraug, Fury of Akoum", Zone::Battlefield, &db);
+        let umbra = scenario.add_real_card(P0, "Bear Umbra", Zone::Exile, &db);
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        engine::game::zones::remove_from_zone(state, umbra, Zone::Exile, P0);
+        engine::game::zones::add_to_zone(state, umbra, Zone::Battlefield, P0);
+        state.objects.get_mut(&umbra).expect("umbra").zone = Zone::Battlefield;
+        engine::game::effects::attach::attach_to(state, umbra, charger);
+        engine::game::layers::mark_layers_full(state);
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        for _ in 0..4000 {
+            let state = runner.state();
+            let action = match &state.waiting_for {
+                WaitingFor::OrderTriggers { triggers, .. } => {
+                    let mut order: Vec<usize> = (0..triggers.len()).collect();
+                    order.sort_by_key(|&at| !triggers[at].description.contains("pay"));
+                    GameAction::OrderTriggers { order }
+                }
+                WaitingFor::OptionalEffectChoice { .. } => {
+                    GameAction::DecideOptionalEffect { accept: true }
+                }
+                WaitingFor::DeclareAttackers { player, .. } if *player == P0 => {
+                    GameAction::DeclareAttackers {
+                        attacks: vec![(charger, AttackTarget::Player(P1))],
+                        bands: vec![],
+                    }
+                }
+                WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+                WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                    assignments: vec![],
+                },
+                WaitingFor::ManaPayment { .. } | WaitingFor::Priority { .. } => {
+                    GameAction::PassPriority
+                }
+                _ => break,
+            };
+            runner.act(action).expect("the Charger drive's action");
+        }
+        let state = runner.state().clone();
+        assert_eq!(
+            schema_of(&state).iteration_count,
+            IterationCount::Fixed(28),
+            "reach: the four-seat offer"
+        );
+        let attacked = |seat: PlayerId| AnnouncementSubject::Seat(seat);
+        for action in non_searching_choices(&state) {
+            let Some(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(28),
+                template: Some(template),
+            }) = action
+            else {
+                panic!("a declaration of 28, got {action:?}");
+            };
+            let defender = template
+                .decisions
+                .iter()
+                .find_map(|decision| match decision {
+                    PinnedDecision::Targets { slot, targets }
+                        if slot.point == ChoicePoint::AttackTarget =>
+                    {
+                        Some(targets.clone())
+                    }
+                    _ => None,
+                });
+            assert_eq!(
+                defender,
+                Some(vec![TargetPin::Scheduled(TargetSchedule::Piecewise(vec![
+                    (0, Ranking::one(attacked(P1))),
+                    (12, Ranking::one(attacked(PlayerId(2)))),
+                    (20, Ranking::one(attacked(PlayerId(3)))),
+                ]))])
+            );
+        }
+    }
 }

@@ -49,6 +49,7 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "allocationTitle": "Distribuisci le ripetizioni tra i bersagli:",
+    "allocationTitleDefender": "Distribuisci le dichiarazioni d'attacco della scorciatoia tra i difensori:",
     "allocationAria": "Ripetizioni per {{subject}}",
     "allocationDecreaseAria": "Diminuisci le ripetizioni per {{subject}}",
     "allocationIncreaseAria": "Aumenta le ripetizioni per {{subject}}",

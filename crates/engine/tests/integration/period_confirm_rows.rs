@@ -4657,7 +4657,7 @@ fn a_hellkite_charger_period_beside_moraug_is_counted_over_its_growing_damage_an
 }
 
 /// The Charger period beside Moraug on `seats` seats, driven to its first offer.
-fn charger_moraug_offer(seats: u8, db: &CardDatabase) -> (GameRunner, ObjectId) {
+pub(super) fn charger_moraug_offer(seats: u8, db: &CardDatabase) -> (GameRunner, ObjectId) {
     let (mut runner, charger) = charger_board_on(
         seats,
         7,
@@ -4708,6 +4708,16 @@ fn a_hellkite_charger_period_beside_moraug_on_three_seats_attacks_the_last_defen
         )
     );
 
+    // CR 508.1b: one defender is left once P1 leaves, so no defender point is published.
+    assert_eq!(
+        schema
+            .points
+            .iter()
+            .map(|point| point.slot.point)
+            .collect::<Vec<_>>(),
+        [engine::analysis::decision_template::ChoicePoint::MayGate]
+    );
+
     let events = take(&mut runner, 21);
     assert_eq!(
         runner.state().waiting_for,
@@ -4723,25 +4733,915 @@ fn a_hellkite_charger_period_beside_moraug_on_three_seats_attacks_the_last_defen
     );
 }
 
-/// CR 508.1b: on four seats, once P1 leaves, which of P2 and P3 the Charger attacks is a choice
-/// its record does not hold, so the replay makes no attack on either.
+/// CR 508.1b + CR 732.2a: on four seats, once P1 leaves, which of P2 and P3 Hellkite Charger
+/// attacks is the proposal's choice, so the offer publishes a defender point and declares each
+/// next defender. From the second combat repetition k deals 8 + k (CR 510.1a + CR 613.4c): P1 at
+/// 192 leaves at 13, P2 at 200 is attacked from the declaration made in repetition 13 and leaves at
+/// 21, P3 at 28, ending the game (CR 104.2a).
 #[test]
-fn a_hellkite_charger_period_beside_moraug_on_four_seats_chooses_no_defender_for_its_proposer() {
+fn a_hellkite_charger_period_beside_moraug_on_four_seats_chooses_the_defenders_its_cards_reach() {
+    use engine::analysis::decision_template::{ChoicePoint, DecisionPointKind};
     let db = shared_card_db().expect("card db");
     let (mut runner, charger) = charger_moraug_offer(4, db);
     let state = runner.state();
     assert_eq!(combats_begun(state), 2);
-    assert_eq!(state.objects[&charger].power, Some(9));
     assert_eq!(lives(state), [20, 192, 200, 200]);
-    let (_, count) = offer_of(state);
+    let (count, winner, schema, declaration) = defender_offer_parts(state);
+    assert_eq!((count, winner), (28, Some(P0)));
+    let kinds: Vec<(ChoicePoint, Option<Vec<TargetRef>>)> = schema
+        .points
+        .iter()
+        .map(|point| {
+            let legal = match &point.kind {
+                DecisionPointKind::Targets { legal_targets, .. } => Some(legal_targets.clone()),
+                _ => None,
+            };
+            (point.slot.point, legal)
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (ChoicePoint::MayGate, None),
+            (ChoicePoint::AttackTarget, Some(seats(&[P1, P2, P3]))),
+        ]
+    );
+    assert_eq!(
+        defender_pin(declaration.expect("a declaration"), charger),
+        [(0, player(P1)), (12, player(P2)), (20, player(P3))]
+    );
 
-    take(&mut runner, fixed(&count));
-    assert_eq!(eliminated(runner.state()), [P1]);
-    assert_eq!(lives(runner.state())[2..], [200, 200]);
+    let events = take(&mut runner, 28);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(lives(runner.state()), [20, -3, -4, -31]);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::GameOver { .. }))
+            .count(),
+        1
+    );
+}
+
+/// CR 732.2a: the defender allocation P0's interaction previews at the offered count is the
+/// declaration a `template: None` declare resolves to, and an empty pin on the defender group
+/// takes it.
+#[test]
+fn a_four_seat_charger_offer_previews_and_completes_the_defenders_it_declares() {
+    let db = shared_card_db().expect("card db");
+    let (runner, _) = charger_moraug_offer(4, db);
+    let offered = runner.state().clone();
+    let (bound, view) = published_to_p0(&offered);
+    let (opportunity, points) = shortcut_schema(&view).expect("a shortcut schema");
+    let (group, ids) = defender_point(&offered, points);
+    assert_eq!(
+        previewed_allocation(opportunity, &ids, 28),
+        [(player(P1), 12), (player(P2), 8), (player(P3), 8)]
+    );
+
+    let taken = submit_defenders(&bound, opportunity, group, 28, &[]).expect("the empty pin");
+    assert_eq!(taken.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    assert_eq!(lives(&taken), [20, -3, -4, -31]);
+}
+
+/// CR 508.1b + CR 115.10a: a defender is chosen, not targeted, so Leyline of Sanctity ("You have
+/// hexproof.") under P2 does not keep the declaration from attacking P2, and the offer is the
+/// four-seat board's 28.
+#[test]
+fn a_hexproof_seat_is_still_a_defender_the_charger_period_declares() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, charger, ..) = charger_defender_offer(
+        MORAUG_LIVES,
+        0,
+        true,
+        None,
+        &[(P2, "Leyline of Sanctity", None)],
+        db,
+    );
+    let (count, winner, _, declaration) = defender_offer_parts(runner.state());
+    assert_eq!((count, winner), (28, Some(P0)));
+    assert_eq!(
+        defender_pin(declaration.expect("a declaration"), charger)[1],
+        (12, player(P2))
+    );
+    take(&mut runner, 28);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(lives(runner.state()), [20, -3, -4, -31]);
+}
+
+/// CR 508.1h: Ghostly Prison ("Creatures can't attack you unless their controller pays {2} for each
+/// creature they control that's attacking you.") under P2 makes attacking P2 a cost the record
+/// never paid, so the declaration that attacks P3 reaches furthest: P3 leaves at 21 and the next
+/// attack, on P2, ends the run there with no winner.
+#[test]
+fn a_defender_the_record_cannot_attack_ends_the_run_that_declares_it() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, charger, ..) = ghostly_prison_offer(db);
+    let (count, winner, _, declaration) = defender_offer_parts(runner.state());
+    assert_eq!((count, winner), (21, None));
+    assert_eq!(
+        defender_pin(declaration.expect("a declaration"), charger),
+        [(0, player(P1)), (12, player(P3))]
+    );
+    take(&mut runner, 21);
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
     );
+    assert_eq!(lives(runner.state()), [20, -3, 200, -4]);
+    assert_eq!(eliminated(runner.state()), [P1, P3]);
+}
+
+/// CR 508.1b: beside Grizzly Bears, both attackers' declarations name the next defender. Repetition
+/// k deals (8 + k) + (3 + k): P1 at 189 leaves at 9, P2 at 15, P3 at 20.
+#[test]
+fn each_attacker_of_a_charger_period_is_declared_its_next_defender() {
+    use engine::analysis::decision_template::ChoicePoint;
+    let db = shared_card_db().expect("card db");
+    let (mut runner, charger, bears, _) =
+        charger_defender_offer(MORAUG_LIVES, 0, true, Some("Grizzly Bears"), &[], db);
+    let bears = bears.expect("the Bears");
+    let state = runner.state();
+    assert_eq!(lives(state), [20, 189, 200, 200]);
+    let (count, winner, schema, declaration) = defender_offer_parts(state);
+    assert_eq!((count, winner), (20, Some(P0)));
+    assert_eq!(
+        schema
+            .points
+            .iter()
+            .filter(|point| point.slot.point == ChoicePoint::AttackTarget)
+            .count(),
+        2
+    );
+    let declaration = declaration.expect("a declaration");
+    for attacker in [charger, bears] {
+        assert_eq!(
+            defender_pin(declaration, attacker),
+            [(0, player(P1)), (8, player(P2)), (14, player(P3))]
+        );
+    }
+    take(&mut runner, 20);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(lives(runner.state()), [20, 0, -16, -35]);
+}
+
+/// CR 732.2a: P0 submits its own defender allocation, P3 before P2, which no offer record holds;
+/// the declaration is performed as submitted and its take is bounded by its own performance.
+#[test]
+fn a_submitted_defender_allocation_is_taken_as_declared() {
+    let db = shared_card_db().expect("card db");
+    let (runner, _) = charger_moraug_offer(4, db);
+    let offered = runner.state().clone();
+    let (bound, view) = published_to_p0(&offered);
+    let (opportunity, points) = shortcut_schema(&view).expect("a shortcut schema");
+    let (group, ids) = defender_point(&offered, points);
+    let allocation = [
+        (ids[0].clone(), 12),
+        (ids[2].clone(), 8),
+        (ids[1].clone(), 8),
+    ];
+    let taken =
+        submit_defenders(&bound, opportunity, group, 28, &allocation).expect("the allocation");
+    assert_eq!(taken.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    assert_eq!(lives(&taken), [20, -3, -31, -4]);
+}
+
+/// CR 508.1h + CR 732.2a: on the Ghostly Prison board a declaration attacking P2 after P1 stops at
+/// P2's tax, a cost the declaration does not contain, so it reaches below the 21 it states: the
+/// ingress refuses it, and a declare of it through the reducer is handed back.
+#[test]
+fn a_defender_declaration_whose_performance_stops_early_is_refused() {
+    use engine::analysis::decision_template::{
+        AnnouncementSubject, Ranking, TargetPin, TargetSchedule,
+    };
+    use engine::types::interaction::InteractionReasonCode;
+    let db = shared_card_db().expect("card db");
+    let (runner, charger, ..) = ghostly_prison_offer(db);
+    let offered = runner.state().clone();
+    let (bound, view) = published_to_p0(&offered);
+    let (opportunity, points) = shortcut_schema(&view).expect("a shortcut schema");
+    let (group, ids) = defender_point(&offered, points);
+    let allocation = [(ids[0].clone(), 12), (ids[1].clone(), 9)];
+    assert_eq!(
+        submit_defenders(&bound, opportunity, group, 21, &allocation).map(|_| ()),
+        Err(InteractionReasonCode::ConstraintUnsatisfied)
+    );
+
+    let (_, _, _, declaration) = defender_offer_parts(&offered);
+    let mut template = declaration.expect("a declaration").clone();
+    let schedule = TargetPin::Scheduled(TargetSchedule::Piecewise(vec![
+        (0, Ranking::one(AnnouncementSubject::Seat(P1))),
+        (12, Ranking::one(AnnouncementSubject::Seat(P2))),
+    ]));
+    let replaced = template
+        .decisions
+        .iter_mut()
+        .filter_map(|decision| match decision {
+            PinnedDecision::Targets { slot, targets } if attacker_slot(slot) == Some(charger) => {
+                Some(targets)
+            }
+            _ => None,
+        })
+        .map(|targets| *targets = vec![schedule.clone()])
+        .count();
+    assert_eq!(
+        replaced, 1,
+        "reach: the declaration pins the Charger's defender"
+    );
+    let mut runner = GameRunner::from_state(offered);
+    let events = act_events(
+        &mut runner,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(21),
+            template: Some(template),
+        },
+    );
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, GameEvent::GameOver { .. })));
+}
+
+/// CR 508.1b + CR 120.3c + CR 704.5i: with Ajani Goldmane (loyalty 4) under P2 the defender point
+/// lists the planeswalker beside the seats, and a submitted declaration attacking it once kills it
+/// in repetition 14, after which P2 leaves at 22 and P3 at 28.
+#[test]
+fn a_planeswalker_is_a_defender_the_charger_period_may_declare() {
+    let db = shared_card_db().expect("card db");
+    let (runner, _, _, placed) = ajani_offer(None, db);
+    let ajani = placed[0];
+    let offered = runner.state().clone();
+    let (count, _, _, _) = defender_offer_parts(&offered);
+    assert_eq!(count, 28);
+    let (bound, view) = published_to_p0(&offered);
+    let (opportunity, points) = shortcut_schema(&view).expect("a shortcut schema");
+    let (group, ids) = defender_point(&offered, points);
+    assert_eq!(
+        candidate_targets(&offered),
+        [player(P1), player(P2), player(P3), TargetRef::Object(ajani)]
+    );
+    assert_eq!(
+        previewed_allocation(opportunity, &ids, 28),
+        [(player(P1), 12), (player(P2), 8), (player(P3), 8)]
+    );
+    let allocation = [
+        (ids[0].clone(), 12),
+        (ids[3].clone(), 1),
+        (ids[1].clone(), 8),
+        (ids[2].clone(), 7),
+    ];
+    let taken =
+        submit_defenders(&bound, opportunity, group, 28, &allocation).expect("the allocation");
+    assert_eq!(taken.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    assert_eq!(lives(&taken), [20, -3, -12, -1]);
+    assert!(!taken.battlefield.contains(&ajani));
+}
+
+/// CR 800.4a: Ajani Goldmane under P2 with loyalty 204 leaves with P2, so the defender runs are
+/// ranked by where each completed run ends. At the stop at index 12, P2 reaches 28, P3 and Ajani
+/// 34 (P3 kept, first of the tie); at index 20, Ajani reaches 34 and P2 28.
+#[test]
+fn the_charger_period_keeps_the_defender_whose_completed_run_reaches_furthest() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, charger, _, placed) = ajani_offer(Some(204), db);
+    let ajani = placed[0];
+    let (count, winner, _, declaration) = defender_offer_parts(runner.state());
+    assert_eq!((count, winner), (34, Some(P0)));
+    assert_eq!(
+        defender_pin(declaration.expect("a declaration"), charger),
+        [
+            (0, player(P1)),
+            (12, player(P3)),
+            (20, TargetRef::Object(ajani)),
+            (27, player(P2))
+        ]
+    );
+    take(&mut runner, 34);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(lives(runner.state()), [20, -3, -37, -4]);
+    assert!(!runner.state().battlefield.contains(&ajani));
+}
+
+/// CR 508.1b + CR 120.3c + CR 704.5i: Ajani Goldmane under P2 with loyalty 300 absorbs repetitions
+/// 14–25, so the run attacking it is kept; P2 then leaves at 31 and P3 at 36.
+#[test]
+fn a_planeswalker_defenders_run_is_the_one_the_charger_period_keeps() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, charger, _, placed) = ajani_offer(Some(300), db);
+    let ajani = placed[0];
+    let offered = runner.state().clone();
+    let (count, winner, _, declaration) = defender_offer_parts(&offered);
+    assert_eq!((count, winner), (36, Some(P0)));
+    assert_eq!(
+        defender_pin(declaration.expect("a declaration"), charger),
+        [
+            (0, player(P1)),
+            (12, TargetRef::Object(ajani)),
+            (24, player(P2)),
+            (30, player(P3))
+        ]
+    );
+    let (_, view) = published_to_p0(&offered);
+    let (opportunity, points) = shortcut_schema(&view).expect("a shortcut schema");
+    let (_, ids) = defender_point(&offered, points);
+    assert_eq!(
+        previewed_allocation(opportunity, &ids, 36),
+        [
+            (player(P1), 12),
+            (TargetRef::Object(ajani), 12),
+            (player(P2), 6),
+            (player(P3), 6)
+        ]
+    );
+    take(&mut runner, 36);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(lives(runner.state()), [20, -3, -19, -10]);
+    assert!(!runner.state().battlefield.contains(&ajani));
+}
+
+/// CR 120.3a + CR 732.2a: paid with one Ancient Tomb ("{T}: Add {C}{C}. This land deals 2 damage to
+/// you."), the Charger period costs P0 life each combat, so it is counted by performance, and the
+/// counted offer declares each next defender: P1 leaves at 2, P2 at 5, P3 at 8, P0 at 2 winning.
+#[test]
+fn a_counted_charger_period_declares_the_defenders_its_count_reaches() {
+    use engine::analysis::decision_template::{ChoicePoint, DecisionPointKind};
+    let db = shared_card_db().expect("card db");
+    let (mut runner, charger, ..) = charger_defender_offer([20; 4], 1, false, None, &[], db);
+    let state = runner.state();
+    assert_eq!(lives(state), [18, 13, 20, 20]);
+    let (count, winner, schema, declaration) = defender_offer_parts(state);
+    assert_eq!((count, winner), (8, Some(P0)));
+    assert_eq!(
+        schema
+            .points
+            .iter()
+            .map(|point| point.slot.point)
+            .collect::<Vec<_>>(),
+        [ChoicePoint::MayGate, ChoicePoint::AttackTarget]
+    );
+    assert!(matches!(
+        &schema.points[1].kind,
+        DecisionPointKind::Targets { legal_targets, .. } if *legal_targets == seats(&[P1, P2, P3])
+    ));
+    let declaration = declaration.expect("a declaration");
+    assert_eq!(
+        defender_pin(declaration, charger),
+        [(0, player(P1)), (1, player(P2)), (4, player(P3))]
+    );
+    let WaitingFor::LoopShortcut { period, .. } = &state.waiting_for else {
+        unreachable!("an offer stands");
+    };
+    let records = serde_json::to_value(period).expect("serializes")["performed"].clone();
+    assert_eq!(records.as_array().map(Vec::len), Some(1), "{records}");
+    assert_eq!(
+        (&records[0]["decisions"], &records[0]["reach"]),
+        (
+            &serde_json::to_value(&declaration.decisions).expect("serializes"),
+            &serde_json::json!(8)
+        )
+    );
+    take(&mut runner, 8);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(lives(runner.state()), [2, -1, -1, -1]);
+}
+
+/// CR 704.5a + CR 732.2a: with two Ancient Tombs the payment takes P0 to 0 in repetition 4, so the
+/// counted offer is 3, attacking P2 once P1 leaves.
+#[test]
+fn a_counted_charger_period_is_bounded_by_its_proposers_survival() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, charger, ..) = charger_defender_offer([20; 4], 2, false, None, &[], db);
+    assert_eq!(lives(runner.state()), [16, 13, 20, 20]);
+    let (count, _, _, declaration) = defender_offer_parts(runner.state());
+    assert_eq!(count, 3);
+    assert_eq!(
+        defender_pin(declaration.expect("a declaration"), charger),
+        [(0, player(P1)), (1, player(P2))]
+    );
+    take(&mut runner, 3);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(lives(runner.state()), [4, -1, 13, 20]);
+    assert!(!eliminated(runner.state()).contains(&P0));
+}
+
+/// CR 732.2a: on the Ancient Tomb board P0 submits P3 before P2, which the counted offer did not
+/// publish; it is judged by its own performance and taken, P3 leaving before P2.
+#[test]
+fn a_counted_charger_offer_takes_a_submitted_defender_allocation() {
+    let db = shared_card_db().expect("card db");
+    let (runner, ..) = charger_defender_offer([20; 4], 1, false, None, &[], db);
+    let offered = runner.state().clone();
+    let (bound, view) = published_to_p0(&offered);
+    let (opportunity, points) = shortcut_schema(&view).expect("a shortcut schema");
+    let (group, ids) = defender_point(&offered, points);
+    let allocation = [
+        (ids[0].clone(), 1),
+        (ids[2].clone(), 3),
+        (ids[1].clone(), 4),
+    ];
+    let mut declared = bound.clone();
+    let applied = submit_interaction(
+        &mut declared,
+        P0,
+        defender_submission(opportunity, group, 8, &allocation),
+    )
+    .map_err(|error| error.code)
+    .expect("the allocation");
+    let mut runner = GameRunner::from_state(declared);
+    let mut events = applied.result.events;
+    events.extend(accept(&mut runner));
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(lives(runner.state()), [2, -1, -1, -1]);
+    assert_eq!(eliminations(&events), [P1, P3, P2]);
+}
+
+/// CR 800.4a: Underworld Dreams ("Whenever an opponent draws a card, this enchantment deals 1
+/// damage to that player.") under P3 charges P0 for Beast, Erudite Aerialist's draw ("Whenever
+/// Beast deals combat damage to a player, draw a card.") only while P3 is in the game, so the
+/// counting replay keeps the defender order that removes P3 first: P0 then survives to win at 6,
+/// where attacking P2 first leaves P0 out in repetition 6.
+#[test]
+fn a_counted_charger_period_keeps_the_defender_order_its_proposer_survives_longest() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, charger, beast, _) = charger_defender_offer(
+        [19, 30, 20, 20],
+        1,
+        false,
+        Some("Beast, Erudite Aerialist"),
+        &[(P3, "Underworld Dreams", None)],
+        db,
+    );
+    let beast = beast.expect("Beast");
+    assert_eq!(lives(runner.state()), [16, 20, 20, 20]);
+    let (count, winner, _, declaration) = defender_offer_parts(runner.state());
+    assert_eq!((count, winner), (6, Some(P0)));
+    let declaration = declaration.expect("a declaration");
+    for attacker in [charger, beast] {
+        assert_eq!(
+            defender_pin(declaration, attacker),
+            [(0, player(P1)), (1, player(P3)), (3, player(P2))]
+        );
+    }
+    take(&mut runner, 6);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(lives(runner.state()), [1, 0, 0, 0]);
+}
+
+/// CR 800.4a + CR 704.5i: five defenders at the first stop make a tree larger than the walk's
+/// budget. On the first board the depth-first walk spends its runs before the best order, which
+/// begins with Archangel Elspeth, and keeps the first of the 13-repetition wins; on the second it
+/// stops with Garruk Wildspeaker's run cut short at index 10, and the greedy finish attacks P2 to
+/// win at 12.
+#[test]
+fn a_defender_walk_past_its_budget_keeps_and_finishes_its_furthest_run() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, charger, _, placed) = charger_defender_offer(
+        [20, 32, 40, 40],
+        0,
+        true,
+        None,
+        &[
+            (P2, "Ajani Goldmane", None),
+            (P3, "Ajani, Caller of the Pride", None),
+            (P3, "Archangel Elspeth", Some(40)),
+        ],
+        db,
+    );
+    let (count, winner, _, declaration) = defender_offer_parts(runner.state());
+    assert_eq!((count, winner), (13, Some(P0)));
+    assert_eq!(
+        defender_pin(declaration.expect("a declaration"), charger),
+        [
+            (0, player(P1)),
+            (2, player(P2)),
+            (6, TargetRef::Object(placed[1])),
+            (7, TargetRef::Object(placed[2])),
+            (10, player(P3))
+        ]
+    );
+    take(&mut runner, 13);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(lives(runner.state()), [20, -6, -14, -1]);
+
+    let (mut runner, charger, _, placed) = charger_defender_offer(
+        [20, 32, 20, 20],
+        0,
+        true,
+        None,
+        &[
+            (P2, "Ajani Goldmane", None),
+            (P2, "Garruk Wildspeaker", Some(80)),
+            (P3, "Ajani, Caller of the Pride", None),
+            (P3, "Archangel Elspeth", None),
+        ],
+        db,
+    );
+    let (count, winner, _, declaration) = defender_offer_parts(runner.state());
+    assert_eq!((count, winner), (12, Some(P0)));
+    assert_eq!(
+        defender_pin(declaration.expect("a declaration"), charger),
+        [
+            (0, player(P1)),
+            (2, player(P3)),
+            (4, TargetRef::Object(placed[0])),
+            (5, TargetRef::Object(placed[1])),
+            (10, player(P2))
+        ]
+    );
+    take(&mut runner, 12);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(lives(runner.state()), [20, -6, 0, -5]);
+}
+
+/// CR 800.4a + CR 704.5i: the walk completes each candidate's run before running the next, so its
+/// fifteen runs reach the order beginning with its third candidate, Ajani Goldmane under P3, which
+/// wins at 13.
+#[test]
+fn a_defender_walk_completes_each_candidates_run_before_the_next() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, charger, _, placed) = charger_defender_offer(
+        [20, 32, 40, 60],
+        0,
+        true,
+        None,
+        &[
+            (P3, "Ajani Goldmane", None),
+            (P2, "Ajani, Caller of the Pride", None),
+        ],
+        db,
+    );
+    let (count, winner, _, declaration) = defender_offer_parts(runner.state());
+    assert_eq!((count, winner), (13, Some(P0)));
+    assert_eq!(
+        defender_pin(declaration.expect("a declaration"), charger),
+        [
+            (0, player(P1)),
+            (2, TargetRef::Object(placed[0])),
+            (3, player(P3)),
+            (8, TargetRef::Object(placed[1])),
+            (9, player(P2))
+        ]
+    );
+    take(&mut runner, 13);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(lives(runner.state()), [20, -6, -20, -15]);
+}
+
+/// The four-seat Moraug board's starting lives.
+const MORAUG_LIVES: [i32; 4] = [20, 200, 200, 200];
+
+/// A permanent a defender board places: its controller, its printed name, and the loyalty the test
+/// places on it in place of its printed loyalty.
+type Placed<'a> = (PlayerId, &'a str, Option<u32>);
+
+/// Hellkite Charger wearing Bear Umbra on four seats at `lives`, paid by seven mana from lands of
+/// which `tombs` are Ancient Tombs and the rest Mountains, beside Moraug, Fury of Akoum when
+/// `moraug`, with `beside` attacking P1 beside it every combat and `placed` on the battlefield,
+/// driven to its first offer; the runner, the Charger, `beside`, and `placed` in order.
+fn charger_defender_offer(
+    lives: [i32; 4],
+    tombs: usize,
+    moraug: bool,
+    beside: Option<&str>,
+    placed: &[Placed<'_>],
+    db: &CardDatabase,
+) -> (GameRunner, ObjectId, Option<ObjectId>, Vec<ObjectId>) {
+    let mut scenario = GameScenario::new_n_player(4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for (seat, life) in (0..4).map(PlayerId).zip(lives) {
+        scenario.with_life(seat, life);
+        scenario.with_library_top(seat, &["Island"; 25]);
+    }
+    let charger = scenario.add_real_card(P0, "Hellkite Charger", Zone::Battlefield, db);
+    for _ in 0..7 - 2 * tombs {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    for _ in 0..tombs {
+        scenario.add_real_card(P0, "Ancient Tomb", Zone::Battlefield, db);
+    }
+    if moraug {
+        scenario.add_real_card(P0, "Moraug, Fury of Akoum", Zone::Battlefield, db);
+    }
+    let beside = beside.map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, db));
+    let placed_ids: Vec<ObjectId> = placed
+        .iter()
+        .map(|(seat, name, _)| scenario.add_real_card(*seat, name, Zone::Battlefield, db))
+        .collect();
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    for (id, (.., loyalty)) in placed_ids.iter().zip(placed) {
+        if let Some(loyalty) = loyalty {
+            let object = runner.state_mut().objects.get_mut(id).expect("placed");
+            object.counters.insert(CounterType::Loyalty, *loyalty);
+        }
+    }
+    let aura = place(runner.state_mut(), P0, "Bear Umbra", db);
+    attach_to(runner.state_mut(), aura, charger);
+    for _ in 0..4000 {
+        let state = runner.state();
+        if is_offer(state) || combats_begun(state) > 8 || state.game_end.is_some() {
+            break;
+        }
+        let action = match (&state.waiting_for, beside) {
+            (WaitingFor::DeclareAttackers { player, .. }, Some(beside)) if *player == P0 => {
+                GameAction::DeclareAttackers {
+                    attacks: vec![
+                        (charger, AttackTarget::Player(P1)),
+                        (beside, AttackTarget::Player(P1)),
+                    ],
+                    bands: vec![],
+                }
+            }
+            _ => charger_action(state, charger, true),
+        };
+        act(&mut runner, action);
+    }
+    assert!(
+        is_offer(runner.state()),
+        "reach: the Charger period is offered"
+    );
+    (runner, charger, beside, placed_ids)
+}
+
+/// The four-seat Moraug board with Ghostly Prison under P2, at its offer.
+fn ghostly_prison_offer(
+    db: &CardDatabase,
+) -> (GameRunner, ObjectId, Option<ObjectId>, Vec<ObjectId>) {
+    charger_defender_offer(
+        MORAUG_LIVES,
+        0,
+        true,
+        None,
+        &[(P2, "Ghostly Prison", None)],
+        db,
+    )
+}
+
+/// The four-seat Moraug board with Ajani Goldmane under P2 at `loyalty` (its printed 4 when `None`),
+/// at its offer.
+fn ajani_offer(
+    loyalty: Option<u32>,
+    db: &CardDatabase,
+) -> (GameRunner, ObjectId, Option<ObjectId>, Vec<ObjectId>) {
+    charger_defender_offer(
+        MORAUG_LIVES,
+        0,
+        true,
+        None,
+        &[(P2, "Ajani Goldmane", loyalty)],
+        db,
+    )
+}
+
+/// The standing offer's count, predicted winner, schema and published declaration.
+fn defender_offer_parts(
+    state: &GameState,
+) -> (
+    u32,
+    Option<PlayerId>,
+    &engine::analysis::decision_template::ShortcutDecisionSchema,
+    Option<&engine::analysis::decision_template::DecisionTemplate>,
+) {
+    let WaitingFor::LoopShortcut {
+        schema,
+        predicted_winner,
+        declaration,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("no offer at {:?}", state.waiting_for);
+    };
+    (
+        fixed(&schema.iteration_count),
+        *predicted_winner,
+        schema,
+        declaration.as_ref(),
+    )
+}
+
+fn player(seat: PlayerId) -> TargetRef {
+    TargetRef::Player(seat)
+}
+
+fn seats(seats: &[PlayerId]) -> Vec<TargetRef> {
+    seats.iter().copied().map(player).collect()
+}
+
+/// The attacker an `AttackTarget` slot names.
+fn attacker_slot(slot: &engine::analysis::decision_template::DecisionSlot) -> Option<ObjectId> {
+    use engine::types::game_state::YieldTarget;
+    match (&slot.point, &slot.source) {
+        (
+            engine::analysis::decision_template::ChoicePoint::AttackTarget,
+            YieldTarget::ThisObject { source_id, .. },
+        ) => Some(*source_id),
+        _ => None,
+    }
+}
+
+/// The defender schedule `template` pins at `attacker`'s `AttackTarget` slot: each segment's start
+/// and the defender it names.
+fn defender_pin(
+    template: &engine::analysis::decision_template::DecisionTemplate,
+    attacker: ObjectId,
+) -> Vec<(u32, TargetRef)> {
+    use engine::analysis::decision_template::{AnnouncementSubject, TargetPin, TargetSchedule};
+    use engine::types::game_state::YieldTarget;
+    let targets = template
+        .decisions
+        .iter()
+        .find_map(|decision| match decision {
+            PinnedDecision::Targets { slot, targets } if attacker_slot(slot) == Some(attacker) => {
+                Some(targets)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no defender pin for {attacker:?} in {template:?}"));
+    let [TargetPin::Scheduled(TargetSchedule::Piecewise(segments))] = targets.as_slice() else {
+        panic!("a piecewise defender pin, got {targets:?}");
+    };
+    segments
+        .iter()
+        .map(|(start, ranking)| {
+            let defender = match ranking.head() {
+                AnnouncementSubject::Seat(seat) => player(*seat),
+                AnnouncementSubject::Object(YieldTarget::ThisObject { source_id, .. }) => {
+                    TargetRef::Object(*source_id)
+                }
+                other => panic!("a live defender, got {other:?}"),
+            };
+            (*start, defender)
+        })
+        .collect()
+}
+
+/// The legal set of the standing offer's first defender point.
+fn candidate_targets(state: &GameState) -> Vec<TargetRef> {
+    use engine::analysis::decision_template::DecisionPointKind;
+    let (_, _, schema, _) = defender_offer_parts(state);
+    schema
+        .points
+        .iter()
+        .find_map(|point| match &point.kind {
+            DecisionPointKind::Targets { legal_targets, .. }
+                if attacker_slot(&point.slot).is_some() =>
+            {
+                Some(legal_targets.clone())
+            }
+            _ => None,
+        })
+        .expect("a defender point")
+}
+
+/// The group of the interaction's defender point, and its candidate ids, each paired with the
+/// defender of the same place in the offer's legal set.
+fn defender_point(
+    state: &GameState,
+    points: &[InteractionShortcutPoint],
+) -> (
+    u32,
+    Vec<(engine::types::interaction::InteractionChoiceId, TargetRef)>,
+) {
+    let point = points
+        .iter()
+        .find(|point| point.kind == InteractionShortcutPointKind::Defender)
+        .expect("a defender point");
+    let ids = point
+        .candidate_ids
+        .iter()
+        .cloned()
+        .zip(candidate_targets(state))
+        .collect();
+    (point.group, ids)
+}
+
+/// The allocation `opportunity` previews at `count`, by the defender each id names.
+fn previewed_allocation(
+    opportunity: &InteractionOpportunity,
+    ids: &[(engine::types::interaction::InteractionChoiceId, TargetRef)],
+    count: u32,
+) -> Vec<(TargetRef, u32)> {
+    let InteractionOpportunityResponse::Schema {
+        spec: InteractionResponseSpec::Shortcut { preview, .. },
+        ..
+    } = &opportunity.response
+    else {
+        panic!("a shortcut schema");
+    };
+    let element = preview
+        .iter()
+        .find(|element| element.count == count)
+        .unwrap_or_else(|| panic!("a preview at {count}"));
+    element
+        .allocation
+        .iter()
+        .map(|part| {
+            let (_, defender) = ids
+                .iter()
+                .find(|(id, _)| *id == part.choice_id)
+                .expect("a published id");
+            (defender.clone(), part.amount)
+        })
+        .collect()
+}
+
+/// P0's interaction response declaring `count` with `allocation` on the defender `group`, by
+/// candidate id and amount; an empty allocation is the empty pin.
+fn defender_submission(
+    opportunity: &InteractionOpportunity,
+    group: u32,
+    count: u32,
+    allocation: &[(
+        (engine::types::interaction::InteractionChoiceId, TargetRef),
+        u32,
+    )],
+) -> InteractionSubmission {
+    use engine::types::interaction::AmountAssignment;
+    let amounts: Vec<AmountAssignment> = allocation
+        .iter()
+        .map(|((choice_id, _), amount)| AmountAssignment {
+            choice_id: choice_id.clone(),
+            amount: *amount,
+        })
+        .collect();
+    InteractionSubmission {
+        interaction_id: opportunity.interaction_id.clone(),
+        response: InteractionResponse::Shortcut {
+            decision: InteractionShortcutDecision::Fixed { iterations: count },
+            pins: vec![InteractionShortcutPin {
+                group,
+                choice_ids: amounts.iter().map(|part| part.choice_id.clone()).collect(),
+                amounts,
+            }],
+        },
+    }
+}
+
+/// [`defender_submission`] submitted to `bound` and accepted by every seat asked: the state it
+/// leaves, or the submission's refusal, with `bound` unchanged.
+fn submit_defenders(
+    bound: &GameState,
+    opportunity: &InteractionOpportunity,
+    group: u32,
+    count: u32,
+    allocation: &[(
+        (engine::types::interaction::InteractionChoiceId, TargetRef),
+        u32,
+    )],
+) -> Result<GameState, engine::types::interaction::InteractionReasonCode> {
+    let mut declared = bound.clone();
+    let submitted = submit_interaction(
+        &mut declared,
+        P0,
+        defender_submission(opportunity, group, count, allocation),
+    );
+    if let Err(error) = submitted {
+        assert_eq!(declared.waiting_for, bound.waiting_for, "the offer stands");
+        assert_eq!(lives(&declared), lives(bound), "nothing is performed");
+        return Err(error.code);
+    }
+    let mut runner = GameRunner::from_state(declared);
+    accept(&mut runner);
+    Ok(runner.state().clone())
 }
 
 /// CR 508.1a + CR 510.1a + CR 613.4c: Moraug, Fury of Akoum's "+1/+0 for each time it has

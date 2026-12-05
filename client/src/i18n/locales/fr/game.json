@@ -49,6 +49,7 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "allocationTitle": "Répartissez les répétitions entre les cibles :",
+    "allocationTitleDefender": "Répartissez les déclarations d'attaque du raccourci entre les défenseurs :",
     "allocationAria": "Répétitions pour {{subject}}",
     "allocationDecreaseAria": "Diminuer les répétitions pour {{subject}}",
     "allocationIncreaseAria": "Augmenter les répétitions pour {{subject}}",

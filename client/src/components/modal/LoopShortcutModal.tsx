@@ -355,8 +355,9 @@ function DeclareShortcutOffer({
   // `ShortcutSpec | null`.
   const points = spec?.points ?? [];
   const previewElements = spec?.preview ?? [];
-  // CR 601.2c: the announced-target point the allocation is stated over.
-  const allocationPoint = points.find((p) => p.kind === "targets") ?? null;
+  // CR 601.2c + CR 508.1b: the announced-target or defender point the allocation is stated over.
+  const allocationPoint =
+    points.find((p) => p.kind === "targets" || p.kind === "defender") ?? null;
   // Computed AFTER `allocationPoint` and null whenever it is absent, so no arm can name a control
   // with no candidate list to stand on.
   const targetsControl: TargetsControl | null =
@@ -371,6 +372,7 @@ function DeclareShortcutOffer({
         // answerable whether or not the offer also publishes a `targets` point.
         return p.candidateIds.length > 0;
       case "targets":
+      case "defender":
         return (
           targetsControl !== null &&
           p.group === targetsControl.point.group &&
@@ -698,7 +700,11 @@ function DeclareShortcutOffer({
         {pinRoute && targetsControl?.kind === "allocation" && chosen !== null && (
           <div className="flex flex-col gap-2 rounded-lg bg-white/5 px-3 py-2">
             <p className="text-xs font-semibold tracking-wide text-slate-400 uppercase">
-              {t("comboShortcut.allocationTitle")}
+              {t(
+                targetsControl.point.kind === "defender"
+                  ? "comboShortcut.allocationTitleDefender"
+                  : "comboShortcut.allocationTitle",
+              )}
             </p>
             {targetsControl.point.candidateIds.map((id) => {
               const subject = candidateLabel(t, candidates, id);
@@ -871,7 +877,9 @@ function RespondToShortcut({
   // states its order — reading only the first would show the responder half the proposal.
   const allocationGroup = spec?.allocationGroup ?? null;
   const orderPoints = points.filter(
-    (p) => (p.kind === "targets" && p.group !== allocationGroup) || p.kind === "order",
+    (p) =>
+      ((p.kind === "targets" || p.kind === "defender") && p.group !== allocationGroup) ||
+      p.kind === "order",
   );
   const allocation = declared?.allocation ?? [];
   // One authority for whether a may row exists, so the panel's predicate and its render cannot
