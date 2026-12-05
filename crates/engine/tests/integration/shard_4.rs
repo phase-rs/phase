@@ -376,6 +376,7 @@ mod mass_counter_removal;
 mod mass_library_order_restore;
 mod mass_manipulation_x_target_count_7862;
 mod mass_phase_out_1792_repro;
+mod mass_reanimation_riders;
 mod mass_unsuspect_701_60a;
 mod master_of_ceremonies;
 mod masters_councillors;

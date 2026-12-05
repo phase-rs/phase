@@ -1421,7 +1421,8 @@
     "toasts": {
       "connectionFailed": "Połączenie nie powiodło się. Spróbuj ponownie lub zmień serwer w Ustawieniach.",
       "eliminatedSpectating": "Zostałeś wyeliminowany. Teraz obserwujesz.",
-      "retainedTerminalUnreadable": "Nie udało się odczytać zachowanego dostarczenia wyniku końcowego"
+      "retainedTerminalUnreadable": "Nie udało się odczytać zachowanego dostarczenia wyniku końcowego",
+      "localSaveFailed": "Nie udało się zapisać bieżącej gry."
     },
     "resumeReset": {
       "appUpdated": "Aplikacja została zaktualizowana, a zapisana gra jest niezgodna z nową wersją.",
@@ -2908,6 +2909,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Ten punkt przywracania nie należy do bieżącej gry.",
     "aiDecisionVisibility": "Pokaż decyzje SI",
     "aiDecisionUnavailable": "Diagnostyka decyzji SI jest niedostępna w tej grze."
   },

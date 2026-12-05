@@ -25473,6 +25473,13 @@ pub enum Effect {
         /// CR 401.4's default rule. Independent of `library_position`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         random_order: bool,
+        /// CR 303.4f + CR 109.2: narrows what an Aura this instruction puts
+        /// onto the battlefield may be attached to — only permanents matching
+        /// the filter, never players or cards in other zones (Retether's
+        /// "Only creatures can be enchanted this way."). `None` = the Aura's
+        /// enchant ability alone decides.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_restriction: Option<TargetFilter>,
     },
     /// CR 701.20e + CR 608.2c: Look at top N cards (shown only to the looking player),
     /// select some to keep per the effect's instructions, rest go elsewhere.
@@ -57305,6 +57312,7 @@ mod static_condition_traversal_tests {
             library_position: None,
             library_shuffle: LibraryShuffleMode::PerObject,
             random_order: false,
+            host_restriction: None,
         })
         .expect("default mode serializes");
         assert!(
@@ -57326,6 +57334,7 @@ mod static_condition_traversal_tests {
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
             random_order: false,
+            host_restriction: None,
         };
         let terminal_json = serde_json::to_value(&terminal).expect("terminal mode serializes");
         assert_eq!(

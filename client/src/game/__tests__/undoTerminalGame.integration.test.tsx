@@ -20,10 +20,11 @@ import type { GameAction, GameState } from "../../adapter/types";
 import { persistedGameStateView } from "../../adapter/types";
 import { UndoButton } from "../../components/board/UndoButton";
 import { formatMetadata } from "../../data/formatRegistry";
-import { useGameStore } from "../../stores/gameStore";
+import { bindLocalGame, claimLocalInstallation, useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
-import { abandonPendingDispatches, dispatchAction, isDispatchIdle } from "../dispatch";
+import i18n from "../../i18n";
+import { abandonPendingDispatches, dispatchAction, isDispatchIdle, restoreGameState } from "../dispatch";
 
 /**
  * Ordinary Undo against the real engine, through the store, the dispatch
@@ -139,8 +140,11 @@ async function present(): Promise<void> {
   // A real animation window, which is where an in-flight play waits.
   usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
   abandonPendingDispatches();
+  claimLocalInstallation(adapter);
   useGameStore.setState({ adapter, gameMode: "ai", aiSeatIds: [AI_SEAT] });
-  useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot());
+  const snapshot = await adapter.getSnapshot();
+  useGameStore.getState().commitEngineSnapshot(snapshot);
+  expect(bindLocalGame(adapter, snapshot.localPosition)).toBeDefined();
 
   const pass = dispatchAction({ type: "PassPriority" }, 0);
   await vi.advanceTimersByTimeAsync(30_000);
@@ -149,7 +153,7 @@ async function present(): Promise<void> {
   expect(engine().waiting_for).toEqual({ type: "Priority", data: { player: AI_SEAT } });
 }
 
-it("keeps the game a lethal Lightning Bolt ended when Undo is clicked during its animation", async () => {
+it.each(["undo", "debug"] as const)("preserves the game ended by a lethal Bolt during a %s rewind attempt", async (origin) => {
   const bolt = startAtFirstMain();
   await present();
 
@@ -184,11 +188,27 @@ it("keeps the game a lethal Lightning Bolt ended when Undo is clicked during its
   expect(isDispatchIdle()).toBe(false);
   expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
-  render(<UndoButton />);
-  fireEvent.click(screen.getByRole("button", { name: /undo/i }));
-  await vi.advanceTimersByTimeAsync(0);
+  const rewindCount = useGameStore.getState().rewindCount;
+  const ring = useGameStore.getState().stateHistory;
+  if (origin === "undo") {
+    render(<UndoButton />);
+    fireEvent.click(screen.getByRole("button", { name: /undo/i }));
+    await vi.advanceTimersByTimeAsync(0);
+  } else {
+    const language = i18n.language;
+    await i18n.changeLanguage("de");
+    try {
+      const checkpoint = ring[ring.length - 1];
+      await expect(restoreGameState(checkpoint, { preserveCheckpoints: true }))
+        .resolves.toBe("Dieser Speicherpunkt geh\u00f6rt nicht zum aktuellen Spiel.");
+    } finally {
+      await i18n.changeLanguage(language);
+    }
+  }
   expect(undo).toHaveBeenCalledOnce();
   await expect(undo.mock.results[0].value).resolves.toEqual({ status: "gameEnded" });
+  expect(useGameStore.getState().stateHistory).toBe(ring);
+  expect(useGameStore.getState().rewindCount).toBe(rewindCount);
 
   // The engine kept the ended game, so the pass that ended it commits.
   await vi.advanceTimersByTimeAsync(30_000);
@@ -196,8 +216,10 @@ it("keeps the game a lethal Lightning Bolt ended when Undo is clicked during its
   expect(isDispatchIdle()).toBe(true);
   const store = useGameStore.getState();
   expect(store.waitingFor).toEqual({ type: "GameOver", data: { winner: 0 } });
-  expect(store.stateHistory).toHaveLength(1);
+  expect(store.stateHistory).toHaveLength(0);
   expect(store.pendingUndoId).toBeNull();
+  expect(store.eventHistory.filter((event) => event.type === "GameOver")).toHaveLength(1);
+  expect(store.logHistory.length).toBeGreaterThan(0);
 
   // The recording still holds the game, its last action the pass that ended it.
   expect(has_replay_recording()).toBe(true);
