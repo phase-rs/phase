@@ -692,7 +692,15 @@ mod tests {
                 "As an additional cost to cast this spell, sacrifice a creature.\nReturn any number of target creatures you control to their owner's hand.",
             )
             .id();
-        let storm = scenario
+        let storm = add_breaching_dragonstorm(&mut scenario);
+
+        (scenario, storm, hit, target, sacrifice)
+    }
+
+    fn add_breaching_dragonstorm(scenario: &mut crate::game::scenario::GameScenario) -> ObjectId {
+        use crate::game::scenario::P0;
+
+        scenario
             .add_spell_to_hand_from_oracle(
                 P0,
                 "Breaching Dragonstorm",
@@ -704,9 +712,53 @@ mod tests {
                 shards: vec![ManaCostShard::Red],
                 generic: 4,
             })
-            .id();
+            .id()
+    }
 
-        (scenario, storm, hit, target, sacrifice)
+    fn add_opposing_terror_of_the_peaks(scenario: &mut crate::game::scenario::GameScenario) {
+        use crate::game::scenario::P1;
+
+        scenario.add_creature_from_oracle(
+            P1,
+            "Terror of the Peaks",
+            5,
+            4,
+            "Flying\nSpells your opponents cast that target this creature cost an additional 3 life to cast.\nWhenever another creature you control enters, this creature deals damage equal to that creature's power to any target.",
+        );
+    }
+
+    #[test]
+    fn dragonstorm_scapegoat_blocked_by_angel_before_target_trials() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::{P0, P1};
+
+        let (mut scenario, storm, hit, _, _) = dragonstorm_scapegoat_scenario(5);
+        add_opposing_terror_of_the_peaks(&mut scenario);
+        scenario.add_creature_from_oracle(
+            P1,
+            "Angel of Jubilation",
+            3,
+            3,
+            "Flying\nOther nonblack creatures you control get +1/+1.\nPlayers can't pay life or sacrifice creatures to cast spells or activate abilities.",
+        );
+        let mut runner = scenario.build();
+        assert_eq!(runner.battlefield_count(P0), 20);
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert_eq!(state.objects[&storm].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&hit].zone, Zone::Hand);
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        let measurements = resolution_cast_projection_measurements();
+        assert_eq!(
+            measurements.visited_target_assignments, 0,
+            "{measurements:?}"
+        );
     }
 
     #[test]
@@ -717,7 +769,8 @@ mod tests {
         use crate::game::scenario::P0;
         use crate::types::actions::GameAction;
 
-        let (scenario, storm, hit, target, sacrifice) = dragonstorm_scapegoat_scenario(5);
+        let (mut scenario, storm, hit, target, sacrifice) = dragonstorm_scapegoat_scenario(5);
+        add_opposing_terror_of_the_peaks(&mut scenario);
         let mut runner = scenario.build();
         assert_eq!(runner.battlefield_count(P0), 20);
         runner.cast(storm).commit();
@@ -798,6 +851,104 @@ mod tests {
         let measurements = resolution_cast_projection_measurements();
         assert!(measurements.trial_casts > 0, "{measurements:?}");
         assert_eq!(measurements.trial_target_assignments, 0, "{measurements:?}");
+    }
+
+    #[test]
+    fn dragonstorm_bounds_unpayable_water_whip_with_twenty_targets() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            (0..5)
+                .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        for _ in 0..20 {
+            scenario.add_creature(P1, "Eager Cadet", 1, 1);
+        }
+        // Kasmina keeps the mana obligation target-sensitive so the test
+        // exercises the walk even when the stable-cost precheck is available.
+        scenario.add_planeswalker_from_oracle(
+            P1,
+            "Kasmina, Enigmatic Mentor",
+            "Kasmina",
+            5,
+            "Spells your opponents cast that target a creature or planeswalker you control cost {2} more to cast.\n[−2]: Create a 2/2 blue Wizard creature token. Draw a card, then discard a card.",
+        );
+        let whip = scenario
+            .add_spell_to_library_top(P0, "Water Whip", false)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::Blue; 2],
+            })
+            .from_oracle_text("As an additional cost to cast this spell, waterbend {5}. (While paying a waterbend cost, you can tap your artifacts and creatures to help. Each one pays for {1}.)\nReturn up to two target creatures to their owners' hands. Draw two cards.")
+            .id();
+        let storm = add_breaching_dragonstorm(&mut scenario);
+        let mut runner = scenario.build();
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert_eq!(runner.battlefield_count(P1), 21);
+        assert_eq!(state.objects[&storm].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&whip].zone, Zone::Hand);
+        assert!(state.players[0].mana_pool.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        let measurements = resolution_cast_projection_measurements();
+        assert!(measurements.trial_casts > 0, "{measurements:?}");
+        assert!(
+            (1..=3).contains(&measurements.visited_target_assignments),
+            "{measurements:?}"
+        );
+        assert!(
+            (1..=2).contains(&measurements.trial_target_assignments),
+            "{measurements:?}"
+        );
+    }
+
+    #[test]
+    fn dragonstorm_groups_scapegoat_targets_with_terror_and_trinisphere() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::functioning_abilities::static_kind_present;
+        use crate::game::scenario::P1;
+        use crate::types::statics::StaticModeKind;
+
+        let (mut scenario, storm, hit, _, _) = dragonstorm_scapegoat_scenario(5);
+        add_opposing_terror_of_the_peaks(&mut scenario);
+        scenario.add_artifact_from_oracle(
+            P1,
+            "Trinisphere",
+            "As long as this artifact is untapped, each spell that would cost less than three mana to cast costs three mana to cast. (Additional mana in the cost may be paid with any color of mana or colorless mana. For example, a spell that would cost {1}{B} to cast costs {2}{B} to cast instead.)",
+        );
+        let mut runner = scenario.build();
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert!(static_kind_present(
+            state,
+            StaticModeKind::ImposeAdditionalCost
+        ));
+        assert_eq!(state.objects[&hit].zone, Zone::Hand);
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        let measurements = resolution_cast_projection_measurements();
+        // The 20 eligible creatures have one signature. Scapegoat can't
+        // target the opponent's Terror of the Peaks.
+        assert!(
+            (1..=21).contains(&measurements.visited_target_assignments),
+            "{measurements:?}"
+        );
     }
 
     #[test]
