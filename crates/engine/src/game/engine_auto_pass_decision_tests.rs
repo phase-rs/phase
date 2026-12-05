@@ -4369,6 +4369,51 @@ fn shared_team_recommendation_and_destination_follow_each_member_alone() {
         .is_some());
 }
 
+/// CR 805.5b + CR 117.3d: a stack-resolution session records the team's
+/// representative, and its consent never passes a teammate who has none of its
+/// own. With the representative already passed and an opposing spell on the
+/// stack, the teammate's window is decided by the teammate's own preference
+/// alone, in the read-side authorization exactly as in the runner. The
+/// representative keeps the session's authority over its own window.
+#[test]
+fn a_representatives_session_never_authorizes_a_teammates_window() {
+    let mut state = two_headed_giant_priority_state();
+    push_simple_stack_entry(&mut state, 40_061, PlayerId(2));
+    install_stack_resolution_session(
+        &mut state,
+        BTreeSet::from([PlayerId(0)]),
+        StackResolutionBudget::Unlimited,
+        StackResolutionPolicy::Committed,
+        BTreeMap::new(),
+    );
+    // Reach guard: the session consents for the representative's own window.
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(0)),
+        Some(true)
+    );
+
+    // The representative has passed; the window rotates to the teammate, who
+    // holds no standing pass of its own.
+    state.priority_passes.insert(PlayerId(0));
+    state.priority_player = PlayerId(1);
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(1),
+    };
+    assert!(!priority::holds_auto_pass(&state, PlayerId(1)));
+    assert!(
+        matches!(
+            select_auto_pass_drive(&mut state.clone(), PlayerId(1)),
+            AutoPassDrive::Stop
+        ),
+        "the runner does not drive a teammate without its own preference"
+    );
+    assert_ne!(
+        automatic_pass_authorization(&state, PlayerId(1)),
+        Some(true),
+        "the read side agrees with the runner"
+    );
+}
+
 /// CR 117.1: toggling Full Control, AutoPass and Full Control again through the
 /// ordinary action refuses the standing pass every time Full Control is on,
 /// and passes again when it is off.

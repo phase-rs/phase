@@ -31,6 +31,14 @@ export interface GameLoopController {
   dispose(): void;
 }
 
+/**
+ * Tries the standing AutoPass makes for one unchanged engine offer. A rejected
+ * or timed-out submission leaves the offer as it was, so it is retried a few
+ * times (a transient failure heals); a persistent one stops here instead of
+ * looping, and the failure has been reported each time.
+ */
+const MAX_AUTO_PASS_ATTEMPTS = 3;
+
 export function createGameLoopController(config: GameLoopConfig): GameLoopController {
   // Publish the AI seat bindings to the store so telemetry `game_end` can
   // classify `winner_kind`. Only local "ai" mode starts client-side AI
@@ -53,10 +61,12 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
   const staleStateWatchdog = createStaleStateWatchdog();
   let unsubscribe: (() => void) | null = null;
   // The engine's current pass offer this controller has scheduled or tried.
-  // A new offer (new prompt, new top of stack) starts a fresh attempt; the same
-  // offer is never submitted twice.
+  // A new offer (new prompt, new top of stack) starts fresh attempts. A failed
+  // submission leaves the offer unchanged, so the same offer is tried again, up
+  // to `MAX_AUTO_PASS_ATTEMPTS` times; every failure is reported by
+  // `dispatchAction`, and after the last one the player passes by hand.
   let offered: string | null = null;
-  let attempted: string | null = null;
+  let attempts = 0;
   let submitting = false;
   let autoPassTimeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -106,9 +116,9 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     if (next !== offered) {
       clearAutoPassTimeout();
       offered = next;
-      attempted = null;
+      attempts = 0;
     }
-    if (next !== null && next !== attempted && !submitting && autoPassTimeout === null) {
+    if (next !== null && attempts < MAX_AUTO_PASS_ATTEMPTS && !submitting && autoPassTimeout === null) {
       scheduleAutoPass();
     }
   }
@@ -137,7 +147,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
         onWaitingForChanged();
         return;
       }
-      attempted = key;
+      attempts += 1;
       submitting = true;
       // The auto-pass beat has no caller to propagate to, and `dispatchAction`
       // already surfaces the failure itself through `reportActionError`. Every
@@ -196,7 +206,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     staleStateWatchdog.stop();
     clearAutoPassTimeout();
     offered = null;
-    attempted = null;
+    attempts = 0;
 
     if (opponentController) {
       opponentController.stop();

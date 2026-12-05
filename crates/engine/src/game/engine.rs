@@ -11095,8 +11095,16 @@ pub(crate) fn automatic_pass_authorization(state: &GameState, owner: PlayerId) -
     {
         return Some(false);
     }
-    match inspect_stack_resolution_session(state, owner, StackResolutionSessionPassKind::Automatic)
-    {
+    // CR 805.5b + CR 117.3d: a session records team representatives, so its
+    // consent speaks for the representative's own window only. A teammate's
+    // window rests on that seat's own preference, as the runner drives it
+    // (`select_auto_pass_drive` scans members' preferences directly).
+    let session = if super::topology::priority_pass_representative(state, owner) == owner {
+        inspect_stack_resolution_session(state, owner, StackResolutionSessionPassKind::Automatic)
+    } else {
+        Some(StackResolutionSessionPriorityDecision::NotActive)
+    };
+    match session {
         Some(StackResolutionSessionPriorityDecision::Resolve { .. }) => Some(true),
         None
         | Some(
