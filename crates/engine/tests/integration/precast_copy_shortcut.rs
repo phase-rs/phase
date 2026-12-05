@@ -871,7 +871,7 @@ fn a_cancelled_turn_face_up_payment_leaves_the_shortened_shortcut_unpassable() {
     });
     let seer = seer.unwrap();
     {
-        // The face-down permanent keeps its printed face (CR 708.2) to be turned up.
+        // Save the face the engine restores when the permanent turns face up (CR 708.8).
         let object = runner
             .state_mut()
             .objects

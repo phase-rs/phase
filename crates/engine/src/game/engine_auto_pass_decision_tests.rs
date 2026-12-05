@@ -4950,7 +4950,7 @@ fn a_turn_face_up_special_action_keeps_the_auto_pass_interruption() {
     });
     let (seer, islands) = cards.unwrap();
     {
-        // The face-down permanent keeps its printed face (CR 708.2) to be turned up.
+        // Save the face the engine restores when the permanent turns face up (CR 708.8).
         let obj = runner.state_mut().objects.get_mut(&seer).unwrap();
         obj.back_face = Some(crate::game::printed_cards::snapshot_object_face(obj));
         obj.face_down = true;
