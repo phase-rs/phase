@@ -5420,7 +5420,7 @@ export interface GameState {
   auto_pass?: Record<number, AutoPassMode>;
   phase_stops?: Record<number, PhaseStop[]>;
   priority_passing_modes?: Record<number, PriorityPassingMode>;
-  /** Viewer-private interruption of standing AutoPass, retained across reconnects. */
+  /** Legacy viewer-private AutoPass interruption restored from older saves; new stack activity never sets it. */
   priority_passing_interrupted?: PlayerId[];
   /** CR 117.3d: the viewer's standing priority-yield preferences. */
   priority_yields?: PriorityYield[];

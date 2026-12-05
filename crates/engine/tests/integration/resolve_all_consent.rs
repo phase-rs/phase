@@ -2878,6 +2878,10 @@ fn standard_resync_after_restore_releases_an_interrupted_lone_mana_window() {
     }
     runner.cast(sliver).commit();
     let mut state = runner.state().clone();
+    // The cast latches nobody any more. This test is about a save or record from
+    // the previous reading, so the legacy latch is installed by hand.
+    assert!(!state.priority_passing_interrupted(P0));
+    state.priority_passing_interrupted.insert(P0);
     apply(&mut state, P1, GameAction::PassPriority).unwrap();
     assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
     assert_eq!(state.stack.back().unwrap().source_id, sliver);

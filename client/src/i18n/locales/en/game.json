@@ -3192,7 +3192,7 @@
       "FullControl": "Stops every time you receive priority.",
       "Standard": "Stops when you can act and at your phase stops.",
       "SkipLowUseWindows": "Also skips your upkeep, draw and end step with an empty stack. Your phase stops still apply.",
-      "AutoPass": "Passes until an opponent adds a spell or ability to the stack, you have a choice to make, or you switch it off."
+      "AutoPass": "Passes every priority window, including responses to your opponents’ spells and abilities. It stops only for decisions the game requires of you, or until you switch it off."
     }
   }
 }

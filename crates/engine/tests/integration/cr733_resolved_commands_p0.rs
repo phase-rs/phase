@@ -32,8 +32,8 @@ fn authority_matrix() -> Value {
             "reason": "Bound by GameState::new and cleared only by historical replay reconstruction; no ability-cost, mana-ability or replacement-resolution writer."
         }));
     // The compressed P0 snapshot also predates the AutoPass interruption latch.
-    // A stack push journals the actors it latches (`interrupted_actors`) and replay
-    // only extends the set; the other writers are a player's own action, a mode
+    // A record written under the previous reading journals the actors it latched
+    // (`interrupted_actors`; new pushes journal none) and replay only extends the set; the other writers are a player's own action, a mode
     // change and elimination, none of which is a rules-resolution effect.
     matrix["fields"]
         .as_array_mut()
