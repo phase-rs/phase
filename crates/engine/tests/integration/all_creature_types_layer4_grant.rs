@@ -666,6 +666,49 @@ fn type_grant_waits_for_a_later_animation_after_a_type_reset() {
     assert!(has_subtype(&runner, amoeboid, "Goblin"));
 }
 
+/// CR 613.8a + CR 613.8b: the sibling of the case above where the later
+/// animation reads subtypes. Life and Limb ("All Forests and all Saprolings are
+/// 1/1 green Saproling creatures and Forest lands in addition to their other
+/// types") reaches Amoeboid Changeling once Song of the Dryads has made it a
+/// Forest. Applying the grant then doesn't change what Life and Limb applies
+/// to (Amoeboid is already a Forest, and not a creature), so Life and Limb
+/// doesn't depend on the grant; the grant depends on Life and Limb and waits
+/// for it. No false loop puts the older grant first.
+#[test]
+fn type_grant_waits_for_a_later_subtype_reading_animation() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let amoeboid = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db());
+    let song = scenario.add_real_card(P0, "Song of the Dryads", Zone::Hand, db());
+    let life_and_limb = scenario.add_real_card(P0, "Life and Limb", Zone::Hand, db());
+    scenario.with_mana_pool(P0, mana(&[ManaType::Green; 7], false));
+    let mut runner = build(scenario);
+
+    runner
+        .activate(amoeboid, 0)
+        .target_object(amoeboid)
+        .resolve();
+    runner.advance_until_stack_empty();
+    runner.cast(song).target_object(amoeboid).resolve();
+    runner.advance_until_stack_empty();
+    let object = &runner.state().objects[&amoeboid];
+    assert_eq!(object.card_types.core_types, vec![CoreType::Land]);
+    assert_eq!(object.card_types.subtypes, vec!["Forest".to_string()]);
+
+    runner.cast(life_and_limb).resolve();
+    runner.advance_until_stack_empty();
+
+    let core_types = &runner.state().objects[&amoeboid].card_types.core_types;
+    assert!(
+        core_types.contains(&CoreType::Land) && core_types.contains(&CoreType::Creature),
+        "{core_types:?}"
+    );
+    assert_eq!(pt(&runner, amoeboid), (Some(1), Some(1)));
+    for subtype in ["Forest", "Saproling", "Merfolk", "Goblin"] {
+        assert!(has_subtype(&runner, amoeboid, subtype), "{subtype}");
+    }
+}
+
 /// CR 707.9d + CR 702.73a: The Scarab God's "except it's a 4/4 black Zombie"
 /// supplies the creature types, so Universal Automaton's changeling (their
 /// characteristic-defining ability) isn't copied: the token is no Merfolk and
