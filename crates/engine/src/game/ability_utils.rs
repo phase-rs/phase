@@ -1726,6 +1726,32 @@ pub(super) enum ModalPlacementFailure {
     NoLegalTarget,
 }
 
+/// CR 700.2b: the modal a trigger's controller chooses from as it is put on the
+/// stack, read in the trigger's own occurrence context. This is the single
+/// authority for whether a modal trigger's modes are chosen or drawn at random.
+pub(super) fn effective_trigger_modal(
+    state: &mut GameState,
+    trigger: &super::triggers::PendingTrigger,
+    trigger_events: &[crate::types::events::GameEvent],
+    modal: &ModalChoice,
+) -> ModalChoice {
+    let snapshot = super::triggers::push_trigger_event_context(
+        state,
+        trigger.trigger_event.as_ref(),
+        trigger_events,
+        trigger.subject_match_count,
+    );
+    let effective = modal_choice_for_player(
+        state,
+        trigger.controller,
+        trigger.source_id,
+        modal,
+        &crate::types::ability::SpellContext::default(),
+    );
+    super::triggers::restore_trigger_event_context(state, snapshot);
+    effective
+}
+
 /// CR 603.3c-d: a trigger with no choosable mode is removed. Report target absence
 /// only when every otherwise valid selection is impossible for that reason.
 pub(super) fn prepare_trigger_modal(
@@ -1742,16 +1768,10 @@ pub(super) fn prepare_trigger_modal(
             trigger.subject_match_count,
         )
     };
+    let modal = effective_trigger_modal(state, trigger, trigger_events, modal);
     let snapshot = install_context(state);
     let source = trigger.source_id;
     let controller = trigger.controller;
-    let modal = modal_choice_for_player(
-        state,
-        controller,
-        source,
-        modal,
-        &crate::types::ability::SpellContext::default(),
-    );
     let mut unavailable =
         compute_unavailable_modes(state, trigger.modal_history_source(state), &modal);
     // None means the mode was already excluded by choice history before target checks.

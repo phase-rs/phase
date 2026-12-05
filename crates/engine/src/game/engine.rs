@@ -19797,7 +19797,21 @@ pub(super) fn begin_pending_trigger_target_selection(
             );
             // Random triggers are chosen inline by the original dispatcher. This
             // defensive path cannot ask the controller to choose them again.
-            if requested_modal.selection.is_random() {
+            // The guard reads the effective selection, the same authority the
+            // dispatcher reads: a conditional override (Typhoid Mary after a
+            // discard) can turn a printed random choice into a chosen one.
+            let effective_random = match &offer {
+                Ok((modal, _)) => modal.selection.is_random(),
+                Err(_) => super::ability_utils::effective_trigger_modal(
+                    state,
+                    &trigger,
+                    &trigger_events,
+                    &requested_modal,
+                )
+                .selection
+                .is_random(),
+            };
+            if effective_random {
                 debug_assert!(offer.is_err(), "random modal trigger bypassed dispatch");
                 drop_mid_construction_pending_trigger(state);
                 return Ok(None);
