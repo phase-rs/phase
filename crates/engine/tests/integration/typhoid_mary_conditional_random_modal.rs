@@ -137,6 +137,48 @@ fn treasures_controlled_by_p0(runner: &GameRunner) -> usize {
         .count()
 }
 
+/// The quantities Typhoid Mary's three modes move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ModeResults {
+    treasures: usize,
+    hand: usize,
+    library: usize,
+    p0_life: i32,
+    p1_life: i32,
+}
+
+fn mode_results(runner: &GameRunner) -> ModeResults {
+    let state = runner.state();
+    ModeResults {
+        treasures: treasures_controlled_by_p0(runner),
+        hand: state.players[0].hand.len(),
+        library: state.players[0].library.len(),
+        p0_life: state.players[0].life,
+        p1_life: state.players[1].life,
+    }
+}
+
+/// The state after exactly `mode` resolves from `before` (each line is one
+/// bullet of the Oracle text).
+fn after_only(mode: MaryMode, before: ModeResults) -> ModeResults {
+    match mode {
+        MaryMode::Treasure => ModeResults {
+            treasures: before.treasures + 1,
+            ..before
+        },
+        MaryMode::Draw => ModeResults {
+            hand: before.hand + 1,
+            library: before.library - 1,
+            ..before
+        },
+        MaryMode::Drain => ModeResults {
+            p0_life: before.p0_life + 2,
+            p1_life: before.p1_life - 2,
+            ..before
+        },
+    }
+}
+
 /// CR 700.2b + CR 603.3c: having discarded a card this turn, the controller
 /// chooses the mode as the trigger is put on the stack.
 #[test]
@@ -161,10 +203,7 @@ fn typhoid_mary_chooses_mode_when_controller_discarded_this_turn() {
         other => panic!("expected AbilityModeChoice, got {other:?}"),
     }
 
-    let p0_life = runner.state().players[0].life;
-    let p1_life = runner.state().players[1].life;
-    let p0_hand = runner.state().players[0].hand.len();
-    let treasures = treasures_controlled_by_p0(&runner);
+    let before = mode_results(&runner);
 
     // Choose the third mode (not the first), so a first-mode fallback is caught.
     runner
@@ -174,18 +213,15 @@ fn typhoid_mary_chooses_mode_when_controller_discarded_this_turn() {
     settle(&mut runner);
 
     assert!(runner.state().stack.is_empty());
-    assert_eq!(runner.state().players[1].life, p1_life - 2);
-    assert_eq!(runner.state().players[0].life, p0_life + 2);
     assert_eq!(
-        treasures_controlled_by_p0(&runner),
-        treasures,
-        "no Treasure"
+        mode_results(&runner),
+        after_only(MaryMode::Drain, before),
+        "only Bloody Mary resolves"
     );
-    assert_eq!(runner.state().players[0].hand.len(), p0_hand, "no draw");
 }
 
 /// With no discard this turn the game draws the mode at random: no prompt, and
-/// exactly one printed mode on the stack.
+/// exactly the announced mode resolves.
 #[test]
 fn typhoid_mary_draws_a_random_mode_without_a_discard() {
     let mut seen = std::collections::BTreeSet::new();
@@ -202,51 +238,80 @@ fn typhoid_mary_draws_a_random_mode_without_a_discard() {
         let mode = mary_trigger_mode(&runner, mary)
             .unwrap_or_else(|| panic!("seed {seed}: Typhoid Mary's trigger is on the stack"));
         seen.insert(mode);
+        let before = mode_results(&runner);
         settle(&mut runner);
         assert!(runner.state().stack.is_empty());
+        assert_eq!(
+            mode_results(&runner),
+            after_only(mode, before),
+            "seed {seed}: only {mode:?} resolves"
+        );
     }
-    assert!(
-        seen.len() >= 2,
-        "the random draw must vary across seeds, saw {seen:?}"
+    assert_eq!(
+        seen,
+        std::collections::BTreeSet::from([MaryMode::Treasure, MaryMode::Draw, MaryMode::Drain]),
+        "the random draw must cover all three modes across seeds"
     );
 }
 
 /// CR 603.3c: the condition is read as the trigger is put on the stack. A
-/// discard made in response does not reopen the mode choice.
+/// discard made in response does not reopen the mode choice, and the announced
+/// mode alone resolves.
 #[test]
 fn typhoid_mary_discarding_after_the_trigger_is_placed_does_not_reopen_the_mode() {
-    let Board {
-        mut runner,
-        mary,
-        looter,
-    } = board(3);
-    attack_with_mary(&mut runner, mary);
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { .. }
-    ));
-    let placed = mary_trigger_mode(&runner, mary).expect("reach: Typhoid Mary's trigger placed");
+    let mut placed_modes = std::collections::BTreeSet::new();
+    for seed in [0u64, 1, 2] {
+        let Board {
+            mut runner,
+            mary,
+            looter,
+        } = board(seed);
+        attack_with_mary(&mut runner, mary);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        let placed =
+            mary_trigger_mode(&runner, mary).expect("reach: Typhoid Mary's trigger placed");
+        placed_modes.insert(placed);
 
-    activate_looter(&mut runner, looter);
-    // Resolve only the Looter ability, leaving Mary's trigger on the stack.
-    while runner.state().stack.len() > 1 {
-        assert!(
-            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-            "got {:?}",
-            runner.state().waiting_for
+        activate_looter(&mut runner, looter);
+        // Resolve only the Looter ability, leaving Mary's trigger on the stack.
+        while runner.state().stack.len() > 1 {
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+                "seed {seed}: got {:?}",
+                runner.state().waiting_for
+            );
+            runner.pass_holding_team().expect("pass priority");
+        }
+        assert_eq!(
+            discards(&runner, P0),
+            1,
+            "seed {seed}: reach: P0 discarded in response"
         );
-        runner.pass_holding_team().expect("pass priority");
-    }
-    assert_eq!(discards(&runner, P0), 1, "reach: P0 discarded in response");
-    assert_eq!(
-        mary_trigger_mode(&runner, mary),
-        Some(placed),
-        "the mode placed before the discard stands"
-    );
+        assert_eq!(
+            mary_trigger_mode(&runner, mary),
+            Some(placed),
+            "seed {seed}: the mode placed before the discard stands"
+        );
 
-    // `settle` panics on any AbilityModeChoice prompt.
-    settle(&mut runner);
-    assert!(runner.state().stack.is_empty());
+        // Measured after the Looter resolved, so only Mary's trigger moves it.
+        let before = mode_results(&runner);
+        // `settle` panics on any AbilityModeChoice prompt.
+        settle(&mut runner);
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(
+            mode_results(&runner),
+            after_only(placed, before),
+            "seed {seed}: only {placed:?} resolves"
+        );
+    }
+    assert_eq!(
+        placed_modes,
+        std::collections::BTreeSet::from([MaryMode::Treasure, MaryMode::Draw, MaryMode::Drain]),
+        "the seeds must place three distinct modes"
+    );
 }
 
 /// "You" is the trigger's controller: an opponent's discard does not count.
@@ -280,10 +345,14 @@ fn typhoid_mary_ignores_an_opponents_discard() {
         "expected Priority, got {:?}",
         runner.state().waiting_for
     );
-    assert!(
-        mary_trigger_mode(&runner, mary).is_some(),
-        "reach: Typhoid Mary's trigger is on the stack"
-    );
+    let mode =
+        mary_trigger_mode(&runner, mary).expect("reach: Typhoid Mary's trigger is on the stack");
+    let before = mode_results(&runner);
     settle(&mut runner);
     assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        mode_results(&runner),
+        after_only(mode, before),
+        "only {mode:?} resolves"
+    );
 }

@@ -19870,20 +19870,15 @@ pub(super) fn begin_pending_trigger_target_selection(
             );
             // Random triggers are chosen inline by the original dispatcher. This
             // defensive path cannot ask the controller to choose them again.
-            // The guard reads the effective selection, the same authority the
-            // dispatcher reads: a conditional override (Typhoid Mary after a
-            // discard) can turn a printed random choice into a chosen one.
+            // The guard reads the effective selection `prepare_trigger_modal`
+            // computed, the same authority the dispatcher reads: a conditional
+            // override (Typhoid Mary after a discard) can turn a printed random
+            // choice into a chosen one.
             let effective_random = match &offer {
-                Ok((modal, _)) => modal.selection.is_random(),
-                Err(_) => super::ability_utils::effective_trigger_modal(
-                    state,
-                    &trigger,
-                    &trigger_events,
-                    &requested_modal,
-                )
-                .selection
-                .is_random(),
-            };
+                Ok((modal, _)) => modal.selection,
+                Err(refusal) => refusal.selection,
+            }
+            .is_random();
             if effective_random {
                 debug_assert!(offer.is_err(), "random modal trigger bypassed dispatch");
                 drop_mid_construction_pending_trigger(state);
@@ -19891,10 +19886,10 @@ pub(super) fn begin_pending_trigger_target_selection(
             }
             let (modal, unavailable_modes) = match offer {
                 Ok(offer) => offer,
-                Err(reason) => {
+                Err(refusal) => {
                     let removed = remove_mid_construction_pending_trigger(state);
                     if let Some(removed) = removed.filter(|_| {
-                        reason == super::ability_utils::ModalPlacementFailure::NoLegalTarget
+                        refusal.reason == super::ability_utils::ModalPlacementFailure::NoLegalTarget
                     }) {
                         super::stack::report_trigger_without_legal_target(removed, events);
                     }

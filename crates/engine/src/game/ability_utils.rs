@@ -1726,40 +1726,25 @@ pub(super) enum ModalPlacementFailure {
     NoLegalTarget,
 }
 
-/// CR 700.2b: the modal a trigger's controller chooses from as it is put on the
-/// stack, read in the trigger's own occurrence context. This is the single
-/// authority for whether a modal trigger's modes are chosen or drawn at random.
-pub(super) fn effective_trigger_modal(
-    state: &mut GameState,
-    trigger: &super::triggers::PendingTrigger,
-    trigger_events: &[crate::types::events::GameEvent],
-    modal: &ModalChoice,
-) -> ModalChoice {
-    let snapshot = super::triggers::push_trigger_event_context(
-        state,
-        trigger.trigger_event.as_ref(),
-        trigger_events,
-        trigger.subject_match_count,
-    );
-    let effective = modal_choice_for_player(
-        state,
-        trigger.controller,
-        trigger.source_id,
-        modal,
-        &crate::types::ability::SpellContext::default(),
-    );
-    super::triggers::restore_trigger_event_context(state, snapshot);
-    effective
+/// Why `prepare_trigger_modal` placed no offer, with the effective selection it
+/// computed (CR 700.2b) so the caller never evaluates it again.
+pub(super) struct ModalPlacementRefusal {
+    pub(super) reason: ModalPlacementFailure,
+    pub(super) selection: crate::types::ability::TargetSelectionMode,
 }
 
 /// CR 603.3c-d: a trigger with no choosable mode is removed. Report target absence
 /// only when every otherwise valid selection is impossible for that reason.
+///
+/// CR 700.2b: the effective modal is read in the trigger's own occurrence
+/// context. This is the single authority for whether a modal trigger's modes
+/// are chosen or drawn at random.
 pub(super) fn prepare_trigger_modal(
     state: &mut GameState,
     trigger: &super::triggers::PendingTrigger,
     trigger_events: &[crate::types::events::GameEvent],
     modal: &ModalChoice,
-) -> Result<(ModalChoice, Vec<usize>), ModalPlacementFailure> {
+) -> Result<(ModalChoice, Vec<usize>), ModalPlacementRefusal> {
     let install_context = |state: &mut GameState| {
         super::triggers::push_trigger_event_context(
             state,
@@ -1768,10 +1753,16 @@ pub(super) fn prepare_trigger_modal(
             trigger.subject_match_count,
         )
     };
-    let modal = effective_trigger_modal(state, trigger, trigger_events, modal);
     let snapshot = install_context(state);
     let source = trigger.source_id;
     let controller = trigger.controller;
+    let modal = modal_choice_for_player(
+        state,
+        controller,
+        source,
+        modal,
+        &crate::types::ability::SpellContext::default(),
+    );
     let mut unavailable =
         compute_unavailable_modes(state, trigger.modal_history_source(state), &modal);
     // None means the mode was already excluded by choice history before target checks.
@@ -1786,6 +1777,8 @@ pub(super) fn prepare_trigger_modal(
         |index, result| assignments[index] = Some(result),
     );
     super::triggers::restore_trigger_event_context(state, snapshot);
+    let selection = modal.selection;
+    let refuse = |reason| ModalPlacementRefusal { reason, selection };
     if let Some(offer) = modal_choice_with_target_assignment_limit(
         state,
         source,
@@ -1799,24 +1792,24 @@ pub(super) fn prepare_trigger_modal(
         }
     }
     if modal.min_choices == 0 {
-        return Err(ModalPlacementFailure::NoLegalMode);
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
     }
     let eligible: Vec<_> = (0..modal.mode_count)
         .filter(|&i| assignments[i].is_some())
         .collect();
     if !modal_allows_minimum_from(&modal, &eligible) {
-        return Err(ModalPlacementFailure::NoLegalMode);
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
     }
     let viable: Vec<_> = eligible
         .into_iter()
         .filter(|&i| assignments[i] != Some(ModalTargetAssignment::MissingRequiredTarget))
         .collect();
     if !modal_allows_minimum_from(&modal, &viable) {
-        return Err(ModalPlacementFailure::NoLegalTarget);
+        return Err(refuse(ModalPlacementFailure::NoLegalTarget));
     }
     let constraints = target_constraints_from_modal(&modal);
     if constraints.is_empty() {
-        return Err(ModalPlacementFailure::NoLegalMode);
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
     }
     // CR 700.2c: with a cross-mode target constraint even individually available
     // modes can lack a combined assignment. Evaluate only on the drop path in
@@ -1844,7 +1837,7 @@ pub(super) fn prepare_trigger_modal(
         }
     }
     super::triggers::restore_trigger_event_context(state, snapshot);
-    Err(reason)
+    Err(refuse(reason))
 }
 
 /// CR 700.2a-b + CR 115.1: Cap a modal choice by the largest mode set whose

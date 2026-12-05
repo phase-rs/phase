@@ -15207,6 +15207,8 @@ fn conditional_modal_max_accepts_you_lead_before_count_override() {
 /// check keeps the clause red. All rows are synthetic: no printed card exhibits
 /// these shapes. The positive pair is Typhoid Mary's admitted text
 /// (`typhoid_mary_conditional_selection_parses`) and the (h) control below.
+/// The rows sit on a trigger host, the only host that admits the flip, so each
+/// is rejected by the shape table and not by the host.
 #[test]
 fn conditional_modal_override_rejects_unprinted_shapes() {
     const TWO_MODES: &str = "\n• Draw a card.\n• Gain 3 life.";
@@ -15276,17 +15278,9 @@ fn conditional_modal_override_rejects_unprinted_shapes() {
         ),
     ];
     for (row, header, modes, mode_count, max_choices) in rows {
-        let r = parse(
-            &format!("{header}{modes}"),
-            "Override Hostile Test",
-            &[],
-            &["Sorcery"],
-            &[],
-        );
+        let r = parse_on_attack_trigger(header, modes);
         // Reach guard: the modal header and its modes parsed.
-        let modal = r
-            .modal
-            .as_ref()
+        let modal = attack_trigger_modal(&r)
             .unwrap_or_else(|| panic!("({row}) should have modal metadata"));
         assert_eq!(modal.mode_count, mode_count, "({row}) mode_count");
         assert_eq!(modal.max_choices, max_choices, "({row}) max_choices");
@@ -15304,18 +15298,13 @@ fn conditional_modal_override_rejects_unprinted_shapes() {
 
     // (h-control): the same override on a "one" base is the printed flip shape
     // and is admitted.
-    let control = parse(
-        &format!(
-            "Choose one at random. If you have exactly 13 life, you choose one instead.{THREE_MODES}"
-        ),
-        "Override Hostile Test",
-        &[],
-        &["Sorcery"],
-        &[],
+    let control = parse_on_attack_trigger(
+        "Choose one at random. If you have exactly 13 life, you choose one instead.",
+        THREE_MODES,
     );
-    let modal = control
-        .modal
-        .expect("(h-control) should have modal metadata");
+    let modal = attack_trigger_modal(&control)
+        .expect("(h-control) should have modal metadata")
+        .clone();
     assert_eq!(modal.mode_count, 3);
     assert_eq!(modal.max_choices, 1);
     assert_eq!(
@@ -15355,6 +15344,107 @@ fn conditional_modal_override_rejects_unprinted_shapes() {
             otherwise_max_choices: 1,
         }]
     ));
+}
+
+/// Parses `header` + `modes` as the body of an attack trigger, so the modal
+/// header sits on a triggered ability (the only host that admits the flip).
+fn parse_on_attack_trigger(header: &str, modes: &str) -> ParsedAbilities {
+    let mut chars = header.chars();
+    let lowered_header = chars
+        .next()
+        .map(|first| first.to_lowercase().chain(chars).collect::<String>())
+        .unwrap_or_default();
+    parse(
+        &format!("Whenever Override Hostile Test attacks, {lowered_header}{modes}"),
+        "Override Hostile Test",
+        &[],
+        &["Creature"],
+        &[],
+    )
+}
+
+/// The modal of the first trigger's execute, if any.
+fn attack_trigger_modal(parsed: &ParsedAbilities) -> Option<&crate::types::ability::ModalChoice> {
+    parsed
+        .triggers
+        .first()
+        .and_then(|trigger| trigger.execute.as_deref())
+        .and_then(|execute| execute.modal.as_ref())
+}
+
+/// CR 700.2a + CR 700.2b: the random→chosen selection flip is admitted only on
+/// a triggered ability's modal header. A spell's or activated ability's modes
+/// are chosen while casting or activating, where the engine has no random-mode
+/// draw, so the same header there yields no constraint and keeps
+/// `Replacement_Instead`. Synthetic: nearest printed card Typhoid Mary,
+/// Fractured (an attack trigger). No Saga-chapter row: the multi-line chapter
+/// form reaches no modal header today, so it could not show admission.
+#[test]
+fn conditional_selection_flip_is_trigger_only() {
+    const HEADER: &str =
+        "Choose one at random. If you have exactly 13 life, you choose one instead.";
+    const THREE_MODES: &str = "\n• Draw a card.\n• Gain 3 life.\n• Scry 1.";
+
+    // Reach guard for the rejected rows: the same header is admitted on a trigger.
+    let trigger = parse_on_attack_trigger(HEADER, THREE_MODES);
+    let modal = attack_trigger_modal(&trigger).expect("(trigger) should have modal metadata");
+    assert_eq!(
+        modal.constraints,
+        vec![ModalSelectionConstraint::ConditionalSelection {
+            condition: exactly_thirteen_life(),
+            selection: crate::types::ability::TargetSelectionMode::Chosen,
+        }]
+    );
+    assert!(
+        trigger.parse_warnings.is_empty(),
+        "{:?}",
+        trigger.parse_warnings
+    );
+
+    let spell = parse(
+        &format!("{HEADER}{THREE_MODES}"),
+        "Override Hostile Test",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    let activated = parse(
+        &format!("{{T}}: {HEADER}{THREE_MODES}"),
+        "Override Hostile Test",
+        &[],
+        &["Artifact"],
+        &[],
+    );
+    for (host, parsed, modal) in [
+        ("spell", &spell, spell.modal.as_ref()),
+        (
+            "activated",
+            &activated,
+            activated
+                .abilities
+                .first()
+                .and_then(|ability| ability.modal.as_ref()),
+        ),
+    ] {
+        let modal = modal.unwrap_or_else(|| panic!("({host}) should have modal metadata"));
+        assert_eq!(modal.mode_count, 3, "({host}) mode_count");
+        assert_eq!(modal.max_choices, 1, "({host}) max_choices");
+        assert_eq!(
+            modal.selection,
+            crate::types::ability::TargetSelectionMode::Random,
+            "({host}) keeps the printed random selection"
+        );
+        assert!(
+            modal.constraints.is_empty(),
+            "({host}) must stay unrepresented, got {:?}",
+            modal.constraints
+        );
+        assert!(
+            warns_replacement_instead(parsed),
+            "({host}) must keep Replacement_Instead, got {:?}",
+            parsed.parse_warnings
+        );
+    }
 }
 
 #[test]
