@@ -7,10 +7,11 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::transform::transform_permanent;
 use engine::types::ability::AbilityCost;
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::ManaColor;
@@ -53,15 +54,29 @@ fn activate_minus_six(runner: &mut GameRunner, source: ObjectId) {
         .iter()
         .position(|ability| ability.cost == Some(AbilityCost::Loyalty { amount: -6 }))
         .expect("Grist's parsed −6 loyalty ability");
-    runner.activate(source, index).stop_at_optional().resolve();
-}
-
-fn assert_finished(runner: &GameRunner) {
-    assert!(runner.state().stack.is_empty());
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Grist's −6 ability");
+    for player in [P0, P1] {
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player },
+            "unexpected prompt before passing priority"
+        );
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass priority to resolve Grist's −6");
+    }
     assert_eq!(
         runner.state().waiting_for,
-        WaitingFor::Priority { player: P0 }
+        WaitingFor::Priority { player: P0 },
+        "unexpected prompt after resolving Grist's −6"
     );
+    assert!(runner.state().stack.is_empty());
 }
 
 fn assert_token_copies<'a>(runner: &'a GameRunner, names: &[&str]) -> Vec<&'a GameObject> {
@@ -107,7 +122,6 @@ fn copies_each_creature_card_in_its_controllers_graveyard() {
     activate_minus_six(&mut runner, source);
 
     let tokens = assert_token_copies(&runner, &[HORNET_NEST, ORNITHOPTER]);
-    assert_finished(&runner);
     assert_eq!(tokens[0].card_types.core_types, [CoreType::Creature]);
     let hornet_triggers = &runner.state().objects[&hornet].base_trigger_definitions;
     assert_eq!(hornet_triggers.len(), 1);
@@ -148,7 +162,6 @@ fn copies_the_grist_that_died_paying_loyalty_with_its_front_face_up() {
     assert_eq!(original.name, GRIST_FRONT);
 
     let tokens = assert_token_copies(&runner, &[GRIST_FRONT, HORNET_NEST]);
-    assert_finished(&runner);
     let grist_token = tokens[0];
     assert_eq!(grist_token.card_types.core_types, [CoreType::Creature]);
     assert!(!grist_token.transformed);
@@ -176,7 +189,6 @@ fn empty_graveyard_does_not_substitute_the_source() {
 
         activate_minus_six(&mut runner, source);
 
-        assert_finished(&runner);
         let expected: &[_] = if with_donor { &[HORNET_NEST] } else { &[] };
         assert_token_copies(&runner, expected);
         assert_eq!(runner.state().objects[&source].loyalty, Some(1));
@@ -196,6 +208,41 @@ fn shared_graveyard_copies_creature_cards_owned_by_either_seat() {
 
     activate_minus_six(&mut runner, source);
 
-    assert_finished(&runner);
     assert_token_copies(&runner, &[HORNET_NEST, ORNITHOPTER]);
+}
+
+fn assert_grist_copy_drops_cda_keyword(name: &str, keyword: Keyword) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = stage_plain_source(&mut scenario);
+    let donor = scenario.add_real_card(P0, name, Zone::Graveyard, cards());
+    let mut runner = build_with_creature_types(scenario);
+    assert!(runner.state().objects[&donor].has_keyword(&keyword));
+    assert!(runner
+        .state()
+        .all_creature_types
+        .iter()
+        .any(|ty| ty != "Insect"));
+
+    activate_minus_six(&mut runner, source);
+
+    let tokens = assert_token_copies(&runner, &[name]);
+    assert!(
+        !tokens[0].has_keyword(&keyword),
+        "the copy retained {keyword:?}"
+    );
+}
+
+/// CR 707.9d + CR 702.73a: The Insect subtype replaces the donor's creature
+/// types, so the copy does not have Changeling.
+#[test]
+fn grist_copy_does_not_inherit_changeling() {
+    assert_grist_copy_drops_cda_keyword("Universal Automaton", Keyword::Changeling);
+}
+
+/// CR 707.9d + CR 702.114a: Black and green replace the donor's color, so the
+/// copy does not have Devoid.
+#[test]
+fn grist_copy_does_not_inherit_devoid() {
+    assert_grist_copy_drops_cda_keyword("Snapping Voidcraw", Keyword::Devoid);
 }

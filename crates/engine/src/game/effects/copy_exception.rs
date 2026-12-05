@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use crate::types::ability::{ContinuousModification, StaticDefinition};
+use crate::types::ability::{ContinuousModification, StaticDefinition, TargetFilter};
+use crate::types::keywords::Keyword;
 
 /// The copiable characteristic axes an "except" clause supplies while copying.
 ///
@@ -63,6 +64,7 @@ pub(crate) struct CopyExceptionCdaPruning {
 /// stop a separate, classified CDA from being pruned.
 pub(crate) fn prune_copy_exception_overridden_cdas(
     definitions: &Arc<Vec<StaticDefinition>>,
+    keywords: &mut Vec<Keyword>,
     modifications: &[ContinuousModification],
 ) -> CopyExceptionCdaPruning {
     let overrides = CopyExceptionOverrides::from_modifications(modifications);
@@ -92,6 +94,25 @@ pub(crate) fn prune_copy_exception_overridden_cdas(
             || (axes.toughness && overrides.toughness);
         if !overridden {
             retained.push(definition.clone());
+            continue;
+        }
+
+        // CR 707.9d + CR 702.73a + CR 702.114a: Changeling and Devoid
+        // also have keyword representations. If their synthesized SelfRef
+        // definition is excluded by a copy exception, exclude the keyword too.
+        let keyword = match (&definition.affected, definition.modifications.as_slice()) {
+            (Some(TargetFilter::SelfRef), [ContinuousModification::AddAllCreatureTypes]) => {
+                Some(Keyword::Changeling)
+            }
+            (Some(TargetFilter::SelfRef), [ContinuousModification::SetColor { colors }])
+                if colors.is_empty() =>
+            {
+                Some(Keyword::Devoid)
+            }
+            _ => None,
+        };
+        if let Some(keyword) = keyword {
+            keywords.retain(|candidate| candidate != &keyword);
         }
     }
     CopyExceptionCdaPruning {
@@ -121,7 +142,7 @@ fn cda_defined_axes(definition: &StaticDefinition) -> Option<CopyExceptionOverri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::ability::{QuantityExpr, TargetFilter};
+    use crate::types::ability::QuantityExpr;
 
     /// CR 707.9d + CR 613.4a/b: Saw in Half-style dynamic base P/T exceptions
     /// replace the corresponding value of a copied P/T CDA.
@@ -144,6 +165,7 @@ mod tests {
 
         let pruned = prune_copy_exception_overridden_cdas(
             &definitions,
+            &mut Vec::new(),
             &[
                 ContinuousModification::SetPowerDynamic {
                     value: QuantityExpr::Fixed { value: 1 },

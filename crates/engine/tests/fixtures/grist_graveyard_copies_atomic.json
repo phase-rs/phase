@@ -137,6 +137,65 @@
           "scryfallOracleId": "a3a98bc9-caa0-49b7-951c-fe4e4f54e4ba"
         }
       }
+    ],
+    "Snapping Voidcraw": [
+      {
+        "name": "Snapping Voidcraw",
+        "layout": "normal",
+        "type": "Creature — Eldrazi Turtle",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Eldrazi",
+          "Turtle"
+        ],
+        "supertypes": [],
+        "manaCost": "{1}{G}{U}",
+        "manaValue": 3.0,
+        "power": "1",
+        "toughness": "3",
+        "text": "Devoid (This card has no color.)\n{T}: Add {C}{C}.\n{3}{C}, {T}: Draw a card.",
+        "colors": [],
+        "colorIdentity": [
+          "G",
+          "U"
+        ],
+        "keywords": [
+          "Devoid"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "e495033b-f727-41e3-b7fc-7f5fa8abdd87"
+        }
+      }
+    ],
+    "Universal Automaton": [
+      {
+        "name": "Universal Automaton",
+        "layout": "normal",
+        "type": "Artifact Creature — Shapeshifter",
+        "types": [
+          "Artifact",
+          "Creature"
+        ],
+        "subtypes": [
+          "Shapeshifter"
+        ],
+        "supertypes": [],
+        "manaCost": "{1}",
+        "manaValue": 1.0,
+        "power": "1",
+        "toughness": "1",
+        "text": "Changeling (This card is every creature type.)",
+        "colors": [],
+        "colorIdentity": [],
+        "keywords": [
+          "Changeling"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "d50b1d2e-1825-432a-ab73-068fdc356f50"
+        }
+      }
     ]
   }
 }

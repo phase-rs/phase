@@ -192,6 +192,7 @@ pub(crate) fn apply_precomputed_copy_values(
     // a subsequent copy must still not inherit the source P/T CDA.
     let cda_pruning = super::copy_exception::prune_copy_exception_overridden_cdas(
         &values.static_definitions,
+        &mut values.keywords,
         &additional_modifications,
     );
     values.static_definitions = std::sync::Arc::new(cda_pruning.definitions);
