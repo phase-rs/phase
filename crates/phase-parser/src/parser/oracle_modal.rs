@@ -695,10 +695,10 @@ fn is_modal_header_text(lower: &str) -> bool {
             && scan_preceded(lower, |i| tag::<_, _, OracleError<'_>>("choose ").parse(i)).is_some())
 }
 
-/// `host` is the ability the header belongs to: `None` for a spell (CR 113.3a),
-/// `Some(Activated)` (CR 113.3b), `Some(Triggered)` (CR 113.3c). `None` means a
-/// spell here, unlike `TargetFilter::StackAbility::kind`, where it means either
-/// ability kind.
+/// `host` is the ability the header belongs to: `None` for a spell,
+/// `Some(Activated)` for an activated ability, `Some(Triggered)` for a triggered
+/// ability. `None` means a spell here, unlike `TargetFilter::StackAbility::kind`,
+/// where it means either ability kind.
 pub(crate) fn parse_modal_header_ast(
     text: &str,
     host: Option<StackAbilityKind>,
@@ -2547,8 +2547,8 @@ fn split_inline_mode_asts(modes_text: &str) -> Option<Vec<ModeAst>> {
 /// Shared by the IR path (`try_parse_inline_modal_ir`, used by triggers) and the
 /// `AbilityDefinition` path (`try_parse_inline_modal_ability`, used by Saga
 /// chapters) so both agree on what counts as an inline modal. Both callers parse
-/// triggered abilities (trigger bodies; Saga chapters, CR 714.2b), so the header
-/// host is `Triggered`.
+/// triggered abilities (trigger bodies and Saga chapters), so the header host is
+/// `Triggered`.
 fn split_inline_modal_parts(effect_body: &str) -> Option<(ModalHeaderAst, Vec<ModeAst>)> {
     let em_dash_pos = effect_body.find('\u{2014}')?;
     let header_text = effect_body[..em_dash_pos].trim();
