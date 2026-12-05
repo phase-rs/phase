@@ -5761,6 +5761,9 @@ mod tests {
     /// source is on the battlefield; shapes outside
     /// `AbilityCost::is_self_library_position_cost` still fall to the
     /// effect-cost catch-all.
+    /// No printed card exhibits the refused two-card, random-slot,
+    /// dynamic-depth or non-self shapes; they pin the fail-closed boundary.
+    /// The nearest printed card is Timestream Navigator.
     #[test]
     fn self_library_position_cost_payable_only_from_battlefield() {
         use crate::types::ability::LibraryPosition;

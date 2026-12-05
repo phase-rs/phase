@@ -6962,8 +6962,6 @@ mod tests {
         }
     }
 
-    /// Only the chosen-opponent gain shape is a recipient cost. The positive
-    /// case is the reach-guard for every negative in this test.
     /// CR 113.6m + CR 118.3: Daniels, Temporal Agent's explicit-origin
     /// self-to-library cost is a strict failure (the effect AST has no origin),
     /// while Timestream Navigator's battlefield form still parses to the
@@ -7008,6 +7006,8 @@ mod tests {
         assert!(leg.is_self_library_position_cost());
     }
 
+    /// Only the chosen-opponent gain shape is a recipient cost. The positive
+    /// case is the reach-guard for every negative in this test.
     #[test]
     fn player_recipient_cost_recognizes_only_chosen_opponent_gain() {
         let cost = parse_oracle_cost("have an opponent gain 3 life");

@@ -36,10 +36,7 @@ use engine::game::rehydrate_game_from_card_db;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{
-    AbilityBlockEntry, AbilityBlockKind, AbilityCost, AbilityDefinition, AbilityKind, Effect,
-    EffectScope, QuantityExpr, TapStateChange, TargetFilter,
-};
+use engine::types::ability::{AbilityBlockEntry, AbilityBlockKind, AbilityCost, AbilityKind};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -109,27 +106,9 @@ fn build(spec: BoardSpec) -> Option<Board> {
             .add_creature_from_oracle(P0, DANIELS_NAME, 3, 3, DANIELS)
             .id()
     });
-    let crackleburr = spec.with_crackleburr.then(|| {
-        scenario
-            .add_creature(P0, "Crackleburr", 2, 2)
-            .with_ability_definition(
-                AbilityDefinition::new(
-                    AbilityKind::Activated,
-                    Effect::Draw {
-                        count: QuantityExpr::Fixed { value: 1 },
-                        target: TargetFilter::Controller,
-                    },
-                )
-                .cost(AbilityCost::EffectCost {
-                    effect: Box::new(Effect::SetTapState {
-                        target: TargetFilter::Any,
-                        scope: EffectScope::Single,
-                        state: TapStateChange::Untap,
-                    }),
-                }),
-            )
-            .id()
-    });
+    let crackleburr = spec
+        .with_crackleburr
+        .then(|| scenario.add_real_card(P0, "Crackleburr", Zone::Battlefield, db));
     let mut runner = scenario.build();
     rehydrate_game_from_card_db(runner.state_mut(), db);
     {
@@ -341,8 +320,11 @@ fn navigator_short_on_mana_is_read_out_not_offered() {
         read_out(&map, nav)
     );
     let crackleburr = crackleburr.expect("control built");
+    // Crackleburr's {Q} ability (ability index 1), verbatim Oracle text:
+    // "{U/R}{U/R}, {Q}, Untap two tapped blue creatures you control: Return
+    // target creature to its owner's hand."
     assert!(
-        !read_out(&map, crackleburr).iter().any(|(i, _)| *i == 0),
+        !read_out(&map, crackleburr).iter().any(|(i, _)| *i == 1),
         "the structurally refused effect cost is not read out"
     );
 }

@@ -21875,8 +21875,9 @@ impl AbilityCost {
     /// **The structural arms are NOT CR 118.6 cases and this doc does not claim
     /// they are.** CR 118.6 is about *objects with no mana cost* — a property of
     /// the card. `Unimplemented`, an unexpanded `PerCounter`, and an `EffectCost`
-    /// shape outside `supports_effect_cost_payment` are limits of **this engine's
-    /// payment authority**, which CR 118.6 says nothing about. What IS borrowed
+    /// shape outside both `supports_effect_cost_payment` and
+    /// `is_self_library_position_cost` are limits of **this engine's payment
+    /// authority**, which CR 118.6 says nothing about. What IS borrowed
     /// from CR 118.6 is only the *distinction it names* — never-payable versus a
     /// shortfall right now — and that distinction is why the variant must not be
     /// called `UnpayableCost`. The distinction is the citation's whole job here.
@@ -52687,6 +52688,11 @@ mod tests {
     /// exactly the source-to-a-fixed-library-position effect cost (Timestream
     /// Navigator's "Put this creature on the bottom of its owner's library"),
     /// and the read-out verdict follows it through a `Composite`.
+    /// No printed card exhibits the `Top`, `NthFromTop`, literal-`BeneathTop`,
+    /// two-card, non-self, random-slot or dynamic-depth shapes (the MTGJSON
+    /// class census is Timestream Navigator and Daniels, Temporal Agent, both
+    /// `Bottom`); they pin the predicate's exhaustive position partition. The
+    /// nearest printed card is Timestream Navigator.
     #[test]
     fn self_library_position_cost_predicate_admits_only_fixed_self_moves() {
         fn leaf(target: TargetFilter, count: i32, position: LibraryPosition) -> AbilityCost {
