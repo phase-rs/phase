@@ -6132,7 +6132,9 @@ mod tests {
     fn a_signed_pump_resolves_to_its_actual_direction() {
         let buff = board_target_prompt_detailed(
             EffectKind::Pump,
-            TargetEffectDetail::Modification(PtDirection::Increase),
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Increase,
+            },
         );
         assert_eq!(buff["input"]["intent"], "buff");
         assert_eq!(
@@ -6142,7 +6144,9 @@ mod tests {
 
         let debuff = board_target_prompt_detailed(
             EffectKind::Pump,
-            TargetEffectDetail::Modification(PtDirection::Decrease),
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Decrease,
+            },
         );
         assert_eq!(debuff["input"]["intent"], "debuff");
         assert_eq!(debuff["input"]["hostile"], true);
