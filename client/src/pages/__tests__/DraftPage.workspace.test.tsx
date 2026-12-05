@@ -308,7 +308,7 @@ describe("DraftPage local deckbuilding wiring", () => {
     wasm.local_fifo_submit_deck.mockReturnValue(fifoView({ status: "Pairing" }));
     await act(async () => { await controller!.onSubmitDeck(); });
     expect(wasm.local_fifo_submit_deck).toHaveBeenCalledWith(
-      7, JSON.stringify(["Grizzly Bears", "Plains"]), "[]", expect.any(BigInt),
+      7, JSON.stringify(["Grizzly Bears", "Plains"]), "[]", expect.any(BigInt), null, '["c1",null]',
     );
   });
 

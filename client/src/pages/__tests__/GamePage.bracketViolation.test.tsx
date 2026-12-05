@@ -1530,6 +1530,35 @@ describe("GamePage — takeback is a transport capability", () => {
     expect(capturedGameMenuProps?.onRequestTakeback).toBeUndefined();
   });
 
+  it("withholds takeback and Concede once the game has ended", () => {
+    // After the game the menu stays reachable (View Board on the results), so
+    // it must not offer what the engine refuses at GameOver: a takeback
+    // (`game/takeback.rs`) or a concession: the game has ended (CR 104.1), so
+    // there is no game left to concede (CR 104.3a).
+    storeOverrides.adapter = new FakeWebSocketAdapter();
+    const gameState = gameStateFactory.withPlayers(0, 1).gameOver(0).build();
+    storeOverrides.gameState = gameState;
+    storeOverrides.waitingFor = gameState.waiting_for;
+
+    renderGamePage("/game/test-game-123?mode=ai");
+
+    // Reach guard: the same transport and mode offer takeback mid-game (the
+    // desktop-solo case above), so the undefined prop can only be the GameOver
+    // half of the gate.
+    expect(capturedGameMenuProps?.isOnlineMode).toBe(false);
+    expect(capturedGameMenuProps?.onRequestTakeback).toBeUndefined();
+    expect(capturedGameMenuProps?.gameOver).toBe(true);
+  });
+
+  it("offers Concede while the game is unfinished", () => {
+    // Paired positive for the case above: `gameOver` is not "always on".
+    storeOverrides.adapter = new FakeWebSocketAdapter();
+
+    renderGamePage("/game/test-game-123?mode=ai");
+
+    expect(capturedGameMenuProps?.gameOver).toBe(false);
+  });
+
   it("keeps offering takeback to online play", () => {
     storeOverrides.adapter = new FakeWebSocketAdapter();
 

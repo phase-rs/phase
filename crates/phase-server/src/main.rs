@@ -910,8 +910,15 @@ fn build_state_update_message(
     let raw_state = source.state;
     let is_actor = server_core::is_acting(raw_state, player);
     let filtered = server_core::filter_state_for_player(raw_state, player);
-    let derived = derive_transport_views(raw_state, &filtered, Some(player));
-    let viewer_interaction = derive_viewer_interaction(raw_state, &filtered, player);
+    let mut derived = derive_transport_views(raw_state, &filtered, Some(player));
+    let mut viewer_interaction = derive_viewer_interaction(raw_state, &filtered, player);
+    // An intermediate snapshot carries no decision, so it must not offer a pass
+    // the viewer cannot submit or recommend one.
+    if source.decision.is_none() {
+        derived.pass_destination = None;
+        derived.pass_submission = None;
+        viewer_interaction.auto_pass_recommended = false;
+    }
     let legal_actions = source
         .decision
         .as_ref()
@@ -10201,6 +10208,7 @@ mod fifo_scheduler_tests {
                     main_deck: vec!["Plains".into(); 40],
                     commanders: Vec::new(),
                     companion: None,
+                    main_printings: None,
                     printings: Vec::new(),
                 },
             );
@@ -16532,6 +16540,25 @@ mod state_transport_derived_tests {
             assert_printing(&wire["data"]["state"]["objects"][&key]);
         }
 
+        // An intermediate frame has the same board and holder as the playable
+        // frame, but intentionally carries no decision inputs.
+        let mut intermediate =
+            game_executor::StateUpdateSource::from_result(&result, session.state_revision);
+        intermediate.decision = None;
+        let ServerMessage::StateUpdate {
+            derived,
+            viewer_interaction,
+            auto_pass_recommended,
+            legal_actions,
+            ..
+        } = build_state_update_message(&intermediate, &full_key, host, Vec::new(), &[])
+        else {
+            panic!("expected an intermediate land-play frame")
+        };
+        assert!(derived.pass_destination.is_none());
+        assert!(derived.pass_submission.is_none());
+        assert!(!auto_pass_recommended && !viewer_interaction.auto_pass_recommended);
+        assert!(legal_actions.is_empty());
         let disconnected_at = Instant::now();
         session.mark_disconnected_at(guest, disconnected_at);
         shared
@@ -16591,7 +16618,14 @@ mod state_transport_derived_tests {
         )
     }
 
-    fn state_update_action_fields(result: &ActionResult, viewer: PlayerId) -> (usize, bool) {
+    fn state_update_action_fields(
+        result: &ActionResult,
+        viewer: PlayerId,
+    ) -> (
+        usize,
+        bool,
+        Option<engine::game::derived_views::PassDestination>,
+    ) {
         let full_key = server_core::FullSessionKey {
             game_code: "ABC123".to_string(),
             generation: 1,
@@ -16608,8 +16642,13 @@ mod state_transport_derived_tests {
             ServerMessage::StateUpdate {
                 legal_actions,
                 auto_pass_recommended,
+                derived,
                 ..
-            } => (legal_actions.len(), auto_pass_recommended),
+            } => (
+                legal_actions.len(),
+                auto_pass_recommended,
+                derived.pass_destination,
+            ),
             other => panic!("expected StateUpdate, got {other:?}"),
         }
     }
@@ -17056,8 +17095,15 @@ mod state_transport_derived_tests {
         let controller = PlayerId(1);
         let result = low_use_window_priority_result(controlled, Some(controller));
 
-        assert_eq!(state_update_action_fields(&result, controller), (2, true));
-        assert_eq!(state_update_action_fields(&result, controlled), (0, false));
+        use engine::game::derived_views::PassDestination;
+        assert_eq!(
+            state_update_action_fields(&result, controller),
+            (2, true, Some(PassDestination::NextTurn))
+        );
+        assert_eq!(
+            state_update_action_fields(&result, controlled),
+            (0, false, None)
+        );
     }
 
     #[test]
@@ -17066,8 +17112,15 @@ mod state_transport_derived_tests {
         let nonactor = PlayerId(1);
         let result = low_use_window_priority_result(actor, None);
 
-        assert_eq!(state_update_action_fields(&result, actor), (2, true));
-        assert_eq!(state_update_action_fields(&result, nonactor), (0, false));
+        use engine::game::derived_views::PassDestination;
+        assert_eq!(
+            state_update_action_fields(&result, actor),
+            (2, true, Some(PassDestination::NextTurn))
+        );
+        assert_eq!(
+            state_update_action_fields(&result, nonactor),
+            (0, false, None)
+        );
     }
 
     #[test]
@@ -22684,6 +22737,7 @@ mod issue_4548_full_create_tests {
                 collector_number: i.to_string(),
                 rarity: Rarity::Common,
                 weight: 1,
+                foil_finish: None,
                 colors: Vec::new(),
                 cmc: 1,
                 type_line: "Creature".into(),
@@ -26505,7 +26559,7 @@ mod game_submission_tests {
                 request_id: draft_request_id(111),
             };
 
-            let previous = PROTOCOL_VERSION - 1;
+            let previous = PROTOCOL_VERSION.saturating_sub(1);
             let (mut outdated, _) = tokio_tungstenite::connect_async(&url).await.expect("connect");
             assert!(matches!(
                 recv_server_message(&mut outdated).await,
@@ -26534,12 +26588,32 @@ mod game_submission_tests {
             );
             assert!(app.draft_sessions.lock().await.sessions.is_empty());
 
-            let mut current = connect_and_hello(url).await;
+            let mut current = connect_and_hello(url.clone()).await;
             send_test_message(&mut current, &create, false).await;
-            assert!(matches!(
-                accepted_result(next_draft_result(&mut current).await, 111),
-                DraftCommandResult::Created { .. }
-            ));
+            let DraftCommandResult::Created { draft_code, .. } =
+                accepted_result(next_draft_result(&mut current).await, 111)
+            else {
+                panic!("a current peer must create the draft");
+            };
+            let mut guest = connect_and_hello(url).await;
+            send_test_message(
+                &mut guest,
+                &ClientMessage::JoinDraftWithPassword {
+                    draft_code,
+                    display_name: "Guest".into(),
+                    password: None,
+                    request_id: draft_request_id(112),
+                },
+                false,
+            )
+            .await;
+            let DraftCommandResult::Joined { seat_index, view, .. } =
+                accepted_result(next_draft_result(&mut guest).await, 112)
+            else {
+                panic!("a current peer must receive its first draft view");
+            };
+            assert_eq!(seat_index, 1);
+            assert_eq!(view.status, draft_core::types::DraftStatus::Lobby);
             assert_eq!(app.draft_sessions.lock().await.sessions.len(), 1);
         })
         .await;
@@ -28442,6 +28516,7 @@ mod handshake_tests {
                 main_deck: vec![],
                 commanders: vec![],
                 companion: None,
+                copy_selection: None,
                 printings: vec![],
             },
             draft_core::types::DraftAction::ReportMatchResult {

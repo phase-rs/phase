@@ -32,9 +32,9 @@ use crate::parser::oracle_ir::context::{
     bind_controller_phrase, BareCardAggregateBinding, BlockItSubject, PlayerAntecedents,
 };
 use crate::parser::oracle_target::{
-    parse_counter_suffix, parse_shared_quality, parse_shared_quality_clause,
-    parse_target_with_syntax, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
-    TargetSyntax,
+    parse_counter_suffix, parse_opponents_possessive, parse_shared_quality,
+    parse_shared_quality_clause, parse_target_with_syntax, parse_type_phrase_folding,
+    parse_type_phrase_folding_with_ctx, parse_zone_in_or_from, TargetSyntax,
 };
 use crate::parser::oracle_util::parse_subtype;
 use crate::types::ability::AttackRelationReading;
@@ -3603,6 +3603,7 @@ fn is_admissible_zone_card_count_property(property: &FilterProp) -> bool {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -3804,6 +3805,23 @@ fn add_zone_card_count_property(
             ],
         },
     }
+}
+
+/// Keep the scoped zone-card grammar authoritative even when it declines a
+/// noun qualifier or leaves a trailing clause. A general object-count retry
+/// would otherwise bypass its admissibility and full-consumption checks.
+pub(crate) fn has_opponents_zone_card_count_scope(input: &str) -> bool {
+    scan_at_word_boundaries(input, |word| {
+        (
+            terminated(parse_card_word, tag(" ")),
+            parse_zone_in_or_from,
+            nom::combinator::verify(parse_scoped_zone_ref, |(_, scope)| {
+                *scope == CountScope::Opponents
+            }),
+        )
+            .parse(word)
+    })
+    .is_some()
 }
 
 fn parse_zone_card_count(input: &str) -> OracleResult<'_, QuantityRef> {
@@ -4989,7 +5007,7 @@ fn parse_scoped_zone_ref(input: &str) -> OracleResult<'_, (ZoneRef, CountScope)>
         }),
         map(
             preceded(
-                alt((tag("your opponents' "), tag("opponents' "))),
+                (opt(tag("your ")), parse_opponents_possessive),
                 parse_zone_ref_plural,
             ),
             |zone| (zone, CountScope::Opponents),

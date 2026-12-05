@@ -1275,7 +1275,11 @@
       "backToDraft": "Torna al Draft",
       "continueRun": "Continua la run",
       "backToLobby": "Torna alla lobby",
-      "rematch": "Rivincita"
+      "rematch": "Rivincita",
+      "viewBoard": "Vedi il campo",
+      "showResults": "Mostra i risultati",
+      "reviewBanner": "Partita finita: revisione del campo",
+      "finalBoardUnavailable": "Campo finale non disponibile"
     },
     "abilityChoice": {
       "subtitleSneak": "Scegli quale attaccante restituire (costo di Sneak)",
@@ -1417,7 +1421,8 @@
     "toasts": {
       "connectionFailed": "Connessione fallita. Riprova o cambia server nelle Impostazioni.",
       "eliminatedSpectating": "Sei stato eliminato. Ora sei in modalità spettatore.",
-      "retainedTerminalUnreadable": "Impossibile leggere la consegna conservata del risultato finale"
+      "retainedTerminalUnreadable": "Impossibile leggere la consegna conservata del risultato finale",
+      "localSaveFailed": "Impossibile salvare la partita in corso."
     },
     "resumeReset": {
       "appUpdated": "L'app è stata aggiornata e la tua partita salvata è incompatibile con la nuova versione.",
@@ -2591,6 +2596,7 @@
     "cost": {
       "card": "carta",
       "cards": "carte",
+      "countAnyNumber": "un numero qualsiasi di",
       "filteredCard": "carta {{types}}",
       "filteredCards": "carte {{types}}",
       "nonType": "non {{type}}",
@@ -2769,7 +2775,8 @@
   "advance": {
     "resolve": "Risolvi",
     "passPriority": "Passa priorità",
-    "toPhase": "A {{phase}}"
+    "toPhase": "A {{phase}}",
+    "toNextTurn": "Al turno successivo"
   },
   "outsideGame": {
     "fromExile": "Dall'esilio",
@@ -2903,6 +2910,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Questo punto di ripristino non appartiene alla partita in corso.",
     "aiDecisionVisibility": "Mostra decisioni IA",
     "aiDecisionUnavailable": "La diagnostica delle decisioni IA non è disponibile per questa partita."
   },

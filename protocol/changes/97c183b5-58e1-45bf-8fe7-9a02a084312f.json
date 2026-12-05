@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "draft",
+    "full"
+  ],
+  "reason": "Draft and Sealed card instances carry the exact opened printing and its finish in draft views and pools, and solo deck submission can name the selected physical copies. Older full peers and P2P draft peers refuse the new version at the existing handshake."
+}

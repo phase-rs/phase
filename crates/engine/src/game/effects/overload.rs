@@ -241,6 +241,7 @@ fn transform_effect_in_place(effect: &mut Effect) {
             library_position: None,
             library_shuffle,
             random_order: false,
+            host_restriction: None,
         },
         // Effects without an all-matching counterpart (e.g. `Counter` for
         // Counterflux) are preserved as-is. No overload corpus card has a

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 
+import type { EngineAdapter } from "../../adapter/types";
 import { ACTIVE_DECK_KEY, ACTIVE_GAME_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { detectAndParseDeck } from "../../services/deckParser";
 import { useGameStore } from "../../stores/gameStore";
@@ -18,7 +19,7 @@ const gandalf = "Gandalf the Grey";
 const gandalfOracle = "dfd12e3c-2b2a-4461-a08d-09d4e6c4626e";
 const adapter = vi.hoisted(() => ({
   initialize: vi.fn(async () => undefined),
-  initializeGame: vi.fn(async () => ({})),
+  initializeGame: vi.fn(async (..._args: Parameters<EngineAdapter["initializeGame"]>) => ({})),
   getSnapshot: vi.fn(() => new Promise(() => {})),
   warmCardDatabase: vi.fn(async () => undefined),
   getCardFaceData: vi.fn(),
@@ -175,11 +176,13 @@ it.each([
   expect(adapter.initialize).toHaveBeenCalled();
   expect(adapter.initializeGame).toHaveBeenCalledWith(
     expect.objectContaining({ player: expect.objectContaining({ commander: [card] }) }),
-    expect.objectContaining({ format: "Commander" }), expect.anything(), expect.anything(), undefined,
+    expect.objectContaining({ format: "Commander" }), expect.anything(), expect.anything(), undefined, expect.any(Function),
   );
-  const [payload] = adapter.initializeGame.mock.calls[0] as unknown as [{
+  const [deckData, , , , , admit] = adapter.initializeGame.mock.calls[0];
+  expect(admit?.()).toBe(true);
+  const payload = deckData as {
     player: { printings: unknown[] };
-  }];
+  };
   expect(payload.player.printings).toEqual([{
     section: "commander", name: card, count: 1,
     printing: { set_code: set, collector_number: collector, finish: { foil: "standard" } },

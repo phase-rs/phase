@@ -7794,6 +7794,12 @@ pub enum FilterProp {
     /// (land play) or cast (spell), excluding tokens put directly onto the
     /// battlefield without a prior zone.
     WasPlayed,
+    /// CR 601.2a: Matches a spell whose cast began in `zone`. Unlike
+    /// `InZone`, this reads the object's cast-origin stamp while the spell is
+    /// on the stack; a spell's current zone is `Stack` after it is proposed.
+    CastFromZone {
+        zone: Zone,
+    },
     /// CR 601.2i + CR 707.10: the candidate was cast by the scoped player
     /// in the current turn's journal; an uncast spell copy does not qualify.
     CastThisTurn {
@@ -8559,6 +8565,7 @@ impl FilterProp {
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::Blocking
@@ -8696,6 +8703,14 @@ impl TypedFilter {
             type_filters: vec![card_type],
             ..Self::default()
         }
+    }
+    /// CR 115.4: Permanent targets of "any target" are creatures, planeswalkers, and battles.
+    pub fn any_target_permanent() -> Self {
+        Self::new(TypeFilter::AnyOf(vec![
+            TypeFilter::Creature,
+            TypeFilter::Planeswalker,
+            TypeFilter::Battle,
+        ]))
     }
     pub fn creature() -> Self {
         Self::new(TypeFilter::Creature)
@@ -9820,6 +9835,7 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -10077,6 +10093,7 @@ pub fn filter_prop_contains(prop: &FilterProp, leaf: &dyn Fn(&TargetFilter) -> b
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -10382,6 +10399,7 @@ pub fn filter_prop_grammar_any(
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::Blocking
@@ -11051,6 +11069,7 @@ pub fn rewrite_filter_prop<C>(
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -13661,6 +13680,7 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
@@ -20385,6 +20405,75 @@ pub const REMOVE_COUNTER_COST_ALL: u32 = u32::MAX - 1;
 pub const REMOVE_COUNTER_COST_ANY_NUMBER: u32 = u32::MAX - 2;
 /// Sentinel for literal `X` in exile costs that use the compact numeric count.
 pub const EXILE_COST_X: u32 = u32::MAX;
+/// Sentinel for "any number of" in exile costs that use the compact numeric
+/// count. CR 601.2b + CR 602.2b: the count is chosen while the spell is cast
+/// or the ability activated, like literal `X`, but is distinct from it for
+/// parser/data clarity (mirrors [`REMOVE_COUNTER_COST_ANY_NUMBER`]).
+pub const EXILE_COST_ANY_NUMBER: u32 = u32::MAX - 1;
+
+/// Serde adapter for `AbilityCost::Exile.count`.
+///
+/// CR 107.1c: "any number" admits zero. CR 601.2b: the count is announced
+/// while the spell is cast or the ability activated.
+///
+/// The engine is the authority on what the count means; the wire carries
+/// engine-interpreted tags so display layers never compare against the
+/// compact numeric sentinels: [`EXILE_COST_X`] serializes as `"X"`,
+/// [`EXILE_COST_ANY_NUMBER`] as `"any-number"`, every other count as its
+/// number. Deserialization accepts the two tags plus any number (legacy
+/// `card-data.json` still carries the raw sentinels), via either integer
+/// dispatch (`u64`/`i64`) — serde-wasm-bindgen routes safe JS integers
+/// through `visit_i64`; anything else is a hard error.
+pub mod exile_cost_count {
+    use serde::de::{self, Visitor};
+    use serde::{Deserializer, Serializer};
+
+    use super::{EXILE_COST_ANY_NUMBER, EXILE_COST_X};
+
+    pub fn serialize<S: Serializer>(count: &u32, serializer: S) -> Result<S::Ok, S::Error> {
+        if *count == EXILE_COST_X {
+            serializer.serialize_str("X")
+        } else if *count == EXILE_COST_ANY_NUMBER {
+            serializer.serialize_str("any-number")
+        } else {
+            serializer.serialize_u32(*count)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+        deserializer.deserialize_any(CountVisitor)
+    }
+
+    struct CountVisitor;
+
+    impl<'de> Visitor<'de> for CountVisitor {
+        type Value = u32;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("an exile-cost count: a number, \"X\", or \"any-number\"")
+        }
+
+        fn visit_u64<E: de::Error>(self, value: u64) -> Result<u32, E> {
+            u32::try_from(value).map_err(|_| {
+                de::Error::custom(format!("exile-cost count {value} exceeds u32::MAX"))
+            })
+        }
+
+        fn visit_i64<E: de::Error>(self, value: i64) -> Result<u32, E> {
+            u32::try_from(value).map_err(|_| {
+                de::Error::custom(format!("exile-cost count {value} exceeds u32 range"))
+            })
+        }
+
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<u32, E> {
+            match value {
+                "X" => Ok(EXILE_COST_X),
+                "any-number" => Ok(EXILE_COST_ANY_NUMBER),
+                _ => Err(de::Error::unknown_variant(value, &["X", "any-number"])),
+            }
+        }
+    }
+}
 
 pub fn is_chosen_remove_counter_cost_count(count: u32) -> bool {
     matches!(
@@ -21046,6 +21135,7 @@ pub enum AbilityCost {
         self_scope: DiscardSelfScope,
     },
     Exile {
+        #[serde(with = "exile_cost_count")]
         count: u32,
         #[serde(default)]
         zone: Option<Zone>,
@@ -25371,6 +25461,13 @@ pub enum Effect {
         /// CR 401.4's default rule. Independent of `library_position`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         random_order: bool,
+        /// CR 303.4f + CR 109.2: narrows what an Aura this instruction puts
+        /// onto the battlefield may be attached to — only permanents matching
+        /// the filter, never players or cards in other zones (Retether's
+        /// "Only creatures can be enchanted this way."). `None` = the Aura's
+        /// enchant ability alone decides.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_restriction: Option<TargetFilter>,
     },
     /// CR 701.20e + CR 608.2c: Look at top N cards (shown only to the looking player),
     /// select some to keep per the effect's instructions, rest go elsewhere.
@@ -31154,6 +31251,7 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -31411,6 +31509,7 @@ fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -44659,7 +44758,7 @@ pub enum DieResultFilter {
     AtLeast(u8),
 }
 
-/// CR 603.2c: How a received-damage trigger counts occurrences.
+/// CR 603.2c: How a damage trigger groups recipient occurrences.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DamageReceivedGrouping {
     /// CR 603.2c: Each matching damage record is a separate occurrence.
@@ -44799,8 +44898,10 @@ pub struct TriggerDefinition {
     /// `DamageReceived` uses `damage_received_grouping` instead.
     #[serde(default)]
     pub batched: bool,
-    /// CR 603.2c: Occurrence grouping for `DamageReceived`. Omission defaults to
-    /// `PerEvent`; deserialization first migrates any legacy `batched: true`.
+    /// CR 603.2c: Recipient grouping for passive and batched active damage triggers.
+    /// Omission defaults to `PerEvent`; deserialization first migrates legacy
+    /// passive `batched: true`. Active triggers with no explicit grouping
+    /// retain the legacy interpretation of their recipient filter.
     #[serde(
         skip_deserializing,
         skip_serializing_if = "DamageReceivedGrouping::is_per_event"
@@ -48442,6 +48543,178 @@ mod tests {
     use super::*;
     use crate::types::mana::ZoneSpendPolarity;
     use crate::types::zones::Zone;
+
+    /// F1-T4: the exile-cost count wire contract — sentinels serialize as
+    /// engine-interpreted tags, fixed counts stay numeric.
+    #[test]
+    fn exile_cost_count_serializes_sentinels_as_tags() {
+        let any_number = AbilityCost::Exile {
+            count: EXILE_COST_ANY_NUMBER,
+            zone: Some(Zone::Hand),
+            filter: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&any_number).unwrap()["count"],
+            serde_json::json!("any-number")
+        );
+        let x = AbilityCost::Exile {
+            count: EXILE_COST_X,
+            zone: Some(Zone::Graveyard),
+            filter: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&x).unwrap()["count"],
+            serde_json::json!("X")
+        );
+        let fixed = AbilityCost::Exile {
+            count: 2,
+            zone: Some(Zone::Hand),
+            filter: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&fixed).unwrap()["count"],
+            serde_json::json!(2)
+        );
+    }
+
+    /// F1-T4: deserialization accepts the two tags plus any number (legacy
+    /// `card-data.json` still carries the raw sentinels).
+    #[test]
+    fn exile_cost_count_deserializes_tags_and_legacy_numerals() {
+        for (wire, expected) in [
+            (serde_json::json!("any-number"), EXILE_COST_ANY_NUMBER),
+            (serde_json::json!("X"), EXILE_COST_X),
+            (serde_json::json!(2), 2),
+            // Legacy card-data.json carries the raw sentinels.
+            (serde_json::json!(4294967294u32), EXILE_COST_ANY_NUMBER),
+            (serde_json::json!(4294967295u32), EXILE_COST_X),
+        ] {
+            let cost: AbilityCost = serde_json::from_value(serde_json::json!({
+                "type": "Exile",
+                "count": wire,
+                "zone": "Graveyard",
+                "filter": null,
+            }))
+            .unwrap();
+            assert!(
+                matches!(cost, AbilityCost::Exile { count, .. } if count == expected),
+                "wire {wire} must decode to {expected}, got {cost:?}"
+            );
+        }
+    }
+
+    /// F1-T4: verbatim Harvest Pyre `additional_cost` fragment from
+    /// card-data.json (B2 reach-guard pairing: the client feeds this
+    /// record's post-serde projection to `formatQuantity`).
+    #[test]
+    fn exile_cost_count_round_trips_verbatim_harvest_pyre_export() {
+        let legacy: AdditionalCost = serde_json::from_value(serde_json::json!({
+            "type": "Required",
+            "data": {
+                "type": "Exile",
+                "count": 4294967295u32,
+                "zone": "Graveyard",
+                "filter": null,
+            },
+        }))
+        .unwrap();
+        assert!(
+            matches!(
+                &legacy,
+                AdditionalCost::Required(AbilityCost::Exile { count, .. })
+                    if *count == EXILE_COST_X
+            ),
+            "legacy numeral must decode to EXILE_COST_X, got {legacy:?}"
+        );
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap()["data"]["count"],
+            serde_json::json!("X")
+        );
+    }
+
+    /// F1-T4 hostile: unknown strings and non-integer JSON are hard
+    /// errors, never a silent zero or a defaulted count.
+    #[test]
+    fn exile_cost_count_rejects_unknown_strings_and_non_integers() {
+        for wire in [
+            serde_json::json!("lots"),
+            serde_json::json!(""),
+            serde_json::json!(-1),
+            serde_json::json!(2.5),
+            serde_json::json!(4294967296u64),
+            serde_json::json!(null),
+            serde_json::json!(true),
+        ] {
+            let result: Result<AbilityCost, _> = serde_json::from_value(serde_json::json!({
+                "type": "Exile",
+                "count": wire,
+                "zone": "Graveyard",
+                "filter": null,
+            }));
+            assert!(
+                result.is_err(),
+                "wire {wire} must be a hard error, got {result:?}"
+            );
+        }
+    }
+
+    /// R2-F1 (PR #11352): the locked serde-wasm-bindgen 0.6.5
+    /// `deserialize_any` dispatches safe JS integers to `visit_i64` and
+    /// strings to `visit_string` — the exact arms a fixed-count exile cost
+    /// crosses on `GameEvent::AbilityActivated` through
+    /// `get_viewer_transition_snapshot_js`. The stub below models those two
+    /// arms so the production dispatch executes natively.
+    #[test]
+    fn exile_cost_count_accepts_wasm_integer_dispatch() {
+        use serde::de::{self, Visitor};
+        use serde::Deserializer;
+
+        enum WasmValue {
+            I64(i64),
+            Str(&'static str),
+        }
+
+        struct WasmStub(WasmValue);
+
+        impl<'de> Deserializer<'de> for WasmStub {
+            type Error = de::value::Error;
+
+            fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                match self.0 {
+                    WasmValue::I64(n) => visitor.visit_i64(n),
+                    WasmValue::Str(s) => visitor.visit_string(s.to_owned()),
+                }
+            }
+
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map struct enum identifier ignored_any
+            }
+        }
+
+        // Positive reach-guards: Psychatog's fixed count 2, CR 107.1c's
+        // admitted zero, and the two tags via the WASM string arm (locks
+        // `visit_string` → `visit_str` forwarding).
+        for (wire, expected) in [
+            (WasmValue::I64(2), 2),
+            (WasmValue::I64(0), 0),
+            (WasmValue::Str("X"), EXILE_COST_X),
+            (WasmValue::Str("any-number"), EXILE_COST_ANY_NUMBER),
+        ] {
+            let decoded = exile_cost_count::deserialize(WasmStub(wire)).unwrap();
+            assert_eq!(decoded, expected);
+        }
+
+        // Hostile: negatives and overflows stay rejected.
+        for hostile in [
+            WasmValue::I64(-1),
+            WasmValue::I64(i64::from(u32::MAX) + 1),
+            WasmValue::I64(i64::MAX),
+        ] {
+            assert!(exile_cost_count::deserialize(WasmStub(hostile)).is_err());
+        }
+    }
 
     #[test]
     fn delayed_creation_summary_preserves_wire_defaults_and_concrete_sets() {
@@ -57029,6 +57302,7 @@ mod static_condition_traversal_tests {
             library_position: None,
             library_shuffle: LibraryShuffleMode::PerObject,
             random_order: false,
+            host_restriction: None,
         })
         .expect("default mode serializes");
         assert!(
@@ -57050,6 +57324,7 @@ mod static_condition_traversal_tests {
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
             random_order: false,
+            host_restriction: None,
         };
         let terminal_json = serde_json::to_value(&terminal).expect("terminal mode serializes");
         assert_eq!(

@@ -313,10 +313,11 @@ export function local_fifo_set_llm_drafting(owner: number, drafting_json: string
  * `main_deck_json`: JSON array of card name strings. `commanders_json`: JSON
  * array of the card names designated as commander(s), `[]` for a Quick
  * draft. Both are parsed before the session is touched. `companion`: the
- * optional bare card name (not JSON) designated as companion (CR 702.139a),
- * as [`submit_deck`] takes it. Returns seat 0's view.
+ * optional bare card name (not JSON) designated as companion (CR 702.139a).
+ * `copy_selection_json` has the same ordered slot format as [`submit_deck`].
+ * Returns seat 0's view.
  */
-export function local_fifo_submit_deck(owner: number, main_deck_json: string, commanders_json: string, now_ms: bigint, companion?: string | null): any;
+export function local_fifo_submit_deck(owner: number, main_deck_json: string, commanders_json: string, now_ms: bigint, companion?: string | null, copy_selection_json?: string | null): any;
 
 /**
  * Auto-suggest a playable Limited deck from the local human's pool, as
@@ -455,9 +456,11 @@ export function submitPickWithLlmBotPicks(card_instance_id: string, responses_js
  * non-Commander kind.
  * `companion`: the optional bare card name (not JSON) this seat designates as
  * its companion (CR 702.139a).
+ * `copy_selection_json`: optional ordered array of card instance IDs or null
+ * for virtual addable copies, with one slot per main-deck name.
  * The deck is validated against the pool via LimitedDeckValidator.
  */
-export function submit_deck(main_deck_json: string, commanders_json: string, companion?: string | null): any;
+export function submit_deck(main_deck_json: string, commanders_json: string, companion?: string | null, copy_selection_json?: string | null): any;
 
 /**
  * Submit a deck for any seat.
@@ -567,7 +570,7 @@ export interface InitOutput {
     readonly local_fifo_resolve_llm_pick: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly local_fifo_select: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly local_fifo_set_llm_drafting: (a: number, b: number, c: number, d: bigint) => [number, number, number];
-    readonly local_fifo_submit_deck: (a: number, b: number, c: number, d: number, e: number, f: bigint, g: number, h: number) => [number, number, number];
+    readonly local_fifo_submit_deck: (a: number, b: number, c: number, d: number, e: number, f: bigint, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly local_fifo_suggest_deck: (a: number) => [number, number, number];
     readonly local_fifo_suggest_lands: (a: number, b: number, c: number) => [number, number, number];
     readonly local_fifo_view: (a: number) => [number, number, number];
@@ -580,7 +583,7 @@ export interface InitOutput {
     readonly start_quick_draft: (a: number, b: number, c: number, d: number, e: number, f: number, g: bigint) => [number, number, number];
     readonly start_sealed_draft: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly submitPickWithLlmBotPicks: (a: number, b: number, c: number, d: number) => [number, number, number];
-    readonly submit_deck: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
+    readonly submit_deck: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly submit_deck_for_seat: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
     readonly submit_pick: (a: number, b: number) => [number, number, number];
     readonly submit_pick_for_seat: (a: number, b: number, c: number) => [number, number, number];

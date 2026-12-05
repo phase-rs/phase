@@ -36,6 +36,15 @@ const catalogMocks = vi.hoisted(() => ({
   candidates: [] as unknown[],
 }));
 
+// The engine's `FormatConfig::horde_seating` answer, stubbed per layout: the
+// anchor rule is pinned by the engine's own tests, so these tests check that
+// the tile renders exactly what the engine reports.
+const hordeSeatingQuery = vi.hoisted(() => vi.fn());
+vi.mock("../../../services/engineRuntime", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../services/engineRuntime")>(),
+  hordeSeatingForFormat: hordeSeatingQuery,
+}));
+
 vi.mock("../../../services/aiDeckCatalog", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../services/aiDeckCatalog")>(),
   useAiDeckCatalog: () => ({
@@ -96,6 +105,7 @@ function renderHostControlTile(playerSlots: PlayerSlot[]) {
 describe("HostControlTile", () => {
   beforeEach(() => {
     usePreferencesStore.setState({ artChain: [], artOverrides: {}, aiPoolSelection: emptyPoolSelection() });
+    hordeSeatingQuery.mockReset().mockResolvedValue(null);
     art.face.mockReset().mockImplementation(async (name: string) => ({ scryfall_oracle_id: name }));
     art.printings.mockReset().mockResolvedValue([
       { id: "a", set: "aaa", collector_number: "001", released_at: "2000-01-01", frame_effects: [], faces: [] },
@@ -942,6 +952,140 @@ describe("HostControlTile", () => {
 
       echoSeat(echo.islandForest);
       expect(selectedLabel(deckSelect("FI"))).toBe("IF");
+    });
+  });
+
+  describe("Horde AI-run warning", () => {
+    const WARNING =
+      "No AI seat is left for the Horde, so Start will fail. Replace a player with AI, or re-host with an extra seat kept as AI.";
+
+    function renderHordeTile(playerSlots: PlayerSlot[]) {
+      useMultiplayerStore.setState({
+        hostGameCode: "ABCD1",
+        hostingStatus: "waiting",
+        hostSession: {
+          formatConfig: FORMAT_DEFAULTS.Horde,
+          timerSeconds: null,
+          matchType: "Bo1",
+        },
+        playerSlots,
+        serverInfo: null,
+      });
+      render(
+        <MemoryRouter initialEntries={["/multiplayer"]}>
+          <HostControlTile />
+        </MemoryRouter>,
+      );
+    }
+
+    const host: PlayerSlot = { playerId: 0, name: "Host", kind: { type: "HostHuman" } };
+    const guest: PlayerSlot = { playerId: 1, name: "Guest", kind: { type: "JoinedHuman" } };
+    const hordeAi: PlayerSlot = {
+      playerId: 2,
+      name: "AI",
+      kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } },
+    };
+
+    const seating = (anchor: number | null, designated_seats: number[]) => ({
+      roster_size: 1,
+      min_players: 2,
+      reserved_seats: [1],
+      anchor,
+      designated_seats,
+    });
+
+    it("warns when the engine finds no AI run for the roster", async () => {
+      hordeSeatingQuery.mockResolvedValue(seating(null, []));
+      renderHordeTile([host, guest]);
+      expect(await screen.findByText(WARNING)).toBeInTheDocument();
+      // The header format label is the only "Horde" text; no seat is badged.
+      expect(screen.getAllByText("Horde")).toHaveLength(1);
+      // The tile asks with the live layout: seat i is AI iff its slot is.
+      expect(hordeSeatingQuery).toHaveBeenCalledWith(
+        expect.objectContaining({ format: "Horde" }),
+        [false, false],
+      );
+    });
+
+    it("stays quiet when the engine anchors the Horde on an AI run", async () => {
+      hordeSeatingQuery.mockResolvedValue(seating(2, [2]));
+      renderHordeTile([host, guest, hordeAi]);
+      // Header format label plus the one Horde seat badge.
+      await waitFor(() => expect(screen.getAllByText("Horde")).toHaveLength(2));
+      expect(screen.queryByText(WARNING)).not.toBeInTheDocument();
+      expect(hordeSeatingQuery).toHaveBeenCalledWith(
+        expect.objectContaining({ format: "Horde" }),
+        [false, false, true],
+      );
+    });
+
+    it("stays quiet while the engine's answer is pending", () => {
+      hordeSeatingQuery.mockReturnValue(new Promise(() => {}));
+      renderHordeTile([host, guest]);
+      expect(screen.queryByText(WARNING)).not.toBeInTheDocument();
+    });
+
+    it("badges only the seats the engine designates, not AI survivors", async () => {
+      hordeSeatingQuery.mockResolvedValue(seating(1, [1]));
+      const hordeSeat: PlayerSlot = {
+        playerId: 1,
+        name: "HordeAI",
+        kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } },
+      };
+      const survivorSeat: PlayerSlot = {
+        playerId: 2,
+        name: "SurvivorAI",
+        kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } },
+      };
+      renderHordeTile([host, hordeSeat, survivorSeat]);
+
+      // The engine designates seat 1 as the Horde; seat 2 is an allied
+      // survivor. Scope by row: each seat name's parent row either carries
+      // the badge or does not.
+      await waitFor(() => expect(screen.getAllByText("Horde")).toHaveLength(2));
+      const hordeRow = screen.getByText("HordeAI").closest("div");
+      const survivorRow = screen.getByText("SurvivorAI").closest("div");
+      expect(hordeRow).not.toBeNull();
+      expect(survivorRow).not.toBeNull();
+      expect(within(hordeRow as HTMLElement).getByText("Horde")).toBeInTheDocument();
+      expect(within(survivorRow as HTMLElement).queryByText("Horde")).not.toBeInTheDocument();
+    });
+
+    it("keeps the Horde seat AI while an ally AI seat can still become human", async () => {
+      hordeSeatingQuery.mockResolvedValue(seating(1, [1]));
+      const ai = (playerId: number, name: string): PlayerSlot => ({
+        playerId,
+        name,
+        kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } },
+      });
+      renderHordeTile([host, ai(1, "HordeAI"), ai(2, "AllyAI")]);
+
+      // Both AI rows offer the conversion until the engine's answer lands;
+      // then only the ally seat does.
+      await waitFor(() => expect(screen.getAllByText("Horde")).toHaveLength(2));
+      expect(screen.getAllByRole("button", { name: "Human" })).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(1);
+    });
+
+    it("stays quiet outside Horde games", () => {
+      useMultiplayerStore.setState({
+        hostGameCode: "ABCD1",
+        hostingStatus: "waiting",
+        hostSession: {
+          formatConfig: FORMAT_DEFAULTS.Commander,
+          timerSeconds: null,
+          matchType: "Bo1",
+        },
+        playerSlots: [host, guest],
+        serverInfo: null,
+      });
+      render(
+        <MemoryRouter initialEntries={["/multiplayer"]}>
+          <HostControlTile />
+        </MemoryRouter>,
+      );
+      expect(screen.queryByText(WARNING)).not.toBeInTheDocument();
+      expect(screen.queryByText("Horde")).not.toBeInTheDocument();
     });
   });
 });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import type {
   DraftCardInstance,
@@ -13,6 +13,15 @@ import {
   type ResponsiveDraftLayout,
 } from "../workspace/workspacePreferences";
 import { WinstonPileTable } from "../WinstonPileTable";
+import type { OwnerImageFace } from "../../../hooks/useCardImage";
+import { usePreferencesStore } from "../../../stores/preferencesStore";
+
+const images = vi.hoisted(() => ({
+  faces: vi.fn<(name: string) => { src: string | null; isLoading: boolean; ownerFace?: OwnerImageFace }>(
+    () => ({ src: null, isLoading: false }),
+  ),
+  backs: vi.fn<() => { src: string | null }>(() => ({ src: null })),
+}));
 
 // The image ladder is not what this surface is about, and resolving it would
 // reach the Scryfall service. Same stub the pack-display tests use.
@@ -24,11 +33,11 @@ import { WinstonPileTable } from "../WinstonPileTable";
 // another export" into an undefined-is-not-a-function at a distance.
 vi.mock("../../../hooks/useCardImage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../hooks/useCardImage")>()),
-  useCardImage: () => ({ src: null, isLoading: false }),
+  useCardImage: images.faces,
   // The face-down stacks resolve the shared public card back through the same
   // hook. Stubbed to "no art yet" so the backs render their vector fallback
   // rather than reaching the image service.
-  useCardBackImage: () => ({ src: null, advanceFailedSource: undefined }),
+  useCardBackImage: images.backs,
 }));
 
 // `HoverCardPreview` is NOT mocked here, and that is what lets "renders no
@@ -1358,4 +1367,61 @@ describe("WinstonPileTable", () => {
 
     expect(document.querySelectorAll("[data-winston-pile-spread]")).toHaveLength(2);
   });
+});
+
+
+it("renders a revealed Winston foil while populated hidden piles request only the public back", async () => {
+  const printing = {
+    set_code: "DMR", collector_number: "388", finish: { foil: "retro" },
+    resolved_finish: { foil: "retro" },
+  } as const;
+  const crypt: DraftCardInstance = {
+    instance_id: "dmr-388-retro", name: "Tormod's Crypt", rarity: "uncommon", colors: [],
+    cmc: 0, type_line: "Artifact", set_code: printing.set_code, collector_number: printing.collector_number,
+    printing,
+  };
+  const src = "https://cards.scryfall.io/normal/front/a/2/a23814c0-f9da-49c4-bfff-69786a5d651b.jpg";
+  images.faces.mockClear();
+  images.backs.mockClear();
+  images.faces.mockImplementation((name) => name === crypt.name ? {
+    src, isLoading: false, ownerFace: {
+      generation: "crypt-front", oracleId: "1573f7f9-672c-421a-b1ac-3d0d8aea59ca",
+      printingId: "a23814c0-f9da-49c4-bfff-69786a5d651b", faceIndex: 0,
+      source: { kind: "remote", src }, printing,
+    },
+  } : { src: null, isLoading: false });
+  images.backs.mockReturnValue({ src: "/public-card-back.png" });
+  const decode = vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+  const previous = usePreferencesStore.getState().showFoilEffects;
+  usePreferencesStore.getState().setShowFoilEffects(true);
+  try {
+    const { container } = renderTable(activeTurn([
+      pile(0, 2, [crypt], null, null),
+      pile(1, 2, [], null, null),
+      pile(2, 0, [], null, null),
+    ], 0));
+    const face = screen.getByAltText(crypt.name);
+    expect(face).toHaveAttribute("src", src);
+    Object.defineProperties(face, {
+      currentSrc: { value: src }, complete: { value: true },
+      naturalWidth: { value: 488 }, naturalHeight: { value: 680 },
+    });
+    await act(async () => fireEvent.load(face));
+    expect(face.nextElementSibling).toHaveAttribute("data-card-foil", "retro");
+
+    const hidden = container.querySelector('[data-winston-pile="1"] [data-winston-pile-facedown]');
+    expect(hidden).toHaveAttribute("data-winston-pile-facedown-count", "2");
+    expect([...hidden!.querySelectorAll("img")].map((image) => image.getAttribute("src")))
+      .toEqual(["/public-card-back.png", "/public-card-back.png"]);
+    expect(hidden!.querySelector("[data-card-foil]")).toBeNull();
+    expect(hidden).not.toHaveTextContent(crypt.name);
+    expect(images.backs).toHaveBeenCalled();
+    expect(new Set(images.faces.mock.calls.map(([name]) => name))).toEqual(new Set([crypt.name]));
+  } finally {
+    cleanup();
+    images.faces.mockReset();
+    images.backs.mockReset();
+    decode.mockRestore();
+    usePreferencesStore.getState().setShowFoilEffects(previous);
+  }
 });
