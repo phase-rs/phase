@@ -1056,10 +1056,6 @@ async function runAction(
     playGameOverStinger(events);
     return outcome;
   }
-
-  const applied = decide({ status: "applied" });
-  playGameOverStinger(events);
-  return applied;
 }
 
 function playGameOverStinger(events: GameEvent[]): void {

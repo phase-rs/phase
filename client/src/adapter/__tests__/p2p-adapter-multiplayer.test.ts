@@ -7425,6 +7425,43 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       }
     });
 
+    it("recognises a notice at the delivered board's own revision as already covered", async () => {
+      const { adapter, conn } = await joinedGuest();
+      try {
+        const first = adapter.submitAction({ type: "PassPriority" }, 1);
+        const firstId = await lastRequestId(conn, "action");
+        await conn.simulateData(board(firstId, 9));
+        await first;
+        const second = adapter.submitAction({ type: "PassPriority" }, 1);
+        const secondId = await lastRequestId(conn, "action", firstId);
+        await conn.simulateData({ type: "state_withheld", revision: 9, completedRequestId: secondId });
+        await expect(second).resolves.toEqual({ events: [], log_entries: [] });
+      } finally {
+        adapter.dispose();
+      }
+    });
+
+    it("keeps a dropped older board withheld when only a notice, not a board, advanced the cached revision", async () => {
+      const { adapter, conn } = await joinedGuest();
+      try {
+        const first = adapter.submitAction({ type: "PassPriority" }, 1);
+        const firstId = await lastRequestId(conn, "action");
+        await conn.simulateData(board(firstId, 5));
+        await first;
+        const second = adapter.submitAction({ type: "PassPriority" }, 1);
+        const secondId = await lastRequestId(conn, "action", firstId);
+        await conn.simulateData({ type: "state_withheld", revision: 7, completedRequestId: secondId });
+        await second;
+        const third = adapter.submitAction({ type: "PassPriority" }, 1);
+        const thirdId = await lastRequestId(conn, "action", secondId);
+        // Revision 6 is below the cached notice, yet this guest holds only board 5.
+        await conn.simulateData(board(thirdId, 6));
+        await expect(third).resolves.toEqual({ events: [], log_entries: [], delivery: "withheld" });
+      } finally {
+        adapter.dispose();
+      }
+    });
+
     it("keeps a newer notice withheld after a board", async () => {
       const { adapter, conn } = await joinedGuest();
       try {

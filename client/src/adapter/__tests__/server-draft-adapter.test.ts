@@ -2279,6 +2279,7 @@ describe("ServerDraftAdapter game-command correlation", () => {
 
     it.each([
       { board: 8, notice: 6, withheld: false },
+      { board: 6, notice: 6, withheld: false },
       { board: 5, notice: 6, withheld: true },
     ])("answers a withheld notice at $notice as withheld=$withheld when the delivered board is at $board", async ({ board, notice, withheld }) => {
       const { seat, socket } = await seatInMatch(CORRELATED_HELLO);

@@ -3530,6 +3530,13 @@ describe("WebSocketAdapter", () => {
       expect(deliveries(events)).toEqual([{ revision: 6, reason: WITHHELD_REASON }]);
     });
 
+    it("answers a withheld notice at the delivered board's own revision as already shown", async () => {
+      deliverOwnershipStateUpdate(socket, "cached", 5);
+      const outcome = trackRejection(subject.submitAction({ type: "PassPriority" }, 0));
+      deliverWithheld(5, lastSubmissionCommandId(socket));
+      await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+    });
+
     it("settles a stale withheld notice's command without reporting the newer board withheld", async () => {
       deliverOwnershipStateUpdate(socket, "cached", 5);
       const events = vi.fn();

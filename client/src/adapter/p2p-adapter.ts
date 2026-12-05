@@ -6890,9 +6890,12 @@ export class P2PGuestAdapter implements EngineAdapter {
           && (msg.revision < this.cachedRevision
             || (msg.revision === this.cachedRevision && this.withheldState === null))
         ) {
+          // A dropped view only bookkeeps. It still answers a command whose board
+          // this guest was never handed, unless a delivered board already covers it.
+          const covered = this.deliveredRevision !== null && msg.revision <= this.deliveredRevision;
           this.settlePendingSubmission({
             kind: "resolve",
-            result: { events: [], log_entries: [] },
+            result: covered ? { events: [], log_entries: [] } : { events: [], log_entries: [], delivery: "withheld" },
           }, completedRequestId);
           // Report the newer revision held, with only this frame's completion.
           this.sendStateAck(completedRequestId);

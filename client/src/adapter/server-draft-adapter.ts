@@ -2175,7 +2175,7 @@ export class ServerDraftAdapter implements EngineAdapter {
             // A notice older than the board already delivered answers its command, and
             // that board shows the command: only a newer revision is withheld.
             const covered = this.cachedStateRevision !== null && typeof data.state_revision === "number"
-              && data.state_revision < this.cachedStateRevision;
+              && data.state_revision <= this.cachedStateRevision;
             pending.resolve(covered
               ? { events: [], log_entries: [] }
               : { events: [], log_entries: [], delivery: "withheld" });
