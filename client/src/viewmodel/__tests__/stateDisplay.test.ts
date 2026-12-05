@@ -185,7 +185,7 @@ describe("stateDisplay", () => {
   });
 
   it("treats a shared mulligan as both seats in amber", () => {
-    const state = display(MULLIGAN_BOTH, { canActLocal: false });
+    const state = display(MULLIGAN_BOTH, { canActLocal: true });
     expect(state.act).toBe("both");
     expect(state.light).toEqual({ side: "both", tone: "amber" });
     expect(state.status).toEqual({ kind: "mulligan", mine: true });
@@ -332,7 +332,7 @@ describe("stateDisplay", () => {
     expect(publishedPriorityActors(buildGameState(), PRIORITY_MINE)).toEqual([]);
 
     const shared = display(PRIORITY_MINE, {
-      canActLocal: false,
+      canActLocal: true,
       gameState: bindings,
     });
     expect(shared.actors).toEqual([0, 1]);
@@ -347,8 +347,8 @@ describe("stateDisplay", () => {
   it("routes a shared team's parked window to the teammate still owing it", () => {
     // CR 805.5a: after the representative passes, the engine publishes only
     // the unpassed teammate. The teammate's own client must own the light and
-    // the dock even though `waiting_for` still names seat 0 and the client is
-    // not the authorized actor (canActLocal false).
+    // the dock even though `waiting_for` still names seat 0; the engine's
+    // published authorization (canActLocal true) is what gives it the controls.
     const state = stateDisplayFor({
       gameState: buildGameState({
         turn_number: 4,
@@ -360,7 +360,7 @@ describe("stateDisplay", () => {
       }),
       waitingFor: PRIORITY_MINE,
       perspective: 1,
-      canActLocal: false,
+      canActLocal: true,
       autoPass: null,
       spectating: false,
     });
@@ -427,6 +427,7 @@ describe("stateDisplay", () => {
       data: { player: 0, valid_attacker_ids: [] },
     };
     const state = display(attackers, {
+      canActLocal: true,
       autoPass: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" },
     });
     expect(state.act).toBe("me");
@@ -466,7 +467,8 @@ describe("stateDisplay", () => {
       data: { epoch: 2, representative: 0 },
     }, { canActLocal: false });
     expect(consent.status).toEqual({ kind: "resolveAllConsent", mine: true });
-    expect(consent.dock).toEqual({ kind: "resolveAllConsent", mine: true });
+    // No answer was issued to this client, so the dock stays off.
+    expect(consent.dock).toEqual({ kind: "resolveAllConsent", mine: false });
 
     const contest = display({
       type: "PhysicalContest",

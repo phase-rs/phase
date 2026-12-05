@@ -147,12 +147,12 @@ describe("PriorityControl", () => {
     // One row: 32px tall segments grow 6px above and below. Two rows (narrow
     // screens) grow only outward, so the rows never take each other's taps.
     segments().forEach((segment, index) => {
-      expect(segment.className).toContain("sm:after:-inset-y-1.5");
+      expect(segment.className).toContain("@min-[14rem]:after:-inset-y-1.5");
       expect(segment.className).toContain(
-        index < 2 ? "max-sm:after:-top-3" : "max-sm:after:-bottom-3",
+        index < 2 ? "@max-[14rem]:after:-top-3" : "@max-[14rem]:after:-bottom-3",
       );
       expect(segment.className).toContain("min-h-8");
     });
-    expect(buttons[buttons.length - 1].className).toContain("after:-inset-2.5");
+    expect(buttons[buttons.length - 1].className).toContain("after:-inset-y-3");
   });
 });

@@ -521,6 +521,7 @@ export function stateDisplayFor({
   }
 
   let dock: DockDisplay = { kind: "none" };
+  const submits = !spectating && canActLocal;
   if (pending && waitingFor && !spectating) {
     if (
       autoKind !== "none"
@@ -535,26 +536,30 @@ export function stateDisplayFor({
     ) {
       dock = { kind: "autoPass", autoPass: autoKind };
     } else if (waitingFor.type === "Priority") {
-      // The dock offers controls to whoever may submit: on a shared-team window
-      // that includes a representative who passed and so is no longer narrated
-      // as deciding.
+      // The dock offers controls to whoever may submit (`canActLocal`), never
+      // to a seat only because it owes the decision: on a shared-team window a
+      // representative who passed still submits though it is no longer
+      // narrated as deciding, and an owner the engine authorized someone else
+      // for does not. `mine` keeps the narration (status and light).
       dock = {
         kind: "priority",
-        mine: mine || canActLocal,
+        mine: submits,
         stack: (gameState?.stack.length ?? 0) > 0,
       };
     } else if (waitingFor.type === "DeclareAttackers") {
-      dock = { kind: "attackers", mine };
+      dock = { kind: "attackers", mine: submits };
     } else if (waitingFor.type === "DeclareBlockers") {
-      dock = { kind: "blockers", mine };
+      dock = { kind: "blockers", mine: submits };
     } else if (
       waitingFor.type === "AssignCombatDamage"
       || waitingFor.type === "AssignBlockerDamage"
       || waitingFor.type === "DistributeAmong"
     ) {
-      dock = { kind: "assignDamage", mine };
+      dock = { kind: "assignDamage", mine: submits };
     } else if (waitingFor.type === "ResolveAllConsent") {
-      dock = { kind: "resolveAllConsent", mine };
+      // The consent answer is issued by the engine (`canActLocal`), and may go
+      // to a seat other than the named representative.
+      dock = { kind: "resolveAllConsent", mine: submits };
     } else if (
       waitingFor.type === "PhysicalContest"
       || waitingFor.type === "BetweenGamesSideboard"
@@ -563,7 +568,7 @@ export function stateDisplayFor({
     ) {
       dock = { kind: "none" };
     } else if (decision) {
-      dock = { kind: "decision", decision, mine };
+      dock = { kind: "decision", decision, mine: submits };
     }
   }
 
@@ -646,12 +651,12 @@ export interface TurnMarker {
  *
  * Derived from the engine-published `turnSeats`/`turnOwner` through
  * `stateDisplayFor`, never from raw `active_player`, so a Two-Headed Giant
- * team turn lights every teammate seat and nothing else. `turnIsTeammate`
- * makes a teammate's shared turn read as the team's ("yours"), while an
- * opposing active seat reads "theirs".
+ * team turn lights every teammate seat and nothing else. A viewer who sits
+ * in the owning team reads every seat of it as "yours", the representative
+ * included; an opposing active seat reads "theirs".
  */
 export function turnMarkerFor(
-  display: Pick<StateDisplay, "turn" | "turnSeats" | "turnIsTeammate" | "spectating">,
+  display: Pick<StateDisplay, "turn" | "turnSeats" | "spectating">,
   perspective: PlayerId,
   playerId: PlayerId,
 ): TurnMarker {
@@ -659,7 +664,10 @@ export function turnMarkerFor(
   const active = display.turn !== "beforeGame" && display.turnSeats.includes(playerId);
   if (!active) return { active: false, tag: null };
   if (display.spectating) return { active: true, tag: null };
-  const yours = playerId === perspective || display.turnIsTeammate;
+  // Every seat of the owning team is the viewer's own when the viewer sits in
+  // that team, the representative included; `turnIsTeammate` is false for the
+  // representative and would tag the rest of its team "theirs".
+  const yours = display.turnSeats.includes(perspective);
   return { active: true, tag: yours ? "yours" : "theirs" };
 }
 

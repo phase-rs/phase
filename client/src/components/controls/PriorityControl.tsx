@@ -18,6 +18,15 @@ function segmentClass(mode: PriorityPassingMode, selected: boolean): string {
     : "bg-indigo-900/70 text-white ring-1 ring-inset ring-indigo-300/45";
 }
 
+/** A 44px touch target without drawing anything larger: the button's own
+ *  pseudo-element carries the extra hit area. A lone row grows 6px above and
+ *  below; the two rows of a narrow control grow only outward, so neither row
+ *  takes the other's taps. Segments are already wider than 44px. */
+function segmentHitArea(index: number): string {
+  const narrow = index < 2 ? "@max-[14rem]:after:-top-3 @max-[14rem]:after:bottom-0" : "@max-[14rem]:after:-bottom-3 @max-[14rem]:after:top-0";
+  return `relative after:absolute after:content-[''] @min-[14rem]:after:-inset-y-1.5 after:inset-x-0 ${narrow}`;
+}
+
 /** Enter and Space belong to the focused segment: without this they would also
  *  reach the global shortcuts and pass priority or arm an auto-pass session. */
 function keepActivationKeys(event: KeyboardEvent<HTMLElement>): void {
@@ -74,22 +83,22 @@ export function PriorityControl({ className }: { className?: string } = {}) {
   return (
     <div
       data-testid="priority-control"
-      className={`pointer-events-auto relative flex w-[19rem] max-w-full items-center gap-1 rounded-[14px] border border-white/10 bg-slate-950/82 p-1.5 max-lg:portrait:w-full ${className ?? ""}`}
+      className={`@container pointer-events-auto relative flex w-[19rem] max-w-full items-center gap-1 rounded-[14px] border border-white/10 bg-slate-950/82 p-1.5 max-lg:portrait:w-full ${className ?? ""}`}
     >
       <div
         role="group"
         aria-label={t("priorityControl.label")}
         aria-describedby={descriptionId}
         onKeyDown={keepActivationKeys}
-        className="grid min-w-0 flex-1 grid-cols-2 gap-0.5 sm:grid-cols-4 rounded-[10px] border border-white/10 bg-black/30 p-[3px]"
+        className="grid min-w-0 flex-1 grid-cols-2 gap-0.5 @min-[14rem]:grid-cols-4 rounded-[10px] border border-white/10 bg-black/30 p-[3px]"
       >
-        {PRIORITY_PASSING_MODES.map((option) => (
+        {PRIORITY_PASSING_MODES.map((option, index) => (
           <button
             key={option}
             type="button"
             aria-pressed={option === mode}
             onClick={() => setMode(option)}
-            className={`min-h-8 min-w-0 rounded-[7px] px-0.5 py-1 text-[10px] font-semibold leading-tight break-words transition-colors duration-150 lg:text-[11px] ${segmentClass(option, option === mode)}`}
+            className={`min-h-8 min-w-0 rounded-[7px] px-0.5 py-1 text-[10px] font-semibold leading-tight break-words transition-colors duration-150 lg:text-[11px] ${segmentHitArea(index)} ${segmentClass(option, option === mode)}`}
           >
             {t(`priorityControl.${option}`)}
           </button>
@@ -116,7 +125,7 @@ export function PriorityControl({ className }: { className?: string } = {}) {
           }}
           onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) setHovered(true); }}
           onBlur={() => setHovered(false)}
-          className="flex h-6 w-6 items-center justify-center rounded-full border border-white/30 font-serif text-xs font-bold italic text-slate-200 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-cyan-300"
+          className="relative flex h-6 w-6 items-center justify-center rounded-full border border-white/30 font-serif text-xs font-bold italic text-slate-200 hover:bg-white/10 hover:text-white after:absolute after:-inset-y-3 after:-left-2.5 after:-right-3 after:content-[''] focus-visible:outline-2 focus-visible:outline-cyan-300"
         >
           i
         </button>
