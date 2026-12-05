@@ -2022,20 +2022,25 @@ fn groups_simultaneous_occurrences(trig_def: &TriggerDefinition) -> bool {
     trig_def.batched
 }
 
-/// CR 603.2c: simultaneous damage can contain one occurrence for each player
-/// recipient. The active form covers "one or more creatures … deal damage to a
-/// player", including delayed triggers such as Jace, Cunning Castaway's +1.
-/// The passive form takes its grouping from the printed quantifiers.
+/// CR 603.2c: Singular player wording can yield one occurrence for each
+/// recipient. Older active damage definitions (including delayed triggers)
+/// encode a singular "a player" as an exact player filter.
 fn damage_fires_per_player_recipient(trig_def: &TriggerDefinition) -> bool {
-    if trig_def.mode == TriggerMode::DamageReceived {
-        return trig_def.damage_received_grouping == DamageReceivedGrouping::PerPlayerRecipient;
+    match trig_def.mode {
+        TriggerMode::DamageReceived => {
+            trig_def.damage_received_grouping == DamageReceivedGrouping::PerPlayerRecipient
+        }
+        TriggerMode::DamageDoneOnceByController | TriggerMode::DamageDone if trig_def.batched => {
+            match trig_def.damage_received_grouping {
+                DamageReceivedGrouping::PerPlayerRecipient => true,
+                DamageReceivedGrouping::WholeBatch => false,
+                DamageReceivedGrouping::PerEvent => {
+                    trig_def.valid_target == Some(TargetFilter::Player)
+                }
+            }
+        }
+        _ => false,
     }
-    trig_def.batched
-        && matches!(
-            trig_def.mode,
-            TriggerMode::DamageDoneOnceByController | TriggerMode::DamageDone
-        )
-        && trig_def.valid_target == Some(TargetFilter::Player)
 }
 
 /// CR 510.2 + CR 120.4b + CR 603.2c: combat damage is dealt simultaneously,
@@ -28641,28 +28646,39 @@ pub mod tests {
     }
 
     #[test]
-    fn damage_done_once_by_controller_player_recipient_grouping_requires_exact_structure() {
+    fn damage_done_once_by_controller_player_recipient_grouping_uses_printed_cardinality() {
         let mut trigger = make_trigger(TriggerMode::DamageDoneOnceByController);
         trigger.batched = true;
         trigger.valid_target = Some(TargetFilter::Player);
         assert!(damage_fires_per_player_recipient(&trigger));
 
-        trigger.valid_target = Some(TargetFilter::Opponent);
+        trigger.valid_target = Some(TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::Opponent),
+        ));
         assert!(!damage_fires_per_player_recipient(&trigger));
+        trigger.damage_received_grouping = DamageReceivedGrouping::WholeBatch;
+        assert!(!damage_fires_per_player_recipient(&trigger));
+        trigger.damage_received_grouping = DamageReceivedGrouping::PerPlayerRecipient;
+        assert!(damage_fires_per_player_recipient(&trigger));
 
-        trigger.valid_target = Some(TargetFilter::Controller);
-        assert!(!damage_fires_per_player_recipient(&trigger));
-
-        trigger.valid_target = Some(TargetFilter::Or {
-            filters: vec![
-                TargetFilter::Player,
-                TargetFilter::Typed(TypedFilter {
-                    type_filters: vec![TypeFilter::Battle],
-                    ..Default::default()
-                }),
-            ],
-        });
-        assert!(!damage_fires_per_player_recipient(&trigger));
+        let mixed_recipient = parsed_trigger(
+            "Flying, haste\nZurgo and Ojutai has hexproof as long as it entered this turn.\nWhenever one or more Dragons you control deal combat damage to a player or battle, look at the top three cards of your library. Put one of them into your hand and the rest on the bottom of your library in any order. You may return one of those Dragons to its owner's hand.",
+            "Zurgo and Ojutai",
+            &["Flying", "Haste"],
+            &["Creature"],
+            &["Dragon"],
+            TriggerMode::DamageDoneOnceByController,
+            |trigger| {
+                trigger.batched
+                    && matches!(&trigger.valid_target, Some(TargetFilter::Or { filters })
+                        if filters.contains(&TargetFilter::Player)
+                            && filters.iter().any(|filter| matches!(filter,
+                                TargetFilter::Typed(TypedFilter { type_filters, .. })
+                                    if type_filters.contains(&TypeFilter::Battle)
+                            )))
+            },
+        );
+        assert!(!damage_fires_per_player_recipient(&mixed_recipient));
 
         trigger.valid_target = Some(TargetFilter::Player);
         trigger.batched = false;
@@ -28675,9 +28691,8 @@ pub mod tests {
         // The delayed body's wording (Jace, Cunning Castaway +1) lowers to
         // DamageDone with the same recipient; it fires per player too.
         trigger.mode = TriggerMode::DamageDone;
+        trigger.damage_received_grouping = DamageReceivedGrouping::PerEvent;
         assert!(damage_fires_per_player_recipient(&trigger));
-        trigger.valid_target = Some(TargetFilter::Opponent);
-        assert!(!damage_fires_per_player_recipient(&trigger));
     }
 
     #[test]
@@ -63980,6 +63995,7 @@ pub mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             Vec::new(),
             ObjectId(9002),
@@ -64331,6 +64347,7 @@ pub mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             Vec::new(),
             ObjectId(9100),
@@ -64412,6 +64429,7 @@ pub mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             LogicalZoneProductionCarrier::BatchDelivery => Effect::BounceAll {
                 target: TargetFilter::Typed(TypedFilter::default().with_type(TypeFilter::Creature)),

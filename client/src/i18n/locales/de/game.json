@@ -1421,7 +1421,8 @@
     "toasts": {
       "connectionFailed": "Verbindung fehlgeschlagen. Versuche es erneut oder ändere den Server in den Einstellungen.",
       "eliminatedSpectating": "Du bist ausgeschieden. Du schaust jetzt zu.",
-      "retainedTerminalUnreadable": "Die gespeicherte Zustellung des Endergebnisses konnte nicht gelesen werden"
+      "retainedTerminalUnreadable": "Die gespeicherte Zustellung des Endergebnisses konnte nicht gelesen werden",
+      "localSaveFailed": "Das aktuelle Spiel konnte nicht gespeichert werden."
     },
     "resumeReset": {
       "appUpdated": "Die App wurde aktualisiert und dein gespeichertes Spiel ist mit der neuen Version inkompatibel.",
@@ -2595,6 +2596,7 @@
     "cost": {
       "card": "Karte",
       "cards": "Karten",
+      "countAnyNumber": "eine beliebige Anzahl",
       "filteredCard": "{{types}}-Karte",
       "filteredCards": "{{types}}-Karten",
       "nonType": "Nicht-{{type}}",
@@ -2908,6 +2910,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Dieser Speicherpunkt gehört nicht zum aktuellen Spiel.",
     "aiDecisionVisibility": "KI-Entscheidungen anzeigen",
     "aiDecisionUnavailable": "KI-Entscheidungsdiagnosen sind für dieses Spiel nicht verfügbar."
   },

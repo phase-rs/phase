@@ -50071,7 +50071,7 @@ fn delayed_player_damage_head_preserves_recipient_and_remainder() {
     assert_eq!(rest, "");
     assert!(matches!(
         mixed.recipient,
-        Recipient::Other(TargetFilter::Or { .. })
+        Recipient::Other(TargetFilter::Or { .. }, _)
     ));
     let with_flying = "one or more creatures you control with flying and an unknown ability deal combat damage to a player";
     let (_, parsed) = parse_batched_damage_head(with_flying).unwrap();
@@ -51399,6 +51399,71 @@ fn attacks_a_player_alone_fails_closed_on_unsupported_shapes_cr_506_6() {
             matches!(def.mode, TriggerMode::Unknown(_)),
             "{label}: unsupported post-target 'alone' must fail closed to Unknown, got {:?}",
             def.mode
+        );
+    }
+}
+
+#[test]
+fn batched_damage_opponent_scope_requires_an_admitted_player_recipient() {
+    use DamageReceivedGrouping::{PerEvent, PerPlayerRecipient, WholeBatch};
+
+    let opponent = TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent));
+    let cases = [
+        (
+            "whenever one or more artifact creatures you control deal combat damage to an opponent",
+            opponent.clone(),
+            PerPlayerRecipient,
+            Some(RelativeOpponent::TriggeringPlayer),
+        ),
+        (
+            "whenever one or more pirates you control deal damage to a player",
+            TargetFilter::Player,
+            PerEvent,
+            Some(RelativeOpponent::TriggeringPlayer),
+        ),
+        (
+            "whenever one or more pirates you control deal damage to your opponents",
+            opponent.clone(),
+            WholeBatch,
+            None,
+        ),
+        (
+            "whenever one or more zombies you control deal combat damage to one or more of your opponents",
+            opponent,
+            WholeBatch,
+            None,
+        ),
+        (
+            "whenever one or more creatures an opponent controls deal combat damage to you",
+            TargetFilter::Controller,
+            PerEvent,
+            None,
+        ),
+        (
+            "whenever one or more dragons you control deal combat damage to a player or battle",
+            TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::Player,
+                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Battle)),
+                ],
+            },
+            PerEvent,
+            None,
+        ),
+    ];
+    for (head, recipient, grouping, expected_scope) in cases {
+        let (_, parsed) = parse_trigger_condition(head, &mut ParseContext::default());
+        assert_eq!(
+            parsed.mode,
+            TriggerMode::DamageDoneOnceByController,
+            "{head}"
+        );
+        assert_eq!(parsed.valid_target, Some(recipient), "{head}");
+        assert_eq!(parsed.damage_received_grouping, grouping, "{head}");
+        assert_eq!(
+            relative_opponent_scope_for_condition(&parsed),
+            expected_scope,
+            "{head}"
         );
     }
 }

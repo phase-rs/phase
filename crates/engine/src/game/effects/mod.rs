@@ -3324,6 +3324,7 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
             mut moved_count,
             face_down_profile,
             with_entry_effect,
+            host_restriction,
             library_placement,
             library_reorder,
             library_shuffle,
@@ -3459,6 +3460,8 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
                 // CR 611.2e + CR 614.12: restore the with-entry effect derived at
                 // the instruction's resolver entry; never re-derived.
                 with_entry_effect: with_entry_effect.clone(),
+                // CR 303.4f: restore the instruction's host restriction; never re-derived.
+                host_restriction: host_restriction.clone(),
                 library_placement: library_placement.clone(),
                 library_shuffle,
                 enter_attached_to,
@@ -3563,6 +3566,7 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
                             // across a further pause so resumed members stay face down.
                             face_down_profile: ctx.face_down_profile.clone(),
                             with_entry_effect: ctx.with_entry_effect.clone(),
+                            host_restriction: ctx.host_restriction.clone(),
                             library_placement: ctx.library_placement.clone(),
                             library_shuffle: ctx.library_shuffle,
                             enter_attached_to: ctx.enter_attached_to,
@@ -3621,6 +3625,7 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
                             // across a further pause so resumed members stay face down.
                             face_down_profile: ctx.face_down_profile.clone(),
                             with_entry_effect: ctx.with_entry_effect.clone(),
+                            host_restriction: ctx.host_restriction.clone(),
                             library_placement: ctx.library_placement.clone(),
                             library_shuffle: ctx.library_shuffle,
                             enter_attached_to: ctx.enter_attached_to,
@@ -30994,6 +30999,45 @@ fn resolve_chain_body(
             } else {
                 None
             };
+            // CR 608.2c + CR 406.2 + CR 400.7j + CR 122.1: A detached
+            // "put a counter on each of them" rider finds the cards this
+            // completed exile instruction moved across all seats. Per-seat
+            // referents stayed in their seat legs (the splitter keeps them);
+            // a trigger's own player binding doesn't make a tail per-seat.
+            // Only this synchronous completion binds: no exile redirect in the
+            // card pool pauses `ExileTop` (see `exile_top.rs`), so the resumed
+            // route never reaches this rider.
+            if let Some(tail) = after_scope.as_deref_mut() {
+                if matches!(scoped_template.effect, Effect::ExileTop { .. })
+                    && matches!(
+                        tail.effect,
+                        Effect::PutCounter {
+                            target: TargetFilter::ParentTarget,
+                            ..
+                        }
+                    )
+                    && tail.player_scope.is_none()
+                    && !bound_to_a_player_by_an_instruction(tail)
+                    && tail.targets.is_empty()
+                    && tail.target_incarnations.is_empty()
+                {
+                    let exiled = affected_objects_from_events(
+                        state,
+                        ability,
+                        &scoped_template.effect,
+                        &events[scoped_events_before..],
+                    );
+                    // CR 609.3: With no cards exiled, skip the counter rider
+                    // and continue with the next instruction.
+                    if exiled.is_empty() {
+                        after_scope = tail.sub_ability.take();
+                    } else {
+                        tail.set_unpinned_targets(
+                            exiled.into_iter().map(TargetRef::Object).collect(),
+                        );
+                    }
+                }
+            }
             if let Some(mut after_scope) = after_scope {
                 bind_resolution_exile_batch_paths(&mut after_scope, &batches.linked_exile);
                 progress = resolve_after_scope_with_created_seats(
@@ -44183,6 +44227,7 @@ mod tests {
                     library_position: Some(crate::types::ability::LibraryPosition::Bottom),
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(1),
@@ -48288,6 +48333,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: crate::types::ability::LibraryShuffleMode::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
             ),
             (
@@ -57509,6 +57555,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(900),
@@ -59207,6 +59254,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(900),
@@ -59316,6 +59364,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(901),
@@ -59399,6 +59448,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(902),
@@ -61986,6 +62036,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source,
@@ -62057,6 +62108,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source,
@@ -62142,6 +62194,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source,
@@ -64342,6 +64395,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         })));
         assert!(!tail_reads_created_referent(&node(put_counter_all(
             TargetFilter::Typed(TypedFilter::creature())
@@ -65951,6 +66005,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(900),
@@ -66053,6 +66108,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         let last_created: &dyn Fn(&TargetFilter) -> bool = &filter_contains_last_created;
         let named = || LibraryInstructionActor::Player {
@@ -77374,6 +77430,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         }
     }
 
@@ -77392,6 +77449,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         }
     }
 
@@ -82291,6 +82349,7 @@ mod parser_oracle_effect_tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             Effect::ExileTop {
                 player: TargetFilter::Controller,
@@ -83065,6 +83124,7 @@ mod library_reorder_iteration_carrier_tests {
             moved_count: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: None,
             library_shuffle: Default::default(),
             enter_attached_to: None,
@@ -83153,6 +83213,7 @@ mod library_reorder_iteration_carrier_tests {
             moved_count: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: Some(LibraryPosition::Bottom),
             library_shuffle: Default::default(),
             enter_attached_to: None,
@@ -83333,6 +83394,7 @@ mod with_entry_effect_tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         }
     }
 
@@ -85111,6 +85173,7 @@ mod cycling_candidate_scalar_tests {
                 library_position: None,
                 library_shuffle: LibraryShuffleMode::default(),
                 random_order: false,
+                host_restriction: None,
             },
         );
         let draw_one = AbilityDefinition::new(

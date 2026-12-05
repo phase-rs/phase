@@ -2429,6 +2429,8 @@ fn bind_tracked_set_to_effect(effect: &mut Effect, real_id: TrackedSetId) {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                // CR 303.4f: a `ChangeZone` has no host restriction to carry over.
+                host_restriction: None,
             };
         }
         _ => {}
@@ -4881,6 +4883,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
         );
         let ability = ResolvedAbility::new(
@@ -4941,6 +4944,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
         );
         let ability = ResolvedAbility::new(
@@ -5026,6 +5030,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
         ));
         let ability = ResolvedAbility::new(
@@ -5108,6 +5113,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
         );
         let effect_def = AbilityDefinition::new(
@@ -5186,6 +5192,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
         );
         let nested_delayed = AbilityDefinition::new(
@@ -7359,6 +7366,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),

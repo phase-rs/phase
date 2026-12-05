@@ -12077,6 +12077,7 @@ fn effect_exile_target_player_graveyard_is_change_zone_all() {
                     library_position: None,
                     library_shuffle: _,
                     random_order: false,
+                    host_restriction: None,
                 }
             ),
             "exile target player's graveyard should be ChangeZoneAll with origin=Graveyard, target=Player, got {e:?}"
@@ -12605,6 +12606,7 @@ fn effect_put_exiled_with_this_artifact_into_graveyard() {
                 library_position: None,
                 library_shuffle: _,
                 random_order: false,
+                host_restriction: None,
             }
         ),
         "should produce ChangeZoneAll from Exile to Graveyard with ExiledBySource, got {e:?}"
@@ -17972,6 +17974,7 @@ fn all_player_hand_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
             random_order: false,
+            host_restriction: None,
         }
     }
 
@@ -18825,6 +18828,7 @@ fn compound_shuffle_hand_and_graveyard_into_library() {
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
             random_order: false,
+            host_restriction: None,
         }
     ));
 
@@ -18848,6 +18852,7 @@ fn compound_shuffle_hand_and_graveyard_into_library() {
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
             random_order: false,
+            host_restriction: None,
         }
     ));
 
@@ -117862,5 +117867,121 @@ fn for_each_counter_demonstrative_requires_empty_remainder_and_precedes_token_bi
         ),
         "with ctx.subject == None and token_created_in_chain == true, expected LastCreated, got {:?}",
         token_control.effect
+    );
+}
+
+/// The sorcery root and its `ChangeZoneAll` host restriction, for a text that
+/// starts with Retether's printed return instruction.
+fn mass_return_host_restriction(text: &str) -> (AbilityDefinition, Option<TargetFilter>) {
+    let (root, restriction, _) = parsed_mass_return(text);
+    (root, restriction)
+}
+
+/// As [`mass_return_host_restriction`], also returning the parse warnings.
+fn parsed_mass_return(
+    text: &str,
+) -> (
+    AbilityDefinition,
+    Option<TargetFilter>,
+    Vec<OracleDiagnostic>,
+) {
+    let parsed = parse_oracle_text(text, "Retether", &[], &["Sorcery".to_string()], &[]);
+    assert_eq!(parsed.abilities.len(), 1, "one spell ability: {parsed:?}");
+    let root = parsed.abilities[0].clone();
+    let Effect::ChangeZoneAll {
+        origin: Some(Zone::Graveyard),
+        destination: Zone::Battlefield,
+        host_restriction,
+        ..
+    } = root.effect.as_ref()
+    else {
+        panic!(
+            "reach: the return parses as a graveyard-to-battlefield ChangeZoneAll, got {root:?}"
+        );
+    };
+    let host_restriction = host_restriction.clone();
+    (root, host_restriction, parsed.parse_warnings.clone())
+}
+
+const RETETHER_RETURN: &str = "Return each Aura card from your graveyard to the battlefield.";
+
+/// CR 303.4f + CR 109.2: Retether's printed rider patches the preceding battlefield
+/// `ChangeZoneAll` with a creature host restriction and leaves nothing unimplemented.
+#[test]
+fn retether_rider_restricts_the_mass_return_to_creature_hosts() {
+    let (root, restriction, warnings) = parsed_mass_return(
+        "Return each Aura card from your graveyard to the battlefield. Only creatures can be enchanted this way. (Aura cards that can't enchant a creature on the battlefield remain in your graveyard.)",
+    );
+    assert!(
+        warnings.is_empty(),
+        "no clause is reported swallowed: {warnings:?}"
+    );
+    assert_eq!(
+        restriction,
+        Some(TargetFilter::Typed(TypedFilter::creature())),
+        "the rider is the creature restriction"
+    );
+    assert!(
+        !crate::parser::oracle::has_unimplemented(&root),
+        "no unimplemented node remains: {root:?}"
+    );
+    // Synthetic: no printed card limits the rider by controller; Retether is the closest.
+    // The controller term is kept for the instruction's controller to resolve.
+    let (root, restriction) = mass_return_host_restriction(&format!(
+        "{RETETHER_RETURN} Only creatures you control can be enchanted this way."
+    ));
+    assert_eq!(
+        restriction,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You)
+        ))
+    );
+    assert!(!crate::parser::oracle::has_unimplemented(&root));
+}
+
+/// CR 303.4f: a host phrase the restriction cannot represent exactly, or the
+/// rider after an instruction that puts nothing onto the battlefield, stays
+/// honest as an unimplemented clause.
+/// Synthetic: no printed card has these riders or the exile instruction; Retether
+/// is the closest.
+#[test]
+fn unrepresentable_enchanted_this_way_riders_stay_unimplemented() {
+    for host in [
+        "creatures with flying",
+        "nonlegendary creatures",
+        "players",
+        "creature cards",
+    ] {
+        let (root, restriction) = mass_return_host_restriction(&format!(
+            "{RETETHER_RETURN} Only {host} can be enchanted this way."
+        ));
+        assert_eq!(restriction, None, "{host}: no restriction is recorded");
+        assert!(
+            crate::parser::oracle::has_unimplemented(&root),
+            "{host}: the rider stays unimplemented: {root:?}"
+        );
+    }
+    let parsed = parse_oracle_text(
+        "Exile each Aura card from your graveyard. Only creatures can be enchanted this way.",
+        "Retether",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let root = &parsed.abilities[0];
+    assert!(
+        matches!(
+            root.effect.as_ref(),
+            Effect::ChangeZoneAll {
+                destination: Zone::Exile,
+                host_restriction: None,
+                ..
+            }
+        ),
+        "reach: the exile parses, unrestricted: {root:?}"
+    );
+    assert!(
+        crate::parser::oracle::has_unimplemented(root),
+        "the rider after a non-battlefield move stays unimplemented: {root:?}"
     );
 }

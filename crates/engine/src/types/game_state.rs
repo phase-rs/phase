@@ -6601,6 +6601,11 @@ pub struct PendingChangeZoneIteration {
     /// above; never re-derived at the drain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub with_entry_effect: Option<Box<crate::types::proposed_event::WithEntryEffect>>,
+    /// CR 303.4f: the instruction's restriction on what an Aura it puts onto
+    /// the battlefield may be attached to, carried for the members still to
+    /// move after a pause. `None` = unrestricted. Never re-derived at the drain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_restriction: Option<Box<crate::types::proposed_event::EntryHostRestriction>>,
     /// CR 401.4 + CR 701.24a: Library placement override carried across a
     /// replacement-ordering pause so Endurance-style "on the bottom of their
     /// library" still suppresses auto-shuffle on resume.
@@ -10651,6 +10656,10 @@ pub struct PendingBatchZoneMoveRequest {
     /// with the entry; it rides the request across a pause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub with_entry_effect: Option<Box<crate::types::proposed_event::WithEntryEffect>>,
+    /// CR 303.4f: the instruction's restriction on this Aura entrant's host;
+    /// it rides the request across a pause to the host choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_restriction: Option<Box<crate::types::proposed_event::EntryHostRestriction>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_placement: Option<LibraryPosition>,
     /// CR 701.24a + CR 730.3: the parked move is part of a terminal-shuffle
@@ -24918,7 +24927,39 @@ fn pay_cost_choice_zones(kind: &PayCostKind) -> &[Zone] {
     }
 }
 
+/// Read-only description of the local checkpoint boundary. This is not saved game data.
+#[derive(Debug, Clone, Copy)]
+pub struct LocalCheckpointBoundary {
+    pub playable: bool,
+    pub resumable: bool,
+    pub game_number: u8,
+    pub turn_number: u32,
+}
+
+impl GameState {
+    pub fn local_checkpoint_boundary(&self) -> LocalCheckpointBoundary {
+        let terminal = self.match_phase == MatchPhase::Completed
+            || matches!(self.waiting_for, WaitingFor::GameOver { .. });
+        LocalCheckpointBoundary {
+            playable: !terminal
+                && self.match_phase == MatchPhase::InGame
+                && !matches!(
+                    self.waiting_for,
+                    WaitingFor::BetweenGamesSideboard { .. }
+                        | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+                ),
+            resumable: !terminal,
+            game_number: self.game_number,
+            turn_number: self.turn_number,
+        }
+    }
+}
+
 impl PreparedPersistedGameState {
+    pub fn local_checkpoint_boundary(&self) -> LocalCheckpointBoundary {
+        self.state.local_checkpoint_boundary()
+    }
+
     /// Rehydrate runtime-only state, then run the single restore finalization
     /// boundary. The closure is intentionally the only mutable access to the
     /// decoded state and is consumed exactly once with this token.
@@ -31722,8 +31763,14 @@ impl ResolvingTriggerContext {
 /// attachment CR 303.4f had legally offered, and CR 701.3b would turn the attach
 /// into a silent no-op, leaving the token for the CR 704.5m sweep.
 ///
-/// `None` for every seam whose stored object already IS the entrant, so the
-/// shared resume path is unchanged for them.
+/// Also parked when the hosts were judged on a board other than the live state
+/// (CR 614.12: a permanent entering at the same time had already entered, card
+/// or token): the resume then rebuilds that board from the paused entry's
+/// carriers and gates the chosen host on it, so nothing a co-entrant did vetoes
+/// it.
+///
+/// `None` for every other seam whose stored object already IS the entrant, so
+/// the shared resume path is unchanged for them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnteringAuraAuthority {
     /// The Aura the parked entrant belongs to. The `ReturnAsAuraTarget` resume
@@ -33102,11 +33149,13 @@ declare_game_state! {
     pub liminal_entries: HashMap<ObjectId, LiminalEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_liminal_entry_resume: Option<PendingLiminalEntryResume>,
-    /// CR 303.4f + CR 614.12: see [`EnteringAuraAuthority`]. Written only by
-    /// `zone_pipeline::apply_entering_aura_hosts` when it hands an entering
-    /// Aura's host choice to a player and the deciding seam judged legality
-    /// against a projection the stored object does not match yet; taken by the
-    /// `WaitingFor::ReturnAsAuraTarget` resume arm.
+    /// CR 303.4f + CR 614.12: see [`EnteringAuraAuthority`]. Written only when
+    /// an entering Aura's host choice is handed to a player and the deciding
+    /// seam judged legality against a projection the stored object does not
+    /// match yet, or on a board other than the live state (a co-entrant had
+    /// already entered): by `zone_pipeline::apply_entering_aura_hosts` (tokens)
+    /// and `zone_pipeline::deliver_replaced_zone_change_with_aura_host` (cards);
+    /// taken by the `WaitingFor::ReturnAsAuraTarget` resume arm.
     ///
     /// Pause-scoped, and therefore INTENTIONALLY omitted from
     /// `impl PartialEq for GameState` (same treatment as
@@ -33116,8 +33165,8 @@ declare_game_state! {
     ///
     /// Not redacted by `visibility::filter_state_for_viewer` (unlike
     /// `liminal_entries`, which can hold a face-down/meld projection no viewer
-    /// may see): this entrant is a token that is already on the battlefield, so
-    /// its characteristics are public information.
+    /// may see): this entrant is a token or card that is already on the
+    /// battlefield, so its characteristics are public information.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entering_aura_authority: Option<EnteringAuraAuthority>,
     /// CR 614.12a: set by `continue_replacement` when an optional `MayCost`
@@ -56618,6 +56667,7 @@ mod tests {
             moved_count: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             enter_attached_to: None,
@@ -72264,6 +72314,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 performed_by: None,
                 ownership_actor: Default::default(),
                 with_entry_effect: None,
+                host_restriction: None,
                 library_placement: None,
                 library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 exile_duration: None,
@@ -72326,6 +72377,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 performed_by: None,
                 ownership_actor: Default::default(),
                 with_entry_effect: None,
+                host_restriction: None,
                 library_placement: None,
                 library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 exile_duration: None,
@@ -75328,6 +75380,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     crate::types::ability::ContinuousModification::RemoveAllAbilities,
                 ],
             })),
+            host_restriction: None,
             library_placement: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             effect_kind: crate::types::ability::EffectKind::ChangeZone,

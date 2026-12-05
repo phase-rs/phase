@@ -1462,7 +1462,8 @@
     "toasts": {
       "connectionFailed": "接続に失敗しました。再試行するか、設定でサーバーを変更してください。",
       "eliminatedSpectating": "あなたは敗北しました。観戦に移行します。",
-      "retainedTerminalUnreadable": "保存された最終結果の配信を読み取れませんでした"
+      "retainedTerminalUnreadable": "保存された最終結果の配信を読み取れませんでした",
+      "localSaveFailed": "現在のゲームを保存できませんでした。"
     },
     "resumeReset": {
       "appUpdated": "アプリが更新され、保存したゲームは新しいバージョンと互換性がありません。",
@@ -2636,6 +2637,7 @@
     "cost": {
       "card": "カード",
       "cards": "カード",
+      "countAnyNumber": "任意の数の",
       "filteredCard": "{{types}}のカード",
       "filteredCards": "{{types}}のカード",
       "nonType": "非{{type}}",
@@ -2888,6 +2890,7 @@
     "heroCount": "英雄{{count}}人"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "この保存地点は現在のゲームのものではありません。",
     "aiDecisionVisibility": "AIの判断を表示",
     "aiDecisionUnavailable": "このゲームではAI判断の診断情報を利用できません。"
   },
