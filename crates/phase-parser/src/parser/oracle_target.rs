@@ -27670,6 +27670,60 @@ mod tests {
     }
 
     #[test]
+    fn arni_metalbrow_compares_to_each_triggering_creature() {
+        use crate::types::ability::Effect;
+        use crate::types::triggers::TriggerMode;
+
+        let parsed = crate::parser::parse_oracle_text(
+            "Whenever a creature you control attacks or enters attacking, you may pay {1}{R}. If you do, you may put a creature card with mana value less than that creature's mana value from your hand onto the battlefield tapped and attacking.",
+            "Arni Metalbrow",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        assert_eq!(parsed.triggers.len(), 2);
+        for mode in [TriggerMode::Attacks, TriggerMode::ChangesZone] {
+            let trigger = parsed
+                .triggers
+                .iter()
+                .find(|trigger| trigger.mode == mode)
+                .unwrap_or_else(|| panic!("missing {mode:?} trigger"));
+            if mode == TriggerMode::ChangesZone {
+                assert_eq!(trigger.destination, Some(Zone::Battlefield));
+            }
+            let filter = std::iter::successors(trigger.execute.as_deref(), |node| {
+                node.sub_ability.as_deref()
+            })
+            .find_map(|node| match node.effect.as_ref() {
+                Effect::ChangeZone {
+                    origin: Some(Zone::Hand),
+                    destination: Zone::Battlefield,
+                    target: TargetFilter::Typed(filter),
+                    ..
+                } => Some(filter),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing filtered hand-to-battlefield effect for {mode:?}"));
+            // A strict upper bound on an integer mana value is encoded as <= MV - 1.
+            assert!(
+                filter.properties.contains(&FilterProp::Cmc {
+                    comparator: Comparator::LE,
+                    value: QuantityExpr::Offset {
+                        inner: Box::new(QuantityExpr::Ref {
+                            qty: QuantityRef::ObjectManaValue {
+                                scope: ObjectScope::EventSource,
+                            },
+                        }),
+                        offset: -1,
+                    },
+                }),
+                "{mode:?} must use the triggering creature's mana value as the exclusive upper bound: {:?}",
+                filter.properties
+            );
+        }
+    }
+
+    #[test]
     fn nightmares_and_daydreams_delayed_mill_reads_the_cast_spell() {
         use crate::types::ability::{DelayedTriggerCondition, Effect};
         use crate::types::triggers::TriggerMode;
