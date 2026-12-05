@@ -1202,6 +1202,9 @@ pub(crate) fn settle_departed_seat_optional_offer_after_departure(
     events: &mut Vec<GameEvent>,
     departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
+    // CR 800.4f + CR 605.3a: an offer whose payer left while a mana ability they
+    // activated at it was asking its own question returns to that payer first.
+    super::engine_payment_choices::return_departed_payer_to_optional_offer(state);
     let WaitingFor::OptionalEffectChoice { player, .. } = &state.waiting_for else {
         return Ok(DepartureSettlement::NotSettled);
     };
