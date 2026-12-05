@@ -3251,7 +3251,7 @@ pub(super) fn parse_targeted_action_ast(
                 }
             }
             Some(d) if d.zone == Zone::Hand => {
-                // CR 400.7: A population can name the source zone with a
+                // CR 608.2c: A population can name the source zone with a
                 // location ("in your graveyard") even when the return does
                 // not have a "from" phrase. BounceAll scans the battlefield.
                 let origin = if is_mass {
