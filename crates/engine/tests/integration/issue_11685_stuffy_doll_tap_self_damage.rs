@@ -274,8 +274,8 @@ fn infect_gained_in_response_applies_to_the_self_damage() {
         .act(GameAction::PassPriority)
         .expect("P0 passes to P1");
     runner.cast(strike).target_objects(&[doll]).commit();
-    runner.act(GameAction::PassPriority).expect("P0 passes");
     runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner.act(GameAction::PassPriority).expect("P0 passes");
     assert!(
         runner.state().objects[&doll].has_keyword(&Keyword::Infect),
         "Tainted Strike must have granted infect"
@@ -359,8 +359,8 @@ fn phased_out_doll_takes_no_self_damage() {
         .act(GameAction::PassPriority)
         .expect("P0 passes to P1");
     runner.cast(slip_out).target_objects(&[doll]).commit();
-    runner.act(GameAction::PassPriority).expect("P0 passes");
     runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner.act(GameAction::PassPriority).expect("P0 passes");
     // CR 702.26b: Slip Out the Back phased the Doll out before its ability resolved.
     assert!(
         runner.state().objects[&doll].is_phased_out(),
