@@ -11,6 +11,7 @@ import init, {
 } from "@wasm/engine";
 import { formatMetadata } from "../../data/formatRegistry";
 import { WasmAdapter } from "../../adapter/wasm-adapter";
+import { director, type DirectorInput } from "../../animation/director";
 import { audioManager } from "../../audio/AudioManager";
 import { AdapterError, AdapterErrorCode, persistedGameStateView } from "../../adapter/types";
 import type { ActionResult, EngineSnapshot, GameAction, GameState, LocalCaptureResult, LocalMutationResult, LocalResumeInstall, PersistedGameState, TrustedGameStateEnvelope } from "../../adapter/types";
@@ -61,12 +62,13 @@ function apply(actor: number, action: GameAction): ActionResult {
   return outcome.result as ActionResult;
 }
 
-function startMatch(): void {
-  const deck = { main_deck: Array<string>(60).fill("Forest"), sideboard: ["Island"], commander: [] };
+function startMatch(freeformDeck?: string[]): void {
+  const deck = { main_deck: freeformDeck ?? Array<string>(60).fill("Forest"), sideboard: ["Island"], commander: [] };
+  const config = freeformDeck ? formatMetadata("Freeform")!.default_config : null;
   const result = initialize_game(
-    { player: deck, opponent: deck, ai_decks: [] }, 42, null, { match_type: "Bo3" }, 2, 0,
+    { player: deck, opponent: deck, ai_decks: [] }, 42, config, { match_type: "Bo3" }, 2, 0,
   );
-  expect(result.waiting_for.type).toBe("MulliganDecision");
+  expect(result).toMatchObject({ waiting_for: { type: "MulliganDecision" } });
   apply(0, keep);
   apply(1, keep);
 }
@@ -114,7 +116,7 @@ beforeAll(async () => {
   const bytes = await readFile(resolve(__dirname, "../../wasm/engine_wasm_bg.wasm"));
   await init({ module_or_path: await WebAssembly.compile(bytes) });
   const faces = await readIntegrationCards();
-  const names = ["forest", "island", "mountain", "lightning bolt", "eye to eye", "memnite"];
+  const names = ["forest", "island", "mountain", "lightning bolt", "eye to eye", "memnite", "summoner's pact"];
   const cards = JSON.stringify(Object.fromEntries(names.map((name) => [name, faces[name]])));
   vi.stubGlobal("Worker", undefined);
   vi.stubGlobal("fetch", async () => new Response(cards));
@@ -1085,8 +1087,8 @@ it("keeps the pass checkpoint when a real same-game preference is delivered by r
   }
 }, 30_000);
 
-function reachTurnStartingPass(): { before: TrustedGameStateEnvelope; actor: number } {
-  startMatch();
+function reachTurnStartingPass(freeformDeck?: string[]): { before: TrustedGameStateEnvelope; actor: number } {
+  startMatch(freeformDeck);
   for (let step = 0; step < 60; step++) {
     const before = trusted();
     const waiting = before.state.waiting_for;
@@ -1997,9 +1999,11 @@ it("keeps the Debug ring replacement when mounted preferences advance the held i
   }
 }, 30_000);
 
-it.each(["turn", "preference"] as const)("saves the revealed Debug turn checkpoint with the %s position", async (successor) => {
+it.each(["turn", "preference", "animated"] as const)("saves the revealed Debug turn checkpoint with the %s position", async (successor) => {
   const gameId = `bo3-debug-save-revealed-turn-${successor}`;
-  const { before, actor } = reachTurnStartingPass();
+  const { before, actor } = reachTurnStartingPass(
+    successor === "animated" ? Array<string>(60).fill("Summoner's Pact") : undefined,
+  );
   const prior = await seedGameOneSave(gameId);
   const held = holdDebugCapture();
   const turnCapture = defer<LocalCaptureResult>();
@@ -2021,7 +2025,8 @@ it.each(["turn", "preference"] as const)("saves the revealed Debug turn checkpoi
   });
   const lookupReached = defer<void>();
   const releaseLookup = defer<void>();
-  if (successor === "preference") {
+  const releaseAnimation = defer<void>();
+  if (successor !== "turn") {
     const realGet = idb.get;
     vi.spyOn(idb, "get").mockImplementation(async (key, store) => {
       const value = await realGet(key, store);
@@ -2043,6 +2048,7 @@ it.each(["turn", "preference"] as const)("saves the revealed Debug turn checkpoi
   const panel = mountDebugImport();
   const success = "State restored from import";
   let dispatch: Promise<void> | undefined;
+  let animatedDispatch: Promise<void> | undefined;
   let unmountReveal: (() => void) | undefined;
   try {
     panel.submit(JSON.stringify(before));
@@ -2088,33 +2094,73 @@ it.each(["turn", "preference"] as const)("saves the revealed Debug turn checkpoi
     const checkpoint = { state: captured.state, scope: after.scope };
     const capturePositions = [[position], [after.position]];
     let expectedGame = captured.state;
-    if (successor === "preference") {
+    if (successor !== "turn") {
       await lookupReached.promise;
       await waitFor(() => expect(useGameStore.getState().turnCheckpoints).toEqual([checkpoint]));
       expect(binding.writing).toMatchObject({ position: after.position, waiting: false });
       releaseDispatch.resolve();
       await dispatch;
 
-      const preference: GameAction = { type: "SetPhaseStops", data: { stops: [endStop] } };
-      await useGameStore.getState().dispatch(preference);
-      expect(mutation.mock.calls[1]?.[0].command).toMatchObject({ kind: "action", action: preference });
+      let action: GameAction;
+      if (successor === "animated") {
+        const turnState = persistedGameStateView(captured.state);
+        const caster = waitingPlayer(turnState.waiting_for);
+        if (caster === null) throw new Error("Expected priority to cast Summoner's Pact");
+        const legal = get_legal_actions_for_viewer_js(caster).actions as GameAction[];
+        const cast = legal.find((entry) => entry.type === "CastSpell"
+          && turnState.objects[entry.data.object_id]?.name === "Summoner's Pact");
+        if (!cast) throw new Error(`Expected a legal Summoner's Pact cast in the new turn (${turnState.phase})`);
+        action = cast;
+        const animation = defer<DirectorInput>();
+        const play = director.play.bind(director);
+        usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+        vi.spyOn(director, "play").mockImplementationOnce(async (input) => {
+          const playing = play(input);
+          animation.resolve(input);
+          await releaseAnimation.promise;
+          director.skip("all");
+          await playing;
+        });
+        animatedDispatch = dispatchAction(action, caster);
+        const input = await animation.promise;
+        expect(input.steps.flatMap(({ effects }) => effects.map(({ event }) => event))).toContainEqual(
+          expect.objectContaining({ type: "SpellCast" }),
+        );
+      } else {
+        action = { type: "SetPhaseStops", data: { stops: [endStop] } };
+        await useGameStore.getState().dispatch(action);
+      }
+      expect(mutation.mock.calls[1]?.[0].command).toMatchObject({ kind: "action", action });
       const receipt = await mutation.mock.results[1].value;
       if (receipt.kind !== "completed" || receipt.outcome.status !== "applied" || !receipt.after) {
-        throw new Error("Expected an applied preference at a new position");
+        throw new Error("Expected an applied action at a new position");
       }
       expect(receipt.before).toEqual(after);
       const latest = receipt.after;
       expect(latest).toMatchObject({ installation: after.installation, scope: after.scope, gameNumber: after.gameNumber });
       expect(latest.position).not.toBe(after.position);
       expect(receipt.outcome.result.events).not.toContainEqual(expect.objectContaining({ type: "TurnStarted" }));
-      expect(useGameStore.getState().localPosition).toEqual(latest);
-      await waitFor(() => expect(binding.writing).toMatchObject({ position: latest.position, waiting: false }));
+      await waitFor(() => expect(binding.writing).toMatchObject({
+        position: latest.position, waiting: successor === "animated",
+      }));
       const current = await held.calls.mock.results[2].value;
-      if (current.kind !== "captured") throw new Error("Expected the exact preference capture");
+      if (current.kind !== "captured") throw new Error("Expected the exact successor capture");
       expect(current.context).toEqual(latest);
-      expect(persistedGameStateView(captured.state).phase_stops?.[0]).not.toEqual([endStop]);
-      expect(persistedGameStateView(current.state).phase_stops?.[0]).toEqual([endStop]);
+      if (successor === "animated") {
+        expect(useGameStore.getState().localPosition).toEqual(after);
+        expect(persistedGameStateView(captured.state).stack).toHaveLength(0);
+        expect(persistedGameStateView(current.state).stack).toHaveLength(1);
+      } else {
+        expect(persistedGameStateView(captured.state).phase_stops?.[0]).not.toEqual([endStop]);
+        expect(persistedGameStateView(current.state).phase_stops?.[0]).toEqual([endStop]);
+      }
       expect(await readDebugSavePair(gameId)).toEqual([prior.game, prior.ring]);
+      expect(writes).toEqual([]);
+      expect(screen.queryByText(success)).not.toBeInTheDocument();
+      releaseAnimation.resolve();
+      await animatedDispatch;
+      expect(useGameStore.getState().localPosition).toEqual(latest);
+      expect(binding.writing).toMatchObject({ position: latest.position, waiting: false });
       expect(writes).toEqual([]);
       expect(screen.queryByText(success)).not.toBeInTheDocument();
       capturePositions.push([latest.position]);
@@ -2138,7 +2184,10 @@ it.each(["turn", "preference"] as const)("saves the revealed Debug turn checkpoi
     releaseCapture.resolve();
     releaseDispatch.resolve();
     releaseLookup.resolve();
+    releaseAnimation.resolve();
     await dispatch;
+    await animatedDispatch;
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
     unmountReveal?.();
     panel.close();
   }

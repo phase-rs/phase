@@ -1120,7 +1120,7 @@ export async function captureOwnedLocalPosition(
     if (save && binding.gameId) {
       const gameId = binding.gameId;
       const state = captured.state;
-      const checkpoints = (typeof pruned === "function" ? pruned(captured) : pruned) ?? replacement?.checkpoints;
+      const prunedCheckpoints = typeof pruned === "function" ? pruned(captured) : pruned;
       const writer = { position: position.position, waiting: false, resume };
       const canWrite = () => ownsPosition() && binding.writing === writer
         && (!replacement || (replacement === pendingLocalReplacementSave(binding)
@@ -1140,6 +1140,8 @@ export async function captureOwnedLocalPosition(
         };
         try {
           if (!ownsWrite()) return;
+          // Publication can advance the replacement's checkpoint ring while this writer is parked.
+          const checkpoints = prunedCheckpoints ?? replacement?.checkpoints;
           const saved = await saveOwnedLocalGame(gameId, state, ownsWrite, checkpoints);
           if (binding.writing === writer && !writer.waiting) {
             recordReplacement(saved
