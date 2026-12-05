@@ -133,15 +133,18 @@ fn choose(runner: &mut GameRunner, target: TargetRef) {
 fn damage_events(events: &[GameEvent]) -> Vec<(ObjectId, TargetRef, u32, bool)> {
     events
         .iter()
-        .filter_map(|event| match event {
-            GameEvent::DamageDealt {
+        .filter_map(|event| {
+            let GameEvent::DamageDealt {
                 source_id,
                 target,
                 amount,
                 is_combat,
                 ..
-            } => Some((*source_id, target.clone(), *amount, *is_combat)),
-            _ => None,
+            } = event
+            else {
+                return None;
+            };
+            Some((*source_id, target.clone(), *amount, *is_combat))
         })
         .collect()
 }
