@@ -83,7 +83,6 @@ use super::targeting;
 use super::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult};
 
 const FORETELL_SPECIAL_ACTION_COST: u32 = 2;
-const RESOLUTION_CAST_TARGET_TRIAL_LIMIT: usize = 64;
 
 /// Test-only accounting for the deliberately narrow resolution-cast
 /// projection. These are local to Casting rather than the product perf
@@ -14505,7 +14504,7 @@ pub(super) fn apply_self_spell_cost_modifiers_with_selected_targets(
     apply_cost_modifications_in_order(mana_cost, &collected);
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct CostModification {
     is_raise: bool,
     amount: ManaCost,
@@ -17560,15 +17559,20 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
                 permission_index,
                 object.spell_mana_value(),
             )
-            // CR 601.2h: failure of a required cost's object-eligibility
-            // gate cannot be repaired by a different spell target. Mana is
-            // still priced after targets, with the complete cost modifiers.
+            // CR 601.2f + CR 601.2h: screen fixed life and unsupported costs
+            // here. The declaration pipeline prices mana additions, including
+            // waterbend, together with the chosen targets' modifiers.
             && (!capped_free_cast
                 || required_resolution_cost_passes(
                     object.additional_cost.as_ref(),
                     |cost| {
-                        !matches!(cost, AbilityCost::Unimplemented { .. })
-                            && cost.is_payable_for_spell(projected, player, object_id)
+                        match cost {
+                            AbilityCost::Unimplemented { .. } => false,
+                            AbilityCost::PayLife {
+                                amount: QuantityExpr::Fixed { .. },
+                            } => cost.is_payable_for_spell(projected, player, object_id),
+                            _ => true,
+                        }
                     },
                 ))
             && {
@@ -17699,16 +17703,8 @@ fn trial_capped_resolution_cast(
     // live undo checkpoint. The confirmed-take guard suppresses recording
     // the action boundary just as it does for an already-confirmed cast.
     let _take = super::engine_casting::ConfirmedTakeGuard::enter();
-    let mut target_trials_left = RESOLUTION_CAST_TARGET_TRIAL_LIMIT;
     continue_with_prepared(state, player, prepared, &mut Vec::new()).is_ok_and(|prompt| {
-        !has_required_cost
-            || trial_resolution_required_cost(
-                state,
-                player,
-                object_id,
-                prompt,
-                &mut target_trials_left,
-            )
+        !has_required_cost || trial_resolution_required_cost(state, player, object_id, prompt)
     })
 }
 
@@ -17800,6 +17796,212 @@ fn resolution_trial_mana_lower_bound_is_unpayable(
     !can_feasibly_pay_mana_cost(state, player, Some(pending.object_id), &lower_bound)
 }
 
+/// CR 601.2f: each target contributes a truth value to every primitive
+/// “targets” or “targets only” test. The spell's tests combine those values
+/// using any/all, and Strive reads the declared target count. Swapping two
+/// equally eligible targets with the same values therefore preserves every
+/// applicable mana modifier, including floors and reduction elections.
+fn resolution_target_cost_tests<'a>(
+    state: &'a GameState,
+    spell: &'a GameObject,
+) -> Vec<(ObjectId, PlayerId, &'a TargetFilter)> {
+    fn collect<'a>(filter: &'a TargetFilter, out: &mut Vec<&'a TargetFilter>) {
+        match filter {
+            TargetFilter::Typed(typed) => {
+                out.extend(typed.properties.iter().filter_map(|prop| match prop {
+                    FilterProp::Targets { filter } | FilterProp::TargetsOnly { filter } => {
+                        Some(filter.as_ref())
+                    }
+                    _ => None,
+                }));
+            }
+            TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+                for filter in filters {
+                    collect(filter, out);
+                }
+            }
+            TargetFilter::Not { filter } => collect(filter, out),
+            _ => {}
+        }
+    }
+
+    let mut tests = Vec::new();
+    let mut filters = Vec::new();
+    let own = spell.static_definitions.iter_all().map(|def| (spell, def));
+    for (source, def) in own.chain(super::functioning_abilities::game_functioning_statics(
+        state,
+    )) {
+        if let StaticMode::ModifyCost {
+            spell_filter: Some(filter),
+            ..
+        } = &def.mode
+        {
+            collect(filter, &mut filters);
+            tests.extend(
+                filters
+                    .drain(..)
+                    .map(|filter| (source.id, source.controller, filter)),
+            );
+        }
+    }
+    tests
+}
+
+/// CR 601.2h: these residual payments read the player and board. A creature
+/// can be sacrificed for a spell even if the spell targets it. Other costs
+/// can bind a declared object (for example a dynamic mana quantity), so keep
+/// the exact targets for those paths.
+fn resolution_target_trial_can_share_payment(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> bool {
+    use crate::types::ability::{
+        ControllerRef, CostObjectCount, QuantityExpr, SacrificeRequirement,
+    };
+
+    let spell = &state.objects[&pending.object_id];
+    pending.casting_variant == CastingVariant::Normal
+        && pending.base_cost.is_some()
+        && !pending.additional_cost_decided
+        && pending.additional_cost_flow.is_none()
+        && pending.deferred_required_additional_cost.is_none()
+        && pending.additional_cost_queue.is_empty()
+        && pending.additional_cost_payment_mode.is_none()
+        && !pending.deferred_target_selection
+        && !static_kind_present(state, StaticModeKind::ImposeAdditionalCost)
+        && !transient_modify_cost_present(state)
+        && effective_spell_keywords_for(state, player, pending.object_id, false).is_empty()
+        && match spell.additional_cost.as_ref() {
+            Some(AdditionalCost::Required(
+                AbilityCost::PayLife {
+                    amount: QuantityExpr::Fixed { .. },
+                }
+                | AbilityCost::Mana { .. },
+            )) => true,
+            Some(AdditionalCost::Required(AbilityCost::Sacrifice(cost))) => {
+                matches!(
+                    cost.requirement,
+                    SacrificeRequirement::ObjectCount {
+                        bounds: CostObjectCount::Exactly { .. },
+                    }
+                ) && matches!(
+                    &cost.target,
+                    TargetFilter::Typed(filter)
+                        if filter.properties.is_empty()
+                            && matches!(filter.controller, None | Some(ControllerRef::You))
+                )
+            }
+            _ => false,
+        }
+}
+
+/// CR 608.2d + CR 601.2h: offer the resolution cast only after one legal
+/// announcement passes payment. Price representative announcements with the
+/// same mana recomputation used by the cast, before replaying the declaration.
+fn trial_resolution_target_assignments(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    slots: &[TargetSelectionSlot],
+) -> bool {
+    let object_id = pending.object_id;
+    let replay = |ability: ResolvedAbility| {
+        #[cfg(test)]
+        record_resolution_cast_projection_measurement(|measurements| {
+            measurements.trial_target_assignments += 1;
+        });
+        let mut trial = state.clone();
+        casting_costs::finish_pending_cast_cost_or_pay(
+            &mut trial,
+            player,
+            pending.clone(),
+            ability,
+            pending.cost.clone(),
+            &mut Vec::new(),
+        )
+        .is_ok_and(|next| trial_resolution_required_cost(&trial, player, object_id, next))
+    };
+    let spell = &state.objects[&object_id];
+    let share_payment = resolution_target_trial_can_share_payment(state, player, pending);
+    let tests = if share_payment {
+        resolution_target_cost_tests(state, spell)
+    } else {
+        Vec::new()
+    };
+    let signature = |target: &TargetRef| {
+        tests
+            .iter()
+            .map(|&(source, controller, filter)| {
+                target_ref_matches_cost_filter(state, source, controller, target, filter)
+            })
+            .collect()
+    };
+    let view = SpellCostView::for_variant(state, player, object_id, Some(pending.casting_variant));
+    let ctx = CostFinalizeContext::from_pending(pending);
+    let mut priced = Vec::new();
+    let found = super::ability_utils::any_legal_target_assignment_by_cardinality(
+        state,
+        &pending.ability,
+        slots,
+        &pending.target_constraints,
+        share_payment.then_some(&signature as super::ability_utils::TargetCostSignature<'_>),
+        |targets| {
+            let mut ability = (*pending.ability).clone();
+            if assign_selected_slots_in_chain(state, &mut ability, targets).is_err() {
+                return false;
+            }
+            if !share_payment {
+                return replay(ability);
+            }
+
+            // Preserve the modifier profile as well as the price ordering.
+            // Equal mana values can hide different colored obligations or
+            // elections when a player applies reductions in another order.
+            let required = (
+                spell
+                    .strive_cost
+                    .as_ref()
+                    .map(|_| declared_targets_in_chain(&ability).len()),
+                collect_target_dependent_cost_modifiers(&view, SpellCostTargets::Chosen(&ability)),
+                collect_cost_floors(&view, Some(&ability), true)
+                    .into_iter()
+                    .max(),
+            );
+            if priced.iter().any(|(_, prior, _)| *prior == required) {
+                return false;
+            }
+
+            let mut announcement = pending.clone();
+            announcement.ability = Box::new(ability);
+            if let Some(AdditionalCost::Required(cost)) = &spell.additional_cost {
+                let Ok(split) = casting_costs::split_declared_mana_addition_and_residual(
+                    Some(state),
+                    Some(&announcement),
+                    cost.clone(),
+                ) else {
+                    return false;
+                };
+                announcement.declared_mana_additions.extend(split.declared);
+            }
+            let cost = recompute_pending_mana_total_with(
+                state,
+                player,
+                &announcement,
+                announcement.ability.chosen_x,
+                &ctx,
+            );
+            priced.push((cost.mana_value(), required, announcement.ability));
+            false
+        },
+    );
+    if found {
+        return true;
+    }
+    priced.sort_by_key(|(mana_value, _, _)| *mana_value);
+    priced.into_iter().any(|(_, _, ability)| replay(*ability))
+}
+
 /// CR 700.2a + CR 601.2c + CR 601.2f: the required cost must be payable under a legal
 /// announcement, including choices still pending when the cast first pauses.
 fn trial_resolution_required_cost(
@@ -17807,7 +18009,6 @@ fn trial_resolution_required_cost(
     player: PlayerId,
     object_id: ObjectId,
     prompt: WaitingFor,
-    target_trials_left: &mut usize,
 ) -> bool {
     if state.objects[&object_id].zone == Zone::Stack {
         return true;
@@ -17835,15 +18036,7 @@ fn trial_resolution_required_cost(
                 let mut trial = state.clone();
                 trial.waiting_for = prompt.clone();
                 handle_select_modes(&mut trial, *chooser, indices, &mut Vec::new()).is_ok_and(
-                    |next| {
-                        trial_resolution_required_cost(
-                            &trial,
-                            player,
-                            object_id,
-                            next,
-                            target_trials_left,
-                        )
-                    },
+                    |next| trial_resolution_required_cost(&trial, player, object_id, next),
                 )
             }),
         WaitingFor::TargetSelection {
@@ -17858,14 +18051,20 @@ fn trial_resolution_required_cost(
                     !required_resolution_cost_passes(
                         state.objects[&object_id].additional_cost.as_ref(),
                         |cost| {
-                            casting_costs::required_declaration_offerable(
-                                state,
-                                player,
-                                pending_cast,
-                                cost,
-                                None,
-                            )
-                            .unwrap_or(false)
+                            let mut needs_announcement = false;
+                            cost.for_each_quantity_expr(&mut |quantity| {
+                                needs_announcement |=
+                                    !matches!(quantity, QuantityExpr::Fixed { .. });
+                            });
+                            needs_announcement
+                                || casting_costs::required_declaration_offerable(
+                                    state,
+                                    player,
+                                    pending_cast,
+                                    cost,
+                                    None,
+                                )
+                                .unwrap_or(false)
                         },
                     )
                 } else {
@@ -17874,46 +18073,7 @@ fn trial_resolution_required_cost(
             if unpayable {
                 return false;
             }
-            // CR 601.2c + CR 601.2f: a singleton can already satisfy an
-            // “if it targets X” reduction, and per-target increases favor
-            // smaller announcements. If the best-case bound allows the search
-            // and it exhausts the budget, keep the offer and let casting validate
-            // payment.
-            super::ability_utils::any_legal_target_assignment_by_cardinality(
-                state,
-                &pending_cast.ability,
-                target_slots,
-                &pending_cast.target_constraints,
-                target_trials_left,
-                |targets, target_trials_left| {
-                    #[cfg(test)]
-                    record_resolution_cast_projection_measurement(|measurements| {
-                        measurements.trial_target_assignments += 1;
-                    });
-                    let mut ability = (*pending_cast.ability).clone();
-                    if assign_selected_slots_in_chain(state, &mut ability, targets).is_err() {
-                        return false;
-                    }
-                    let mut trial = state.clone();
-                    casting_costs::finish_pending_cast_cost_or_pay(
-                        &mut trial,
-                        player,
-                        (**pending_cast).clone(),
-                        ability,
-                        pending_cast.cost.clone(),
-                        &mut Vec::new(),
-                    )
-                    .is_ok_and(|next| {
-                        trial_resolution_required_cost(
-                            &trial,
-                            player,
-                            object_id,
-                            next,
-                            target_trials_left,
-                        )
-                    })
-                },
-            )
+            trial_resolution_target_assignments(state, player, pending_cast, target_slots)
         }
         // CR 702.47a: declining splice leaves the spell's printed costs due.
         WaitingFor::SpliceOffer { pending_cast, .. } => {
@@ -17926,9 +18086,7 @@ fn trial_resolution_required_cost(
                 None,
                 &mut Vec::new(),
             )
-            .is_ok_and(|next| {
-                trial_resolution_required_cost(&trial, player, object_id, next, target_trials_left)
-            })
+            .is_ok_and(|next| trial_resolution_required_cost(&trial, player, object_id, next))
         }
         // These prompts carry choices already admitted by the payment authority.
         WaitingFor::ChooseXValue { min, max, .. } => min <= max,
@@ -17947,15 +18105,7 @@ fn trial_resolution_required_cost(
         } => (0..*candidate_count).any(|index| {
             let mut trial = state.clone();
             super::engine_replacement::handle_replacement_choice(&mut trial, index, &mut Vec::new())
-                .is_ok_and(|next| {
-                    trial_resolution_required_cost(
-                        &trial,
-                        player,
-                        object_id,
-                        next,
-                        target_trials_left,
-                    )
-                })
+                .is_ok_and(|next| trial_resolution_required_cost(&trial, player, object_id, next))
         }),
         WaitingFor::OptionalCostChoice {
             cost, pending_cast, ..
@@ -17971,15 +18121,7 @@ fn trial_resolution_required_cost(
                     index,
                     &mut Vec::new(),
                 )
-                .is_ok_and(|next| {
-                    trial_resolution_required_cost(
-                        &trial,
-                        player,
-                        object_id,
-                        next,
-                        target_trials_left,
-                    )
-                })
+                .is_ok_and(|next| trial_resolution_required_cost(&trial, player, object_id, next))
             })
         }
         WaitingFor::DefilerPayment {
@@ -18000,9 +18142,7 @@ fn trial_resolution_required_cost(
                 pay,
                 &mut Vec::new(),
             )
-            .is_ok_and(|next| {
-                trial_resolution_required_cost(&trial, player, object_id, next, target_trials_left)
-            })
+            .is_ok_and(|next| trial_resolution_required_cost(&trial, player, object_id, next))
         }),
         WaitingFor::ManaPayment { convoke_mode, .. } => {
             let cost = &pending.cost;

@@ -208,6 +208,125 @@ fn breaching_dragonstorm_offers_cast_with_payable_required_cost() {
     );
 }
 
+/// CR 601.2f + CR 701.67a: Killian reduces the generic waterbend cost
+/// after Water Whip targets him, so Dragonstorm can offer that cast.
+#[test]
+fn breaching_dragonstorm_water_whip_uses_killians_reduction() {
+    use engine::game::mana_sources::activatable_mana_actions_for_player;
+    use engine::types::game_state::ConvokeMode;
+
+    for mountain_count in [8, 6] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let killian = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Killian, Ink Duelist",
+                2,
+                2,
+                "Lifelink\nMenace (This creature can't be blocked except by two or more creatures.)\nSpells you cast that target a creature cost {2} less to cast.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::White, ManaCostShard::Black],
+            })
+            .id();
+        let mountains: Vec<_> = (0..mountain_count)
+            .map(|_| scenario.add_basic_land(P0, ManaColor::Red))
+            .collect();
+        let whip = scenario
+            .add_spell_to_library_top(P0, "Water Whip", false)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::Blue; 2],
+            })
+            .from_oracle_text("As an additional cost to cast this spell, waterbend {5}. (While paying a waterbend cost, you can tap your artifacts and creatures to help. Each one pays for {1}.)\nReturn up to two target creatures to their owners' hands. Draw two cards.")
+            .id();
+        let storm = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Breaching Dragonstorm",
+                false,
+                BREACHING_DRAGONSTORM,
+            )
+            .as_enchantment()
+            .with_mana_cost(ManaCost::Cost {
+                generic: 4,
+                shards: vec![ManaCostShard::Red],
+            })
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(storm).commit();
+        runner.advance_until_stack_empty();
+
+        assert_eq!(runner.state().objects[&storm].zone, Zone::Battlefield);
+        assert!(runner.state().players[0].mana_pool.is_empty());
+        let untapped: Vec<_> = mountains
+            .into_iter()
+            .filter(|id| !runner.state().objects[id].tapped)
+            .collect();
+        assert_eq!(untapped.len(), mountain_count - 5);
+        assert!(!runner.state().objects[&killian].tapped);
+        if mountain_count == 6 {
+            assert_eq!(runner.state().objects[&whip].zone, Zone::Hand);
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            continue;
+        }
+
+        assert_eq!(runner.state().objects[&whip].zone, Zone::Exile);
+        answer_dragonstorm_cast_offer(&mut runner, true);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(killian)],
+            })
+            .expect("target Killian with Water Whip");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ManaPayment {
+                player: P0,
+                convoke_mode: Some(ConvokeMode::Waterbend),
+            }
+        ));
+        assert_eq!(
+            runner.state().pending_cast.as_ref().unwrap().cost,
+            ManaCost::generic(3)
+        );
+        for mountain in untapped {
+            let tap = activatable_mana_actions_for_player(runner.state(), P0)
+                .into_iter()
+                .find(|action| {
+                    matches!(action, GameAction::TapLandForMana { selection }
+                    if selection.source.object_id == mountain)
+                })
+                .expect("an untapped Mountain can fund waterbend");
+            runner.act(tap).expect("tap Mountain for red mana");
+        }
+        if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+            runner.act(GameAction::PassPriority).expect("pay waterbend");
+        }
+        assert!(runner.state().players[0].mana_pool.is_empty());
+        assert!(!runner.state().objects[&killian].tapped);
+        assert_eq!(runner.state().objects[&whip].zone, Zone::Stack);
+        let spell = runner
+            .state()
+            .stack
+            .iter()
+            .find(|entry| entry.id == whip)
+            .unwrap();
+        assert_eq!(
+            spell.ability().unwrap().targets,
+            vec![TargetRef::Object(killian)]
+        );
+    }
+}
+
 /// CR 601.2c + CR 601.2h: Scapegoat may target zero creatures, then
 /// sacrifice one to pay its required additional cost.
 #[test]

@@ -10770,29 +10770,30 @@ pub(super) fn any_legal_target_assignment(
     constraints: &[TargetSelectionConstraint],
     mut accepts: impl FnMut(&[Option<TargetRef>]) -> bool,
 ) -> bool {
-    let mut work = usize::MAX;
     walk_target_assignments(
         state,
         ability,
         target_slots,
         constraints,
-        |view, current| visit_target_assignments(view, current, None, &mut work, &mut accepts),
+        |view, current| visit_target_assignments(view, current, None, None, &mut accepts),
     )
 }
 
-/// CR 601.2c: try fewer targets first. A search that exhausts its work
-/// budget leaves the cast offered so ordinary announcement can settle it.
+pub(super) type TargetCostSignature<'a> = &'a dyn Fn(&TargetRef) -> Vec<bool>;
+
+/// CR 601.2c: visit legal announcements in ascending target count. If the
+/// caller supplies a payment signature, exchange targets only when they have
+/// the same signature and the same membership in every slot's legal set.
+/// Independent slots can then use any available member of the class. The
+/// validator still enforces distinctness within each target declaration.
 pub(super) fn any_legal_target_assignment_by_cardinality(
     state: &GameState,
     ability: &ResolvedAbility,
     target_slots: &[TargetSelectionSlot],
     constraints: &[TargetSelectionConstraint],
-    remaining: &mut usize,
-    mut accepts: impl FnMut(&[Option<TargetRef>], &mut usize) -> bool,
+    signature: Option<TargetCostSignature<'_>>,
+    mut accepts: impl FnMut(&[Option<TargetRef>]) -> bool,
 ) -> bool {
-    // Charge partial assignments too, since constraints can make legal
-    // completions sparse. Allow one full walk per trial at a minimum.
-    let mut work = remaining.saturating_mul(target_slots.len().saturating_add(1));
     let optional = target_slots.iter().filter(|slot| slot.optional).count();
     walk_target_assignments(
         state,
@@ -10800,17 +10801,92 @@ pub(super) fn any_legal_target_assignment_by_cardinality(
         target_slots,
         constraints,
         |view, current| {
+            let classes =
+                signature.and_then(|signature| independent_target_classes(view, signature));
             (0..=optional).any(|count| {
-                visit_target_assignments(view, current, Some(count), &mut work, &mut |targets| {
-                    if *remaining == 0 {
-                        return true;
-                    }
-                    *remaining -= 1;
-                    accepts(targets, remaining)
-                })
+                visit_target_assignments(view, current, Some(count), classes.as_ref(), &mut accepts)
             })
         },
     )
+}
+
+struct IndependentTargetClasses {
+    by_target: std::collections::HashMap<TargetRef, usize>,
+    run_starts: Vec<usize>,
+}
+
+fn independent_target_classes(
+    view: &AbilityTargetingView<'_>,
+    signature: TargetCostSignature<'_>,
+) -> Option<IndependentTargetClasses> {
+    if !view.constraints.is_empty()
+        || view.specs.len() != view.target_slots.len()
+        || view.target_slots.iter().any(|slot| slot.chooser.is_some())
+        || ability_needs_companion_target_player_slot(view.ability)
+        || per_player_target_fanout_population(view.ability).is_some()
+        || matches!(
+            view.ability.effect,
+            Effect::Attach { .. } | Effect::PairWith { .. }
+        )
+        || view.specs.iter().any(|spec| {
+            spec.is_in_coin_branch()
+                || node_at(view.ability, &spec.path)
+                    .is_some_and(|node| matches!(node.effect, Effect::Attach { .. }))
+                || !spec.shared_qualities.is_empty()
+                || target_filter_has_another_target_marker(&spec.filter)
+                || relative_controller_kind(&spec.filter).is_some()
+                || target_filter_needs_ability_context(&spec.filter)
+                || target_filter_binds_prior_target(&spec.filter)
+                || crate::types::ability::filter_reads_declared_slot(&spec.filter)
+                || !super::filter::declared_groups(&spec.filter).is_empty()
+        })
+    {
+        return None;
+    }
+
+    let unselected = vec![None; view.specs.len()];
+    let candidates: Vec<_> = view
+        .specs
+        .iter()
+        .enumerate()
+        .map(|(index, spec)| {
+            legal_targets_for_selected_slot(
+                view.state,
+                view.ability,
+                spec,
+                &view.specs[..index],
+                &unselected[..index],
+            )
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+        })
+        .collect();
+    let mut classes = std::collections::HashMap::new();
+    let mut signatures = std::collections::HashMap::new();
+    for target in candidates.iter().flatten() {
+        classes.entry(target.clone()).or_insert_with(|| {
+            let mut key = signature(target);
+            key.extend(candidates.iter().map(|slot| slot.contains(target)));
+            let next = signatures.len();
+            *signatures.entry(key).or_insert(next)
+        });
+    }
+    let mut run_starts = Vec::with_capacity(candidates.len());
+    for (index, legal) in candidates.iter().enumerate() {
+        let start = index
+            .checked_sub(1)
+            .filter(|&prior| {
+                view.specs[prior] == view.specs[index]
+                    && view.target_slots[prior].optional == view.target_slots[index].optional
+                    && candidates[prior] == *legal
+            })
+            .map_or(index, |prior| run_starts[prior]);
+        run_starts.push(start);
+    }
+    Some(IndependentTargetClasses {
+        by_target: classes,
+        run_starts,
+    })
 }
 
 fn walk_target_assignments(
@@ -10836,56 +10912,50 @@ fn visit_target_assignments(
     view: &AbilityTargetingView<'_>,
     current: &mut Vec<Option<TargetRef>>,
     optional_left: Option<usize>,
-    work: &mut usize,
+    classes: Option<&IndependentTargetClasses>,
     accepts: &mut impl FnMut(&[Option<TargetRef>]) -> bool,
 ) -> bool {
-    if *work == 0 {
-        return true;
-    }
-    *work -= 1;
     let index = current.len();
     if optional_left.is_some_and(|left| left > view.target_slots.len() - index) {
         return false;
     }
-    let valid = |assignment: &[Option<TargetRef>]| {
-        validate_selected_slots_with_specs(
-            view.state,
-            view.ability,
-            view.specs,
-            view.target_slots,
-            assignment,
-            view.constraints,
-        )
-        .is_ok()
-    };
     if index == view.target_slots.len() {
-        return valid(current) && accepts(current);
+        return view.validate(current).is_ok() && accepts(current);
     }
 
-    let mut try_slot = |current: &mut Vec<_>, target, next_optional| {
-        if *work == 0 {
-            return true;
-        }
-        current.push(target);
-        let accepted = if valid(current) {
-            visit_target_assignments(view, current, next_optional, work, accepts)
-        } else {
-            *work -= 1;
-            false
-        };
-        current.pop();
+    let optional = view.target_slots[index].optional;
+    // For an independent run, permutations declare the same targets. Visit
+    // classes in ascending order and put skipped slots at the end of the run.
+    let same_run = |other: usize| {
+        classes.is_some_and(|classes| classes.run_starts[other] == classes.run_starts[index])
+    };
+    let try_skip = |current: &mut Vec<_>, accepts: &mut _| {
+        let end = (index + 1..view.target_slots.len())
+            .find(|&other| !same_run(other))
+            .unwrap_or(view.target_slots.len());
+        current.resize(end, None);
+        let accepted = view.validate(current).is_ok()
+            && visit_target_assignments(view, current, optional_left, classes, accepts);
+        current.truncate(index);
         accepted
     };
-    let optional = view.target_slots[index].optional;
     if optional {
         match optional_left {
-            Some(0) => return try_slot(current, None, optional_left),
-            None if try_slot(current, None, optional_left) => return true,
+            Some(0) => return try_skip(current, accepts),
+            None if try_skip(current, accepts) => return true,
             _ => {}
         }
     }
     let next_optional = optional_left.map(|left| left - usize::from(optional));
-
+    let minimum_class = index
+        .checked_sub(1)
+        .filter(|&prior| same_run(prior))
+        .and_then(|prior| {
+            current[prior]
+                .as_ref()
+                .and_then(|target| classes?.by_target.get(target).copied())
+        });
+    let mut visited_classes = std::collections::HashSet::new();
     legal_targets_for_spec_slot(
         view.state,
         view.ability,
@@ -10895,8 +10965,20 @@ fn visit_target_assignments(
         current,
     )
     .into_iter()
-    .any(|target| try_slot(current, Some(target), next_optional))
-        || (optional && optional_left.is_some() && try_slot(current, None, optional_left))
+    .any(|target| {
+        if let Some(class) = classes.and_then(|classes| classes.by_target.get(&target)) {
+            if minimum_class.is_some_and(|minimum| *class < minimum)
+                || !visited_classes.insert(*class)
+            {
+                return false;
+            }
+        }
+        current.push(Some(target));
+        let accepted = view.validate(current).is_ok()
+            && visit_target_assignments(view, current, next_optional, classes, accepts);
+        current.pop();
+        accepted
+    }) || (optional && optional_left.is_some() && try_skip(current, accepts))
 }
 
 fn build_target_selection_progress(
@@ -28314,57 +28396,48 @@ mod tests {
 
     #[test]
     fn build_target_slots_for_unlimited_multi_target_caps_at_legal_targets() {
-        let mut state = crate::types::game_state::GameState::new_two_player(42);
-        for index in 0..3 {
-            let creature = crate::game::zones::create_object(
-                &mut state,
-                crate::types::identifiers::CardId(index + 1),
-                PlayerId(0),
-                format!("Creature {index}"),
-                Zone::Battlefield,
-            );
-            state
-                .objects
-                .get_mut(&creature)
-                .unwrap()
-                .card_types
-                .core_types
-                .push(crate::types::card_type::CoreType::Creature);
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::mana::ManaCostShard;
+
+        let mut scenario = GameScenario::new();
+        for name in ["Grizzly Bears", "Runeclaw Bear", "Bear Cub"] {
+            scenario.add_creature(P0, name, 2, 2);
         }
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Scapegoat",
+                true,
+                "As an additional cost to cast this spell, sacrifice a creature.\nReturn any number of target creatures you control to their owner's hand.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White],
+                generic: 0,
+            })
+            .id();
+        let runner = scenario.build();
+        let state = runner.state();
+        let ability = build_resolved_from_def(&state.objects[&spell].abilities[0], spell, P0);
 
-        let mut ability = ResolvedAbility::new(
-            Effect::SetTapState {
-                target: TargetFilter::Typed(TypedFilter::creature()),
-                scope: EffectScope::Single,
-                state: TapStateChange::Tap,
-            },
-            vec![],
-            ObjectId(10),
-            PlayerId(0),
-        );
-        ability.multi_target = Some(crate::types::ability::MultiTargetSpec::unlimited(0));
-
-        let slots = build_target_slots(&state, &ability).expect("multi-target slots should build");
+        let slots = build_target_slots(state, &ability).expect("multi-target slots should build");
 
         assert_eq!(slots.len(), 3);
         assert!(slots.iter().all(|slot| slot.optional));
 
-        let mut remaining = 3;
         let mut sizes = Vec::new();
         let offer = any_legal_target_assignment_by_cardinality(
-            &state,
+            state,
             &ability,
             &slots,
             &[],
-            &mut remaining,
-            |targets, _| {
+            Some(&|_| Vec::new()),
+            |targets| {
                 sizes.push(targets.iter().flatten().count());
                 false
             },
         );
-        assert!(offer, "exhausting the budget must preserve the offer");
-        assert_eq!(sizes, [0, 1, 1]);
-        assert_eq!(remaining, 0);
+        assert!(!offer);
+        assert_eq!(sizes, [0, 1, 2, 3]);
     }
 
     #[test]

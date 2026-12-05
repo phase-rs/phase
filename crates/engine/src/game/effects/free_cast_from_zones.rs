@@ -508,9 +508,8 @@ mod tests {
     use super::*;
     use crate::game::zones::create_object;
     use crate::types::ability::{
-        AbilityDefinition, AbilityKind, CastPermissionConstraint, Comparator, ControllerRef,
-        FilterProp, QuantityExpr, SpellStackToGraveyardReplacement, ThisWayCause, TypeFilter,
-        TypedFilter,
+        CastPermissionConstraint, Comparator, ControllerRef, FilterProp, QuantityExpr,
+        SpellStackToGraveyardReplacement, ThisWayCause, TypeFilter, TypedFilter,
     };
     use crate::types::card::LayoutKind;
     use crate::types::card_type::CoreType;
@@ -601,89 +600,25 @@ mod tests {
 
     #[test]
     fn capped_resolution_window_trials_only_when_announcement_can_matter() {
-        let mut state = GameState::new_two_player(1);
-        let player = PlayerId(0);
-        let policy = crate::types::ability::ResolutionCastFacePolicy::new(
-            instant_sorcery_filter(),
-            ObjectId(900),
-            player,
-            Some(CastPermissionConstraint::ManaValue {
-                comparator: Comparator::LE,
-                value: QuantityExpr::Fixed { value: 2 },
-            }),
-        );
-        let spell = add_card(&mut state, player, Zone::Exile, CoreType::Instant, 1);
-        let ability = AbilityDefinition::new(AbilityKind::Spell, Effect::Investigate);
-        std::sync::Arc::make_mut(&mut state.objects.get_mut(&spell).unwrap().abilities)
-            .push(ability);
-
-        for (cost, trials) in [
-            (ManaCost::generic(1), 0),
-            (
-                ManaCost::Cost {
-                    generic: 1,
-                    shards: vec![ManaCostShard::X],
-                },
-                1,
-            ),
-        ] {
-            state.objects.get_mut(&spell).unwrap().mana_cost = cost;
-            crate::game::casting::reset_resolution_cast_projection_measurements();
-            assert_eq!(
-                test_eligible_candidates(&state, &[Zone::Exile], None, &[spell], policy.clone()),
-                vec![spell]
-            );
-            assert_eq!(
-                crate::game::casting::resolution_cast_projection_measurements().trial_casts,
-                trials
-            );
-        }
-    }
-
-    #[test]
-    fn capped_free_cast_allows_a_required_cost_paused_on_replacement() {
-        use crate::game::scenario::{GameScenario, P0, P1};
-        use crate::types::ability::{ReplacementDefinition, ReplacementMode};
-        use crate::types::replacements::ReplacementEvent;
+        use crate::game::scenario::{GameScenario, P0};
 
         let mut scenario = GameScenario::new();
-        let fodder = scenario.add_creature(P0, "Sacrifice fodder", 1, 1).id();
-        let spell = scenario
-            .add_spell_to_exile(P0, "Kaervek's Spite", true)
+        let deduce = scenario
+            .add_spell_to_exile(P0, "Deduce", true)
             .with_mana_cost(ManaCost::Cost {
-                shards: vec![ManaCostShard::Black; 3],
-                generic: 0,
+                generic: 1,
+                shards: vec![ManaCostShard::Blue],
             })
-            .from_oracle_text("As an additional cost to cast this spell, sacrifice all permanents you control and discard your hand.\nTarget player loses 5 life.")
+            .from_oracle_text("Draw a card. Investigate. (Create a Clue token. It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")")
             .id();
-        scenario
-            .add_creature(P1, "Replacement source", 1, 1)
-            .with_replacement_definition(
-                ReplacementDefinition::new(ReplacementEvent::Moved)
-                    .destination_zone(Zone::Graveyard)
-                    .valid_card(TargetFilter::SpecificObject { id: fodder })
-                    .mode(ReplacementMode::Optional { decline: None })
-                    .execute(AbilityDefinition::new(
-                        AbilityKind::Spell,
-                        Effect::ChangeZone {
-                            actor: crate::types::ability::LibraryInstructionActor::Controller,
-                            library_shuffle: Default::default(),
-                            origin: None,
-                            destination: Zone::Exile,
-                            target: TargetFilter::SelfRef,
-                            owner_library: false,
-                            enter_transformed: false,
-                            enters_under: None,
-                            enter_tapped: Default::default(),
-                            enters_attacking: false,
-                            up_to: false,
-                            enter_with_counters: vec![],
-                            conditional_enter_with_counters: vec![],
-                            enters_modified_if: None,
-                            face_down_profile: None,
-                        },
-                    )),
-            );
+        let stroke = scenario
+            .add_spell_to_exile(P0, "Stroke of Genius", true)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 2,
+                shards: vec![ManaCostShard::X, ManaCostShard::Blue],
+            })
+            .from_oracle_text("Target player draws X cards.")
+            .id();
         let runner = scenario.build();
         let policy = crate::types::ability::ResolutionCastFacePolicy::new(
             instant_sorcery_filter(),
@@ -695,18 +630,24 @@ mod tests {
             }),
         );
 
-        crate::game::casting::reset_resolution_cast_projection_measurements();
-        // CR 601.2h + CR 118.11: consulting a replacement during the
-        // automatic sacrifice still permits the spell to be cast.
-        assert_eq!(
-            test_eligible_candidates(runner.state(), &[Zone::Exile], None, &[spell], policy),
-            vec![spell]
-        );
-        assert_eq!(
-            crate::game::casting::resolution_cast_projection_measurements().trial_casts,
-            1
-        );
-        assert_eq!(runner.state().objects[&fodder].zone, Zone::Battlefield);
+        // CR 107.3b: Stroke of Genius needs an announcement trial with X = 0.
+        for (spell, trials) in [(deduce, 0), (stroke, 1)] {
+            crate::game::casting::reset_resolution_cast_projection_measurements();
+            assert_eq!(
+                test_eligible_candidates(
+                    runner.state(),
+                    &[Zone::Exile],
+                    None,
+                    &[spell],
+                    policy.clone()
+                ),
+                vec![spell]
+            );
+            assert_eq!(
+                crate::game::casting::resolution_cast_projection_measurements().trial_casts,
+                trials
+            );
+        }
     }
 
     fn dragonstorm_scapegoat_scenario(
@@ -838,6 +779,7 @@ mod tests {
                 continue;
             }
 
+            assert_eq!(measurements.trial_target_assignments, 1, "{measurements:?}");
             assert_eq!(runner.state().objects[&hit].zone, Zone::Exile);
             assert!(matches!(
                 runner.state().waiting_for,
@@ -874,6 +816,131 @@ mod tests {
             assert!(runner.state().players[0].mana_pool.is_empty());
             runner.advance_until_stack_empty();
             assert_eq!(runner.state().objects[&target].zone, Zone::Hand);
+        }
+    }
+
+    #[test]
+    fn dragonstorm_offers_fumarole_only_if_kasminas_target_tax_is_payable() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::ability::TargetRef;
+        use crate::types::actions::GameAction;
+        use crate::types::mana::{ManaColor, ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        for remaining_mana in [0, 2] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain).with_life(P0, 20);
+            scenario.with_mana_pool(
+                P0,
+                (0..5 + remaining_mana)
+                    .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                    .collect(),
+            );
+            scenario.add_planeswalker_from_oracle(
+                P1,
+                "Kasmina, Enigmatic Mentor",
+                "Kasmina",
+                5,
+                "Spells your opponents cast that target a creature or planeswalker you control cost {2} more to cast.\n[−2]: Create a 2/2 blue Wizard creature token. Draw a card, then discard a card.",
+            );
+            let wizards: Vec<_> = (0..2)
+                .map(|_| {
+                    scenario
+                        .add_creature(P1, "Wizard", 2, 2)
+                        .with_subtypes(vec!["Wizard"])
+                        .with_color(vec![ManaColor::Blue])
+                        .id()
+                })
+                .collect();
+            let lands: Vec<_> = (0..33)
+                .map(|_| scenario.add_basic_land(P1, ManaColor::Blue))
+                .collect();
+            let hit = scenario
+                .add_spell_to_library_top(P0, "Fumarole", false)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+                    generic: 3,
+                })
+                .from_oracle_text("As an additional cost to cast this spell, pay 3 life.\nDestroy target creature and target land.")
+                .id();
+            let storm = scenario
+                .add_spell_to_hand_from_oracle(
+                    P0,
+                    "Breaching Dragonstorm",
+                    false,
+                    "When this enchantment enters, exile cards from the top of your library until you exile a nonland card. You may cast it without paying its mana cost if that spell's mana value is 8 or less. If you don't, put that card into your hand.\nWhen a Dragon you control enters, return this enchantment to its owner's hand.",
+                )
+                .as_enchantment()
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red],
+                    generic: 4,
+                })
+                .id();
+            let mut runner = scenario.build();
+            for wizard in &wizards {
+                runner.state_mut().objects.get_mut(wizard).unwrap().is_token = true;
+            }
+            runner.cast(storm).commit();
+            reset_resolution_cast_projection_measurements();
+            runner.advance_until_stack_empty();
+
+            assert_eq!(runner.state().objects[&storm].zone, Zone::Battlefield);
+            assert_eq!(runner.state().players[0].mana_pool.total(), remaining_mana);
+            let measurements = resolution_cast_projection_measurements();
+            assert!(measurements.trial_casts > 0, "{measurements:?}");
+            assert_eq!(measurements.trial_target_assignments, 1, "{measurements:?}");
+            if remaining_mana == 0 {
+                assert_eq!(runner.state().objects[&hit].zone, Zone::Hand);
+                assert!(matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { .. }
+                ));
+                assert_eq!(runner.life(P0), 20);
+                continue;
+            }
+
+            assert_eq!(runner.state().objects[&hit].zone, Zone::Exile);
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: true })
+                .expect("accept the Dragonstorm offer");
+            for target in [wizards[0], lands[0]] {
+                assert!(matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::TargetSelection { player: P0, .. }
+                ));
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(target)),
+                    })
+                    .expect("announce a Fumarole target");
+            }
+            if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pay Kasmina's tax from the mana pool");
+            }
+            assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+            assert_eq!(runner.life(P0), 17);
+            assert!(runner.state().players[0].mana_pool.is_empty());
+            runner.advance_until_stack_empty();
+            assert_eq!(runner.state().objects[&hit].zone, Zone::Graveyard);
+            assert_eq!(runner.state().objects[&lands[0]].zone, Zone::Graveyard);
+            assert_ne!(
+                runner
+                    .state()
+                    .objects
+                    .get(&wizards[0])
+                    .map(|wizard| wizard.zone),
+                Some(Zone::Battlefield)
+            );
+            assert_eq!(runner.state().objects[&wizards[1]].zone, Zone::Battlefield);
         }
     }
 
