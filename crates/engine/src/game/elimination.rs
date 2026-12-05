@@ -4406,7 +4406,8 @@ fn abandon_change_zone_family_for_controller(
     };
 }
 
-/// CR 104.2a: A player wins if all opponents have left. CR 104.3g: A team loses if all members have lost.
+/// CR 104.2a: A player wins if all opponents have left. CR 104.2c: a team wins if all other teams
+/// have left. CR 104.3g: A team loses if all members have lost.
 ///
 /// Check if the game should end. Game ends when 1 or fewer living players/teams remain.
 fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
@@ -4466,6 +4467,8 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
         let winner = if archenemy_alive && living_heroes.is_empty() {
             Some(archenemy)
         } else if !archenemy_alive && !living_heroes.is_empty() {
+            // CR 104.2c + CR 904.2b: the heroes' team wins; the record names its first living
+            // hero and `game_winners` names every hero (Horde survivors by analogy).
             living_heroes.first().copied()
         } else if !archenemy_alive && living_heroes.is_empty() {
             None
@@ -4486,14 +4489,10 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
         }
 
         if living_teams.len() <= 1 {
-            let winner = if living.len() == 1 {
-                Some(living[0])
-            } else if living.len() > 1 {
-                // Multiple living players on one team — pick the first
-                Some(living[0])
-            } else {
-                None // draw
-            };
+            // CR 104.2c + CR 810.8a: the remaining team wins (none remaining is a draw,
+            // CR 104.4d). The record names its first living member; `game_winners`
+            // names the whole team.
+            let winner = living.first().copied();
             end_game(state, winner, events);
         }
     } else {
@@ -4505,7 +4504,9 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
     }
 }
 
-/// CR 104.1: end the game, with `winner: None` for a draw (CR 104.4). The single writer of
+/// CR 104.1: end the game, with `winner: None` for a draw (CR 104.4); `winner` is the deciding
+/// winner — in a game between teams one member of the winning team, whose whole team
+/// [`game_winners`] reports. The single writer of
 /// the terminal result: it records it on [`GameState::game_end`], emits the one
 /// `GameEvent::GameOver`, parks the game on `WaitingFor::GameOver`, and ends every CR 723
 /// player-control effect. The record is what lets [`ensure_game_over_if_terminal`] restore
@@ -4533,6 +4534,23 @@ pub(super) fn end_game(
     // CR 104.4b mandatory-loop draw, never reaches that teardown in the first
     // place and would otherwise hand the between-games prompts to the controller.
     super::turn_control::end_all_player_control(state);
+}
+
+/// CR 104.1 + CR 104.2c + CR 810.8a: the players who won the ended game. The
+/// terminal record names one deciding winner (see `end_game`); in a game between
+/// teams every player on that winner's team wins with them, including members who
+/// left earlier. Empty while the game is in progress, on a draw (CR 104.4a /
+/// CR 104.4d), and once a match transition has moved the state off the terminal
+/// wait. Reads `waiting_for`, the record every delivery boundary carries;
+/// `game_end` is consumed within the apply that wrote it.
+pub fn game_winners(state: &GameState) -> Vec<PlayerId> {
+    let WaitingFor::GameOver {
+        winner: Some(winner),
+    } = state.waiting_for
+    else {
+        return Vec::new();
+    };
+    super::topology::winning_side(state, winner)
 }
 
 /// Re-establish the CR 104 terminal-state invariant if an outer action path
