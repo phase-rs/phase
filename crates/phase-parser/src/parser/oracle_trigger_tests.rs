@@ -6636,8 +6636,8 @@ fn mage_hunters_onslaught_builds_end_of_turn_block_delayed_trigger() {
     );
     assert_eq!(
         parsed.abilities.len(),
-        1,
-        "one spell ability: {:?}",
+        2,
+        "the printed sentences remain two top-level spell abilities: {:?}",
         parsed.abilities
     );
 
@@ -6649,10 +6649,7 @@ fn mage_hunters_onslaught_builds_end_of_turn_block_delayed_trigger() {
     );
     assert_no_unimplemented(ability);
 
-    let delayed = ability
-        .sub_ability
-        .as_deref()
-        .expect("destroy must chain into the delayed watcher");
+    let delayed = &parsed.abilities[1];
     let Effect::CreateDelayedTrigger {
         condition, effect, ..
     } = delayed.effect.as_ref()
@@ -6673,7 +6670,8 @@ fn mage_hunters_onslaught_builds_end_of_turn_block_delayed_trigger() {
         panic!("expected LoseLife delayed payload, got {:?}", effect.effect);
     };
     assert_eq!(*amount, QuantityExpr::Fixed { value: 1 });
-    assert_eq!(target, &Some(TargetFilter::ParentTargetController));
+    assert_eq!(target, &Some(TargetFilter::TriggeringSourceController));
+    assert_no_unimplemented(delayed);
 }
 
 // Thrummingbird: pins the trigger event shape AND the parsed execute body

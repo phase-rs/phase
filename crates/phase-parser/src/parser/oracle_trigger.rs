@@ -4651,6 +4651,103 @@ fn rebind_dealer_anaphor_to_triggering_source(ability: &mut AbilityDefinition) {
     }
 }
 
+/// CR 509.3a + CR 603.7b + CR 608.2c: In a delayed "whenever a creature
+/// blocks this turn" payload, the possessive "its controller" names the
+/// creature that caused the firing, not the spell's destroyed target. The
+/// ordinary delayed-body anaphor lowering has no announced parent target for
+/// this spell clause, so it conservatively emits `ParentTargetController`.
+/// Rebind that player reference to the per-firing blocker before the delayed
+/// trigger is installed. `TriggeringSourceController` is resolved from each
+/// `BlockersDeclared` event and therefore remains correct even when the first
+/// clause destroyed a different creature.
+pub(crate) fn rebind_delayed_block_controller(ability: &mut AbilityDefinition) {
+    for mode in &mut ability.mode_abilities {
+        rebind_delayed_block_controller(mode);
+    }
+
+    rebind_delayed_block_controller_in_effect(ability.effect.as_mut());
+    if let Some(sub) = ability.sub_ability.as_deref_mut() {
+        rebind_delayed_block_controller(sub);
+    }
+    if let Some(else_branch) = ability.else_ability.as_deref_mut() {
+        rebind_delayed_block_controller(else_branch);
+    }
+}
+
+fn rebind_delayed_block_controller_in_effect(effect: &mut Effect) {
+    crate::parser::oracle_effect::each_target_filter_mut(effect, &mut |filter| {
+        rebind_delayed_block_controller_in_filter(filter);
+    });
+
+    // Population filters are not target slots, but a delayed payload can still
+    // say that the blocker's controller affects a population. Keep this mirror
+    // of the shared event-target rebind complete for those effect arms.
+    match effect {
+        Effect::PutCounterAll { target, .. }
+        | Effect::PumpAll { target, .. }
+        | Effect::DamageAll { target, .. }
+        | Effect::DestroyAll { target, .. }
+        | Effect::GainControlAll { target, .. }
+        | Effect::BounceAll { target, .. }
+        | Effect::CounterAll { target, .. }
+        | Effect::ChangeZoneAll { target, .. }
+        | Effect::RemoveCounter {
+            scope: EffectScope::All,
+            target,
+            ..
+        }
+        | Effect::DoublePTAll { target, .. } => {
+            rebind_delayed_block_controller_in_filter(target);
+        }
+        _ => {}
+    }
+}
+
+fn rebind_delayed_block_controller_in_filter(filter: &mut TargetFilter) {
+    match filter {
+        TargetFilter::ParentTargetController | TargetFilter::TriggeringSpellController => {
+            *filter = TargetFilter::TriggeringSourceController;
+        }
+        TargetFilter::Typed(typed) => {
+            for prop in &mut typed.properties {
+                rebind_delayed_block_controller_in_prop(prop);
+            }
+        }
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+            for filter in filters {
+                rebind_delayed_block_controller_in_filter(filter);
+            }
+        }
+        TargetFilter::Not { filter } | TargetFilter::TrackedSetFiltered { filter, .. } => {
+            rebind_delayed_block_controller_in_filter(filter);
+        }
+        _ => {}
+    }
+}
+
+fn rebind_delayed_block_controller_in_prop(prop: &mut FilterProp) {
+    match prop {
+        FilterProp::CanEnchant { target }
+        | FilterProp::DifferentNameFrom { filter: target }
+        | FilterProp::DistinctFrom { reference: target }
+        | FilterProp::TargetsOnly { filter: target }
+        | FilterProp::Targets { filter: target } => {
+            rebind_delayed_block_controller_in_filter(target);
+        }
+        FilterProp::SharesQuality {
+            reference: Some(reference),
+            ..
+        } => rebind_delayed_block_controller_in_filter(reference),
+        FilterProp::AnyOf { props } => {
+            for prop in props {
+                rebind_delayed_block_controller_in_prop(prop);
+            }
+        }
+        FilterProp::Not { prop } => rebind_delayed_block_controller_in_prop(prop),
+        _ => {}
+    }
+}
+
 fn rebind_parent_target_controller_in_effect(effect: &mut Effect) {
     crate::parser::oracle_effect::each_target_filter_mut(effect, &mut |filter| {
         rebind_parent_target_controller_in_filter(filter);
