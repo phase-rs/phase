@@ -12273,7 +12273,7 @@ pub(super) fn committed_required_cast_cost(
 /// authority in `check_additional_cost_or_pay_with_kept_cost`, and the
 /// declaration tail of a cast that declared its additional costs before its
 /// targets.
-fn cast_alternative_ability_cost(
+pub(super) fn cast_alternative_ability_cost(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
