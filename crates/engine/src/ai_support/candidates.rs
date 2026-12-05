@@ -1013,7 +1013,23 @@ pub fn candidate_actions_broad_with_probe(
         }
         WaitingFor::Priority { player } => {
             crate::game::off_zone_characteristics::with_off_zone_keyword_scope(state, || {
-                priority_actions_with_probe(state, *player, probe)
+                // CR 805.5a: A player may cast a spell, activate an ability, or
+                // take a special action when their team has priority. The window
+                // names one member at a time, but every living member needs
+                // their own candidates with their own semantic owner. The shared
+                // cast probe belongs to the holder; teammates enumerate without
+                // it (direct castability, same result, no wrong-player reuse).
+                if crate::game::topology::side_takes_shared_turn(state, *player) {
+                    let members = crate::game::topology::team_members(state, *player);
+                    let mut actions = Vec::new();
+                    for member in members {
+                        let member_probe = if member == *player { probe } else { None };
+                        actions.extend(priority_actions_with_probe(state, member, member_probe));
+                    }
+                    actions
+                } else {
+                    priority_actions_with_probe(state, *player, probe)
+                }
             })
         }
         WaitingFor::ManaPayment {
@@ -4584,11 +4600,15 @@ pub(crate) fn priority_actions_with_probe(
     // scope bounds every legal-action enumeration, not only the server's full
     // snapshot.
     let _window_witness_scope = casting::window_witness_snapshot_scope();
-    let mut actions = vec![candidate(
-        GameAction::PassPriority,
-        TacticalClass::Pass,
-        Some(player),
-    )];
+    let mut actions = Vec::new();
+    // CR 732.2c + CR 723.5: the pass is issued only where the reducer's own pass guard admits it.
+    if crate::game::priority::pass_priority_legality(state, player).is_ok() {
+        actions.push(candidate(
+            GameAction::PassPriority,
+            TacticalClass::Pass,
+            Some(player),
+        ));
+    }
 
     // CR 702.61a + CR 702.61b: While a spell with split second is on the stack,
     // players can't cast spells or activate non-mana abilities. Special actions
@@ -4599,7 +4619,12 @@ pub(crate) fn priority_actions_with_probe(
     let p = &state.players[player.0 as usize];
     let is_main_phase = matches!(state.phase, Phase::PreCombatMain | Phase::PostCombatMain);
     let stack_empty = state.stack.is_empty();
-    let is_active = state.active_player == player;
+    // CR 805.4a + CR 805.5a: under the shared team turns option the active
+    // TEAM takes the turn, and any member may act when the team has priority.
+    // Sorcery-speed gates (land, foretell, plot, room unlock) treat every
+    // living teammate of the active player as active, through the shared
+    // membership authority.
+    let is_active = crate::game::restrictions::acts_on_active_turn(state, player);
     let activation_restriction_gates =
         crate::game::restrictions::ActivationRestrictionStaticGates::compute(state);
 
@@ -4611,10 +4636,19 @@ pub(crate) fn priority_actions_with_probe(
         ));
     }
 
+    // CR 805.4c: Each player on a team may play a land during each of that
+    // team's turns. Under shared team turns the allowance is per-player, so a
+    // teammate who has not played their land is still offered theirs after the
+    // representative plays theirs. Mirrors `land_play_allowance_refusal`.
+    let lands_played = if state.format_config.topology().has_shared_team_turns() {
+        p.lands_played_this_turn
+    } else {
+        state.lands_played_this_turn
+    };
     if is_main_phase
         && stack_empty
         && is_active
-        && state.lands_played_this_turn
+        && lands_played
             < state.max_lands_per_turn.saturating_add(
                 crate::game::static_abilities::additional_land_drops(state, player),
             )
