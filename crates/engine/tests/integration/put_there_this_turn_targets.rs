@@ -461,3 +461,96 @@ fn gleancrawler_returns_creatures_from_the_battlefield_this_turn() {
     assert_zone(&runner, old, Zone::Graveyard);
     assert_zone(&runner, milled, Zone::Graveyard);
 }
+
+#[test]
+fn no_rest_for_the_wicked_sacrifices_itself_and_returns_this_turns_dead_creature() {
+    let db = shared_card_db().expect("integration fixture");
+    let mut scenario = scenario();
+    let enchantment = scenario.add_real_card(P0, "No Rest for the Wicked", Zone::Battlefield, db);
+    let old = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let fresh = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let early_murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+    let late_murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
+    scenario.add_real_card(P1, "Swamp", Zone::Library, db);
+    scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+    let mut runner = scenario.build();
+
+    murder(&mut runner, P0, early_murder, old);
+    next_turn_main(&mut runner, P1);
+    next_turn_main(&mut runner, P0);
+    murder(&mut runner, P0, late_murder, fresh);
+    assert_resolved(&runner);
+
+    runner.activate(enchantment, 0).resolve();
+    assert_resolved(&runner);
+    // CR 602.2b + CR 701.21a: the controller pays the activation cost by sacrificing the enchantment.
+    assert_zone(&runner, enchantment, Zone::Graveyard);
+    // CR 608.2c + CR 700.4: only the creature that died this turn meets the return instruction.
+    assert_zone(&runner, fresh, Zone::Hand);
+    assert_zone(&runner, old, Zone::Graveyard);
+}
+
+#[test]
+fn twilight_shepherd_returns_a_land_destroyed_this_turn() {
+    let db = shared_card_db().expect("integration fixture");
+    let mut scenario = scenario();
+    let shepherd = scenario.add_real_card(P0, "Twilight Shepherd", Zone::Hand, db);
+    let early_rain = scenario.add_real_card(P0, "Stone Rain", Zone::Hand, db);
+    let late_rain = scenario.add_real_card(P0, "Stone Rain", Zone::Hand, db);
+    let mill = scenario.add_real_card(P0, "Tome Scour", Zone::Hand, db);
+    let old = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+    let milled = scenario.add_real_card(P0, "Forest", Zone::Library, db);
+    scenario.add_real_card(P1, "Swamp", Zone::Library, db);
+    let destroyed = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    for (rain, land) in [(early_rain, old), (late_rain, destroyed)] {
+        fund(
+            &mut runner,
+            P0,
+            &[ManaType::Colorless, ManaType::Colorless, ManaType::Red],
+        );
+        runner.cast(rain).target_object(land).resolve();
+        assert_resolved(&runner);
+        // CR 701.8a: Stone Rain puts the land into its owner's graveyard from the battlefield.
+        assert_zone(&runner, land, Zone::Graveyard);
+        if rain == early_rain {
+            next_turn_main(&mut runner, P1);
+            next_turn_main(&mut runner, P0);
+        }
+    }
+    scour(&mut runner, mill, P0);
+    // CR 701.17a: Tome Scour puts the other land into the same graveyard from the library.
+    assert_zone(&runner, milled, Zone::Graveyard);
+
+    fund(
+        &mut runner,
+        P0,
+        &[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::White,
+            ManaType::White,
+            ManaType::White,
+        ],
+    );
+    runner.cast(shepherd).commit();
+    runner.pass_both_players();
+    assert_zone(&runner, shepherd, Zone::Battlefield);
+    // CR 603.6a: the return ability triggers when Twilight Shepherd enters.
+    let trigger = runner.state().stack.back().expect("Twilight Shepherd ETB");
+    assert!(matches!(
+        trigger.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    assert_eq!(trigger.source_id, shepherd);
+    runner.advance_until_stack_empty();
+    assert_resolved(&runner);
+
+    // CR 608.2c: the return instruction requires both this turn and a battlefield origin.
+    assert_zone(&runner, destroyed, Zone::Hand);
+    assert_zone(&runner, milled, Zone::Graveyard);
+    assert_zone(&runner, old, Zone::Graveyard);
+}

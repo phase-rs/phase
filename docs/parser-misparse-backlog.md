@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29
-- **Distinct cards implicated:** 4377
-- **Total card appearances across root causes:** 4409 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4378
+- **Total card appearances across root causes:** 4410 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -105,7 +105,7 @@ per-player target announcement.
 
 ## Full card lists per root cause
 
-### 1. Relative-clause / filter restriction on target dropped  (697 cards)
+### 1. Relative-clause / filter restriction on target dropped  (698 cards)
 
 **Signature.** TargetFilter/affected emitted with empty or missing properties; a trailing restrictive clause (type, subtype, color, mana value, zone, combat/temporal/control predicate, exclusion) is silently dropped, over-broadening the filter.
 
@@ -603,6 +603,7 @@ per-player target announcement.
 - Reclaim the Wastes
 - Red Guardian, Super-Soldier
 - Red Sun's Zenith
+- Reenact the Crime
 - Reidane, God of the Worthy
 - Repel the Abominable
 - Restore the Peace
