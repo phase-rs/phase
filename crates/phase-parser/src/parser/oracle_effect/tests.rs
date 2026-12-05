@@ -118049,3 +118049,173 @@ fn unrepresentable_enchanted_this_way_riders_stay_unimplemented() {
         "the rider after a non-battlefield move stays unimplemented: {root:?}"
     );
 }
+
+/// How one damage-dealing effect names its recipient.
+#[derive(Debug, Clone, PartialEq)]
+enum DamageBinding {
+    /// `DealDamage`: (recipient, damage source).
+    Single(TargetFilter, Option<DamageSource>),
+    /// Any group damage effect. None of the self-damage cards may lower to one:
+    /// a shared recipient cannot say "each creature damages itself".
+    Group,
+}
+
+/// Every damage effect anywhere in `def`, however deeply it is nested.
+fn damage_bindings(def: &AbilityDefinition) -> Vec<DamageBinding> {
+    let mut found = Vec::new();
+    let _ = crate::types::ability_visit::visit_ability_def(def, &mut |effect| {
+        match effect {
+            Effect::DealDamage {
+                target,
+                damage_source,
+                ..
+            } => found.push(DamageBinding::Single(target.clone(), *damage_source)),
+            Effect::DamageAll { .. }
+            | Effect::DamageEachPlayer { .. }
+            | Effect::EachDealsDamageEqualToPower { .. }
+            | Effect::EachSourceDealsDamage { .. } => found.push(DamageBinding::Group),
+            _ => {}
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    found
+}
+
+/// Parses a printed card's Oracle text with its real types and subtypes.
+fn parse_printed(name: &str, types: &[&str], subtypes: &[&str], text: &str) -> ParsedAbilities {
+    let owned = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+    crate::parser::oracle::parse_oracle_text(text, name, &[], &owned(types), &owned(subtypes))
+}
+
+/// The damage bindings of every ability and trigger on a parsed card.
+fn printed_damage_bindings(parsed: &ParsedAbilities) -> Vec<DamageBinding> {
+    parsed
+        .abilities
+        .iter()
+        .chain(
+            parsed
+                .triggers
+                .iter()
+                .filter_map(|trigger| trigger.execute.as_deref()),
+        )
+        .flat_map(damage_bindings)
+        .collect()
+}
+
+/// CR 608.2c + CR 120.1: "itself" names the clause's subject. Only when that
+/// subject is the ability's own source does the recipient lower to `SelfRef`
+/// with no `DamageSource`. Printed text for each such card.
+#[test]
+fn source_subject_itself_binds_the_source_on_printed_cards() {
+    let source_bound = DamageBinding::Single(TargetFilter::SelfRef, None);
+    for (name, text) in [
+        ("Stuffy Doll", "{T}: This creature deals 1 damage to itself."),
+        (
+            "Goblin Bangchuckers",
+            "{T}: Flip a coin. If you win the flip, this creature deals 2 damage to any target. If you lose the flip, this creature deals 2 damage to itself.",
+        ),
+        (
+            "Goblin Kaboomist",
+            "At the beginning of your upkeep, create a colorless artifact token named Land Mine with \"{R}, Sacrifice this token: This token deals 2 damage to target attacking creature without flying.\" Then flip a coin. If you lose the flip, this creature deals 2 damage to itself.",
+        ),
+        (
+            "Vrondiss, Rage of Ancients",
+            "Whenever you roll one or more dice, you may have Vrondiss deal 1 damage to itself.",
+        ),
+    ] {
+        let bindings =
+            printed_damage_bindings(&parse_printed(name, &["Creature"], &[], text));
+        assert!(
+            bindings.contains(&source_bound),
+            "{name}: expected a source-bound self-damage clause, got {bindings:?}"
+        );
+        assert!(
+            !bindings.contains(&DamageBinding::Single(
+                TargetFilter::ParentTarget,
+                Some(DamageSource::Target)
+            )),
+            "{name}: no clause may wait on a declared target, got {bindings:?}"
+        );
+    }
+}
+
+/// CR 608.2c + CR 120.1: under a chosen or group subject "itself" is NOT the
+/// ability's source, so the clause keeps `ParentTarget` + `DamageSource::Target`.
+/// The group cards (Solar Blaze class) must not become an
+/// `EachSourceDealsDamage` with one shared recipient. Printed text throughout.
+#[test]
+fn non_source_subject_itself_keeps_target_binding_on_printed_cards() {
+    let subject_bound =
+        DamageBinding::Single(TargetFilter::ParentTarget, Some(DamageSource::Target));
+    for (name, types, text) in [
+        (
+            "Justice Strike",
+            "Instant",
+            "Target creature deals damage to itself equal to its power.",
+        ),
+        (
+            "Asmoranomardicadaistinaculdacar",
+            "Creature",
+            "Sacrifice two Foods: Target creature deals 6 damage to itself.",
+        ),
+        (
+            "Cut Propulsion",
+            "Instant",
+            "Target creature deals damage to itself equal to its power. If that creature has flying, it deals twice that much damage to itself instead.",
+        ),
+        (
+            "Solar Blaze",
+            "Sorcery",
+            "Each creature deals damage to itself equal to its power.",
+        ),
+        (
+            "Wave of Reckoning",
+            "Sorcery",
+            "Each creature deals damage to itself equal to its power.",
+        ),
+    ] {
+        let bindings = printed_damage_bindings(&parse_printed(name, &[types], &[], text));
+        assert!(
+            !bindings.is_empty() && bindings.iter().all(|binding| *binding == subject_bound),
+            "{name}: expected only subject-bound damage, got {bindings:?}"
+        );
+    }
+}
+
+/// CR 714.2b: the group form printed as a Saga chapter ability. The whole card
+/// is parsed as a Saga so chapter III is the production trigger definition, and
+/// it stays on the same fail-closed shape as the two sorceries.
+#[test]
+fn akroan_war_chapter_three_keeps_target_binding() {
+    let parsed = parse_printed(
+        "The Akroan War",
+        &["Enchantment"],
+        &["Saga"],
+        "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\n\
+         I — Gain control of target creature for as long as this Saga remains on the battlefield.\n\
+         II — Until your next turn, creatures your opponents control attack each combat if able.\n\
+         III — Each tapped creature deals damage to itself equal to its power.",
+    );
+    let chapter_three: Vec<_> = parsed
+        .triggers
+        .iter()
+        .filter(|trigger| {
+            trigger
+                .counter_filter
+                .as_ref()
+                .is_some_and(|filter| filter.threshold == Some(3))
+        })
+        .collect();
+    assert_eq!(chapter_three.len(), 1, "one chapter III trigger");
+    let execute = chapter_three[0]
+        .execute
+        .as_deref()
+        .expect("chapter III has an effect");
+    assert_eq!(
+        damage_bindings(execute),
+        vec![DamageBinding::Single(
+            TargetFilter::ParentTarget,
+            Some(DamageSource::Target)
+        )],
+    );
+}

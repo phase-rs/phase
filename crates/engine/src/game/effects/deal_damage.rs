@@ -216,9 +216,16 @@ fn resolve_effect_recipients(
     // short-circuited before the `ability.targets` fallback so chained
     // `DealDamage { target: SelfRef }` sub-abilities don't inherit the parent's
     // targets via chain propagation (issue #323 class).
+    //
+    // CR 702.26b: a phased-out permanent "can't affect or be affected by
+    // anything else in the game", so it takes no damage here either — phasing
+    // out changes neither the object's id nor its zone, so the self-reference
+    // binding alone cannot see it. Mirrors the source-side gate in
+    // `damage_source_eligible` (a phased-out subject deals no damage).
     if matches!(target_filter, TargetFilter::SelfRef) {
         return ability
             .self_ref_binding(state)
+            .filter(|id| state.objects.get(id).is_some_and(|obj| obj.is_phased_in()))
             .map(TargetRef::Object)
             .into_iter()
             .collect();
