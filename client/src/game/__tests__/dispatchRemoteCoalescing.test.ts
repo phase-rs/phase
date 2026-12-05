@@ -112,6 +112,10 @@ const originalEnqueueSteps = useAnimationStore.getState().enqueueSteps;
 const originalFlashTurnBanner = useUiStore.getState().flashTurnBanner;
 const originalFlashDiceRoll = useUiStore.getState().flashDiceRoll;
 
+// A queued click is bound to the prompt it was made against, so a remote update that
+// replaces the prompt drops a queued PassPriority. A standing preference carries no such binding.
+const LOCAL_PREFERENCE: GameAction = { type: "SetPhaseStops", data: { stops: [] } };
+
 describe("processRemoteUpdate queue coalescing", () => {
   let originalCommit: ReturnType<typeof useGameStore.getState>["commitEngineSnapshot"];
 
@@ -405,7 +409,7 @@ describe("processRemoteUpdate queue coalescing", () => {
 
     const calls = [
       processRemoteUpdate(r1, lifeEvent(), [logEntry("r1")]), // in flight (animating)
-      dispatchAction(PASS, 0), // queued local
+      dispatchAction(LOCAL_PREFERENCE, 0), // queued local
       processRemoteUpdate(r2, lifeEvent(), [logEntry("r2")]), // queued after the local
       processRemoteUpdate(r3, lifeEvent(), [logEntry("r3")]),
     ];
@@ -450,7 +454,7 @@ describe("processRemoteUpdate queue coalescing", () => {
       processRemoteUpdate(b, lifeEvent(), [logEntry("b")]),
       processRemoteUpdate(c, lifeEvent(), [logEntry("c")]),
       processRemoteUpdate(d, lifeEvent(), [logEntry("d")]),
-      dispatchAction(PASS, 0), // ...a local action sits at the tail...
+      dispatchAction(LOCAL_PREFERENCE, 0), // ...a local action sits at the tail...
       processRemoteUpdate(e, lifeEvent(), [logEntry("e")]), // ...so e gets its own entry
       processRemoteUpdate(f, lifeEvent(), [logEntry("f")]), // ...and f merges into e
     ];
@@ -490,7 +494,7 @@ describe("processRemoteUpdate queue coalescing", () => {
       legalActions: [PASS],
     });
 
-    const local = dispatchAction(PASS, 0);
+    const local = dispatchAction(LOCAL_PREFERENCE, 0);
     await vi.advanceTimersByTimeAsync(0); // no animation time elapses
     await local;
 

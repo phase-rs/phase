@@ -1388,6 +1388,61 @@ fn yurlok_mana_loss_triggers_exquisite_blood_in_the_first_cleanup() {
 }
 
 #[test]
+fn the_end_step_pass_destination_is_unknown_while_unspent_mana_can_feed_a_cleanup_trigger() {
+    // Yurlok: "{1}, {T}: Each player adds {B}{R}{G}."
+    // Exquisite Blood: "Whenever an opponent loses life, you gain that much life."
+    // CR 106.4 + CR 500.5 + CR 514.3a: passing from the end step empties the
+    // pools, and the loss can put a trigger on the stack in cleanup. The engine
+    // must not promise "To next turn" there; with nothing to lose it does.
+    use engine::game::derived_views::{derive_views, PassDestination};
+
+    let db = crate::support::shared_card_db().unwrap();
+    let build = |with_mana: bool| {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::End);
+        sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+        let yurlok = sc.add_real_card(P0, "Yurlok of Scorch Thrash", Zone::Battlefield, db);
+        sc.add_real_card(P0, "Exquisite Blood", Zone::Battlefield, db);
+        let mut runner = full_control(sc.build());
+        if with_mana {
+            tap_plains(&mut runner);
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: yurlok,
+                    ability_index: 0,
+                    payment_mode: Default::default(),
+                })
+                .unwrap();
+        }
+        runner
+    };
+
+    // Nothing to lose: the cleanup is quiet and the engine says so.
+    let quiet = build(false);
+    assert_eq!(quiet.state().players[0].mana_pool.total(), 0);
+    assert_eq!(
+        derive_views(quiet.state(), Some(P0)).pass_destination,
+        Some(PassDestination::NextTurn)
+    );
+
+    // Unspent mana: the projection cannot tell, and the pass does open cleanup priority.
+    let mut loaded = build(true);
+    assert_eq!(loaded.state().players[0].mana_pool.total(), 3);
+    assert_eq!(
+        derive_views(loaded.state(), Some(P0)).pass_destination,
+        Some(PassDestination::Unknown),
+        "unspent mana can cause a cleanup trigger, so the engine does not say NextTurn"
+    );
+    let turn = loaded.state().turn_number;
+    pass_cycle(loaded.state_mut(), &[P0, P1]);
+    assert_eq!(
+        (loaded.state().phase, loaded.state().turn_number),
+        (Phase::Cleanup, turn)
+    );
+    assert_eq!(loaded.state().stack.len(), 1, "the Exquisite Blood trigger");
+}
+
+#[test]
 fn yurlok_without_a_life_loss_observer_does_not_open_cleanup_priority() {
     // Yurlok: "A player losing unspent mana causes that player to lose that much life."
     // CR 106.4 + CR 514.3: life loss alone, without an SBA or waiting trigger, does not
@@ -4155,4 +4210,53 @@ fn revealed_self_replacement_source_does_not_disclose_a_cleanup_pick() {
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
     );
+}
+
+#[test]
+fn end_step_destination_predicts_mandatory_discard_not_uneventful_cleanup() {
+    use engine::game::derived_views::{derive_views, PassDestination};
+
+    let db = crate::support::shared_card_db().unwrap();
+    for tower in [false, true] {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::End);
+        let hand: Vec<_> = (0..9)
+            .map(|_| sc.add_real_card(P0, "Island", Zone::Hand, db))
+            .collect();
+        if tower {
+            sc.add_land_from_oracle(P0, "Reliquary Tower", TOWER);
+        }
+        let mut runner = full_control(sc.build());
+        let destination = derive_views(runner.state(), Some(P0)).pass_destination;
+        // CR 514.1 + CR 514.3a: a mandatory discard makes cleanup a visible step; with no
+        // maximum hand size nothing happens there and the pass leads to the next turn.
+        assert_eq!(
+            destination,
+            Some(if tower {
+                PassDestination::NextTurn
+            } else {
+                PassDestination::Step(Phase::Cleanup)
+            })
+        );
+        for seat in [P0, P1] {
+            apply(runner.state_mut(), seat, GameAction::PassPriority).unwrap();
+        }
+        if !tower {
+            check_discard(runner.state(), P0, &hand, 2);
+            runner
+                .act(GameAction::SelectCards {
+                    cards: hand[7..].to_vec(),
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            runner.state().players[0].hand.len(),
+            if tower { 9 } else { 7 }
+        );
+        assert_eq!(runner.state().active_player, P1);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+    }
 }

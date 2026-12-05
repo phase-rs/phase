@@ -2796,7 +2796,8 @@
   "advance": {
     "resolve": "解決",
     "passPriority": "優先権をパス",
-    "toPhase": "{{phase}}へ"
+    "toPhase": "{{phase}}へ",
+    "toNextTurn": "次のターンへ"
   },
   "outsideGame": {
     "fromExile": "追放領域から",
