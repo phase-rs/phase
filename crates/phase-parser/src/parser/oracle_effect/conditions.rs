@@ -21011,7 +21011,9 @@ mod spell_copula_tests {
                     condition: Box::new(gate(lesson(), false, event)),
                 },
             ),
-            // CR 105.1 + CR 105.2 (Jenson Carthalion, Druid Exile): past tense sets the LKI hint.
+            // CR 105.1 + CR 105.2 (Jenson Carthalion, Druid Exile): "all colors" means all five
+            // colors. The past tense sets the parser's LKI hint; CR 608.2h governs the
+            // runtime read.
             (
                 "that spell was all colors",
                 gate(color_count(Comparator::EQ, 5), true, event),
