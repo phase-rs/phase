@@ -175,8 +175,8 @@ const OPENROUTER_MODELS: &[ModelOption] = &[
 
 // Opper model ids are bare pool names: a pool is every vendor serving that
 // model, and Opper picks the route per request. `provider/model` pins one
-// route. The ids are a shortlist; anything else Opper serves is reachable
-// through the free-text field.
+// route. The ids are a shortlist; other ids Opper serves through its Chat
+// Completions endpoint are reachable through the free-text field.
 const OPPER_MODELS: &[ModelOption] = &[
     ModelOption {
         id: "claude-sonnet-5",
