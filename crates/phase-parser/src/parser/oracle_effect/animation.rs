@@ -2170,10 +2170,18 @@ mod test_all_creature_types_grant {
     /// `AddType Creature` it needs (CR 205.3d), and Changeling never appears.
     #[test]
     fn every_animation_list_position_lowers_the_type_grant() {
-        // Printed grant-list shapes (verbatim from Oracle text):
-        // - Mutavault: "with all creature types" (sole member)
-        // - Faceless Haven / Soulstone Sanctuary: "with vigilance and all creature types" (last member after keyword)
-        // - Wings of Velis Vel: "has base power and toughness 4/4, gains all creature types, and gains flying" (interior member)
+        // Two cases are verbatim printed animation bodies:
+        // - Mutavault: "This land becomes a 2/2 creature with all creature types
+        //   until end of turn." (sole member).
+        // - Faceless Haven / Soulstone Sanctuary: "This land becomes a 4/3
+        //   creature with vigilance and all creature types until end of turn."
+        //   (last member after a keyword).
+        // The third case is synthetic: `parse_animation_spec`'s base-P/T helper
+        // only accepts the "and gains … and …" form, so the printed Wings of
+        // Velis Vel clause ("target creature has base power and toughness 4/4,
+        // gains all creature types, and gains flying") cannot be fed verbatim
+        // here. The full printed clause is exercised end-to-end by the
+        // integration test `interior_type_grant_conjunct_survives_a_trailing_keyword_grant`.
         for (text, keyword, source) in [
             // Mutavault: the sole member.
             ("a 2/2 creature with all creature types", None, "Mutavault"),
@@ -2183,11 +2191,11 @@ mod test_all_creature_types_grant {
                 Some(Keyword::Vigilance),
                 "Faceless Haven / Soulstone Sanctuary",
             ),
-            // Wings of Velis Vel: interior member before trailing keyword.
+            // Wings of Velis Vel: interior member before trailing keyword (synthetic form).
             (
-                "a creature with base power and toughness 4/4 and has all creature types and flying",
+                "a creature with base power and toughness 4/4 and gains all creature types and flying",
                 Some(Keyword::Flying),
-                "Wings of Velis Vel",
+                "Wings of Velis Vel (synthetic; see note above)",
             ),
         ] {
             let spec = spec(text);
@@ -2226,16 +2234,16 @@ mod test_all_creature_types_grant {
     }
 
     /// The "and it gains …" conjunct tail classifies with the same helper.
-    /// Printed form: Wings of Velis Vel's trailing "and gains flying" after the
-    /// interior "gains all creature types" (the conjunct tail here is the part
-    /// after the animation body: "and gains flying and all creature types").
+    /// Verbatim from Faceless Haven / Soulstone Sanctuary: "with vigilance and
+    /// all creature types" — the tail after "with" is "vigilance and all
+    /// creature types".
     #[test]
     fn conjunct_tail_classifies_the_type_grant() {
         assert_eq!(
-            parse_animation_conjunct_keywords("flying and all creature types"),
+            parse_animation_conjunct_keywords("vigilance and all creature types"),
             Some(vec![
                 ContinuousModification::AddKeyword {
-                    keyword: Keyword::Flying
+                    keyword: Keyword::Vigilance
                 },
                 ContinuousModification::AddAllCreatureTypes,
             ])
