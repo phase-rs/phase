@@ -18245,6 +18245,7 @@ fn latched_property_kind(
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -20956,6 +20957,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         // CR 608.2c: per-TURN history keyed by the OBJECT, not by a resolution —
         // both legs read the same turn's record.
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::WasKicked
         | FilterProp::WasDealtDamageThisTurn
         | FilterProp::DealtDamageThisTurn { .. }
@@ -63995,6 +63997,7 @@ pub mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             Vec::new(),
             ObjectId(9002),
@@ -64346,6 +64349,7 @@ pub mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             Vec::new(),
             ObjectId(9100),
@@ -64427,6 +64431,7 @@ pub mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             LogicalZoneProductionCarrier::BatchDelivery => Effect::BounceAll {
                 target: TargetFilter::Typed(TypedFilter::default().with_type(TypeFilter::Creature)),

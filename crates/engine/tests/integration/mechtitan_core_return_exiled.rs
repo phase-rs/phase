@@ -66,6 +66,7 @@ fn install_mechtitan_return_trigger(state: &mut GameState, core: ObjectId, token
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         },
         vec![],
         core,

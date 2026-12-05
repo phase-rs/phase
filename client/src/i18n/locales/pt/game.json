@@ -1421,7 +1421,8 @@
     "toasts": {
       "connectionFailed": "Falha na conexão. Tente novamente ou altere o servidor nas Configurações.",
       "eliminatedSpectating": "Você foi eliminado. Agora está assistindo.",
-      "retainedTerminalUnreadable": "Não foi possível ler a entrega retida do resultado final"
+      "retainedTerminalUnreadable": "Não foi possível ler a entrega retida do resultado final",
+      "localSaveFailed": "Não foi possível salvar a partida atual."
     },
     "resumeReset": {
       "appUpdated": "O aplicativo foi atualizado e seu jogo salvo é incompatível com a nova versão.",
@@ -2908,6 +2909,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Este ponto de restauração não pertence à partida atual.",
     "aiDecisionVisibility": "Mostrar decisões da IA",
     "aiDecisionUnavailable": "Os diagnósticos de decisão da IA não estão disponíveis para este jogo."
   },

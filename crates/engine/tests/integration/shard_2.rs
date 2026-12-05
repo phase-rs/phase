@@ -125,6 +125,7 @@ mod attack_target_latch;
 mod attacked_player_referent;
 mod attacks_a_player_alone;
 mod auntie_ool_minus_one_counter_trigger;
+mod aura_co_entry_hosts;
 mod aura_explicit_host_entry_legality;
 mod aura_graft_enchant_restriction;
 mod aura_on_player;
