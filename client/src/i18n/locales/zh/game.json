@@ -37,7 +37,8 @@
   "advance": {
     "passPriority": "让过优先权",
     "resolve": "结算",
-    "toPhase": "前往{{phase}}"
+    "toPhase": "前往{{phase}}",
+    "toNextTurn": "前往下一回合"
   },
   "adventureCast": {
     "adventureFallback": "历险",
@@ -1420,6 +1421,7 @@
     "simulate": "模拟（进入战场效应、触发式异能 + 状态动作）"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "此检查点不属于当前对局。",
     "aiDecisionUnavailable": "本局游戏无法使用 AI 决策诊断。",
     "aiDecisionVisibility": "显示 AI 决策"
   },
@@ -1636,10 +1638,14 @@
       "defeat": "失败",
       "draw": "平局",
       "duration": "时长：{{time}}",
+      "finalBoardUnavailable": "最终战场不可用",
       "lifeSummary": "你：<player>{{playerLife}}</player> <sep>/</sep> 对手：<opponent>{{opponentLife}}</opponent>",
       "rematch": "再战一局",
+      "reviewBanner": "游戏结束：正在查看战场",
+      "showResults": "查看结果",
       "turns": "回合数：{{count}}",
-      "victory": "胜利"
+      "victory": "胜利",
+      "viewBoard": "查看战场"
     },
     "manaRestrictions": {
       "anySpell": "任意",
@@ -1792,7 +1798,8 @@
     "toasts": {
       "connectionFailed": "连接失败。请在设置中重试或更改服务器。",
       "eliminatedSpectating": "你已被淘汰。现在进入观战。",
-      "retainedTerminalUnreadable": "无法读取已保留的终局投递"
+      "retainedTerminalUnreadable": "无法读取已保留的终局投递",
+      "localSaveFailed": "无法保存当前对局。"
     }
   },
   "gameSetup": {
@@ -1913,6 +1920,7 @@
   },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
+    "sharedTeam": "共享团队生命",
     "libraryLabel": "CARDS",
     "libraryTooltip": "Horde没有生命总值——伤害改为磨其牌库。当Horde牌库为空且未操控生物时落败（此套牌：{{library}}张牌，{{creatures}}个生物）。",
     "creaturesLeft_one": "剩余{{count}}个生物",
@@ -2577,6 +2585,7 @@
     "cost": {
       "card": "牌",
       "cards": "牌",
+      "countAnyNumber": "任意",
       "discard": "弃{{count}}张{{cards}}",
       "exile": "从{{zone}}放逐{{count}}张{{cards}}",
       "filteredCard": "{{types}}牌",

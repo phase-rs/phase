@@ -193,6 +193,13 @@ enum GainItem {
 /// shared Resolve All begun by P0. Returns the board and the consent epoch P1's
 /// final grant answers.
 fn resolve_all_gain_batch(life: i32, energy: u32, items: &[GainItem]) -> (GameState, u64) {
+    let mut state = gain_stack(life, energy, items);
+    let epoch = request_gain_stack(&mut state, 10);
+    (state, epoch)
+}
+
+/// The same board before any Resolve All request.
+fn gain_stack(life: i32, energy: u32, items: &[GainItem]) -> GameState {
     let db = shared_card_db().expect("integration card fixture must load");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -275,22 +282,23 @@ fn resolve_all_gain_batch(life: i32, energy: u32, items: &[GainItem]) -> (GameSt
         );
     }
     assert_eq!(runner.state().stack.len(), items.len());
-    let mut state = runner.state().clone();
+    runner.state().clone()
+}
 
+fn request_gain_stack(state: &mut GameState, max_resolutions: u32) -> u64 {
     apply(
-        &mut state,
+        state,
         P0,
         GameAction::BeginResolveAll {
-            max_resolutions: 10,
+            max_resolutions,
             scope: ResolveAllScope::Shared,
         },
     )
     .expect("P0 begins Resolve All");
-    let epoch = match state.waiting_for {
+    match state.waiting_for {
         WaitingFor::ResolveAllConsent { epoch, .. } => epoch,
         ref waiting_for => panic!("expected queued consent, got {waiting_for:?}"),
-    };
-    (state, epoch)
+    }
 }
 
 /// P1's final grant: the public action that materializes the run.
@@ -2834,4 +2842,177 @@ fn shared_team_consent_run_seeds_the_current_teammate_and_resolves() {
         state.stack.is_empty(),
         "the consented run must resolve the stack instead of stalling on the teammate's missing pass"
     );
+}
+
+#[test]
+fn standard_resync_after_restore_releases_an_interrupted_lone_mana_window() {
+    use engine::ai_support::{auto_pass_recommended_for_viewer, legal_actions_full};
+
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // Gemhide Sliver: All Slivers have "{T}: Add one mana of any color."
+    let sliver = scenario.add_real_card(P1, "Gemhide Sliver", Zone::Hand, db);
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let forests = [
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db),
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db),
+    ];
+    scenario.add_real_card(P1, "Forest", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Forest", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        bind_interaction_authority(state, InteractionSessionId("lone-mana-resync".into())).unwrap();
+        apply(
+            state,
+            P0,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::AutoPass,
+            },
+        )
+        .unwrap();
+    }
+    runner.cast(sliver).commit();
+    let mut state = runner.state().clone();
+    apply(&mut state, P1, GameAction::PassPriority).unwrap();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(state.stack.back().unwrap().source_id, sliver);
+    assert_eq!(state.priority_passes, BTreeSet::from([P1]));
+    assert!(state.priority_passing_interrupted(P0));
+    assert!(state.stack_resolution_session.is_none());
+
+    // The captured build also had this legacy request without a live fence.
+    // Fixture metadata only: casting and the interruption above use production.
+    state.auto_pass.insert(
+        P0,
+        AutoPassMode::UntilStackEmpty {
+            initial_stack_len: 1,
+            policy: StackResolutionPolicy::RecheckNoMeaningfulPriorityAction,
+        },
+    );
+    let saved = serde_json::to_vec(&PersistedGameState::capture(state.clone())).unwrap();
+    let mut restored = serde_json::from_slice::<PersistedGameState>(&saved)
+        .unwrap()
+        .into_game_state()
+        .unwrap();
+    for board in [&mut state, &mut restored] {
+        // An unchanged startup sync must not acknowledge the opponent's spell.
+        apply(
+            board,
+            P0,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::AutoPass,
+            },
+        )
+        .unwrap();
+        let (actions, _, _) = legal_actions_full(board);
+        assert_eq!(actions, vec![GameAction::PassPriority]);
+        assert!(board.priority_passing_interrupted(P0));
+        assert!(!auto_pass_recommended_for_viewer(board, P0, &actions));
+
+        // The corner control and preference sync send this same action.
+        apply(
+            board,
+            P0,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::Standard,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            board.priority_passing_mode(P0),
+            PriorityPassingMode::Standard
+        );
+        assert!(!board.priority_passing_interrupted(P0));
+        let (actions, _, grouped) = legal_actions_full(board);
+        assert_eq!(actions, vec![GameAction::PassPriority]);
+        for forest in forests {
+            assert!(!board.objects[&forest].tapped);
+            assert!(!grouped[&forest].is_empty(), "mana is genuinely available");
+        }
+        // CR 117.1a + CR 117.3d: the creature in hand cannot be cast here;
+        // mana alone does not hold Standard's ordinary priority window.
+        assert!(auto_pass_recommended_for_viewer(board, P0, &actions));
+        assert!(
+            derive_viewer_interaction(board, &filter_state_for_viewer(board, P0), P0)
+                .auto_pass_recommended
+        );
+        apply(board, P0, GameAction::PassPriority).unwrap();
+        // CR 117.4: P1 already passed; P0's pass resolves the creature.
+        assert_eq!(board.objects[&sliver].zone, Zone::Battlefield);
+        assert!(board.stack.is_empty());
+        assert_eq!(board.waiting_for, WaitingFor::Priority { player: P1 });
+    }
+}
+
+#[test]
+fn interrupted_ai_recheck_needs_a_new_pass_after_checked_restore() {
+    use engine::ai_support::{auto_pass_recommended_for_viewer, legal_actions_full};
+    let mut state = gain_stack(20, 0, &[GainItem::FeederLife]);
+    bind_interaction_authority(&mut state, InteractionSessionId("feeder-recheck".into())).unwrap();
+    let contract = AiDecisionContract::issue(&state, P0);
+    apply_verified_ai_priority_pass(&mut state, P0, &contract, GameAction::PassPriority).unwrap();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+    assert_eq!(state.stack.len(), 1);
+    // CR 117.3d: a live rechecking request waiting on this seat is no reason to
+    // stop Standard where passing is the only action. Full Control keeps it.
+    let (actions, _, _) = legal_actions_full(&state);
+    assert_eq!(actions, vec![GameAction::PassPriority]);
+    assert!(state.stack_resolution_session.is_some());
+    assert!(auto_pass_recommended_for_viewer(&state, P1, &actions));
+    assert!(
+        derive_viewer_interaction(&state, &filter_state_for_viewer(&state, P1), P1)
+            .auto_pass_recommended
+    );
+    let mut full_control = state.clone();
+    apply(
+        &mut full_control,
+        P1,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .unwrap();
+    assert!(!auto_pass_recommended_for_viewer(
+        &full_control,
+        P1,
+        &actions
+    ));
+    apply(
+        &mut state,
+        P1,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::AutoPass,
+        },
+    )
+    .unwrap();
+    let saved = serde_json::to_vec(&PersistedGameState::capture(state.clone())).unwrap();
+    let mut resumed = serde_json::from_slice::<PersistedGameState>(&saved)
+        .unwrap()
+        .into_game_state()
+        .unwrap();
+    for board in [&mut state, &mut resumed] {
+        let (actions, _, _) = legal_actions_full(board);
+        assert!(!auto_pass_recommended_for_viewer(board, P1, &actions));
+        assert!(
+            !derive_viewer_interaction(board, &filter_state_for_viewer(board, P1), P1)
+                .auto_pass_recommended
+        );
+        let result = resume_restored_stack_automation(board).unwrap();
+        assert_eq!(result.presentation.automated_resolution_count, 0);
+        assert_eq!(board.stack.len(), 1);
+        let contract = AiDecisionContract::issue(board, P1);
+        apply_verified_ai_priority_pass(board, P1, &contract, GameAction::PassPriority).unwrap();
+        assert_eq!(board.players[0].life, 22);
+        assert!(board.stack.is_empty());
+    }
+    assert_eq!(
+        state.stack_resolution_session,
+        resumed.stack_resolution_session
+    );
+    assert_eq!(state.priority_passes, resumed.priority_passes);
 }

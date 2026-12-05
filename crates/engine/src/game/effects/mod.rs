@@ -3324,6 +3324,7 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
             mut moved_count,
             face_down_profile,
             with_entry_effect,
+            host_restriction,
             library_placement,
             library_reorder,
             library_shuffle,
@@ -3459,6 +3460,8 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
                 // CR 611.2e + CR 614.12: restore the with-entry effect derived at
                 // the instruction's resolver entry; never re-derived.
                 with_entry_effect: with_entry_effect.clone(),
+                // CR 303.4f: restore the instruction's host restriction; never re-derived.
+                host_restriction: host_restriction.clone(),
                 library_placement: library_placement.clone(),
                 library_shuffle,
                 enter_attached_to,
@@ -3563,6 +3566,7 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
                             // across a further pause so resumed members stay face down.
                             face_down_profile: ctx.face_down_profile.clone(),
                             with_entry_effect: ctx.with_entry_effect.clone(),
+                            host_restriction: ctx.host_restriction.clone(),
                             library_placement: ctx.library_placement.clone(),
                             library_shuffle: ctx.library_shuffle,
                             enter_attached_to: ctx.enter_attached_to,
@@ -3621,6 +3625,7 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
                             // across a further pause so resumed members stay face down.
                             face_down_profile: ctx.face_down_profile.clone(),
                             with_entry_effect: ctx.with_entry_effect.clone(),
+                            host_restriction: ctx.host_restriction.clone(),
                             library_placement: ctx.library_placement.clone(),
                             library_shuffle: ctx.library_shuffle,
                             enter_attached_to: ctx.enter_attached_to,
@@ -9437,9 +9442,11 @@ fn resolve_optional_effect_decision_step(
     // answer, a remembered answer, a payment-branch choice — lands here before
     // optionality lowers and any head component is spent, so an option no
     // probed funding confirms resolves declined, never partially paid.
+    // CR 608.2d: recheck the optional loss when accepting a restored choice.
     if choice == AutoMayChoice::Accept
         && ability.optional
-        && !accepted_conjunction_commits(state, &ability)
+        && (!accepted_conjunction_commits(state, &ability)
+            || life::optional_loss_is_infeasible(state, &ability, None))
     {
         return resolve_optional_effect_decision_step(
             state,
@@ -22528,7 +22535,7 @@ fn optional_conjunction_head(
                 // undecided until that choice and the hand is not decided.
                 (_, true)
                 // An unresolvable payer falls to the PayCost affordability arm
-                // of [`optional_effect_is_infeasible`].
+                // of [`OptionalFeasibility::optional_effect_is_infeasible`].
                 | (None, _) => {
                     prefix.hand_may_grow = true;
                     Some((prefix, ConjunctionHeadFunding::Unfunded))
@@ -22789,24 +22796,8 @@ fn conjunct_steps_are_infeasible(
     false
 }
 
-/// CR 608.2d: "A player can't choose an impossible option." An optional effect
-/// whose only reachable outcome is a no-op must not be offered as a "you may"
-/// prompt at all. Each arm below proves infeasibility through its authoritative
-/// typed state: a missing chosen counter kind, no removable matching counter,
-/// an exact `ParentTarget` hand-off (including a `ParentTarget` `Bounce`) that
-/// records no produced object, a self-referent or event-referent move whose
-/// object can no longer move, an untargeted "it" whose inferred referent is a
-/// source the ability can no longer find (CR 400.7), a resolution-time zone pick
-/// with no eligible object, a reveal of a library top that would reveal no card,
-/// a blight with no creature that can take the counters, a sacrifice with no
-/// legal candidate permanent (CR 701.21a), an unbound linked-exile referent
-/// ("the exiled card") with no card in exile, or a conjoined step that can't be
-/// performed in full
-/// ([`optional_conjunction_is_infeasible`]). Suppressing the prompt lets the
-/// effect resolve as its defined no-op instead.
-fn optional_effect_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
-    optional_effect_infeasibility(state, ability).is_some()
-}
+#[cfg(test)]
+use tests::optional_effect_is_infeasible;
 
 /// Why an optional instruction can't be chosen
 /// ([`optional_effect_infeasibility`]).
@@ -22819,11 +22810,12 @@ enum OptionalInfeasibility {
     Instruction,
 }
 
-/// [`optional_effect_is_infeasible`] with the reason, so a caller that routes
+/// [`OptionalFeasibility::optional_effect_is_infeasible`] with the reason, so a caller that routes
 /// on it judges the conjunction once.
 fn optional_effect_infeasibility(
     state: &GameState,
     ability: &ResolvedAbility,
+    pending: Option<&crate::types::game_state::StackEntry>,
 ) -> Option<OptionalInfeasibility> {
     // CR 603.5 + CR 608.2d: an optional instruction on the source's
     // "enchanted/equipped X" is decided as it resolves; with no live host to
@@ -22841,12 +22833,18 @@ fn optional_effect_infeasibility(
     if optional_conjunction_is_infeasible(state, ability) {
         return Some(OptionalInfeasibility::Conjunction);
     }
-    optional_instruction_is_infeasible(state, ability).then_some(OptionalInfeasibility::Instruction)
+    optional_instruction_is_infeasible(state, ability, pending)
+        .then_some(OptionalInfeasibility::Instruction)
 }
 
-/// The instruction-level arms of [`optional_effect_is_infeasible`].
-fn optional_instruction_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
+/// The instruction-level arms of [`OptionalFeasibility::optional_effect_is_infeasible`].
+fn optional_instruction_is_infeasible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    pending: Option<&crate::types::game_state::StackEntry>,
+) -> bool {
     match &ability.effect {
+        Effect::LoseLife { .. } => life::optional_loss_is_infeasible(state, ability, pending),
         // CR 101.2 + CR 608.2d: declining a prohibited search also skips its
         // optional delivery and shuffle.
         Effect::SearchLibrary { .. } => {
@@ -23586,22 +23584,46 @@ pub(crate) fn declined_by_every_seat_branch(ability: &ResolvedAbility) -> Option
 /// `resolve_chain_body` has ALREADY run the probe by the time it reaches the gate — it needs
 /// the value for the `CastFromZone` decline early-return that precedes both the CR 101.4
 /// fan-out and the gate — so it passes [`OptionalFeasibility::Known`] and production never
-/// probes twice. That matters: [`optional_effect_is_infeasible`]'s `CastFromZone` arm clones
+/// probes twice. That matters: [`OptionalFeasibility::optional_effect_is_infeasible`]'s `CastFromZone` arm clones
 /// the whole `GameState` per bound object and runs a full `cast_from_zone::resolve` dry-run.
-/// Every other caller passes [`OptionalFeasibility::Probe`], which runs only after the cheap
-/// conjuncts have all passed.
-///
-/// A TWO-VARIANT DOMAIN ENUM RATHER THAN `Option<bool>`, and the reason is naming, not
-/// CLAUDE.md's `bool` prohibition (`Option<T>` is on its approved list): `Known(bool)` says
-/// *"the caller already ran the probe and this is its answer"* while `Probe` says *"run it
-/// here, after the cheap conjuncts"*. With `Option<bool>`, `None` would mean "probe here" only
-/// by convention — undocumented at every call site and indistinguishable from "no opinion".
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OptionalFeasibility {
-    /// The caller ran [`optional_effect_is_infeasible`] and hands its answer over.
+/// The shortcut enumerator probes a specific pending entry after the cheaper gate
+/// checks. Its trigger event supplies the prospective recipient before resolution.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OptionalFeasibility<'a> {
+    /// The caller ran [`OptionalFeasibility::optional_effect_is_infeasible`] and hands its answer over.
     Known(bool),
     /// Run the probe here, LAST — after every cheap conjunct has passed.
+    #[cfg(test)]
     Probe,
+    /// Judge the trigger against the event carried by this particular stack entry.
+    ProbeEntry(&'a crate::types::game_state::StackEntry),
+}
+
+impl OptionalFeasibility<'_> {
+    /// CR 608.2d: "A player can't choose an impossible option." An optional effect
+    /// whose only reachable outcome is a no-op must not be offered as a "you may"
+    /// prompt at all. Each arm below proves infeasibility through its authoritative
+    /// typed state: a missing chosen counter kind, no removable matching counter,
+    /// an exact `ParentTarget` hand-off (including a `ParentTarget` `Bounce`) that
+    /// records no produced object, a self-referent or event-referent move whose
+    /// object can no longer move, an untargeted "it" whose inferred referent is a
+    /// source the ability can no longer find (CR 400.7), a resolution-time zone pick
+    /// with no eligible object, a reveal of a library top that would reveal no card,
+    /// a blight with no creature that can take the counters, a sacrifice with no
+    /// legal candidate permanent (CR 701.21a), an unbound linked-exile referent
+    /// ("the exiled card") with no card in exile, or a conjoined step that can't be
+    /// performed in full
+    /// ([`optional_conjunction_is_infeasible`]). Suppressing the prompt lets the
+    /// effect resolve as its defined no-op instead.
+    fn optional_effect_is_infeasible(self, state: &GameState, ability: &ResolvedAbility) -> bool {
+        let pending = match self {
+            Self::Known(known) => return known,
+            Self::ProbeEntry(entry) => Some(entry),
+            #[cfg(test)]
+            Self::Probe => None,
+        };
+        optional_effect_infeasibility(state, ability, pending).is_some()
+    }
 }
 
 /// CR 603.5 + CR 608.2c + CR 608.2d + CR 603.12a — THE single authority for *"does this
@@ -23682,7 +23704,7 @@ pub(crate) fn resolution_optional_payment_options(
 pub(crate) fn upfront_optional_gate(
     state: &GameState,
     ability: &ResolvedAbility,
-    feasibility: OptionalFeasibility,
+    feasibility: OptionalFeasibility<'_>,
 ) -> Option<UpfrontOptionalGate> {
     if !ability.optional || ability.optional_for.is_some() {
         return None;
@@ -23698,11 +23720,7 @@ pub(crate) fn upfront_optional_gate(
     if crate::game::triggers::indicated_action_already_taken(state, ability) {
         return None;
     }
-    let infeasible = match feasibility {
-        OptionalFeasibility::Known(known) => known,
-        OptionalFeasibility::Probe => optional_effect_is_infeasible(state, ability),
-    };
-    if infeasible {
+    if feasibility.optional_effect_is_infeasible(state, ability) {
         return None;
     }
     // CR 102.1 + CR 800.4a: a "may" whose prompt player is the ability's bound
@@ -30981,6 +30999,45 @@ fn resolve_chain_body(
             } else {
                 None
             };
+            // CR 608.2c + CR 406.2 + CR 400.7j + CR 122.1: A detached
+            // "put a counter on each of them" rider finds the cards this
+            // completed exile instruction moved across all seats. Per-seat
+            // referents stayed in their seat legs (the splitter keeps them);
+            // a trigger's own player binding doesn't make a tail per-seat.
+            // Only this synchronous completion binds: no exile redirect in the
+            // card pool pauses `ExileTop` (see `exile_top.rs`), so the resumed
+            // route never reaches this rider.
+            if let Some(tail) = after_scope.as_deref_mut() {
+                if matches!(scoped_template.effect, Effect::ExileTop { .. })
+                    && matches!(
+                        tail.effect,
+                        Effect::PutCounter {
+                            target: TargetFilter::ParentTarget,
+                            ..
+                        }
+                    )
+                    && tail.player_scope.is_none()
+                    && !bound_to_a_player_by_an_instruction(tail)
+                    && tail.targets.is_empty()
+                    && tail.target_incarnations.is_empty()
+                {
+                    let exiled = affected_objects_from_events(
+                        state,
+                        ability,
+                        &scoped_template.effect,
+                        &events[scoped_events_before..],
+                    );
+                    // CR 609.3: With no cards exiled, skip the counter rider
+                    // and continue with the next instruction.
+                    if exiled.is_empty() {
+                        after_scope = tail.sub_ability.take();
+                    } else {
+                        tail.set_unpinned_targets(
+                            exiled.into_iter().map(TargetRef::Object).collect(),
+                        );
+                    }
+                }
+            }
             if let Some(mut after_scope) = after_scope {
                 bind_resolution_exile_batch_paths(&mut after_scope, &batches.linked_exile);
                 progress = resolve_after_scope_with_created_seats(
@@ -31369,7 +31426,7 @@ fn resolve_chain_body(
     // no committable counter move while a later member remains offerable.
     let optional_infeasibility = (ability.optional
         && !optionality_is_per_iteration(state, ability))
-    .then(|| optional_effect_infeasibility(state, ability))
+    .then(|| optional_effect_infeasibility(state, ability, None))
     .flatten();
     let optional_is_infeasible = optional_infeasibility.is_some();
 
@@ -31428,7 +31485,10 @@ fn resolve_chain_body(
             // its payload is not suppressed by an impossible accept.
             | Effect::TargetOnly { .. }
     ) || (ability.optional_for.is_none()
-        && matches!(&ability.effect, Effect::PutCounter { .. }));
+        && matches!(
+            &ability.effect,
+            Effect::PutCounter { .. } | Effect::LoseLife { .. }
+        ));
     // CR 608.2d + CR 118.3: an optional sacrifice that cannot be paid in full
     // (no legal selection of the printed count) is a declined option. Falling
     // through would let the resolver sacrifice the short pool and run the
@@ -39087,6 +39147,14 @@ fn resolve_add_pending_enters_modifications(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) fn optional_effect_is_infeasible(
+        state: &GameState,
+        ability: &ResolvedAbility,
+    ) -> bool {
+        OptionalFeasibility::Probe.optional_effect_is_infeasible(state, ability)
+    }
+
     use crate::database::synthesis::synthesize_extort;
     use crate::game::scenario::{GameScenario, P0, P1};
     use crate::types::ability::{
@@ -44159,6 +44227,7 @@ mod tests {
                     library_position: Some(crate::types::ability::LibraryPosition::Bottom),
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(1),
@@ -48264,6 +48333,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: crate::types::ability::LibraryShuffleMode::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
             ),
             (
@@ -57485,6 +57555,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(900),
@@ -59183,6 +59254,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(900),
@@ -59292,6 +59364,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(901),
@@ -59375,6 +59448,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(902),
@@ -61962,6 +62036,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source,
@@ -62033,6 +62108,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source,
@@ -62118,6 +62194,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source,
@@ -64318,6 +64395,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         })));
         assert!(!tail_reads_created_referent(&node(put_counter_all(
             TargetFilter::Typed(TypedFilter::creature())
@@ -65927,6 +66005,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
                 ObjectId(900),
@@ -66029,6 +66108,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         let last_created: &dyn Fn(&TargetFilter) -> bool = &filter_contains_last_created;
         let named = || LibraryInstructionActor::Player {
@@ -77350,6 +77430,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         }
     }
 
@@ -77368,6 +77449,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         }
     }
 
@@ -82267,6 +82349,7 @@ mod parser_oracle_effect_tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             Effect::ExileTop {
                 player: TargetFilter::Controller,
@@ -83041,6 +83124,7 @@ mod library_reorder_iteration_carrier_tests {
             moved_count: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: None,
             library_shuffle: Default::default(),
             enter_attached_to: None,
@@ -83129,6 +83213,7 @@ mod library_reorder_iteration_carrier_tests {
             moved_count: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: Some(LibraryPosition::Bottom),
             library_shuffle: Default::default(),
             enter_attached_to: None,
@@ -83309,6 +83394,7 @@ mod with_entry_effect_tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         }
     }
 
@@ -85087,6 +85173,7 @@ mod cycling_candidate_scalar_tests {
                 library_position: None,
                 library_shuffle: LibraryShuffleMode::default(),
                 random_order: false,
+                host_restriction: None,
             },
         );
         let draw_one = AbilityDefinition::new(

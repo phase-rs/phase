@@ -338,8 +338,9 @@ pub fn game_format_brief(state: &GameState, viewer: PlayerId, difficulty: AiDiff
 
 // ── Draft strategy ───────────────────────────────────────────────────────────
 
-/// Draft-pod guidance. Gated with the rest of the draft rendering so a game-only
-/// consumer (`engine-wasm`) neither links `draft-core` nor carries this text.
+/// Draft-pod guidance. Gated with the rest of the draft rendering. A game-only
+/// consumer (`engine-wasm`) never calls it, so its wasm artifact carries neither
+/// `draft-core` nor this text, even when a shared build turns the feature on.
 #[cfg(feature = "draft")]
 mod draft {
     use super::*;

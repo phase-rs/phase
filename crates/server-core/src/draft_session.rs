@@ -1628,14 +1628,21 @@ fn authorize_client_draft_action(seat: usize, action: DraftAction) -> Result<Dra
             commanders,
             companion,
             printings,
+            copy_selection,
             ..
-        } => Ok(DraftAction::SubmitDeck {
-            seat: seat as u8,
-            main_deck,
-            commanders,
-            companion,
-            printings,
-        }),
+        } => {
+            crate::draft_action_payload_guard::refuse_native_copy_selection(
+                copy_selection.as_deref(),
+            )?;
+            Ok(DraftAction::SubmitDeck {
+                seat: seat as u8,
+                main_deck,
+                commanders,
+                companion,
+                printings,
+                copy_selection,
+            })
+        }
         // The seat is table authority and is overwritten with the
         // authenticated one; the pile and the decision are player data and are
         // carried through untouched. EXACTLY `Pick`'s contract above. The
@@ -1828,6 +1835,7 @@ mod tests {
                     main_deck: main,
                     commanders: Vec::new(),
                     companion: Some(companion.clone()),
+                    copy_selection: None,
                     printings: Vec::new(),
                 },
                 None,
@@ -1849,6 +1857,7 @@ mod tests {
                     main_deck: fixed.clone(),
                     commanders: Vec::new(),
                     companion: Some(bare_companion),
+                    copy_selection: None,
                     printings: Vec::new(),
                 },
                 None,
@@ -1916,6 +1925,91 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn native_submit_refuses_explicit_copies_before_mutation() {
+        use crate::draft_action_payload_guard::guard_draft_action_payload;
+        use crate::protocol::ClientMessage;
+        use draft_core::types::{MAX_DECK_COPY_SELECTION, MAX_DRAFT_ID_BYTES};
+        use serde_json::{json, Value};
+
+        let (mut mgr, code, tokens) = printing_pod(DraftKind::Premier);
+        let frame = |selection: Option<Value>| {
+            let mut data = json!({"seat": 1, "main_deck": vec!["Plains"; 40]});
+            if let Some(selection) = selection {
+                data["copy_selection"] = selection;
+            }
+            json!({"type": "DraftAction", "data": {
+                "draft_code": code,
+                "request_id": 1,
+                "action": {"type": "SubmitDeck", "data": data},
+            }})
+            .to_string()
+        };
+        let decode = |wire: &str| match serde_json::from_str::<ClientMessage>(wire).unwrap() {
+            ClientMessage::DraftAction { action, .. } => action,
+            _ => unreachable!(),
+        };
+
+        let before = mgr.sessions[&code].session.clone();
+        for (slots, error) in [
+            (json!([]), "only for local drafts"),
+            (json!(vec![Value::Null; 40]), "only for local drafts"),
+            (
+                json!(vec![Value::Null; MAX_DECK_COPY_SELECTION]),
+                "only for local drafts",
+            ),
+        ] {
+            let explicit = decode(&frame(Some(slots)));
+            assert!(guard_draft_action_payload(&explicit)
+                .unwrap_err()
+                .contains(error));
+            assert!(mgr
+                .handle_draft_action(&code, &tokens[0], explicit, None)
+                .unwrap_err()
+                .contains(error));
+            assert_eq!(mgr.sessions[&code].session, before);
+        }
+
+        for (slots, reason) in [
+            (vec![None; MAX_DECK_COPY_SELECTION + 1], "slot limit"),
+            (
+                vec![Some("x".repeat(MAX_DRAFT_ID_BYTES + 1))],
+                "invalid card ID",
+            ),
+        ] {
+            let mut typed = decode(&frame(None));
+            let DraftAction::SubmitDeck { copy_selection, .. } = &mut typed else {
+                unreachable!()
+            };
+            *copy_selection = Some(slots.clone());
+            assert!(guard_draft_action_payload(&typed)
+                .unwrap_err()
+                .contains(reason));
+            assert!(mgr
+                .handle_draft_action(&code, &tokens[0], typed, None)
+                .unwrap_err()
+                .contains(reason));
+            let wire = frame(Some(json!(slots)));
+            assert!(serde_json::from_str::<ClientMessage>(&wire)
+                .unwrap_err()
+                .to_string()
+                .contains(reason));
+            assert_eq!(mgr.sessions[&code].session, before);
+        }
+
+        let historical = decode(&frame(None));
+        guard_draft_action_payload(&historical).unwrap();
+        let views = mgr
+            .handle_draft_action(&code, &tokens[0], historical, None)
+            .unwrap();
+        assert_eq!(
+            views[0].submitted_main_deck,
+            Some(vec!["Plains".into(); 40])
+        );
+        assert!(views[0].submitted_main_printings.is_none());
+        assert!(!views[0].seats[1].has_submitted_deck);
     }
 
     #[test]
@@ -2230,6 +2324,7 @@ mod tests {
                     main_deck: vec!["Plains".into(); 40],
                     commanders: vec![],
                     companion: None,
+                    copy_selection: None,
                     printings: vec![],
                 },
                 None,
@@ -3705,6 +3800,7 @@ mod tests {
                 main_deck: vec!["x".to_string()],
                 commanders: vec!["x".to_string()],
                 companion: Some("Yorion, Sky Nomad".to_string()),
+                copy_selection: None,
                 printings: Vec::new(),
             },
         )
@@ -3716,6 +3812,7 @@ mod tests {
                 main_deck: vec!["x".to_string()],
                 commanders: vec!["x".to_string()],
                 companion: Some("Yorion, Sky Nomad".to_string()),
+                copy_selection: None,
                 printings: Vec::new(),
             }
         );

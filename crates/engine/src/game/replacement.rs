@@ -3094,6 +3094,7 @@ fn discard_applier(
             enter_transformed: false,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             co_entrants: None,
             merged_departure: None,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,
@@ -13066,6 +13067,16 @@ pub(crate) fn begin_turn_would_be_prevented(
     let proposed = ProposedEvent::begin_turn(player, is_extra_turn);
     let registry = replacement_registry();
     !find_applicable_replacements(state, &proposed, registry).is_empty()
+}
+
+/// Test the same proposed beginning the scheduler will submit, without using
+/// up a pending skip or making a replacement-order choice for the viewer.
+pub(super) fn begin_phase_has_replacement(
+    state: &GameState,
+    phase: crate::types::phase::Phase,
+) -> bool {
+    let event = ProposedEvent::begin_phase(state.active_player, phase);
+    !find_applicable_replacements(state, &event, replacement_registry()).is_empty()
 }
 
 const MAX_REPLACEMENT_DEPTH: u16 = 16;
@@ -23880,6 +23891,7 @@ mod tests {
             applied: HashSet::new(),
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             co_entrants: None,
             merged_departure: None,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,
@@ -28992,6 +29004,7 @@ mod tests {
             applied: HashSet::new(),
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             co_entrants: None,
             merged_departure: None,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,
@@ -30915,6 +30928,7 @@ mod tests {
             applied: HashSet::new(),
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             co_entrants: None,
             merged_departure: None,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,
@@ -35195,6 +35209,7 @@ mod tests {
             enter_with_choices: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             co_entrants: None,
             merged_departure: None,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,
@@ -35255,6 +35270,7 @@ mod tests {
             enter_with_choices: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             co_entrants: None,
             merged_departure: None,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,

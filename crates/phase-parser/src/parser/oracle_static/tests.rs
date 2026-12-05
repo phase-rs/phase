@@ -46734,3 +46734,24 @@ fn attached_to_host_subject_filter_fails_closed_off_the_printed_shape() {
         );
     }
 }
+
+/// Synthetic inputs. The printed card behind this grammar is
+/// Supper for Spiders ("They are Food artifacts with "{2}, {T}, Sacrifice this
+/// artifact: You gain 3 life.""); `{G}` shows that the quoted text keeps its case.
+#[test]
+fn mass_reanimation_riders_quoted_type_grant_preserves_original_case() {
+    assert!(parse_replacement_type_with_quoted_ability("İİ Food artifacts with \"é\"").is_none());
+
+    let modifications =
+        parse_replacement_type_with_quoted_ability("Food artifact with \"{T}: Add {G}.\"")
+            .expect("Food artifact with a quoted mana ability");
+    assert!(
+        modifications.iter().any(|modification| matches!(
+            modification,
+            ContinuousModification::GrantAbility { definition }
+                if definition.description.as_deref() == Some("{T}: Add {G}.")
+                    && definition.effect.unimplemented_description().is_none()
+        )),
+        "{modifications:?}"
+    );
+}

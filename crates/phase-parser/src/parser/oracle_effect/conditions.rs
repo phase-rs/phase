@@ -2941,6 +2941,32 @@ fn parse_target_type_membership_condition_text(
     parsed
 }
 
+/// CR 109.2 + CR 205.2b + CR 608.2c: A disjunctive antecedent is
+/// admitted only for the present-tense bare object pronoun in this predicate.
+pub(super) fn parse_disjunctive_target_type_guard(
+    text: &str,
+    slot: &TargetFilter,
+) -> Option<(AbilityCondition, String)> {
+    let (fragment, body) = split_leading_conditional(text)?;
+    let lower = fragment.to_ascii_lowercase();
+    let predicate = parse_leading_conditional_prefix(&lower)?;
+    peek(terminated(
+        tag::<_, _, OracleError<'_>>("it"),
+        parse_target_anaphoric_tense_polarity,
+    ))
+    .parse(predicate)
+    .ok()?;
+    let condition = parse_target_type_membership_condition_text(predicate, Some(slot))?;
+    Some((condition, body))
+}
+
+pub(super) fn is_battlefield_object_type_filter(filter: &TargetFilter) -> bool {
+    matches!(filter, TargetFilter::Typed(typed)
+        if !typed.type_filters.is_empty()
+            && typed.type_filters.iter().all(type_filter_can_occur_on_permanent)
+            && crate::parser::oracle_static::properties_allow_only_battlefield(&typed.properties))
+}
+
 /// CR 608.2c + CR 701.20a: In a top-card predicate guessing sequence, "they
 /// guessed right" means the revealed card matches the most recent opponent
 /// guess. The guess itself is lowered as `ChoiceType::CardPredicateGuess`, so
@@ -4377,10 +4403,8 @@ pub(super) fn strip_target_keyword_instead(text: &str) -> KeywordConditionStrip 
         // instead. Fixed-N power/toughness thresholds never reach here in the
         // chunk loop: they are claimed upstream by
         // `parse_target_pt_threshold_condition`.
-        let keyword = match Keyword::from_str(keyword_str).unwrap() {
-            Keyword::Unknown(_) => None,
-            keyword => Some(keyword),
-        };
+        let keyword = super::super::oracle_keyword::parse_oracle_keyword_from_str(keyword_str)
+            .filter(|keyword| !matches!(keyword, Keyword::Unknown(_)));
         // Optional " and ~ doesn't" lack conjunct (Super-Adaptoid class). `~` is
         // the normalized card name; the bare anaphora forms cover un-normalized
         // text.
@@ -4556,6 +4580,30 @@ fn build_counter_condition(
         comparator,
         rhs: QuantityExpr::Fixed { value: threshold },
     }
+}
+
+/// CR 113.7a + CR 608.2h: Read the exiled source's last-known counters
+/// once the activated body has established the source as the antecedent.
+pub(super) fn parse_exiled_source_counter_guard(text: &str) -> Option<(AbilityCondition, String)> {
+    let (fragment, body) = split_leading_conditional(text)?;
+    let lower = fragment.to_ascii_lowercase();
+    let predicate = parse_leading_conditional_prefix(&lower)?;
+    let (threshold, _) = tag::<_, _, OracleError<'_>>("it had ")
+        .parse(predicate)
+        .ok()?;
+    let (comparator, count, counter_type, consumed) = parse_counter_threshold(threshold)?;
+    if comparator != Comparator::GE || counter_type.is_none() || consumed != threshold.len() {
+        return None;
+    }
+    // The general threshold grammar also admits "on this"; a bare source
+    // anaphor here repeats "it".
+    nom_primitives::scan_last_at_word_boundaries(threshold, |input| {
+        all_consuming(tag("on it")).parse(input)
+    })?;
+    Some((
+        build_counter_condition(comparator, count, counter_type, ObjectScope::Source),
+        body,
+    ))
 }
 
 /// CR 608.2h: expose the `QuantityRef` a leading counter-threshold gate
@@ -10914,7 +10962,7 @@ fn parse_entered_or_cast_from_zone_ability_condition(lower: &str) -> Option<Abil
 enum ZoneChangeObjectPredicate<'a> {
     /// Remaining text is a type phrase (parsed via `parse_type_phrase_folding`).
     Type(&'a str),
-    /// Remaining text is a keyword name (parsed via `Keyword::from_str`).
+    /// Remaining text is a keyword name (parsed via `parse_oracle_keyword_from_str`).
     Keyword(&'a str),
 }
 
@@ -10933,13 +10981,9 @@ fn zone_change_object_predicate_filter(
             Some(filter)
         }
         ZoneChangeObjectPredicate::Keyword(keyword_text) => {
-            let keyword: Keyword = keyword_text
-                .trim()
-                .parse()
-                .unwrap_or(Keyword::Unknown(String::new()));
-            if matches!(keyword, Keyword::Unknown(_)) {
-                return None;
-            }
+            let keyword =
+                super::super::oracle_keyword::parse_oracle_keyword_from_str(keyword_text.trim())
+                    .filter(|keyword| !matches!(keyword, Keyword::Unknown(_)))?;
             Some(TargetFilter::Typed(TypedFilter {
                 properties: vec![FilterProp::WithKeyword { value: keyword }],
                 ..Default::default()
@@ -11497,6 +11541,26 @@ mod tests {
     };
     use crate::types::counter::{CounterMatch, CounterType};
     use crate::types::player::PlayerCounterKind;
+
+    /// SHAPE (CR 702.41a): an unmodeled Affinity qualifier declines here instead of
+    /// becoming a subtype. No printed card uses Affinity in a zone-change object
+    /// predicate: Miles "Tails" Prower checks flying on the entering Vehicle, and
+    /// Memnarchitect's spell grant supplies the unsupported payload.
+    #[test]
+    fn zone_change_keyword_predicate_reads_affinity_strictly() {
+        let declined = zone_change_object_predicate_filter(ZoneChangeObjectPredicate::Keyword(
+            "affinity for artifact creatures that weren't originally artifact creatures",
+        ));
+        assert_eq!(declined, None);
+        let accepted = zone_change_object_predicate_filter(ZoneChangeObjectPredicate::Keyword(
+            "affinity for artifacts",
+        ));
+        assert!(matches!(
+            accepted,
+            Some(TargetFilter::Typed(TypedFilter { ref properties, .. }))
+                if matches!(properties.as_slice(), [FilterProp::WithKeyword { value: Keyword::Affinity(_) }])
+        ));
+    }
 
     /// CR 608.2c + CR 118.12a: the unless-payer seeding gate admits exactly the
     /// bare affirmative/negated outcome pair — every other reflexive-strip
@@ -17738,6 +17802,300 @@ mod tests {
         };
         assert!(tf.type_filters.contains(&TypeFilter::Artifact));
         assert!(tf.type_filters.contains(&TypeFilter::Creature));
+    }
+
+    fn printed_condition_card(
+        name: &str,
+        card_type: &str,
+        text: &str,
+    ) -> crate::parser::oracle::ParsedAbilities {
+        crate::parser::oracle::parse_oracle_text(text, name, &[], &[card_type.to_owned()], &[])
+    }
+
+    #[test]
+    fn mid_ability_tezzeret_reuses_one_disjunctive_target_for_the_type_predicate() {
+        let parsed = printed_condition_card(
+            "Tezzeret, Cruel Captain",
+            "Planeswalker",
+            "[0]: Untap target artifact or creature. If it's an artifact creature, put a +1/+1 counter on it.",
+        );
+        let root = &parsed.abilities[0];
+        assert!(
+            matches!(root.effect.target_filter(), Some(TargetFilter::Or { filters }) if filters.len() == 2)
+        );
+        let payoff = root.sub_ability.as_ref().expect("counter rider");
+        assert!(matches!(
+            payoff.effect.as_ref(),
+            Effect::PutCounter {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ));
+        assert!(
+            matches!(
+                &payoff.condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    subject: ObjectScope::Target, subject_slot: None, use_lki: false,
+                    filter: TargetFilter::Typed(typed),
+                }) if typed.type_filters == [TypeFilter::Artifact, TypeFilter::Creature]
+            ),
+            "{payoff:?}"
+        );
+    }
+
+    #[test]
+    fn mid_ability_battlefield_object_filter_checks_zone_predicates() {
+        let battlefield = FilterProp::InZone {
+            zone: Zone::Battlefield,
+        };
+        for (properties, expected) in [
+            (vec![FilterProp::Tapped], true),
+            (vec![battlefield.clone()], true),
+            (
+                vec![FilterProp::Not {
+                    prop: Box::new(battlefield.clone()),
+                }],
+                false,
+            ),
+            (
+                vec![FilterProp::AnyOf {
+                    props: vec![FilterProp::Not {
+                        prop: Box::new(battlefield.clone()),
+                    }],
+                }],
+                false,
+            ),
+            (
+                vec![FilterProp::AnyOf {
+                    props: vec![
+                        battlefield,
+                        FilterProp::InZone {
+                            zone: Zone::Graveyard,
+                        },
+                    ],
+                }],
+                false,
+            ),
+            (
+                vec![FilterProp::InAnyZone {
+                    zones: vec![Zone::Battlefield, Zone::Graveyard],
+                }],
+                false,
+            ),
+        ] {
+            let filter = TargetFilter::Typed(TypedFilter::creature().properties(properties));
+            assert_eq!(
+                is_battlefield_object_type_filter(&filter),
+                expected,
+                "{filter:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mid_ability_disjunctive_type_guard_declines_when_the_payoff_has_its_own_target() {
+        // Tezzeret, Cruel Captain with a second target to test the slot-sharing guard.
+        let parsed = printed_condition_card(
+            "Tezzeret, Cruel Captain",
+            "Planeswalker",
+            "[0]: Untap target artifact or creature. If it's an artifact creature, put a +1/+1 counter on target creature.",
+        );
+        let root = &parsed.abilities[0];
+        assert!(
+            matches!(root.effect.target_filter(), Some(TargetFilter::Or { filters }) if filters.len() == 2)
+        );
+        let payoff = root.sub_ability.as_ref().expect("counter rider");
+        assert!(matches!(
+            payoff.effect.as_ref(),
+            Effect::PutCounter {
+                target: TargetFilter::Typed(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            payoff.condition,
+            Some(AbilityCondition::RevealedHasCardType { .. })
+        ));
+    }
+
+    #[test]
+    fn mid_ability_existing_spell_type_predicates_keep_their_filters() {
+        for (name, oracle, types, lki) in [
+            ("Blacksmith's Skill", "Target permanent gains hexproof and indestructible until end of turn. If it's an artifact creature, it gets +2/+2 until end of turn.", &[TypeFilter::Artifact, TypeFilter::Creature][..], false),
+            ("Shields Up!", "Target artifact or creature you control gains hexproof and indestructible until end of turn. If it's a creature, put a +1/+1 counter on it.", &[TypeFilter::Creature][..], true),
+        ] {
+            let parsed = printed_condition_card(name, "Instant", oracle);
+            let payoff = parsed.abilities[0].sub_ability.as_ref().expect("rider");
+            assert!(matches!(
+                &payoff.condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    subject: ObjectScope::Target, subject_slot: None, use_lki,
+                    filter: TargetFilter::Typed(typed),
+                }) if *use_lki == lki && typed.type_filters == types
+            ), "{name}: {payoff:?}");
+        }
+    }
+
+    #[test]
+    fn mid_ability_reveal_predicate_preserves_gathering_stone() {
+        let parsed = printed_condition_card(
+            "Gathering Stone",
+            "Artifact",
+            "As this artifact enters, choose a creature type.\nSpells you cast of the chosen type cost {1} less to cast.\nWhen this artifact enters and at the beginning of your upkeep, look at the top card of your library. If it's a card of the chosen type, you may reveal it and put it into your hand. If you don't put the card into your hand, you may put it into your graveyard.",
+        );
+        assert_eq!(parsed.triggers.len(), 2);
+        for trigger in parsed.triggers {
+            let root = trigger.execute.expect("top-card instruction");
+            let reveal = root.sub_ability.expect("conditional reveal");
+            assert!(matches!(reveal.effect.as_ref(), Effect::RevealTop { .. }));
+            assert_eq!(
+                reveal.condition,
+                Some(AbilityCondition::RevealedHasCardType {
+                    card_types: vec![],
+                    additional_filter: Some(FilterProp::IsChosenCreatureType),
+                    subtype_filter: None,
+                }),
+            );
+        }
+    }
+
+    #[test]
+    fn mid_ability_triggered_disjunction_preserves_flood_of_mars() {
+        let parsed = printed_condition_card(
+            "The Flood of Mars",
+            "Creature",
+            "Water Always Wins — Whenever this creature attacks, put a flood counter on another target creature or land. If it's a creature, it becomes a copy of this creature. If it's a land, it becomes an Island in addition to its other types.",
+        );
+        let root = parsed.triggers[0].execute.as_ref().expect("attack trigger");
+        let copy = root.sub_ability.as_ref().expect("copy rider");
+        assert!(matches!(
+            copy.condition,
+            Some(AbilityCondition::RevealedHasCardType { ref card_types, .. }) if card_types == &[CoreType::Creature]
+        ));
+        assert!(matches!(
+            copy.sub_ability.as_ref().expect("Island rider").condition,
+            Some(AbilityCondition::TargetMatchesFilter { use_lki: true, .. })
+        ));
+        assert!(
+            crate::types::confirmed_misparse::ConfirmedMisparses::committed()
+                .get("the flood of mars")
+                .is_some()
+        );
+    }
+
+    const EXILED_SOURCE_COUNTER_RIDER: &str =
+        "If it had seven or more verse counters on it, take an extra turn after this one.";
+
+    #[test]
+    fn mid_ability_lost_isle_calling_checks_only_source_verse_counters() {
+        for cost in [
+            "{4}{U}{U}, Exile this enchantment",
+            // Lost Isle Calling with the origin stated explicitly to test both cost representations.
+            "{4}{U}{U}, Exile this enchantment from the battlefield",
+        ] {
+            let oracle = format!("{cost}: Draw a card for each verse counter on this enchantment. {EXILED_SOURCE_COUNTER_RIDER} Activate only as a sorcery.");
+            let parsed = printed_condition_card("Lost Isle Calling", "Enchantment", &oracle);
+            let root = &parsed.abilities[0];
+            assert!(
+                matches!(
+                    root.effect.as_ref(),
+                    Effect::Draw {
+                        count: QuantityExpr::Ref {
+                            qty: QuantityRef::CountersOn {
+                                scope: ObjectScope::Source,
+                                ..
+                            }
+                        },
+                        target: TargetFilter::Controller,
+                    }
+                ),
+                "{root:?}"
+            );
+            let payoff = root.sub_ability.as_ref().expect("extra-turn rider");
+            assert!(matches!(payoff.effect.as_ref(), Effect::ExtraTurn { .. }));
+            assert_eq!(
+                payoff.condition,
+                Some(build_counter_condition(
+                    Comparator::GE,
+                    7,
+                    Some(crate::types::counter::parse_counter_type("verse")),
+                    ObjectScope::Source
+                )),
+                "{cost}",
+            );
+        }
+    }
+
+    #[test]
+    fn mid_ability_source_counter_guard_declines_without_its_antecedent() {
+        const SELF_EXILE: &str = "{4}{U}{U}, Exile this enchantment";
+        const SOURCE_DRAW: &str = "Draw a card for each verse counter on this enchantment.";
+        for (cost, earlier, draw) in [
+            // Cadaverous Bloom's hand-exile payment tests a cost that leaves Lost Isle Calling in play.
+            ("{4}{U}{U}, Exile a card from your hand", "", SOURCE_DRAW),
+            // Icy Manipulator's tap instruction tests an earlier announced object on Lost Isle Calling.
+            (SELF_EXILE, "Tap target creature. ", SOURCE_DRAW),
+            // Concentrate's fixed draw tests Lost Isle Calling without a source-counter antecedent.
+            (SELF_EXILE, "", "Draw three cards."),
+            // Brutal Deceiver's reveal tests an earlier revealed-card antecedent on Lost Isle Calling.
+            (
+                SELF_EXILE,
+                "Reveal the top card of your library. ",
+                SOURCE_DRAW,
+            ),
+            // Kianne, Dean of Substance's exile tests an earlier exiled-card antecedent on Lost Isle Calling.
+            (
+                SELF_EXILE,
+                "Exile the top card of your library. ",
+                SOURCE_DRAW,
+            ),
+            // Final Showdown's choice tests an earlier resolution-bound object on Lost Isle Calling.
+            (SELF_EXILE, "Choose a creature you control. ", SOURCE_DRAW),
+        ] {
+            let text = format!("{cost}: {earlier}{draw} {EXILED_SOURCE_COUNTER_RIDER}");
+            let parsed = printed_condition_card("Lost Isle Calling", "Enchantment", &text);
+            let nodes: Vec<_> =
+                std::iter::successors(parsed.abilities.first(), |def| def.sub_ability.as_deref())
+                    .collect();
+            if !earlier.is_empty() {
+                let first = nodes.first().expect("earlier instruction");
+                assert!(
+                    matches!(
+                        first.effect.as_ref(),
+                        Effect::SetTapState { .. }
+                            | Effect::RevealTop { .. }
+                            | Effect::ExileTop { .. }
+                            | Effect::TargetOnly { .. }
+                    ),
+                    "{text}: earlier instruction must parse before the draw: {first:?}"
+                );
+            }
+            assert!(nodes.iter().any(|def| matches!(def.effect.as_ref(), Effect::Draw { count, .. }
+                if if draw == SOURCE_DRAW {
+                    matches!(count, QuantityExpr::Ref { qty: QuantityRef::CountersOn { scope: ObjectScope::Source, .. } })
+                } else {
+                    *count == QuantityExpr::Fixed { value: 3 }
+                })), "{text}: {nodes:?}");
+            let payoff = nodes
+                .iter()
+                .find(|def| matches!(def.effect.as_ref(), Effect::ExtraTurn { .. }))
+                .expect("the existing fallback still emits the extra turn instruction");
+            assert!(
+                !matches!(
+                    payoff.condition,
+                    Some(AbilityCondition::QuantityCheck {
+                        lhs: QuantityExpr::Ref {
+                            qty: QuantityRef::CountersOn {
+                                scope: ObjectScope::Source,
+                                ..
+                            }
+                        },
+                        ..
+                    })
+                ),
+                "{text}: {payoff:?}"
+            );
+        }
     }
 
     #[test]

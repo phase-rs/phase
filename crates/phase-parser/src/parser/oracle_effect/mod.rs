@@ -213,7 +213,8 @@ use self::subject::{
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
     bind_controller_phrase, BodyScope, ChainPriorPublishers, ClauseChooser, PendingTrackedSet,
-    ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
+    PrintedActivationBody, PriorTriggerBodyTargets, ResolvedChainRoot, TrackedSetProducer,
+    TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
     BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
@@ -3766,7 +3767,7 @@ fn delayed_player_damage_admission(head: &str) -> DelayedPlayerDamageAdmission {
     // CR 603.2c: “one or more players” groups the damage step into one occurrence,
     // while “a player” triggers separately for each damaged player.
     let mode = match (&head.recipient, source.properties.as_slice()) {
-        (BatchedDamageRecipient::DefendingPlayer | BatchedDamageRecipient::Other(_), _) => {
+        (BatchedDamageRecipient::DefendingPlayer | BatchedDamageRecipient::Other(..), _) => {
             return Admission::OutsideFamily;
         }
         // The whole-step matcher currently requires an unqualified creature filter.
@@ -4037,6 +4038,8 @@ fn try_parse_whenever_this_turn_from<'a>(
     // is already lowercase (`before.lower`).
     inner_ctx.relative_player_scope =
         crate::parser::oracle_trigger::relative_player_scope_for_condition(condition_text);
+    inner_ctx.relative_opponent_scope =
+        crate::parser::oracle_trigger::relative_opponent_scope_for_condition(&trigger_def);
     if strict_body {
         inner_ctx.relative_player_scope = (trigger_def.mode == TriggerMode::DamageDone)
             .then_some(ControllerRef::TriggeringPlayer);
@@ -7499,25 +7502,18 @@ fn try_parse_grant_next_spell_ability(tp: TextPair) -> Option<ParsedEffectClause
     if let Ok((_, keyword_text)) =
         preceded(tag::<_, _, OracleError<'_>>("has "), nom::combinator::rest).parse(ability_text)
     {
-        // Strip trailing period/reminder text
-        let keyword_text = keyword_text
-            .split('.')
-            .next()
-            .unwrap_or(keyword_text)
-            .trim();
-        let keyword = match keyword_text {
-            "convoke" => Some(Keyword::Convoke),
-            "cascade" => Some(Keyword::Cascade),
-            // CR 702.41a: "affinity for artifacts" — Affinity parameterized by artifact type
-            "affinity for artifacts" => Some(Keyword::Affinity(
-                crate::types::ability::TypedFilter::default()
-                    .with_type(crate::types::ability::TypeFilter::Artifact),
-            )),
-            "improvise" => Some(Keyword::Improvise),
-            _ => {
-                // Try parsing as a keyword
-                keyword_text.parse::<Keyword>().ok()
-            }
+        let keyword_text = keyword_text.trim();
+        let keyword = if super::oracle_keyword::affinity_payload(keyword_text).is_some() {
+            // The entire Affinity quality belongs to the keyword. Reject any
+            // unsupported rider before the generic keyword fallback can claim it.
+            super::oracle_keyword::parse_router_keyword_fragment(keyword_text)
+        } else {
+            let keyword_text = keyword_text
+                .split('.')
+                .next()
+                .unwrap_or(keyword_text)
+                .trim();
+            keyword_text.parse::<Keyword>().ok()
         };
         if let Some(kw) = keyword {
             return Some(parsed_clause(Effect::GrantNextSpellAbility {
@@ -9206,6 +9202,7 @@ fn try_parse_airbend_clause(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         }
     } else {
         Effect::ChangeZone {
@@ -15083,6 +15080,19 @@ fn parse_effect_clause_inner_with_damage_context(
             return clause;
         }
     }
+
+    parse_effect_clause_fallback(tp, ctx, damage_context)
+}
+
+// Target parsing can run deep under the effect-chain parser. Keep the later
+// dispatch's temporaries off the stack while the earlier specialized parsers run.
+#[inline(never)]
+fn parse_effect_clause_fallback(
+    tp: TextPair,
+    ctx: &mut ParseContext,
+    damage_context: DamageTargetContext,
+) -> ParsedEffectClause {
+    let text = tp.original;
 
     // CR 701.34a + CR 122.1: targeted proliferate — "for each kind of counter on
     // target permanent or player, give that permanent or player another counter
@@ -24748,6 +24758,7 @@ fn refine_put_at_library_position(
                     library_position: Some(LibraryPosition::Bottom),
                     library_shuffle: Default::default(),
                     random_order,
+                    host_restriction: None,
                 };
             } else {
                 *target = TargetFilter::ExiledBySource;
@@ -33656,6 +33667,47 @@ fn fixed_slot_count(spec: &MultiTargetSpec) -> Option<usize> {
     }
 }
 
+/// CR 115.1d + CR 608.2c: an earlier object declaration can compete with the
+/// departure noun even when an intervening clause stops the nearest-antecedent walk.
+fn clause_declares_object_target(clause: &ClauseIr) -> bool {
+    fn declares_object(effect: &Effect) -> bool {
+        use std::ops::ControlFlow;
+
+        crate::types::ability_visit::visit_own_resolution_effects(effect, &mut |effect| {
+            if crate::types::ability::effect_stack_target_declaration_matching(
+                effect,
+                || false,
+                || false,
+                &|filter| !filter.is_context_ref() && !filter_names_only_players(filter),
+            ) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    }
+
+    fn ability_declares_object(ability: &AbilityDefinition) -> bool {
+        declares_object(&ability.effect)
+            || ability
+                .sub_ability
+                .as_deref()
+                .is_some_and(ability_declares_object)
+            || ability
+                .else_ability
+                .as_deref()
+                .is_some_and(ability_declares_object)
+    }
+
+    declares_object(&clause.parsed.effect)
+        || clause
+            .parsed
+            .sub_ability
+            .as_deref()
+            .is_some_and(ability_declares_object)
+}
+
 /// CR 601.2c + CR 608.2c: the typed declared-slot registry for the clauses
 /// pushed so far (see [`DeclaredSlotRegistry`]). Walks each clause's head node
 /// and its compound `sub_ability` line in declared order — the order
@@ -35271,6 +35323,13 @@ fn previous_clause_moves_to_battlefield(clauses: &[ClauseIr]) -> bool {
 /// filter, for a caller that must know the antecedent is the IMMEDIATELY
 /// preceding instruction (the comparative "that creature" gate).
 fn chain_declared_object_target_clause(clauses: &[ClauseIr]) -> Option<(usize, &TargetFilter)> {
+    walk_declared_object_target_clauses(clauses, |_| false)
+}
+
+fn walk_declared_object_target_clauses(
+    clauses: &[ClauseIr],
+    accepts_disjunction: impl Fn(&TargetFilter) -> bool,
+) -> Option<(usize, &TargetFilter)> {
     for (index, prev) in clauses.iter().enumerate().rev() {
         // CR 608.2c + CR 118.12 / CR 603.12 / CR 207.2c: an affirmative "if you do" / "when you do" gate
         // or whole-spell casting condition (Addendum / kicker) decides whether its
@@ -35294,6 +35353,9 @@ fn chain_declared_object_target_clause(clauses: &[ClauseIr]) -> Option<(usize, &
             }
             Some(t @ TargetFilter::Typed(_)) if !t.is_player_scope() => return Some((index, t)),
             Some(TargetFilter::Typed(_)) => return None,
+            Some(t @ TargetFilter::Or { .. }) if accepts_disjunction(t) => {
+                return extract_target_filter_from_effect(&prev.parsed.effect).map(|_| (index, t));
+            }
             // CR 608.2c: an earlier anaphor already bound to the declared target
             // ("That land becomes a 0/0 Elemental creature") names the same object,
             // so the walk passes it on to that target.
@@ -39028,6 +39090,7 @@ fn lower_subject_exile_objects(
         library_position: None,
         library_shuffle: Default::default(),
         random_order: false,
+        host_restriction: None,
     };
     // Chain the legs in printed order, ending in the single exile.
     let chain = legs.rev().fold(
@@ -46948,6 +47011,7 @@ fn rewrite_plural_library_recall_to_tracked_set(effect: &mut Effect) {
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
             random_order: false,
+            host_restriction: None,
         };
     }
 }
@@ -51169,6 +51233,7 @@ fn parse_ability_ir_with_damage_context(
     // chain. Hold it back from every recognizer below, which may parse a chain
     // of its own, and hand it back only to the chain body at the end.
     let resolved_chain_root = std::mem::take(&mut ctx.resolved_chain_root);
+    let printed_activation_body = ctx.pending_printed_activation_body.take();
     // CR 608.2c + CR 109.4: a leading "During target opponent's next turn, …"
     // window DECLARES a player target, and that player is in scope for the whole
     // ability body — so a "that player" anaphor anywhere in it refers to the
@@ -51307,6 +51372,7 @@ fn parse_ability_ir_with_damage_context(
         };
     }
     ctx.resolved_chain_root = resolved_chain_root;
+    ctx.pending_printed_activation_body = printed_activation_body;
     AbilityIr {
         source_text: text.to_string(),
         body: parse_effect_chain_ir_with_damage_context_and_tracked_set(
@@ -52133,6 +52199,7 @@ fn parse_return_target_and_same_name_from_your_graveyard_ir(
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             }),
             None,
             ClauseDisposition::Emit {
@@ -52602,6 +52669,7 @@ fn parse_reciprocal_graveyard_choice_ir(text: &str, kind: AbilityKind) -> Option
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         },
     );
     tail.optional = true;
@@ -53360,6 +53428,124 @@ fn clause_player_choice_count(clause: &ParsedEffectClause) -> u8 {
         })
 }
 
+/// CR 109.2 + CR 608.2b + CR 608.2c: The predicate and its instruction
+/// share the chain's sole announced battlefield object slot.
+fn disjunctive_target_type_guard(
+    text: &str,
+    clauses: &[ClauseIr],
+    ctx: &ParseContext,
+) -> Option<(AbilityCondition, String)> {
+    let DeclaredSlotRegistry::Known(slots) = &ctx.chain_declared_slots else {
+        return None;
+    };
+    let [DeclaredSlotEntry {
+        index: Some(0),
+        filter: slot @ TargetFilter::Or { filters },
+    }] = slots.as_slice()
+    else {
+        return None;
+    };
+    if ctx.chain_declared_object_target.is_some()
+        || filters.len() < 2
+        || !chain_has_prior_typed_referent(clauses, false)
+        || !filters
+            .iter()
+            .all(conditions::is_battlefield_object_type_filter)
+        || walk_declared_object_target_clauses(clauses, |candidate| candidate == slot).is_none()
+    {
+        return None;
+    }
+
+    let (condition, body) = conditions::parse_disjunctive_target_type_guard(text, slot)?;
+    let mut probe_ctx = ctx.clone_throwaway();
+    probe_ctx.parent_target_available = true;
+    probe_ctx.object_pronoun_ref = Some(TargetFilter::ParentTarget);
+    let payoff = parse_effect_clause(&body, &mut probe_ctx);
+    if crate::types::ability::effect_requires_parent_target_object(&payoff.effect)
+        && extract_target_filter_from_effect(&payoff.effect).is_none()
+        && payoff.sub_ability.is_none()
+    {
+        return Some((condition, body));
+    }
+    None
+}
+
+/// CR 113.7a + CR 608.2h: The immediately preceding draw names the source
+/// through its counter count. Any earlier instruction that could introduce
+/// a different object referent makes the bare pronoun ambiguous.
+fn exiled_source_counter_guard(
+    text: &str,
+    clauses: &[ClauseIr],
+) -> Option<(AbilityCondition, String)> {
+    use crate::types::ability::InstructionObjectReach;
+
+    let (draw, earlier) = clauses.split_last()?;
+    if !matches!(
+        draw.disposition,
+        ClauseDisposition::Emit {
+            followup: None,
+            intrinsic: None
+        }
+    ) || draw.condition.is_some()
+        || !SiblingCondition::is_default(&draw.sibling_condition)
+        || draw.parsed.condition.is_some()
+        || draw.parsed.unlowered_guard.is_some()
+        || draw.parsed.optional
+        || draw.parsed.unless_pay.is_some()
+        || draw.is_optional
+        || draw.opponent_may_scope.is_some()
+        || draw.unless_pay.is_some()
+        || draw.parsed.sub_ability.is_some()
+        || !matches!(
+            &draw.parsed.effect,
+            Effect::Draw {
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::CountersOn {
+                        scope: ObjectScope::Source,
+                        ..
+                    },
+                },
+                ..
+            }
+        )
+        || extract_target_filter_from_effect(&draw.parsed.effect).is_some()
+        || !earlier.iter().all(|clause| {
+            clause.parsed.sub_ability.is_none()
+                && extract_target_filter_from_effect(&clause.parsed.effect).is_none()
+                && matches!(
+                    instruction_object_reach(&clause.parsed.effect),
+                    InstructionObjectReach::NoObject
+                )
+        })
+    {
+        return None;
+    }
+    conditions::parse_exiled_source_counter_guard(text)
+}
+
+// Keep the intermediate condition values out of the recursive parser's debug stack frame.
+#[inline(never)]
+fn strip_chain_leading_conditional(
+    text: &str,
+    clauses: &[ClauseIr],
+    ctx: &mut ParseContext,
+    printed_activation_body: Option<PrintedActivationBody>,
+) -> (Option<(AbilityCondition, LeadingConditionRoute)>, String) {
+    if let Some(activation) = printed_activation_body {
+        let scoped_guard = disjunctive_target_type_guard(text, clauses, ctx).or_else(|| {
+            if activation.self_exile_origin == Some(Zone::Battlefield) {
+                exiled_source_counter_guard(text, clauses)
+            } else {
+                None
+            }
+        });
+        if let Some((condition, body)) = scoped_guard {
+            return (Some((condition, LeadingConditionRoute::General)), body);
+        }
+    }
+    strip_routed_leading_general_conditional(text, ctx)
+}
+
 fn parse_effect_chain_ir_body(
     text: &str,
     kind: AbilityKind,
@@ -53376,6 +53562,11 @@ fn parse_effect_chain_ir_body(
     // CR 608.2c: whether this chain is its ability's resolved root, taken on
     // entry so a chain nested inside it cannot inherit the proof.
     let resolved_chain_root = std::mem::take(&mut ctx.resolved_chain_root);
+    let printed_activation_body = ctx.pending_printed_activation_body.take().filter(|_| {
+        kind == AbilityKind::Activated
+            && enclosing_damage_context.is_none()
+            && ctx.body_scope == BodyScope::WholeAbility
+    });
     if let Some(ir) = parse_reciprocal_graveyard_choice_ir(text, kind) {
         return ir;
     }
@@ -53705,6 +53896,10 @@ fn parse_effect_chain_ir_body(
     // while the pre-loop special-case IR builders above still observe the
     // caller's value. The pair is always reached — the loop body contains no
     // statement-level `return` — so no value can escape to the caller.
+    // CR 601.2c + CR 608.2k: a nested chain may clear its local target
+    // registry, but that cannot reinstate a departure referent shadowed by
+    // an enclosing clause's announced object.
+    let outer_prior_object_target = ctx.prior_trigger_body_object_target;
     let outer_declared_object_target = ctx.chain_declared_object_target.take();
     let outer_declared_slots = std::mem::take(&mut ctx.chain_declared_slots);
     // CR 608.2c + CR 601.2c: the enclosing chunk's plural-demonstrative antecedent;
@@ -53741,6 +53936,16 @@ fn parse_effect_chain_ir_body(
         // a stale antecedent for the next chunk.
         ctx.chain_declared_object_target = chain_declared_object_target(builder.clauses()).cloned();
         ctx.chain_declared_slots = chain_declared_slot_registry(builder.clauses());
+        if ctx.departure_subject_noun.is_some() {
+            ctx.prior_trigger_body_object_target = if outer_prior_object_target
+                == PriorTriggerBodyTargets::ObjectTargetDeclared
+                || builder.clauses().iter().any(clause_declares_object_target)
+            {
+                PriorTriggerBodyTargets::ObjectTargetDeclared
+            } else {
+                PriorTriggerBodyTargets::NoObjectTarget
+            };
+        }
         // CR 608.2c + CR 601.2c: "those creatures" names the nearest announced
         // creature-target set, reassigned per chunk like the slot registry.
         ctx.plural_demonstrative_object_ref =
@@ -55365,7 +55570,7 @@ fn parse_effect_chain_ir_body(
         // Runs only when no dedicated leading stripper matched. Handles patterns like
         // "if you control 3 or more creatures, draw a card".
         let (leading_cond, text) = if condition.is_none() {
-            strip_routed_leading_general_conditional(&text, ctx)
+            strip_chain_leading_conditional(&text, builder.clauses(), ctx, printed_activation_body)
         } else {
             (None, text)
         };
@@ -56983,6 +57188,7 @@ fn parse_effect_chain_ir_body(
                         .is_some()
                         .then_some(ControllerRef::ScopedPlayer)
                 }),
+            relative_opponent_scope: ctx.relative_opponent_scope,
             // CR 603.7a + CR 109.4 (Matt R7-F5): a chunk parsed as part of a
             // stamped delayed-trigger body inherits the stamp index, so a
             // leading "if" inside the body resolves against the same stamp
@@ -57244,6 +57450,8 @@ fn parse_effect_chain_ir_body(
             // kinds-census pronoun gate reads it. Spelled for the same reason
             // as `trigger_zone_change`.
             trigger_condition_objects: ctx.trigger_condition_objects,
+            departure_subject_noun: ctx.departure_subject_noun,
+            prior_trigger_body_object_target: ctx.prior_trigger_body_object_target,
             // CR 701.38a + CR 608.2c: a caller-bound count belongs to the first
             // chunk's count position only; later chunks read their own text.
             caller_bound_count: ctx.caller_bound_count.take(),
@@ -60533,6 +60741,7 @@ fn parse_effect_chain_ir_body(
     // `take()` immediately above the loop; this line is the reason no chain's
     // declared-object-target fact can escape to its caller.
     ctx.chain_declared_object_target = outer_declared_object_target;
+    ctx.prior_trigger_body_object_target = outer_prior_object_target;
     ctx.chain_declared_slots = outer_declared_slots;
     // CR 608.2c + CR 601.2c: pairs with the `outer_plural_demonstrative` take above.
     ctx.plural_demonstrative_object_ref = outer_plural_demonstrative;
@@ -61359,6 +61568,7 @@ fn try_parse_put_zone_change_parts(
                         library_position,
                         library_shuffle: Default::default(),
                         random_order,
+                        host_restriction: None,
                     },
                     choice_count,
                     enters_under: enters_under_spec,

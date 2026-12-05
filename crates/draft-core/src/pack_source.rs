@@ -43,6 +43,7 @@ impl PackSource for FixturePackSource {
                 name: format!("{} Card {}-{}-{}", self.set_code, seat, pack_number, i),
                 set_code: self.set_code.clone(),
                 collector_number: format!("{}", i + 1),
+                printing: None,
                 rarity: if i == 0 {
                     "rare".to_string()
                 } else if i < 4 {
