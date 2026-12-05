@@ -603,4 +603,70 @@ describe("priorityPauseThreshold", () => {
     });
     expect(priorityPauseThreshold(bystander)).toBe(PRIORITY_PAUSE_MS);
   });
+
+  it("tags every seat of the owning team yours for each member, the representative included", () => {
+    // The representative (active_player 0) is the viewer: the other team seats
+    // are still "yours". Five seats, so the team is not the whole table.
+    const owned = (perspective: number) => display(PRIORITY_MINE, {
+      perspective,
+      canActLocal: false,
+      gameState: buildGameState({
+        turn_number: 4,
+        active_player: 0,
+        players: buildPlayers([0, 1, 2, 3, 4]),
+        derived: { turn: { owner: { type: "Team", data: [0, 1, 2] } } },
+      }),
+    });
+    for (const viewer of [0, 1, 2]) {
+      const state = owned(viewer);
+      for (const seat of [0, 1, 2]) {
+        expect(turnMarkerFor(state, viewer, seat)).toEqual({ active: true, tag: "yours" });
+      }
+      for (const seat of [3, 4]) {
+        expect(turnMarkerFor(state, viewer, seat)).toEqual({ active: false, tag: null });
+      }
+    }
+    // A viewer outside the team sees every owning seat as theirs.
+    const outsider = owned(3);
+    for (const seat of [0, 1, 2]) {
+      expect(turnMarkerFor(outsider, 3, seat)).toEqual({ active: true, tag: "theirs" });
+    }
+  });
+
+  it("gives the dock to the seat that may submit, not to every semantic owner", () => {
+    // Seats 0 and 1 both owe the window; the engine authorizes seat 2 for both.
+    const gameState = buildGameState({
+      turn_number: 4,
+      active_player: 0,
+      players: buildPlayers([0, 1, 2, 3]),
+      derived: {
+        priority_decision_bindings: [
+          { semantic_owner: 0, authorized_actor: 2 },
+          { semantic_owner: 1, authorized_actor: 2 },
+        ],
+      },
+    });
+    const viewed = (perspective: number, canActLocal: boolean) => display(PRIORITY_MINE, {
+      perspective,
+      canActLocal,
+      gameState,
+    });
+
+    const owner = viewed(1, false);
+    expect(owner.status).toEqual({ kind: "priority", mine: true });
+    expect(owner.dock).toEqual({ kind: "priority", mine: false, stack: false });
+
+    const submitter = viewed(2, true);
+    expect(submitter.status).toEqual({ kind: "priority", mine: false });
+    expect(submitter.dock).toEqual({ kind: "priority", mine: true, stack: false });
+  });
+
+  it("keeps the Resolve All consent dock off a seat the engine issued no answer to", () => {
+    const consent: WaitingFor = { type: "ResolveAllConsent", data: { epoch: 2, representative: 0 } };
+    const unissued = display(consent, { canActLocal: false });
+    expect(unissued.status).toEqual({ kind: "resolveAllConsent", mine: true });
+    expect(unissued.dock).toEqual({ kind: "resolveAllConsent", mine: false });
+    expect(display(consent, { canActLocal: true }).dock)
+      .toEqual({ kind: "resolveAllConsent", mine: true });
+  });
 });

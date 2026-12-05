@@ -132,4 +132,27 @@ describe("PriorityControl", () => {
     fireEvent.pointerLeave(wrapper, { pointerType: "mouse" });
     expect(screen.queryByTestId("priority-control-info")).toBeNull();
   });
+
+  it("gives every control a 44px hit area through a pseudo-element, leaving the drawn size alone", () => {
+    render(<PriorityControl />);
+    const buttons = [
+      ...segments(),
+      within(screen.getByTestId("priority-control")).getByRole("button", { name: "What the priority modes do" }),
+    ];
+    for (const button of buttons) {
+      expect(button.className).toContain("relative");
+      expect(button.className).toContain("after:absolute");
+      expect(button.className).toContain("after:content-['']");
+    }
+    // One row: 32px tall segments grow 6px above and below. Two rows (narrow
+    // screens) grow only outward, so the rows never take each other's taps.
+    segments().forEach((segment, index) => {
+      expect(segment.className).toContain("sm:after:-inset-y-1.5");
+      expect(segment.className).toContain(
+        index < 2 ? "max-sm:after:-top-3" : "max-sm:after:-bottom-3",
+      );
+      expect(segment.className).toContain("min-h-8");
+    });
+    expect(buttons[buttons.length - 1].className).toContain("after:-inset-2.5");
+  });
 });
