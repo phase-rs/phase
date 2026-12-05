@@ -11,9 +11,11 @@
 //! team's turn is each member's turn (CR 805.4 + CR 805.4a + CR 810.2).
 //!
 //! Every runtime row drives the production `apply` path through
-//! `GameRunner::act` / `GameRunner::pass_holding_team`, asserts the terminal
-//! wait it reached before reading the winning set, and names the assertion that
-//! fails if the winning-set authority is reverted to the deciding winner alone.
+//! `GameRunner::act` / `GameRunner::pass_holding_team` and asserts the terminal
+//! wait it reached before reading the winning set. A multi-seat winning side's
+//! set equality fails if the winning-set authority is reverted to the deciding
+//! winner alone; the one-seat, draw and between-games rows hold under that
+//! revert and pin the preserved siblings.
 //! Sets are compared sorted: side order is not the claim. Each row asserts only
 //! that the deciding winner is in the set, never which member it is, because
 //! the rules name the winning team, not a representative.

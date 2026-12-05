@@ -4537,7 +4537,7 @@ pub(super) fn end_game(
 }
 
 /// CR 104.1 + CR 104.2c + CR 810.8a: the players who won the ended game. The
-/// terminal record names one deciding winner (see [`end_game`]); in a game between
+/// terminal record names one deciding winner (see `end_game`); in a game between
 /// teams every player on that winner's team wins with them, including members who
 /// left earlier. Empty while the game is in progress, on a draw (CR 104.4a /
 /// CR 104.4d), and once a match transition has moved the state off the terminal
