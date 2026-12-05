@@ -28216,7 +28216,7 @@ fn try_parse_target_subject_multi_target_damage_chain(
         &mut tentative_ctx,
         DamageTargetContext::InheritedTargets,
     )?;
-    let wrapped = wrap_target_subject_damage(clause, &subject, predicate)?;
+    let wrapped = wrap_target_subject_damage(clause, &subject)?;
     *ctx = tentative_ctx;
     Some(wrapped)
 }
@@ -35888,7 +35888,7 @@ fn lower_subject_predicate_ast_body(
                     ctx,
                     damage_context,
                 ) {
-                    if let Some(wrapped) = wrap_target_subject_damage(clause, &subject, &text) {
+                    if let Some(wrapped) = wrap_target_subject_damage(clause, &subject) {
                         return wrapped;
                     }
                 }
@@ -36566,9 +36566,7 @@ fn lower_subject_predicate_ast_body(
             }
             // CR 608.2c: Inject the subject's target into targeted effects that were
             // parsed via the imperative path (connive, phase out, force block, suspect).
-            if let Some(wrapped) =
-                wrap_target_subject_damage(clause.clone(), &subject, original_clause)
-            {
+            if let Some(wrapped) = wrap_target_subject_damage(clause.clone(), &subject) {
                 return wrapped;
             }
             // CR 608.2c + CR 109.4 + CR 701.16a + CR 701.53a: Investigate and
@@ -37901,6 +37899,38 @@ fn bind_damage_clause_source(
     }
 }
 
+/// CR 608.2c + CR 120.1: The damage parser lowers every "deals N damage to
+/// itself" to `ParentTarget` + `DamageSource::Target`, because it only sees the
+/// predicate: "itself" names the clause's subject. When that subject is the
+/// ability's own source ("This creature deals 1 damage to itself", Stuffy
+/// Doll), no target is ever declared for that shape to read, so rebind it to
+/// `SelfRef` with no `DamageSource`: the source deals the damage, with its
+/// current keywords, to itself.
+///
+/// Chosen subjects (Justice Strike) and group subjects (Solar Blaze) never reach
+/// this rebinding. An amount already read from the declared target ("equal to its
+/// power") keeps the parsed shape; no printed card pairs it with this subject.
+fn bind_source_reflexive_damage(effect: &mut Effect) -> bool {
+    let Effect::DealDamage {
+        amount,
+        target,
+        damage_source,
+        ..
+    } = effect
+    else {
+        return false;
+    };
+    if *target != TargetFilter::ParentTarget
+        || *damage_source != Some(DamageSource::Target)
+        || crate::types::ability::quantity_expr_contains_scope(amount, ObjectScope::Target)
+    {
+        return false;
+    }
+    *target = TargetFilter::SelfRef;
+    *damage_source = None;
+    true
+}
+
 /// CR 120.1: Set a damage clause's `damage_source` WITHOUT rebinding the
 /// anaphoric amount scope. The one-sided-fight fresh-opponent path keeps "its
 /// power" as `Power{Anaphoric}` (read in `game/quantity.rs`'s `Anaphoric` order,
@@ -38251,37 +38281,8 @@ fn head_carries_player_subject(head: &str, ctx: &ParseContext) -> bool {
 fn wrap_target_subject_damage(
     mut clause: ParsedEffectClause,
     subject: &SubjectPhraseAst,
-    predicate_text: &str,
 ) -> Option<ParsedEffectClause> {
     let subject_target = subject.target.as_ref()?;
-    // CR 608.2c + CR 120.1: the fixed-amount damage grammar lowers the reflexive
-    // "itself" recipient to `SelfRef` with no damage source (the anaphor names
-    // the ability's own source). Under a subject wrapper that anaphor names the
-    // SUBJECT instead — the chosen creature ("Target creature deals 6 damage to
-    // itself", Asmoranomardicadaistinaculdacar) — so rebind it to `ParentTarget`
-    // (inherits the wrapper's chosen slot) before the subject dispatch below
-    // binds the damage source. The gate is the PRINTED reflexive phrase: a
-    // non-reflexive self-reference recipient ("to this creature"/"to ~", the
-    // Karplusan Yeti fight-back class) names the ability's own source even under
-    // a declared subject, and its `SelfRef` binding must be preserved verbatim.
-    // Only the bare source-bound shape (`damage_source: None`, exactly what the
-    // "itself" arm emits) is rewritten; a clause that already carries a
-    // damage-source binding was not lowered from the anaphor and is left alone.
-    if predicate_text.to_lowercase().contains("to itself") {
-        if let Effect::DealDamage {
-            target: target @ TargetFilter::SelfRef,
-            damage_source: None,
-            ..
-        }
-        | Effect::DamageAll {
-            target: target @ TargetFilter::SelfRef,
-            damage_source: None,
-            ..
-        } = &mut clause.effect
-        {
-            *target = TargetFilter::ParentTarget;
-        }
-    }
     if matches!(subject_target, TargetFilter::TriggeringSource) {
         // CR 603.6 + CR 120.1: "that creature deals damage equal to its
         // power" in a zone-change trigger binds both the damage source and
@@ -38858,6 +38859,12 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         }
     }
     let subject_names_player = subject_player_reference(subject).is_some();
+    if subject.target.is_none()
+        && subject_filter == TargetFilter::SelfRef
+        && bind_source_reflexive_damage(effect)
+    {
+        return;
+    }
     // CR 603.6 + CR 120.1: "that creature/permanent deals damage equal to
     // its power..." in an ETB trigger makes the triggering object, not the
     // trigger source permanent, the damage source. Keep the parsed damage

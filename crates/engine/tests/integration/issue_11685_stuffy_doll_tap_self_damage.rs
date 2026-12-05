@@ -313,3 +313,29 @@ fn unphased_doll_still_marks_its_self_damage() {
         "the plain Doll still takes its 1 damage"
     );
 }
+
+/// Justice Strike, verbatim Oracle text.
+const JUSTICE_STRIKE: &str = "Target creature deals damage to itself equal to its power.";
+
+/// CR 608.2c: under a chosen subject "itself" is that creature, not the object
+/// carrying the instruction.
+#[test]
+fn justice_strike_still_damages_the_chosen_creature() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let chosen = scenario.add_creature(P1, "Chosen", 2, 4).id();
+    let bystander = scenario.add_creature(P1, "Bystander", 3, 3).id();
+    let strike = spell(
+        &mut scenario,
+        P0,
+        "Justice Strike",
+        JUSTICE_STRIKE,
+        cost(&[], 0),
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(strike).target_objects(&[chosen]).resolve();
+
+    assert_eq!(runner.state().objects[&chosen].damage_marked, 2);
+    assert_eq!(runner.state().objects[&bystander].damage_marked, 0);
+}

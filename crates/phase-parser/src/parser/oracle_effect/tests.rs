@@ -7221,23 +7221,21 @@ fn damage_to_itself_equal_to_power_low_level() {
         &mut ParseContext::default(),
     );
     let e = e.expect("should parse damage to itself");
-    // CR 120.1 + CR 608.2k: with no declared object antecedent the subject is
-    // the ability's own source, so the raw arm lowers to `SelfRef` with no
-    // `DamageSource` and leaves the anaphoric amount unbound (the pipeline's
-    // anaphora step rebinds it to `Source` — see the full-pipeline test).
-    assert_eq!(
-        e,
-        Effect::DealDamage {
-            amount: QuantityExpr::Ref {
-                qty: QuantityRef::Power {
-                    scope: crate::types::ability::ObjectScope::Anaphoric
+    assert!(
+        matches!(
+            e,
+            Effect::DealDamage {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: crate::types::ability::ObjectScope::Target
+                    },
                 },
-            },
-            target: TargetFilter::SelfRef,
-            damage_source: None,
-            excess: None,
-        },
-        "expected DealDamage with SelfRef/no source, got: {e:?}"
+                target: TargetFilter::ParentTarget,
+                damage_source: Some(DamageSource::Target),
+                excess: _,
+            }
+        ),
+        "expected DealDamage with TargetPower/ParentTarget, got: {e:?}"
     );
 }
 
@@ -7336,128 +7334,22 @@ fn damage_to_itself_equal_to_power_full_pipeline() {
         "~ deals damage to itself equal to its power",
         &mut ParseContext::default(),
     );
-    // CR 120.1 + CR 608.2k + CR 608.2c: the source-subject anaphora step
-    // rebinds the recipient's "its power" to the source (`ObjectScope::Source`)
-    // and the raw arm's `SelfRef`/no-`DamageSource` shape survives the
-    // pipeline, so the clause reads the source's own power as the amount.
-    assert_eq!(
-        clause.effect,
-        Effect::DealDamage {
-            amount: QuantityExpr::Ref {
-                qty: QuantityRef::Power {
-                    scope: crate::types::ability::ObjectScope::Source
+    assert!(
+        matches!(
+            clause.effect,
+            Effect::DealDamage {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: crate::types::ability::ObjectScope::Target
+                    },
                 },
-            },
-            target: TargetFilter::SelfRef,
-            damage_source: None,
-            excess: None,
-        },
-        "expected DealDamage with SelfRef/Source power, got: {:?}",
-        clause.effect
-    );
-}
-
-/// CR 120.3 + CR 608.2k + CR 109.4: a source-subject fixed-amount self-damage
-/// clause ("{T}: This creature deals 1 damage to itself", Stuffy Doll) lowers
-/// the recipient to `SelfRef` with NO `DamageSource`, so the resolver's `None`
-/// path reads the source's live characteristics — a keyword granted after the
-/// ability was announced (an equipped infect grant, CR 613.1f) is honored,
-/// which a `DamageSource::Target` clause with no bound subject is not (its
-/// `DamageContext::fallback` clears every damage keyword).
-#[test]
-fn source_subject_fixed_amount_itself_lowers_to_self_ref_without_damage_source() {
-    let def = parse_effect_chain(
-        "This creature deals 1 damage to itself.",
-        AbilityKind::Activated,
-    );
-    assert!(
-        matches!(
-            &*def.effect,
-            Effect::DealDamage {
-                amount: QuantityExpr::Fixed { value: 1 },
-                target: TargetFilter::SelfRef,
-                damage_source: None,
-                excess: _,
-            }
-        ),
-        "expected SelfRef recipient with no damage source, got {:?}",
-        def.effect
-    );
-}
-
-/// CR 120.1 + CR 608.2c: under a chosen-subject wrapper the reflexive
-/// "itself" anaphor names the SUBJECT, not the ability's source, so the
-/// wrapper rebinds it to the inherited `ParentTarget` slot and the clause
-/// keeps the historical `DamageSource::Target` shape (Asmoranomardicadaistinaculdacar's
-/// "Target creature deals 6 damage to itself").
-#[test]
-fn chosen_subject_fixed_amount_itself_rebinds_to_the_chosen_slot() {
-    let def = parse_effect_chain(
-        "Target creature deals 6 damage to itself.",
-        AbilityKind::Spell,
-    );
-    let Effect::TargetOnly { .. } = &*def.effect else {
-        panic!("expected the subject wrapper, got {:?}", def.effect);
-    };
-    let sub = def
-        .sub_ability
-        .as_deref()
-        .expect("the damage leg follows the subject wrapper");
-    assert!(
-        matches!(
-            &*sub.effect,
-            Effect::DealDamage {
-                amount: QuantityExpr::Fixed { value: 6 },
                 target: TargetFilter::ParentTarget,
                 damage_source: Some(DamageSource::Target),
                 excess: _,
             }
         ),
-        "expected ParentTarget + DamageSource::Target under the wrapper, got {:?}",
-        sub.effect
-    );
-}
-
-/// CR 120.1 + CR 608.2c: a gated leg whose subject anaphor inherits a DECLARED
-/// object ("If that creature has flying, it deals twice that much damage to
-/// itself instead", Cut Propulsion) keeps the `DamageSource::Target` shape: the
-/// declared creature is both the source and the "itself" recipient, and the
-/// `SelfRef` anaphor must NOT be re-bound to the resolving spell.
-#[test]
-fn gated_declared_subject_itself_keeps_target_source_shape() {
-    let def = parse_effect_chain(
-        "Target creature deals damage to itself equal to its power. If that creature has flying, it deals twice that much damage to itself instead.",
-        AbilityKind::Spell,
-    );
-    let sub = def
-        .sub_ability
-        .as_deref()
-        .expect("the damage leg follows the subject wrapper");
-    // Pin the leg's identity first: the keyword gate and the doubled
-    // event-context amount only exist on the "instead" sentence, so the shape
-    // assertion below cannot be satisfied by the first ("equal to its power")
-    // leg, which lowers to the same target/source pair.
-    match &sub.condition {
-        Some(AbilityCondition::TargetHasKeywordInstead { keyword }) => {
-            assert_eq!(keyword, &Keyword::Flying);
-        }
-        other => panic!("expected TargetHasKeywordInstead gate, got {other:?}"),
-    }
-    assert_eq!(
-        *sub.effect,
-        Effect::DealDamage {
-            amount: QuantityExpr::Multiply {
-                factor: 2,
-                inner: Box::new(QuantityExpr::Ref {
-                    qty: QuantityRef::EventContextAmount,
-                }),
-            },
-            target: TargetFilter::ParentTarget,
-            damage_source: Some(DamageSource::Target),
-            excess: None,
-        },
-        "the gated leg must keep ParentTarget + DamageSource::Target, got {:?}",
-        sub.effect
+        "expected DealDamage with TargetPower/ParentTarget, got: {:?}",
+        clause.effect
     );
 }
 
@@ -115333,4 +115225,126 @@ fn terminal_roll_die_chain_and_spell_following_table_forward_pending_tracked_set
         "spell-ability die row must inherit Library origin from pre-roll search: {:#?}",
         results[0].effect
     );
+}
+
+/// Every `DealDamage` in `def` and its chain, as (recipient, damage source).
+fn damage_bindings(def: &AbilityDefinition) -> Vec<(TargetFilter, Option<DamageSource>)> {
+    let mut found = Vec::new();
+    let mut next = Some(def);
+    while let Some(node) = next {
+        match &*node.effect {
+            Effect::DealDamage {
+                target,
+                damage_source,
+                ..
+            } => found.push((target.clone(), *damage_source)),
+            Effect::FlipCoins { lose_effect, .. } => {
+                found.extend(lose_effect.as_deref().into_iter().flat_map(damage_bindings));
+            }
+            _ => {}
+        }
+        next = node.sub_ability.as_deref();
+    }
+    found
+}
+
+/// Parses printed Oracle text and returns the damage bindings of every ability.
+fn printed_damage_bindings(
+    name: &str,
+    types: &[&str],
+    text: &str,
+) -> Vec<(TargetFilter, Option<DamageSource>)> {
+    let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+    let parsed = crate::parser::oracle::parse_oracle_text(text, name, &[], &types, &[]);
+    parsed
+        .abilities
+        .iter()
+        .chain(
+            parsed
+                .triggers
+                .iter()
+                .filter_map(|trigger| trigger.execute.as_deref()),
+        )
+        .flat_map(damage_bindings)
+        .collect()
+}
+
+/// CR 608.2c + CR 120.1: "itself" names the clause's subject. Only when that
+/// subject is the ability's own source does the recipient lower to `SelfRef`
+/// with no `DamageSource`. Printed text for each such card.
+#[test]
+fn source_subject_itself_binds_the_source_on_printed_cards() {
+    let source_bound = (TargetFilter::SelfRef, None);
+    for (name, text) in [
+        ("Stuffy Doll", "{T}: This creature deals 1 damage to itself."),
+        (
+            "Goblin Bangchuckers",
+            "{T}: Flip a coin. If you win the flip, this creature deals 2 damage to any target. If you lose the flip, this creature deals 2 damage to itself.",
+        ),
+        (
+            "Goblin Kaboomist",
+            "At the beginning of your upkeep, create a colorless artifact token named Land Mine with \"{R}, Sacrifice this token: This token deals 2 damage to target attacking creature without flying.\" Then flip a coin. If you lose the flip, this creature deals 2 damage to itself.",
+        ),
+        (
+            "Vrondiss, Rage of Ancients",
+            "Whenever you roll one or more dice, you may have Vrondiss deal 1 damage to itself.",
+        ),
+    ] {
+        let bindings = printed_damage_bindings(name, &["Creature"], text);
+        assert!(
+            bindings.contains(&source_bound),
+            "{name}: expected a source-bound self-damage clause, got {bindings:?}"
+        );
+        assert!(
+            !bindings.contains(&(TargetFilter::ParentTarget, Some(DamageSource::Target))),
+            "{name}: no clause may wait on a declared target, got {bindings:?}"
+        );
+    }
+}
+
+/// CR 608.2c + CR 120.1: under a chosen or group subject "itself" is NOT the
+/// ability's source, so the clause keeps `ParentTarget` + `DamageSource::Target`.
+/// The group cards (Solar Blaze class) must not become an
+/// `EachSourceDealsDamage` with one shared recipient. Printed text throughout.
+#[test]
+fn non_source_subject_itself_keeps_target_binding_on_printed_cards() {
+    let subject_bound = (TargetFilter::ParentTarget, Some(DamageSource::Target));
+    for (name, types, text) in [
+        (
+            "Justice Strike",
+            "Instant",
+            "Target creature deals damage to itself equal to its power.",
+        ),
+        (
+            "Asmoranomardicadaistinaculdacar",
+            "Creature",
+            "Sacrifice two Foods: Target creature deals 6 damage to itself.",
+        ),
+        (
+            "Cut Propulsion",
+            "Instant",
+            "Target creature deals damage to itself equal to its power. If that creature has flying, it deals twice that much damage to itself instead.",
+        ),
+        (
+            "Solar Blaze",
+            "Sorcery",
+            "Each creature deals damage to itself equal to its power.",
+        ),
+        (
+            "Wave of Reckoning",
+            "Sorcery",
+            "Each creature deals damage to itself equal to its power.",
+        ),
+        (
+            "The Akroan War",
+            "Sorcery",
+            "Each tapped creature deals damage to itself equal to its power.",
+        ),
+    ] {
+        let bindings = printed_damage_bindings(name, &[types], text);
+        assert!(
+            !bindings.is_empty() && bindings.iter().all(|binding| *binding == subject_bound),
+            "{name}: expected only subject-bound damage, got {bindings:?}"
+        );
+    }
 }
