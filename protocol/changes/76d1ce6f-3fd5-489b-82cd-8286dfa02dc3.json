@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Auto-pass no longer stops for a new opposing stack object: a stack push or cast finalization journals no interrupted_actors, and a seat on AutoPass passes every priority window it receives, including a response to an opponent's spell or ability. The wire shape is unchanged, so a peer on the previous rule decodes everything, but it still latches and holds the window where this rule passes; two engines replaying the same actions would then pass different windows, a silent rule difference no parse error catches. Records and saves written under the previous reading still load and replay unchanged: interrupted_actors and priority_passing_interrupted keep their serde defaults and their readers."
+}

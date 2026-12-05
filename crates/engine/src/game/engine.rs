@@ -1616,9 +1616,11 @@ fn apply_action_boundary_core(
         });
     }
     // CR 117.5 + CR 603.3b: constructing and ordering triggers comes before
-    // priority. Only an actual priority decision or explicit consent to pass
-    // acknowledges the opposing object (CR 117.3d); required choices do not
-    // answer it, and an actor-scoped preference write leaves the window
+    // priority. The Auto-pass latch below is legacy: nothing sets it from new
+    // stack activity, so it exists only for a state or record written under the
+    // previous reading. Only an actual priority decision or explicit consent to
+    // pass acknowledges it (CR 117.3d); required choices do not answer it, and
+    // an actor-scoped preference write leaves the window
     // interrupted.
     // CR 117.3d + CR 733.1: any other action the interrupted seat takes may
     // start a response that a cancel reverses, or be a special action or mana

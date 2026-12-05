@@ -400,52 +400,13 @@ pub(crate) fn holds_auto_pass(state: &GameState, player: PlayerId) -> bool {
         == PriorityPassingMode::AutoPass
 }
 
-/// CR 117.3d: whether `player`'s `AutoPass` window is interrupted by new
-/// opposing stack activity (the latch set by [`latch_auto_pass_interruptions`]).
+/// Whether `player`'s window carries a legacy interruption latch. No new stack
+/// activity sets it any more (`AutoPass` passes responses to opposing spells and
+/// abilities too); it is restored only from a saved game or a journaled record
+/// written under the previous reading, which holds one window until the actor
+/// answers (`GameState::priority_passing_interrupted`).
 pub(crate) fn auto_pass_interrupted(state: &GameState, player: PlayerId) -> bool {
     state.priority_passing_interrupted(turn_control::authorized_submitter_for_player(state, player))
-}
-
-/// CR 117.3d + CR 405.1 + CR 707.10: record that an object controlled by
-/// `controller` was just put onto, or copied onto, the stack. Every actor
-/// holding `AutoPass` for whom that is *new opposing* activity is interrupted:
-/// the controller must be an opponent (CR 102.3, by team) of a seat the
-/// actor submits for, and not itself one of those seats, so the actor's own
-/// objects (including those of a seat they control, CR 723.5), their
-/// teammates' and objects already on the stack never interrupt. This is driven
-/// by the push itself, never inferred from stack depth or object ids. The
-/// returned actors are journaled with the push so a replay never recomputes
-/// them from later preferences.
-pub(crate) fn latch_auto_pass_interruptions(
-    state: &mut GameState,
-    controller: PlayerId,
-) -> Vec<PlayerId> {
-    let mut added = Vec::new();
-    if !state
-        .priority_passing_modes
-        .values()
-        .any(|&mode| mode == PriorityPassingMode::AutoPass)
-    {
-        return added;
-    }
-    // The controller's own submitter: an actor equal to it submits for the
-    // controller's seat, so that object is the actor's own.
-    let controller_submitter = turn_control::authorized_submitter_for_player(state, controller);
-    for index in 0..state.players.len() {
-        let seat = &state.players[index];
-        if seat.is_eliminated {
-            continue;
-        }
-        let seat = seat.id;
-        let actor = turn_control::authorized_submitter_for_player(state, seat);
-        let interrupts = actor != controller_submitter
-            && state.priority_passing_mode(actor) == PriorityPassingMode::AutoPass
-            && super::topology::is_opponent(state, seat, controller);
-        if interrupts && state.priority_passing_interrupted.insert(actor) {
-            added.push(actor);
-        }
-    }
-    added
 }
 
 /// The standing `AutoPass` answer for one priority window.
@@ -457,10 +418,12 @@ pub(crate) enum StandingAutoPass {
     Holds,
 }
 
-/// CR 117.3d: AutoPass yields ordinary priority, even with playable cards. Only
-/// new opposing stack activity (or a precast copy shortcut) interrupts it;
-/// required choices are separate prompts, never priority passes. `None` leaves
-/// the window to its owner's normal recommendation or bounded session.
+/// CR 117.3d: AutoPass yields ordinary priority, even with playable cards and
+/// even over an opponent's new spell or ability. Only a CR 732.2c precast copy
+/// shortcut (a pass that is not legal, `pass_priority_legality`) or a legacy
+/// latch restored from an older record holds the window; required choices are
+/// separate prompts, never priority passes. `None` leaves the window to its
+/// owner's normal recommendation or bounded session.
 pub(crate) fn auto_pass_standing(state: &GameState, player: PlayerId) -> Option<StandingAutoPass> {
     if !holds_auto_pass(state, player) {
         return None;

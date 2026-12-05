@@ -31131,10 +31131,13 @@ pub enum AutoPassMode {
 /// narrow fast path for the active player's empty-stack Upkeep, Draw, and End
 /// windows. `FullControl` never auto-passes at all.
 ///
-/// `AutoPass` passes every window the player receives until a *new* opposing
-/// stack object or a required choice interrupts it; the interruption is the
-/// per-actor latch `GameState::priority_passing_interrupted`, and the mode
-/// itself stays selected throughout.
+/// `AutoPass` passes every priority window the player receives, including a
+/// window where an opponent just put a spell or ability onto the stack. Only a
+/// decision the game requires of the player (a target, mode, cost, ordering,
+/// mulligan: a `WaitingFor` other than `Priority`) or a pass that is not legal
+/// (CR 732.2c) hands the window back; the mode itself stays selected throughout.
+/// The legacy per-actor latch `GameState::priority_passing_interrupted` is no
+/// longer set by stack activity; it is only restored from older records.
 ///
 /// `FullControl` is deliberately NOT expressible as a `phase_stops` entry on
 /// every phase: `GameState::phase_stop_hit` is consulted only for empty-stack
@@ -31146,7 +31149,7 @@ pub enum PriorityPassingMode {
     Standard,
     SkipLowUseWindows,
     /// CR 117.3d + CR 117.4: standing pre-commitment to pass priority in every
-    /// window except one interrupted by new opposing stack activity. Passes are
+    /// window, including responses to opposing spells and abilities. Passes are
     /// ordinary `PassPriority` passes; nothing is resolved directly.
     AutoPass,
     /// CR 117.1: hold every priority window this player receives. Outranks any
@@ -33950,12 +33953,12 @@ declare_game_state! {
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub priority_passing_modes: HashMap<PlayerId, PriorityPassingMode>,
 
-    /// Actors whose [`PriorityPassingMode::AutoPass`] window is interrupted: a
-    /// new object controlled by an opponent was put onto (or copied onto) the
-    /// stack while they held the mode. The mode itself is untouched, so it stays
-    /// the single persisted preference. Cleared when the actor answers priority,
-    /// explicitly authorizes passes, or changes mode. A required pre-priority
-    /// choice or unchanged preference sync does not acknowledge that activity.
+    /// Legacy latch: actors whose [`PriorityPassingMode::AutoPass`] window was
+    /// interrupted by a new opposing stack object under the previous reading.
+    /// Nothing sets it any more; it is restored only from a saved game or a
+    /// journaled record written under that reading, so old records replay
+    /// unchanged. Cleared when the actor answers priority, explicitly authorizes
+    /// passes, or changes mode.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub priority_passing_interrupted: BTreeSet<PlayerId>,
 
@@ -45232,7 +45235,8 @@ impl GameState {
             .unwrap_or_default()
     }
 
-    /// New opposing activity has not yet been acknowledged by this actor.
+    /// Whether this actor carries a legacy interruption latch (see
+    /// `priority_passing_interrupted`); never set by new stack activity.
     pub fn priority_passing_interrupted(&self, player: PlayerId) -> bool {
         self.priority_passing_interrupted.contains(&player)
     }
