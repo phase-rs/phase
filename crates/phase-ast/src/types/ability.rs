@@ -5390,7 +5390,10 @@ impl<'de> Deserialize<'de> for CastCostModifier {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum CastingPermission {
-    /// CR 715.3d: After Adventure resolves to exile, creature face castable from exile.
+    /// CR 715.3d: An Adventure that resolved to exile; for as long as the card
+    /// remains exiled its owner may play it — cast its permanent face, or play
+    /// a land face as a land (CR 116.2a). The name predates land-front
+    /// Adventures and is serialized, so it is kept.
     AdventureCreature,
     /// Card may be cast from exile for the specified cost by its owner.
     /// Building block for Airbending, Suspend, and similar "cast from exile" mechanics.
