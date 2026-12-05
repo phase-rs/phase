@@ -27,15 +27,18 @@
 //! The second trigger comes from Body of Knowledge taking combat damage in
 //! the same event, so their controller must still order them (CR 603.3b).
 
+use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::static_abilities::player_has_cant_gain_life;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CombatDamageAssignmentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
 
 const NEMESIS_TEXT: &str = "Haste\n\
      Whenever this creature is dealt damage, it deals that much damage to any \
@@ -136,12 +139,34 @@ fn damage_triggers_survive_blocker_damage_assignment() {
     let mut scenario = damage_trigger_scenario();
     let nemesis = scenario
         .add_creature_from_oracle(P0, "Screaming Nemesis", 3, 3, NEMESIS_TEXT)
-        .with_keyword(Keyword::Banding)
         .id();
     let body = add_body_of_knowledge(&mut scenario);
     let blocker = scenario.add_creature(P1, "Hill Giant", 3, 5).id();
 
+    let helm = scenario.add_real_card(
+        P0,
+        "Helm of Chatzuk",
+        Zone::Battlefield,
+        shared_card_db().expect("printed card fixture"),
+    );
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+
     let mut runner = scenario.build();
+    runner.activate(helm, 0).target_object(nemesis).resolve();
+    assert!(runner.state().objects[&helm].tapped);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
     // CR 702.22c, 702.22h, 702.22k: the blocker covers both band members and
     // the active player divides its damage.
     declare_combat(

@@ -18723,6 +18723,7 @@ fn try_parse_event(
             /// Selects the trigger mode: `Total` => `DamageReceived`,
             /// `Excess` => `ExcessDamageAll`.
             channel: DamageChannel,
+            grouping: DamageReceivedGrouping,
             /// CR 510 + CR 120.2a: combat damage, dealt in the combat damage step.
             /// CR 120.2b: noncombat damage, dealt as an effect of a spell or ability.
             /// `Any` matches either.
@@ -18932,7 +18933,11 @@ fn try_parse_event(
     /// here would therefore silently drop it, so this combinator fails instead and
     /// the line stays honestly `Effect::Unimplemented`. No printed card composes the two.
     fn parse_dealt_damage_event(input: &str) -> OracleResult<'_, SimpleEvent> {
-        let (rest, _) = alt((tag("is dealt "), tag("are dealt "))).parse(input)?;
+        let (rest, grouping) = alt((
+            value(DamageReceivedGrouping::PerRecipient, tag("is dealt ")),
+            value(DamageReceivedGrouping::WholeBatch, tag("are dealt ")),
+        ))
+        .parse(input)?;
         let (rest, channel) = opt(value(DamageChannel::Excess, tag("excess "))).parse(rest)?;
         let (rest, (kind, amount)) = parse_damage_predicate_tail(rest)?;
         let channel = channel.unwrap_or(DamageChannel::Total);
@@ -18981,6 +18986,7 @@ fn try_parse_event(
             rest,
             SimpleEvent::DealtDamage {
                 channel,
+                grouping,
                 kind,
                 amount,
                 source,
@@ -19326,6 +19332,7 @@ fn try_parse_event(
             //
             SimpleEvent::DealtDamage {
                 channel,
+                grouping,
                 kind,
                 amount,
                 source,
@@ -19367,11 +19374,15 @@ fn try_parse_event(
                 def.damage_kind = kind;
                 def.damage_amount = amount;
                 // CR 603.2c: The source quantifier groups sources for each
-                // singular player recipient. A recipient quantifier groups all
-                // matching recipients into one occurrence.
+                // singular player recipient. A collective or quantified subject
+                // groups all matching recipients into one occurrence.
                 if channel == DamageChannel::Total {
                     let quantified_recipients = scan_contains(subject_text, "one or more ");
-                    def.damage_received_grouping = if quantified_recipients {
+                    // "You are dealt" uses plural agreement for a single recipient.
+                    let collective_recipients = grouping == DamageReceivedGrouping::WholeBatch
+                        && !matches!(subject, TargetFilter::Controller);
+                    def.damage_received_grouping = if quantified_recipients || collective_recipients
+                    {
                         DamageReceivedGrouping::WholeBatch
                     } else {
                         match source.as_ref().map(|(_, determiner)| determiner) {

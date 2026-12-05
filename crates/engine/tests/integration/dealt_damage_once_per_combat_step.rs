@@ -480,6 +480,71 @@ fn glyph_of_life_counts_only_damage_to_the_watched_wall() {
     assert_eq!(runner.life(P1), 18);
 }
 
+// CR 120.9 + CR 510.2: Both sources damage the Wall simultaneously. Glyph
+// counts only the attacking creature's share.
+#[test]
+fn glyph_of_life_excludes_redirected_blocker_damage_in_the_same_step() {
+    let mut scenario = main_phase();
+    let wall = printed(&mut scenario, P1, "Wall of Glare", Zone::Battlefield);
+    let blocker = printed(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let courser = printed(&mut scenario, P0, "Centaur Courser", Zone::Battlefield);
+    let second_attacker = printed(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
+    let glyph = printed(&mut scenario, P0, "Glyph of Life", Zone::Hand);
+    let harms_way = printed(&mut scenario, P0, "Harm's Way", Zone::Hand);
+    mana(&mut scenario, P0, &[ManaType::White; 2]);
+    let mut runner = scenario.build();
+
+    runner.cast(glyph).target_object(wall).resolve();
+    assert_eq!(runner.state().delayed_triggers.len(), 1);
+    runner.cast(harms_way).target_object(wall).commit();
+    runner.pass_both_players();
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Harm's Way's source choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert!(options.contains(&blocker));
+    runner
+        .act(GameAction::ChooseDamageSource { source: blocker })
+        .unwrap();
+    assert!(runner.state().stack.is_empty());
+
+    let events = run_combat_and_collect_events(
+        &mut runner,
+        vec![courser, second_attacker],
+        vec![(wall, courser), (blocker, second_attacker)],
+    );
+    let wall_hits: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Object(id),
+                amount,
+                is_combat: true,
+                ..
+            } if *id == wall => Some((*source_id, *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wall_hits.len(), 2);
+    assert!(wall_hits.contains(&(courser, 3)));
+    assert!(wall_hits.contains(&(blocker, 2)));
+    assert_eq!(totals(&runner, glyph), vec![Some(3)]);
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.life(P0), 23);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
 #[test]
 fn pain_for_all_keeps_the_combat_total_after_the_damaged_creature_blinks() {
     let mut scenario = main_phase();

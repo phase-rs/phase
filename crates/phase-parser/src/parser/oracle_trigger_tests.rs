@@ -23379,6 +23379,10 @@ fn mindblade_render_intervening_if_warrior_source_parsed() {
             "Mindblade Render",
         );
     assert_eq!(
+        def.damage_received_grouping,
+        DamageReceivedGrouping::WholeBatch
+    );
+    assert_eq!(
         def.condition,
         Some(TriggerCondition::EventDamageSourceMatchesFilter {
             filter: TargetFilter::Typed(TypedFilter {
@@ -41591,7 +41595,7 @@ fn dealt_damage_axes_plural_noncombat() {
     assert!(!def.batched);
     assert_eq!(
         def.damage_received_grouping,
-        DamageReceivedGrouping::PerRecipient
+        DamageReceivedGrouping::WholeBatch
     );
 }
 
@@ -51940,6 +51944,12 @@ fn damage_received_grouping_follows_the_event_subject() {
         ("whenever ~ is dealt damage", PerRecipient),
         ("whenever enchanted creature is dealt damage", PerRecipient),
         ("whenever you're dealt damage", PerRecipient),
+        ("whenever you are dealt combat damage", PerRecipient),
+        ("whenever an opponent is dealt combat damage", PerRecipient),
+        (
+            "whenever your opponents are dealt combat damage",
+            WholeBatch,
+        ),
         ("when combat damage is dealt to you", PerRecipient),
         (
             "whenever a creature you control is dealt damage by another creature",

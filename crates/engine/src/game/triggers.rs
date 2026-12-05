@@ -2134,11 +2134,13 @@ fn damage_conditions_checked_per_member(trig_def: &TriggerDefinition) -> bool {
         || damage_received_aggregates_whole_event(trig_def)
 }
 
-/// CR 510.2 + CR 510.4 + CR 603.2c: each scan sees at most one combat damage
-/// step. Group its admitted members by the recorded recipient incarnation.
-/// Each noncombat record is its own occurrence.
+/// CR 603.2c: the single authority for which received damage forms one
+/// occurrence. Admits each `DamageDealt` member through the shared per-candidate
+/// filter chain, then groups members by `occurrence_key` in first-seen order; a
+/// record with no key forms its own group. Callers pick the matcher and any
+/// post-sum threshold.
 #[allow(clippy::too_many_arguments)] // The shared per-candidate filter chain needs each input.
-fn matching_damage_received_events_by_occurrence(
+fn matching_damage_received_groups<K: Eq + std::hash::Hash>(
     state: &GameState,
     event_batch: &[GameEvent],
     trig_def: &TriggerDefinition,
@@ -2147,8 +2149,9 @@ fn matching_damage_received_events_by_occurrence(
     matcher: TriggerMatcher,
     active_suppress_triggers: &[ActiveSuppressTriggerStatic],
     conditions: FiringConditions<'_>,
-) -> Vec<FiringGroup> {
-    let mut combat_groups = HashMap::new();
+    occurrence_key: impl Fn(&TargetRef, bool, Option<u64>) -> Option<K>,
+) -> Vec<Vec<(usize, GameEvent)>> {
+    let mut indices = HashMap::new();
     let mut groups: Vec<Vec<(usize, GameEvent)>> = Vec::new();
     for (index, candidate) in event_batch.iter().enumerate() {
         let GameEvent::DamageDealt {
@@ -2172,17 +2175,10 @@ fn matching_damage_received_events_by_occurrence(
         ) {
             continue;
         }
-        let group_index = if *is_combat {
-            let incarnation = match target {
-                TargetRef::Object(_) => *target_incarnation,
-                TargetRef::Player(_) => None,
-            };
-            *combat_groups
-                .entry((target.clone(), incarnation))
-                .or_insert(groups.len())
-        } else {
-            groups.len()
-        };
+        let group_index = occurrence_key(target, *is_combat, *target_incarnation)
+            .map_or(groups.len(), |key| {
+                *indices.entry(key).or_insert(groups.len())
+            });
         let member = (index, candidate.clone());
         if group_index == groups.len() {
             groups.push(vec![member]);
@@ -2191,12 +2187,6 @@ fn matching_damage_received_events_by_occurrence(
         }
     }
     groups
-        .into_iter()
-        .map(|members| {
-            let total = received_damage_total(&members);
-            FiringGroup::with_damage_total(state, members, total)
-        })
-        .collect()
 }
 
 fn received_damage_total(members: &[(usize, GameEvent)]) -> u32 {
@@ -2241,72 +2231,6 @@ fn damage_received_aggregates_whole_event(trig_def: &TriggerDefinition) -> bool 
             ..
         }) => true,
     }
-}
-
-/// CR 120.4b + CR 603.2c: group a simultaneous damage batch by recipient and
-/// keep only the recipients whose SUMMED damage satisfies the trigger's
-/// threshold. CR 120.4 processes damage in one four-part sequence, and the
-/// worked example printed under CR 120.4d states a multi-source event as a
-/// single bracketed entry, so two sources each dealing 2 to one recipient is one
-/// 4-damage event for threshold purposes. Innocent Bystander's ruling says the
-/// same in card terms — it "triggers only if it's dealt 3 or more damage all at
-/// once".
-///
-/// Modeled on `matching_counter_added_events_by_recipient`: identical filter
-/// chain via the shared `candidate_passes_batched_filters`, grouping by
-/// recipient preserving first-seen order, no empty inner batches. The two
-/// genuine deltas are the grouping key (`TargetRef`, which covers object and
-/// player recipients uniformly) and the amount fold.
-///
-/// The `matcher` passed to `candidate_passes_batched_filters` is
-/// `damage_received_filters_match`, NOT `match_damage_received` — and that
-/// substitution is the load-bearing detail of this whole function. The strict
-/// matcher would drop every below-threshold event before the sum is formed, so
-/// the sum could never reach the threshold and the fold would be a no-op.
-fn matching_damage_received_whole_event_events(
-    state: &GameState,
-    event_batch: &[GameEvent],
-    trig_def: &TriggerDefinition,
-    source_context: &TriggerSourceContext,
-    controller: PlayerId,
-    active_suppress_triggers: &[ActiveSuppressTriggerStatic],
-    conditions: FiringConditions<'_>,
-) -> Vec<FiringGroup> {
-    let Some(threshold) = trig_def.damage_amount else {
-        return Vec::new();
-    };
-    let mut groups: Vec<(TargetRef, Vec<(usize, GameEvent)>)> = Vec::new();
-    for (index, candidate) in event_batch.iter().enumerate() {
-        let GameEvent::DamageDealt { target, .. } = candidate else {
-            continue;
-        };
-        if !candidate_passes_batched_filters(
-            state,
-            candidate,
-            trig_def,
-            source_context,
-            controller,
-            super::trigger_matchers::damage_received_filters_match,
-            active_suppress_triggers,
-            conditions,
-        ) {
-            continue;
-        }
-        match groups.iter_mut().find(|(recipient, _)| recipient == target) {
-            Some((_, events)) => events.push((index, candidate.clone())),
-            None => groups.push((target.clone(), vec![(index, candidate.clone())])),
-        }
-    }
-    groups
-        .into_iter()
-        .filter_map(|(_, events)| {
-            let sum = received_damage_total(&events);
-            threshold
-                .comparator
-                .evaluate(sum as i32, threshold.threshold as i32)
-                .then(|| FiringGroup::with_damage_total(state, events, sum))
-        })
-        .collect()
 }
 
 /// CR 603.2c + CR 120.4b: these classes are collected from the simultaneous
@@ -2828,20 +2752,35 @@ fn trigger_firing_groups(
         }
     } else if damage_received_aggregates_whole_event(trig_def) {
         // CR 120.4b: an unscoped received-damage threshold reads the whole
-        // simultaneous damage event, grouped by recipient and summed before
-        // the threshold applies. The threshold's aggregation alone leaves
-        // `subject_match_count` empty so "that much" reads the summed damage.
-        matching_damage_received_whole_event_events(
+        // simultaneous damage event (Innocent Bystander "triggers only if it's
+        // dealt 3 or more damage all at once"). Admit members with
+        // `damage_received_filters_match`, not the strict matcher, so
+        // individually sub-threshold hits still reach their recipient's sum.
+        let Some(threshold) = trig_def.damage_amount else {
+            return Vec::new();
+        };
+        matching_damage_received_groups(
             state,
             event_batch,
             trig_def,
             source_context,
             controller,
+            super::trigger_matchers::damage_received_filters_match,
             active_suppress_triggers,
             conditions,
+            |target, _, _| Some(target.clone()),
         )
+        .into_iter()
+        .filter_map(|members| {
+            let total = received_damage_total(&members);
+            threshold
+                .comparator
+                .evaluate(total as i32, threshold.threshold as i32)
+                .then(|| FiringGroup::with_damage_total(state, members, total))
+        })
+        .collect()
     } else if damage_received_fires_per_recipient(trig_def) {
-        matching_damage_received_events_by_occurrence(
+        matching_damage_received_groups(
             state,
             event_batch,
             trig_def,
@@ -2850,7 +2789,24 @@ fn trigger_firing_groups(
             matcher,
             active_suppress_triggers,
             conditions,
+            // CR 510.2 + CR 510.4 + CR 603.2c: group one combat step by
+            // recipient incarnation. Each noncombat record is its own occurrence.
+            |target, is_combat, incarnation| {
+                is_combat.then(|| {
+                    let incarnation = match target {
+                        TargetRef::Object(_) => incarnation,
+                        TargetRef::Player(_) => None,
+                    };
+                    (target.clone(), incarnation)
+                })
+            },
         )
+        .into_iter()
+        .map(|members| {
+            let total = received_damage_total(&members);
+            FiringGroup::with_damage_total(state, members, total)
+        })
+        .collect()
     } else if damage_fires_per_player_recipient(trig_def) {
         indexed_groups(matching_damage_events_by_player_recipient(
             state,
@@ -4680,7 +4636,7 @@ fn collect_matching_triggers_inner(
             // for a `>= 3` threshold. Every OTHER filter (event shape, kind,
             // recipient, valid_source) still applies via
             // `damage_received_filters_match`; satisfaction is decided by
-            // `matching_damage_received_whole_event_events` below.
+            // `trigger_firing_groups` after grouping and summing the members.
             // `match_damage_received` itself stays strictly per-event, so the
             // fold-less registry consumers (`delayed_trigger_event_with_index`,
             // the zone-change latch) are unaffected.
