@@ -1262,6 +1262,8 @@ pub struct ParseContext {
     /// spelling "that player" takes) instead of an earlier object. Seeded per chunk
     /// from the chain; `false` on every standalone parse.
     pub prior_player_declaration: bool,
+    /// The sentence's where-X definition, when it reads an anaphoric player population.
+    pub where_x_player_population: Option<String>,
     /// CR 608.2c + CR 115.1a: the controller scope "that player controls" and "they
     /// control" take after a player the chain already declared. Seeded per chunk from
     /// the chain; `None` on every standalone parse, which keeps `relative_player_scope`

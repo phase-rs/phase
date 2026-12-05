@@ -1067,35 +1067,14 @@ pub(crate) fn parse_count_slot<'a>(text: &'a str, ctx: &mut ParseContext) -> Opt
         // CR 107.3c: the where-X clause defines X. The where-X authority binds X
         // inside any composite ("X plus 1"); a bare X falls back to the cda
         // grammar, as the token where-X binder does ("the number of times …").
-        // CR 608.2k: X binds under the characteristic rung only, so "its power"
-        // in a trigger body whose "it" names the event object reads that object,
-        // exactly as the lowering path binds the same tail; the player rungs
-        // stay unthreaded here.
+        // CR 608.2c + CR 608.2k: player populations read the player antecedents.
+        // Other count slots keep the characteristic rung, so "its power" in a
+        // trigger whose "it" names the event object still reads that object.
         CountBinder::WhereX => {
             let CountHead::VariableX(count) = head else {
                 return None;
             };
-            let owner_rung = PlayerAntecedents::characteristic_owner_only(ctx);
-            let x =
-                super::oracle_effect::lower::parse_where_x_quantity_expression_with_antecedents(
-                    quantity,
-                    &owner_rung,
-                )
-                .or_else(|| {
-                    parse_cda_quantity_with_context(quantity, &mut ctx.clone_player_antecedents())
-                })?;
-            let bare_x = matches!(
-                &count,
-                QuantityExpr::Ref { qty: QuantityRef::Variable { name } } if name == "X"
-            );
-            let count = if bare_x {
-                x.clone()
-            } else {
-                super::oracle_effect::lower::apply_where_x_quantity_expression(
-                    count,
-                    super::oracle_effect::lower::WhereXBinding::new(Some(quantity), &owner_rung),
-                )?
-            };
+            let (count, x) = bind_where_x_count_slot(count, quantity, ctx)?;
             (count, Some(x))
         }
         // "<N> <noun> for each <filter>" multiplies the head count by the for-each quantity.
@@ -1119,6 +1098,42 @@ pub(crate) fn parse_count_slot<'a>(text: &'a str, ctx: &mut ParseContext) -> Opt
         noun,
         where_x,
     })
+}
+
+#[inline(never)]
+fn bind_where_x_count_slot(
+    count: QuantityExpr,
+    quantity: &str,
+    ctx: &ParseContext,
+) -> Option<(QuantityExpr, QuantityExpr)> {
+    use super::oracle_effect::lower::{
+        apply_where_x_quantity_expression, parse_where_x_quantity_expression_with_antecedents,
+        WhereXBinding,
+    };
+
+    let player_antecedents = ctx.player_antecedents();
+    let player_binding = WhereXBinding::new(Some(quantity), &player_antecedents);
+    let owner_rung;
+    let (x, binding) = match player_binding.resolve_player_population(quantity) {
+        Some(bound) => (bound.ok()?, player_binding),
+        None => {
+            owner_rung = PlayerAntecedents::characteristic_owner_only(ctx);
+            let x = parse_where_x_quantity_expression_with_antecedents(quantity, &owner_rung)
+                .or_else(|| {
+                    parse_cda_quantity_with_context(quantity, &mut ctx.clone_player_antecedents())
+                })?;
+            (x, WhereXBinding::new(Some(quantity), &owner_rung))
+        }
+    };
+    let count = if matches!(
+        &count,
+        QuantityExpr::Ref { qty: QuantityRef::Variable { name } } if name == "X"
+    ) {
+        x.clone()
+    } else {
+        apply_where_x_quantity_expression(count, binding)?
+    };
+    Some((count, x))
 }
 
 /// CR 614.1a: the count position's text without its trailing period and one

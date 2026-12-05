@@ -21414,6 +21414,7 @@ fn try_parse_incubate(lower: &str) -> Option<Effect> {
 /// "Its controller amasses Goblins X" (the destroyed creature's controller,
 /// not Azog's). Resolved at runtime via `resolve_player_for_context_ref`
 /// (mirrors `Manifest.target` / `Discover.player`).
+#[inline(never)]
 pub(super) fn try_parse_amass(text: &str, lower: &str, player: TargetFilter) -> Option<Effect> {
     let (rest, _) = alt((tag::<_, _, OracleError<'_>>("amass "), tag("amasses ")))
         .parse(lower)
@@ -21430,7 +21431,8 @@ pub(super) fn try_parse_amass(text: &str, lower: &str, player: TargetFilter) -> 
 
     // CR 701.47a: Amass requires an explicit count after the subtype. If it
     // doesn't parse, surface as Unimplemented rather than amassing 1.
-    let mut count = parse_count_expr(remainder).map(|(q, _)| q)?;
+    let count_text = amass_count_before_player_where_x(remainder).unwrap_or(remainder);
+    let mut count = parse_count_expr(count_text).map(|(q, _)| q)?;
 
     // CR 608.2c + CR 109.4 + CR 608.2h: when the amass PERFORMER anaphors a
     // parent target ("its controller amasses ..." — Azog, Moria's Ruin), a
@@ -21466,6 +21468,17 @@ pub(super) fn try_parse_amass(text: &str, lower: &str, player: TargetFilter) -> 
         count,
         player,
     })
+}
+
+// CR 608.2c: the clause binder owns player antecedents from the preceding instruction.
+#[inline(never)]
+fn amass_count_before_player_where_x(input: &str) -> Option<&str> {
+    let (rest, count) = nom::combinator::recognize(tag::<_, _, OracleError<'_>>("x"))
+        .parse(input)
+        .ok()?;
+    let expression = crate::parser::oracle_util::strip_where_x_is_clause(rest)?;
+    crate::parser::oracle_nom::quantity::where_x_names_player_population(expression)
+        .then_some(count)
 }
 
 /// CR 701.37a: Parse "monstrosity {N}" from Oracle text.

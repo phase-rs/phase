@@ -36109,8 +36109,23 @@ fn lower_subject_predicate_ast_player_seeded(
         ctx.prior_player_declaration = prior;
         return result;
     }
+    let seed = subject::subject_player_antecedent(&subject);
+    if matches!(
+        seed,
+        Some(ControllerRef::TargetPlayer | ControllerRef::TargetOpponent)
+    ) && (ctx.where_x_player_population.is_some()
+        || clause_where_x_names_player_population(original_clause))
+    {
+        return lower_where_x_declaring_player(
+            subject,
+            predicate,
+            ctx,
+            original_clause,
+            damage_context,
+        );
+    }
     let seed = if ctx.relative_player_scope.is_none() {
-        subject::subject_player_antecedent(&subject)
+        seed
     } else {
         None
     };
@@ -36149,6 +36164,43 @@ fn lower_subject_predicate_ast_player_seeded(
             damage_context,
         ),
     }
+}
+
+#[inline(never)]
+fn clause_where_x_names_player_population(clause: &str) -> bool {
+    let lower = clause.to_lowercase();
+    strip_trailing_where_x(TextPair::new(&lower, &lower))
+        .1
+        .as_deref()
+        .is_some_and(super::oracle_nom::quantity::where_x_names_player_population)
+}
+
+/// CR 608.2c + CR 115.1a: bind the population to the slot this subject declares.
+#[inline(never)]
+fn lower_where_x_declaring_player(
+    subject: SubjectPhraseAst,
+    predicate: PredicateAst,
+    ctx: &mut ParseContext,
+    original_clause: &str,
+    damage_context: DamageTargetContext,
+) -> ParsedEffectClause {
+    let group = ChosenGroupId::declared_player(ctx.next_declared_player_group);
+    ctx.next_declared_player_group += 1;
+    let player = ControllerRef::DeclaredPlayer { group };
+    let previous = ctx.declared_player_scope.replace(player.clone());
+    let previous_prior = std::mem::replace(&mut ctx.prior_player_declaration, true);
+    let lowered = lower_subject_predicate_ast_body(
+        subject,
+        predicate,
+        ctx,
+        original_clause,
+        Some(&player),
+        damage_context,
+    );
+    ctx.declared_player_scope = previous;
+    ctx.prior_player_declaration = previous_prior;
+    ctx.clause_declared_group = Some(group);
+    lowered
 }
 
 /// CR 115.1 + CR 608.2d + CR 118.12: "target opponent may have <causee>
@@ -57285,6 +57337,7 @@ fn parse_effect_chain_ir_body(
             .flatten(),
             declared_player_scope,
             clause_declared_group: None,
+            where_x_player_population: None,
             // CR 608.2c + CR 301.5 + CR 303.4: bind a bare "it" in this chunk's
             // Attach to the SOURCE when an earlier clause animated the source
             // into an Aura/Equipment (the Licid class). Nothing else in the
@@ -57742,6 +57795,14 @@ fn parse_effect_chain_ir_body(
                 .get(chunk_idx)
                 .and_then(|expr| expr.clone())
         });
+        ctx.where_x_player_population = where_x_expression
+            .as_ref()
+            .filter(|expression| {
+                super::oracle_nom::quantity::where_x_names_player_population(
+                    &expression.to_lowercase(),
+                )
+            })
+            .cloned();
         if let Some(prefix_condition) = prefix_delayed {
             // CR 603.7a + CR 109.4 (Matt R7-F5): publish the stamp index
             // while the inner body parses, so the attack-endpoint bridge
@@ -60387,7 +60448,13 @@ fn parse_effect_chain_ir_body(
             preserve_self_damage_source(&mut clause.effect, &text_lower);
 
             let clause_declared_group = chunk_ctx.clause_declared_group.take();
+            let mut where_x_antecedents = chunk_ctx.player_antecedents();
             if let Some(group) = clause_declared_group {
+                if chunk_ctx.where_x_player_population.is_some() {
+                    let player = ControllerRef::DeclaredPlayer { group };
+                    where_x_antecedents.declared_that_player = Some(player.clone());
+                    where_x_antecedents.declared_they = Some(player);
+                }
                 declarations.push((builder.clauses().len(), group));
             }
             // CR 608.2c + CR 611.2c: a grant over the anaphor's population ("They're
@@ -60464,7 +60531,7 @@ fn parse_effect_chain_ir_body(
                 .delayed_condition(delayed_condition)
                 .multi_target(multi_target)
                 .where_x_expression(where_x_expression)
-                .where_x_player_antecedents(chunk_ctx.player_antecedents())
+                .where_x_player_antecedents(where_x_antecedents)
                 .unless_pay(unless_pay)
                 .target_selection_mode(chunk_ctx.target_selection_mode)
                 .target_chooser(chunk_ctx.target_chooser.clone())

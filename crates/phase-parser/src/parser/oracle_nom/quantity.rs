@@ -21,20 +21,22 @@ use super::error::{oracle_err, OracleResult};
 use super::filter as nom_filter;
 use super::primitives::{
     parse_article, parse_color, parse_core_type, parse_counter_type_typed, parse_keyword_name,
-    parse_number, parse_or_closed_list, scan_at_word_boundaries, scan_preceded,
+    parse_number, parse_or_closed_list, scan_at_word_boundaries,
+    scan_at_word_boundaries_with_offset, scan_preceded,
 };
 use super::target::{
-    parse_controller_phrase, parse_type_filter_word, ControllerForm, ControllerSubject,
-    ControllerTense, PlayerAnaphor,
+    parse_controller_phrase, parse_type_filter_word, ControllerForm, ControllerPhrase,
+    ControllerSubject, ControllerTense, PlayerAnaphor,
 };
 use crate::parser::oracle_ir::ast::AnaphorNumber;
 use crate::parser::oracle_ir::context::{
     bind_controller_phrase, BareCardAggregateBinding, BlockItSubject, PlayerAntecedents,
 };
 use crate::parser::oracle_target::{
-    parse_counter_suffix, parse_opponents_possessive, parse_shared_quality,
-    parse_shared_quality_clause, parse_target_with_syntax, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, parse_zone_in_or_from, TargetSyntax,
+    owned_zone_props, parse_counter_suffix, parse_demonstrative_player_zone,
+    parse_opponents_possessive, parse_shared_quality, parse_shared_quality_clause,
+    parse_target_with_syntax, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
+    parse_zone_in_or_from, TargetSyntax,
 };
 use crate::parser::oracle_util::parse_subtype;
 use crate::types::ability::AttackRelationReading;
@@ -3176,6 +3178,127 @@ fn parse_number_of_controlled_type(input: &str) -> OracleResult<'_, QuantityRef>
         },
     ))
 }
+
+enum WhereXPopulationQualifier {
+    Controlled(ControllerPhrase, Option<FilterProp>),
+    InPlayerZone(Zone),
+}
+
+#[inline(never)]
+fn parse_where_x_population_qualifier(input: &str) -> OracleResult<'_, WhereXPopulationQualifier> {
+    alt((
+        map(
+            (
+                verify(parse_controller_phrase, |phrase| {
+                    matches!(
+                        phrase.subject,
+                        ControllerSubject::Anaphoric(
+                            PlayerAnaphor::They | PlayerAnaphor::ThatPlayer
+                        )
+                    ) && phrase.tense == ControllerTense::Present
+                }),
+                opt(parse_chosen_creature_type_suffix),
+            ),
+            |(phrase, chosen)| WhereXPopulationQualifier::Controlled(phrase, chosen),
+        ),
+        map(
+            parse_demonstrative_player_zone,
+            WhereXPopulationQualifier::InPlayerZone,
+        ),
+    ))
+    .parse(input)
+}
+
+#[inline(never)]
+fn parse_chosen_creature_type_suffix(input: &str) -> OracleResult<'_, FilterProp> {
+    value(
+        FilterProp::IsChosenCreatureType,
+        alt((tag(" of that type"), tag(" of the chosen type"))),
+    )
+    .parse(input)
+}
+
+struct WhereXPlayerPopulation {
+    aggregate: Option<(AggregateFunction, ObjectProperty)>,
+    filter: TargetFilter,
+    qualifier: WhereXPopulationQualifier,
+}
+
+/// CR 608.2c: recognize the population before resolving its pronoun, so an
+/// admitted but unbound reference cannot reach a context-free retry.
+#[inline(never)]
+fn parse_where_x_player_population(input: &str) -> Option<WhereXPlayerPopulation> {
+    let (population, aggregate) = alt((
+        map(parse_object_property_aggregate_head, Some),
+        value(None, tag("the number of ")),
+    ))
+    .parse(input.trim().trim_end_matches('.'))
+    .ok()?;
+    if aggregate.is_none()
+        && all_consuming(parse_number_of_cards_in_target_zone)
+            .parse(population)
+            .is_ok()
+    {
+        return None;
+    }
+    let (offset, qualifier, _) = scan_at_word_boundaries_with_offset(population, |input| {
+        all_consuming(parse_where_x_population_qualifier).parse(input)
+    })?;
+    let (filter, rest) = parse_type_phrase_folding(population[..offset].trim_end());
+    (rest.trim().is_empty() && quantity_filter_has_meaningful_content(&filter)).then_some(
+        WhereXPlayerPopulation {
+            aggregate,
+            filter,
+            qualifier,
+        },
+    )
+}
+
+#[inline(never)]
+pub(crate) fn where_x_names_player_population(input: &str) -> bool {
+    parse_where_x_player_population(input).is_some()
+}
+
+#[inline(never)]
+pub(crate) fn bind_where_x_player_population(
+    input: &str,
+    antecedents: &PlayerAntecedents,
+) -> Option<Result<QuantityRef, InvalidWhereXPlayerPopulation>> {
+    let WhereXPlayerPopulation {
+        aggregate,
+        mut filter,
+        qualifier,
+    } = parse_where_x_player_population(input)?;
+    let bound = match qualifier {
+        WhereXPopulationQualifier::Controlled(phrase, chosen) => {
+            bind_controller_phrase(&phrase, antecedents).map(|controller| {
+                attach_controller_to_quantity_filter(&mut filter, controller);
+                if let Some(chosen) = chosen {
+                    attach_property_to_quantity_filter(&mut filter, chosen);
+                }
+            })
+        }
+        WhereXPopulationQualifier::InPlayerZone(zone) => {
+            antecedents.declared_that_player.clone().map(|controller| {
+                for property in owned_zone_props(FilterProp::InZone { zone }, controller) {
+                    attach_property_to_quantity_filter(&mut filter, property);
+                }
+            })
+        }
+    };
+    Some(bound.ok_or(InvalidWhereXPlayerPopulation).and_then(|()| {
+        match aggregate {
+            Some((function, property)) => {
+                PropertyAggregate::new(function, property, CardTypeSetSource::Objects { filter })
+                    .map(QuantityRef::PropertyAggregate)
+                    .map_err(|_| InvalidWhereXPlayerPopulation)
+            }
+            None => Ok(QuantityRef::ObjectCount { filter }),
+        }
+    }))
+}
+
+pub(crate) struct InvalidWhereXPlayerPopulation;
 
 /// CR 201.2 + CR 109.2: Parse qualified controlled object counts like
 /// "permanents named Food Fight you control" or "other creature named Seven
@@ -9194,11 +9317,7 @@ fn parse_for_each_controlled_type(input: &str) -> OracleResult<'_, QuantityRef> 
     let (rest, _) = tag(" you").parse(rest)?;
     let (rest, _) = opt(tag(" already")).parse(rest)?;
     let (rest, _) = tag(" control").parse(rest)?;
-    let (rest, chosen_type_prop) = opt(alt((
-        value(FilterProp::IsChosenCreatureType, tag(" of that type")),
-        value(FilterProp::IsChosenCreatureType, tag(" of the chosen type")),
-    )))
-    .parse(rest)?;
+    let (rest, chosen_type_prop) = opt(parse_chosen_creature_type_suffix).parse(rest)?;
     let mut properties = Vec::new();
     if has_other.is_some() {
         properties.push(FilterProp::Another);

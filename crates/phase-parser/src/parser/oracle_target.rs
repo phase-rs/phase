@@ -13600,21 +13600,38 @@ fn parse_zone_suffix_nom(
     };
     let out = match &qual {
         // CR 108.3: cards in a player's zone are owned by that player.
-        ZoneQual::Owner(owner) => (
-            vec![
-                FilterProp::Owned {
-                    controller: owner.clone(),
-                },
-                zone_prop,
-            ],
-            None,
-        ),
+        ZoneQual::Owner(owner) => (owned_zone_props(zone_prop, owner.clone()).into(), None),
         ZoneQual::You => (vec![zone_prop], Some(ControllerRef::You)),
         ZoneQual::ChosenPlayer => (vec![zone_prop], Some(ControllerRef::SourceChosenPlayer)),
         ZoneQual::OtherPoss | ZoneQual::Plain => (vec![zone_prop], None),
     };
 
     Ok((i, (out.0, out.1, qual)))
+}
+
+pub(crate) fn parse_demonstrative_player_possessive(
+    i: &str,
+) -> super::oracle_nom::error::OracleResult<'_, ()> {
+    value((), alt((tag("that player's "), tag("that player’s ")))).parse(i)
+}
+
+/// CR 404.1: a player-qualified graveyard contributes both a zone and its owner.
+#[inline(never)]
+pub(crate) fn parse_demonstrative_player_zone(
+    i: &str,
+) -> super::oracle_nom::error::OracleResult<'_, Zone> {
+    let (i, _) = parse_zone_in_or_from(i)?;
+    let (i, _) = parse_demonstrative_player_possessive(i)?;
+    let (i, zone) = parse_zone_word(i)?;
+    let (i, _) = peek_zone_boundary(i)?;
+    if !zone.is_per_player() {
+        return Err(super::oracle_nom::error::oracle_err(i));
+    }
+    Ok((i, zone))
+}
+
+pub(crate) fn owned_zone_props(zone: FilterProp, controller: ControllerRef) -> [FilterProp; 2] {
+    [FilterProp::Owned { controller }, zone]
 }
 
 fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQual> {
@@ -13654,8 +13671,7 @@ fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQu
             alt((
                 tag("its owner's "),
                 tag("its owner’s "),
-                tag("that player's "),
-                tag("that player’s "),
+                nom::combinator::recognize(parse_demonstrative_player_possessive),
                 tag("each player's "),
                 tag("each player’s "),
                 // CR 404.1: "a player's graveyard" names a zone without binding an

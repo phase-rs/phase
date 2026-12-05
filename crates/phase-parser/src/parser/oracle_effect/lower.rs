@@ -13563,6 +13563,19 @@ impl<'a> WhereXBinding<'a> {
         Some(QuantityExpr::Ref { qty })
     }
 
+    #[inline(never)]
+    pub(crate) fn resolve_player_population(
+        &self,
+        expression: &str,
+    ) -> Option<Result<QuantityExpr, nom_quantity::InvalidWhereXPlayerPopulation>> {
+        let empty = PlayerAntecedents::default();
+        nom_quantity::bind_where_x_player_population(
+            &expression.to_lowercase(),
+            self.antecedents.unwrap_or(&empty),
+        )
+        .map(|bound| bound.map(|qty| self.slot.bind(QuantityExpr::Ref { qty })))
+    }
+
     /// CR 107.3c: parse a where-X definition under this binding's antecedents.
     ///
     /// The single authority for "turn where-X text into a quantity" — every leaf
@@ -13622,6 +13635,11 @@ pub(crate) fn parse_where_x_quantity_expression_with_antecedents(
     where_x: &str,
     antecedents: &PlayerAntecedents,
 ) -> Option<QuantityExpr> {
+    if let Some(bound) =
+        WhereXBinding::new(Some(where_x), antecedents).resolve_player_population(where_x)
+    {
+        return bound.ok();
+    }
     if let Some(stat) = WhereXBinding::new(Some(where_x), antecedents).resolve_trigger_event_stat()
     {
         return Some(stat);

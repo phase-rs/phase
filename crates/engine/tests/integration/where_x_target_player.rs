@@ -1,0 +1,436 @@
+use crate::support::shared_card_db;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::static_abilities::player_has_hexproof;
+use engine::types::ability::{ChoiceType, TargetRef};
+use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+const INSCRIPTION: &str = "Kicker {2}{G}\nChoose one. If this spell was kicked, choose any number instead.\n• Put two +1/+1 counters on target creature.\n• Target player gains X life, where X is the greatest power among creatures they control.\n• Target creature you control fights target creature you don't control.";
+const PACT: &str = "Choose a creature type. Target player draws X cards and loses X life, where X is the number of creatures they control of the chosen type.";
+const MOUTH: &str = "When The Mouth of Sauron enters, target player mills three cards. Then amass Orcs X, where X is the number of instant and sorcery cards in that player's graveyard. (Put X +1/+1 counters on an Army you control. It's also an Orc. If you don't control an Army, create a 0/0 black Orc Army creature token first.)";
+
+fn printed(scenario: &mut GameScenario, owner: PlayerId, name: &str, zone: Zone) -> ObjectId {
+    scenario.add_real_card(
+        owner,
+        name,
+        zone,
+        shared_card_db().expect("printed fixtures"),
+    )
+}
+
+fn mana(types: &[ManaType]) -> Vec<ManaUnit> {
+    types
+        .iter()
+        .map(|&kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+        .collect()
+}
+
+fn start_cast(runner: &mut GameRunner, spell: ObjectId) {
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id: runner.state().objects[&spell].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("begin announcement");
+}
+
+fn select_spell_targets(runner: &mut GameRunner, targets: &[TargetRef]) {
+    let WaitingFor::TargetSelection {
+        player: P0,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected spell target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(target_slots.len(), targets.len());
+    for (slot, target) in target_slots.iter().zip(targets) {
+        assert!(slot.legal_targets.contains(target));
+        if matches!(target, TargetRef::Player(_)) {
+            assert!(slot.legal_targets.contains(&TargetRef::Player(P0)));
+            assert!(slot.legal_targets.contains(&TargetRef::Player(P1)));
+        }
+    }
+    runner
+        .act(GameAction::SelectTargets {
+            targets: targets.to_vec(),
+        })
+        .expect("announce targets");
+    assert_eq!(runner.state().stack.len(), 1);
+}
+
+fn finish(runner: &mut GameRunner) {
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+fn respond_with_hexproof(runner: &mut GameRunner, response: ObjectId) {
+    assert!(!player_has_hexproof(runner.state(), P1));
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    runner.pass_holding_team().expect("give P1 priority");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    assert_eq!(runner.cast(response).commit().state().stack.len(), 2);
+    runner.resolve_top();
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(player_has_hexproof(runner.state(), P1));
+}
+
+fn inscription(scenario: &mut GameScenario) -> ObjectId {
+    scenario.with_mana_pool(P0, mana(&[ManaType::Green; 5]));
+    scenario
+        .add_spell_to_hand_from_oracle(P0, "Inscription of Abundance", true, INSCRIPTION)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        })
+        .id()
+}
+
+fn announce_inscription(runner: &mut GameRunner, spell: ObjectId, creature: Option<ObjectId>) {
+    start_cast(runner, spell);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::DecideOptionalCost {
+            index: usize::from(creature.is_none()),
+        })
+        .expect("decide kicker");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ModeChoice { player: P0, .. }
+    ));
+    let indices = if creature.is_some() {
+        vec![0, 1]
+    } else {
+        vec![1]
+    };
+    runner
+        .act(GameAction::SelectModes { indices })
+        .expect("announce modes");
+    let targets: Vec<_> = creature
+        .into_iter()
+        .map(TargetRef::Object)
+        .chain([TargetRef::Player(P1)])
+        .collect();
+    select_spell_targets(runner, &targets);
+}
+
+// CR 107.1b + CR 608.2h: Read the target's current creatures and floor a negative result.
+#[test]
+fn inscription_reads_the_target_players_maximum_power() {
+    for (power, life) in [(5, 25), (-2, 20)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let spell = inscription(&mut scenario);
+        scenario.add_creature(P0, "Caster's creature", 2, 2);
+        scenario.add_creature(P1, "Target's creature", power, 5);
+        let mut runner = scenario.build();
+
+        announce_inscription(&mut runner, spell, None);
+        finish(&mut runner);
+        assert_eq!(runner.state().players[0].life, 20);
+        assert_eq!(runner.state().players[1].life, life);
+    }
+}
+
+// CR 608.2c: The counter mode changes the population before the life mode reads it.
+#[test]
+fn kicked_inscription_counts_power_after_the_counter_mode() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = inscription(&mut scenario);
+    scenario.add_creature(P0, "Caster's creature", 2, 2);
+    let creature = scenario.add_creature(P1, "Target's creature", 5, 5).id();
+    let mut runner = scenario.build();
+
+    announce_inscription(&mut runner, spell, Some(creature));
+    finish(&mut runner);
+    assert_eq!(
+        runner.state().objects[&creature]
+            .counters
+            .get(&CounterType::Plus1Plus1),
+        Some(&2)
+    );
+    assert_eq!(runner.state().players[1].life, 27);
+}
+
+// CR 608.2b: Losing the player target leaves the independently legal creature mode.
+#[test]
+fn kicked_inscription_keeps_the_legal_mode_after_surge() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = inscription(&mut scenario);
+    let surge = printed(&mut scenario, P1, "Surge of Salvation", Zone::Hand);
+    scenario.with_mana_pool(P1, mana(&[ManaType::White]));
+    let creature = scenario.add_creature(P0, "Caster's creature", 2, 2).id();
+    scenario.add_creature(P1, "Target's creature", 5, 5);
+    let mut runner = scenario.build();
+
+    announce_inscription(&mut runner, spell, Some(creature));
+    respond_with_hexproof(&mut runner, surge);
+    finish(&mut runner);
+    assert_eq!(
+        runner.state().objects[&creature]
+            .counters
+            .get(&CounterType::Plus1Plus1),
+        Some(&2)
+    );
+    assert_eq!(runner.state().players[1].life, 20);
+}
+
+#[test]
+fn pact_uses_the_target_players_chosen_creature_type_for_draw_and_life_loss() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Pact of the Serpent", false, PACT)
+        .id();
+    printed(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
+    for _ in 0..3 {
+        printed(&mut scenario, P1, "Llanowar Elves", Zone::Battlefield);
+        scenario.add_card_to_library_top(P1, "Drawn card");
+    }
+    printed(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let mut runner = scenario.build();
+
+    start_cast(&mut runner, spell);
+    select_spell_targets(&mut runner, &[TargetRef::Player(P1)]);
+    runner.advance_until_stack_empty();
+    let WaitingFor::NamedChoice {
+        player: P0,
+        choice_type: ChoiceType::CreatureType { .. },
+        options,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected creature type choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(options.iter().any(|option| option == "Elf"));
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Elf".into(),
+        })
+        .expect("choose Elf");
+    finish(&mut runner);
+    assert_eq!(runner.state().players[1].hand.len(), 3);
+    assert_eq!(runner.state().players[1].life, 17);
+    assert_eq!(runner.state().players[0].life, 20);
+}
+
+fn mouth_trigger(runner: &mut GameRunner, mouth: ObjectId) {
+    assert_eq!(runner.cast(mouth).commit().state().stack.len(), 1);
+    runner.advance_until_stack_empty();
+    let WaitingFor::TriggerTargetSelection {
+        player: P0,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected ETB's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(target_slots.len(), 1);
+    assert_eq!(target_slots[0].legal_targets.len(), 2);
+    for player in [P0, P1] {
+        assert!(target_slots[0]
+            .legal_targets
+            .contains(&TargetRef::Player(player)));
+    }
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("announce ETB's target");
+    assert_eq!(runner.state().stack.len(), 1);
+    let trigger = &runner.state().stack[0];
+    assert_eq!(trigger.source_id, mouth);
+    assert_eq!(
+        trigger.ability().expect("ETB").targets,
+        [TargetRef::Player(P1)]
+    );
+}
+
+fn mouth_fixture(scenario: &mut GameScenario) -> (ObjectId, ObjectId) {
+    scenario.at_phase(Phase::PreCombatMain);
+    let mouth = scenario
+        .add_creature_to_hand_from_oracle(P0, "The Mouth of Sauron", 3, 4, MOUTH)
+        .id();
+    let plating = printed(scenario, P1, "Lazotep Plating", Zone::Hand);
+    scenario.with_mana_pool(P1, mana(&[ManaType::Colorless, ManaType::Blue]));
+
+    printed(scenario, P0, "Negate", Zone::Graveyard);
+    printed(scenario, P1, "Murder", Zone::Graveyard);
+    printed(scenario, P1, "Forest", Zone::Graveyard);
+    printed(scenario, P1, "Negate", Zone::Library);
+    printed(scenario, P1, "Grizzly Bears", Zone::Library);
+    printed(scenario, P1, "Divination", Zone::Library);
+    (mouth, plating)
+}
+
+// CR 404.1 + CR 608.2c + CR 701.47a: Count the chosen graveyard after milling.
+#[test]
+fn mouth_amasses_using_only_the_target_graveyard_after_milling() {
+    let mut scenario = GameScenario::new();
+    let (mouth, _) = mouth_fixture(&mut scenario);
+    let mut runner = scenario.build();
+    mouth_trigger(&mut runner, mouth);
+    assert_eq!(runner.state().players[1].graveyard.len(), 2);
+
+    finish(&mut runner);
+    assert_eq!(runner.state().players[1].graveyard.len(), 5);
+    let army = runner
+        .state()
+        .battlefield
+        .iter()
+        .map(|id| &runner.state().objects[id])
+        .find(|object| {
+            object.is_token
+                && object.controller == P0
+                && object
+                    .card_types
+                    .subtypes
+                    .iter()
+                    .any(|subtype| subtype == "Army")
+        })
+        .expect("P0 amasses an Army");
+    assert_eq!(army.counters.get(&CounterType::Plus1Plus1), Some(&3));
+    assert!(army
+        .card_types
+        .subtypes
+        .iter()
+        .any(|subtype| subtype == "Orc"));
+}
+
+// CR 115.1d + CR 603.3d + CR 608.2b: A trigger with an illegal sole target is removed.
+#[test]
+fn mouth_neither_mills_nor_amasses_after_plating() {
+    let mut scenario = GameScenario::new();
+    let (mouth, plating) = mouth_fixture(&mut scenario);
+    let mut runner = scenario.build();
+    mouth_trigger(&mut runner, mouth);
+
+    respond_with_hexproof(&mut runner, plating);
+    finish(&mut runner);
+    assert_eq!(runner.state().players[1].library.len(), 3);
+    assert!(!runner
+        .state()
+        .battlefield
+        .iter()
+        .map(|id| &runner.state().objects[id])
+        .any(|object| object.is_token && object.controller == P0));
+}
+
+#[test]
+fn keening_stone_counts_the_targets_graveyard_before_milling() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let stone = scenario.add_artifact_from_oracle(P0, "Keening Stone",
+        "{5}, {T}: Target player mills X cards, where X is the number of cards in that player's graveyard.").id();
+    scenario.with_mana_pool(P0, mana(&[ManaType::Colorless; 5]));
+    printed(&mut scenario, P0, "Forest", Zone::Graveyard);
+    for _ in 0..5 {
+        printed(&mut scenario, P1, "Forest", Zone::Graveyard);
+    }
+    for _ in 0..7 {
+        scenario.add_card_to_library_top(P1, "Library card");
+    }
+    let mut runner = scenario.build();
+    let outcome = runner.activate(stone, 0).target_player(P1).resolve();
+    assert_eq!(outcome.state().players[1].library.len(), 2);
+    assert_eq!(outcome.state().players[1].graveyard.len(), 10);
+    assert!(outcome.state().stack.is_empty());
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+}
+
+// CR 608.2b + CR 608.2c: The resumed quantity uses the named declaration.
+#[test]
+fn parked_aggregate_reads_its_group_and_fails_closed_when_the_group_is_absent() {
+    use engine::game::filter::{DeclaredPlayerTarget, ParkedTargets};
+    use engine::game::quantity::resolve_quantity_with_parked_targets;
+    use engine::types::ability::{
+        AggregateFunction, CardTypeSetSource, ChosenGroupId, ControllerRef, ObjectProperty,
+        PropertyAggregate, QuantityExpr, QuantityRef, TargetFilter, TypeFilter, TypedFilter,
+    };
+    use engine::types::resolution::CapturedDeclarationPayload;
+
+    let first = ChosenGroupId::declared_player(0);
+    let second = ChosenGroupId::declared_player(1);
+    let mut scenario = GameScenario::new();
+    let source = scenario.add_creature(P0, "Source", 2, 2).id();
+    scenario.add_creature(P1, "Second group's creature", 5, 5);
+    let runner = scenario.build();
+    let targets = [TargetRef::Player(P0), TargetRef::Player(P1)];
+    let qty = QuantityExpr::Ref {
+        qty: QuantityRef::PropertyAggregate(
+            PropertyAggregate::new(
+                AggregateFunction::Max,
+                ObjectProperty::Power,
+                CardTypeSetSource::Objects {
+                    filter: TargetFilter::Typed(
+                        TypedFilter::new(TypeFilter::Creature)
+                            .controller(ControllerRef::DeclaredPlayer { group: second }),
+                    ),
+                },
+            )
+            .expect("a direct population controller can read a parked group"),
+        ),
+    };
+
+    for (declared_players, expected) in
+        [(vec![(first, P0), (second, P1)], 5), (vec![(first, P0)], 0)]
+    {
+        let capture = CapturedDeclarationPayload {
+            targets: targets.to_vec(),
+            target_pins: vec![None; targets.len()],
+            ahead: 0,
+            declared_players,
+        };
+        let parked = ParkedTargets {
+            local: &targets,
+            local_pins: &[],
+            root: &targets,
+            illegal_slots: &[],
+            root_pins: &[],
+            declared_capture: Some(&capture),
+            keyed_target_incarnations: &[],
+            declared_player: Some(DeclaredPlayerTarget::Legal(P0)),
+            scoped_player: None,
+        };
+        assert_eq!(
+            resolve_quantity_with_parked_targets(runner.state(), &qty, P0, source, parked),
+            expected
+        );
+    }
+}
