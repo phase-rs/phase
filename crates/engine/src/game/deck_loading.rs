@@ -741,7 +741,7 @@ const PLAYABLE_PRINTING_SECTIONS: [DeckSection; 2] =
 /// `count` consecutive copies of one registered row's printing.
 struct PrintingSpan<'a> {
     count: u32,
-    printing: &'a CardPrinting,
+    printing: Option<&'a CardPrinting>,
 }
 
 /// One face's printings for a continuation, indexed like `PLAYABLE_PRINTING_SECTIONS`.
@@ -778,22 +778,38 @@ fn allocate_playable_printings<'a>(
         let Some(name) = record.unambiguous_lookup_name(section, face) else {
             continue;
         };
-        for row in record.rows_named(section, Some(name)) {
-            if !is_admissible_printing_row(row) {
-                continue;
-            }
-            let count = vacancies[index].min(u64::from(row.count)) as u32;
+        let positioned = (section == DeckSection::Sideboard
+            && record
+                .positioned_face(DeckSection::Companion, face)
+                .is_some())
+        .then(|| record.positioned_rows(section, face))
+        .flatten();
+        // Trusted sideboard positions were bound against the inclusive sideboard.
+        // The dedicated occurrence leaves one trailing spare slot in that binding.
+        let positional_spans = positioned.into_iter().flat_map(|placement| {
+            (0..placement.rows.len().saturating_sub(1) as u32).map(|ordinal| PrintingSpan {
+                count: 1,
+                printing: record.printing_of(section, face, ordinal),
+            })
+        });
+        let stream_spans = record
+            .rows_named(section, positioned.is_none().then_some(name))
+            .filter(|row| is_admissible_printing_row(row))
+            .map(|row| PrintingSpan {
+                count: row.count,
+                printing: Some(&row.printing),
+            });
+        let original = positional_spans.chain(stream_spans);
+        for span in original {
+            let count = vacancies[index].min(u64::from(span.count)) as u32;
             if count > 0 {
-                streams[index].push(PrintingSpan {
-                    count,
-                    printing: &row.printing,
-                });
+                streams[index].push(PrintingSpan { count, ..span });
                 vacancies[index] -= u64::from(count);
             }
-            if count < row.count {
+            if count < span.count {
                 overflow[index].push(PrintingSpan {
-                    count: row.count - count,
-                    printing: &row.printing,
+                    count: span.count - count,
+                    ..span
                 });
             }
         }
@@ -825,6 +841,52 @@ fn face_capacity(entries: &[DeckEntry], face: &CardFace) -> u64 {
         .filter(|entry| deck_face_identity(&entry.card) == identity)
         .map(|entry| u64::from(entry.count))
         .sum()
+}
+
+/// CR 100.4b + CR 702.139a: reserve the original exact Limited designation once,
+/// using the effective registration after the dedicated slot has been netted out.
+fn continuation_designation(
+    record: &DeckPrintingRecord,
+    face: &CardFace,
+    companion: &[DeckEntry],
+    [main, sideboard]: [u64; 2],
+) -> Option<(usize, u64)> {
+    record.positioned_face(DeckSection::Companion, face)?;
+    if face_capacity(companion, face) > 0 {
+        return None;
+    }
+    sideboard
+        .checked_sub(1)
+        .map(|ordinal| (1, ordinal))
+        .or_else(|| main.checked_sub(1).map(|ordinal| (0, ordinal)))
+}
+
+fn continuation_allocation<'a>(
+    record: &'a DeckPrintingRecord,
+    face: &CardFace,
+    companion: &[DeckEntry],
+    mut capacities: [u64; 2],
+) -> PlayablePrintingAllocation<'a> {
+    let designation = continuation_designation(record, face, companion, capacities);
+    if let Some((section, ordinal)) = designation {
+        capacities[section] = ordinal;
+    }
+    let mut allocation = allocate_playable_printings(record, face, capacities);
+    if let Some((section, ordinal)) = designation {
+        let stream = &mut allocation.streams[section];
+        let allocated: u64 = stream.iter().map(|span| u64::from(span.count)).sum();
+        if allocated < ordinal {
+            stream.push(PrintingSpan {
+                count: (ordinal - allocated) as u32,
+                printing: None,
+            });
+        }
+        stream.push(PrintingSpan {
+            count: 1,
+            printing: record.printing_of(DeckSection::Companion, face, 0),
+        });
+    }
+    allocation
 }
 
 /// CR 100.4: continuation binding uses the effective playable partition and the
@@ -877,7 +939,7 @@ fn bind_continuation_printings(
                 continue;
             };
             let allocation = allocations.entry(identity).or_insert_with(|| {
-                allocate_playable_printings(record, &entry.card, capacities[&identity])
+                continuation_allocation(record, &entry.card, &seat.companion, capacities[&identity])
             });
             let stream = std::mem::take(&mut allocation.streams[index]);
             if stream.is_empty() {
@@ -887,36 +949,58 @@ fn bind_continuation_printings(
                 name
             } else {
                 let donor_name = record
-                    .lookup_name(sections[1 - index], &entry.card)
-                    .expect("allocated stream has a retained key");
-                // The destination's own emittable keys are reserved, so a carried stream
-                // never joins another face's local stream under one key. Only a hand-built
-                // resolved payload shares keys: ingress derives them per face.
-                if local_names.contains(donor_name) {
+                    .unambiguous_lookup_name(sections[1 - index], &entry.card)
+                    .or_else(|| {
+                        record.unambiguous_lookup_name(DeckSection::Companion, &entry.card)
+                    });
+                let Some(donor_name) = donor_name.filter(|name| !local_names.contains(name)) else {
                     continue;
-                }
+                };
                 donor_name
             };
+            let mut positions = Vec::new();
+            let positioned = record
+                .positioned_face(DeckSection::Companion, &entry.card)
+                .is_some();
+            for span in stream {
+                let copies = if positioned { span.count } else { 1 };
+                for _ in 0..copies {
+                    let row = span.printing.map(|printing| {
+                        let mut printing = printing.clone();
+                        printing.automatic_art_catalog_version = None;
+                        let row_index = seat.printings.len() + rows.len();
+                        rows.push(DeckPrinting {
+                            section,
+                            name: name.to_string(),
+                            count: if positioned { 1 } else { span.count },
+                            printing,
+                        });
+                        row_index
+                    });
+                    if positioned {
+                        positions.push(row);
+                    }
+                }
+            }
+            if positioned {
+                positions.resize(capacities[&identity][index] as usize, None);
+            }
+            let mut positions = positions.into_iter();
             bindings.extend(
                 entry_indexes
                     .into_iter()
                     .map(|entry_index| DeckEntryLookupName {
-                        row_positions: None,
+                        row_positions: positioned.then(|| {
+                            positions
+                                .by_ref()
+                                .take(entries[entry_index].count as usize)
+                                .collect()
+                        }),
                         section,
                         entry_index,
                         name: name.to_string(),
                     }),
             );
-            rows.extend(stream.into_iter().map(|span| {
-                let mut printing = span.printing.clone();
-                printing.automatic_art_catalog_version = None;
-                DeckPrinting {
-                    section,
-                    name: name.to_string(),
-                    count: span.count,
-                    printing,
-                }
-            }));
         }
     }
     seat.printings.extend(rows);
@@ -2420,7 +2504,13 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, registration: Regist
             commander_chosen_colors,
             printings: previous.map_or_else(
                 || retained_printing_record(deck),
-                |pool| pool.printings.clone(),
+                |pool| {
+                    let mut record = pool.printings.clone().into_inner();
+                    if let Some(record) = &mut record {
+                        DeckPrintingRecord::clear_companion_release(record);
+                    }
+                    DisplayOnly::new(record)
+                },
             ),
         });
     }
@@ -2434,6 +2524,7 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, registration: Regist
                 if !drop_sideboard {
                     deck.main_deck = pool.registered_main.as_ref().clone();
                     deck.sideboard = pool.registered_sideboard.as_ref().clone();
+                    deck.companion = pool.registered_companion.as_ref().clone();
                 }
                 bind_continuation_printings(
                     deck,
@@ -2977,20 +3068,17 @@ fn retained_printing_record(
 }
 
 /// CR 100.4b + CR 702.139a: an unrevealed Limited designation rejoins the sideboard.
-/// Its printing appends to the receiving face's first-game allocation.
+/// Its printing appends to the receiving face's game-local allocation.
 pub(crate) fn release_companion_to_sideboard(
     pool: &mut PlayerDeckPool,
     entry: &DeckEntry,
-    game: u8,
+    _game: u8,
 ) {
     let receiving_face = add_deck_copies(
         Arc::make_mut(&mut pool.current_sideboard),
         entry,
         entry.count,
     );
-    if game != 1 {
-        return;
-    }
     let Some(record) = pool.printings.get().as_deref() else {
         return;
     };
@@ -3013,7 +3101,7 @@ pub(crate) fn release_companion_to_sideboard(
 /// CR 400.11a + CR 400.11b + CR 702.139a: the owner's printing for the copy of `face`
 /// that is about to leave `section` (outside the game) as a new object. Copies leave
 /// in registration order. The ordinal counts copies of this face already taken from the
-/// section this game: registered capacity and first-game releases minus current capacity,
+/// section this game: registered capacity and game-local releases minus current capacity,
 /// plus copies brought in by outside-the-game effects (`outside_game_cards_brought_in`).
 /// CR 203.1 + CR 206.1: display-only; no rules path reads the result.
 ///
@@ -3061,7 +3149,7 @@ pub(crate) fn outside_game_copy_printing(
         .map(|used| u64::from(used.count))
         .sum();
     let capacity = face_capacity(registered, face);
-    let release = (section == DeckSection::Sideboard && game == 1)
+    let release = (section == DeckSection::Sideboard)
         .then(|| record.companion_release(face))
         .flatten();
     let released = release.map_or(0, |release| u64::from(release.count));
@@ -3071,18 +3159,19 @@ pub(crate) fn outside_game_copy_printing(
     }
     if section == DeckSection::Sideboard && game > 1 {
         // Restore uses the saved game-start lists and ordinal. Existing objects keep
-        // their stamps. A released Limited designation can use the unabsorbed tail.
+        // their stamps.
         let PlayablePrintingAllocation {
             streams: [_, stream],
             unabsorbed: [main, sideboard],
-        } = allocate_playable_printings(
+        } = continuation_allocation(
             record,
             face,
+            &pool.registered_companion,
             [face_capacity(&pool.registered_main, face), capacity],
         );
         for span in stream.into_iter().chain(sideboard).chain(main) {
             if taken < u64::from(span.count) {
-                let mut printing = span.printing.clone();
+                let mut printing = span.printing?.clone();
                 printing.automatic_art_catalog_version = None;
                 return Some(SharedPrinting::new(printing));
             }
@@ -5744,7 +5833,7 @@ mod tests {
             let [span] = valid_tail.as_slice() else {
                 panic!("expected the sole admissible donor row in the tail");
             };
-            assert_eq!(span.printing, &CardPrinting::owner("carried", "1"));
+            assert_eq!(span.printing, Some(&CardPrinting::owner("carried", "1")));
             assert_eq!(span.count, 1);
             let (main_deck, sideboard) = if destination == main {
                 (vec![entry(&face_a, 2)], vec![entry(&face_b, 1)])
@@ -5886,7 +5975,10 @@ mod tests {
         fn expand(rows: Vec<PrintingSpan<'_>>) -> Vec<&str> {
             rows.into_iter()
                 .flat_map(|span| {
-                    std::iter::repeat_n(span.printing.set_code.as_str(), span.count as usize)
+                    std::iter::repeat_n(
+                        span.printing.unwrap().set_code.as_str(),
+                        span.count as usize,
+                    )
                 })
                 .collect::<Vec<_>>()
         }

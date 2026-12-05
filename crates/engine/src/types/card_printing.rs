@@ -839,7 +839,7 @@ pub(crate) struct ReleasedCompanionPrinting {
 /// CR 203.1 + CR 206.1: a seat's owner-chosen printings, retained beside its deck pool so
 /// an object created from a pool entry after load (a companion put into hand, a sideboard
 /// card brought in from outside the game) can carry the owner's printing. Display-only:
-/// no rules or AI path reads it. The registration is immutable. A first-game
+/// no rules or AI path reads it. The registration is immutable. A game-local
 /// companion release updates only the private outside-game allocation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckPrintingRecord {
@@ -848,7 +848,7 @@ pub struct DeckPrintingRecord {
     rows: Vec<DeckPrinting>,
     /// One entry per distinct (section, face identity, lookup key), in first-seen order.
     lookup_names: Vec<DeckFaceLookupName>,
-    /// Private first-game ordinals for copies registered outside the game.
+    /// Private original registration ordinals for copies registered outside the game.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     outside_positions: Vec<PositionedDeckFacePrintings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -887,10 +887,24 @@ impl DeckPrintingRecord {
         section: DeckSection,
         face: &CardFace,
     ) -> Option<&DeckFaceLookupName> {
+        self.positioned_rows(section, face)
+            .map(|placement| &placement.face)
+    }
+
+    pub(crate) fn positioned_rows(
+        &self,
+        section: DeckSection,
+        face: &CardFace,
+    ) -> Option<&PositionedDeckFacePrintings> {
         self.outside_positions
             .iter()
             .find(|placement| placement.face.names(section, face))
-            .map(|placement| &placement.face)
+    }
+
+    pub(crate) fn clear_companion_release(record: &mut Arc<Self>) {
+        if record.released_companion.is_some() {
+            Arc::make_mut(record).released_companion = None;
+        }
     }
 
     pub(crate) fn register_companion_release(&mut self, release: ReleasedCompanionPrinting) {

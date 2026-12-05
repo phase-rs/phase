@@ -1963,7 +1963,7 @@ mod tests {
         }
     }
 
-    use engine::types::card_printing::CardPrinting;
+    use engine::types::card_printing::{CardFinish, CardPrinting, FoilTreatment};
 
     fn exact_fixture_copy(
         id: &str,
@@ -1991,7 +1991,16 @@ mod tests {
     const CORPSE: &str = "Walking Corpse";
     const GYRUDA: &str = "Gyruda, Doom of Depths";
 
-    fn exact_fixture_printing(set: &str, collector: &str, finish: &str) -> CardPrinting {
+    const STANDARD_FOIL: CardFinish = CardFinish::Foil(FoilTreatment::Standard);
+
+    fn assert_fixture_finish(printing: &CardPrinting, finish: CardFinish) {
+        assert_eq!(
+            serde_json::to_value(printing).unwrap()["resolved_finish"],
+            serde_json::json!(finish)
+        );
+    }
+
+    fn exact_fixture_printing(set: &str, collector: &str, finish: CardFinish) -> CardPrinting {
         let mut printing = CardPrinting::owner(set, collector);
         printing.finish = Some(serde_json::json!(finish));
         printing
@@ -1999,7 +2008,14 @@ mod tests {
 
     fn exact_fixture_database() -> std::sync::Arc<CardDatabase> {
         let db = CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap();
-        let names = [CORPSE, GYRUDA, "Savannah Lions", "Forest", "Island"];
+        let names = [
+            CORPSE,
+            GYRUDA,
+            "Savannah Lions",
+            "Forest",
+            "Island",
+            "Living Wish",
+        ];
         let mut cards: serde_json::Map<String, serde_json::Value> = names
             .into_iter()
             .map(|name| {
@@ -2574,9 +2590,9 @@ mod tests {
             deck_face_identity(db.get_face_by_name(REVERSIBLE).unwrap())
         );
         let printings = [
-            exact_fixture_printing("ecl", "262", "foil"),
-            exact_fixture_printing("ecl", "349", "foil"),
-            exact_fixture_printing("ecl", "262", "nonfoil"),
+            exact_fixture_printing("ecl", "262", STANDARD_FOIL),
+            exact_fixture_printing("ecl", "349", STANDARD_FOIL),
+            exact_fixture_printing("ecl", "262", CardFinish::Nonfoil),
         ];
         let copies: Vec<_> = [BLOOD_CRYPT, REVERSIBLE, BLOOD_CRYPT]
             .into_iter()
@@ -2678,7 +2694,13 @@ mod tests {
             .iter()
             .find(|pool| pool.player == owner)
             .unwrap();
-        assert_wish_printing_order(&db, pool, &printings);
+        assert_wish_printing_order(
+            &db,
+            pool,
+            BLOOD_CRYPT,
+            &printings,
+            &[STANDARD_FOIL, STANDARD_FOIL, CardFinish::Nonfoil],
+        );
         let loaded = loaded_crypts(&round_two, owner);
         assert_eq!(loaded.len(), printings.len());
         for printing in &printings {
@@ -2708,7 +2730,9 @@ mod tests {
     fn assert_wish_printing_order(
         db: &CardDatabase,
         pool: &engine::types::game_state::PlayerDeckPool,
+        name: &str,
         expected: &[CardPrinting],
+        finishes: &[CardFinish],
     ) {
         use engine::game::scenario::GameScenario;
         use engine::game::scenario_db::GameScenarioDbExt;
@@ -2757,15 +2781,12 @@ mod tests {
                 (owner, wish, Zone::Hand)
             );
             // CR 100.4b + CR 400.11a + CR 400.11b: Living Wish brings a sideboard land into hand.
-            let entry = choices
-                .iter()
-                .find(|choice| choice.name == "Blood Crypt")
-                .unwrap();
+            let entry = choices.iter().find(|choice| choice.name == name).unwrap();
             let OutsideGameChoiceSource::Sideboard {
                 sideboard_index, ..
             } = entry.source
             else {
-                panic!("Blood Crypt must be offered from the sideboard");
+                panic!("{name} must be offered from the sideboard");
             };
             let first_new_id = runner.state().next_object_id;
             runner
@@ -2782,7 +2803,11 @@ mod tests {
             let fetched = &state.objects[&ObjectId(first_new_id)];
             assert_eq!(
                 (fetched.owner, fetched.zone, fetched.name.as_str()),
-                (owner, Zone::Hand, "Blood Crypt")
+                (owner, Zone::Hand, name)
+            );
+            assert_fixture_finish(
+                fetched.printing.get().as_deref().expect("Wish stamp"),
+                finishes[index],
             );
             assert_eq!(
                 fetched.printing.get().as_deref(),
@@ -2941,12 +2966,12 @@ mod tests {
 
     #[test]
     fn native_bot_exact_row_loads_selected_twin_and_tranquil_cove() {
-        for finish in ["foil", "nonfoil"] {
+        for finish in [STANDARD_FOIL, CardFinish::Nonfoil] {
             check_native_exact_pairing(DraftKind::Premier, Some(finish));
         }
     }
 
-    fn check_native_exact_pairing(kind: DraftKind, bot_finish: Option<&str>) {
+    fn check_native_exact_pairing(kind: DraftKind, bot_finish: Option<CardFinish>) {
         use engine::types::actions::GameAction;
         use engine::types::card_printing::{DeckPrinting, DeckSection};
         use engine::types::game_state::{CompanionChoiceSource, WaitingFor};
@@ -2963,15 +2988,19 @@ mod tests {
             )
             .unwrap();
         }
-        let finish = bot_finish.unwrap_or("foil");
-        let other_finish = if finish == "foil" { "nonfoil" } else { "foil" };
+        let finish = bot_finish.unwrap_or(STANDARD_FOIL);
+        let other_finish = if finish == STANDARD_FOIL {
+            CardFinish::Nonfoil
+        } else {
+            STANDARD_FOIL
+        };
         let selected = exact_fixture_printing("isd", "126", finish);
         let residual = exact_fixture_printing("isd", "126", other_finish);
-        let otj = exact_fixture_printing("otj", "276", "foil");
+        let otj = exact_fixture_printing("otj", "276", STANDARD_FOIL);
         let m21 = CardPrinting::owner("m21", "274");
-        let cove = exact_fixture_printing("ktk", "246", "foil");
-        let gyruda = exact_fixture_printing("iko", "221", "foil");
-        let ordinary_gyruda = exact_fixture_printing("iko", "221", "nonfoil");
+        let cove = exact_fixture_printing("ktk", "246", STANDARD_FOIL);
+        let gyruda = exact_fixture_printing("iko", "221", STANDARD_FOIL);
+        let ordinary_gyruda = exact_fixture_printing("iko", "221", CardFinish::Nonfoil);
         let second_name = if bot_finish.is_some() {
             "Tranquil Cove"
         } else {
@@ -3101,6 +3130,20 @@ mod tests {
 
                 assert_eq!(main_count(CORPSE, &selected), 1);
                 assert_eq!(main_count(second_name, second_print), 1);
+                for (name, finish) in [(CORPSE, finish), (second_name, STANDARD_FOIL)] {
+                    let object = objects
+                        .iter()
+                        .find(|object| {
+                            object.name == name
+                                && (name != "Forest"
+                                    || object.printing.get().as_deref() == Some(second_print))
+                        })
+                        .expect("selected main-deck object");
+                    assert_fixture_finish(
+                        object.printing.get().as_deref().expect("main-deck stamp"),
+                        finish,
+                    );
+                }
                 assert_eq!(
                     main_count("Forest", &m21),
                     38,
@@ -3133,6 +3176,18 @@ mod tests {
                     assert_eq!(
                         outside(DeckSection::Sideboard, &pool.registered_sideboard, GYRUDA),
                         Some(&ordinary_gyruda)
+                    );
+                    let purchased =
+                        crate::deck_resolve::purchase_test_companion(state.clone(), owner, GYRUDA);
+                    assert_fixture_finish(&purchased, STANDARD_FOIL);
+                    assert_eq!(purchased, gyruda);
+                } else {
+                    assert_wish_printing_order(
+                        &db,
+                        pool,
+                        CORPSE,
+                        std::slice::from_ref(&residual),
+                        &[other_finish],
                     );
                 }
             }

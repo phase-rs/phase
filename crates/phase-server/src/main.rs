@@ -18947,12 +18947,13 @@ mod draft_socket_authority_tests {
     async fn lobby_admitted_native_exact_submission_loads_full_match() {
         use super::game_submission_tests::connect_and_hello;
         use super::issue_4548_full_create_tests::{
-            recv_server_message, send_test_message, spawn_server, tst_draft_pools,
+            send_test_message, spawn_server, tst_draft_pools,
         };
         use draft_core::types::{DraftAction, DraftCardInstance};
         use engine::types::card_printing::{CardFinish, CardPrinting, DeckSection, FoilTreatment};
         use engine::types::game_state::WaitingFor;
         use engine::types::zones::Zone;
+        use futures_util::StreamExt;
 
         const CORPSE: &str = "Walking Corpse";
         const RATS: &str = "Typhoid Rats";
@@ -19007,7 +19008,7 @@ mod draft_socket_authority_tests {
                 printing
             };
             let foil = printing("126", CardFinish::Foil(FoilTreatment::Standard));
-            let residual = printing("126", CardFinish::Nonfoil);
+            let residual = CardPrinting::owner("isd", "126");
             let guest_printing = printing("120", CardFinish::Foil(FoilTreatment::Standard));
             let ids: Vec<_> = (0..34).map(|index| format!("foil-{index}")).collect();
             let card = |id: &str, printing: CardPrinting| DraftCardInstance {
@@ -19174,7 +19175,15 @@ mod draft_socket_authority_tests {
             let mut owner_foil_ids = Vec::new();
             for (index, socket) in attached.iter_mut().enumerate() {
                 loop {
-                    match recv_server_message(socket).await {
+                    let frame = socket
+                        .next()
+                        .await
+                        .expect("websocket message")
+                        .expect("websocket frame");
+                    let WsMessage::Text(raw) = frame else {
+                        panic!("expected text server message");
+                    };
+                    match serde_json::from_str::<ServerMessage>(&raw).expect("server message") {
                         ServerMessage::StateUpdate {
                             full_key: Some(full_key),
                             state,
@@ -19182,6 +19191,7 @@ mod draft_socket_authority_tests {
                         } if matches!(state.waiting_for, WaitingFor::MulliganDecision { .. }) => {
                             assert_eq!(&full_key, key);
                             if index == 0 {
+                                let wire: serde_json::Value = serde_json::from_str(&raw).unwrap();
                                 for (id, object) in state.objects.iter().filter(|(_, object)| {
                                     object.owner == *owner_id
                                         && object.zone == Zone::Hand
@@ -19189,6 +19199,16 @@ mod draft_socket_authority_tests {
                                 }) {
                                     assert_eq!(object.printing.get().as_deref(), Some(&foil));
                                     assert_eq!(object.base_printing.get().as_deref(), Some(&foil));
+                                    for field in ["printing", "base_printing"] {
+                                        assert_eq!(
+                                            wire["data"]["state"]["objects"][id.0.to_string()]
+                                                [field]["resolved_finish"],
+                                            serde_json::json!(CardFinish::Foil(
+                                                FoilTreatment::Standard
+                                            )),
+                                            "owner hand resolved finish"
+                                        );
+                                    }
                                     owner_foil_ids.push(*id);
                                 }
                                 assert!(!owner_foil_ids.is_empty());
@@ -19266,6 +19286,12 @@ mod draft_socket_authority_tests {
                         .find(|object| object.name == RATS)
                         .expect("the guest's physical Typhoid Rats");
                     assert_eq!(rats.printing.get().as_deref(), Some(&guest_printing));
+                    assert_eq!(
+                        serde_json::to_value(rats.printing.get().as_deref().unwrap()).unwrap()
+                            ["resolved_finish"],
+                        serde_json::json!(CardFinish::Foil(FoilTreatment::Standard)),
+                        "guest Typhoid Rats resolved finish"
+                    );
                 }
             }
             let pool = game
@@ -19287,6 +19313,16 @@ mod draft_socket_authority_tests {
                 ),
                 Some(&residual)
             );
+            let retained = pool
+                .printings
+                .get()
+                .as_deref()
+                .unwrap()
+                .printing_of(DeckSection::Sideboard, &outside.card, 0)
+                .unwrap();
+            let wire = serde_json::to_value(retained).unwrap();
+            assert!(wire.get("finish").is_none());
+            assert!(wire.get("resolved_finish").is_none());
         })
         .await;
         server.abort();

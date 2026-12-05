@@ -288,6 +288,93 @@ pub fn deck_data_from_payload(db: &CardDatabase, payload: &PlayerDeckPayload) ->
 }
 
 #[cfg(test)]
+pub(crate) fn purchase_test_companion(
+    state: engine::types::game_state::GameState,
+    owner: engine::types::player::PlayerId,
+    name: &str,
+) -> engine::types::card_printing::CardPrinting {
+    use engine::game::{apply, scenario::GameRunner};
+    use engine::types::{
+        actions::{GameAction, MulliganChoice},
+        game_state::{CompanionChoiceSource, CompanionDeclaration, WaitingFor},
+        identifiers::ObjectId,
+        mana::{ManaType, ManaUnit},
+        phase::Phase,
+        zones::Zone,
+    };
+
+    let mut runner = GameRunner::from_state(state);
+    let WaitingFor::CompanionReveal {
+        player,
+        eligible_companions,
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected a dedicated companion offer");
+    };
+    assert_eq!(*player, owner);
+    let offered = eligible_companions
+        .iter()
+        .find(|choice| choice.name == name && choice.source == CompanionChoiceSource::Dedicated)
+        .expect("eligible dedicated companion")
+        .clone();
+    runner
+        .act(GameAction::DeclareCompanion {
+            choice: CompanionDeclaration::Reveal(offered),
+        })
+        .unwrap();
+    for player in runner
+        .state()
+        .players
+        .iter()
+        .map(|player| player.id)
+        .collect::<Vec<_>>()
+    {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::MulliganDecision { ref pending, .. } if pending.iter().any(|entry| entry.player == player))
+        );
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::MulliganDecision {
+                choice: MulliganChoice::Keep,
+            },
+        )
+        .unwrap();
+    }
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == owner)
+    );
+    for _ in 0..3 {
+        runner.state_mut().players[owner.0 as usize]
+            .mana_pool
+            .add(ManaUnit::new(ManaType::White, ObjectId(999), false, vec![]));
+    }
+    assert!(engine::game::companion::can_activate_companion(
+        runner.state(),
+        owner
+    ));
+    let incoming = ObjectId(runner.state().next_object_id);
+    runner.act(GameAction::CompanionToHand).unwrap();
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == owner)
+    );
+    assert!(runner.state().stack.is_empty());
+    let object = &runner.state().objects[&incoming];
+    assert_eq!(
+        (object.owner, object.zone, object.name.as_str()),
+        (owner, Zone::Hand, name)
+    );
+    let printing = object
+        .printing
+        .get()
+        .as_deref()
+        .expect("purchased companion stamp");
+    assert_eq!(object.base_printing.get().as_deref(), Some(printing));
+    printing.clone()
+}
+
+#[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
@@ -315,18 +402,26 @@ mod tests {
     #[test]
     fn trusted_companion_position_uses_the_designated_physical_occurrence() {
         use engine::game::deck_loading::{load_deck_into_state, DeckPayload};
+        use engine::game::start_game_with_starting_player;
+        use engine::types::card_printing::{CardFinish, FoilTreatment};
         use engine::types::format::FormatConfig;
         use engine::types::game_state::GameState;
+        use engine::types::player::PlayerId;
 
         const GYRUDA: &str = "Gyruda, Doom of Depths";
         let db = CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap();
         let combos = ComboTable::default();
         let source = DeckData {
+            main_deck: vec!["Forest".into(); 40],
             sideboard: vec![GYRUDA.into(); 2],
             companion: vec![GYRUDA.into()],
             ..Default::default()
         };
-        let prints = ["foil", "nonfoil"].map(|finish| {
+        let finishes = [
+            CardFinish::Foil(FoilTreatment::Standard),
+            CardFinish::Nonfoil,
+        ];
+        let prints = finishes.map(|finish| {
             let mut printing = CardPrinting::owner("IKO", "221");
             printing.finish = Some(json!(finish));
             printing
@@ -336,12 +431,25 @@ mod tests {
             name: GYRUDA.into(),
             printing: Some(prints[index].clone()),
         });
+        let main_slots = vec![None; 40];
+        let opponent = resolve_deck_with_trusted_printings(
+            &db,
+            &combos,
+            &DeckData {
+                main_deck: vec!["Forest".into(); 40],
+                ..Default::default()
+            },
+            &main_slots,
+            &[],
+            None,
+        )
+        .unwrap();
         for designated in [0, 1] {
             let player = resolve_deck_with_trusted_printings(
                 &db,
                 &combos,
                 &source,
-                &[],
+                &main_slots,
                 &copies,
                 Some(designated),
             )
@@ -351,34 +459,50 @@ mod tests {
                 &mut state,
                 &DeckPayload {
                     player,
+                    opponent: opponent.clone(),
                     ..Default::default()
                 },
             );
             let pool = &state.deck_pools[0];
             let record = pool.printings.get().as_deref().unwrap();
-            for (section, entries, expected) in [
-                (
-                    DeckSection::Companion,
-                    &pool.current_companion,
-                    &prints[designated],
-                ),
-                (
-                    DeckSection::Sideboard,
-                    &pool.current_sideboard,
-                    &prints[1 - designated],
-                ),
-            ] {
-                assert_eq!(entries[0].count, 1);
-                assert_eq!(
-                    record.printing_of(section, &entries[0].card, 0),
-                    Some(expected)
-                );
-            }
+            let [dedicated] = pool.current_companion.as_slice() else {
+                panic!("the accepted index reserves one dedicated entry");
+            };
+            let [residual] = pool.current_sideboard.as_slice() else {
+                panic!("the other copy remains in the sideboard");
+            };
+            assert_eq!(dedicated.count, 1);
+            assert_eq!(residual.count, 1);
+            assert_eq!(
+                record.printing_of(DeckSection::Companion, &dedicated.card, 0),
+                Some(&prints[designated])
+            );
+            let residual = record
+                .printing_of(DeckSection::Sideboard, &residual.card, 0)
+                .expect("the opposite twin remains stamped");
+            assert_eq!(
+                serde_json::to_value(residual).unwrap()["resolved_finish"],
+                json!(finishes[1 - designated])
+            );
+            assert_eq!(residual, &prints[1 - designated]);
+            state.waiting_for =
+                start_game_with_starting_player(&mut state, PlayerId(0)).waiting_for;
+            let purchased = purchase_test_companion(state, PlayerId(0), GYRUDA);
+            assert_eq!(
+                serde_json::to_value(&purchased).unwrap()["resolved_finish"],
+                json!(finishes[designated])
+            );
+            assert_eq!(purchased, prints[designated]);
         }
-        assert!(
-            resolve_deck_with_trusted_printings(&db, &combos, &source, &[], &copies, Some(2),)
-                .is_err()
-        );
+        assert!(resolve_deck_with_trusted_printings(
+            &db,
+            &combos,
+            &source,
+            &main_slots,
+            &copies,
+            Some(2),
+        )
+        .is_err());
     }
 
     #[test]

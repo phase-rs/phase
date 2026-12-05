@@ -13,8 +13,8 @@ const playerToken = "native-draft-test-seat";
 const twins = (["nonfoil", "foil"] as const).map((finish) => ({
   instance_id: `corpse-${finish}`, name: "Walking Corpse", set_code: "isd", collector_number: "126",
   printing: {
-    set_code: "isd", collector_number: "126", finish,
-    resolved_finish: finish === "foil" ? { foil: "standard" } : "nonfoil",
+    set_code: "isd", collector_number: "126",
+    ...(finish === "foil" ? { finish: { foil: "standard" }, resolved_finish: { foil: "standard" } } : {}),
   },
   colors: ["B"], cmc: 2, type_line: "Creature — Zombie", rarity: "common",
 }));
@@ -53,6 +53,40 @@ function accept(socket: WebSocketRoute, requestId: number, result: unknown) {
 
 test("native draft confirmation sends the selected physical twin", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
+  const oracleId = "fea95888-e16a-4209-9cd4-623f7f4d2f67";
+  const printingId = "8e033384-3334-4082-9541-f2443d3bc424";
+  const image = `https://cards.scryfall.io/normal/front/8/e/${printingId}.jpg`;
+  await page.route((url) => url.pathname === "/scryfall-data.json", (route) => route.fulfill({
+    json: {
+      "walking corpse": {
+        oracle_id: oracleId, name: "Walking Corpse", layout: "normal", type_line: "Creature — Zombie",
+        mana_cost: "{1}{B}", cmc: 2, colors: ["B"], color_identity: ["B"], keywords: [],
+        face_names: ["walking corpse"], faces: [{ normal: image, orientation: "portrait" }],
+      },
+    },
+  }));
+  await page.route((url) => url.pathname === "/scryfall-printings.json", (route) => route.fulfill({
+    json: {
+      [oracleId]: [{
+        id: printingId, set: "isd", collector_number: "126", finishes: ["nonfoil", "foil"],
+        set_name: "Innistrad", released_at: "2011-09-30", border_color: "black",
+        frame_effects: [], full_art: false, games: ["paper", "mtgo"], promo_types: [],
+        faces: [{ normal: image }],
+      }],
+    },
+  }));
+  await page.route((url) => url.pathname === "/scryfall-printings-singletons.json", (route) => route.fulfill({ json: {} }));
+  await page.route("https://cards.scryfall.io/**", (route) => route.fulfill({
+    contentType: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680" fill="#303749"/></svg>',
+  }));
+  await page.addInitScript(() => {
+    if (localStorage.getItem("phase-preferences") !== null) return;
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 41, state: { language: "en", showOwnerPrintings: true, showFoilEffects: true },
+    }));
+  });
+
   await page.route("**/native-draft-bootstrap", (route) =>
     route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Draft bootstrap</title>" }));
   await page.goto("/native-draft-bootstrap");
@@ -112,6 +146,10 @@ test("native draft confirmation sends the selected physical twin", async ({ page
   const foil = deck.locator('[data-instance-id="corpse-foil"] button');
   await expect(nonfoil).toBeVisible();
   await expect(foil).toBeVisible();
+  await expect(nonfoil.getByRole("img", { name: "Walking Corpse" })).toBeVisible();
+  await expect(foil.getByRole("img", { name: "Walking Corpse" })).toBeVisible();
+  await expect(foil.locator('[data-card-foil="standard"]')).toBeVisible();
+  await expect(nonfoil.locator("[data-card-foil]")).toHaveCount(0);
   await nonfoil.press("Control+Shift+ArrowDown");
   await expect(nonfoil).toHaveCount(0);
   await expect(foil).toBeVisible();

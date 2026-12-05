@@ -610,7 +610,10 @@ describe("the native draft owner", () => {
       }
       const pool = (["nonfoil", "foil"] as const).map((finish) => ({
         instance_id: finish, name: "Walking Corpse", set_code: "isd", collector_number: "126",
-        printing: { set_code: "isd", collector_number: "126", finish },
+        printing: {
+          set_code: "isd", collector_number: "126",
+          ...(finish === "foil" ? { finish: { foil: "standard" }, resolved_finish: { foil: "standard" as const } } : {}),
+        },
         colors: ["B"], cmc: 2, type_line: "Creature — Zombie", rarity: "common",
       }));
       const building = view({
@@ -641,6 +644,17 @@ describe("the native draft owner", () => {
         workspaceState: { placements: { [kept]: { zone: "sideboard" } } },
         submittedWorkspaceState: { placements: { [kept]: { zone: "deck" }, [moved]: { zone: "sideboard" } } },
       });
+
+      const selected = store().view?.pool.find((card) => card.instance_id === kept);
+      expect(selected).toMatchObject({
+        instance_id: kept, printing: { set_code: "isd", collector_number: "126" },
+      });
+      if (kept === "foil") {
+        expect(selected?.printing?.resolved_finish).toEqual({ foil: "standard" });
+      } else {
+        expect(selected?.printing).not.toHaveProperty("finish");
+        expect(selected?.printing).not.toHaveProperty("resolved_finish");
+      }
 
       owner.emit({ type: "draftViewUpdated", view: building });
       store().setWorkspacePlacement(kept, { zone: "deck", row: 0, column: 0, order: 0 });
