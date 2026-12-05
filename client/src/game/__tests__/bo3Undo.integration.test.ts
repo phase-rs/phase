@@ -1997,8 +1997,8 @@ it("keeps the Debug ring replacement when mounted preferences advance the held i
   }
 }, 30_000);
 
-it("saves the Debug successor turn checkpoint when Show AI Hand publishes before dispatch returns", async () => {
-  const gameId = "bo3-debug-save-revealed-turn";
+it.each(["turn", "preference"] as const)("saves the revealed Debug turn checkpoint with the %s position", async (successor) => {
+  const gameId = `bo3-debug-save-revealed-turn-${successor}`;
   const { before, actor } = reachTurnStartingPass();
   const prior = await seedGameOneSave(gameId);
   const held = holdDebugCapture();
@@ -2019,6 +2019,19 @@ it("saves the Debug successor turn checkpoint when Show AI Hand publishes before
     await releaseDispatch.promise;
     return receipt;
   });
+  const lookupReached = defer<void>();
+  const releaseLookup = defer<void>();
+  if (successor === "preference") {
+    const realGet = idb.get;
+    vi.spyOn(idb, "get").mockImplementation(async (key, store) => {
+      const value = await realGet(key, store);
+      if (key === "phase-full-terminal-cleanup:" + gameId) {
+        lookupReached.resolve();
+        await releaseLookup.promise;
+      }
+      return value;
+    });
+  }
   const put = IDBObjectStore.prototype.put;
   const writes: { key: IDBValidKey | undefined; transaction: IDBTransaction }[] = [];
   vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value, key) {
@@ -2072,22 +2085,59 @@ it("saves the Debug successor turn checkpoint when Show AI Hand publishes before
     held.release.resolve();
     await expect(held.calls.mock.results[0].value).resolves.toEqual({ kind: "stale" });
     releaseCapture.resolve();
+    const checkpoint = { state: captured.state, scope: after.scope };
+    const capturePositions = [[position], [after.position]];
+    let expectedGame = captured.state;
+    if (successor === "preference") {
+      await lookupReached.promise;
+      await waitFor(() => expect(useGameStore.getState().turnCheckpoints).toEqual([checkpoint]));
+      expect(binding.writing).toMatchObject({ position: after.position, waiting: false });
+      releaseDispatch.resolve();
+      await dispatch;
+
+      const preference: GameAction = { type: "SetPhaseStops", data: { stops: [endStop] } };
+      await useGameStore.getState().dispatch(preference);
+      expect(mutation.mock.calls[1]?.[0].command).toMatchObject({ kind: "action", action: preference });
+      const receipt = await mutation.mock.results[1].value;
+      if (receipt.kind !== "completed" || receipt.outcome.status !== "applied" || !receipt.after) {
+        throw new Error("Expected an applied preference at a new position");
+      }
+      expect(receipt.before).toEqual(after);
+      const latest = receipt.after;
+      expect(latest).toMatchObject({ installation: after.installation, scope: after.scope, gameNumber: after.gameNumber });
+      expect(latest.position).not.toBe(after.position);
+      expect(receipt.outcome.result.events).not.toContainEqual(expect.objectContaining({ type: "TurnStarted" }));
+      expect(useGameStore.getState().localPosition).toEqual(latest);
+      await waitFor(() => expect(binding.writing).toMatchObject({ position: latest.position, waiting: false }));
+      const current = await held.calls.mock.results[2].value;
+      if (current.kind !== "captured") throw new Error("Expected the exact preference capture");
+      expect(current.context).toEqual(latest);
+      expect(persistedGameStateView(captured.state).phase_stops?.[0]).not.toEqual([endStop]);
+      expect(persistedGameStateView(current.state).phase_stops?.[0]).toEqual([endStop]);
+      expect(await readDebugSavePair(gameId)).toEqual([prior.game, prior.ring]);
+      expect(writes).toEqual([]);
+      expect(screen.queryByText(success)).not.toBeInTheDocument();
+      capturePositions.push([latest.position]);
+      expectedGame = current.state;
+      releaseLookup.resolve();
+    }
     expect(await screen.findByText(success)).toBeInTheDocument();
     const [savedGame, savedRing] = await readDebugSavePair(gameId);
-    expect(savedGame).toEqual(captured.state);
+    expect(savedGame).toEqual(expectedGame);
     expect(savedRing).toHaveLength(1);
     expect(savedRing).toEqual([captured.state]);
 
     releaseDispatch.resolve();
     await dispatch;
-    expect(held.calls.mock.calls).toEqual([[position], [after.position]]);
+    expect(held.calls.mock.calls).toEqual(capturePositions);
     expect(writes.map(({ key }) => key)).toEqual([GAME_KEY_PREFIX + gameId, GAME_CHECKPOINTS_PREFIX + gameId]);
     expect(writes[0].transaction).toBe(writes[1].transaction);
-    expect(useGameStore.getState().turnCheckpoints).toEqual([{ state: captured.state, scope: after.scope }]);
+    expect(useGameStore.getState().turnCheckpoints).toEqual([checkpoint]);
   } finally {
     held.release.resolve();
     releaseCapture.resolve();
     releaseDispatch.resolve();
+    releaseLookup.resolve();
     await dispatch;
     unmountReveal?.();
     panel.close();

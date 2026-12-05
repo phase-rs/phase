@@ -1867,6 +1867,8 @@ export const useGameStore = create<GameStore>()(
         if (replacement && position && batch.receipts.some((receipt) =>
           receipt.before.position !== receipt.after?.position && localMutationSidecars(receipt))) {
           replacement.position = position.position;
+          replacement.checkpoints = retired || batch.crossedBoundary ? []
+            : previous.turnCheckpoints.filter(({ scope }) => scope === position.scope).map(({ state }) => state);
           // Claim the batch's checkpoint ring before the generic replacement wake can capture this position.
           ownsCapture = true;
         }
