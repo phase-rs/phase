@@ -118106,9 +118106,71 @@ fn named_power_quantity_declares_its_object_target() {
         }
     );
     assert!(plain.sub_ability.is_none());
-    assert!(super::parse_verb_count_slot(
+    assert!(super::parse_target_declaring_verb_count_slot(
         "cards equal to the power of target creature you control unparsed suffix",
         &mut ParseContext::default(),
     )
     .is_none());
+}
+
+#[test]
+fn sentinel_retains_the_base_unparsed_quantity() {
+    let parsed = parse_oracle_text(
+        "{0}: This creature's base toughness becomes equal to 1 plus the power of target creature blocking or blocked by this creature. (This effect lasts indefinitely.)",
+        "Sentinel",
+        &[],
+        &["Artifact".to_owned(), "Creature".to_owned()],
+        &["Shapeshifter".to_owned()],
+    );
+    let [ability] = parsed.abilities.as_slice() else {
+        panic!("expected one activated ability: {:?}", parsed.abilities);
+    };
+    assert_eq!(ability.kind, AbilityKind::Activated);
+    assert_eq!(
+        *ability.effect,
+        Effect::unimplemented(
+            "unparsed_quantity",
+            "~'s base toughness becomes equal to 1 plus the power of target creature blocking or blocked by ~",
+        )
+    );
+    assert!(ability.sub_ability.is_none());
+}
+
+#[test]
+fn quantity_target_and_prevention_share_only_an_anaphoric_subject() {
+    use crate::types::ability::damage_replacement_source_slot_filter;
+
+    let creature = TargetFilter::Typed(TypedFilter::creature());
+    for (subject, shared) in [("that creature", true), ("target creature", false)] {
+        let text = format!(
+            "You gain life equal to the power of target creature. The next time {subject} would deal damage this turn, prevent that damage."
+        );
+        let ability = parse_effect_chain(&text, AbilityKind::Spell);
+        let nodes: Vec<_> =
+            std::iter::successors(Some(&ability), |node| node.sub_ability.as_deref()).collect();
+        let gain = nodes
+            .iter()
+            .find(|node| matches!(*node.effect, Effect::GainLife { .. }))
+            .expect("the quantity instruction must parse");
+        let prevention = nodes
+            .iter()
+            .find(|node| damage_replacement_source_slot_filter(&node.effect) == Some(&creature))
+            .expect("the prevention must carry a creature source slot");
+        if shared {
+            let group = prevention.declares_chosen_group.expect("shared slot owner");
+            assert_eq!(gain.reads_chosen_group, Some(group));
+            assert_eq!(nodes.len(), 2);
+        } else {
+            assert!(gain.reads_chosen_group.is_none());
+            assert!(prevention.declares_chosen_group.is_none());
+            assert_eq!(nodes.len(), 3);
+            assert!(
+                matches!(&*ability.effect, Effect::TargetOnly { target } if target == &creature)
+            );
+            assert_eq!(
+                gain.target_reads,
+                crate::types::ability::TargetReadOrigin::ParentAnnouncement
+            );
+        }
+    }
 }

@@ -1005,6 +1005,23 @@ pub(crate) fn parse_count_head(text: &str) -> (CountHead, &str) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum CountTargeting {
+    Reference,
+    Declaration,
+}
+
+pub(crate) fn parse_count_slot<'a>(text: &'a str, ctx: &mut ParseContext) -> Option<CountSlot<'a>> {
+    parse_count_slot_with_targeting(text, ctx, CountTargeting::Reference)
+}
+
+pub(super) fn parse_target_declaring_count_slot<'a>(
+    text: &'a str,
+    ctx: &mut ParseContext,
+) -> Option<CountSlot<'a>> {
+    parse_count_slot_with_targeting(text, ctx, CountTargeting::Declaration)
+}
+
 /// The one count position every verb shares (draw, mill, scry, surveil,
 /// discard, gain/lose life, reveal from hand, token creation).
 ///
@@ -1017,7 +1034,11 @@ pub(crate) fn parse_count_head(text: &str) -> (CountHead, &str) {
 /// no caller-bound count (`ParseContext::caller_bound_count`). It never falls
 /// back to a literal. The where-X binder reads a possessive pronoun ("where X is
 /// its power") against the trigger's "it" antecedent, as the lowering path does.
-pub(crate) fn parse_count_slot<'a>(text: &'a str, ctx: &mut ParseContext) -> Option<CountSlot<'a>> {
+fn parse_count_slot_with_targeting<'a>(
+    text: &'a str,
+    ctx: &mut ParseContext,
+    targeting: CountTargeting,
+) -> Option<CountSlot<'a>> {
     let text = normalize_count_slot_text(text);
     let (head, after_head) = parse_count_head(text);
 
@@ -1068,7 +1089,11 @@ pub(crate) fn parse_count_slot<'a>(text: &'a str, ctx: &mut ParseContext) -> Opt
     let mut quantity_target = None;
     let (count, where_x) = match binder {
         CountBinder::EqualTo => {
-            if let Some((count, target)) = parse_named_power_count(quantity) {
+            let declaration = match targeting {
+                CountTargeting::Reference => None,
+                CountTargeting::Declaration => parse_named_power_count(quantity),
+            };
+            if let Some((count, target)) = declaration {
                 quantity_target = Some(Box::new(target));
                 (count, None)
             } else {

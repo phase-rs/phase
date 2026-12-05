@@ -6047,18 +6047,50 @@ fn parse_died_creature_property_ref(input: &str) -> OracleResult<'_, QuantityRef
     Ok((rest, qty))
 }
 
-/// Parse "the power of target <object>" or "target <object>'s power" as a
-/// reference to the target's power. Count clauses that can declare their own
-/// target use [`parse_target_power_quantity`] to retain the parsed filter.
-/// Parse a power reference to a targeted object, "the power of target creature
-/// you control" or "target creature's power", as `QuantityRef::Power { scope:
-/// Target }`. The target phrase goes through the shared `parse_target`, so any
-/// controller or property qualifier is consumed. Callers that must declare the
-/// target (Soul's Majesty, Wall of Reverence) use
-/// [`parse_target_power_quantity`], which also returns the filter.
-#[inline(never)]
+/// Parse target-creature power refs:
+///   - Saxon-genitive: "target creature's power" / "the target creature's power"
+///   - Of-form: "the power of target creature [you control|an opponent controls]?"
+///
+/// All variants resolve to the same `QuantityRef::Power { scope: crate::types::ability::ObjectScope::Target }`. CR 107.1.
+/// Longest-first ordering: the controller-qualified of-form variants must come
+/// before the bare of-form so `alt`'s short-circuit doesn't strand the
+/// "you control" / "an opponent controls" suffix as un-consumed remainder
+/// (which would cause `parse_quantity_ref`'s `rest.is_empty()` check to fail).
+/// Soul's Majesty, Predator's Rapport, and similar.
 fn parse_target_power_ref(input: &str) -> OracleResult<'_, QuantityRef> {
-    map(parse_target_power_quantity, |(quantity, _)| quantity).parse(input)
+    alt((
+        value(
+            QuantityRef::Power {
+                scope: crate::types::ability::ObjectScope::Target,
+            },
+            tag("target creature's power"),
+        ),
+        value(
+            QuantityRef::Power {
+                scope: crate::types::ability::ObjectScope::Target,
+            },
+            tag("the target creature's power"),
+        ),
+        value(
+            QuantityRef::Power {
+                scope: crate::types::ability::ObjectScope::Target,
+            },
+            tag("the power of target creature you control"),
+        ),
+        value(
+            QuantityRef::Power {
+                scope: crate::types::ability::ObjectScope::Target,
+            },
+            tag("the power of target creature an opponent controls"),
+        ),
+        value(
+            QuantityRef::Power {
+                scope: crate::types::ability::ObjectScope::Target,
+            },
+            tag("the power of target creature"),
+        ),
+    ))
+    .parse(input)
 }
 
 fn parse_named_power_target(input: &str) -> OracleResult<'_, TargetFilter> {

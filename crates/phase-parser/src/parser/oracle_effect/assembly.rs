@@ -25,20 +25,20 @@ use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::parser::oracle_nom::error::OracleError;
 use crate::parser::oracle_nom::target::chain_text_mentions_chosen_object;
 use crate::types::ability::{
-    damage_replacement_source_slot_filter, effect_has_stack_target_declaration,
-    effect_stack_target_declaration_matching, effect_variant_name, AbilityCondition, AbilityCost,
-    AbilityDefinition, AbilityKind, AggregateFunction, CastFromZoneDriver, CastingPermission,
-    ChoiceType, ChosenGroupId, Comparator, ControllerRef, DamageChannel, DelayedTriggerCondition,
-    DigRestOrder, DigRestRemainder, DigSource, Duration, Effect, EffectOutcomeSignal, EffectScope,
-    FilterProp, InstructionJoin, LibraryPosition, PlayerFilter, PlayerScope, QuantityExpr,
-    QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality, SharedQualityRelation,
-    SiblingCondition, StaticCondition, SubAbilityLink, TapStateChange, TargetFilter, TypeFilter,
-    TypedFilter,
+    effect_has_stack_target_declaration, effect_stack_target_declaration_matching,
+    effect_variant_name, AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind,
+    AggregateFunction, CastFromZoneDriver, CastingPermission, ChoiceType, ChosenGroupId,
+    Comparator, ControllerRef, DamageChannel, DelayedTriggerCondition, DigRestOrder,
+    DigRestRemainder, DigSource, Duration, Effect, EffectOutcomeSignal, EffectScope, FilterProp,
+    InstructionJoin, LibraryPosition, PlayerFilter, PlayerScope, QuantityExpr, QuantityRef,
+    RepeatContinuation, ReturnResultId, SharedQuality, SharedQualityRelation, SiblingCondition,
+    StaticCondition, SubAbilityLink, TapStateChange, TargetFilter, TypeFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::TargetSelectionConstraint;
 use crate::types::zones::Zone;
 
 use super::conditions::ability_condition_to_static_condition;
+use super::controller_quantity_consumer;
 use super::lower::{
     append_remember_card_to_standalone_exiled_choice, apply_where_x_ability_expression,
     apply_where_x_to_latest_def, attach_alt_ability_cost_to_previous_play_from_exile,
@@ -2081,24 +2081,9 @@ fn quantity_target_bindings(ir: &EffectChainIr) -> Vec<(ClauseId, ClauseId, Chos
                         )
                 })?
             } else {
-                let next_object_declaration = ir.clauses[index + 1..].iter().find(|candidate| {
-                    candidate.parsed.quantity_target.is_some()
-                        || effect_stack_target_declaration_matching(
-                            &candidate.parsed.effect,
-                            || false,
-                            || false,
-                            &|filter| !filter.denotes_player_target(),
-                        )
-                })?;
-                if damage_replacement_source_slot_filter(&next_object_declaration.parsed.effect)
-                    != Some(target)
-                    || !next_object_declaration.source.fragment().is_some_and(
-                        crate::parser::oracle_replacement::oneshot_source_is_object_anaphor,
-                    )
-                {
-                    return None;
-                }
-                next_object_declaration
+                ir.clauses[index + 1..]
+                    .iter()
+                    .find(|candidate| candidate.damage_source_anaphor_owner == Some(reader.id))?
             };
             let group = publisher
                 .declared_group()
@@ -2106,19 +2091,6 @@ fn quantity_target_bindings(ir: &EffectChainIr) -> Vec<(ClauseId, ClauseId, Chos
             Some((reader.id, publisher.id, group))
         })
         .collect()
-}
-
-fn controller_quantity_consumer(effect: &Effect) -> bool {
-    matches!(
-        effect,
-        Effect::Draw {
-            target: TargetFilter::Controller,
-            ..
-        } | Effect::GainLife {
-            player: TargetFilter::Controller,
-            ..
-        }
-    )
 }
 
 /// CR 115.1a + CR 115.1d: announce the object named in the quantity. A child

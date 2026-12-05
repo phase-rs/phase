@@ -1043,13 +1043,13 @@ pub(super) fn parse_fixed_life_amount(input: &str) -> OracleResult<'_, QuantityE
     Ok((remainder, amount))
 }
 
+type CountSlotParser =
+    for<'a> fn(&'a str, &mut ParseContext) -> Option<crate::parser::oracle_util::CountSlot<'a>>;
+
 fn parse_life_amount(
     input: &str,
     ctx: &mut ParseContext,
-    parse_count: for<'a> fn(
-        &'a str,
-        &mut ParseContext,
-    ) -> Option<crate::parser::oracle_util::CountSlot<'a>>,
+    parse_count: CountSlotParser,
 ) -> Option<(QuantityExpr, Option<Box<TargetFilter>>)> {
     let body = crate::parser::oracle_util::normalize_count_slot_text(input);
     if let Ok((_, amount)) = all_consuming(parse_fixed_life_amount).parse(body) {
@@ -1064,10 +1064,11 @@ type CountedInstruction<T> = (T, Option<QuantityExpr>);
 fn counted_card_instruction<'a>(
     input: &'a str,
     ctx: &mut ParseContext,
+    parse_count: CountSlotParser,
 ) -> OracleResult<'a, crate::parser::oracle_util::CountSlot<'a>> {
     let input = input.trim_start();
     let body = crate::parser::oracle_util::normalize_count_slot_text(input);
-    let slot = super::parse_verb_count_slot(input, ctx).ok_or_else(|| oracle_err(input))?;
+    let slot = parse_count(input, ctx).ok_or_else(|| oracle_err(input))?;
     // The shared count parser ignores replacement markers and punctuation.
     // Leave that suffix for the instruction's caller to consume.
     Ok((&input[body.len()..], slot))
@@ -1089,7 +1090,8 @@ pub(super) fn parse_draw_instruction<'a>(
     // CR 121.1 + CR 121.2: the draw count is the shared count position; an
     // unparsed count or an unconsumed tail fails closed (`None` →
     // `Effect::Unimplemented` upstream), never a literal.
-    let (remainder, slot) = counted_card_instruction(rest, ctx)?;
+    let (remainder, slot) =
+        counted_card_instruction(rest, ctx, super::parse_target_declaring_verb_count_slot)?;
     if !is_draw_noun(slot.noun) {
         return Err(oracle_err(slot.noun));
     }
@@ -1780,8 +1782,11 @@ fn parse_gain_life_numeric(
             quantity_target: None,
         });
     }
-    let (amount, quantity_target) =
-        parse_life_amount(after_gain, ctx, super::parse_verb_count_slot)?;
+    let (amount, quantity_target) = parse_life_amount(
+        after_gain,
+        ctx,
+        super::parse_target_declaring_verb_count_slot,
+    )?;
     Some(NumericImperativeAst::GainLife {
         amount,
         quantity_target,
@@ -2423,7 +2428,8 @@ pub(super) fn parse_counted_discard<'a>(
     // CR 701.9a: the discard count is the shared count position ("two cards",
     // "a number of cards equal to …", "a card for each …"). An unparsed count
     // or noun fails closed (`None` → Unimplemented upstream).
-    let (remainder, slot) = counted_card_instruction(original_after, ctx)?;
+    let (remainder, slot) =
+        counted_card_instruction(original_after, ctx, super::parse_verb_count_slot)?;
     let remainder = if remainder.is_empty() && unless_filter.is_some() {
         &input[input.len()..]
     } else {
@@ -13087,6 +13093,7 @@ pub(super) fn with_shuffle_sub_ability(mut effect: Effect) -> ParsedEffectClause
     }
     ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         quantity_target: None,
         head_text: None,
         optional_targeting: false,
@@ -16920,10 +16927,15 @@ pub(super) fn parse_imperative_family_ast(
     // above, before the first-word verb dispatch. The detector is the prefix
     // combinator inside `parse_oneshot_damage_replacement`; on failure it returns
     // `None` and we fall through.
-    if let Some(effect) =
-        crate::parser::oracle_replacement::parse_oneshot_damage_replacement(lower, &*ctx)
+    if let Some((effect, subject)) =
+        crate::parser::oracle_replacement::parse_oneshot_damage_replacement_with_subject(
+            lower, &*ctx,
+        )
     {
-        return Some(ImperativeFamilyAst::GainKeyword(effect));
+        return Some(match subject {
+            Some(subject) => ImperativeFamilyAst::SourcePrevention { effect, subject },
+            None => ImperativeFamilyAst::GainKeyword(effect),
+        });
     }
 
     // CR 614.1a + CR 614.12 + CR 707.2: One-shot "the next time one or more
@@ -19282,6 +19294,11 @@ fn lower_numeric_imperative_ast(mut ast: NumericImperativeAst) -> ParsedEffectCl
 
 fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClause {
     match ast {
+        ImperativeFamilyAst::SourcePrevention { effect, subject } => {
+            let mut clause = parsed_clause(effect);
+            clause.damage_source_subject = Some(subject);
+            clause
+        }
         ImperativeFamilyAst::Structured(ImperativeAst::Numeric(ast)) => {
             lower_numeric_imperative_ast(ast)
         }
@@ -20680,7 +20697,8 @@ fn lower_imperative_family_effect(ast: ImperativeFamilyAst) -> Effect {
         ImperativeFamilyAst::Clash => Effect::Clash,
         // CR 701.4a: Behold a [quality] — reveal-or-choose keyword action.
         ImperativeFamilyAst::Behold(filter) => Effect::Behold { filter },
-        ImperativeFamilyAst::GainKeyword(effect) => effect,
+        ImperativeFamilyAst::GainKeyword(effect)
+        | ImperativeFamilyAst::SourcePrevention { effect, .. } => effect,
         ImperativeFamilyAst::LoseKeyword(effect) => effect,
         ImperativeFamilyAst::LoseTheGame => Effect::LoseTheGame { target: None },
         ImperativeFamilyAst::WinTheGame => Effect::WinTheGame { target: None },

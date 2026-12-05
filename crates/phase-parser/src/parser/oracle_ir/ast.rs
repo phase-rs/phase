@@ -24,11 +24,20 @@ use crate::types::mana::ManaCost;
 use crate::types::player::PlayerCounterKind;
 use crate::types::zones::Zone;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) enum DamageSourceSubject {
+    DeclaredTarget,
+    ObjectAnaphor,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ParsedEffectClause {
     /// Lowering-only clause ownership; never part of the AST trace or gameplay data.
     #[serde(skip)]
     pub(crate) history: Vec<super::history_provenance::PendingHistory>,
+    /// How the prevention instruction names its damage source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) damage_source_subject: Option<DamageSourceSubject>,
     /// Object target named by this instruction's quantity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) quantity_target: Option<Box<TargetFilter>>,
@@ -1172,6 +1181,10 @@ pub(crate) enum ImperativeFamilyAst {
     /// CR 701.56a: Time travel — add or remove time counters.
     TimeTravel,
     GainKeyword(Effect),
+    SourcePrevention {
+        effect: Effect,
+        subject: DamageSourceSubject,
+    },
     LoseKeyword(Effect),
     /// CR 104.3a: "[target player] lose(s) the game"
     LoseTheGame,
@@ -1291,6 +1304,7 @@ impl ImperativeFamilyAst {
             | Self::Proliferate
             | Self::TimeTravel
             | Self::GainKeyword(..)
+            | Self::SourcePrevention { .. }
             | Self::LoseKeyword(..)
             | Self::LoseTheGame
             | Self::WinTheGame
@@ -2655,6 +2669,7 @@ pub(crate) fn assert_no_compound_remainder(rem: &str, context: &str) {
 pub(crate) fn parsed_clause(effect: Effect) -> ParsedEffectClause {
     ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         quantity_target: None,
         head_text: None,
         optional_targeting: false,
