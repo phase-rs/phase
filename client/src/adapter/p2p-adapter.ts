@@ -2568,30 +2568,32 @@ export class P2PHostAdapter implements EngineAdapter {
     });
   }
 
-  private async runAiLoop(): Promise<void> {
-    if (!this.ownsAuthority()) return;
-    if (this.nativeBridge) return;
-    if (!this.gameStarted) return;
+  /** Resolves whether the loop applied and published at least one AI action. */
+  private async runAiLoop(): Promise<boolean> {
+    let advanced = false;
+    if (!this.ownsAuthority()) return advanced;
+    if (this.nativeBridge) return advanced;
+    if (!this.gameStarted) return advanced;
 
     let staleRetries = 0;
     for (;;) {
-      if (!this.ownsAuthority()) return;
+      if (!this.ownsAuthority()) return advanced;
       // A disposed host must stop driving the engine. With a private worker
       // the next call threw `assertInitialized` and ended the loop; a shared
       // worker would happily keep applying AI actions to whatever game is
       // there now.
-      if (this.disposed) return;
-      if (this.gameRunState !== "running") return;
+      if (this.disposed) return advanced;
+      if (this.gameRunState !== "running") return advanced;
       const state = await this.wasm.getState();
       if (!state || typeof state !== "object" || !("waiting_for" in state)) {
-        return;
+        return advanced;
       }
       const waitingFor = state.waiting_for;
       if (!waitingFor || typeof waitingFor !== "object") {
-        return;
+        return advanced;
       }
       if (!("data" in waitingFor) || !waitingFor.data) {
-        return;
+        return advanced;
       }
       const actor = aiActorFromWaitingFor(
         waitingFor as WaitingFor,
@@ -2600,15 +2602,15 @@ export class P2PHostAdapter implements EngineAdapter {
         state.derived?.priority_decision_bindings,
       );
       if (actor == null) {
-        return;
+        return advanced;
       }
       const aiSeat = this.pregameSeatState.seats[actor];
       if (!aiSeat || aiSeat.type !== "Ai") {
-        return;
+        return advanced;
       }
       const proposal = await this.wasm.getAiActionProposal(aiSeat.data.difficulty, actor);
       if (!proposal) {
-        return;
+        return advanced;
       }
       const outcome = await this.wasm.submitAiActionProposal(proposal);
       if (outcome.status === "stale") {
@@ -2629,6 +2631,7 @@ export class P2PHostAdapter implements EngineAdapter {
       const transition = this.stampBrowserMutation(outcome.result);
       await this.publishHostSnapshot(transition.result);
       await this.broadcastStateUpdate(transition);
+      advanced = true;
       void this.persistAuthoritativeState();
     }
   }
@@ -3598,9 +3601,11 @@ export class P2PHostAdapter implements EngineAdapter {
     const transition = await this.applyBrowserAction(action, actor);
     if (isZeroCountDebugCreate(action)) return transition.result;
     await this.broadcastStateUpdate(transition);
-    await this.runAiLoop();
+    const advanced = await this.runAiLoop();
     void this.persistAuthoritativeState();
-    return transition.result;
+    // The AI's own boards are published to this host's screen as they happen, so the
+    // snapshot the caller reads after this returns is the follow-up's, not this one's.
+    return advanced ? { ...transition.result, delivery: "advanced" } : transition.result;
   }
 
   async submitInteraction(
@@ -3625,9 +3630,11 @@ export class P2PHostAdapter implements EngineAdapter {
       ? this.nativeBridge.submitInteraction(submission, actor)
       : this.wasm.submitInteraction(submission, actor));
     await this.broadcastStateUpdate(transition);
-    await this.runAiLoop();
+    const advanced = await this.runAiLoop();
     void this.persistAuthoritativeState();
-    return transition.result;
+    // The AI's own boards are published to this host's screen as they happen, so the
+    // snapshot the caller reads after this returns is the follow-up's, not this one's.
+    return advanced ? { ...transition.result, delivery: "advanced" } : transition.result;
   }
 
   async previewManaPayment(action: GameAction, actor: PlayerId): Promise<ObjectId[]> {
@@ -6302,6 +6309,12 @@ export class P2PGuestAdapter implements EngineAdapter {
   /** Revision of the cached state frame. A terminal result is bound to this
    * exact final state, not merely to the room code. */
   private cachedRevision: number | null = null;
+  /**
+   * Revision of the last board this guest was actually handed. `cachedRevision`
+   * also advances on a withheld notice, which carries no board, so it cannot say
+   * whether a board covers a command.
+   */
+  private deliveredRevision: number | null = null;
   private withheldState: StateWithheldNotice | null = null;
   private readonly acceptedAiDriverFaultIds = new Set<number>();
   /**
@@ -6594,6 +6607,20 @@ export class P2PGuestAdapter implements EngineAdapter {
     });
   }
 
+  /**
+   * The answer to a command whose own view was dropped as older than the cached
+   * revision. Its own board is shown only when the delivered board is that very
+   * revision; a newer delivered board is a later pair, and when no delivered
+   * board reaches the revision the guest was never handed it.
+   */
+  private droppedViewResult(revision: number): SubmitResult {
+    if (this.deliveredRevision !== null && revision === this.deliveredRevision) return { events: [], log_entries: [] };
+    if (this.deliveredRevision !== null && revision < this.deliveredRevision) {
+      return { events: [], log_entries: [], delivery: "advanced" };
+    }
+    return { events: [], log_entries: [], delivery: "withheld" };
+  }
+
   /** A delivered state ends the withheld condition. */
   private settleWithheld(): void {
     if (!this.withheldState) return;
@@ -6785,6 +6812,7 @@ export class P2PGuestAdapter implements EngineAdapter {
           });
         }
         this.cachedRevision = msg.revision ?? null;
+        this.deliveredRevision = msg.revision ?? null;
         this.cacheSnapshot(msg.state, legalActionsFromWire(msg));
         this.settleWithheld();
         this.emit({ type: "playerIdentity", playerId: msg.assignedPlayerId, playerNames: msg.playerNames });
@@ -6804,6 +6832,7 @@ export class P2PGuestAdapter implements EngineAdapter {
           });
         }
         this.cachedRevision = msg.revision ?? null;
+        this.deliveredRevision = msg.revision ?? null;
         const reconnectSnapshot = this.cacheSnapshot(msg.state, legalActionsFromWire(msg));
         this.settleWithheld();
         this.emit({ type: "bootstrapDelivered" });
@@ -6882,20 +6911,25 @@ export class P2PGuestAdapter implements EngineAdapter {
           && (msg.revision < this.cachedRevision
             || (msg.revision === this.cachedRevision && this.withheldState === null))
         ) {
+          // A dropped view only bookkeeps. It still answers a command whose board
+          // this guest was never handed, unless a delivered board already covers it.
           this.settlePendingSubmission({
             kind: "resolve",
-            result: { events: [], log_entries: [] },
+            result: this.droppedViewResult(msg.revision),
           }, completedRequestId);
           // Report the newer revision held, with only this frame's completion.
           this.sendStateAck(completedRequestId);
           return;
         }
         this.cachedRevision = msg.revision ?? null;
+        this.deliveredRevision = msg.revision ?? null;
         const updateSnapshot = this.cacheSnapshot(msg.state, legalActionsFromWire(msg));
         const settled = this.settlePendingSubmission({
           kind: "resolve",
+          // A frame that completes an earlier request carries a later board than
+          // that request's own, so its caller must not take it as its pair.
           result: msg.completedRequestId !== undefined
-            ? { events: [], log_entries: [] }
+            ? { events: [], log_entries: [], delivery: "advanced" }
             : { events: msg.events, log_entries: msg.logEntries },
         }, completedRequestId);
         this.sendStateAck(completedRequestId);
@@ -6914,14 +6948,23 @@ export class P2PGuestAdapter implements EngineAdapter {
       case "state_withheld": {
         const completedRequestId = msg.completedRequestId ?? msg.requestId;
         if (this.cachedRevision !== null && msg.revision <= this.cachedRevision) {
-          this.settlePendingSubmission({ kind: "resolve", result: { events: [], log_entries: [] } }, completedRequestId);
+          // An older notice only bookkeeps. It still answers a command whose board
+          // this guest was never handed, unless a delivered board already covers it.
+          const covered = this.deliveredRevision !== null && msg.revision <= this.deliveredRevision;
+          this.settlePendingSubmission({
+            kind: "resolve",
+            result: covered ? { events: [], log_entries: [] } : { events: [], log_entries: [], delivery: "withheld" },
+          }, completedRequestId);
           this.sendStateAck(completedRequestId);
           return;
         }
         this.cachedRevision = msg.revision;
         this.withheldState = { revision: msg.revision, reason: i18n.t("multiplayer:p2pStateWithheld") };
         // Withheld means applied: settle before ACK or any subscriber emit.
-        this.settlePendingSubmission({ kind: "resolve", result: { events: [], log_entries: [] } }, completedRequestId);
+        this.settlePendingSubmission({
+          kind: "resolve",
+          result: { events: [], log_entries: [], delivery: "withheld" },
+        }, completedRequestId);
         this.sendStateAck(completedRequestId);
         this.emit({ type: "stateDelivery", withheld: this.withheldState });
         break;
@@ -6951,7 +6994,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       case "action_noop": {
         this.settlePendingSubmission({
           kind: "resolve",
-          result: { events: [], log_entries: [] },
+          result: { events: [], log_entries: [], delivery: "no-op" },
         }, msg.requestId);
         break;
       }

@@ -34,7 +34,7 @@ import { isEngineRecovering } from "../../stores/engineRecoveryGate";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
-import { abandonPendingDispatches, dispatchAction, dispatchAiActionProposal, isDispatchIdle, restoreGameState, undoLastAction } from "../dispatch";
+import { abandonPendingDispatches, dispatchAction, dispatchActionWithOutcome, dispatchAiActionProposal, isDispatchIdle, restoreGameState, undoLastAction } from "../dispatch";
 import { attemptStateRehydrate, onEngineLost, onNonFatalPanic, RECOVERY_DEADLINE_MS, routePanic } from "../engineRecovery";
 
 // Keep all storage real, including the cleanup lookup held by the writer test.
@@ -1557,6 +1557,55 @@ it("lets an already-sent typed loss join a held flight and retry only its exact 
     expect(mutate).toHaveBeenCalledTimes(2);
     expect(mutate.mock.calls[1][0].expectedPosition).toBeDefined();
     expect(trusted().state.waiting_for).toEqual({ type: "Priority", data: { player: 1 } });
+  } finally {
+    releaseLoss.resolve();
+    releaseInstall.resolve();
+    await first;
+  }
+}, 30_000);
+
+it("settles the caller of a recovered typed loss as recovery while the real replay advances the board", async () => {
+  startMatch();
+  await seed("bo3-outcome-loss-replay", trusted());
+  const binding = getLocalGameBinding()!;
+  const original = adapter.mutateLocal.bind(adapter);
+  const heldLoss = defer<LocalMutationResult>();
+  const releaseLoss = defer<void>();
+  const entered = defer<void>();
+  const releaseInstall = defer<void>();
+  const mutate = vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
+    const result = await original(request, admission);
+    heldLoss.resolve(result);
+    await releaseLoss.promise;
+    return result;
+  });
+  const resume = adapter.resumeLocalGame.bind(adapter);
+  vi.spyOn(adapter, "resumeLocalGame").mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await releaseInstall.promise;
+    return resume(...args);
+  });
+  clear_game_state();
+  const settled = vi.fn();
+  const first = dispatchActionWithOutcome(pass, 0).then((outcome) => {
+    settled(outcome);
+    return outcome;
+  });
+  try {
+    expect(await heldLoss.promise).toMatchObject({ kind: "notApplied", disposition: "lost" });
+    const installing = attemptStateRehydrate(binding);
+    await entered.promise;
+    releaseLoss.resolve();
+    releaseInstall.resolve();
+    expect((await installing).kind).toBe("installed");
+    // The original caller learns its action was replaced by the recovery, even
+    // though the same action is then replayed against the restored engine.
+    await expect(first).resolves.toEqual({ status: "superseded", cause: "recovery" });
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+    expect(mutate).toHaveBeenCalledTimes(2);
+    expect(mutate.mock.calls[1][0].expectedPosition).toBeDefined();
+    expect(trusted().state.waiting_for).toEqual({ type: "Priority", data: { player: 1 } });
+    expect(settled).toHaveBeenCalledOnce();
   } finally {
     releaseLoss.resolve();
     releaseInstall.resolve();
