@@ -329,6 +329,7 @@ function buildDefaultPreferences(): PreferencesState {
     pacingMultipliers: defaultPacingMultipliers(),
     phaseStops: [],
     priorityPassingMode: "Standard",
+    priorityControlIcons: false,
     priorityAlertVisual: true,
     priorityAlertSound: true,
     priorityAlertTitle: true,
@@ -417,6 +418,10 @@ interface PreferencesState {
   pacingMultipliers: Record<PacingCategory, number>;
   phaseStops: PhaseStop[];
   priorityPassingMode: PriorityPassingMode;
+  /** Show glyphs instead of words on the priority control at every width. The
+   *  control also switches to glyphs on its own when it is too narrow for whole
+   *  words; this keeps them on everywhere. */
+  priorityControlIcons: boolean;
   /** Glow the turn-status pill and pass button (stronger once unanswered) when
    *  a meaningful priority window opens after you were waiting on someone else,
    *  and pulse the pill's border while the decision is yours (the border stays,
@@ -574,6 +579,7 @@ interface PreferencesActions {
   resetAllPreferences: () => void;
   setPhaseStops: (stops: PhaseStop[]) => void;
   setPriorityPassingMode: (mode: PriorityPassingMode) => void;
+  setPriorityControlIcons: (enabled: boolean) => void;
   setPriorityAlertVisual: (enabled: boolean) => void;
   setPriorityAlertSound: (enabled: boolean) => void;
   setPriorityAlertTitle: (enabled: boolean) => void;
@@ -744,6 +750,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       resetAllPreferences: () => set(buildDefaultPreferences()),
       setPhaseStops: (stops) => set({ phaseStops: stops }),
       setPriorityPassingMode: (mode) => set({ priorityPassingMode: mode }),
+      setPriorityControlIcons: (enabled) => set({ priorityControlIcons: enabled }),
       setPriorityAlertVisual: (enabled) => set({ priorityAlertVisual: enabled }),
       setPriorityAlertSound: (enabled) => set({ priorityAlertSound: enabled }),
       setPriorityAlertTitle: (enabled) => set({ priorityAlertTitle: enabled }),
@@ -1332,6 +1339,9 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide
             : "right",
+          priorityControlIcons: typeof saved.priorityControlIcons === "boolean"
+            ? saved.priorityControlIcons
+            : current.priorityControlIcons,
           priorityPassingMode: saved.priorityPassingMode !== undefined && PRIORITY_PASSING_MODES.includes(saved.priorityPassingMode)
             ? saved.priorityPassingMode
             : current.priorityPassingMode,

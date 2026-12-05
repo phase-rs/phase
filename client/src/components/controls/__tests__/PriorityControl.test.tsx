@@ -67,6 +67,19 @@ describe("PriorityControl", () => {
     expect(new Set(segments().map((segment) => segment.querySelector("svg")?.innerHTML)).size).toBe(4);
   });
 
+  it("shows glyphs at every width when the setting is on, keeping names and state", () => {
+    act(() => usePreferencesStore.setState({ priorityControlIcons: true }));
+    render(<PriorityControl />);
+
+    segments().forEach((segment) => {
+      expect(segment.querySelector("span")?.className).toBe("hidden");
+      expect(segment.querySelector("svg")?.getAttribute("class")).toContain("block");
+      expect(segment.getAttribute("aria-label")).toBe(segment.getAttribute("title"));
+    });
+    expect(selectedIndexes()).toEqual([PRIORITY_PASSING_MODES.indexOf("Standard")]);
+    act(() => usePreferencesStore.setState({ priorityControlIcons: false }));
+  });
+
   it.each(PRIORITY_PASSING_MODES)("selecting %s stores it and explains it", (mode) => {
     render(<PriorityControl />);
     // Start from a different mode so the click is a real change.

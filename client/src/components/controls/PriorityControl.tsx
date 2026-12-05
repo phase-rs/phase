@@ -52,6 +52,9 @@ export function PriorityControl({ className }: { className?: string } = {}) {
   const descriptionId = useId();
   const mode = usePreferencesStore((s) => s.priorityPassingMode);
   const setMode = usePreferencesStore((s) => s.setPriorityPassingMode);
+  // The setting keeps glyphs on at every width; without it they appear only
+  // when the control is too narrow for whole words (container query).
+  const iconsAlways = usePreferencesStore((s) => s.priorityControlIcons);
   const [hovered, setHovered] = useState(false);
   const [pinned, setPinned] = useState(false);
   const infoRef = useRef<HTMLDivElement>(null);
@@ -106,8 +109,8 @@ export function PriorityControl({ className }: { className?: string } = {}) {
             onClick={() => setMode(option)}
             className={`min-h-8 min-w-0 rounded-[7px] px-0.5 py-1 text-[10px] font-semibold leading-tight break-words transition-colors duration-150 lg:text-[11px] ${segmentHitArea(index)} ${segmentClass(option, option === mode)}`}
           >
-            <span className="@max-[6.5rem]:hidden">{label}</span>
-            <Icon className="mx-auto hidden h-4 w-4 @max-[6.5rem]:block" />
+            <span className={iconsAlways ? "hidden" : "@max-[6.5rem]:hidden"}>{label}</span>
+            <Icon className={`mx-auto h-4 w-4 ${iconsAlways ? "block" : "hidden @max-[6.5rem]:block"}`} />
           </button>
           );
         })}

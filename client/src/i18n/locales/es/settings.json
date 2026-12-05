@@ -34,6 +34,8 @@
     "autoPass": "Auto-Pass",
     "skipLowUsePriorityWindows": "Omitir ventanas de prioridad de poco uso (experimental)",
     "skipLowUsePriorityWindowsDescription": "Pasa automáticamente tus propias ventanas de prioridad con la pila vacía durante el mantenimiento, el paso de robar y el paso final. Las paradas de fase y el Control total siguen pausando.",
+    "priorityControlIcons": "Iconos en el control de prioridad",
+    "priorityControlIconsDescription": "Muestra iconos en lugar de palabras en el control de prioridad.",
     "priorityAlerts": "Alertas de prioridad",
     "priorityAlertVisual": "Brillo",
     "priorityAlertSound": "Sonido",

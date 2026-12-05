@@ -219,6 +219,8 @@ export function PreferencesModal({
   const setMultiplayerBoardLayout = usePreferencesStore((s) => s.setMultiplayerBoardLayout);
   const setSpellPaymentMode = usePreferencesStore((s) => s.setSpellPaymentMode);
   const setPriorityPassingMode = usePreferencesStore((s) => s.setPriorityPassingMode);
+  const priorityControlIcons = usePreferencesStore((s) => s.priorityControlIcons);
+  const setPriorityControlIcons = usePreferencesStore((s) => s.setPriorityControlIcons);
   const setExperimentalTournamentsEnabled = usePreferencesStore((s) => s.setExperimentalTournamentsEnabled);
   const setBoardBackground = usePreferencesStore((s) => s.setBoardBackground);
   const customBackgroundUrl = usePreferencesStore((s) => s.customBackgroundUrl);
@@ -449,6 +451,23 @@ export function PreferencesModal({
                         {t("gameplay.skipLowUsePriorityWindows")}
                         <span className="mt-0.5 block text-xs leading-relaxed text-slate-400">
                           {t("gameplay.skipLowUsePriorityWindowsDescription")}
+                        </span>
+                      </span>
+                    </label>
+                  </SettingGroup>
+
+                  <SettingGroup label={t("gameplay.priorityControlIcons")}>
+                    <label className="flex min-h-11 items-start gap-2">
+                      <input
+                        type="checkbox"
+                        checked={priorityControlIcons}
+                        onChange={(event) => setPriorityControlIcons(event.target.checked)}
+                        className="mt-1 accent-cyan-500"
+                      />
+                      <span className="text-sm text-slate-200">
+                        {t("gameplay.priorityControlIcons")}
+                        <span className="mt-0.5 block text-xs leading-relaxed text-slate-400">
+                          {t("gameplay.priorityControlIconsDescription")}
                         </span>
                       </span>
                     </label>

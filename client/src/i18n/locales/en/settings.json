@@ -34,6 +34,8 @@
     "autoPass": "Auto-Pass",
     "skipLowUsePriorityWindows": "Skip low-use priority windows (Experimental)",
     "skipLowUsePriorityWindowsDescription": "Automatically pass your own empty-stack upkeep, draw, and end-step priority windows. Phase stops and Full Control still pause.",
+    "priorityControlIcons": "Priority control icons",
+    "priorityControlIconsDescription": "Show icons instead of words on the priority control.",
     "priorityAlerts": "Priority alerts",
     "priorityAlertVisual": "Glow",
     "priorityAlertSound": "Sound",

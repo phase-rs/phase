@@ -34,6 +34,8 @@
     "autoPass": "自動パス",
     "skipLowUsePriorityWindows": "使用頻度の低い優先権ウィンドウをスキップ（実験的）",
     "skipLowUsePriorityWindowsDescription": "スタックが空のとき、自分のアップキープ・ドロー・終了ステップの優先権を自動でパスします。フェイズ停止とフルコントロールの設定は優先されます。",
+    "priorityControlIcons": "優先権コントロールのアイコン表示",
+    "priorityControlIconsDescription": "優先権コントロールを文字ではなくアイコンで表示します。",
     "priorityAlerts": "優先権の通知",
     "priorityAlertVisual": "発光",
     "priorityAlertSound": "通知音",
