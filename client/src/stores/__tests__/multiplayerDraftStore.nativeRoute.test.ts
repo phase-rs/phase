@@ -1,0 +1,809 @@
+import "fake-indexeddb/auto";
+import { clear as idbClear } from "idb-keyval";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/*
+ * A server-hosted seat on the real lifecycle store and the real
+ * `ServerDraftAdapter`, over a scripted socket. The adapter is the real class;
+ * the module boundary only records each instance it constructs. Storage is
+ * real on fake-indexeddb. The shared engine answers no codec session, so the
+ * draft socket delivers snapshots; deck art decoration answers no printings.
+ * The game runtime's remote delivery and loop controller are doubled.
+ */
+
+const recorded = vi.hoisted(() => ({ adapters: [] as unknown[] }));
+
+vi.mock("../../adapter/server-draft-adapter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../adapter/server-draft-adapter")>();
+  class RecordedServerDraftAdapter extends actual.ServerDraftAdapter {
+    constructor(...args: ConstructorParameters<typeof actual.ServerDraftAdapter>) {
+      super(...args);
+      recorded.adapters.push(this);
+    }
+  }
+  return { ...actual, ServerDraftAdapter: RecordedServerDraftAdapter };
+});
+
+vi.mock("../../adapter/wasm-adapter", () => ({
+  WasmAdapter: class {},
+  getSharedAdapter: () => ({
+    openStateCodecSession: async () => null,
+    getCardFaceData: async (name: string) => ({ scryfall_oracle_id: name }),
+    checkDeckPrintingsBounds: async () => undefined,
+    resolveDeckPrintingFinishes: async () => undefined,
+  }),
+}));
+
+vi.mock("../../services/scryfall", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../services/scryfall")>(),
+  getCardPrintings: async () => [],
+}));
+
+const runtime = vi.hoisted(() => ({
+  processRemoteUpdate: vi.fn(async (..._args: unknown[]) => {}),
+  controller: { start: () => {}, dispose: () => {} },
+}));
+
+vi.mock("../../game/dispatch", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../game/dispatch")>(),
+  processRemoteUpdate: runtime.processRemoteUpdate,
+}));
+
+vi.mock("../../game/controllers/gameLoopController", () => ({
+  createGameLoopController: () => runtime.controller,
+}));
+
+const autosave = vi.hoisted(() => ({ calls: [] as unknown[] }));
+vi.mock("../../services/draftDeckAutosave", () => ({
+  autosaveDraftDeck: async (input: unknown) => {
+    autosave.calls.push(input);
+  },
+}));
+
+class MockWebSocket extends EventTarget {
+  static OPEN = 1;
+  static CLOSED = 3;
+  static last: MockWebSocket | null = null;
+  readyState = MockWebSocket.OPEN;
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  send = vi.fn();
+  close = vi.fn();
+  constructor(public url: string) {
+    super();
+    MockWebSocket.last = this;
+  }
+}
+
+vi.stubGlobal("WebSocket", MockWebSocket);
+
+import type { DraftCardInstance, DraftPlayerView, FifoPlayerView, FifoPromptId } from "../../adapter/draft-adapter";
+import { EMPTY_DRAFT_POOL_GROUPS } from "../../adapter/draft-adapter";
+import type { ServerDraftAdapter } from "../../adapter/server-draft-adapter";
+import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
+import { getDraftStore } from "../../services/draftPersistence";
+import { currentDraftOwnerGeneration, useMultiplayerDraftStore } from "../multiplayerDraftStore";
+import { useGameStore } from "../gameStore";
+
+const ENDPOINT = "wss://native.example/ws";
+const SESSION = "native-session-1";
+const SEAT = 3;
+const FULL_KEY_M1 = { game_code: "GAME-M1", generation: 1 };
+const FULL_KEY_M2 = { game_code: "GAME-M2", generation: 1 };
+
+const store = () => useMultiplayerDraftStore.getState();
+
+function nativeAdapter(): ServerDraftAdapter {
+  const adapter = recorded.adapters.at(-1);
+  if (!adapter) throw new Error("No native adapter was constructed");
+  return adapter as ServerDraftAdapter;
+}
+
+// ── Socket script ─────────────────────────────────────────────────────
+
+interface Frame {
+  type: string;
+  data?: { request_id?: number; action?: { type: string; data?: Record<string, unknown> }; [key: string]: unknown };
+}
+
+function frames(ws: MockWebSocket): Frame[] {
+  return ws.send.mock.calls.map(([raw]) => JSON.parse(raw as string) as Frame);
+}
+
+function draftActions(ws: MockWebSocket): Frame["data"][] {
+  return frames(ws).filter(({ type }) => type === "DraftAction").map(({ data }) => data);
+}
+
+function actionTypes(ws: MockWebSocket): string[] {
+  return draftActions(ws).map((data) => data?.action?.type ?? "");
+}
+
+function receive(ws: MockWebSocket, type: string, data: unknown): void {
+  ws.onmessage?.({ data: JSON.stringify({ type, data }) });
+}
+
+function lastRequestId(ws: MockWebSocket, type: string): number {
+  const ids = frames(ws).filter((frame) => frame.type === type).map((frame) => frame.data?.request_id);
+  const id = ids.at(-1);
+  if (typeof id !== "number") throw new Error(`No ${type} was written`);
+  return id;
+}
+
+function accept(ws: MockWebSocket, type: string, result: unknown): void {
+  receive(ws, "DraftCommandAccepted", { request_id: lastRequestId(ws, type), result });
+}
+
+function applied(ws: MockWebSocket, view: DraftPlayerView, promptId: FifoPromptId | null = null): void {
+  accept(ws, "DraftAction", { type: "Applied", data: { prompt_id: promptId, view } });
+}
+
+function refused(ws: MockWebSocket, reason = "refused by core"): void {
+  receive(ws, "DraftCommandRefused", {
+    request_id: lastRequestId(ws, "DraftAction"),
+    refusal: { type: "Rejected", data: { reason } },
+  });
+}
+
+function push(ws: MockWebSocket, view: DraftPlayerView): void {
+  receive(ws, "DraftStateUpdate", { view });
+}
+
+async function openSocket(setupType: string): Promise<MockWebSocket> {
+  await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
+  const ws = MockWebSocket.last!;
+  ws.onmessage?.({ data: JSON.stringify({
+    type: "ServerHello",
+    data: { server_version: "0.0.0-test", build_commit: "test", protocol_version: PROTOCOL_VERSION, mode: "Full" },
+  }) });
+  await vi.waitFor(() => expect(frames(ws).map(({ type }) => type)).toContain(setupType));
+  return ws;
+}
+
+// ── Views ─────────────────────────────────────────────────────────────
+
+function card(instanceId: string, cmc = 1, name = instanceId): DraftCardInstance {
+  return {
+    instance_id: instanceId, name, set_code: "TST", collector_number: instanceId,
+    rarity: "common", colors: [], cmc, type_line: "Creature",
+  };
+}
+
+const LIBRARIAN: DraftCardInstance = { ...card("cogwork", 4, "Cogwork Librarian"), draft_effect: "additional_pick" };
+
+function legacyView(overrides: Partial<DraftPlayerView> = {}): DraftPlayerView {
+  return {
+    status: "Drafting",
+    kind: "Premier",
+    launch_capability: "None",
+    distribution: "PickAndPass",
+    commanders_required: 0,
+    current_pack_number: 0,
+    pick_number: 0,
+    pass_direction: "Left",
+    current_pack: null,
+    required_pick_count: 0,
+    pick_selection_mode: "Direct",
+    pool: [],
+    draft_effects: [],
+    pool_groups: EMPTY_DRAFT_POOL_GROUPS,
+    seats: [],
+    cards_per_pack: 14,
+    pack_sizes: [14, 14, 14],
+    pack_set_codes: ["TST", "TST", "TST"],
+    pack_pick_steps: [14, 14, 14],
+    pick_steps_per_pack: 14,
+    pack_count: 3,
+    min_deck_size: 40,
+    addable_cards: ["Plains", "Island", "Swamp", "Mountain", "Forest"],
+    timer_remaining_ms: null,
+    standings: [],
+    current_round: 0,
+    next_pairing_round: 1,
+    tournament_format: "Swiss",
+    pod_policy: "Competitive",
+    pairings: [],
+    match_config: { match_type: "Bo1" },
+    ...overrides,
+  } as DraftPlayerView;
+}
+
+function prompt(generation: number): FifoPromptId {
+  return { session_id: SESSION, seat: SEAT, generation };
+}
+
+interface FifoOptions {
+  revision: number;
+  prompt?: FifoPromptId | null;
+  status?: DraftPlayerView["status"];
+  pool?: DraftCardInstance[];
+  pack?: DraftCardInstance[] | null;
+  queue?: number;
+  fifo?: Partial<FifoPlayerView>;
+  paused?: FifoPlayerView["state"]["paused"];
+  reviewClock?: FifoPlayerView["state"]["review_clock"];
+}
+
+/** A complete FIFO view for seat 3 of `SESSION`, spelled as core publishes it. */
+function fifoView(options: FifoOptions): DraftPlayerView {
+  const fifo: FifoPlayerView = {
+    state: {
+      session_id: SESSION,
+      revision: options.revision,
+      paused: options.paused ?? null,
+      review_clock: options.reviewClock ?? null,
+    },
+    progress: { completed_steps: 0, round_completed_steps: 0 },
+    queue_count: options.queue ?? 1,
+    head: options.prompt === null ? null : { pack_id: 7, opening_seat: SEAT, round: 1, original_size: 14 },
+    prompt_id: options.prompt === undefined ? prompt(3) : options.prompt,
+    requirements: { picks: 1, burns: 0 },
+    effects: null,
+    clock: null,
+    ...options.fifo,
+  };
+  return {
+    ...legacyView({
+      status: options.status ?? "Drafting",
+      pool: options.pool ?? [],
+      current_pack: options.pack === undefined ? [card("a"), card("b"), card("c")] : options.pack,
+    }),
+    flow: "FifoAsync",
+    fifo,
+  } as DraftPlayerView;
+}
+
+/** The Commander Draft head of section 12: picks 2, or 3 with the Librarian. */
+function commanderView(revision: number, generation: number, pool: DraftCardInstance[], effectIds = ["cogwork"]): DraftPlayerView {
+  return {
+    ...fifoView({
+      revision,
+      prompt: prompt(generation),
+      pool,
+      fifo: {
+        requirements: { picks: 2, burns: 0 },
+        effects: { card_instance_ids: effectIds, requirements: [{ picks: 3, burns: 0 }] },
+      },
+    }),
+    kind: "CommanderDraft",
+  } as DraftPlayerView;
+}
+
+function revisionOf(view: DraftPlayerView | null | undefined): number | null {
+  return view?.flow === "FifoAsync" ? view.fifo.state.revision : null;
+}
+
+// ── Seats ─────────────────────────────────────────────────────────────
+
+const createSettings = {
+  displayName: "Host",
+  setCodes: ["TST"],
+  kind: "Premier" as const,
+  public: false,
+  tournamentFormat: "Swiss" as const,
+  podPolicy: "Competitive" as const,
+  podSize: 8,
+};
+
+/** A native creator (seat 0) on the real store; the route signal, when given, ends it. */
+async function createdSeat(signal?: AbortSignal): Promise<MockWebSocket> {
+  MockWebSocket.last = null;
+  const opening = store().createNativeDraft({ endpoint: ENDPOINT, settings: createSettings, signal });
+  const ws = await openSocket("CreateDraftWithSettings");
+  accept(ws, "CreateDraftWithSettings", {
+    type: "Created", data: { draft_code: "NAT001", player_token: "tok-host", seat_index: 0 },
+  });
+  await expect(opening).resolves.toEqual({ status: "opened" });
+  return ws;
+}
+
+/** A native guest holding seat 3, joined on a FIFO lobby view. */
+async function joinedSeat(signal?: AbortSignal): Promise<MockWebSocket> {
+  MockWebSocket.last = null;
+  const opening = store().joinNativeDraft({ endpoint: ENDPOINT, draftCode: "NAT001", displayName: "Cara", signal });
+  const ws = await openSocket("JoinDraftWithPassword");
+  accept(ws, "JoinDraftWithPassword", {
+    type: "Joined",
+    data: {
+      draft_code: "NAT001", player_token: "tok-seat-3", seat_index: SEAT,
+      view: fifoView({ revision: 1, status: "Lobby", prompt: null, pack: null }),
+    },
+  });
+  await expect(opening).resolves.toEqual({ status: "opened" });
+  return ws;
+}
+
+/** A seat-3 guest at prompt g3 whose pool holds `cheap` (mana value 1), placed. */
+async function fifoSeatAtG3(): Promise<MockWebSocket> {
+  const ws = await joinedSeat();
+  push(ws, fifoView({ revision: 2, prompt: prompt(3), pool: [card("cheap", 1)] }));
+  expect(store().phase).toBe("drafting");
+  expect(store().workspaceState?.placements.cheap).toBeDefined();
+  return ws;
+}
+
+beforeEach(async () => {
+  localStorage.clear();
+  await idbClear(getDraftStore());
+  recorded.adapters.length = 0;
+  autosave.calls.length = 0;
+  runtime.processRemoteUpdate.mockClear();
+  MockWebSocket.last = null;
+});
+
+afterEach(async () => {
+  await store().leave(true);
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+// ── Rows ──────────────────────────────────────────────────────────────
+
+describe("native start through the lifecycle store", () => {
+  it("starts a created pod with StartDraft and installs the view the server displays", async () => {
+    const ws = await createdSeat();
+    const starting = store().startDraft();
+    expect(actionTypes(ws)).toEqual(["StartDraft"]);
+    expect(draftActions(ws)[0]?.action).toEqual({ type: "StartDraft" });
+    applied(ws, legacyView({ status: "Drafting", current_pack: [card("a")], required_pick_count: 1 }));
+    await starting;
+    expect(store().phase).toBe("drafting");
+    expect(store().view).toBe(nativeAdapter().currentDraftView);
+  });
+
+  it("sends no start for a native guest", async () => {
+    const ws = await joinedSeat();
+    await store().startDraft();
+    expect(actionTypes(ws)).toEqual([]);
+  });
+
+  it("writes nothing once the route ends while its StartDraft is pending", async () => {
+    const route = new AbortController();
+    const ws = await createdSeat(route.signal);
+    const starting = store().startDraft();
+    // Reach: the StartDraft frame was written.
+    expect(actionTypes(ws)).toEqual(["StartDraft"]);
+    route.abort();
+    const afterAbort = { ...store() };
+    await starting;
+    expect(store().error).toBeNull();
+    expect({ ...store() }).toEqual(afterAbort);
+  });
+
+  it("installs nothing into a reset store when a pending StartDraft is applied", async () => {
+    const ws = await createdSeat();
+    const starting = store().startDraft();
+    expect(actionTypes(ws)).toEqual(["StartDraft"]);
+    store().reset();
+    const resetPhase = store().phase;
+    applied(ws, legacyView({ status: "Drafting", current_pack: [card("a")], required_pick_count: 1 }));
+    await starting;
+    expect(store().view).toBeNull();
+    expect(store().phase).toBe(resetPhase);
+  });
+});
+
+describe("native FIFO selections by prompt", () => {
+  it("selects on the view's prompt and installs the adapter's displayed view", async () => {
+    const ws = await fifoSeatAtG3();
+    const picking = store().submitPick("a");
+    expect(draftActions(ws)).toEqual([expect.objectContaining({
+      action: {
+        type: "Select",
+        data: {
+          seat: SEAT, prompt_id: prompt(3), picked_card_instance_ids: ["a"],
+          burned_card_instance_ids: [], effect_card_instance_ids: [],
+        },
+      },
+    })]);
+    applied(ws, fifoView({ revision: 3, prompt: prompt(4), pool: [card("cheap", 1), card("a")] }), prompt(3));
+    await expect(picking).resolves.toEqual({ status: "acknowledged" });
+    expect(store().view).toBe(nativeAdapter().currentDraftView);
+    expect(store().workspaceState?.placements.a?.zone).toBe("deck");
+  });
+
+  it("refuses an auto-pick and a view with no prompt before anything is sent", async () => {
+    const ws = await fifoSeatAtG3();
+    await expect(store().autoPickCard()).resolves.toEqual({ status: "rejected", reason: "invalid-request" });
+    push(ws, fifoView({ revision: 3, prompt: null, pool: [card("cheap", 1)] }));
+    await expect(store().submitPick("a")).resolves.toEqual({ status: "rejected", reason: "invalid-request" });
+    expect(actionTypes(ws)).toEqual([]);
+  });
+
+  it("classifies and places a Commander Draft selection that uses Cogwork Librarian", async () => {
+    const ws = await joinedSeat();
+    push(ws, commanderView(2, 3, [card("kept"), LIBRARIAN]));
+
+    // Hostile: the published counts, 3 with the Librarian and 2 without.
+    await expect(store().submitPickWithDraftEffect("cogwork", ["a", "b"]))
+      .resolves.toEqual({ status: "rejected", reason: "invalid-request" });
+    await expect(store().submitPickStep(["a", "b", "c"]))
+      .resolves.toEqual({ status: "rejected", reason: "invalid-request" });
+    expect(actionTypes(ws)).toEqual([]);
+
+    const picking = store().submitPickWithDraftEffect("cogwork", ["a", "b", "c"]);
+    expect(draftActions(ws)[0]?.action?.data).toMatchObject({
+      picked_card_instance_ids: ["a", "b", "c"], effect_card_instance_ids: ["cogwork"],
+    });
+    applied(ws, commanderView(3, 4, [card("kept"), card("a"), card("b"), card("c")]), prompt(3));
+    await expect(picking).resolves.toEqual({ status: "acknowledged" });
+    const placements = store().workspaceState!.placements;
+    expect(Object.keys(placements).sort()).toEqual(["a", "b", "c", "kept"]);
+    expect(placements.cogwork).toBeUndefined();
+  });
+
+  it("acknowledges a Librarian selection while a second Librarian stays in the pool", async () => {
+    const second: DraftCardInstance = { ...LIBRARIAN, instance_id: "cogwork-2" };
+    const ws = await joinedSeat();
+    push(ws, commanderView(2, 3, [LIBRARIAN, second], ["cogwork", "cogwork-2"]));
+    const picking = store().submitPickWithDraftEffect("cogwork", ["a", "b", "c"]);
+    applied(ws, commanderView(3, 4, [second, card("a"), card("b"), card("c")], []), prompt(3));
+    await expect(picking).resolves.toEqual({ status: "acknowledged" });
+    expect(store().view?.pool.map((entry) => entry.instance_id)).toEqual(["cogwork-2", "a", "b", "c"]);
+  });
+
+  it("changes nothing when core refuses a burn-requiring prompt and nothing was pushed", async () => {
+    const ws = await joinedSeat();
+    push(ws, fifoView({ revision: 2, prompt: prompt(3), fifo: { requirements: { picks: 1, burns: 1 } } }));
+    store().selectCard("a");
+    const before = store();
+    const picking = store().submitPick("a");
+    // Reach: the Select frame was written, composing no burn.
+    expect(draftActions(ws)[0]?.action?.data).toMatchObject({ burned_card_instance_ids: [] });
+    refused(ws, "the prompt requires a burn");
+    await expect(picking).resolves.toEqual({ status: "rejected", reason: "adapter" });
+    expect(store().view).toBe(before.view);
+    expect(store().selectedCard).toBe("a");
+    expect(store().interactionGeneration).toBe(before.interactionGeneration);
+  });
+});
+
+describe("native legacy picks", () => {
+  it("keeps the legacy reducer's own actions on a legacy native view", async () => {
+    const ws = await createdSeat();
+    push(ws, legacyView({ current_pack: [card("a"), card("b")], required_pick_count: 1, pool: [{ ...LIBRARIAN, instance_id: "cog" }] }));
+    const effect = store().submitPickWithDraftEffect("cog", ["a", "b"]);
+    expect(draftActions(ws)[0]?.action).toEqual({
+      type: "PickWithDraftEffect", data: { seat: 0, effect_card_instance_id: "cog", card_instance_ids: ["a", "b"] },
+    });
+    applied(ws, legacyView({ pool: [card("a"), card("b")], pick_number: 1 }));
+    await expect(effect).resolves.toEqual({ status: "acknowledged" });
+
+    push(ws, legacyView({
+      kind: "CommanderDraft", pick_number: 1, current_pack: [card("c"), card("d"), card("e")],
+      required_pick_count: 2, pool: [card("a"), card("b")],
+    }));
+    const step = store().submitPickStep(["c", "d"]);
+    expect(draftActions(ws)[1]?.action).toEqual({ type: "Pick", data: { seat: 0, card_instance_ids: ["c", "d"] } });
+    applied(ws, legacyView({ kind: "CommanderDraft", pick_number: 2, pool: [card("a"), card("b"), card("c"), card("d")] }));
+    await expect(step).resolves.toEqual({ status: "acknowledged" });
+  });
+});
+
+describe("the prompt fence", () => {
+  it("moves the interaction generation with the engine's prompt only", async () => {
+    const ws = await fifoSeatAtG3();
+    const owner = currentDraftOwnerGeneration();
+    store().selectCard("a");
+    const g3 = store().interactionGeneration;
+
+    // A tail arrival: the same prompt, one more queued pack.
+    push(ws, fifoView({ revision: 3, prompt: prompt(3), pool: [card("cheap", 1)], queue: 2 }));
+    expect(store().selectedCard).toBe("a");
+    expect(store().interactionGeneration).toBe(g3);
+
+    push(ws, fifoView({ revision: 4, prompt: prompt(4), pool: [card("cheap", 1)] }));
+    expect(store().selectedCard).toBeNull();
+    expect(store().interactionGeneration).toBeGreaterThan(g3);
+    expect(store().interactionGenerationCause).toBe("engine-prompt");
+    const g4 = store().interactionGeneration;
+
+    const unlocks: { generation: number; cause: string }[] = [];
+    const unsubscribe = useMultiplayerDraftStore.subscribe((state, previous) => {
+      if (previous.pickInteractionLocked && !state.pickInteractionLocked) {
+        unlocks.push({ generation: state.interactionGeneration, cause: state.interactionGenerationCause });
+      }
+    });
+    const picking = store().submitPick("a");
+    applied(ws, fifoView({ revision: 5, prompt: prompt(5), pool: [card("cheap", 1), card("a")] }), prompt(4));
+    await expect(picking).resolves.toEqual({ status: "acknowledged" });
+    unsubscribe();
+    expect(unlocks).toEqual([{ generation: expect.any(Number), cause: "accepted-selection" }]);
+    expect(unlocks[0]!.generation).toBeGreaterThan(g4);
+    expect(currentDraftOwnerGeneration()).toBe(owner);
+  });
+
+  it("never moves it on a legacy view", async () => {
+    const ws = await createdSeat();
+    const generation = store().interactionGeneration;
+    push(ws, legacyView({ current_pack: [card("a")], required_pick_count: 1 }));
+    push(ws, legacyView({ pick_number: 1, current_pack: [card("b")], required_pick_count: 1, pool: [card("a")] }));
+    // Reach: both views were installed.
+    expect(store().view?.pick_number).toBe(1);
+    expect(store().interactionGeneration).toBe(generation);
+  });
+
+  it("never reissues a published generation", async () => {
+    // A fresh module, so the store's counters start from their initial values.
+    vi.resetModules();
+    const fresh = await import("../multiplayerDraftStore");
+    const published: number[] = [];
+    const unsubscribe = fresh.useMultiplayerDraftStore.subscribe((state, previous) => {
+      if (state.interactionGeneration !== previous.interactionGeneration) published.push(state.interactionGeneration);
+    });
+    MockWebSocket.last = null;
+    const opening = fresh.useMultiplayerDraftStore.getState().joinNativeDraft({
+      endpoint: ENDPOINT, draftCode: "NAT001", displayName: "Cara",
+    });
+    const ws = await openSocket("JoinDraftWithPassword");
+    accept(ws, "JoinDraftWithPassword", {
+      type: "Joined",
+      data: {
+        draft_code: "NAT001", player_token: "tok-seat-3", seat_index: SEAT,
+        view: fifoView({ revision: 1, status: "Lobby", prompt: null, pack: null }),
+      },
+    });
+    await expect(opening).resolves.toEqual({ status: "opened" });
+    push(ws, fifoView({ revision: 2, prompt: prompt(3) }));
+    push(ws, fifoView({ revision: 3, prompt: prompt(4) }));
+    // Reach: both prompt moves were published.
+    expect(fresh.useMultiplayerDraftStore.getState().interactionGenerationCause).toBe("engine-prompt");
+    fresh.useMultiplayerDraftStore.getState().reset();
+    unsubscribe();
+    await fresh.useMultiplayerDraftStore.getState().leave(true);
+    expect(published.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(published).size).toBe(published.length);
+  });
+});
+
+describe("native deck submission", () => {
+  async function deckbuildingSeat(signal?: AbortSignal): Promise<MockWebSocket> {
+    const ws = await createdSeat(signal);
+    push(ws, legacyView({ status: "Deckbuilding", pool: [card("spell", 2, "Spell")], deck_submission_open: true }));
+    expect(store().phase).toBe("deckbuilding");
+    return ws;
+  }
+
+  it("submits the deck and records it once the server applies it", async () => {
+    const ws = await deckbuildingSeat();
+    const submitting = store().submitDeck();
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["SubmitDeck"]));
+    applied(ws, legacyView({ status: "Deckbuilding", pool: [card("spell", 2, "Spell")], deck_submission_open: true }));
+    await submitting;
+    expect(store().submittedDeck).toEqual(["Spell"]);
+    expect(store().view).toBe(nativeAdapter().currentDraftView);
+  });
+
+  it("records nothing when the server refuses the deck", async () => {
+    const ws = await deckbuildingSeat();
+    const submitting = store().submitDeck();
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["SubmitDeck"]));
+    refused(ws, "deck too small");
+    await submitting;
+    expect(store().submittedDeck).toEqual([]);
+    expect(store().error).toBe("deck too small");
+  });
+
+  it("writes nothing once the route ends while its SubmitDeck is pending", async () => {
+    const route = new AbortController();
+    const ws = await deckbuildingSeat(route.signal);
+    const submitting = store().submitDeck();
+    // Reach: the SubmitDeck frame was written.
+    await vi.waitFor(() => expect(actionTypes(ws)).toEqual(["SubmitDeck"]));
+    route.abort();
+    await submitting;
+    expect(store().submittedDeck).toEqual([]);
+    expect(store().error).toBeNull();
+    expect(autosave.calls).toEqual([]);
+  });
+});
+
+describe("native shared-stack decisions", () => {
+  function winstonView(options: {
+    decisions: number;
+    activeSeat: number;
+    pool: DraftCardInstance[];
+    timer?: number | null;
+  }): DraftPlayerView {
+    return legacyView({
+      kind: "Winston",
+      pool: options.pool,
+      timer_remaining_ms: options.timer ?? null,
+      shared_stack: {
+        main_stack_remaining: 40,
+        total_cards: 42,
+        active_seat: options.activeSeat,
+        active_pile: 0,
+        piles: [0, 1, 2].map((index) => ({
+          index,
+          total: 1,
+          revealed: [],
+          legality: [
+            { decision: "Take" as const, refusal: null },
+            { decision: "Decline" as const, refusal: null },
+          ],
+        })),
+        decisions: options.decisions,
+        history: [],
+        forced_draw: null,
+      },
+    });
+  }
+
+  it("sends a decision and acknowledges it on the applied counter", async () => {
+    const ws = await createdSeat();
+    push(ws, winstonView({ decisions: 4, activeSeat: 0, pool: [card("cheap", 1)] }));
+    const deciding = store().submitSharedStackDecision(0, "Take");
+    expect(draftActions(ws)[0]?.action).toEqual({ type: "SharedStackDecision", data: { seat: 0, pile: 0, decision: "Take" } });
+    applied(ws, winstonView({ decisions: 5, activeSeat: 1, pool: [card("cheap", 1), card("taken", 3)] }));
+    await expect(deciding).resolves.toEqual({ status: "acknowledged" });
+  });
+
+  it("installs the timer's forced decision pushed under the token once its own decision is refused", async () => {
+    const ws = await createdSeat();
+    push(ws, winstonView({ decisions: 4, activeSeat: 0, pool: [card("cheap", 1)] }));
+    const deciding = store().submitSharedStackDecision(0, "Take");
+    // Guard: the SharedStackDecision frame was written.
+    expect(actionTypes(ws)).toEqual(["SharedStackDecision"]);
+    push(ws, winstonView({ decisions: 5, activeSeat: 1, pool: [card("cheap", 1), card("costly", 5)], timer: 45000 }));
+    // Guard: the push reached the adapter while the store skipped it.
+    expect(nativeAdapter().currentDraftView?.shared_stack?.active_seat).toBe(1);
+    expect(store().view?.shared_stack?.active_seat).toBe(0);
+    refused(ws, "not your turn");
+    await expect(deciding).resolves.toEqual({ status: "rejected", reason: "adapter" });
+    expect(store().view?.shared_stack?.active_seat).toBe(1);
+    expect(store().timerRemainingMs).toBe(45000);
+    const placements = store().workspaceState!.placements;
+    expect(placements.costly.column).toBeGreaterThan(placements.cheap.column);
+  });
+});
+
+describe("native FIFO pause publication", () => {
+  it("publishes a paused FIFO view's pause and clears it on the resumed view", async () => {
+    const ws = await fifoSeatAtG3();
+    push(ws, fifoView({
+      revision: 3, status: "Paused", prompt: prompt(3), pool: [card("cheap", 1)],
+      paused: { phase: "Drafting", reason: "PausedByHost" },
+    }));
+    // Guard: the paused view is the displayed one.
+    expect(store().view).toBe(nativeAdapter().currentDraftView);
+    expect(store().paused).toBe(true);
+    expect(store().pauseReason).toBe("PausedByHost");
+    push(ws, fifoView({ revision: 4, prompt: prompt(3), pool: [card("cheap", 1)] }));
+    expect(store().paused).toBe(false);
+    expect(store().pauseReason).toBeNull();
+  });
+});
+
+describe("the native match seat", () => {
+  function matchStart(ws: MockWebSocket, matchId: string, fullKey: typeof FULL_KEY_M1): void {
+    receive(ws, "DraftMatchStart", {
+      match_id: matchId, round: 1, game_code: fullKey.game_code, full_key: fullKey,
+      player_token: "tok-host", your_player: 1, opponent_name: "Bo",
+    });
+  }
+
+  function gameStarted(ws: MockWebSocket, fullKey: typeof FULL_KEY_M1, label: string): void {
+    receive(ws, "GameStarted", {
+      state: { label, turn_number: 1, active_player: 0, priority_player: 0, phase: "PreCombatMain", players: [], objects: {} },
+      your_player: 1,
+      full_key: fullKey,
+    });
+  }
+
+  it("installs the runtime on the accepted GameStarted and seats the game from the server", async () => {
+    const ws = await createdSeat();
+    push(ws, legacyView({ status: "MatchInProgress", current_round: 1 }));
+    const adapter = nativeAdapter();
+    const dispose = vi.spyOn(adapter, "dispose");
+
+    matchStart(ws, "m1", FULL_KEY_M1);
+    expect(store().nativeMatchSeat).toBeNull();
+    // Hostile: a GameStarted for another key installs nothing.
+    gameStarted(ws, FULL_KEY_M2, "stale");
+    await Promise.resolve();
+    expect(store().nativeMatchSeat).toBeNull();
+    expect(useGameStore.getState().adapter).not.toBe(adapter);
+
+    gameStarted(ws, FULL_KEY_M1, "m1");
+    await vi.waitFor(() => expect(store().nativeMatchSeat).not.toBeNull());
+    expect(useGameStore.getState().gameId).toBe("draft-match-m1");
+    expect(useGameStore.getState().adapter).toBe(adapter);
+    expect(store().nativeMatchSeat).toMatchObject({ gameId: "draft-match-m1", matchId: "m1", yourPlayer: 1, opponentName: "Bo" });
+    await expect(store().startMatch()).resolves.toBe("draft-match-m1");
+
+    receive(ws, "StateUpdate", {
+      state: { label: "next", turn_number: 2, players: [], objects: {} }, events: [], full_key: FULL_KEY_M1,
+    });
+    await vi.waitFor(() => expect(runtime.processRemoteUpdate).toHaveBeenCalledTimes(1));
+    expect((runtime.processRemoteUpdate.mock.calls[0]![0] as { state: { label: string } }).state.label).toBe("next");
+
+    matchStart(ws, "m2", FULL_KEY_M2);
+    expect(store().nativeMatchSeat).toBeNull();
+    gameStarted(ws, FULL_KEY_M2, "m2");
+    await vi.waitFor(() => expect(store().nativeMatchSeat?.matchId).toBe("m2"));
+
+    await store().leave(true);
+    expect(store().nativeMatchSeat).toBeNull();
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a view pushed during an in-flight native pick", () => {
+  async function pickRefusedAfterPush(pushed: DraftPlayerView): Promise<MockWebSocket> {
+    const ws = await fifoSeatAtG3();
+    store().selectCard("a");
+    const picking = store().submitPick("a");
+    // Guard: the Select frame was written.
+    expect(actionTypes(ws)).toEqual(["Select"]);
+    push(ws, pushed);
+    // Guard: the push reached the adapter while the store skipped it.
+    expect(nativeAdapter().currentDraftView).toEqual(pushed);
+    expect(revisionOf(store().view)).toBe(2);
+    refused(ws, "stale prompt");
+    await expect(picking).resolves.toEqual({ status: "rejected", reason: "adapter" });
+    return ws;
+  }
+
+  it("installs a clock expiry's next head as its event would have, after the refusal", async () => {
+    const before = { generation: 0 };
+    const unsubscribe = useMultiplayerDraftStore.subscribe((state, previous) => {
+      if (previous.selectedCard === null && state.selectedCard === "a") before.generation = state.interactionGeneration;
+    });
+    await pickRefusedAfterPush(fifoView({ revision: 3, prompt: prompt(4), pool: [card("cheap", 1), card("costly", 5)] }));
+    unsubscribe();
+
+    expect(revisionOf(store().view)).toBe(3);
+    expect(store().view).toBe(nativeAdapter().currentDraftView);
+    expect(before.generation).toBeGreaterThan(0);
+    expect(store().interactionGeneration).toBeGreaterThan(before.generation);
+    expect(store().interactionGenerationCause).toBe("engine-prompt");
+    expect(store().selectedCard).toBeNull();
+    const placements = store().workspaceState!.placements;
+    expect(placements.costly.column).toBeGreaterThan(placements.cheap.column);
+  });
+
+  it("takes the final head's phase: deckbuilding", async () => {
+    await pickRefusedAfterPush(fifoView({
+      revision: 3, status: "Deckbuilding", prompt: null, pack: null, pool: [card("cheap", 1), card("costly", 5)],
+    }));
+    expect(store().phase).toBe("deckbuilding");
+  });
+
+  it("takes the final head's phase: review", async () => {
+    await pickRefusedAfterPush(fifoView({
+      revision: 3, status: "Review", prompt: null, pack: null, pool: [card("cheap", 1), card("costly", 5)],
+      reviewClock: { target: { type: "Review", next_round: 2 }, state: { type: "Running", deadline_ms: Date.now() + 60000 } },
+    }));
+    expect(store().phase).toBe("review");
+  });
+
+  it("publishes a pause pushed before the selection's refusal", async () => {
+    await pickRefusedAfterPush(fifoView({
+      revision: 3, status: "Paused", prompt: prompt(3), pool: [card("cheap", 1)],
+      paused: { phase: "Drafting", reason: "PausedByHost" },
+    }));
+    expect(store().paused).toBe(true);
+    expect(store().pauseReason).toBe("PausedByHost");
+  });
+
+  it("installs a legacy auto-pick pushed during an in-flight Pick, with its clock", async () => {
+    const ws = await createdSeat();
+    push(ws, legacyView({ current_pack: [card("a"), card("costly", 5)], required_pick_count: 1, pool: [card("cheap", 1)] }));
+    const picking = store().submitPick("a");
+    expect(actionTypes(ws)).toEqual(["Pick"]);
+    const pushed = legacyView({
+      pick_number: 1, current_pack: [card("b")], required_pick_count: 1,
+      pool: [card("cheap", 1), card("costly", 5)], timer_remaining_ms: 45000,
+    });
+    push(ws, pushed);
+    expect(nativeAdapter().currentDraftView).toEqual(pushed);
+    refused(ws, "the timer already picked");
+    await expect(picking).resolves.toEqual({ status: "rejected", reason: "adapter" });
+    expect(store().view).toEqual(pushed);
+    expect(store().timerRemainingMs).toBe(45000);
+    const placements = store().workspaceState!.placements;
+    expect(placements.costly.column).toBeGreaterThan(placements.cheap.column);
+  });
+});

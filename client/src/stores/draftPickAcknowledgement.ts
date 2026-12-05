@@ -25,3 +25,29 @@ export function exactAddedIds(
   }
   return added;
 }
+
+/**
+ * Whether the pool moved exactly as one accepted selection moves it: each
+ * `picked` id from absent to one copy, each `returned` id from one copy to
+ * absent, and every other id unchanged. `returned` is the draft-effect cards
+ * the selection used, which leave the pool: Cogwork Librarian, "If you do, put
+ * this card into that booster pack."
+ */
+export function acknowledgesSelection(
+  before: ReadonlyMap<string, number>,
+  after: ReadonlyMap<string, number>,
+  picked: readonly string[],
+  returned: readonly string[],
+): boolean {
+  for (const instanceId of new Set([...before.keys(), ...after.keys(), ...picked, ...returned])) {
+    const previous = before.get(instanceId) ?? 0;
+    const current = after.get(instanceId) ?? 0;
+    const expected = picked.includes(instanceId)
+      ? previous === 0 && current === 1
+      : returned.includes(instanceId)
+        ? previous === 1 && current === 0
+        : previous === current;
+    if (!expected) return false;
+  }
+  return true;
+}

@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "Cronômetro de Escolha",
+    "review": "Tempo de Revisão",
     "seconds": "{{count}}s"
   },
   "pickStatus": {

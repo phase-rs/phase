@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "ピックの制限時間",
+    "review": "レビューの制限時間",
     "seconds": "{{count}}秒"
   },
   "pickStatus": {

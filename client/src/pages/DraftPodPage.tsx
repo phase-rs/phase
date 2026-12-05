@@ -842,6 +842,8 @@ function MatchInProgressView() {
   const draftCardPreviewMode = usePreferencesStore((s) => s.draftCardPreviewMode);
   const navigate = useNavigate();
   const matchPairing = useMultiplayerDraftStore((s) => s.matchPairing);
+  // A native seat's match is the one the server announced and started for it.
+  const nativeMatchSeat = useMultiplayerDraftStore((s) => s.nativeMatchSeat);
   const startMatch = useMultiplayerDraftStore((s) => s.startMatch);
   const [showPool, setShowPool] = useState(false);
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
@@ -849,7 +851,7 @@ function MatchInProgressView() {
     ? matchPairing.type === "Bot"
       ? matchPairing.botName
       : matchPairing.opponentName
-    : null;
+    : nativeMatchSeat?.opponentName ?? null;
   const isBotMatch = matchPairing?.type === "Bot";
   const isHost = matchPairing?.type === "HumanHost";
 
@@ -859,13 +861,13 @@ function MatchInProgressView() {
       <h2 className="text-center text-xl font-medium text-white">
         {t("podPhaseView.matchesInProgress")}
       </h2>
-      {matchPairing ? (
+      {matchPairing || nativeMatchSeat ? (
         <div className="rounded-xl border border-emerald-400/20 bg-emerald-400/5 p-4 text-center">
           <div className="text-sm text-white/50">{t("podPhaseView.yourMatch")}</div>
           <div className="text-lg text-white">
             {t("podPhaseView.versusOpponent", { name: opponentName })}
           </div>
-          {!isBotMatch && (
+          {matchPairing && !isBotMatch && (
             <div className="mb-3 mt-1 text-sm text-white/40">
               {isHost
                 ? t("podPhaseView.youAreHosting")
@@ -1482,6 +1484,8 @@ function PodDeckBuilder({
   const submittedCompanion = useMultiplayerDraftStore((s) => s.submittedCompanion);
   const autoSuggestLands = useMultiplayerDraftStore((s) => s.autoSuggestLands);
   const submissionError = useMultiplayerDraftStore((s) => s.error);
+  // The native server has no land-suggestion command, so its builder offers none.
+  const nativeSession = useMultiplayerDraftStore((s) => s.transport === "native");
   const [preferences, setPreferences] = useState<DraftWorkspacePreferences>(loadDraftWorkspacePreferences);
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Single-use: `ConfirmDialog` exits through `AnimatePresence`, which keeps
@@ -1541,7 +1545,7 @@ function PodDeckBuilder({
           workspace,
           preferences,
           interactionLocked,
-          capabilities: { kind: "editable-pool", suggestions: mode.kind === "deckbuilding" },
+          capabilities: { kind: "editable-pool", suggestions: mode.kind === "deckbuilding" && !nativeSession },
           onWorkspaceChange: (next) => useMultiplayerDraftStore.getState().setWorkspaceState(next),
           onPreferencesChange: handlePreferencesChange,
           onAddBasicLand: (name) => useMultiplayerDraftStore.getState().addBasicLand(name),

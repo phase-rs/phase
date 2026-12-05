@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "Minuteur de sélection",
+    "review": "Temps de revue",
     "seconds": "{{count}} s"
   },
   "pickStatus": {

@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "Temporizador de elección",
+    "review": "Tiempo de revisión",
     "seconds": "{{count}}s"
   },
   "pickStatus": {

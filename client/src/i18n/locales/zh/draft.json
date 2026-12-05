@@ -326,6 +326,7 @@
   },
   "pickTimer": {
     "label": "选牌计时",
+    "review": "回顾计时",
     "seconds": "{{count}} 秒"
   },
   "podComplete": {

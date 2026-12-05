@@ -290,7 +290,19 @@ function setupHordeAvatars(
 }
 
 function setupDraftMatchAvatars(seed: string) {
-  const { matchPairing, commanderLaunch, commanderSeat } = useMultiplayerDraftStore.getState();
+  const { matchPairing, commanderLaunch, commanderSeat, transport, nativeMatchSeat } = useMultiplayerDraftStore.getState();
+
+  // A native seat's game is seated only from the match the server announced
+  // and started for it, and only for that match's game: the seat is the
+  // server's `your_player`, never the 1v1 derivation below. A native session
+  // with no binding for this game writes nothing (as the Commander branch: a
+  // missing seat is never 0).
+  if (transport === "native") {
+    if (nativeMatchSeat?.gameId === seed) {
+      writeOneVsOneDraftMatchSeats(seed, nativeMatchSeat.yourPlayer, nativeMatchSeat.opponentName);
+    }
+    return;
+  }
 
   // CR 903.13a: a Commander pod launches ONE shared N-seat game, so none of the
   // pairwise derivation below applies — `matchPairing` is null by design and
@@ -318,17 +330,26 @@ function setupDraftMatchAvatars(seed: string) {
     return;
   }
 
+  const localPlayerId = matchPairing?.type === "HumanGuest" ? 1 : 0;
+  const opponentName = matchPairing
+    ? matchPairing.type === "Bot"
+      ? matchPairing.botName
+      : matchPairing.opponentName
+    : null;
+  writeOneVsOneDraftMatchSeats(seed, localPlayerId, opponentName);
+}
+
+/**
+ * The seat, names and avatars of a 1v1 draft-match game: this client plays
+ * `localPlayerId`, its opponent the other seat, named `opponentName` (a
+ * seeded random name when none is known).
+ */
+function writeOneVsOneDraftMatchSeats(seed: string, localPlayerId: number, knownOpponentName: string | null) {
   const randomAvatars = assignRandomAvatars(2, seed);
   const names = new Map<number, string>();
 
-  const localPlayerId = matchPairing?.type === "HumanGuest" ? 1 : 0;
   const opponentPlayerId = localPlayerId === 0 ? 1 : 0;
-  let opponentName = randomAvatars[1]?.name ?? "Opponent";
-  if (matchPairing) {
-    opponentName = matchPairing.type === "Bot"
-      ? matchPairing.botName
-      : matchPairing.opponentName;
-  }
+  const opponentName = knownOpponentName ?? randomAvatars[1]?.name ?? "Opponent";
   names.set(localPlayerId, "You");
   names.set(opponentPlayerId, opponentName);
 

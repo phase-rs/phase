@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "Timer di scelta",
+    "review": "Tempo di revisione",
     "seconds": "{{count}}s"
   },
   "pickStatus": {
