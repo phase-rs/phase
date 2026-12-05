@@ -84,7 +84,7 @@ export function PriorityControl({ className }: { className?: string } = {}) {
   return (
     <div
       data-testid="priority-control"
-      className={`@container pointer-events-auto relative flex w-[19rem] max-w-full items-center gap-1 rounded-[14px] border border-white/10 bg-slate-950/82 p-1.5 max-lg:portrait:w-full ${className ?? ""}`}
+      className={`@container pointer-events-auto relative flex w-[19rem] max-w-full items-center rounded-[14px] border border-white/10 bg-slate-950/82 p-1.5 max-lg:portrait:w-full ${className ?? ""}`}
     >
       <div
         role="group"
@@ -106,8 +106,8 @@ export function PriorityControl({ className }: { className?: string } = {}) {
             onClick={() => setMode(option)}
             className={`min-h-8 min-w-0 rounded-[7px] px-0.5 py-1 text-[10px] font-semibold leading-tight break-words transition-colors duration-150 lg:text-[11px] ${segmentHitArea(index)} ${segmentClass(option, option === mode)}`}
           >
-            <span className="@max-[8.25rem]:hidden">{label}</span>
-            <Icon className="mx-auto hidden h-4 w-4 @max-[8.25rem]:block" />
+            <span className="@max-[6.5rem]:hidden">{label}</span>
+            <Icon className="mx-auto hidden h-4 w-4 @max-[6.5rem]:block" />
           </button>
           );
         })}
@@ -117,7 +117,7 @@ export function PriorityControl({ className }: { className?: string } = {}) {
       </p>
       <div
         ref={infoRef}
-        className="shrink-0"
+        className="contents"
         onPointerEnter={(event) => { if (event.pointerType !== "touch") setHovered(true); }}
         onPointerLeave={() => setHovered(false)}
         onKeyDown={keepActivationKeys}
@@ -133,7 +133,7 @@ export function PriorityControl({ className }: { className?: string } = {}) {
           }}
           onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) setHovered(true); }}
           onBlur={() => setHovered(false)}
-          className="relative flex h-6 w-6 items-center justify-center rounded-full border border-white/30 font-serif text-xs font-bold italic text-slate-200 hover:bg-white/10 hover:text-white after:absolute after:-inset-y-3 after:-left-2.5 after:-right-3 after:content-[''] focus-visible:outline-2 focus-visible:outline-cyan-300"
+          className="absolute -right-1.5 -top-1.5 z-10 flex h-4 w-4 items-center justify-center rounded-full border border-white/30 bg-slate-950 font-serif text-[10px] font-bold italic leading-none text-slate-300 hover:bg-slate-800 hover:text-white after:absolute after:-inset-3.5 after:content-[''] focus-visible:outline-2 focus-visible:outline-cyan-300"
         >
           i
         </button>
