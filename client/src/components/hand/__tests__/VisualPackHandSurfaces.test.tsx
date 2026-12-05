@@ -435,6 +435,66 @@ describe("mobile hand drawer activation confirmation", () => {
     }
   });
 
+  // Saw It Coming — {1}{U}{U} Instant, "Counter target spell. Foretell {1}{U}".
+  function seedSawItComing(actions: GameAction[]): GameObject {
+    const card = buildGameObject({
+      id: 35, card_id: 35, owner: 0, controller: 0, zone: "Hand", name: "Saw It Coming",
+      card_types: { core_types: ["Instant"], supertypes: [], subtypes: [] },
+      mana_cost: { type: "Cost", shards: ["Blue", "Blue"], generic: 1 },
+      color: ["Blue"], base_color: ["Blue"],
+      keywords: [{ Foretell: { type: "Cost", shards: ["Blue"], generic: 1 } }],
+      base_keywords: [{ Foretell: { type: "Cost", shards: ["Blue"], generic: 1 } }],
+    });
+    const gameState = buildGameState({
+      players: buildPlayers([{ id: 0, hand: [card.id] }, 1]),
+      objects: buildObjectMap(card), seat_order: [0, 1],
+      phase: "PreCombatMain", active_player: 0, priority_player: 0,
+      waiting_for: { type: "Priority", data: { player: 0 } },
+    });
+    useGameStore.setState({
+      gameMode: "local", gameState, waitingFor: gameState.waiting_for,
+      legalActions: actions, legalActionsByObject: { [card.id]: actions }, spellCosts: {},
+    });
+    useUiStore.setState({ mobileHandOpen: true, pendingAbilityChoice: null });
+    mockUseCardImage.mockReturnValue({
+      src: "drawer-card.png", isLoading: false, isRotated: false, isFlip: false,
+    });
+    return card;
+  }
+
+  // #11675: CR 702.143a — foretelling pays {2} and exiles the card face down,
+  // so a lone Foretell must never fire on one tap, whatever the preference.
+  it.each([false, true])(
+    "asks before foretelling Saw It Coming when Foretell is its only action (#11675), confirmation %s",
+    (confirmActivations) => {
+      const foretell: GameAction = { type: "Foretell", data: { object_id: 35, card_id: 35 } };
+      const card = seedSawItComing([foretell]);
+      usePreferencesStore.setState({ confirmActivations });
+
+      const { container } = render(<MobileHandDrawer />);
+      fireEvent.click(container.querySelector(`[data-object-id="${card.id}"]`) as HTMLElement);
+
+      expect(dispatchAction).not.toHaveBeenCalled();
+      expect(useUiStore.getState().pendingAbilityChoice).toEqual({ objectId: card.id, actions: [foretell] });
+    },
+  );
+
+  it("offers cast and foretell as a choice when both are legal", () => {
+    const castSpell: GameAction = {
+      type: "CastSpell", data: { object_id: 35, card_id: 35, targets: [] },
+    };
+    const foretell: GameAction = { type: "Foretell", data: { object_id: 35, card_id: 35 } };
+    const card = seedSawItComing([castSpell, foretell]);
+
+    const { container } = render(<MobileHandDrawer />);
+    fireEvent.click(container.querySelector(`[data-object-id="${card.id}"]`) as HTMLElement);
+
+    expect(dispatchAction).not.toHaveBeenCalled();
+    expect(useUiStore.getState().pendingAbilityChoice).toEqual({
+      objectId: card.id, actions: [castSpell, foretell],
+    });
+  });
+
   it("swaps the drawer card's glow for the approved ring while its chooser is open", () => {
     const card = buildGameObject({
       id: 34, owner: 0, controller: 0, zone: "Hand", name: "Lightning Bolt",
