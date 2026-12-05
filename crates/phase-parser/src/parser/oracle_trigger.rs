@@ -1419,6 +1419,13 @@ enum YouAttackTail {
     Bare,
     /// CR 508.3e: "a player" / "the monarch".
     AttackedPlayer(AttackTargetFilter),
+    /// CR 508.3e + CR 603.2c: "a player with one or more <filtered creatures>"
+    /// — the attacked-player object plus the per-attacker filter the
+    /// quantifier applies to (Bitter Work, Akiri, Fearless Voyager).
+    AttackedPlayerWithFilter {
+        target: AttackTargetFilter,
+        filter: TargetFilter,
+    },
     /// CR 303.4b: "enchanted player", owned by subject+event decomposition.
     EnchantedPlayer,
     /// CR 603.2: any other tail narrows the event (Merry, Esquire of Rohan's
@@ -1439,8 +1446,20 @@ fn parse_you_attack_tail(rest: &str) -> YouAttackTail {
     alt((
         value(YouAttackTail::Bare, parse_you_attack_tail_end),
         map(
-            terminated(parse_you_attack_player_object, parse_you_attack_tail_end),
-            YouAttackTail::AttackedPlayer,
+            terminated(
+                pair(
+                    parse_you_attack_player_object,
+                    opt(preceded(
+                        tag(" with "),
+                        parse_you_attack_attacker_quantifier,
+                    )),
+                ),
+                parse_you_attack_tail_end,
+            ),
+            |(target, quantified)| match quantified {
+                Some(filter) => YouAttackTail::AttackedPlayerWithFilter { target, filter },
+                None => YouAttackTail::AttackedPlayer(target),
+            },
         ),
         value(
             YouAttackTail::EnchantedPlayer,
@@ -1449,6 +1468,36 @@ fn parse_you_attack_tail(rest: &str) -> YouAttackTail {
     ))
     .parse(rest)
     .map_or(YouAttackTail::Unrecognized, |(_, tail)| tail)
+}
+
+/// CR 508.1 + CR 603.2c: the attacker rider on an attacked-player tail —
+/// "with one or more <type phrase>". The type phrase is the per-attacker gate
+/// carried by `valid_card`; "one or more" is the batched trigger condition the
+/// caller records with `batched`, so there is no count to parse. Both cards in
+/// the class print "one or more" and none prints another threshold in this
+/// position (corpus census 2026-12-05: 2 cards), so any other N declines and
+/// the head fails closed as `Unknown` rather than carrying a count the matcher
+/// never enforces. The clause family mirrors the subject-led
+/// `try_parse_n_or_more_attacks` and the player-led
+/// `try_parse_attack_with_n_creatures`.
+fn parse_you_attack_attacker_quantifier(input: &str) -> OracleResult<'_, TargetFilter> {
+    let (rest, _) = tag("one or more ").parse(input)?;
+    let (filter, rest) = parse_type_phrase_folding(rest);
+    // "with one or more" always takes a type phrase, and a filter that
+    // constrains nothing would leave a trigger firing on every declaration.
+    // Only the shapes this tail models are admitted (`Typed` carrying a real
+    // constraint, `Or`); any other — e.g. `Not`, which no card prints in this
+    // position — declines so the head fails closed rather than binding a
+    // trigger that gates on nothing.
+    let constrains = match &filter {
+        TargetFilter::Typed(typed) => typed.has_meaningful_type_constraint(),
+        TargetFilter::Or { .. } => true,
+        _ => false,
+    };
+    if !constrains {
+        return Err(oracle_err(input));
+    }
+    Ok((rest, filter))
 }
 
 /// CR 508.1 + CR 603.2: "[whenever|when] you attack<tail>" with its tail
@@ -1489,9 +1538,10 @@ fn parse_you_attack_head(lower: &str) -> Option<YouAttackTail> {
 ///    property of the trigger CONDITION, not of the ability's body.
 ///
 /// The bare "you attack" tail keeps CR 508.3d: fires once per declaration,
-/// any defender. This combinator only recognizes the object; the caller
-/// requires the head to end right after it, so a trailing qualifier ("a player
-/// WITH one or more equipped creatures", Akiri) is an unrecognized tail.
+/// any defender. This combinator recognizes only the object; a quantified
+/// attacker rider ("a player WITH one or more equipped creatures", Akiri) is
+/// appended by [`parse_you_attack_attacker_quantifier`], and any other trailing
+/// text still leaves the head unrecognized.
 fn parse_you_attack_player_object(rest: &str) -> OracleResult<'_, AttackTargetFilter> {
     alt((
         value(
@@ -23944,6 +23994,20 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         // semantics.
         Some(YouAttackTail::Bare) => return Some(you_attack(None)),
         Some(YouAttackTail::AttackedPlayer(filter)) => return Some(you_attack(Some(filter))),
+        // CR 508.3e + CR 603.2c: the attacked-player object keeps its
+        // restriction and per-firing binding, while "one or more <filter>"
+        // becomes the per-attacker gate (`valid_card`) and the batched
+        // condition (`batched`). `valid_target` stays `None` (the controller is
+        // the attacking player, CR 506.2), matching the plain `AttackedPlayer`
+        // arm. `batched` is the whole "one or more" condition: no card in the
+        // class prints another threshold in this position, and the grammar
+        // declines one rather than carrying a count the matcher cannot enforce.
+        Some(YouAttackTail::AttackedPlayerWithFilter { target, filter }) => {
+            let (mode, mut def) = you_attack(Some(target));
+            def.valid_card = Some(filter);
+            def.batched = true;
+            return Some((mode, def));
+        }
         // CR 603.2: fail closed. `parse_trigger_condition` claims this case first
         // with the original-case text; this return covers the lowercase-only
         // callers.

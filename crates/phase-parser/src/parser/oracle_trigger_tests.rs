@@ -49058,7 +49058,9 @@ fn where_x_pump_clamp_wraps_every_signed_x() {
 /// word-boundary guard sits outside the classification (`None`).
 #[test]
 fn you_attack_head_tail_grammar() {
-    use YouAttackTail::{AttackedPlayer, Bare, EnchantedPlayer, Unrecognized};
+    use YouAttackTail::{
+        AttackedPlayer, AttackedPlayerWithFilter, Bare, EnchantedPlayer, Unrecognized,
+    };
     let player = Some(AttackedPlayer(AttackTargetFilter::Player));
     let rows: &[(&str, Option<YouAttackTail>)] = &[
         ("whenever you attack", Some(Bare)),
@@ -49076,10 +49078,6 @@ fn you_attack_head_tail_grammar() {
             "whenever you attack enchanted player",
             Some(EnchantedPlayer),
         ),
-        (
-            "whenever you attack a player with one or more equipped creatures",
-            Some(Unrecognized),
-        ),
         ("whenever you attack a player.", Some(Unrecognized)),
         ("whenever you attack enchanted opponent", Some(Unrecognized)),
         (
@@ -49093,6 +49091,55 @@ fn you_attack_head_tail_grammar() {
     for (head, expected) in rows {
         assert_eq!(&parse_you_attack_head(head), expected, "{head:?}");
     }
+
+    // CR 508.3e + CR 603.2c: a quantified attacker rider keeps the
+    // attacked-player object and carries the per-attacker filter on the same
+    // tail. Both cards in the class are checked, because the shape — not the
+    // card — is what the tail model owns.
+    fn quantified_props(head: &str) -> Vec<FilterProp> {
+        match parse_you_attack_head(head) {
+            Some(AttackedPlayerWithFilter {
+                target: AttackTargetFilter::Player,
+                filter: TargetFilter::Typed(typed),
+                ..
+            }) => typed.properties,
+            other => {
+                panic!("{head}: expected a quantified attacked-player tail, got {other:?}")
+            }
+        }
+    }
+
+    assert!(
+        quantified_props("whenever you attack a player with one or more equipped creatures")
+            .contains(&FilterProp::EquippedBy),
+        "Akiri's equipped-creature rider must survive as the per-attacker filter"
+    );
+    assert!(
+        quantified_props(
+            "whenever you attack a player with one or more creatures with power 4 or greater"
+        )
+        .iter()
+        .any(|prop| matches!(
+            prop,
+            FilterProp::PtComparison {
+                stat: PtStat::Power,
+                comparator: Comparator::GE,
+                value: QuantityExpr::Fixed { value: 4 },
+                ..
+            }
+        )),
+        "Bitter Work's power-4 rider must survive as the per-attacker filter"
+    );
+    // CR 603.2: a threshold this class does not contain fails closed rather
+    // than carrying a count the matcher never enforces. No card prints
+    // "two or more" in this position (corpus census 2026-12-05).
+    assert_eq!(
+        parse_you_attack_head(
+            "whenever you attack a player with two or more creatures with power 4 or greater"
+        ),
+        Some(Unrecognized),
+        "an unmodelled attacker threshold must fail closed"
+    );
 }
 
 /// CR 603.2: a printed "you attack" head with an unmodelled tail fails closed as
