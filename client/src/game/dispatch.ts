@@ -89,15 +89,16 @@ export let currentSnapshot = useAnimationStore.getState().captureSnapshot();
  * - `recovery`: an engine recovery (lost state, panic) discarded the work or
  *   refused it while the engine was being restored.
  * - `stale-commit`: the engine answered, but the revision gate (or a refused
- *   local publication) kept this action's pair from being the one shown.
+ *   local publication) kept this action's pair from being the one shown, or a
+ *   later action's board was accepted first and covers it.
  * - `state-withheld`: an online engine applied the action but sent this client no
  *   board for it (the state frame was withheld), so its effect is not shown.
  * - `no-op`: the command was acknowledged without a board for it (an accepted
  *   no-op, or a stale correlated completion the host answers with
  *   `action_noop`).
- * - `ai-follow-up`: a browser host applied the action, then ran the AI before
- *   answering, so the board read afterwards is the AI's follow-up, not the
- *   pair this action produced.
+ * - `later-board`: a newer board than this action's own is the one read: a
+ *   browser host ran the AI before answering, or a later frame answered this
+ *   command, so the board shown includes effects that are not this action's.
  */
 export type DispatchSupersededCause =
   | "duplicate"
@@ -108,7 +109,7 @@ export type DispatchSupersededCause =
   | "stale-commit"
   | "state-withheld"
   | "no-op"
-  | "ai-follow-up";
+  | "later-board";
 
 /**
  * The one settlement of a dispatch. `applied` means the store accepted the pair
@@ -835,7 +836,7 @@ async function runAction(
       // queues on seeing the new position runs before this function resumes
       // from the publication promise, and must not rewrite what was shown.
       publication = watchLocalMutationPublication(binding, receipt, typedOwnerRetained,
-        () => { decide({ status: "applied" }); });
+        (exact) => { decide(exact ? { status: "applied" } : { status: "superseded", cause: "stale-commit" }); });
       cancelLocalPublication = publication.cancel;
     } else if (!isDispatchContextCurrent(generation, session) || !await waitForLocalPublication(binding)
       || !isDispatchContextCurrent(generation, session)) return lost();
@@ -1038,7 +1039,7 @@ async function runAction(
       : result.delivery === "no-op"
         ? { status: "superseded", cause: "no-op" }
         : result.delivery === "advanced"
-          ? { status: "superseded", cause: "ai-follow-up" }
+          ? { status: "superseded", cause: "later-board" }
           : { status: "applied" };
     // The disposition is recorded at the store's commit boundary, before any
     // subscriber hears of the new board, so work a subscriber starts on it
@@ -1549,7 +1550,7 @@ export async function dispatchActionForGameSession(
   return outcome.status === "applied"
     || (outcome.status === "superseded"
       && (outcome.cause === "stale-commit" || outcome.cause === "state-withheld" || outcome.cause === "no-op"
-        || outcome.cause === "ai-follow-up"));
+        || outcome.cause === "later-board"));
 }
 
 /**

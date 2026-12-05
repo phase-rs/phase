@@ -4473,7 +4473,8 @@ export class WebSocketAdapter implements EngineAdapter {
             const stalePending = this.submission.take(msg.command_id);
             if (stalePending) {
               this.settledCommandRevision = data.state_revision;
-              stalePending.resolve({ events: data.events, log_entries: data.log_entries });
+              // The cached board is newer than this frame's: not this command's pair.
+              stalePending.resolve({ events: data.events, log_entries: data.log_entries, delivery: "advanced" });
               this.emit({ type: "actionPendingChanged", pending: false });
             }
           }

@@ -2303,6 +2303,32 @@ describe("ServerDraftAdapter game-command correlation", () => {
       }
     });
 
+    it.each([
+      { reply: 6, plain: false },
+      { reply: 8, plain: true },
+    ])("answers a command with its own reply at $reply as plain=$plain when the delivered board is at 8", async ({ reply, plain }) => {
+      const { seat, socket } = await seatInMatch(CORRELATED_HELLO);
+      try {
+        socket.dispatchSynthetic("message", JSON.stringify({
+          type: "StateUpdate",
+          data: { state: matchState("board-8"), events: [], state_revision: 8, full_key: FULL_KEY },
+        }));
+        const outcome = trackRejection(seat.submitAction(keep, 0));
+        const id = sentCommandId(socket);
+        socket.dispatchSynthetic("message", JSON.stringify({
+          type: "StateUpdate",
+          command_id: id,
+          data: { state: matchState(`reply-${reply}`), events: [], state_revision: reply, full_key: FULL_KEY },
+        }));
+        // A reply older than the delivered board is dropped, so the board a caller reads is a newer one.
+        await expect(outcome()).resolves.toEqual({ resolvedWith: plain
+          ? { events: [], log_entries: undefined }
+          : { events: [], log_entries: undefined, delivery: "advanced" } });
+      } finally {
+        seat.dispose();
+      }
+    });
+
     it("rejects with a matching ActionRejected and ignores that command's late echo afterwards", async () => {
       const { seat, socket } = await seatInMatch(CORRELATED_HELLO);
       try {

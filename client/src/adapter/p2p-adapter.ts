@@ -6607,6 +6607,20 @@ export class P2PGuestAdapter implements EngineAdapter {
     });
   }
 
+  /**
+   * The answer to a command whose own view was dropped as older than the cached
+   * revision. Its own board is shown only when the delivered board is that very
+   * revision; a newer delivered board is a later pair, and when no delivered
+   * board reaches the revision the guest was never handed it.
+   */
+  private droppedViewResult(revision: number): SubmitResult {
+    if (this.deliveredRevision !== null && revision === this.deliveredRevision) return { events: [], log_entries: [] };
+    if (this.deliveredRevision !== null && revision < this.deliveredRevision) {
+      return { events: [], log_entries: [], delivery: "advanced" };
+    }
+    return { events: [], log_entries: [], delivery: "withheld" };
+  }
+
   /** A delivered state ends the withheld condition. */
   private settleWithheld(): void {
     if (!this.withheldState) return;
@@ -6899,10 +6913,9 @@ export class P2PGuestAdapter implements EngineAdapter {
         ) {
           // A dropped view only bookkeeps. It still answers a command whose board
           // this guest was never handed, unless a delivered board already covers it.
-          const covered = this.deliveredRevision !== null && msg.revision <= this.deliveredRevision;
           this.settlePendingSubmission({
             kind: "resolve",
-            result: covered ? { events: [], log_entries: [] } : { events: [], log_entries: [], delivery: "withheld" },
+            result: this.droppedViewResult(msg.revision),
           }, completedRequestId);
           // Report the newer revision held, with only this frame's completion.
           this.sendStateAck(completedRequestId);
@@ -6913,8 +6926,10 @@ export class P2PGuestAdapter implements EngineAdapter {
         const updateSnapshot = this.cacheSnapshot(msg.state, legalActionsFromWire(msg));
         const settled = this.settlePendingSubmission({
           kind: "resolve",
+          // A frame that completes an earlier request carries a later board than
+          // that request's own, so its caller must not take it as its pair.
           result: msg.completedRequestId !== undefined
-            ? { events: [], log_entries: [] }
+            ? { events: [], log_entries: [], delivery: "advanced" }
             : { events: msg.events, log_entries: msg.logEntries },
         }, completedRequestId);
         this.sendStateAck(completedRequestId);

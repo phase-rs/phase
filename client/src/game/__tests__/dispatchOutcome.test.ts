@@ -671,9 +671,14 @@ describe("a command the engine acknowledged as a no-op", () => {
 describe("an action a browser host answered after its AI follow-up already moved the board on", () => {
   const advanced = () => seed({ submitAction: vi.fn().mockResolvedValue({ events: [], log_entries: [], delivery: "advanced" }) });
 
-  it("is superseded by the follow-up, not applied: the board it reads is the AI's", async () => {
-    advanced();
-    await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "superseded", cause: "ai-follow-up" });
+  it("is superseded by the follow-up, not applied: the board it reads and the store accepts is the AI's", async () => {
+    const adapter = advanced();
+    // The host's post-submit read is a different board from the one on screen.
+    adapter.getSnapshot.mockResolvedValue({ state: choiceState, legalResult: buildLegalActionsResult({ actions: [] }), seq: nextSnapshotSeq() });
+    await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "superseded", cause: "later-board" });
+    expect(adapter.getSnapshot).toHaveBeenCalled();
+    expect(useGameStore.getState().gameState).toEqual(choiceState);
+    expect(useGameStore.getState().gameState).not.toEqual(state);
   });
 
   it("still resolves the void dispatch and the preference sender as before", async () => {

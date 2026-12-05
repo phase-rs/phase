@@ -6257,9 +6257,9 @@ export interface SubmitResult {
    * correlated completion the host answers with `action_noop`). Either way the events
    * are empty and the adapter's snapshot is the one from before the command, so
    * a caller must not take it as the board this command produced.
-   * `advanced`: the command was applied and answered, but an AI follow-up the
-   * same host ran before returning has already moved the engine on, so the
-   * snapshot read after it is the follow-up's board, not this command's.
+   * `advanced`: the command was answered, but a newer board than its own is
+   * the one a caller reads (an AI follow-up the same host ran before returning,
+   * or a later frame that also acknowledged it), not the board this command produced.
    */
   delivery?: "withheld" | "no-op" | "advanced";
 }

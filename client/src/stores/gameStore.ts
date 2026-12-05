@@ -593,7 +593,7 @@ export interface LocalGameBinding {
   refusedDelivery: WeakSet<OwnedLocalReceipt>;
   publicationWaiters: Map<OwnedLocalReceipt, (accepted: boolean) => void>;
   /** Run at the commit boundary, before subscribers, when the store accepts the receipt's pair. */
-  publicationAcceptors: Map<OwnedLocalReceipt, () => void>;
+  publicationAcceptors: Map<OwnedLocalReceipt, (exact: boolean) => void>;
   publicationWakeups: Set<() => void>;
   replacementSave?: LocalReplacementSave;
   trusted?: TrustedLocalCapture;
@@ -814,13 +814,16 @@ export function discardTimedOutLocalPublication(binding: LocalGameBinding): void
  * `onAccepted` runs synchronously, at most once, at the store's commit boundary:
  * when the pair is accepted and before the store is written, so before any
  * subscriber is notified. A caller that records the acceptance there is not
- * overtaken by a boundary a subscriber starts on the new board.
+ * overtaken by a boundary a subscriber starts on the new board. `exact` is
+ * false when the accepted board is a later receipt's: it covers this receipt's
+ * effect but is not the pair this receipt produced.
  */
 export function watchLocalMutationPublication(
-  binding: LocalGameBinding, receipt: OwnedLocalReceipt, owns: () => boolean, onAccepted?: () => void,
+  binding: LocalGameBinding, receipt: OwnedLocalReceipt, owns: () => boolean, onAccepted?: (exact: boolean) => void,
 ) {
-  if (binding.delivered.has(receipt)) {
-    onAccepted?.();
+  const delivered = binding.delivered.get(receipt);
+  if (delivered) {
+    onAccepted?.(delivered.snapshot.localPosition?.position === receipt.after?.position);
     return { promise: Promise.resolve(true), cancel() {} };
   }
   if (!owns() || binding.refusedDelivery.has(receipt)
@@ -1900,7 +1903,9 @@ export const useGameStore = create<GameStore>()(
         else binding.forward = undefined;
         for (const receipt of batch.receipts) {
           binding.delivered.set(receipt, { snapshot, batch });
-          binding.publicationAcceptors.get(receipt)?.();
+          // Only the receipt whose own position is the board just accepted is shown by it; an
+          // earlier receipt in the same chain is covered by a later board, not carried by it.
+          binding.publicationAcceptors.get(receipt)?.(receipt.after?.position === position?.position);
           binding.owed.delete(receipt);
           if (binding.pendingCapture === receipt) binding.pendingCapture = undefined;
           const sidecar = localMutationSidecars(receipt);

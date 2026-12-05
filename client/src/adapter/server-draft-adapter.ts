@@ -1341,7 +1341,12 @@ export class ServerDraftAdapter implements EngineAdapter {
       this.cacheSnapshot(state, legalResult, retired);
       this.cachedStateRevision = revision ?? this.cachedStateRevision;
     }
-    pending.resolve({ events: data.events ?? [], log_entries: data.log_entries });
+    pending.resolve({
+      events: data.events ?? [],
+      log_entries: data.log_entries,
+      // A reply older than the applied revision is not applied: the board read is a newer one.
+      ...(regresses ? { delivery: "advanced" as const } : {}),
+    });
     this.emit({ type: "actionPendingChanged", pending: false });
   }
 
@@ -2091,7 +2096,8 @@ export class ServerDraftAdapter implements EngineAdapter {
           // answer this socket's own correlated command.
           const stale = this.takeSubmission(sourceSocket, msg.command_id);
           if (stale) {
-            stale.resolve({ events: data.events, log_entries: data.log_entries });
+            // The cached board is newer than this frame's: not this command's pair.
+            stale.resolve({ events: data.events, log_entries: data.log_entries, delivery: "advanced" });
             this.emit({ type: "actionPendingChanged", pending: false });
           }
           break;

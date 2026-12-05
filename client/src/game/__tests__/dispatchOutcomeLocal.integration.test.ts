@@ -5,7 +5,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import init, { clear_game_state, export_game_state_json, initialize_game, submit_action } from "@wasm/engine";
 import { WasmAdapter } from "../../adapter/wasm-adapter";
 import type { GameAction, LocalMutationResult, TrustedGameStateEnvelope } from "../../adapter/types";
-import { getLocalGameBinding, useGameStore } from "../../stores/gameStore";
+import { getLocalGameBinding, submitLocalMutation, useGameStore } from "../../stores/gameStore";
+import { attemptStateRehydrate } from "../engineRecovery";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
 import { abandonPendingDispatches, dispatchActionForGameSession, dispatchActionWithOutcome, isDispatchIdle } from "../dispatch";
@@ -201,6 +202,31 @@ describe("a typed pass whose pair was unreadable", () => {
     expect(readback).toHaveBeenCalled();
     expect(getLocalGameBinding()).toBe(binding);
     expect(useGameStore.getState().localPosition?.position).toBe(before);
+  });
+});
+
+describe("a typed pass whose board was accepted only as part of a later receipt's", () => {
+  /** The pass is held after the engine applied it; a later preference is applied and published first. */
+  async function publishLaterReceiptOnly(gameId: string) {
+    await seed(gameId);
+    const binding = getLocalGameBinding()!;
+    const { reached, release } = holdMutation();
+    const pending = dispatchActionWithOutcome(pass, 0);
+    await reached.promise;
+    const later = await submitLocalMutation(binding, {
+      kind: "action", actor: 0, action: { type: "SetPhaseStops", data: { stops: [{ phase: "End", scope: "AllTurns" }] } },
+    });
+    if (later.kind !== "completed" || !later.after) throw new Error("Expected a real preference receipt");
+    // Recovery publishes the engine's current board: the later receipt's position.
+    await expect(attemptStateRehydrate(binding)).resolves.toMatchObject({ kind: "current" });
+    expect(useGameStore.getState().localPosition).toEqual(later.after);
+    return { pending, release };
+  }
+
+  it("resolves the earlier dispatch as superseded, not applied", async () => {
+    const { pending, release } = await publishLaterReceiptOnly("outcome-local-batched");
+    release.resolve();
+    await expect(pending).resolves.toEqual({ status: "superseded", cause: "stale-commit" });
   });
 });
 
