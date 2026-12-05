@@ -431,8 +431,19 @@ fn a_pre_field_mark_keeps_its_badge_and_claims_no_unbounded_life() {
 /// loses 1 life and you gain 1 life." Soul Warden: "Whenever another creature
 /// enters, you gain 1 life." The real Altar/Gravecrawler drive is shared by both.
 fn shared_altar_offer(payoff: &str, victim: Option<PlayerId>) -> (GameRunner, LoopCertificate) {
+    shared_altar_offer_in(two_headed_giant(), payoff, victim)
+}
+
+fn two_headed_giant() -> GameScenario {
+    GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 7)
+}
+
+fn shared_altar_offer_in(
+    scenario: GameScenario,
+    payoff: &str,
+    victim: Option<PlayerId>,
+) -> (GameRunner, LoopCertificate) {
     use engine::types::ability::TargetRef;
-    let scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 7);
     let (mut runner, altar, crawler) = altar_board_in(
         scenario,
         Some(payoff),
@@ -480,7 +491,11 @@ fn blood_artist_loop_counts_the_signed_change_to_the_shared_pool() {
     use engine::types::game_state::PersistedGameState;
     for victim in [P1, P2] {
         let (mut runner, certificate) = shared_altar_offer("Blood Artist", Some(victim));
-        assert!(certificate.unbounded.contains(&ResourceAxis::Life(P0)));
+        // CR 810.9a: P0's life total is the team's, which draining the teammate leaves unchanged.
+        assert_eq!(
+            certificate.unbounded.contains(&ResourceAxis::Life(P0)),
+            victim == P2
+        );
         assert_eq!(
             certificate.rising.contains(&ResourceAxis::Life(P0)),
             victim == P2
@@ -540,9 +555,9 @@ fn blood_artist_loop_counts_the_signed_change_to_the_shared_pool() {
 }
 
 /// CR 732.2a + CR 732.2c + CR 810.9a: actual accepted Warden marks fan out,
-/// survive checked restore, and clear when the finite collapse lands.
+/// survive checked restore, and clear when the step ends.
 #[test]
-fn accepted_shared_warden_mark_reads_unbounded_on_both_members_until_collapse() {
+fn accepted_shared_warden_mark_reads_unbounded_on_both_members_until_the_step_ends() {
     use engine::types::game_state::PersistedGameState;
     let (mut runner, certificate) = shared_altar_offer("Soul Warden", None);
     assert!(certificate.rising.contains(&ResourceAxis::Life(P0)));
@@ -558,6 +573,17 @@ fn accepted_shared_warden_mark_reads_unbounded_on_both_members_until_collapse() 
         WaitingFor::RespondToShortcut { .. }
     ));
     accept_every_responder(&mut runner);
+    // CR 732.2c + CR 810.9: the take performs the 3 repetitions, and each Gravecrawler's Soul
+    // Warden gain applies to the shared total.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert_eq!(
+        engine::game::players::team_life_total(runner.state(), P0),
+        before + 3
+    );
     assert!(runner
         .state()
         .unbounded_rising
@@ -579,13 +605,7 @@ fn accepted_shared_warden_mark_reads_unbounded_on_both_members_until_collapse() 
     );
     runner = GameRunner::from_state(restored);
     pass_to_boundary(&mut runner);
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::PayAmountChoice { player, .. } if player == P0)
-    );
     assert_eq!(runner.state().phase, Phase::BeginCombat);
-    runner
-        .act(GameAction::SubmitPayAmount { amount: 3 })
-        .unwrap();
     assert_eq!(
         engine::game::players::team_life_total(runner.state(), P0),
         before + 3
@@ -625,4 +645,32 @@ fn archived_four_player_game_projects_its_established_turn_and_life() {
             );
         }
     }
+}
+
+/// Blood Artist aimed at P2: the offer's published ceiling and team B's shared total at the offer.
+fn shared_drain_ceiling(scenario: GameScenario) -> (u32, i32) {
+    let (runner, _) = shared_altar_offer_in(scenario, "Blood Artist", Some(P2));
+    let WaitingFor::LoopShortcut { schema, .. } = &runner.state().waiting_for else {
+        unreachable!()
+    };
+    (
+        schema.deliverable_capacity,
+        engine::game::players::team_life_total(runner.state(), P2),
+    )
+}
+
+/// CR 810.4 + CR 810.9 + CR 810.8c: each repetition takes 1 from team B's shared total, 30 less
+/// the drive's one drain, so the 29th repetition ends the game. A repetition aimed at P1 instead
+/// moves only P0's own total.
+#[test]
+fn a_shared_drain_offers_one_repetition_per_life_of_the_drained_team() {
+    assert_eq!(shared_drain_ceiling(two_headed_giant()), (29, 29));
+}
+
+/// The same drain with team B starting at 7 + 6: 12 at the offer, so 12 repetitions.
+#[test]
+fn a_shared_drain_ceiling_follows_the_drained_teams_total() {
+    let mut scenario = two_headed_giant();
+    scenario.with_life(P2, 7).with_life(PlayerId(3), 6);
+    assert_eq!(shared_drain_ceiling(scenario), (12, 12));
 }

@@ -2004,12 +2004,13 @@ impl PeriodicDelta {
     /// leaving it: relieved where the observation is wholly that slot's loss, and otherwise
     /// charged the seat's reserved charge — an over-charge, and therefore a LOWER count.
     ///
-    /// # Why the proposer is excluded
+    /// # Why the proposer's side is excluded
     ///
     /// CR 800.4a: aiming a segment at the proposer bounds the cascade at the proposer's own
     /// crossing, which is the opposite of what a candidate ceiling wants. That rule is still
     /// enforced, in [`PeriodicDelta::elimination_cascade`], over whatever declaration it is
-    /// handed.
+    /// handed. CR 810.9a: a seat sharing the proposer's life total is excluded with it, since a
+    /// segment aimed there is charged to that total.
     ///
     /// The witness bounds the ceiling, and it can also become the suggestion that is declared
     /// and driven: `bounded_offer_tail` cuts it at the most repetitions the proposer survives
@@ -2135,9 +2136,10 @@ impl PeriodicDelta {
                 _ => None,
             })
             .unwrap_or_default();
+        let proposer_side = crate::game::topology::shared_life_members(state, proposer);
         let mut order: Vec<(i64, PlayerId)> = published_order
             .iter()
-            .filter(|seat| self.declarable_victims.contains(seat) && **seat != proposer)
+            .filter(|seat| self.declarable_victims.contains(seat) && !proposer_side.contains(seat))
             .filter_map(|seat| {
                 state
                     .players

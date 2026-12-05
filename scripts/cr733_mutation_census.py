@@ -197,8 +197,11 @@ MUT_METHODS = (
     "first_mut",
     "entry",
     "set",
+    "clone_from",
 )
-_MUT_METHOD_ALT = "|".join(MUT_METHODS)
+# Any `&mut self` accessor named `*_mut` (`pending_cast_mut()`, `as_mut()`) lends out the field.
+MUT_ACCESSOR = r"\w+_mut"
+_MUT_METHOD_ALT = "|".join(MUT_METHODS + (MUT_ACCESSOR,))
 
 # `let GameState { ... } = <expr>` destructure -- binds fields by move or `&mut`,
 # a write surface for every bound field. The opener may or may not close on the

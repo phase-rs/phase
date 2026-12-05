@@ -23,7 +23,9 @@ use crate::game::combat::{
     DamageTarget,
 };
 use crate::game::functioning_abilities::active_trigger_definitions;
-use crate::game::game_object::{AttachTarget, ExileSupplier, GameObject, LinkedAbilitySource};
+use crate::game::game_object::{
+    AttachTarget, ExileSupplier, GameObject, LinkedAbilitySource, PairedExileSupplier,
+};
 use crate::game::mana_sources::ManaSourceOption;
 use crate::game::period_batch::{
     apply_slice_observing, apply_slice_settling, BatchRefusal, Settles,
@@ -638,6 +640,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         current_combat_attacker_restriction_source,
         seat_order,
         format_config,
+        fixed_team_seed_remainder,
         eliminated_players,
         commander_damage,
         // CR 117.3d: reset by `priority::reset_priority` when the next cycle is reseeded.
@@ -850,6 +853,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         resolving_stack_entry,
         resolving_trigger_firing,
         resolving_spell_final_part,
+        resolving_stack_outcome,
         resolving_stack_object,
         resolving_stack_metadata,
         pending_resolution_completion,
@@ -965,7 +969,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_combat_phase_skips, combat_phase_skip_next_turn, scheduled_turn_controls,
         extra_phases, extra_phase_resume, next_extra_phase_id, last_added_phase_ids, turn_direction,
         current_combat_attacker_restriction, current_combat_attacker_restriction_source, seat_order,
-        format_config, eliminated_players, commander_damage, debug_mode, debug_permitted,
+        format_config, fixed_team_seed_remainder, eliminated_players, commander_damage, debug_mode,
+        debug_permitted,
         debug_infinite_mana, unbounded_resources, unbounded_rising, unbounded_loop_pile,
         unbounded_counter_targets, unimplemented_oracle_ids, pending_trigger_abandons, loop_detection, match_config,
         match_phase, match_score, match_forfeit_result, game_number, current_starting_player,
@@ -1007,7 +1012,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         deferred_step_trigger_resume, step_entry_resume, pending_team_draw_step,
         pending_draw_step_teams, pending_untap_declines, current_trigger_event, current_trigger_match_count,
         resolving_stack_entry, resolving_trigger_firing, resolving_spell_final_part,
-        resolving_stack_object, resolving_stack_metadata, pending_resolution_completion,
+        resolving_stack_outcome, resolving_stack_object, resolving_stack_metadata, pending_resolution_completion,
         announced_source_x,
         turn_up_paid_cost_source, resolution_source_relatch, current_trigger_events,
         last_discover_value, cost_payment_failed_flag, current_triggered_mana_override,
@@ -3564,7 +3569,8 @@ impl AdvanceOperands for ResolutionFrame {
             | Self::MutateMerge(_)
             | Self::CipherEncode(_)
             | Self::EntryAttackSeat(_)
-            | Self::PostReplacement(_) => {}
+            | Self::PostReplacement(_)
+            | Self::UnlessCompletion(_) => {}
         }
     }
 }
@@ -3790,6 +3796,15 @@ impl AdvanceOperands for LinkedAbilitySource {
                 continuous_effect_id,
             )),
         }
+    }
+}
+
+impl AdvanceOperands for PairedExileSupplier {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        // The slot names a trigger within the pair's own characteristic set, compared whole like
+        // `TriggerDefinitionRef`'s occurrence.
+        let Self { pair, slot: _ } = self;
+        pair.operands(f);
     }
 }
 
@@ -4094,6 +4109,7 @@ impl AdvanceOperands for SpellContext {
             target_damage_source: _,
             triggering_spell,
             source_ability_provenance: _,
+            linked_exile_reader,
             prior_player_choices: _,
             object_player_assignment: _,
             pending_choice_member,
@@ -4112,6 +4128,7 @@ impl AdvanceOperands for SpellContext {
         alt_cost_grant_source.operands(f);
         chain_root_targets.operands(f);
         triggering_spell.operands(f);
+        linked_exile_reader.operands(f);
         pending_choice_member.operands(f);
     }
 }
@@ -4141,6 +4158,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             reads_chosen_group: _,
             declares_return_result: _,
             reads_return_result: _,
+            linked_exile_role: _,
             source_id,
             cast_occurrence,
             cycling_occurrence,
@@ -6180,7 +6198,10 @@ impl AdvanceOperands for GameEvent {
             }
             | Self::PermanentPhasedIn { object_id }
             | Self::StackPushed { object_id }
-            | Self::StackResolved { object_id }
+            | Self::StackResolved {
+                object_id,
+                outcome: _,
+            }
             | Self::Milled {
                 player_id: _,
                 object_id,

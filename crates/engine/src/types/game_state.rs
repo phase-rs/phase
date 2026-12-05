@@ -16307,6 +16307,18 @@ fn visit_mana_ability_resume_events(
 }
 
 impl WaitingFor {
+    pub(crate) fn pending_unless_effect(&self) -> Option<&PendingUnlessEffect> {
+        match self {
+            Self::UnlessPayment { pending_effect, .. }
+            | Self::UnlessPaymentChooseCost { pending_effect, .. }
+            | Self::WardDiscardChoice { pending_effect, .. }
+            | Self::WardSacrificeChoice { pending_effect, .. }
+            | Self::UnlessBounceChoice { pending_effect, .. }
+            | Self::UnlessBlightChoice { pending_effect, .. } => Some(pending_effect),
+            _ => None,
+        }
+    }
+
     pub(crate) fn pending_unless_effect_mut(&mut self) -> Option<&mut PendingUnlessEffect> {
         match self {
             Self::UnlessPayment { pending_effect, .. }
@@ -42588,12 +42600,21 @@ impl GameState {
     pub fn take_active_per_player_zone_choice(
         &mut self,
     ) -> Result<Option<PendingPerPlayerZoneChoice>, ResolutionStackError> {
-        self.resolution_stack.take_active_per_player_zone_choice()
+        let Some(ResolutionFrame::PerPlayerZoneChoice(frame)) =
+            self.resolution_stack.last().cloned()
+        else {
+            return self.resolution_stack.take_active_per_player_zone_choice();
+        };
+        self.pop_active_frame_journaled(FrameKind::PerPlayerZoneChoice)?;
+        Ok(Some(frame))
     }
 
     /// Park a per-player zone-choice iteration.
     pub fn push_per_player_zone_choice(&mut self, pending: PendingPerPlayerZoneChoice) {
-        self.resolution_stack.push_per_player_zone_choice(pending);
+        self.resolve_and_apply_frame_transition(ResolvedFrameTransition::Push {
+            frame: ResolutionFrame::PerPlayerZoneChoice(pending),
+        })
+        .expect("a per-player zone-choice frame must push atomically");
     }
 
     /// Returns the per-category zone-choice owner only when it owns the stack top.

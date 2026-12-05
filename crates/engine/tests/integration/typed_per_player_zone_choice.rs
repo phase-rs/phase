@@ -863,7 +863,9 @@ fn legacy_accumulated_frame_keeps_only_subsequent_public_answers() {
     assert_eq!(state.tracked_object_sets[&set], [graves[0]]);
     assert_public_history(state, &[answer(P0, graves[0], Some("Grave of 0"))]);
     let mut save = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
-    assert_eq!(strip_history(&mut save), 2);
+    // The prompt and the frame, each also in the journal: the prompt transition that raised P1's
+    // prompt and the push that parked the cursor.
+    assert_eq!(strip_history(&mut save), 4);
     let mut state = serde_json::from_value::<PersistedGameState>(save)
         .unwrap()
         .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)

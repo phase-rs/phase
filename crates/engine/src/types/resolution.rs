@@ -8221,7 +8221,7 @@ impl ResolutionStateWire {
                     legacy.push_vote_ballot(frame);
                 }
                 if let Some(frame) = legacy_per_player_zone_choice.into_frame() {
-                    legacy.push_per_player_zone_choice(frame);
+                    legacy.resolution_stack.push_per_player_zone_choice(frame);
                 }
                 if let Some(frame) = legacy_per_category_zone_choice.into_frame() {
                     legacy.push_per_category_zone_choice(frame);
@@ -8246,9 +8246,9 @@ impl ResolutionStateWire {
                     } else {
                         // The historical writer retained no spell identity that
                         // could authorize this already-reported operation.
-                        legacy.waiting_for = WaitingFor::Priority {
+                        legacy.set_waiting_for(WaitingFor::Priority {
                             player: legacy.active_player,
-                        };
+                        });
                     }
                 }
                 let (tail_frames, next_draw_sequence_frame_id) =
@@ -8338,9 +8338,9 @@ impl ResolutionStateWire {
                         frames
                             .take_active_mutate_merge()
                             .map_err(|error| error.to_string())?;
-                        state.waiting_for = WaitingFor::Priority {
+                        state.set_waiting_for(WaitingFor::Priority {
                             player: state.active_player,
-                        };
+                        });
                     }
                 }
                 frames.upgrade_pre_scheduler_staged_owners(
@@ -9276,9 +9276,9 @@ fn project_frames_into_legacy_state(
             }
             ResolutionFrame::ChooseOneOf(pending) => projected.push_choose_one_of(pending.clone()),
             ResolutionFrame::VoteBallot(pending) => projected.push_vote_ballot(pending.clone()),
-            ResolutionFrame::PerPlayerZoneChoice(pending) => {
-                projected.push_per_player_zone_choice(pending.clone())
-            }
+            ResolutionFrame::PerPlayerZoneChoice(pending) => projected
+                .resolution_stack
+                .push_per_player_zone_choice(pending.clone()),
             ResolutionFrame::PerCategoryZoneChoice(frame) => {
                 projected.push_per_category_zone_choice(frame.pending.clone())
             }

@@ -4463,17 +4463,38 @@ impl DetachedUnlessReport {
         self.object_id
     }
 
-    fn payment_owner(state: &mut GameState) -> Option<(ObjectId, &mut Option<Box<Self>>)> {
-        let prompt = state.waiting_for.pending_unless_effect_mut()?;
+    /// CR 118.12a: the payment that owns this report, as its source and whether it already holds
+    /// one: the retained APNAP poll when there is one, else the payment prompt.
+    fn payment_owner(state: &GameState) -> Option<(ObjectId, bool)> {
+        let prompt = state.waiting_for.pending_unless_effect()?;
+        Some(
+            if let Some(poll) = &state.pending_player_scope_unless_punishment {
+                (poll.ability.source_id, poll.terminal_report.is_some())
+            } else if let Some(poll) = &state.pending_player_scope_unless_payment {
+                (
+                    poll.pending_effect.source_id,
+                    poll.pending_effect.terminal_report.is_some(),
+                )
+            } else {
+                (prompt.source_id, prompt.terminal_report.is_some())
+            },
+        )
+    }
+
+    /// Gives this report to [`Self::payment_owner`]'s payment.
+    fn hold(self: Box<Self>, state: &mut GameState) {
         if let Some(poll) = state.pending_player_scope_unless_punishment.as_mut() {
-            Some((poll.ability.source_id, &mut poll.terminal_report))
+            poll.terminal_report = Some(self);
         } else if let Some(poll) = state.pending_player_scope_unless_payment.as_mut() {
-            Some((
-                poll.pending_effect.source_id,
-                &mut poll.pending_effect.terminal_report,
-            ))
+            poll.pending_effect.terminal_report = Some(self);
         } else {
-            Some((prompt.source_id, &mut prompt.terminal_report))
+            // The prompt is journaled state, so its slot is filled through the prompt editor.
+            state.edit_waiting_for(|prompt| {
+                prompt
+                    .pending_unless_effect_mut()
+                    .expect("the payment prompt owns the report")
+                    .terminal_report = Some(self);
+            });
         }
     }
 
@@ -4494,13 +4515,11 @@ impl DetachedUnlessReport {
                 .expect("the resumed payment created a child above its captured boundary");
         } else if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
             self.publish(events);
-        } else if let Some((source_id, slot)) =
-            Self::payment_owner(state).filter(|(_, slot)| slot.is_none())
-        {
+        } else if let Some((source_id, false)) = Self::payment_owner(state) {
             // A second ordinary payment is the remaining instruction and owns
             // this same receipt through its own payer and cost selection.
             self.source_id = source_id;
-            *slot = Some(self);
+            self.hold(state);
         } else {
             // The unframed replacement or direct choice is the live child.
             state
@@ -4546,18 +4565,19 @@ impl TerminalStackReport {
         // CR 118.12a: this payment holds the instruction after the nonspell
         // carrier retires. In an APNAP poll the retained poll owns the work;
         // the per-seat prompts it generates are views of that work.
-        if let Some((source_id, slot)) =
+        if let Some((source_id, held)) =
             DetachedUnlessReport::payment_owner(state).filter(|_| !is_spell)
         {
             assert!(
-                slot.is_none(),
+                !held,
                 "the pending payment can receive its stack report only once"
             );
-            *slot = Some(Box::new(DetachedUnlessReport {
+            Box::new(DetachedUnlessReport {
                 object_id: self.object_id,
                 source_id,
                 chapter: self.chapter,
-            }));
+            })
+            .hold(state);
         } else {
             self.publish(StackResolutionOutcome::Resolved, events);
         }

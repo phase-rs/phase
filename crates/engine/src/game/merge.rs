@@ -1714,24 +1714,31 @@ pub(super) fn reconcile_mutate_choice(state: &mut GameState, events: &mut Vec<Ga
     };
     match mutate_choice_status(state, pending) {
         MutateChoiceStatus::Choose(player) => {
-            state.waiting_for = crate::types::game_state::WaitingFor::MutateMergeChoice {
+            let (merging_id, target_id) = (pending.merging_id, pending.target_id);
+            let moved = (pending.controller != player).then(|| {
+                crate::types::resolution::PendingMutateMerge {
+                    controller: player,
+                    ..pending.clone()
+                }
+            });
+            state.set_waiting_for(crate::types::game_state::WaitingFor::MutateMergeChoice {
                 player,
-                merging_id: pending.merging_id,
-                target_id: pending.target_id,
-            };
-            state
-                .active_mutate_merge_frame_mut()
-                .expect("active mutate choice")
-                .controller = player;
+                merging_id,
+                target_id,
+            });
+            if let Some(moved) = moved {
+                state
+                    .replace_active_mutate_merge_frame(moved)
+                    .expect("active mutate choice");
+            }
         }
         status => {
             let pending = state
                 .take_active_mutate_merge_frame()
                 .expect("active mutate choice")
                 .expect("active mutate choice");
-            state.waiting_for = crate::types::game_state::WaitingFor::Priority {
-                player: super::engine::living_priority_seat(state),
-            };
+            let player = super::engine::living_priority_seat(state);
+            state.set_waiting_for(crate::types::game_state::WaitingFor::Priority { player });
             if matches!(status, MutateChoiceStatus::EnterNormally) {
                 super::stack::finish_reverted_mutate_spell(state, pending, events);
             }

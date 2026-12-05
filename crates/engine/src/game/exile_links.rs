@@ -2612,7 +2612,15 @@ mod tests {
             4,
             Some(ExileSupplier::Paired(supplier))
         ));
-        assert!(state.linked_exile_lki[&source][0].snapshot.is_empty());
+        // CR 607.2a + CR 400.7: the predecessor's empty record holds no card still in exile, so
+        // the rewrite drops it; the card is kept only under its exact producer.
+        assert_eq!(
+            state.linked_exile_lki[&source]
+                .iter()
+                .map(|lki| (lki.departed, lki.snapshot.len()))
+                .collect::<Vec<_>>(),
+            [(4, 1)]
+        );
         let pile = crate::game::players::linked_exile_cards_for_supplier(&state, supplier);
         assert_eq!(pile.len(), 1);
         assert_eq!(pile[0].exiled_id, card);

@@ -294,6 +294,23 @@ class WriteSiteTests(unittest.TestCase):
             ],
         )
 
+    def test_accessor_borrows_and_clone_from(self) -> None:
+        # A `*_mut` accessor lends out the field and `clone_from` overwrites it; a read
+        # accessor writes nothing.
+        src = (
+            "fn f() {\n"
+            "    let effect = state.waiting_for.pending_unless_effect_mut();\n"
+            "    let route = state.route.as_mut();\n"
+            "    copy.resume.clone_from(&prior.resume);\n"
+            "    let pending = state.waiting_for.pending_cast_ref();\n"
+            "}\n"
+        )
+        sites, _e, _u = scan(src, fields=("waiting_for", "route", "resume"))
+        self.assertEqual(
+            patterns_of(sites, "write"),
+            ["mut_method:as_mut", "mut_method:clone_from", "mut_method:pending_unless_effect_mut"],
+        )
+
     def test_mut_borrow(self) -> None:
         sites, _e, _u = scan("fn f() { shuffle(&mut state.library); }", fields=("library",))
         self.assertEqual(patterns_of(sites, "write"), ["borrow"])
