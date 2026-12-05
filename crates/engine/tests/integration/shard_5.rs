@@ -534,6 +534,7 @@ mod world_at_war_first_of_turn_anchor;
 mod wrenn_and_six_up_to_one_optout;
 mod wrens_run_vanquisher_reveal_cost;
 mod x_announcement_target_constraints;
+mod x_in_mana_cost_filter;
 mod x_mana_sacrifice_residual;
 mod x_prevention_amount;
 mod x_tap_activation;
