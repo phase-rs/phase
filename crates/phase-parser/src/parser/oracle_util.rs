@@ -922,6 +922,7 @@ pub(crate) fn parse_count_expr_with_exclusion(
 pub(crate) struct CountSlot<'a> {
     /// The typed count.
     pub count: QuantityExpr,
+    pub quantity_target: Option<Box<TargetFilter>>,
     /// The span between the count head and its binder (or the clause end), case
     /// preserved. The verb consumes it whole with its own noun grammar
     /// ("cards", "life", "cards from their hand").
@@ -1043,6 +1044,7 @@ pub(crate) fn parse_count_slot<'a>(text: &'a str, ctx: &mut ParseContext) -> Opt
                     alt((tag("plus "), tag("minus "))).parse(i)
                 })?;
                 return Some(CountSlot {
+                    quantity_target: None,
                     count: offset,
                     noun: after_head[..noun.len()].trim_end(),
                     where_x: None,
@@ -1051,6 +1053,7 @@ pub(crate) fn parse_count_slot<'a>(text: &'a str, ctx: &mut ParseContext) -> Opt
         }
         let (count, noun) = apply_rounding_postmodifier(count, after_head.trim());
         return Some(CountSlot {
+            quantity_target: None,
             count,
             noun,
             where_x: None,
@@ -1062,8 +1065,16 @@ pub(crate) fn parse_count_slot<'a>(text: &'a str, ctx: &mut ParseContext) -> Opt
         .trim_end_matches(',')
         .trim_end();
     let quantity = after_head[quantity_start..].trim();
+    let mut quantity_target = None;
     let (count, where_x) = match binder {
-        CountBinder::EqualTo => (parse_equal_to_count(quantity, ctx)?, None),
+        CountBinder::EqualTo => {
+            if let Some((count, target)) = parse_named_power_count(quantity) {
+                quantity_target = Some(Box::new(target));
+                (count, None)
+            } else {
+                (parse_equal_to_count(quantity, ctx)?, None)
+            }
+        }
         // CR 107.3c: the where-X clause defines X. The where-X authority binds X
         // inside any composite ("X plus 1"); a bare X falls back to the cda
         // grammar, as the token where-X binder does ("the number of times …").
@@ -1115,10 +1126,20 @@ pub(crate) fn parse_count_slot<'a>(text: &'a str, ctx: &mut ParseContext) -> Opt
     };
     let (count, noun) = apply_rounding_postmodifier(count, noun);
     Some(CountSlot {
+        quantity_target,
         count,
         noun,
         where_x,
     })
+}
+
+#[inline(never)]
+fn parse_named_power_count(text: &str) -> Option<(QuantityExpr, TargetFilter)> {
+    let lower = text.trim_end_matches(['.', ',']).trim_end().to_lowercase();
+    let (qty, filter) = super::oracle_nom::bridge::nom_parse_lower(&lower, |input| {
+        all_consuming(super::oracle_nom::quantity::parse_target_power_quantity).parse(input)
+    })?;
+    Some((QuantityExpr::Ref { qty }, filter))
 }
 
 /// CR 614.1a: the count position's text without its trailing period and one

@@ -10508,6 +10508,29 @@ fn parse_oneshot_prevent_damage_tail(
     .parse(input)
 }
 
+fn parse_oneshot_source_subject(input: &str) -> OracleResult<'_, (&str, &str)> {
+    nom_primitives::split_once_on(input, "would deal")
+        .map(|(rest, (subject, tail))| (rest, (subject.trim(), tail)))
+}
+
+fn parse_oneshot_source_anaphor(input: &str) -> OracleResult<'_, &str> {
+    tag("that creature").parse(input)
+}
+
+#[inline(never)]
+pub(super) fn oneshot_source_is_object_anaphor(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let Ok((_, (subject, _))) =
+        preceded(tag("the next time "), parse_oneshot_source_subject).parse(lower.trim())
+    else {
+        return false;
+    };
+    nom_parse_lower(subject, |input| {
+        map(all_consuming(parse_oneshot_source_anaphor), |_| ()).parse(input)
+    })
+    .is_some()
+}
+
 /// CR 615.1a + CR 614.1a + CR 115.1 + CR 609.7a + CR 609.7b: Parse the
 /// Awe-Strike-class one-shot TARGET-SOURCE prevention —
 ///
@@ -10566,8 +10589,7 @@ fn parse_oneshot_target_source_prevent(norm_lower: &str, ctx: &ParseContext) -> 
 
     // Subject split: the head noun phrase before "would deal"; `post_would` is
     // the "[combat] damage [to X] this turn, <result>" remainder after it.
-    let (_, (subject, post_would)) = nom_primitives::split_once_on(body, "would deal").ok()?;
-    let subject = subject.trim();
+    let (_, (subject, post_would)) = parse_oneshot_source_subject(body).ok()?;
 
     // CR 115.1: declared-target subject — "target creature" / "another target
     // creature" / "other target creature" — or the non-trigger anaphor "that
@@ -10600,7 +10622,7 @@ fn parse_oneshot_target_source_prevent(norm_lower: &str, ctx: &ParseContext) -> 
         // must be revisited accordingly.
         preceded(
             map_opt(
-                cond(!ctx.in_trigger, tag("that creature")),
+                cond(!ctx.in_trigger, parse_oneshot_source_anaphor),
                 std::convert::identity,
             ),
             rest,

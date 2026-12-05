@@ -6047,50 +6047,60 @@ fn parse_died_creature_property_ref(input: &str) -> OracleResult<'_, QuantityRef
     Ok((rest, qty))
 }
 
-/// Parse target-creature power refs:
-///   - Saxon-genitive: "target creature's power" / "the target creature's power"
-///   - Of-form: "the power of target creature [you control|an opponent controls]?"
-///
-/// All variants resolve to the same `QuantityRef::Power { scope: crate::types::ability::ObjectScope::Target }`. CR 107.1.
-/// Longest-first ordering: the controller-qualified of-form variants must come
-/// before the bare of-form so `alt`'s short-circuit doesn't strand the
-/// "you control" / "an opponent controls" suffix as un-consumed remainder
-/// (which would cause `parse_quantity_ref`'s `rest.is_empty()` check to fail).
-/// Soul's Majesty, Predator's Rapport, and similar.
+/// Parse "the power of target <object>" or "target <object>'s power" as a
+/// reference to the target's power. Count clauses that can declare their own
+/// target use [`parse_target_power_quantity`] to retain the parsed filter.
+/// Parse a power reference to a targeted object, "the power of target creature
+/// you control" or "target creature's power", as `QuantityRef::Power { scope:
+/// Target }`. The target phrase goes through the shared `parse_target`, so any
+/// controller or property qualifier is consumed. Callers that must declare the
+/// target (Soul's Majesty, Wall of Reverence) use
+/// [`parse_target_power_quantity`], which also returns the filter.
+#[inline(never)]
 fn parse_target_power_ref(input: &str) -> OracleResult<'_, QuantityRef> {
-    alt((
-        value(
-            QuantityRef::Power {
-                scope: crate::types::ability::ObjectScope::Target,
-            },
-            tag("target creature's power"),
-        ),
-        value(
-            QuantityRef::Power {
-                scope: crate::types::ability::ObjectScope::Target,
-            },
-            tag("the target creature's power"),
-        ),
-        value(
-            QuantityRef::Power {
-                scope: crate::types::ability::ObjectScope::Target,
-            },
-            tag("the power of target creature you control"),
-        ),
-        value(
-            QuantityRef::Power {
-                scope: crate::types::ability::ObjectScope::Target,
-            },
-            tag("the power of target creature an opponent controls"),
-        ),
-        value(
-            QuantityRef::Power {
-                scope: crate::types::ability::ObjectScope::Target,
-            },
-            tag("the power of target creature"),
+    map(parse_target_power_quantity, |(quantity, _)| quantity).parse(input)
+}
+
+fn parse_named_power_target(input: &str) -> OracleResult<'_, TargetFilter> {
+    peek(super::target::parse_declared_target_prefix).parse(input)?;
+    let (filter, remainder) = crate::parser::oracle_target::parse_target(input);
+    if filter.is_context_ref() || filter.denotes_player_target() || filter == TargetFilter::Any {
+        return Err(oracle_err(input));
+    }
+    Ok((remainder, filter))
+}
+
+/// CR 115.1a + CR 115.1d: the object named inside a power quantity is a target.
+#[inline(never)]
+pub(crate) fn parse_target_power_quantity(
+    input: &str,
+) -> OracleResult<'_, (QuantityRef, TargetFilter)> {
+    let (rest, target) = alt((
+        preceded(tag("the power of "), parse_named_power_target),
+        preceded(
+            (
+                opt(tag("the ")),
+                peek(super::target::parse_declared_target_prefix),
+            ),
+            terminated(
+                nom::combinator::map_parser(
+                    take_until("'s power"),
+                    all_consuming(parse_named_power_target),
+                ),
+                tag("'s power"),
+            ),
         ),
     ))
-    .parse(input)
+    .parse(input)?;
+    Ok((
+        rest,
+        (
+            QuantityRef::Power {
+                scope: ObjectScope::Target,
+            },
+            target,
+        ),
+    ))
 }
 
 /// Parse "target player's life total" / "that player's life total".

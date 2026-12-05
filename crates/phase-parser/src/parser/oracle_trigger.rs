@@ -2656,14 +2656,38 @@ fn has_later_sentence_if(lower: &str) -> bool {
     })
 }
 
-/// True when a resolution-time optional cast names a player-chosen target that
+/// True when a resolution-time optional instruction names a player-chosen target that
 /// must be announced when the triggered ability is put on the stack (CR 603.3d).
 fn trigger_effect_requires_stack_time_targets(ability: &AbilityDefinition) -> bool {
-    matches!(ability.effect.as_ref(), Effect::CastFromZone { .. })
+    (matches!(ability.effect.as_ref(), Effect::CastFromZone { .. })
+        || quantity_target_payoff(ability))
         && ability
             .effect
             .target_filter()
             .is_some_and(|filter| !filter.is_context_ref())
+}
+
+fn quantity_target_payoff(ability: &AbilityDefinition) -> bool {
+    matches!(ability.effect.as_ref(), Effect::TargetOnly { .. })
+        && ability.sub_ability.as_deref().is_some_and(|child| {
+            child.target_reads == crate::types::ability::TargetReadOrigin::ParentAnnouncement
+                && matches!(
+                    child.effect.as_ref(),
+                    Effect::Draw { .. } | Effect::GainLife { .. }
+                )
+        })
+}
+
+/// CR 603.5: optionality governs the payoff after the required target is chosen.
+#[inline(never)]
+fn mark_trigger_execute_optional(ability: &mut AbilityDefinition) {
+    if quantity_target_payoff(ability) {
+        if let Some(child) = ability.sub_ability.as_deref_mut() {
+            child.optional = true;
+        }
+    } else {
+        ability.optional = true;
+    }
 }
 
 /// Lowering: assemble a `TriggerDefinition` from a `TriggerIr`.
@@ -2758,7 +2782,7 @@ fn lower_trigger_effect_chain_with_provenance(
     if modifiers.optional
         && !crate::parser::oracle_ir::ast::graveyard_permission_may_is_later_cast(&ability.effect)
     {
-        ability.optional = true;
+        mark_trigger_execute_optional(&mut ability);
     }
     // CR 118.12: a "they may pay ..." trigger head names the triggering player
     // as both chooser and payer — but that rebind lives ONLY in the
@@ -3495,6 +3519,8 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // may" is resolution-time optionality on the cast (`execute.optional`), not
     // permission to skip putting the triggered ability on the stack. Target
     // selection happens when the ability is put on the stack (CR 603.3d).
+    // A quantity-target head likewise announces its required target before the
+    // optional payoff.
     // CR 601.3: nor is it for a granted graveyard cast permission, whose "may"
     // is the later cast (as for the execute ability above).
     if def.optional

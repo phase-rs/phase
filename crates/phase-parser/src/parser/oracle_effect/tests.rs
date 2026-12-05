@@ -118049,3 +118049,66 @@ fn unrepresentable_enchanted_this_way_riders_stay_unimplemented() {
         "the rider after a non-battlefield move stays unimplemented: {root:?}"
     );
 }
+
+#[test]
+fn named_power_quantity_declares_its_object_target() {
+    let power = QuantityExpr::Ref {
+        qty: QuantityRef::Power {
+            scope: ObjectScope::Target,
+        },
+    };
+    for (text, phrase) in [
+        (
+            "Draw cards equal to the power of target creature you control.",
+            "target creature you control",
+        ),
+        (
+            "Draw cards equal to the power of target creature an opponent controls.",
+            "target creature an opponent controls",
+        ),
+        (
+            "Draw cards equal to the power of target creature.",
+            "target creature",
+        ),
+        (
+            "You gain life equal to target creature's power.",
+            "target creature",
+        ),
+    ] {
+        let head = super::parse_effect_chain(text, AbilityKind::Spell);
+        let (expected, remainder) = crate::parser::oracle_target::parse_target(phrase);
+        assert!(remainder.is_empty());
+        assert_eq!(
+            *head.effect,
+            Effect::TargetOnly { target: expected },
+            "{text}"
+        );
+        let child = head.sub_ability.expect("quantity consumer");
+        assert!(child.sub_ability.is_none());
+        match *child.effect {
+            Effect::Draw {
+                count,
+                target: TargetFilter::Controller,
+            }
+            | Effect::GainLife {
+                amount: count,
+                player: TargetFilter::Controller,
+            } => assert_eq!(count, power),
+            other => panic!("unexpected quantity consumer: {other:?}"),
+        }
+    }
+    let plain = super::parse_effect_chain("Draw two cards.", AbilityKind::Spell);
+    assert_eq!(
+        *plain.effect,
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value: 2 },
+            target: TargetFilter::Controller
+        }
+    );
+    assert!(plain.sub_ability.is_none());
+    assert!(super::parse_verb_count_slot(
+        "cards equal to the power of target creature you control unparsed suffix",
+        &mut ParseContext::default(),
+    )
+    .is_none());
+}

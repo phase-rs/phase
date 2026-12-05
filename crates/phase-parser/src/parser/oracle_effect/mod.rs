@@ -1808,6 +1808,7 @@ fn classify_population_walk_step(
         optional_targeting: _,
         entry_onset: _,
         history,
+        quantity_target,
         head_text: _,
     } = &clause.parsed;
     let clause_guarded = clause.condition.is_some()
@@ -1832,6 +1833,7 @@ fn classify_population_walk_step(
     // A clause carrying history records is rewritten bookkeeping, not a plain
     // producer: fail closed.
     let parsed_guarded = !history.is_empty()
+        || quantity_target.is_some()
         || distribute.is_some()
         || multi_target.is_some()
         || condition.is_some()
@@ -4124,6 +4126,7 @@ fn try_parse_whenever_this_turn_from<'a>(
                 )
             })
             .collect(),
+        quantity_target: None,
         head_text: Some(String::new()),
         optional_targeting: false,
         unlowered_guard: None,
@@ -4265,6 +4268,7 @@ fn build_reflexive_coin_flip_trigger(is_win: bool, inner: AbilityDefinition) -> 
 
     ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -4315,6 +4319,7 @@ fn build_when_next_delayed_trigger(
     });
     ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -4676,6 +4681,7 @@ fn try_parse_when_next_event(tp: TextPair) -> Option<ParsedEffectClause> {
 
     Some(ParsedEffectClause {
         history,
+        quantity_target: None,
         head_text: Some(tp.original[..tp.original.len() - effect_text.len()].to_string()),
         optional_targeting: false,
         unlowered_guard: None,
@@ -4802,6 +4808,7 @@ fn try_parse_when_next_generic_event(tp: TextPair) -> Option<ParsedEffectClause>
                 )
             })
             .collect(),
+        quantity_target: None,
         head_text: Some(String::new()),
         optional_targeting: false,
         unlowered_guard: None,
@@ -4922,6 +4929,7 @@ fn try_parse_reflexive_this_way_trigger(tp: TextPair) -> Option<ParsedEffectClau
                 )
             })
             .collect(),
+        quantity_target: None,
         head_text: Some(String::new()),
         optional_targeting: false,
         unlowered_guard: None,
@@ -5114,6 +5122,7 @@ fn try_parse_at_next_phase_delayed_trigger(
                 )
             })
             .collect(),
+        quantity_target: None,
         head_text: Some(String::new()),
         optional_targeting: false,
         unlowered_guard: None,
@@ -6094,6 +6103,7 @@ fn try_parse_conditional_damage_prevention_with_followup(text: &str) -> Option<P
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -7259,6 +7269,7 @@ fn try_parse_inline_delayed_trigger(
                 )
             })
             .collect(),
+        quantity_target: None,
         head_text: Some(String::new()),
         optional_targeting: false,
         unlowered_guard: None,
@@ -7613,6 +7624,7 @@ fn try_parse_damage_prevention_disabled(tp: TextPair) -> Option<ParsedEffectClau
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -7687,6 +7699,7 @@ fn try_parse_cant_enter_battlefield_from_restriction(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -7756,6 +7769,7 @@ fn try_parse_cast_only_from_zones_restriction(tp: TextPair<'_>) -> Option<Parsed
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -7824,6 +7838,7 @@ fn try_parse_temporary_spell_cost_modification(tp: TextPair<'_>) -> Option<Parse
     // control) so it functions exactly as if printed on the source.
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -7877,6 +7892,7 @@ fn try_parse_temporary_attack_only_neighbor(tp: TextPair<'_>) -> Option<ParsedEf
     };
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -7949,6 +7965,7 @@ fn try_parse_temporary_cant_become_tapped(tp: TextPair<'_>) -> Option<ParsedEffe
     };
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -8286,6 +8303,7 @@ fn parse_cant_cast_predicate(
     let clause = ParsedEffectClause {
         history,
         // The continuation owns its text and history, independently of this restriction.
+        quantity_target: None,
         head_text: Some(clause_text[..clause_text.len() - tail.len()].to_string()),
         optional_targeting: false,
         unlowered_guard: None,
@@ -8389,6 +8407,7 @@ fn try_parse_passive_cant_be_played_land_effect(tp: TextPair<'_>) -> Option<Pars
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -8480,6 +8499,7 @@ fn try_parse_passive_cant_be_cast_effect(tp: TextPair<'_>) -> Option<ParsedEffec
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -8606,6 +8626,7 @@ fn try_parse_cant_play_from_zone(tp: TextPair<'_>) -> Option<ParsedEffectClause>
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -8687,6 +8708,7 @@ fn try_parse_cant_activate_non_mana_abilities_effect(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -8737,6 +8759,7 @@ fn try_parse_during_that_turn_powerup_prohibition(tp: TextPair<'_>) -> Option<Pa
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -8810,6 +8833,7 @@ fn try_parse_that_player_cant_attack_prohibition(tp: TextPair<'_>) -> Option<Par
 
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            quantity_target: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -8900,6 +8924,7 @@ fn try_parse_that_player_cant_attack_prohibition(tp: TextPair<'_>) -> Option<Par
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -8962,6 +8987,7 @@ fn try_parse_you_cant_attack_targeted_player_prohibition(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         effect: Effect::AddRestriction {
             restriction: GameRestriction::ProhibitActivity {
@@ -9234,6 +9260,7 @@ fn try_parse_airbend_clause(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -9364,6 +9391,7 @@ fn try_parse_earthbend_clause(tp: TextPair<'_>, ctx: &ParseContext) -> Option<Pa
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11104,6 +11132,8 @@ fn ability_definition_from_clause(
         unlowered_guard: _,
         // CR 607.2a: carried — the finished-tree pass decides this return's binding.
         linked_exile_return,
+        // Quantity declarations are lowered with the enclosing chain.
+        quantity_target: _,
         // Parser bookkeeping the block-history guard has already read; nothing to lower.
         head_text: _,
         history,
@@ -11530,6 +11560,7 @@ fn try_parse_for_each_counter_kind_choice(tp: TextPair<'_>) -> Option<ParsedEffe
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11578,6 +11609,7 @@ fn try_parse_distinct_card_types_from_revealed(tp: TextPair<'_>) -> Option<Parse
     let categories = all_core_type_categories();
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11691,6 +11723,7 @@ fn try_parse_for_each_category_exile(tp: TextPair<'_>) -> Option<ParsedEffectCla
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11781,6 +11814,7 @@ fn try_parse_for_each_category_put_counter(tp: TextPair<'_>) -> Option<ParsedEff
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -13890,6 +13924,7 @@ fn try_parse_player_draws_and_gains_control(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -15336,6 +15371,7 @@ fn parse_effect_clause_fallback(
     if let Some((effect, onset)) = try_parse_perpetual_base_pt(tp) {
         return ParsedEffectClause {
             history: Vec::new(),
+            quantity_target: None,
             head_text: None,
             entry_onset: onset,
             ..parsed_clause(effect)
@@ -18002,6 +18038,7 @@ fn try_parse_mass_forced_block(tp: TextPair, ctx: &mut ParseContext) -> Option<P
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -18108,6 +18145,7 @@ impl ParsedRetainedTypeClause {
         let duration = duration_binding.duration();
         ParsedEffectClause {
             history: Vec::new(),
+            quantity_target: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -18466,10 +18504,14 @@ impl EqualToQtyVerb {
         match self {
             Self::Mill => NumericImperativeAst::Mill { count: qty },
             Self::Draw => NumericImperativeAst::Draw {
+                quantity_target: None,
                 count: qty,
                 up_to: false,
             },
-            Self::GainLife => NumericImperativeAst::GainLife { amount: qty },
+            Self::GainLife => NumericImperativeAst::GainLife {
+                amount: qty,
+                quantity_target: None,
+            },
             Self::LoseLife => NumericImperativeAst::LoseLife { amount: qty },
         }
     }
@@ -18487,7 +18529,7 @@ impl EqualToQtyVerb {
         subject: Option<&SubjectPhraseAst>,
         original_clause: &str,
     ) -> Effect {
-        let mut effect = imperative::lower_numeric_imperative_ast(self.into_numeric_ast(qty));
+        let mut effect = imperative::lower_numeric_imperative_effect(self.into_numeric_ast(qty));
         if let Some(subject) = subject {
             inject_subject_target(&mut effect, subject, original_clause);
         }
@@ -19151,7 +19193,7 @@ fn try_parse_owner_of_target_shuffle(
             if !matches!(ast, NumericImperativeAst::Draw { .. }) {
                 return None;
             }
-            let mut effect = imperative::lower_numeric_imperative_ast(ast);
+            let mut effect = imperative::lower_numeric_imperative_effect(ast);
             let Effect::Draw { target, .. } = &mut effect else {
                 return None;
             };
@@ -23395,6 +23437,7 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
     if let Some(effect) = parse_energy_gain_base(&numeric_base_lower, quantity.clone()) {
         return Some(ParsedEffectClause {
             history: Vec::new(),
+            quantity_target: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -23415,7 +23458,8 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
     // pump, scry, surveil, mill. Replace fixed counts with the for-each quantity, then
     // thread subject through for effects that carry a target.
     if let Some(ast) = imperative::parse_numeric_imperative_ast(numeric_base, &numeric_base_lower) {
-        let effect = imperative::lower_numeric_imperative_ast(ast.with_for_each_quantity(quantity));
+        let effect =
+            imperative::lower_numeric_imperative_effect(ast.with_for_each_quantity(quantity));
         let effect = thread_for_each_subject(effect, base_no_duration, ctx);
         let mut clause = parsed_for_each_quantity_effect(effect, duration, reference_target);
         // CR 115.6 + CR 601.2c: this producer threads the subject and lowers
@@ -23448,6 +23492,7 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
             let effect = thread_for_each_subject(effect, base_no_duration, ctx);
             return Some(ParsedEffectClause {
                 history: Vec::new(),
+                quantity_target: None,
                 head_text: None,
                 optional_targeting: false,
                 unlowered_guard: None,
@@ -23749,6 +23794,7 @@ fn parsed_for_each_quantity_effect(
             sub_ability.duration = duration;
             return ParsedEffectClause {
                 history: Vec::new(),
+                quantity_target: None,
                 head_text: None,
                 optional_targeting: false,
                 unlowered_guard: None,
@@ -23768,6 +23814,7 @@ fn parsed_for_each_quantity_effect(
 
     ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -23928,6 +23975,7 @@ fn try_parse_random_card_perpetual_gain_quoted_ability(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -24201,15 +24249,14 @@ fn kinds_census_controller_effect(
         | NumericImperativeAst::Scry { count }
         | NumericImperativeAst::Surveil { count }
         | NumericImperativeAst::Mill { count } => count,
-        NumericImperativeAst::GainLife { amount } | NumericImperativeAst::LoseLife { amount } => {
-            amount
-        }
+        NumericImperativeAst::GainLife { amount, .. }
+        | NumericImperativeAst::LoseLife { amount } => amount,
         NumericImperativeAst::Pump { .. } => return None,
     };
     if !matches!(base_amount, QuantityExpr::Fixed { value } if *value >= 1) {
         return None;
     }
-    let effect = imperative::lower_numeric_imperative_ast(ast.with_for_each_quantity(census));
+    let effect = imperative::lower_numeric_imperative_effect(ast.with_for_each_quantity(census));
     let effect = thread_for_each_subject(effect, base, ctx);
     census_recipient_is_controller(&effect).then_some(effect)
 }
@@ -25272,6 +25319,7 @@ fn try_parse_for_each_counter_kind_adjust_target(text: &str) -> Option<ParsedEff
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -26710,6 +26758,7 @@ fn try_parse_reanimate_self_and_target(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         sub_ability: Some(Box::new(sub_ability)),
         ..parsed_clause(primary)
@@ -26978,6 +27027,7 @@ fn try_split_targeted_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
             if sub_rem.trim().is_empty() && !matches!(sub_target, TargetFilter::Any) {
                 sub_clause = ParsedEffectClause {
                     history: Vec::new(),
+                    quantity_target: None,
                     head_text: None,
                     optional_targeting: false,
                     unlowered_guard: None,
@@ -27303,6 +27353,7 @@ fn try_split_targeted_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
         // CR 608.2c: the head owns only the text before " and "; the block-history
         // guard reads its clauses there (`instruction_drops_block_partner`).
         history: continuation_history,
+        quantity_target: None,
         head_text: Some(text[..text.len() - remainder.len()].to_lowercase()),
         optional_targeting: false,
         unlowered_guard: None,
@@ -27346,6 +27397,7 @@ fn try_parse_tap_goad_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -27723,6 +27775,7 @@ fn try_parse_compound_player_object_damage(
     // observe — see `resolve_all` in game/effects/deal_damage.rs.
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -27859,6 +27912,7 @@ fn try_parse_compound_object_player_damage(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -28001,6 +28055,7 @@ fn try_parse_radiance_color_fanout_damage_inner(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -28394,6 +28449,7 @@ fn try_parse_multi_target_damage_chain_inner(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -28528,6 +28584,7 @@ fn try_parse_multi_target_counter_chain(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -28997,6 +29054,7 @@ fn try_split_copy_cast_compound(text: &str, ctx: &mut ParseContext) -> Option<Pa
     let sub_ability = AbilityDefinition::new(AbilityKind::Spell, cast_effect);
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -29271,6 +29329,7 @@ fn try_split_damage_compound_with_damage_context(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -29536,6 +29595,7 @@ fn try_parse_compound_shuffle(text: &str, ctx: &mut ParseContext) -> Option<Pars
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -29898,6 +29958,7 @@ fn try_parse_shared_equal_to_quantity_compound(
     });
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         sub_ability: sub_ability.map(Box::new),
         ..parsed_clause(head.lower_conjunct(qty, subject.as_ref(), tp.original))
@@ -30178,6 +30239,7 @@ fn try_parse_compound_subject_each(
     }));
     let distributed = ParsedEffectClause {
         history,
+        quantity_target: None,
         head_text: Some(owner_text),
         optional_targeting: false,
         unlowered_guard: None,
@@ -30392,6 +30454,7 @@ fn bind_coordinated_player_set(
     match head {
         Some(target) => ParsedEffectClause {
             history: Vec::new(),
+            quantity_target: None,
             head_text: None,
             sub_ability: Some(Box::new(body)),
             ..parsed_clause(Effect::TargetOnly { target })
@@ -30400,6 +30463,7 @@ fn bind_coordinated_player_set(
             ctx.pending_player_scope = Some(set);
             ParsedEffectClause {
                 history: Vec::new(),
+                quantity_target: None,
                 head_text: None,
                 duration: body.duration,
                 sub_ability: body.sub_ability,
@@ -36236,6 +36300,7 @@ fn lower_subject_predicate_ast_body(
             onset,
         } => ParsedEffectClause {
             history: Vec::new(),
+            quantity_target: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -36258,6 +36323,7 @@ fn lower_subject_predicate_ast_body(
             onset,
         } => ParsedEffectClause {
             history: Vec::new(),
+            quantity_target: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -36279,6 +36345,7 @@ fn lower_subject_predicate_ast_body(
             sub_ability,
         } => ParsedEffectClause {
             history: Vec::new(),
+            quantity_target: None,
             head_text: None,
             optional_targeting: false,
             unlowered_guard: None,
@@ -36691,6 +36758,7 @@ fn lower_subject_predicate_ast_body(
                     inner.multi_target = clause.multi_target;
                     return ParsedEffectClause {
                         history: Vec::new(),
+                        quantity_target: None,
                         head_text: None,
                         optional_targeting: false,
                         unlowered_guard: None,
@@ -36932,6 +37000,7 @@ fn lower_subject_predicate_ast_body(
                     }
                     return ParsedEffectClause {
                         history: Vec::new(),
+                        quantity_target: None,
                         head_text: None,
                         optional_targeting: false,
                         unlowered_guard: None,
@@ -36962,6 +37031,7 @@ fn lower_subject_predicate_ast_body(
                     explore.sub_ability = clause.sub_ability;
                     return ParsedEffectClause {
                         history: Vec::new(),
+                        quantity_target: None,
                         head_text: None,
                         optional_targeting: false,
                         unlowered_guard: None,
@@ -36986,6 +37056,7 @@ fn lower_subject_predicate_ast_body(
                 if !matches!(affected, TargetFilter::SelfRef) {
                     return ParsedEffectClause {
                         history: Vec::new(),
+                        quantity_target: None,
                         head_text: None,
                         optional_targeting: false,
                         unlowered_guard: None,
@@ -38822,6 +38893,7 @@ fn wrap_target_subject_damage(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -54123,6 +54195,7 @@ fn parse_effect_chain_ir_body(
                         normalized_text,
                         ParsedEffectClause {
                             history: Vec::new(),
+                            quantity_target: None,
                             head_text: None,
                             // CR 611.2e: "It's an Aura enchantment …" is an "is"
                             // statement, so it applies simultaneously with the entry.
@@ -57983,6 +58056,7 @@ fn parse_effect_chain_ir_body(
                     normalized_text,
                     ParsedEffectClause {
                         history: Vec::new(),
+                        quantity_target: None,
                         head_text: None,
                         optional_targeting: false,
                         unlowered_guard: None,

@@ -1050,13 +1050,13 @@ fn parse_life_amount(
         &'a str,
         &mut ParseContext,
     ) -> Option<crate::parser::oracle_util::CountSlot<'a>>,
-) -> Option<QuantityExpr> {
+) -> Option<(QuantityExpr, Option<Box<TargetFilter>>)> {
     let body = crate::parser::oracle_util::normalize_count_slot_text(input);
     if let Ok((_, amount)) = all_consuming(parse_fixed_life_amount).parse(body) {
-        return Some(amount);
+        return Some((amount, None));
     }
     let slot = parse_count(input, ctx).filter(|slot| is_life_noun(slot.noun))?;
-    Some(slot.count)
+    Some((slot.count, slot.quantity_target))
 }
 
 type CountedInstruction<T> = (T, Option<QuantityExpr>);
@@ -1098,6 +1098,7 @@ pub(super) fn parse_draw_instruction<'a>(
         (
             NumericImperativeAst::Draw {
                 count: slot.count,
+                quantity_target: slot.quantity_target,
                 up_to,
             },
             slot.where_x,
@@ -1143,6 +1144,7 @@ pub(super) fn parse_delayed_player_instruction<'a>(
                     NumericImperativeAst::Draw {
                         count: QuantityExpr::Fixed { .. },
                         up_to: false,
+                        ..
                     }
                 )
             {
@@ -1203,7 +1205,12 @@ pub(super) fn parse_delayed_player_instruction<'a>(
         preceded(peek(verb("become", "becomes")), parse_become_monarch),
         map(
             preceded(verb("gain", "gains"), parse_fixed_life_amount),
-            |amount| numeric(NumericImperativeAst::GainLife { amount }),
+            |amount| {
+                numeric(NumericImperativeAst::GainLife {
+                    amount,
+                    quantity_target: None,
+                })
+            },
         ),
         map(
             preceded(verb("lose", "loses"), parse_fixed_life_amount),
@@ -1507,22 +1514,14 @@ fn parse_numeric_imperative_ast_with_bare_card_source(
     }
 
     if let Some(after_gain) = parse_life_verb_remainder(text, lower, "gain", "gains") {
-        // CR 119.3 + CR 102.1: "gain N life for each player" — the life gained is
-        // the number of players (the per-each amount is 1). Benediction of Moons.
-        // Probed before the count position, whose for-each binder reads the
-        // player filter as an object count.
-        if let Some(amount) = parse_gain_life_per_player(&after_gain.to_ascii_lowercase()) {
-            return Some(NumericImperativeAst::GainLife { amount });
-        }
-        let amount = parse_life_amount(after_gain, ctx, super::parse_verb_count_slot)?;
-        return Some(NumericImperativeAst::GainLife { amount });
+        return parse_gain_life_numeric(after_gain, ctx);
     }
 
     if let Some(after_lose) = parse_life_verb_remainder(text, lower, "lose", "loses") {
         if let Some(expr) = try_parse_half_life_amount(&after_lose.to_ascii_lowercase()) {
             return Some(NumericImperativeAst::LoseLife { amount: expr });
         }
-        let amount = parse_life_amount(after_lose, ctx, super::parse_count_slot)?;
+        let (amount, _) = parse_life_amount(after_lose, ctx, super::parse_count_slot)?;
         return Some(NumericImperativeAst::LoseLife { amount });
     }
 
@@ -1766,7 +1765,30 @@ fn parse_loyalty_symbol_effect(lower: &str) -> Option<ImperativeFamilyAst> {
     }
 }
 
-pub(super) fn lower_numeric_imperative_ast(ast: NumericImperativeAst) -> Effect {
+#[inline(never)]
+fn parse_gain_life_numeric(
+    after_gain: &str,
+    ctx: &mut ParseContext,
+) -> Option<NumericImperativeAst> {
+    // CR 119.3 + CR 102.1: "gain N life for each player" — the life gained is
+    // the number of players (the per-each amount is 1). Benediction of Moons.
+    // Probed before the count position, whose for-each binder reads the
+    // player filter as an object count.
+    if let Some(amount) = parse_gain_life_per_player(&after_gain.to_ascii_lowercase()) {
+        return Some(NumericImperativeAst::GainLife {
+            amount,
+            quantity_target: None,
+        });
+    }
+    let (amount, quantity_target) =
+        parse_life_amount(after_gain, ctx, super::parse_verb_count_slot)?;
+    Some(NumericImperativeAst::GainLife {
+        amount,
+        quantity_target,
+    })
+}
+
+pub(super) fn lower_numeric_imperative_effect(ast: NumericImperativeAst) -> Effect {
     match ast {
         // CR 121.1: Default `target: TargetFilter::Controller` — the imperative
         // path doesn't see the subject, which is later threaded via
@@ -1776,7 +1798,7 @@ pub(super) fn lower_numeric_imperative_ast(ast: NumericImperativeAst) -> Effect 
         // `count: QuantityExpr::UpTo { max }` wrapper. Plain `up_to: false`
         // leaves the count expression unchanged; `up_to: true` wraps it so
         // the resolver peels it back at runtime.
-        NumericImperativeAst::Draw { count, up_to } => Effect::Draw {
+        NumericImperativeAst::Draw { count, up_to, .. } => Effect::Draw {
             count: if up_to {
                 QuantityExpr::up_to(count)
             } else {
@@ -1784,7 +1806,7 @@ pub(super) fn lower_numeric_imperative_ast(ast: NumericImperativeAst) -> Effect 
             },
             target: TargetFilter::Controller,
         },
-        NumericImperativeAst::GainLife { amount } => Effect::GainLife {
+        NumericImperativeAst::GainLife { amount, .. } => Effect::GainLife {
             amount,
             player: TargetFilter::Controller,
         },
@@ -10865,7 +10887,7 @@ fn try_parse_gain_this_cards_other_abilities(text: &str) -> Option<Effect> {
 
 pub(super) fn lower_imperative_ast(ast: ImperativeAst) -> Effect {
     match ast {
-        ImperativeAst::Numeric(ast) => lower_numeric_imperative_ast(ast),
+        ImperativeAst::Numeric(ast) => lower_numeric_imperative_effect(ast),
         ImperativeAst::Targeted(ast) => lower_targeted_action_ast(ast),
         ImperativeAst::SearchCreation(ast) => lower_search_and_creation_ast(ast),
         ImperativeAst::HandReveal(ast) => lower_hand_reveal_ast(ast),
@@ -13065,6 +13087,7 @@ pub(super) fn with_shuffle_sub_ability(mut effect: Effect) -> ParsedEffectClause
     }
     ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -19241,8 +19264,27 @@ pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEff
     clause
 }
 
+#[inline(never)]
+fn lower_numeric_imperative_ast(mut ast: NumericImperativeAst) -> ParsedEffectClause {
+    let quantity_target = match &mut ast {
+        NumericImperativeAst::Draw {
+            quantity_target, ..
+        }
+        | NumericImperativeAst::GainLife {
+            quantity_target, ..
+        } => quantity_target.take(),
+        _ => None,
+    };
+    let mut clause = parsed_clause(lower_numeric_imperative_effect(ast));
+    clause.quantity_target = quantity_target;
+    clause
+}
+
 fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClause {
     match ast {
+        ImperativeFamilyAst::Structured(ImperativeAst::Numeric(ast)) => {
+            lower_numeric_imperative_ast(ast)
+        }
         // CR 601.2c + CR 608.2b + CR 707.10: announce the targets in one slot,
         // then copy each remaining legal target. The child binds to that slot.
         ImperativeFamilyAst::Structured(ImperativeAst::Utility(UtilityImperativeAst::Copy {
@@ -23045,7 +23087,7 @@ mod tests {
 
         let text = "draw twice x cards, where x is the number of creatures you control";
         match parse_numeric_imperative_ast(text, text) {
-            Some(NumericImperativeAst::Draw { count, up_to }) => {
+            Some(NumericImperativeAst::Draw { count, up_to, .. }) => {
                 assert_eq!(
                     count,
                     QuantityExpr::Multiply {
@@ -24509,7 +24551,7 @@ mod tests {
         let lower = text.to_lowercase();
         let result = parse_numeric_imperative_ast(text, &lower);
         match result {
-            Some(NumericImperativeAst::GainLife { amount }) => {
+            Some(NumericImperativeAst::GainLife { amount, .. }) => {
                 assert!(
                     matches!(
                         amount,
@@ -24539,7 +24581,7 @@ mod tests {
         let lower = text.to_lowercase();
         let result = parse_numeric_imperative_ast(text, &lower);
         match result {
-            Some(NumericImperativeAst::Draw { count, up_to }) => {
+            Some(NumericImperativeAst::Draw { count, up_to, .. }) => {
                 assert!(!up_to, "fixed-anaphor draw count is not 'up to'");
                 // The "its toughness" anaphor binds to the source/granted creature
                 // at parse time (Source) or remaps later (Anaphoric) — the
@@ -26158,7 +26200,7 @@ mod tests {
         let result = parse_numeric_imperative_ast(text, &lower);
         assert!(result.is_some(), "Should parse 'gain life equal to'");
         match result.unwrap() {
-            NumericImperativeAst::GainLife { amount } => {
+            NumericImperativeAst::GainLife { amount, .. } => {
                 // CR 608.2k: bare anaphoric "its power" parses to the parse-time
                 // marker `Anaphoric`; the parser remaps it to a concrete scope
                 // where context allows, else it survives to runtime (resolving
@@ -26189,7 +26231,7 @@ mod tests {
             "Should parse stripped third-person gain-life predicates"
         );
         match result.unwrap() {
-            NumericImperativeAst::GainLife { amount } => assert!(
+            NumericImperativeAst::GainLife { amount, .. } => assert!(
                 matches!(
                     amount,
                     QuantityExpr::Ref {
@@ -33226,7 +33268,7 @@ mod tests {
         let ast = parse_numeric_imperative_ast(text, &lower)
             .expect("Kaya's Wrath lifegain clause must parse");
         match ast {
-            NumericImperativeAst::GainLife { amount } => match amount {
+            NumericImperativeAst::GainLife { amount, .. } => match amount {
                 QuantityExpr::Ref {
                     qty: QuantityRef::FilteredTrackedSetSize { filter, .. },
                 } => {

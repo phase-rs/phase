@@ -441,13 +441,46 @@ fn dazzling_reflection_target_power_gain_and_that_creature_prevent() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let b1 = scenario.add_creature(P1, "B1", 5, 5).id();
+    let b2 = scenario.add_creature(P1, "B2", 2, 2).id();
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Dazzling Reflection", true, DAZZLING_REFLECTION)
         .id();
 
     let mut runner = scenario.build();
     let p0_before = runner.life(P0);
-    let _outcome = runner.cast(spell).target_objects(&[b1]).resolve();
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id: runner.state().objects[&spell].card_id,
+            targets: vec![],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("cast Dazzling Reflection");
+    let WaitingFor::TargetSelection { target_slots, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected Dazzling Reflection's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(target_slots.len(), 1);
+    assert!(!target_slots[0].optional);
+    let legal = &target_slots[0].legal_targets;
+    assert_eq!(legal.len(), 2);
+    assert!(legal.contains(&TargetRef::Object(b1)));
+    assert!(legal.contains(&TargetRef::Object(b2)));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(b1)),
+        })
+        .expect("commit Dazzling Reflection's shared target");
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 
     // The first instruction gains life equal to b1's power.
     assert_eq!(

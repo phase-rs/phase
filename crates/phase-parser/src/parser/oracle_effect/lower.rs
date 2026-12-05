@@ -11487,6 +11487,7 @@ pub(super) fn try_parse_distribute_damage(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11578,6 +11579,7 @@ pub(super) fn try_parse_distribute_counters(lower: &str, text: &str) -> Option<P
     let counter_name = counter_type.as_str().into_owned();
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11643,6 +11645,7 @@ pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectCla
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11773,6 +11776,7 @@ pub(super) fn try_parse_bidirectional_prevent(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
