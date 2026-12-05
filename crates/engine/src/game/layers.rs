@@ -41,8 +41,9 @@ use crate::types::ability::{
     AttackedYouScope, BasicLandType, CardTypeSetSource, CastingPermission, ChosenSubtypeKind,
     CommanderOwnership, ContinuousModification, CopiableValues, DefinitionOrigin, Designation,
     Duration, Effect, FilterGrammarNode, FilterProp, ManaContribution, ManaProduction,
-    PlayerFilter, PlayerScope, QuantityExpr, QuantityRef, StaticCondition, StaticDefinition,
-    TargetFilter, TriggerGrantProducerKey, TriggerProducerOrigin, TypedFilter,
+    PlayerFilter, PlayerScope, QuantityExpr, QuantityRef, SharedQuality, StaticCondition,
+    StaticDefinition, TargetFilter, TriggerGrantProducerKey, TriggerProducerOrigin, TypeFilter,
+    TypedFilter,
 };
 use crate::types::ability_visit::{
     each_granter_symbol, granter_symbols_mut, names_unbound_granter, own_fields_name_granter,
@@ -347,9 +348,7 @@ fn apply_changeling_keyword_fixup(state: &mut GameState, ids: impl IntoIterator<
         let needs_fixup = state.objects.get(&id).is_some_and(|obj| {
             // CR 205.3d + CR 205.3m: The derived types must still own the creature set.
             obj.has_keyword(&Keyword::Changeling)
-                && obj.card_types.core_types.iter().any(|core_type| {
-                    core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature)
-                })
+                && core_types_own_subtype_set(&obj.card_types.core_types, SubtypeSet::Creature)
                 && !obj.static_definitions.iter_all().any(|def| {
                     def.characteristic_defining
                         && def
@@ -376,7 +375,12 @@ fn apply_changeling_keyword_fixup(state: &mut GameState, ids: impl IntoIterator<
 /// token-copy "stamp at creation" path so both the layered and baked
 /// applications of `SetCardTypes` drop the same uncorrelated subtypes.
 pub(crate) fn subtype_matches_core_types(subtype: &str, core_types: &[CoreType]) -> bool {
-    let set = subtype_set_of(subtype);
+    core_types_own_subtype_set(core_types, subtype_set_of(subtype))
+}
+
+/// CR 205.3d: Whether an object with these card types can have subtypes from
+/// `set` - i.e. whether one of its card types correlates with that set.
+fn core_types_own_subtype_set(core_types: &[CoreType], set: SubtypeSet) -> bool {
     core_types
         .iter()
         .any(|core_type| core_type_subtype_set(*core_type) == Some(set))
@@ -11559,7 +11563,6 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, _state: &G
             | ContinuousModification::RemoveSubtype { .. }
             | ContinuousModification::AddSupertype { .. }
             | ContinuousModification::RemoveSupertype { .. }
-            | ContinuousModification::AddAllCreatureTypes
             | ContinuousModification::AddAllBasicLandTypes
             | ContinuousModification::AddAllLandTypes
             | ContinuousModification::AddChosenSubtype { .. }
@@ -11568,6 +11571,16 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, _state: &G
     );
 
     if b_changes_types && filter_references_type(&a.affected_filter) {
+        return true;
+    }
+
+    // CR 613.8a + CR 205.3m: a grant of every creature type changes only
+    // creature subtypes, so it changes what another effect applies to only when
+    // that effect's filter tests a subtype. "Enchanted artifact is a creature"
+    // (Ensoul Artifact) doesn't depend on it and keeps its timestamp order.
+    if matches!(b.modification, ContinuousModification::AddAllCreatureTypes)
+        && filter_references_subtype(&a.affected_filter)
+    {
         return true;
     }
 
@@ -11622,6 +11635,61 @@ fn filter_references_type(filter: &TargetFilter) -> bool {
         }
         TargetFilter::Not { filter } => filter_references_type(filter),
         _ => false,
+    }
+}
+
+/// CR 613.8a: Whether a `TargetFilter` tests an object's subtypes (used for
+/// dependency ordering against subtype-only changes). An opaque `Other`
+/// property counts, so a filter the engine can't read keeps the dependency.
+fn filter_references_subtype(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(TypedFilter {
+            type_filters,
+            properties,
+            ..
+        }) => {
+            type_filters.iter().any(type_filter_references_subtype)
+                || properties.iter().any(|property| {
+                    matches!(
+                        property,
+                        FilterProp::IsChosenCreatureType
+                            | FilterProp::MostPrevalentCreatureTypeIn { .. }
+                            | FilterProp::SharesCreatureTypeWithCommander
+                            | FilterProp::SharesQuality {
+                                quality: SharedQuality::CreatureType,
+                                ..
+                            }
+                            | FilterProp::Other { .. }
+                    )
+                })
+        }
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+            filters.iter().any(filter_references_subtype)
+        }
+        TargetFilter::Not { filter } => filter_references_subtype(filter),
+        _ => false,
+    }
+}
+
+/// CR 205.3: Whether a type filter names a subtype, directly or nested.
+fn type_filter_references_subtype(type_filter: &TypeFilter) -> bool {
+    match type_filter {
+        TypeFilter::Subtype(_) => true,
+        TypeFilter::Non(inner) => type_filter_references_subtype(inner),
+        TypeFilter::AnyOf(inner) => inner.iter().any(type_filter_references_subtype),
+        TypeFilter::Creature
+        | TypeFilter::Land
+        | TypeFilter::Artifact
+        | TypeFilter::Enchantment
+        | TypeFilter::Instant
+        | TypeFilter::Sorcery
+        | TypeFilter::Planeswalker
+        | TypeFilter::Battle
+        | TypeFilter::Kindred
+        | TypeFilter::Scheme
+        | TypeFilter::Permanent
+        | TypeFilter::Card
+        | TypeFilter::Any => false,
     }
 }
 
@@ -14057,10 +14125,16 @@ pub(crate) fn apply_type_or_color_modification(
         ContinuousModification::RemoveSupertype { supertype } => {
             obj.card_types.supertypes.retain(|s| s != supertype);
         }
+        // CR 205.3d: An object can't gain a subtype that doesn't correspond to
+        // one of its types. Layers recompute from the printed characteristics,
+        // so a grant bound to an object that is no longer a creature or kindred
+        // adds nothing.
         ContinuousModification::AddAllCreatureTypes => {
-            for subtype in all_creature_types {
-                if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                    obj.card_types.subtypes.push(subtype.clone());
+            if core_types_own_subtype_set(&obj.card_types.core_types, SubtypeSet::Creature) {
+                for subtype in all_creature_types {
+                    if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
+                        obj.card_types.subtypes.push(subtype.clone());
+                    }
                 }
             }
         }
@@ -30339,6 +30413,65 @@ mod tests {
         );
         assert!(depends_on(&reader, &writer, &state));
         assert!(!depends_on(&writer, &reader, &state));
+    }
+
+    /// CR 613.8a + CR 205.3m: a grant of every creature type changes only
+    /// creature subtypes, so only an effect whose filter tests a subtype depends
+    /// on it. "Enchanted artifact is a creature" (Ensoul Artifact) does not.
+    #[test]
+    fn every_creature_type_grant_is_depended_on_only_by_subtype_filters() {
+        let state = setup();
+        let grant = entry(
+            ObjectId(902),
+            None,
+            Some(9),
+            0,
+            9,
+            ContinuousModification::AddAllCreatureTypes,
+        );
+        let reader = |filter: TargetFilter| {
+            let mut effect = entry(
+                ObjectId(901),
+                Some(0),
+                None,
+                0,
+                8,
+                ContinuousModification::AddType {
+                    core_type: CoreType::Creature,
+                },
+            );
+            effect.affected_filter = filter;
+            effect
+        };
+        for (filter, depends) in [
+            (
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact)),
+                false,
+            ),
+            (TargetFilter::Typed(TypedFilter::creature()), false),
+            (
+                TargetFilter::Typed(TypedFilter::creature().subtype("Merfolk".to_string())),
+                true,
+            ),
+            (
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Non(Box::new(
+                    TypeFilter::Subtype("Human".to_string()),
+                )))),
+                true,
+            ),
+            (
+                TargetFilter::Typed(
+                    TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType]),
+                ),
+                true,
+            ),
+        ] {
+            assert_eq!(
+                depends_on(&reader(filter.clone()), &grant, &state),
+                depends,
+                "{filter:?}"
+            );
+        }
     }
 
     /// CR 613.8b: the kernel picks the oldest independent effect, a provider before its dependent, and the oldest member of a loop unless an edge leaves the loop.

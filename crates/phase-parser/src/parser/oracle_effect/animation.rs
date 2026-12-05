@@ -21,6 +21,7 @@ use crate::parser::oracle_ir::context::ParseContext;
 use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::types::ability::{ContinuousModification, PtValue, QuantityExpr, QuantityRef};
 use crate::types::card_type::{noncreature_subtype_set, CoreType, Supertype};
+#[cfg(test)]
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaColor;
 
@@ -35,10 +36,7 @@ pub(crate) fn parse_animation_spec(text: &str, _ctx: &mut ParseContext) -> Optio
         return None;
     }
 
-    let mut spec = AnimationSpec {
-        all_creature_types: animation_grants_all_creature_types(&lower),
-        ..AnimationSpec::default()
-    };
+    let mut spec = AnimationSpec::default();
     let mut rest = text.trim().trim_end_matches('.');
 
     // Check for ability-loss suffixes using pre-lowered text
@@ -112,10 +110,10 @@ pub(crate) fn parse_animation_spec(text: &str, _ctx: &mut ParseContext) -> Optio
         }
     }
 
-    if let Some((descriptor, power, toughness, keywords)) = split_animation_base_pt_clause(rest) {
+    if let Some((descriptor, power, toughness, grants)) = split_animation_base_pt_clause(rest) {
         spec.power = Some(power);
         spec.toughness = Some(toughness);
-        spec.keywords.extend(keywords);
+        spec.grants.extend(grants);
         rest = descriptor;
     }
 
@@ -130,8 +128,8 @@ pub(crate) fn parse_animation_spec(text: &str, _ctx: &mut ParseContext) -> Optio
         }
     }
 
-    let (descriptor, keywords) = split_animation_keyword_clause(rest);
-    spec.keywords.extend(keywords);
+    let (descriptor, grants) = split_animation_keyword_clause(rest);
+    spec.grants.extend(grants);
     rest = descriptor;
 
     if let Some((colors, after_colors)) = parse_animation_color_prefix(rest) {
@@ -158,11 +156,10 @@ pub(crate) fn parse_animation_spec(text: &str, _ctx: &mut ParseContext) -> Optio
         && spec.dynamic_power.is_none()
         && spec.dynamic_toughness.is_none()
         && spec.colors.is_none()
-        && spec.keywords.is_empty()
+        && spec.grants.is_empty()
         && spec.types.is_empty()
         && spec.supertypes.is_empty()
         && !spec.remove_all_abilities
-        && !spec.all_creature_types
     {
         None
     } else {
@@ -232,14 +229,9 @@ pub(crate) fn animation_modifications(
             supertype: *supertype,
         });
     }
-    for keyword in &spec.keywords {
-        modifications.push(ContinuousModification::AddKeyword {
-            keyword: keyword.clone(),
-        });
-    }
-    if spec.all_creature_types {
-        modifications.push(ContinuousModification::AddAllCreatureTypes);
-    }
+    let (type_grants, ability_grants): (Vec<_>, Vec<_>) =
+        spec.grants.iter().partition(|grant| grant.is_type_change());
+    modifications.extend(ability_grants.into_iter().map(AnimationGrant::modification));
     for type_name in &spec.types {
         if let Ok(core_type) = CoreType::from_str(type_name) {
             modifications.push(ContinuousModification::AddType { core_type });
@@ -249,6 +241,11 @@ pub(crate) fn animation_modifications(
             });
         }
     }
+    // CR 205.3d: an object can't gain a subtype that doesn't correspond to one
+    // of its types, so a creature-type grant follows the `AddType Creature` it
+    // needs. One effect's modifications share a timestamp (CR 613.7a) and the
+    // layer system applies them in written order.
+    modifications.extend(type_grants.into_iter().map(AnimationGrant::modification));
 
     modifications
 }
@@ -434,15 +431,17 @@ fn parse_cost_x_become_pt_prefix(text: &str) -> Option<&str> {
 /// CR 613.1d/f/g: animation clauses can simultaneously change types, grant
 /// keyword abilities, and set base P/T. Keep those written components together
 /// so later lowering emits Layer 4, Layer 6, and Layer 7 modifications.
-fn split_animation_base_pt_clause(text: &str) -> Option<(&str, i32, i32, Vec<Keyword>)> {
+fn split_animation_base_pt_clause(text: &str) -> Option<(&str, i32, i32, Vec<AnimationGrant>)> {
     let lower = text.to_lowercase();
-    let (_, (descriptor_lower, power, toughness, keywords)) =
+    let (_, (descriptor_lower, power, toughness, grants)) =
         parse_animation_base_pt_clause(&lower).ok()?;
     let descriptor = text[..descriptor_lower.len()].trim_end_matches(',').trim();
-    Some((descriptor, power, toughness, keywords))
+    Some((descriptor, power, toughness, grants))
 }
 
-fn parse_animation_base_pt_clause(input: &str) -> OracleResult<'_, (&str, i32, i32, Vec<Keyword>)> {
+fn parse_animation_base_pt_clause(
+    input: &str,
+) -> OracleResult<'_, (&str, i32, i32, Vec<AnimationGrant>)> {
     let (rest, descriptor) = take_until(" with base power and toughness ").parse(input)?;
     let (rest, _) = tag(" with base power and toughness ").parse(rest)?;
     let (rest, (power, toughness)) = nom_primitives::parse_pt_value.parse(rest)?;
@@ -450,10 +449,10 @@ fn parse_animation_base_pt_clause(input: &str) -> OracleResult<'_, (&str, i32, i
         (PtValue::Fixed(power), PtValue::Fixed(toughness)) => (power, toughness),
         _ => return Err(oracle_err(rest)),
     };
-    let (rest, keywords) = opt(parse_base_pt_trailing_keywords).parse(rest)?;
+    let (rest, grants) = opt(parse_base_pt_trailing_grants).parse(rest)?;
     Ok((
         rest,
-        (descriptor, power, toughness, keywords.unwrap_or_default()),
+        (descriptor, power, toughness, grants.unwrap_or_default()),
     ))
 }
 
@@ -470,14 +469,14 @@ fn parse_base_pt_trailing_keyword_intro(input: &str) -> OracleResult<'_, ()> {
     Ok((rest, ()))
 }
 
-fn parse_base_pt_trailing_keywords(input: &str) -> OracleResult<'_, Vec<Keyword>> {
+fn parse_base_pt_trailing_grants(input: &str) -> OracleResult<'_, Vec<AnimationGrant>> {
     let (rest, _) = parse_base_pt_trailing_keyword_intro(input)?;
     let (rest, raw_clause) = take_till(|c| c == '"' || c == '.').parse(rest)?;
-    let keywords = split_token_keyword_list(raw_clause.trim())
+    let grants = split_token_keyword_list(raw_clause.trim())
         .into_iter()
-        .filter_map(map_animation_keyword)
+        .filter_map(classify_animation_grant)
         .collect();
-    Ok((rest, keywords))
+    Ok((rest, grants))
 }
 
 fn parse_dynamic_pt_clause(input: &str) -> OracleResult<'_, (&str, QuantityExpr)> {
@@ -960,35 +959,21 @@ fn parse_animation_type_parts(text: &str, infer_creature: bool) -> (Vec<Supertyp
     (supertypes, types)
 }
 
-/// Animation keyword mapper: identical to `map_token_keyword` except that
-/// "all creature types" is not a keyword — it is the layer-4 type grant
-/// recorded on `AnimationSpec::all_creature_types` (CR 205.3 + CR 613.1d).
-fn map_animation_keyword(text: &str) -> Option<Keyword> {
+/// Classify one member of an animation grant list: "all creature types" is
+/// the layer-4 type grant (CR 205.3m + CR 613.1d), and any other member must be
+/// a keyword (CR 613.1f). Every animation grant list ("with …", "with base
+/// power and toughness N/N and has …", "and it gains …", "base power and
+/// toughness become N/N and gain …") splits its members and classifies each
+/// one here, so no list position can drop the type grant or read it as the
+/// Changeling keyword.
+pub(crate) fn classify_animation_grant(text: &str) -> Option<AnimationGrant> {
     if is_all_creature_types_phrase(text) {
-        return None;
+        return Some(AnimationGrant::AllCreatureTypes);
     }
-    map_token_keyword(text)
+    map_token_keyword(text).map(AnimationGrant::Keyword)
 }
 
-/// CR 205.3 + CR 613.1d: whether an animation clause grants "all creature
-/// types" ("with all creature types", "has/gains all creature types"). The
-/// leading verb distinguishes it from "loses all creature types".
-fn animation_grants_all_creature_types(lower: &str) -> bool {
-    nom_primitives::scan_at_word_boundaries(lower, |i| {
-        let (i, _) = alt((
-            tag("with "),
-            tag("has "),
-            tag("have "),
-            tag("gains "),
-            tag("gain "),
-        ))
-        .parse(i)?;
-        tag("all creature types").parse(i)
-    })
-    .is_some()
-}
-
-fn split_animation_keyword_clause(text: &str) -> (&str, Vec<Keyword>) {
+fn split_animation_keyword_clause(text: &str) -> (&str, Vec<AnimationGrant>) {
     const NEEDLE: &str = " with ";
     let lower = text.to_lowercase();
     let Some((before, _)) = split_around(&lower, NEEDLE) else {
@@ -1017,11 +1002,11 @@ fn split_animation_keyword_clause(text: &str) -> (&str, Vec<Keyword>) {
     // "indestructible that's still a planeswalker") and is dropped by
     // `map_token_keyword`.
     let keyword_text = strip_still_a_type_rider(keyword_text);
-    let keywords = split_token_keyword_list(keyword_text)
+    let grants = split_token_keyword_list(keyword_text)
         .into_iter()
-        .filter_map(map_animation_keyword)
+        .filter_map(classify_animation_grant)
         .collect();
-    (prefix, keywords)
+    (prefix, grants)
 }
 
 /// Cut a trailing "that's/that is/it's/they're still a[n] <type>" rider off a
@@ -1123,13 +1108,10 @@ pub(crate) fn split_animation_conjunct_clause(text: &str) -> Option<(&str, &str)
 /// * the tail yields no tokens at all;
 /// * any token fails to map, which would leave a partial grant behind.
 ///
-/// Reuses the same `split_token_keyword_list` + `map_token_keyword` pair that
-/// [`split_animation_keyword_clause`] uses for the `" with "` tail — the two
-/// clause shapes are grammatical siblings and must not drift apart.
-pub(crate) fn parse_animation_conjunct_keywords(
-    tail: &str,
-) -> Option<Vec<crate::types::ability::ContinuousModification>> {
-    use crate::types::ability::ContinuousModification;
+/// Reuses the same `split_token_keyword_list` + [`classify_animation_grant`]
+/// pair that [`split_animation_keyword_clause`] uses for the `" with "` tail —
+/// the two clause shapes are grammatical siblings and must not drift apart.
+pub(crate) fn parse_animation_conjunct_keywords(tail: &str) -> Option<Vec<ContinuousModification>> {
     if peek(tag::<_, _, OracleError<'_>>("\"")).parse(tail).is_ok() {
         return None;
     }
@@ -1142,19 +1124,10 @@ pub(crate) fn parse_animation_conjunct_keywords(
     if tokens.is_empty() {
         return None;
     }
-    // CR 205.3 + CR 613.1d: "all creature types" is a layer-4 type grant, not a
-    // keyword; every other fragment must map to a keyword.
+    // Every fragment must classify, or the whole tail declines.
     tokens
         .iter()
-        .copied()
-        .map(|token| {
-            if is_all_creature_types_phrase(token) {
-                Some(ContinuousModification::AddAllCreatureTypes)
-            } else {
-                map_animation_keyword(token)
-                    .map(|keyword| ContinuousModification::AddKeyword { keyword })
-            }
-        })
+        .map(|token| classify_animation_grant(token).map(|grant| grant.modification()))
         .collect()
 }
 
@@ -1326,11 +1299,11 @@ mod test_den_bugbear {
             "a 0/0 Elemental creature with vigilance and haste that's still a land",
         );
         assert!(
-            keywords.contains(&Keyword::Vigilance),
+            keywords.contains(&AnimationGrant::Keyword(Keyword::Vigilance)),
             "expected Vigilance, got {keywords:?}"
         );
         assert!(
-            keywords.contains(&Keyword::Haste),
+            keywords.contains(&AnimationGrant::Keyword(Keyword::Haste)),
             "expected Haste (must not be dropped by the rider), got {keywords:?}"
         );
     }
@@ -1678,8 +1651,12 @@ mod test_den_bugbear {
             vec!["Creature".to_string(), "Dragon".to_string()]
         );
         assert_eq!(
-            spec.keywords,
-            vec![Keyword::Flying, Keyword::Indestructible, Keyword::Haste]
+            spec.grants,
+            vec![
+                AnimationGrant::Keyword(Keyword::Flying),
+                AnimationGrant::Keyword(Keyword::Indestructible),
+                AnimationGrant::Keyword(Keyword::Haste),
+            ]
         );
 
         let mods = animation_modifications(&spec);
@@ -1960,10 +1937,11 @@ mod test_den_bugbear {
         .expect("Cactus Preserve animation phrase must parse");
 
         assert!(
-            // allow-raw-authority: test asserts the parser-output AnimationSpec.keywords vec; no GameState/live object exists at parse time
-            spec.keywords.contains(&Keyword::Reach),
+            // allow-raw-authority: test asserts the parser-output AnimationSpec.grants vec; no GameState/live object exists at parse time
+            spec.grants
+                .contains(&AnimationGrant::Keyword(Keyword::Reach)),
             "must include Reach keyword, got: {:?}",
-            spec.keywords
+            spec.grants
         );
         assert!(
             spec.types.iter().any(|t| t == "Creature"),
@@ -2008,8 +1986,10 @@ mod test_den_bugbear {
         assert_eq!((spec.power, spec.toughness), (None, None));
         assert!(spec.types.contains(&"Creature".into()));
         assert!(spec.types.contains(&"Citizen".into()));
-        // allow-raw-authority: parser-output keyword vector, with no live GameState
-        assert!(spec.keywords.contains(&Keyword::Haste));
+        // allow-raw-authority: parser-output grant vector, with no live GameState
+        assert!(spec
+            .grants
+            .contains(&AnimationGrant::Keyword(Keyword::Haste)));
 
         // Robustness inputs, not invented Oracle: an explicit empty/broken
         // binder must not be reinterpreted as announced mana X.
@@ -2160,24 +2140,101 @@ mod test_all_creature_types_grant {
     use super::*;
     use crate::types::ability::ContinuousModification;
 
-    /// CR 205.3 + CR 613.1d: "with all creature types" (Mutavault) is a layer-4
-    /// type grant on the animation spec, never the Changeling keyword.
-    #[test]
-    fn animation_with_all_creature_types_is_type_grant() {
-        let mut ctx = ParseContext::default();
-        let spec = parse_animation_spec("a 2/2 creature with all creature types", &mut ctx)
-            .expect("animation spec");
-        assert!(spec.all_creature_types);
-        assert!(spec.keywords.is_empty(), "{:?}", spec.keywords);
-        let mods = animation_modifications(&spec);
-        assert!(mods.contains(&ContinuousModification::AddAllCreatureTypes));
+    fn spec(text: &str) -> AnimationSpec {
+        parse_animation_spec(text, &mut ParseContext::default()).expect("animation spec")
     }
 
-    /// "loses all creature types" is a removal, not a grant.
+    /// CR 205.3m + CR 613.1d: the member classifier is the one place an
+    /// animation grant list decides between the layer-4 type grant and a
+    /// layer-6 keyword. "loses all creature types" is a removal, never a grant
+    /// member, and no member maps to the Changeling keyword.
     #[test]
-    fn lose_all_creature_types_is_not_a_grant() {
-        assert!(!animation_grants_all_creature_types(
-            "becomes a 3/3 and loses all creature types"
-        ));
+    fn grant_member_classifier_separates_type_grant_from_keywords() {
+        assert_eq!(
+            classify_animation_grant("all creature types"),
+            Some(AnimationGrant::AllCreatureTypes)
+        );
+        assert_eq!(
+            classify_animation_grant("vigilance"),
+            Some(AnimationGrant::Keyword(Keyword::Vigilance))
+        );
+        assert_eq!(classify_animation_grant("loses all creature types"), None);
+        assert_eq!(
+            classify_animation_grant("changeling"),
+            Some(AnimationGrant::Keyword(Keyword::Changeling)),
+            "the printed keyword still maps"
+        );
+    }
+
+    /// Every list position lowers the same way: the grant follows the
+    /// `AddType Creature` it needs (CR 205.3d), and Changeling never appears.
+    #[test]
+    fn every_animation_list_position_lowers_the_type_grant() {
+        for (text, keyword) in [
+            // Mutavault: the sole member.
+            ("a 2/2 creature with all creature types", None),
+            // Faceless Haven / Soulstone Sanctuary: the last member after a keyword.
+            (
+                "a 4/3 creature with vigilance and all creature types",
+                Some(Keyword::Vigilance),
+            ),
+            // The first member before a keyword.
+            (
+                "a 3/3 creature with all creature types and flying",
+                Some(Keyword::Flying),
+            ),
+            // The trailing list after a base power and toughness clause.
+            (
+                "a creature with base power and toughness 4/4 and has all creature types",
+                None,
+            ),
+        ] {
+            let spec = spec(text);
+            assert!(
+                spec.grants.contains(&AnimationGrant::AllCreatureTypes),
+                "{text}: {:?}",
+                spec.grants
+            );
+            let mods = animation_modifications(&spec);
+            let creature = mods
+                .iter()
+                .position(|m| {
+                    *m == ContinuousModification::AddType {
+                        core_type: CoreType::Creature,
+                    }
+                })
+                .unwrap_or_else(|| panic!("{text}: no AddType Creature in {mods:?}"));
+            let grant = mods
+                .iter()
+                .position(|m| *m == ContinuousModification::AddAllCreatureTypes)
+                .unwrap_or_else(|| panic!("{text}: no type grant in {mods:?}"));
+            assert!(creature < grant, "{text}: {mods:?}");
+            assert!(
+                !mods.contains(&ContinuousModification::AddKeyword {
+                    keyword: Keyword::Changeling
+                }),
+                "{text}: {mods:?}"
+            );
+            if let Some(keyword) = keyword {
+                assert!(
+                    mods.contains(&ContinuousModification::AddKeyword { keyword }),
+                    "{text}: {mods:?}"
+                );
+            }
+        }
+    }
+
+    /// The "and it gains …" conjunct tail classifies with the same helper.
+    #[test]
+    fn conjunct_tail_classifies_the_type_grant() {
+        assert_eq!(
+            parse_animation_conjunct_keywords("vigilance and all creature types"),
+            Some(vec![
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Vigilance
+                },
+                ContinuousModification::AddAllCreatureTypes,
+            ])
+        );
     }
 }

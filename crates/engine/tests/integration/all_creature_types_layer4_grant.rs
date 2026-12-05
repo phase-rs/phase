@@ -1,44 +1,339 @@
-//! "with all creature types" / "gains all creature types" is a layer-4 type
-//! change (CR 205.3 + CR 613.1d), not a granted Changeling keyword (layer 6).
-//! A lord whose first application is in layer 6 (Lord of Atlantis: +1/+1 and
-//! islandwalk) fixes its affected set there (CR 613.6), so the type must already
-//! be in place — and the animated land must never carry the keyword.
+//! "with all creature types" / "gain(s) all creature types" is a layer-4 type
+//! change (CR 205.3m + CR 613.1d), not a granted Changeling keyword (layer 6).
+//!
+//! * A lord whose first application is in layer 6 (Lord of Atlantis: +1/+1 and
+//!   islandwalk) fixes its affected set there (CR 613.6), so the types must
+//!   already be in place when it does, and the animated object never carries
+//!   the keyword (Mutavault and Faceless Haven rulings).
+//! * Removing abilities in layer 6 (Dress Down) leaves a layer-4 type grant in
+//!   place.
+//! * A type grant needs a card type that owns creature types (CR 205.3d).
+//! * Losing all creature types after a printed Changeling CDA leaves the
+//!   object with none, while it keeps the Changeling ability (CR 613.3).
+//!
+//! Every card is loaded from the generated card data, so each test also runs
+//! the parse the game uses.
 
-use engine::game::scenario::{GameScenario, P0};
+use engine::database::CardDatabase;
+use engine::game::layers::evaluate_layers;
+use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::card_type::CoreType;
+use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::ManaColor;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
 
-const MUTAVAULT: &str = "{T}: Add {C}.\n{1}: This land becomes a 2/2 creature with all creature types until end of turn. It's still a land.";
-const LORD_OF_ATLANTIS: &str = "Other Merfolk get +1/+1 and have islandwalk.";
+use crate::support::shared_card_db;
 
+fn db() -> &'static CardDatabase {
+    shared_card_db().expect("these tests load real cards from the integration card data")
+}
+
+fn mana(colors: &[ManaType], snow: bool) -> Vec<ManaUnit> {
+    colors
+        .iter()
+        .map(|color| ManaUnit::new(*color, ObjectId(0), snow, vec![]))
+        .collect()
+}
+
+/// CR 205.3m: the game's creature types, as game setup installs them, then
+/// the layers recomputed with them.
+fn build(scenario: GameScenario) -> GameRunner {
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db().creature_type_vocabulary().to_vec();
+    evaluate_layers(runner.state_mut());
+    runner
+}
+
+fn has_subtype(runner: &GameRunner, id: ObjectId, subtype: &str) -> bool {
+    runner.state().objects[&id]
+        .card_types
+        .subtypes
+        .iter()
+        .any(|s| s == subtype)
+}
+
+fn pt(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
+    let object = &runner.state().objects[&id];
+    (object.power, object.toughness)
+}
+
+fn has_keyword(runner: &GameRunner, id: ObjectId, keyword: &Keyword) -> bool {
+    runner.state().objects[&id].has_keyword(keyword)
+}
+
+/// Every "with … all creature types" land animation, wherever the phrase sits
+/// in the grant list, puts the land in an earlier Lord of Atlantis's set.
 #[test]
-fn animated_mutavault_is_in_an_earlier_lords_set_without_changeling_keyword() {
+fn land_animations_join_an_earlier_lords_set_without_changeling() {
+    let islandwalk = Keyword::Landwalk("Island".to_string());
+    for (land, mana_paid, snow, animated_pt, vigilance) in [
+        ("Mutavault", 1, false, (Some(3), Some(3)), false),
+        ("Faceless Haven", 3, true, (Some(5), Some(4)), true),
+        ("Soulstone Sanctuary", 4, false, (Some(4), Some(4)), true),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        // The lord's static ability has the earlier timestamp.
+        scenario.add_real_card(P0, "Lord of Atlantis", Zone::Battlefield, db());
+        let id = scenario.add_real_card(P0, land, Zone::Battlefield, db());
+        scenario.with_mana_pool(P0, mana(&vec![ManaType::Colorless; mana_paid], snow));
+        let mut runner = build(scenario);
+        assert!(!has_subtype(&runner, id, "Merfolk"), "{land}: premise");
+
+        runner.activate(id, 1).resolve();
+        runner.advance_until_stack_empty();
+
+        assert!(
+            runner.state().objects[&id]
+                .card_types
+                .core_types
+                .contains(&CoreType::Creature),
+            "{land}: animated"
+        );
+        assert!(
+            has_subtype(&runner, id, "Merfolk"),
+            "{land}: every creature type"
+        );
+        assert!(
+            has_subtype(&runner, id, "Goblin"),
+            "{land}: every creature type"
+        );
+        // CR 613.6: in the lord's set from layer 6, so +1/+1 in layer 7c.
+        assert_eq!(pt(&runner, id), animated_pt, "{land}: lord's +1/+1");
+        assert!(
+            has_keyword(&runner, id, &islandwalk),
+            "{land}: lord's islandwalk"
+        );
+        assert_eq!(
+            has_keyword(&runner, id, &Keyword::Vigilance),
+            vigilance,
+            "{land}: the keyword member of the same list"
+        );
+        assert!(
+            !has_keyword(&runner, id, &Keyword::Changeling),
+            "{land}: all creature types, but not the changeling ability"
+        );
+    }
+}
+
+/// Volatile Claws ("creatures you control get +2/+0 and gain all creature
+/// types"): the resolving spell's type grant puts a Merfolk in an earlier
+/// Goblin King's set.
+#[test]
+fn resolving_type_grant_joins_an_earlier_lords_set() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    {
-        let mut lord =
-            scenario.add_creature_from_oracle(P0, "Lord of Atlantis", 2, 2, LORD_OF_ATLANTIS);
-        lord.with_subtypes(vec!["Merfolk"]);
-    }
-    let vault = scenario
-        .add_land_from_oracle(P0, "Mutavault", MUTAVAULT)
-        .id();
-    scenario.add_basic_land(P0, ManaColor::Green);
-    let mut runner = scenario.build();
-    runner.state_mut().all_creature_types = vec!["Goblin".to_string(), "Merfolk".to_string()];
+    scenario.add_real_card(P0, "Goblin King", Zone::Battlefield, db());
+    let merfolk =
+        scenario.add_real_card(P0, "Merfolk of the Pearl Trident", Zone::Battlefield, db());
+    let claws = scenario.add_real_card(P0, "Volatile Claws", Zone::Hand, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Red, ManaType::Red, ManaType::Red], false),
+    );
+    let mut runner = build(scenario);
+    assert_eq!(pt(&runner, merfolk), (Some(1), Some(1)), "premise");
 
-    runner.activate(vault, 1).resolve();
+    runner.cast(claws).resolve();
     runner.advance_until_stack_empty();
 
-    let obj = &runner.state().objects[&vault];
-    assert!(obj.card_types.subtypes.iter().any(|s| s == "Merfolk"));
-    // CR 613.6: in the lord's set, so 2/2 + 1/+1.
-    assert_eq!((obj.power, obj.toughness), (Some(3), Some(3)));
+    assert!(has_subtype(&runner, merfolk, "Goblin"));
+    // 1/1 + 2/+0 (Claws) + 1/+1 (Goblin King).
+    assert_eq!(pt(&runner, merfolk), (Some(4), Some(2)));
+    assert!(has_keyword(
+        &runner,
+        merfolk,
+        &Keyword::Landwalk("Mountain".to_string())
+    ));
+    assert!(!has_keyword(&runner, merfolk, &Keyword::Changeling));
+}
+
+/// Dress Down ("Creatures lose all abilities") after a type grant leaves the
+/// creature types in place, for the resolving-spell grant (Volatile Claws) and
+/// the activated land animation (Mutavault). Coat of Arms (an artifact, so
+/// it keeps its ability) counts the creature types the creatures share.
+#[test]
+fn ability_removal_after_a_type_grant_keeps_the_types() {
+    // Resolving spell grant.
+    {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Coat of Arms", Zone::Battlefield, db());
+        let piker = scenario.add_real_card(P0, "Goblin Piker", Zone::Battlefield, db());
+        let merfolk =
+            scenario.add_real_card(P0, "Merfolk of the Pearl Trident", Zone::Battlefield, db());
+        let claws = scenario.add_real_card(P0, "Volatile Claws", Zone::Hand, db());
+        let dress_down = scenario.add_real_card(P0, "Dress Down", Zone::Hand, db());
+        scenario.add_real_card(P0, "Island", Zone::Library, db());
+        scenario.with_mana_pool(
+            P0,
+            mana(
+                &[
+                    ManaType::Red,
+                    ManaType::Red,
+                    ManaType::Red,
+                    ManaType::Blue,
+                    ManaType::Blue,
+                ],
+                false,
+            ),
+        );
+        let mut runner = build(scenario);
+        assert_eq!(
+            pt(&runner, piker),
+            (Some(2), Some(1)),
+            "premise: no shared type"
+        );
+
+        runner.cast(claws).resolve();
+        runner.advance_until_stack_empty();
+        // +2/+0 (Claws) + 1/+1 (Coat of Arms: one other creature shares a type).
+        assert_eq!(pt(&runner, piker), (Some(5), Some(2)));
+        assert_eq!(pt(&runner, merfolk), (Some(4), Some(2)));
+
+        runner.cast(dress_down).resolve();
+        runner.advance_until_stack_empty();
+        assert!(has_subtype(&runner, piker, "Merfolk"));
+        assert!(has_subtype(&runner, merfolk, "Goblin"));
+        assert_eq!(pt(&runner, piker), (Some(5), Some(2)));
+        assert_eq!(pt(&runner, merfolk), (Some(4), Some(2)));
+    }
+    // Activated land animation.
+    {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Coat of Arms", Zone::Battlefield, db());
+        let piker = scenario.add_real_card(P0, "Goblin Piker", Zone::Battlefield, db());
+        let vault = scenario.add_real_card(P0, "Mutavault", Zone::Battlefield, db());
+        let dress_down = scenario.add_real_card(P0, "Dress Down", Zone::Hand, db());
+        scenario.add_real_card(P0, "Island", Zone::Library, db());
+        scenario.with_mana_pool(
+            P0,
+            mana(
+                &[ManaType::Colorless, ManaType::Blue, ManaType::Blue],
+                false,
+            ),
+        );
+        let mut runner = build(scenario);
+
+        runner.activate(vault, 1).resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(pt(&runner, vault), (Some(3), Some(3)));
+        assert_eq!(pt(&runner, piker), (Some(3), Some(2)));
+
+        runner.cast(dress_down).resolve();
+        runner.advance_until_stack_empty();
+        assert!(has_subtype(&runner, vault, "Goblin"));
+        assert_eq!(pt(&runner, vault), (Some(3), Some(3)));
+        assert_eq!(pt(&runner, piker), (Some(3), Some(2)));
+    }
+}
+
+/// Wings of Velis Vel: "has base power and toughness 4/4, gains all creature
+/// types, and gains flying". The interior type-grant conjunct survives beside
+/// the trailing keyword conjunct.
+#[test]
+fn interior_type_grant_conjunct_survives_a_trailing_keyword_grant() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let lord = scenario.add_real_card(P0, "Lord of Atlantis", Zone::Battlefield, db());
+    let wings = scenario.add_real_card(P0, "Wings of Velis Vel", Zone::Hand, db());
+    scenario.with_mana_pool(P0, mana(&[ManaType::Blue, ManaType::Blue], false));
+    let mut runner = build(scenario);
+    assert!(!has_subtype(&runner, lord, "Goblin"), "premise");
+
+    runner.cast(wings).target_object(lord).resolve();
+    runner.advance_until_stack_empty();
+
+    assert_eq!(pt(&runner, lord), (Some(4), Some(4)));
+    assert!(has_keyword(&runner, lord, &Keyword::Flying));
+    assert!(has_subtype(&runner, lord, "Goblin"));
+    assert!(!has_keyword(&runner, lord, &Keyword::Changeling));
+}
+
+/// Amoeboid Changeling's "Target creature loses all creature types until end
+/// of turn" on Universal Automaton (printed Changeling): the CDA applies first
+/// in layer 4 (CR 613.3), the loss after it, so the Automaton has no creature
+/// types but keeps the Changeling ability, and regains its types when the
+/// effect ends.
+#[test]
+fn losing_all_creature_types_overrides_a_printed_changeling_until_it_ends() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::End);
+    let amoeboid = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db());
+    let automaton = scenario.add_real_card(P0, "Universal Automaton", Zone::Battlefield, db());
+    let mut runner = build(scenario);
     assert!(
-        obj.has_keyword(&Keyword::Landwalk("Island".to_string())),
-        "lord's islandwalk must reach the animated land"
+        has_subtype(&runner, automaton, "Goblin"),
+        "premise: Changeling CDA"
     );
-    // Mutavault ruling: it has all creature types but not the changeling ability.
-    assert!(!obj.has_keyword(&Keyword::Changeling));
+
+    runner
+        .activate(amoeboid, 1)
+        .target_object(automaton)
+        .resolve();
+    runner.advance_until_stack_empty();
+
+    assert!(has_keyword(&runner, automaton, &Keyword::Changeling));
+    assert!(
+        runner.state().objects[&automaton]
+            .card_types
+            .subtypes
+            .is_empty(),
+        "{:?}",
+        runner.state().objects[&automaton].card_types.subtypes
+    );
+
+    let turn = runner.state().turn_number;
+    runner.advance_to_phase(Phase::Upkeep);
+    assert!(runner.state().turn_number > turn, "the turn ended");
+    assert!(has_subtype(&runner, automaton, "Goblin"));
+    assert!(has_subtype(&runner, automaton, "Shapeshifter"));
+}
+
+/// CR 205.3d: Amoeboid Changeling's "Target creature gains all creature types
+/// until end of turn" on an Ensoul Artifact'd Sol Ring. Once Ensoul Artifact
+/// leaves, the Ring is no longer a creature, so the grant still bound to it
+/// adds no creature types.
+#[test]
+fn type_grant_adds_nothing_once_its_object_stops_being_a_creature() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ring = scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db());
+    let amoeboid = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db());
+    let ensoul = scenario.add_real_card(P0, "Ensoul Artifact", Zone::Hand, db());
+    let disenchant = scenario.add_real_card(P0, "Disenchant", Zone::Hand, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(
+            &[
+                ManaType::Blue,
+                ManaType::Blue,
+                ManaType::White,
+                ManaType::White,
+            ],
+            false,
+        ),
+    );
+    let mut runner = build(scenario);
+
+    runner.cast(ensoul).target_object(ring).resolve();
+    runner.advance_until_stack_empty();
+    runner.activate(amoeboid, 0).target_object(ring).resolve();
+    runner.advance_until_stack_empty();
+    assert!(has_subtype(&runner, ring, "Merfolk"), "the animated Ring");
+
+    runner.cast(disenchant).target_object(ensoul).resolve();
+    runner.advance_until_stack_empty();
+
+    let ring = &runner.state().objects[&ring];
+    assert!(!ring.card_types.core_types.contains(&CoreType::Creature));
+    assert!(
+        ring.card_types.subtypes.is_empty(),
+        "{:?}",
+        ring.card_types.subtypes
+    );
 }
