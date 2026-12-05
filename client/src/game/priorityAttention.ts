@@ -65,7 +65,12 @@ export type AttentionObservation =
 export function windowKey(gameState: GameState, seat: PlayerId): string {
   const stack = gameState.stack.map((entry) => entry.id).join(",");
   const occurrence = gameState.steps_started_this_turn?.[gameState.phase] ?? 0;
-  return `${gameState.turn_number}:${gameState.phase}#${occurrence}:${seat}:${stack}`;
+  // CR 117.3c: playing a land is a special action that does not use the stack,
+  // and the player receives priority afterward, so the window that follows has
+  // the same turn, step, seat and stack. The land count is the engine's record
+  // of that action.
+  const landsPlayed = gameState.lands_played_this_turn ?? 0;
+  return `${gameState.turn_number}:${gameState.phase}#${occurrence}:${seat}:${landsPlayed}:${stack}`;
 }
 
 /**

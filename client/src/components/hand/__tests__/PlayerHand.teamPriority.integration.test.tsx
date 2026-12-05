@@ -15,11 +15,12 @@ import type { GameAction, GameState, PlayerId, TrustedGameStateEnvelope } from "
 import { WasmAdapter } from "../../../adapter/wasm-adapter.ts";
 import { formatMetadata } from "../../../data/formatRegistry.ts";
 import { abandonPendingDispatches } from "../../../game/dispatch.ts";
-import { waitingPlayer } from "../../../hooks/usePlayerId.ts";
+import { getCanActForWaitingState, waitingPlayer } from "../../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { readIntegrationCards } from "../../../test/helpers/integrationCards.ts";
+import { stateDisplayFor } from "../../../viewmodel/stateDisplay.ts";
 import { PlayerHand } from "../PlayerHand.tsx";
 
 /*
@@ -147,6 +148,22 @@ describe("PlayerHand in a Two-Headed Giant team window", () => {
     await expect(useGameStore.getState().resumeGame("team-priority-bolt", adapter, checkpoint)).resolves.toBe("installed");
     expect(useGameStore.getState().waitingFor).toEqual({ type: "Priority", data: { player: teammate } });
     expect(useGameStore.getState().legalActionsByObject[String(bolt)]?.length ?? 0).toBeGreaterThan(0);
+
+    // The production snapshot after the rotation: the display model names the
+    // waiting teammate for both viewers, though the representative still holds
+    // the submission (CR 805.5a).
+    const { gameState, waitingFor } = useGameStore.getState();
+    expect(getCanActForWaitingState()).toBe(true);
+    for (const perspective of [REPRESENTATIVE, teammate]) {
+      const shown = stateDisplayFor({
+        gameState, waitingFor, perspective, canActLocal: true, autoPass: null, spectating: false,
+      });
+      expect(shown.actors).toEqual([teammate]);
+      expect(shown.mine).toBe(perspective === teammate);
+      expect(shown.light).toEqual(perspective === teammate
+        ? { side: "bottom", tone: "emerald" }
+        : { side: "top", tone: "rose" });
+    }
 
     const { container } = render(<PlayerHand />);
     const card = container.querySelector(`[data-object-id="${bolt}"]`);

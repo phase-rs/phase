@@ -360,11 +360,19 @@ export function stateDisplayFor({
   // excludes every owner who already passed. Only the legacy/collapsed path
   // needs the local-authority fallback below.
   const bindingsAuthoritative = publishedActors.length > 0;
+  // CR 723.5: only turn control makes a named seat's decision someone else's to
+  // submit. The engine says so through the one submitter it published or the
+  // turn's decision controller. A team window (CR 805.5a) also lets this client
+  // submit while the prompt names a teammate, but publishes no unique submitter
+  // and no controller, so the named teammate stays the actor.
+  const submissionIsControlled = gameState?.derived?.unique_authorized_submitter != null
+    || gameState?.turn_decision_controller != null;
   let actors = semanticActors;
   if (
     !spectating
     && !bindingsAuthoritative
     && canActLocal
+    && submissionIsControlled
     && !semanticActors.includes(perspective)
   ) {
     actors = [perspective];

@@ -540,6 +540,57 @@ describe("the shared priority pause", () => {
     expect(result.current.priorityPauseLit).toBe(true);
   });
 
+  it("restarts the pause when a land is played and priority returns on an empty stack", () => {
+    // CR 117.3c: a special action leaves the turn, step, seat and stack as they
+    // were; the engine's land count is the only published change.
+    setWait(buildPriorityWaitingFor({ data: { player: 0 } }), {
+      phase: "PreCombatMain",
+      lands_played_this_turn: 0,
+    });
+    const { result } = renderHook(() => useStateDisplay());
+    act(() => {
+      vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS);
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+
+    act(() => {
+      setWait(buildPriorityWaitingFor({ data: { player: 0 } }), {
+        phase: "PreCombatMain",
+        lands_played_this_turn: 1,
+      });
+    });
+    expect(result.current.priorityPauseLit).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS - 1);
+    });
+    expect(result.current.priorityPauseLit).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+  });
+
+  it("keeps the elapsed pause through a preference-only update after a land", () => {
+    setWait(buildPriorityWaitingFor({ data: { player: 0 } }), {
+      phase: "PreCombatMain",
+      lands_played_this_turn: 1,
+    });
+    const { result } = renderHook(() => useStateDisplay());
+    act(() => {
+      vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS);
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+
+    act(() => {
+      setWait(buildPriorityWaitingFor({ data: { player: 0 } }), {
+        phase: "PreCombatMain",
+        lands_played_this_turn: 1,
+        priority_passing_modes: { 0: "FullControl" },
+      });
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+  });
+
   it("keeps the elapsed pause through updates inside one window", () => {
     setWait(buildPriorityWaitingFor({ data: { player: 0 } }), { phase: "Upkeep" });
     const { result } = renderHook(() => useStateDisplay());

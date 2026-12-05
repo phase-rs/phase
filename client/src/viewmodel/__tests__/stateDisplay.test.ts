@@ -44,6 +44,8 @@ function display(
   });
 }
 
+const WAITING_TEAMMATE: WaitingFor = { type: "Priority", data: { player: 2 } };
+
 const MULLIGAN_BOTH: WaitingFor = {
   type: "MulliganDecision",
   data: {
@@ -301,6 +303,30 @@ describe("stateDisplay", () => {
     });
     expect(authorized.actors).toEqual([1]);
     expect(authorized.mine).toBe(false);
+  });
+
+  it("keeps the waiting teammate as the actor after the representative passes (CR 805.5a)", () => {
+    // The production snapshot after the representative's pass: the prompt names
+    // the teammate, the engine publishes no singleton binding (the owner is the
+    // holder) and no unique submitter (both teammates may submit), yet the
+    // representative's client still holds `canSubmit`.
+    const rotated = WAITING_TEAMMATE;
+    const gameState = buildGameState({
+      turn_number: 4,
+      active_player: 0,
+      players: buildPlayers([0, 1, 2, 3]),
+      derived: {},
+    });
+    const representative = display(rotated, { canActLocal: true, perspective: 0, gameState });
+    expect(representative.actors).toEqual([2]);
+    expect(representative.mine).toBe(false);
+    expect(representative.act).toBe("them");
+    expect(representative.light).toEqual({ side: "top", tone: "rose" });
+
+    const teammate = display(rotated, { canActLocal: true, perspective: 2, gameState });
+    expect(teammate.actors).toEqual([2]);
+    expect(teammate.mine).toBe(true);
+    expect(teammate.light).toEqual({ side: "bottom", tone: "emerald" });
   });
 
   it("turns the local light amber while an auto-pass session is armed", () => {
