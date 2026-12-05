@@ -153,9 +153,8 @@ pub(crate) fn handle_priority_pass_with_limit(
                 // returns `None` and advances normally (the until-EOT control
                 // TCE is already pruned, so no new loss event re-fires — the
                 // one-shot trigger is gone, guaranteeing termination).
-                // CR 514.3a: "another cleanup step begins", re-running the cleanup arm
-                // directly rather than through the turn machine's step entry.
-                turns::record_step_begin(state, crate::types::phase::Phase::Cleanup);
+                // CR 514.3a + CR 500.5: begin a new step, including mana settlement.
+                turns::begin_repeated_cleanup(state, events);
                 let (waiting_for, transition_deferred) =
                     turns::auto_advance_reporting_deferral(state, events);
                 PriorityPassOutcome {
@@ -2065,6 +2064,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: crate::types::ability::LibraryShuffleMode::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
             );

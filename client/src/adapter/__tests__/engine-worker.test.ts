@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { LocalGamePosition } from "../types";
+
 // The worker module's top level only assigns `self.onmessage` and declares
 // `cardDbLoaded`; `canonicalCardNames` and `get_card_face_data` are stubbed
 // here. `default` stands in for the wasm-bindgen `init` the worker's own
@@ -10,6 +12,7 @@ const wasm = vi.hoisted(() => ({
   get_game_state: vi.fn(),
   get_legal_actions_js: vi.fn(),
   get_legal_actions_for_viewer_js: vi.fn(),
+  local_game_position: vi.fn(),
   resume_restored_game_state: vi.fn(),
   resume_multiplayer_host_state: vi.fn(),
   load_card_database: vi.fn(),
@@ -61,14 +64,20 @@ describe("engine worker — requests", () => {
   describe("local-seat legal actions come from the viewer-scoped entry", () => {
     const send = async (data: Record<string, unknown>) =>
       (fakeSelf.onmessage as (e: unknown) => unknown)({ data });
-    const resultOf = (id: number) =>
-      fakeSelf.postMessage.mock.calls.map(([m]) => m).find((m) => m.id === id && m.type === "result");
+    const state = { turn: 1 };
+    const localPosition: LocalGamePosition = {
+      installation: "installation-1", position: "position-5", scope: "scope-1",
+      resumable: true, gameNumber: 1, turnNumber: 1,
+    };
+    const presentation = { restored: true };
+    const legalResult = { viewer: 3 };
 
     beforeEach(() => {
-      wasm.get_game_state.mockReturnValue({ turn: 1 });
+      wasm.get_game_state.mockReturnValue(state);
       wasm.get_legal_actions_for_viewer_js.mockImplementation((viewer: number) => ({ viewer }));
-      wasm.resume_restored_game_state.mockReturnValue({ restored: true });
-      wasm.resume_multiplayer_host_state.mockReturnValue({ restored: true });
+      wasm.local_game_position.mockReturnValue(localPosition);
+      wasm.resume_restored_game_state.mockReturnValue(presentation);
+      wasm.resume_multiplayer_host_state.mockReturnValue(presentation);
     });
 
     afterEach(() => {
@@ -76,21 +85,21 @@ describe("engine worker — requests", () => {
     });
 
     it.each([
-      [901, "getLegalActions", {}, (r: unknown) => r],
-      [902, "getSnapshot", {}, (r: { legalResult: unknown }) => r.legalResult],
-      [903, "resumeRestoredGameState", {}, (r: { snapshot: { legalResult: unknown } }) => r.snapshot.legalResult],
+      [901, "getLegalActions", {}, legalResult],
+      [902, "getSnapshot", {}, { state, legalResult, localPosition }],
+      [903, "resumeRestoredGameState", {}, { presentation, snapshot: { state, legalResult, localPosition } }],
       [
         904,
         "resumeMultiplayerHostState",
         { stateJson: "{}" },
-        (r: { snapshot: { legalResult: unknown } }) => r.snapshot.legalResult,
+        { presentation, snapshot: { state, legalResult } },
       ],
-    ])("%#: %s answers with the list for the requested viewer", async (id, type, extra, pick) => {
+    ])("%#: %s answers with the list for the requested viewer", async (id, type, extra, expected) => {
       await send({ type, id, viewerId: 3, ...extra });
 
       expect(wasm.get_legal_actions_for_viewer_js).toHaveBeenCalledWith(3);
       expect(wasm.get_legal_actions_js).not.toHaveBeenCalled();
-      expect(pick(resultOf(id)!.data)).toEqual({ viewer: 3 });
+      expect(fakeSelf.postMessage).toHaveBeenCalledWith({ type: "result", id, data: expected });
     });
   });
 

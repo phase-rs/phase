@@ -67,7 +67,7 @@ fn present_finish<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<V
     AnyElement::finish().deserialize(deserializer).map(Some)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CardFinish {
     Nonfoil,
@@ -105,8 +105,8 @@ pub enum FinishIntent {
     Surge,
 }
 
-/// Finish metadata for a printing already selected by the submission art policy.
-#[derive(Debug, Deserialize)]
+/// Catalog finish metadata for a selected printing.
+#[derive(Debug, Default, Deserialize)]
 pub struct FinishResolutionInput {
     pub intent: Option<FinishIntent>,
     pub games: Option<Vec<String>>,
@@ -154,6 +154,15 @@ impl FinishResolutionInput {
             Retro
         } else {
             Standard
+        }
+    }
+
+    /// Resolve an opened copy whose supplying booster sheet is marked foil.
+    /// Sheet provenance is authoritative even when the catalog omits foil.
+    pub fn resolve_foil_sheet(&self) -> CardFinish {
+        match self.finishes.as_deref() {
+            Some([finish]) if finish == "etched" => CardFinish::Etched,
+            _ => CardFinish::Foil(self.foil_treatment()),
         }
     }
 

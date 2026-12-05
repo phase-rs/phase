@@ -1505,6 +1505,14 @@ pub fn choose_entry_attack_target_or_enter(
     object_id: ObjectId,
     controller: PlayerId,
 ) -> Option<PlayerId> {
+    // CR 506.3a + CR 800.4a: a departure can remove the continuous effect
+    // that made this entrant a creature when its choice was first offered.
+    super::layers::flush_layers(state);
+    let entrant = state.objects.get(&object_id)?;
+    if !entrant.card_types.core_types.contains(&CoreType::Creature) {
+        return None;
+    }
+
     let valid_targets = valid_entry_attack_targets(
         state,
         controller,

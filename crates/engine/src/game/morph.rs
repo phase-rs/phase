@@ -329,6 +329,7 @@ pub fn apply_face_down_creature_characteristics(
             &obj.base_replacement_definitions,
         );
     obj.static_definitions = crate::types::definitions::Definitions::default();
+    obj.static_grant_timestamps.clear();
     obj.base_static_definitions = Arc::new(Vec::new());
     obj.color = Vec::new();
     obj.base_color = Vec::new();

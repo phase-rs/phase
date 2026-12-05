@@ -659,9 +659,9 @@ impl FilterPipeline {
 /// identity. Two objects with equal fingerprints are interchangeable for the
 /// purpose of the expensive legality simulation: every field the conservative
 /// SAFE classifiers read is captured here, while pure identity/ordering fields
-/// (`id`, `incarnation`, `timestamp`) and display-derived fields (recomputed
-/// under `PublicFinalizeMode::DeferredDisplay`, which the legality probe's
-/// `apply_as_current_for_simulation` uses) are excluded.
+/// (`id`, `incarnation`, `timestamp`) and display-derived fields are excluded.
+/// The legality probe's `apply_interaction_for_simulation` uses
+/// `PublicFinalizeMode::RulesOnly` and does not recompute display fields.
 ///
 /// CR 400.7: object identity (`id`/`incarnation`) is intentionally NOT part of
 /// the fingerprint — the whole point is to collapse distinct-id, content-identical
