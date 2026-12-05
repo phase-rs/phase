@@ -197,6 +197,33 @@ fn outside_game_copy_never_matches_cast_from_zone_in_zone_change_history() {
         ),
         "CR 400.11: a staging zone is not the cast origin of an outside-game copy"
     );
+
+    let ordinary_target = put_spell_on_stack(&mut runner, Some(Zone::Exile));
+    let mut ordinary_events = Vec::new();
+    engine::game::zones::move_to_zone(
+        runner.state_mut(),
+        ordinary_target,
+        Zone::Graveyard,
+        &mut ordinary_events,
+    );
+    let ordinary_record = ordinary_events
+        .iter()
+        .find_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id, record, ..
+            } if *object_id == ordinary_target => Some(record.as_ref()),
+            _ => None,
+        })
+        .expect("the ordinary zone-change path must emit a record");
+    assert!(
+        matches_target_filter_on_zone_change_record(
+            runner.state(),
+            ordinary_record,
+            &cast_from_exile,
+            &FilterContext::neutral(),
+        ),
+        "reach guard: an ordinary exile cast must match cast-from-exile"
+    );
 }
 
 /// CR 601.2a + CR 702.34a + CR 702.148a: use printed card data and the public

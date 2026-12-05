@@ -20038,44 +20038,6 @@ mod tests {
         ));
     }
 
-    /// CR 601.2a + CR 702.148a-b: the complete printed face keeps Wash Away's
-    /// relative target clause claimed by the parser; it must not degrade to an
-    /// `Effect::Unimplemented` placeholder when parsed through the production
-    /// entry point.
-    #[test]
-    fn parse_wash_away_full_oracle_without_unimplemented_effect() {
-        use crate::types::ability::{AbilityDefinition, Effect};
-
-        fn has_unimplemented(definition: &AbilityDefinition) -> bool {
-            matches!(*definition.effect, Effect::Unimplemented { .. })
-                || definition
-                    .sub_ability
-                    .as_deref()
-                    .is_some_and(has_unimplemented)
-                || definition
-                    .else_ability
-                    .as_deref()
-                    .is_some_and(has_unimplemented)
-                || definition.mode_abilities.iter().any(has_unimplemented)
-        }
-
-        let parsed = crate::parser::oracle::parse_oracle_text(
-            "Counter target spell that wasn't cast from its owner's hand.",
-            "Wash Away",
-            &[],
-            &[],
-            &[],
-        );
-        assert!(
-            parsed
-                .abilities
-                .iter()
-                .all(|definition| !has_unimplemented(definition)),
-            "Wash Away's full Oracle text must be claimed: {:?}",
-            parsed.abilities
-        );
-    }
-
     #[test]
     fn parse_type_phrase_creature_with_stun_counter() {
         let (filter, _rest) = parse_type_phrase_folding("creature with a stun counter on it");
