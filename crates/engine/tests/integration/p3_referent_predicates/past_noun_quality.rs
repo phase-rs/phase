@@ -1,8 +1,8 @@
 //! Production-path witnesses for the past-tense divergent-noun quality gate (CR 608.2c + CR 608.2h +
 //! CR 205.4a). Thermokarst and Icequake ("If that land was a snow land") and Feast of Worms ("If that
 //! land was legendary") read the declared target land, never another land of the same quality on the
-//! battlefield. An untargeted bystander of the gated quality sits beside every target, so a gate that
-//! scanned the board instead of the target would fire in each negative case.
+//! battlefield. Each iff test stages an untargeted bystander of the gated quality beside the
+//! target, so a gate that scanned the board instead of the target would fire in its negative case.
 
 use super::fixture::*;
 use super::oracle::*;
@@ -161,7 +161,8 @@ fn feast_of_worms_sacrifices_another_land_iff_target_was_legendary() {
             "{case}: reach guard, the target was destroyed"
         );
         if legendary {
-            // CR 701.21a: the target's controller chooses which other land to sacrifice.
+            // CR 701.21a: a player sacrifices only permanents they control, so the target
+            // land's controller picks one of their own other lands ("of their choice").
             match &waiting_for {
                 WaitingFor::EffectZoneChoice {
                     player,

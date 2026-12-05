@@ -3696,7 +3696,8 @@ fn parse_referent_predicate(
             .parse(input)?;
             let (rest, polarity) = parse_past_copula_polarity(rest)?;
             let (rest, mut typed) = parse_past_noun_quality(rest)?;
-            // CR 205.3 + CR 111.1: the demonstrative noun asserts its own matching axis.
+            // CR 205.2a + CR 205.3 + CR 111.1: the demonstrative noun asserts its own
+            // matching axis.
             match noun {
                 AnaphorNoun::Type(type_filter) => {
                     if !typed.type_filters.contains(&type_filter) {
