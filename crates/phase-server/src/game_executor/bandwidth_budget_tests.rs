@@ -1427,7 +1427,7 @@ fn resource_pass(
                 crate::build_spectator_state_update_message(
                     &key,
                     source.state,
-                    source.events,
+                    &source.events,
                     source.log_entries,
                     revision,
                 )

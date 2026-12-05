@@ -1335,6 +1335,21 @@ pub(crate) fn eliminate_players(
                 }
             };
 
+        let entry_attack_choice =
+            match super::engine_resolution_choices::settle_entry_attack_choice_after_departure(
+                state, events,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "entry attack choice was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "entry attack choice was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
+
         // CR 800.4a + CR 608.2d + CR 609.3: an open resolution-time player choice
         // ("choose a different opponent") stored its options when it was raised.
         // The departed player is no longer one that can be chosen: the prompt is
@@ -1751,6 +1766,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    entry_attack_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     resolution_player_choice,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -1824,6 +1843,7 @@ pub(crate) fn eliminate_players(
                 player_scope_sacrifice,
                 player_scope_choice,
                 resolution_object_choice,
+                entry_attack_choice,
                 resolution_player_choice,
                 departed_seat_zone_choice,
                 departed_seat_optional_offer,
@@ -3079,6 +3099,23 @@ fn move_owned_object_leaving_game(
     owner: PlayerId,
     events: &mut Vec<GameEvent>,
 ) {
+    // CR 508.4 + CR 603.6c + CR 800.4a: a token awaiting its attack
+    // destination has yet to enter. Discard its provisional battlefield object
+    // when its owner leaves, without publishing an entry or departure.
+    if matches!(
+        state.waiting_for,
+        WaitingFor::EntryAttackTargetChoice {
+            object_id: entrant,
+            purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+            ..
+        } if entrant == object_id
+    ) && super::triggers::battlefield_entrant_unrecorded(state, object_id)
+        && state.objects[&object_id].is_token
+    {
+        super::zones::cease_object(state, object_id, Zone::Battlefield, owner);
+        super::layers::mark_layers_full(state);
+        return;
+    }
     // CR 603.6c + CR 702.26k: a phased-in permanent leaving the game with its
     // owner triggers leaves-the-battlefield abilities; a phased-out one doesn't
     // cause zone-change abilities to trigger.

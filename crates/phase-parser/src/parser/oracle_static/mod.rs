@@ -99,10 +99,10 @@ mod static_helpers;
 mod type_change;
 
 pub(crate) use anthem::PrintedSubject;
-pub(crate) use shared::add_property;
 pub(crate) use shared::parse_affected_scoped_static_condition;
 pub(crate) use shared::parse_commander_subject_filter_prefix;
 pub(crate) use shared::peel_color_quality_prefix;
+pub(crate) use shared::{add_property, properties_allow_only_battlefield};
 
 pub(crate) use dispatch::is_lethal_damage_determined_by_power_static;
 pub(crate) use dispatch::is_speed_unlock_sentence;
