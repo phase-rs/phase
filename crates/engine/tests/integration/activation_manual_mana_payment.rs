@@ -4822,9 +4822,7 @@ fn activate_in_window(
             // A mana ability's announced X (Hazel of the Rootbloom's "Tap X
             // untapped tokens"): the amount is the number of cards the test
             // names for the tap cost that follows.
-            WaitingFor::PayAmountChoice { .. } => {
-                submit_pay_amount(runner, cards.len() as u32)
-            }
+            WaitingFor::PayAmountChoice { .. } => submit_pay_amount(runner, cards.len() as u32),
             other => panic!("unexpected prompt in the window: {other:?}"),
         };
     }
@@ -7397,7 +7395,6 @@ use engine::game::derived_views::derive_views;
 const DOUBLING_CUBE: &str = "{3}, {T}: Double the amount of each type of unspent mana you have.";
 
 /// P0's floating mana, counted per type.
-
 /// P0's floating mana, counted per type.
 fn pool(runner: &GameRunner, player: PlayerId) -> BTreeMap<ManaType, usize> {
     let mut counts = BTreeMap::new();
@@ -7412,7 +7409,6 @@ fn mana(entries: &[(ManaType, usize)]) -> BTreeMap<ManaType, usize> {
 }
 
 /// Every floating unit of `color` in P0's pool, in pool order.
-
 /// Every floating unit of `color` in P0's pool, in pool order.
 fn pips_of(runner: &GameRunner, color: ManaType) -> Vec<ManaPipId> {
     runner.state().players[0]
@@ -7445,7 +7441,6 @@ fn is_unless_payment(waiting_for: &WaitingFor) -> bool {
 
 /// Rakdos Signet (`{1}, {T}: Add {B}{R}.`) with a Swamp and a Mountain already
 /// tapped for mana: P0 has {B}{R} floating, either of which can pay the `{1}`.
-
 /// Rakdos Signet (`{1}, {T}: Add {B}{R}.`) with a Swamp and a Mountain already
 /// tapped for mana: P0 has {B}{R} floating, either of which can pay the `{1}`.
 fn floating_signet_board() -> (GameRunner, ObjectId, usize) {
@@ -7469,7 +7464,6 @@ fn floating_signet_board() -> (GameRunner, ObjectId, usize) {
 /// `{1}` is paid, with the Signet untapped and the pool untouched. CR 118.3a +
 /// CR 601.2h: the pinned unit is the one spent, so the pin alone decides
 /// whether {B}{B}{R} or {B}{R}{R} is left.
-
 /// CR 602.2b + CR 601.2g + CR 605.3a: a manual Rakdos Signet stops before its
 /// `{1}` is paid, with the Signet untapped and the pool untouched. CR 118.3a +
 /// CR 601.2h: the pinned unit is the one spent, so the pin alone decides
@@ -7517,7 +7511,6 @@ fn a_manual_signet_pays_its_cost_with_the_pool_unit_the_player_pins() {
 /// ability, so it never uses the stack. CR 601.2h: with {B}{B}{B}{R}{R}{R}
 /// floating, the player picks which three units pay `{3}`; CR 701.10f: the
 /// three left are doubled. Paying with red leaves six black, and the reverse.
-
 /// The requester's scenario. CR 605.3b: Doubling Cube's ability is a mana
 /// ability, so it never uses the stack. CR 601.2h: with {B}{B}{B}{R}{R}{R}
 /// floating, the player picks which three units pay `{3}`; CR 701.10f: the
@@ -7574,7 +7567,6 @@ fn a_manual_doubling_cube_doubles_the_mana_the_player_did_not_pay_with() {
 /// P0 floats {B}{R} beside Rakdos Signet and has cast Grizzly Bears; P1's Mana
 /// Leak ("Counter target spell unless its controller pays {3}.") resolves and
 /// asks P0 to pay. Returns at that `UnlessPayment` prompt.
-
 /// P0 floats {B}{R} beside Rakdos Signet and has cast Grizzly Bears; P1's Mana
 /// Leak ("Counter target spell unless its controller pays {3}.") resolves and
 /// asks P0 to pay. Returns at that `UnlessPayment` prompt.
@@ -7650,7 +7642,6 @@ fn mana_leak_unless_board() -> (GameRunner, ObjectId, usize, ObjectId, ObjectId)
 /// and a manual Rakdos Signet activated to pay it stops in its own window,
 /// pays its `{1}` with the pinned unit and returns to the unless prompt, which
 /// the player then pays.
-
 /// CR 605.3a + CR 117.1d + CR 118.12a: an unless cost asks for a mana payment,
 /// and a manual Rakdos Signet activated to pay it stops in its own window,
 /// pays its `{1}` with the pinned unit and returns to the unless prompt, which
@@ -7728,7 +7719,6 @@ fn a_manual_signet_during_an_unless_payment_opens_its_own_window_and_returns() {
 /// The automatic sibling at the same prompt pays itself without a window, and
 /// withdrawing the manual window (CR 733.1) returns to the unless prompt with
 /// the Signet untapped and the pool as it was.
-
 /// The automatic sibling at the same prompt pays itself without a window, and
 /// withdrawing the manual window (CR 733.1) returns to the unless prompt with
 /// the Signet untapped and the pool as it was.
@@ -7757,7 +7747,6 @@ fn an_auto_or_withdrawn_signet_during_an_unless_payment_returns_to_the_prompt() 
 /// The default stays automatic: an Auto Rakdos Signet with {B}{R} floating pays
 /// its `{1}` itself, with no window (CR 605.3b). Which unit paid is engine
 /// policy the card does not decide, so only the total is asserted.
-
 /// The default stays automatic: an Auto Rakdos Signet with {B}{R} floating pays
 /// its `{1}` itself, with no window (CR 605.3b). Which unit paid is engine
 /// policy the card does not decide, so only the total is asserted.
@@ -7773,7 +7762,6 @@ fn an_auto_signet_still_pays_its_cost_from_the_pool_itself() {
 /// CR 605.3a + CR 117.1d: in a manual Signet's window the player activates the
 /// mana abilities that pay it. Tapping the Mountain keeps the window open, and
 /// confirming spends that {R}: Sol Ring, which could also have paid, is untouched.
-
 /// CR 605.3a + CR 117.1d: in a manual Signet's window the player activates the
 /// mana abilities that pay it. Tapping the Mountain keeps the window open, and
 /// confirming spends that {R}: Sol Ring, which could also have paid, is untouched.
@@ -7812,7 +7800,6 @@ fn a_manual_signet_is_paid_with_the_mana_ability_the_player_activates() {
 /// CR 601.2h: confirming a payment the pool cannot cover is refused, and the
 /// window stays open with nothing paid — the untapped Mountain is not tapped
 /// for the player.
-
 /// CR 601.2h: confirming a payment the pool cannot cover is refused, and the
 /// window stays open with nothing paid — the untapped Mountain is not tapped
 /// for the player.
@@ -7837,7 +7824,6 @@ fn confirming_an_unpayable_manual_signet_is_refused_and_the_window_stays() {
 /// CR 733.1: withdrawing a manual Signet at its window reverses the
 /// activation: the Signet is untapped, the pool is as it was, and its pins are
 /// gone with it.
-
 /// CR 733.1: withdrawing a manual Signet at its window reverses the
 /// activation: the Signet is untapped, the pool is as it was, and its pins are
 /// gone with it.
@@ -7872,7 +7858,6 @@ fn cancelling_a_manual_signet_window_reverses_it_and_drops_its_pins() {
 /// cast colorless Eldrazi spells or activate abilities of colorless Eldrazi.")
 /// cannot pay Rakdos Signet's `{1}`; the Mountain's {R} can, and unpinning it
 /// clears the selection.
-
 /// CR 106.6 + CR 118.3a: a pin is accepted only for a unit that can pay this
 /// activation. Eldrazi Temple's restricted {C}{C} ("Spend this mana only to
 /// cast colorless Eldrazi spells or activate abilities of colorless Eldrazi.")
@@ -7936,7 +7921,6 @@ fn a_manual_signet_refuses_a_pin_on_mana_it_cannot_spend() {
 /// Celestial Prism (`{2}, {T}: Add one mana of any color.`) with {B} floating,
 /// Ashnod's Altar and Grizzly Bears: the pool cannot pay `{2}` and no `{T}`
 /// source is left, so even an Auto activation opens the window for the Altar.
-
 /// Celestial Prism (`{2}, {T}: Add one mana of any color.`) with {B} floating,
 /// Ashnod's Altar and Grizzly Bears: the pool cannot pay `{2}` and no `{T}`
 /// source is left, so even an Auto activation opens the window for the Altar.
@@ -7957,7 +7941,6 @@ fn prism_board() -> (GameRunner, ObjectId, usize) {
 /// (CR 605.3a + CR 117.1d, paid by activating mana abilities) refuses a pin on
 /// the {B} the Prism's `{2}` could spend and shows no view; the manual twin on
 /// the same board accepts it.
-
 /// Directing pool units is the manual window's move. The automatic window
 /// (CR 605.3a + CR 117.1d, paid by activating mana abilities) refuses a pin on
 /// the {B} the Prism's `{2}` could spend and shows no view; the manual twin on
@@ -8000,7 +7983,6 @@ fn only_a_manual_mana_ability_window_takes_pool_pins() {
 /// CR 605.3a: a manual Rakdos Signet activated inside Lightning Bolt's manual
 /// `ManaPayment` opens its own window and, once confirmed, returns to the
 /// spell's payment with its {B}{R} added; the {R} then pays for Bolt.
-
 /// CR 605.3a: a manual Rakdos Signet activated inside Lightning Bolt's manual
 /// `ManaPayment` opens its own window and, once confirmed, returns to the
 /// spell's payment with its {B}{R} added; the {R} then pays for Bolt.
@@ -8061,7 +8043,6 @@ fn a_manual_signet_inside_a_manual_spell_payment_opens_its_own_window() {
 /// confirming a manual Rakdos Signet leaves the earlier land taps undoable, as
 /// the Auto activation does. The Mountain's unspent {R} can still be taken
 /// back; the Swamp's {B}, pinned to pay the `{1}`, is spent and cannot.
-
 /// CR 605.3b: a mana ability resolves at once and commits no play, so
 /// confirming a manual Rakdos Signet leaves the earlier land taps undoable, as
 /// the Auto activation does. The Mountain's unspent {R} can still be taken
@@ -8115,7 +8096,6 @@ fn confirming_a_manual_signet_keeps_the_unspent_land_taps_undoable() {
 /// The same inside Lightning Bolt's manual `ManaPayment`: confirming the nested
 /// manual Rakdos Signet returns to the spell's payment with the Mountain's
 /// unspent tap still undoable, and Bolt is then paid with the Signet's {R}.
-
 /// The same inside Lightning Bolt's manual `ManaPayment`: confirming the nested
 /// manual Rakdos Signet returns to the spell's payment with the Mountain's
 /// unspent tap still undoable, and Bolt is then paid with the Signet's {R}.
@@ -8188,7 +8168,6 @@ fn confirming_a_nested_manual_signet_keeps_the_spell_payment_land_taps_undoable(
 /// The interaction schema of the manual window offers confirming and pinning,
 /// and at priority a mana ability with mana in its cost (Rakdos Signet,
 /// Doubling Cube) has a manual sibling while Sol Ring still has none.
-
 /// The interaction schema of the manual window offers confirming and pinning,
 /// and at priority a mana ability with mana in its cost (Rakdos Signet,
 /// Doubling Cube) has a manual sibling while Sol Ring still has none.

@@ -32467,6 +32467,10 @@ const MANA_ABILITY_WINDOW_WITNESS_BUDGET: usize = 256;
 /// batch) — so no surface multiplies the work per candidate.
 pub const MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET: usize = 8_192;
 
+/// CR 601.2g: the set of `(source, ability index)` activations a legal-action
+/// snapshot has proved payable, or `None` outside a snapshot.
+type WindowCostProof = Option<std::collections::HashSet<(ObjectId, Option<usize>)>>;
+
 thread_local! {
     /// CR 601.2g: the remaining [`MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET`] while a
     /// legal-action snapshot enumerates manual offers
@@ -32483,9 +32487,8 @@ thread_local! {
     /// same board reuses that proof instead of re-running the witness search on
     /// a possibly exhausted budget (which would drop a payable activation).
     /// `None` outside a snapshot; the outermost scope clears it on drop.
-    static WINDOW_COST_PROOF: std::cell::RefCell<
-        Option<std::collections::HashSet<(ObjectId, Option<usize>)>>,
-    > = const { std::cell::RefCell::new(None) };
+    static WINDOW_COST_PROOF: std::cell::RefCell<WindowCostProof> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// CR 601.2g: whether a snapshot's generation already proved this activation's
@@ -33667,7 +33670,7 @@ fn capacity_multisets(capacities: &[usize], size: usize) -> impl Iterator<Item =
         let mut remaining = size;
         for (group, &cap) in caps.iter().enumerate() {
             let take = cap.min(remaining);
-            seq.extend(std::iter::repeat(group).take(take));
+            seq.extend(std::iter::repeat_n(group, take));
             remaining -= take;
             if remaining == 0 {
                 break;
