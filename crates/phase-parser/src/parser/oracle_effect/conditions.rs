@@ -20494,7 +20494,8 @@ mod referent_owner_tests {
         );
         assert_eq!(body, "you gain 1 life.");
         // Suffix position of the same surface (no printed card prints it; the
-        // trailing arm already served Molten Rain's surface at BASE).
+        // trailing arm already served Molten Rain's surface at BASE). Nearest
+        // printed card: Icequake, which prints the leading form.
         let (condition, body) = strip_target_supertype_conditional(
             "~ deals 1 damage to that land's controller if that land was a snow land.",
         );
@@ -20510,7 +20511,12 @@ mod referent_owner_tests {
 
     /// The `PastNounQuality` surface declines outside its class. Each decline is
     /// paired with a claimed text from the same noun / text family, so a `None` is
-    /// the named conjunct talking, not an upstream parse failure.
+    /// the named conjunct talking, not an upstream parse failure. Apart from Unforge
+    /// (c), no printed card exhibits these boundary shapes (the only printed
+    /// "that <divergent noun> was" gates are the six land cards in
+    /// `past_noun_quality_gates_reach_the_chain`); the nearest printed card is Feast
+    /// of Worms ("If that land was legendary, its controller sacrifices another land
+    /// of their choice.").
     #[test]
     fn past_noun_quality_declines_outside_its_class() {
         let claimed = |text: &str| {
