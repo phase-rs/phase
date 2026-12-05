@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { WaitingFor } from "../../adapter/types.ts";
+import type { ViewerInteraction, WaitingFor } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import {
@@ -566,6 +566,44 @@ describe("the shared priority pause", () => {
     expect(result.current.priorityPauseLit).toBe(false);
     act(() => {
       vi.advanceTimersByTime(1);
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+  });
+
+  it("restarts the pause for the window after a special action, told apart by the engine's interaction id", () => {
+    // CR 702.143b + CR 117.3c: Foretell uses no stack and returns priority to the
+    // same player, so no published state field changes. The engine mints a new
+    // interaction id for the window that follows.
+    const pass = (id: string) => ({
+      waitingForKind: { code: "priority" }, authorizedSubmitters: [0], canSubmit: true,
+      autoPassRecommended: false, attachmentFans: {}, attachmentViews: {},
+      availability: { type: "inputRequired" },
+      opportunities: [{ interactionId: id, response: { type: "exactChoices", data: { choices: [] } }, surfaces: [], progress: { selected: 0, minimum: 0, maximum: null, aggregate: null, confirmable: false } }],
+    }) as unknown as ViewerInteraction;
+    const wait = buildPriorityWaitingFor({ data: { player: 0 } });
+    setWait(wait, { phase: "PreCombatMain" });
+    useGameStore.setState({ viewerInteraction: pass("session.1.10") });
+    const { result } = renderHook(() => useStateDisplay());
+    act(() => {
+      vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS);
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+
+    // A preference-only write: a new snapshot, the same interaction id.
+    act(() => {
+      setWait(wait, { phase: "PreCombatMain", priority_passing_modes: { 0: "FullControl" } });
+      useGameStore.setState({ viewerInteraction: pass("session.1.10") });
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+
+    // The special action: the same state fields, a newly minted id.
+    act(() => {
+      setWait(wait, { phase: "PreCombatMain", priority_passing_modes: { 0: "FullControl" } });
+      useGameStore.setState({ viewerInteraction: pass("session.1.11") });
+    });
+    expect(result.current.priorityPauseLit).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS);
     });
     expect(result.current.priorityPauseLit).toBe(true);
   });

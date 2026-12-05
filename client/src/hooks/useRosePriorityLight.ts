@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
-import type { GameState } from "../adapter/types.ts";
-import { windowKey } from "../game/priorityAttention.ts";
+import type { GameState, ViewerInteraction } from "../adapter/types.ts";
+import { windowIdentity, windowKey } from "../game/priorityAttention.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import {
   PRIORITY_PAUSE_MS,
@@ -236,15 +236,16 @@ export function priorityPauseClockKey(
   prioritySeat: number | null,
   sessionGeneration: number,
   gameState: GameState | null,
+  viewerInteraction: ViewerInteraction | null = null,
 ): string | null {
   if (prioritySeat === null || gameState === null) return null;
-  return `${sessionGeneration}:priority:${prioritySeat}:${windowKey(gameState, prioritySeat)}`;
+  return `${sessionGeneration}:priority:${prioritySeat}:${windowKey(gameState, prioritySeat)}:${windowIdentity(viewerInteraction)}`;
 }
 
 /** The pause the authoritative store names right now. */
 function currentPauseKey(): string | null {
-  const { waitingFor, gameState, gameSessionGeneration } = useGameStore.getState();
-  return priorityPauseClockKey(priorityWaitSeat(waitingFor), gameSessionGeneration, gameState);
+  const { waitingFor, gameState, gameSessionGeneration, viewerInteraction } = useGameStore.getState();
+  return priorityPauseClockKey(priorityWaitSeat(waitingFor), gameSessionGeneration, gameState, viewerInteraction);
 }
 
 /**

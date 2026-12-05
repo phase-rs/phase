@@ -40,6 +40,9 @@ export function useStateDisplay(): StateDisplay {
   // A replaced game is a new pause: the clock never carries a wait across
   // sessions, even when the same seat holds priority in both.
   const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  // The engine-minted id of the viewer's live decision: it tells apart windows
+  // that no published state field does, such as the one after a special action.
+  const viewerInteraction = useGameStore((s) => s.viewerInteraction);
 
   const base = useMemo(
     () => stateDisplayFor({
@@ -67,7 +70,7 @@ export function useStateDisplay(): StateDisplay {
   const pauseThreshold = priorityPauseThreshold(base);
   const clockKey = pauseThreshold === null
     ? null
-    : priorityPauseClockKey(base.prioritySeat, sessionGeneration, gameState);
+    : priorityPauseClockKey(base.prioritySeat, sessionGeneration, gameState, viewerInteraction);
   const pauseElapsed = usePriorityPause(clockKey, pauseThreshold);
   // No key means nothing to pause on: never strand the chrome unlit.
   const pauseLit = clockKey === null || pauseElapsed;
