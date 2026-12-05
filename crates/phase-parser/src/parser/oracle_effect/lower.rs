@@ -9157,7 +9157,8 @@ fn combat_history_relative_clause_owns_suffix(input: &str) -> bool {
     .is_some()
 }
 
-/// CR 400.7: a provenance clause's "this turn" limits which zone changes qualify.
+/// CR 608.2c + CR 610.1: a one-shot put has no duration, so "this turn" qualifies the
+/// graveyard entry named in the population clause.
 fn zone_provenance_owns_suffix(input: &str) -> bool {
     let Ok((population, _)) = preceded(
         alt((tag("put "), tag("return "))),
