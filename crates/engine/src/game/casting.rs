@@ -17814,6 +17814,7 @@ fn trial_resolution_required_cost(
     }
     let pending = match &prompt {
         WaitingFor::ManaPayment { .. } => state.pending_cast.as_deref(),
+        WaitingFor::ReplacementChoice { .. } => state.active_cast_announcement(),
         _ => prompt.pending_cast_ref(),
     };
     let Some(pending) =
@@ -17939,6 +17940,23 @@ fn trial_resolution_required_cost(
         } => choices.len() >= if *min_count == 0 { *count } else { *min_count },
         WaitingFor::BlightChoice { creatures, .. } => !creatures.is_empty(),
         WaitingFor::CostTypeChoice { options, .. } => !options.is_empty(),
+        // CR 601.2h + CR 118.11: a replacement can modify an action that
+        // pays a cost. Resume the parked payment through the real reducer.
+        WaitingFor::ReplacementChoice {
+            candidate_count, ..
+        } => (0..*candidate_count).any(|index| {
+            let mut trial = state.clone();
+            super::engine_replacement::handle_replacement_choice(&mut trial, index, &mut Vec::new())
+                .is_ok_and(|next| {
+                    trial_resolution_required_cost(
+                        &trial,
+                        player,
+                        object_id,
+                        next,
+                        target_trials_left,
+                    )
+                })
+        }),
         WaitingFor::OptionalCostChoice {
             cost, pending_cast, ..
         } => {

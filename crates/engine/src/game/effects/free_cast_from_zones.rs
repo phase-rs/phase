@@ -640,6 +640,75 @@ mod tests {
         }
     }
 
+    #[test]
+    fn capped_free_cast_allows_a_required_cost_paused_on_replacement() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::ability::{ReplacementDefinition, ReplacementMode};
+        use crate::types::replacements::ReplacementEvent;
+
+        let mut scenario = GameScenario::new();
+        let fodder = scenario.add_creature(P0, "Sacrifice fodder", 1, 1).id();
+        let spell = scenario
+            .add_spell_to_exile(P0, "Kaervek's Spite", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black; 3],
+                generic: 0,
+            })
+            .from_oracle_text("As an additional cost to cast this spell, sacrifice all permanents you control and discard your hand.\nTarget player loses 5 life.")
+            .id();
+        scenario
+            .add_creature(P1, "Replacement source", 1, 1)
+            .with_replacement_definition(
+                ReplacementDefinition::new(ReplacementEvent::Moved)
+                    .destination_zone(Zone::Graveyard)
+                    .valid_card(TargetFilter::SpecificObject { id: fodder })
+                    .mode(ReplacementMode::Optional { decline: None })
+                    .execute(AbilityDefinition::new(
+                        AbilityKind::Spell,
+                        Effect::ChangeZone {
+                            actor: crate::types::ability::LibraryInstructionActor::Controller,
+                            library_shuffle: Default::default(),
+                            origin: None,
+                            destination: Zone::Exile,
+                            target: TargetFilter::SelfRef,
+                            owner_library: false,
+                            enter_transformed: false,
+                            enters_under: None,
+                            enter_tapped: Default::default(),
+                            enters_attacking: false,
+                            up_to: false,
+                            enter_with_counters: vec![],
+                            conditional_enter_with_counters: vec![],
+                            enters_modified_if: None,
+                            face_down_profile: None,
+                        },
+                    )),
+            );
+        let runner = scenario.build();
+        let policy = crate::types::ability::ResolutionCastFacePolicy::new(
+            instant_sorcery_filter(),
+            ObjectId(900),
+            P0,
+            Some(CastPermissionConstraint::ManaValue {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 3 },
+            }),
+        );
+
+        crate::game::casting::reset_resolution_cast_projection_measurements();
+        // CR 601.2h + CR 118.11: consulting a replacement during the
+        // automatic sacrifice still permits the spell to be cast.
+        assert_eq!(
+            test_eligible_candidates(runner.state(), &[Zone::Exile], None, &[spell], policy),
+            vec![spell]
+        );
+        assert_eq!(
+            crate::game::casting::resolution_cast_projection_measurements().trial_casts,
+            1
+        );
+        assert_eq!(runner.state().objects[&fodder].zone, Zone::Battlefield);
+    }
+
     fn dragonstorm_scapegoat_scenario(
         red_mana: usize,
     ) -> (
