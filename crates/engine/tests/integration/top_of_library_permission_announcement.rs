@@ -225,7 +225,7 @@ fn resolve_cast(runner: &mut GameRunner, spell: ObjectId) {
     assert!(runner.state().stack.is_empty(), "the stack is empty");
 }
 
-fn pool(runner: &GameRunner) -> u32 {
+fn pool(runner: &GameRunner) -> usize {
     runner.state().players[0].mana_pool.total()
 }
 
