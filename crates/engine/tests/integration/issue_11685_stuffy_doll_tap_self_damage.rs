@@ -127,8 +127,9 @@ fn stuffy_doll_activation_damages_itself_and_the_chosen_player() {
         )),
         "the Doll should deal 1 damage to itself"
     );
-    // CR 704.3: with one marked damage the Doll survives (indestructible) and
-    // its trigger (issue #1342) makes the chosen player lose that much life.
+    // CR 702.12b: the indestructible Doll survives its marked damage, and
+    // CR 120.3a: its trigger (issue #1342) deals that much damage to the
+    // chosen player, who loses that much life.
     assert_eq!(
         runner.life(P1),
         life_before - 1,
