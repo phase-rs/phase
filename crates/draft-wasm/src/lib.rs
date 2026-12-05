@@ -1187,15 +1187,23 @@ fn companion_designation(companion: Option<&str>) -> Option<String> {
 /// non-Commander kind.
 /// `companion`: the optional bare card name (not JSON) this seat designates as
 /// its companion (CR 702.139a).
+/// `copy_selection_json`: optional ordered array of card instance IDs or null
+/// for virtual addable copies, with one slot per main-deck name.
 /// The deck is validated against the pool via LimitedDeckValidator.
 #[wasm_bindgen]
 pub fn submit_deck(
     main_deck_json: &str,
     commanders_json: &str,
     companion: Option<String>,
+    copy_selection_json: Option<String>,
 ) -> Result<JsValue, JsValue> {
-    let view = submit_deck_inner(main_deck_json, commanders_json, companion.as_deref())
-        .map_err(|e| JsValue::from_str(&e))?;
+    let view = submit_deck_inner(
+        main_deck_json,
+        commanders_json,
+        companion.as_deref(),
+        copy_selection_json.as_deref(),
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
     Ok(to_js(&view))
 }
 
@@ -1226,16 +1234,17 @@ fn check_companion_before_submit(
 /// reachable from `cargo test` without `js_sys::JSON::parse` -- the same reason
 /// `submit_pick_for_seat_inner` exists.
 ///
-/// Both `serde_json::from_str` calls deliberately precede `with_draft_mut_inner`:
-/// a malformed payload fails before any session is mutated. The two parse
-/// failures carry DISTINCT texts so a caller can tell which payload was bad.
+/// Payload parsing precedes `with_draft_mut_inner`, so a malformed payload
+/// fails before any session is mutated.
 fn submit_deck_inner(
     main_deck_json: &str,
     commanders_json: &str,
     companion: Option<&str>,
+    copy_selection_json: Option<&str>,
 ) -> Result<draft_core::view::DraftPlayerView, String> {
     let (main_deck, commanders) = parse_deck_payload(main_deck_json, commanders_json)?;
     let companion = companion_designation(companion);
+    let copy_selection = parse_copy_selection(copy_selection_json)?;
 
     with_draft_mut_inner(|session| {
         check_companion_before_submit(session, &main_deck, &commanders, companion.as_deref())?;
@@ -1246,7 +1255,7 @@ fn submit_deck_inner(
                 main_deck,
                 commanders,
                 companion,
-                // Dedicated local/P2P wrappers remain name-only.
+                copy_selection,
                 printings: Vec::new(),
             },
             None,
@@ -1255,6 +1264,19 @@ fn submit_deck_inner(
 
         Ok(filter_for_player(session, 0))
     })
+}
+
+fn parse_copy_selection(json: Option<&str>) -> Result<Option<Vec<Option<String>>>, String> {
+    let Some(json) = json else {
+        return Ok(None);
+    };
+    let mut deserializer = serde_json::Deserializer::from_str(json);
+    let parse_error = |error| format!("Failed to parse copy selection: {error}");
+    let selection =
+        deserialize_copy_selection_with_limit(&mut deserializer, MAX_LOCAL_DECK_COPY_SELECTION)
+            .map_err(parse_error)?;
+    deserializer.end().map_err(parse_error)?;
+    Ok(selection)
 }
 
 /// Parse a deck submission's two payloads, before any session is touched. The
@@ -1507,6 +1529,7 @@ fn submit_deck_for_seat_inner(
                 main_deck,
                 commanders,
                 companion,
+                copy_selection: None,
                 printings: Vec::new(),
             },
             None,
@@ -2279,6 +2302,15 @@ pub fn apply_draft_action(action_json: &str) -> Result<JsValue, JsValue> {
 fn apply_draft_action_inner(action_json: &str) -> Result<Vec<DraftDelta>, String> {
     let action: DraftAction =
         serde_json::from_str(action_json).map_err(|e| format!("Failed to parse action: {}", e))?;
+    if matches!(
+        &action,
+        DraftAction::SubmitDeck {
+            copy_selection: Some(_),
+            ..
+        }
+    ) {
+        return Err("SubmitDeck.copy_selection is available only for local drafts".into());
+    }
     if action.is_fifo_only() {
         return Err(FIFO_UNSUPPORTED_BY_RUNTIME.to_string());
     }
@@ -3102,8 +3134,9 @@ fn local_fifo_auto_select_inner(
 /// `main_deck_json`: JSON array of card name strings. `commanders_json`: JSON
 /// array of the card names designated as commander(s), `[]` for a Quick
 /// draft. Both are parsed before the session is touched. `companion`: the
-/// optional bare card name (not JSON) designated as companion (CR 702.139a),
-/// as [`submit_deck`] takes it. Returns seat 0's view.
+/// optional bare card name (not JSON) designated as companion (CR 702.139a).
+/// `copy_selection_json` has the same ordered slot format as [`submit_deck`].
+/// Returns seat 0's view.
 #[wasm_bindgen]
 pub fn local_fifo_submit_deck(
     owner: u32,
@@ -3111,6 +3144,7 @@ pub fn local_fifo_submit_deck(
     commanders_json: &str,
     now_ms: u64,
     companion: Option<String>,
+    copy_selection_json: Option<String>,
 ) -> Result<JsValue, JsValue> {
     local_fifo_submit_deck_inner(
         LocalOwner::from_raw(owner),
@@ -3118,6 +3152,7 @@ pub fn local_fifo_submit_deck(
         commanders_json,
         now_ms,
         companion.as_deref(),
+        copy_selection_json.as_deref(),
     )
     .map(|view| to_js(&view))
     .map_err(|error| JsValue::from_str(&error))
@@ -3130,9 +3165,11 @@ fn local_fifo_submit_deck_inner(
     commanders_json: &str,
     now_ms: u64,
     companion: Option<&str>,
+    copy_selection_json: Option<&str>,
 ) -> Result<DraftPlayerView, String> {
     let (main_deck, commanders) = parse_deck_payload(main_deck_json, commanders_json)?;
     let companion = companion_designation(companion);
+    let copy_selection = parse_copy_selection(copy_selection_json)?;
     with_local_fifo_mut_inner(owner, |session| {
         check_companion_before_submit(session, &main_deck, &commanders, companion.as_deref())?;
         // CR 100.2b: a limited deck has a minimum deck size of 40 cards, built
@@ -3146,6 +3183,7 @@ fn local_fifo_submit_deck_inner(
                 main_deck,
                 commanders,
                 companion,
+                copy_selection,
                 printings: Vec::new(),
             },
             None,
@@ -4237,6 +4275,7 @@ mod llm_draft_resolution_tests {
                     name: format!("Card {i}"),
                     set_code: "TST".to_string(),
                     collector_number: format!("{i}"),
+                    printing: None,
                     rarity: "common".to_string(),
                     colors: Vec::new(),
                     cmc: 1,
@@ -4775,6 +4814,7 @@ mod create_multiplayer_draft_tests {
             name: name.to_string(),
             set_code: "TST".to_string(),
             collector_number: "1".to_string(),
+            printing: None,
             rarity: "common".to_string(),
             colors: vec![color.to_string()],
             cmc: 1,
@@ -4914,6 +4954,7 @@ mod create_multiplayer_draft_tests {
                         ),
                         set_code: "FIX".to_string(),
                         collector_number: format!("{}", i + 1),
+                        printing: None,
                         rarity: if i == 0 { "rare" } else { "common" }.to_string(),
                         colors: color.map(|c| vec![c.to_string()]).unwrap_or_default(),
                         cmc,
@@ -5724,6 +5765,7 @@ mod create_multiplayer_draft_tests {
         let error = submit_deck_inner(
             &json(&human_deck),
             &json(&["Seat 0 Card 0".to_string()]),
+            None,
             None,
         )
         .expect_err("a restored 59-card Commander deck is illegal");
@@ -6791,6 +6833,7 @@ mod create_multiplayer_draft_tests {
                     name: format!("Seat {seat} Card {i}"),
                     set_code: "CMM".to_string(),
                     collector_number: format!("{i}"),
+                    printing: None,
                     rarity: "common".to_string(),
                     colors: Vec::new(),
                     cmc: 0,
@@ -6868,7 +6911,8 @@ mod create_multiplayer_draft_tests {
 
         let deck = seat_deck(0, 60);
         let commanders = vec!["Seat 0 Card 7".to_string(), "Seat 0 Card 3".to_string()];
-        submit_deck_inner(&json(&deck), &json(&commanders), None).expect("a legal deck submits");
+        submit_deck_inner(&json(&deck), &json(&commanders), None, None)
+            .expect("a legal deck submits");
 
         session_cell::with_installed(|session| {
             // Paired positive reach-guard: the submission INSERTED. A refusal
@@ -6923,7 +6967,7 @@ mod create_multiplayer_draft_tests {
         premier_pod(0, 60);
 
         let deck = seat_deck(0, 60);
-        submit_deck_inner(&json(&deck), "[]", None).expect("an undesignated deck submits");
+        submit_deck_inner(&json(&deck), "[]", None, None).expect("an undesignated deck submits");
 
         session_cell::with_installed(|session| {
             assert_eq!(
@@ -6968,7 +7012,7 @@ mod create_multiplayer_draft_tests {
 
         let deck = seat_deck(0, 60);
         let absent = vec!["Seat 0 Card 99".to_string()];
-        let err = submit_deck_inner(&json(&deck), &json(&absent), None)
+        let err = submit_deck_inner(&json(&deck), &json(&absent), None, None)
             .expect_err("CR 702.124h: a designation must be backed by a copy in the deck");
         assert!(
             err.contains("is designated as commander"),
@@ -6982,7 +7026,7 @@ mod create_multiplayer_draft_tests {
         // Paired positive: the same call with a name the deck DOES back
         // succeeds, so this row cannot pass because everything is refused.
         let present = vec!["Seat 0 Card 4".to_string()];
-        submit_deck_inner(&json(&deck), &json(&present), None)
+        submit_deck_inner(&json(&deck), &json(&present), None, None)
             .expect("a backed designation submits");
 
         clear_state();
@@ -7003,8 +7047,8 @@ mod create_multiplayer_draft_tests {
     #[test]
     fn submit_deck_inner_parses_the_designation_before_the_session() {
         clear_state();
-        let err =
-            submit_deck_inner("[]", "kenrith", None).expect_err("a bare word is not a JSON array");
+        let err = submit_deck_inner("[]", "kenrith", None, None)
+            .expect_err("a bare word is not a JSON array");
         assert!(
             err.contains("Failed to parse commanders"),
             "the commanders decode is the one that fired: {err}"
@@ -7025,8 +7069,13 @@ mod create_multiplayer_draft_tests {
         // CR 903.3: a Commander pod requires a designation, and this guard's
         // job is only to show the insert IS reached. `Seat 0 Card 0` is backed
         // by the deck and the pool, so nothing but the floor changes.
-        submit_deck_inner(&json(&deck), &json(&["Seat 0 Card 0".to_string()]), None)
-            .expect("a well-formed payload applies");
+        submit_deck_inner(
+            &json(&deck),
+            &json(&["Seat 0 Card 0".to_string()]),
+            None,
+            None,
+        )
+        .expect("a well-formed payload applies");
         session_cell::with_installed(|session| {
             assert_eq!(session.submitted_decks.len(), 1);
         });
@@ -7057,7 +7106,7 @@ mod create_multiplayer_draft_tests {
         let designated = vec![filler.clone(), filler.clone()];
 
         // Accepted: two added copies, both designated.
-        submit_deck_inner(&json(&deck), &json(&designated), None)
+        submit_deck_inner(&json(&deck), &json(&designated), None, None)
             .expect("CR 903.13e: added filler copies designated as commanders are legal");
         session_cell::with_installed(|session| {
             let submission = session
@@ -7068,7 +7117,7 @@ mod create_multiplayer_draft_tests {
         });
 
         // Refused: the SAME deck with no designation.
-        let err = submit_deck_inner(&json(&deck), "[]", None)
+        let err = submit_deck_inner(&json(&deck), "[]", None, None)
             .expect_err("CR 903.13e: undesignated added filler is not legal");
         assert!(
             err.contains("designated as commander(s)"),
@@ -7105,7 +7154,7 @@ mod create_multiplayer_draft_tests {
         // validator on a third -- which would test the wrong arm.
         let designated = vec![filler.clone(), filler.clone()];
 
-        let err = submit_deck_inner(&json(&deck), &json(&designated), None)
+        let err = submit_deck_inner(&json(&deck), &json(&designated), None, None)
             .expect_err("CR 903.13e: at most two copies may be added");
         assert!(
             err.contains("but at most 2 may be added"),
@@ -7261,13 +7310,219 @@ mod create_multiplayer_draft_tests {
     }
 
     #[test]
+    fn legacy_local_copy_submission_keeps_twins_and_uses_the_physical_companion_complement() {
+        use engine::types::card::CardFace;
+        use engine::types::card_printing::CardPrinting;
+        use engine::types::keywords::{CompanionCondition, Keyword};
+        use engine::types::mana::parse_mtgjson_mana_cost;
+        use serde_json::json;
+
+        const GYRUDA: &str = "Gyruda, Doom of Depths";
+        const CORPSE: &str = "Walking Corpse";
+        const LIONS: &str = "Savannah Lions";
+        clear_state();
+        premier_pod(0, 0);
+        let physical = |id: &str, name: &str, set: &str, number: &str| DraftCardInstance {
+            instance_id: id.into(),
+            name: name.into(),
+            set_code: set.into(),
+            collector_number: number.into(),
+            rarity: if name == GYRUDA { "rare" } else { "common" }.into(),
+            printing: Some(CardPrinting::owner(set, number)),
+            colors: vec![],
+            cmc: match name {
+                GYRUDA => 6,
+                LIONS => 1,
+                _ => 2,
+            },
+            type_line: match name {
+                GYRUDA => "Legendary Creature — Demon Kraken",
+                LIONS => "Creature — Cat",
+                _ => "Creature — Zombie",
+            }
+            .into(),
+            draft_effect: None,
+        };
+        let ordinary = physical("ordinary", CORPSE, "ISD", "126");
+        let mut foil = physical("foil", CORPSE, "ISD", "126");
+        foil.printing.as_mut().unwrap().finish = Some(json!({"foil":"standard"}));
+        session_cell::with_installed_mut(|session| {
+            session.config.source = DraftSource::Cube {
+                id: "real-cards".into(),
+                name: "Companion cube".into(),
+            };
+            session.config.set_code = session.config.source.set_code();
+            session.set_code = session.config.set_code.clone();
+            session.config.addable_cards = DeckAddableCards {
+                policy: DeckAddableCardPolicy::StandardBasicsPlusCustom,
+                custom: vec![GYRUDA.into()],
+            };
+            session.pools[0] = vec![
+                physical("gy-physical", GYRUDA, "IKO", "221"),
+                ordinary.clone(),
+                foil.clone(),
+                physical("lions", LIONS, "A25", "33"),
+            ];
+        });
+
+        let gyruda = CardFace {
+            name: GYRUDA.into(),
+            mana_cost: parse_mtgjson_mana_cost("{4}{U/B}{U/B}"),
+            keywords: vec![Keyword::Companion(CompanionCondition::EvenManaValues)],
+            oracle_text: Some(concat!(
+                "Companion — Your starting deck contains only cards with even mana values. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)\n",
+                "When Gyruda enters, each player mills four cards. Put a creature card with an even mana value from among the milled cards onto the battlefield under your control."
+            ).into()),
+            ..CardFace::default()
+        };
+        let face = |name: &str, cost: &str| CardFace {
+            name: name.into(),
+            mana_cost: parse_mtgjson_mana_cost(cost),
+            ..CardFace::default()
+        };
+        let faces = [
+            gyruda,
+            face(CORPSE, "{1}{B}"),
+            face(LIONS, "{W}"),
+            face("Swamp", ""),
+        ]
+        .into_iter()
+        .map(|face| (face.name.to_lowercase(), face))
+        .collect::<std::collections::BTreeMap<_, _>>();
+        let db = CardDatabase::from_json_str(&serde_json::to_string(&faces).unwrap()).unwrap();
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(db));
+
+        let mut deck = vec![GYRUDA.to_owned(), CORPSE.to_owned()];
+        deck.resize(40, "Swamp".into());
+        let mut selection = vec![None; 40];
+        for copy in [foil, ordinary] {
+            selection[1] = Some(copy.instance_id);
+            let view = submit_deck_inner(
+                &json(&deck),
+                "[]",
+                Some(GYRUDA),
+                Some(&serde_json::to_string(&selection).unwrap()),
+            )
+            .unwrap();
+            assert_eq!(view.submitted_main_deck, Some(deck.clone()));
+            assert_eq!(view.submitted_companion.as_deref(), Some(GYRUDA));
+            let rows = view.submitted_main_printings.unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].printing, copy.printing.unwrap());
+        }
+
+        let before = guard_cells_snapshot();
+        let historical = submit_deck_inner(&json(&deck), "[]", Some(GYRUDA), None).unwrap_err();
+        assert!(historical.contains("only 1 in pool"), "{historical}");
+        selection[0] = Some("gy-physical".to_owned());
+        let physical = submit_deck_inner(
+            &json(&deck),
+            "[]",
+            Some(GYRUDA),
+            Some(&serde_json::to_string(&selection).unwrap()),
+        )
+        .unwrap_err();
+        assert_eq!(physical, historical);
+        assert_eq!(guard_cells_snapshot(), before);
+
+        selection[0] = None;
+        selection[1] = Some("lions".to_owned());
+        let mut odd_deck = deck.clone();
+        odd_deck[1] = LIONS.into();
+        let odd = submit_deck_inner(
+            &json(&odd_deck),
+            "[]",
+            Some(GYRUDA),
+            Some(&serde_json::to_string(&selection).unwrap()),
+        )
+        .unwrap_err();
+        assert!(odd.contains("not a legal companion"), "{odd}");
+        assert_eq!(guard_cells_snapshot(), before);
+
+        selection[1] = Some("ordinary".to_owned());
+        session_cell::with_installed_mut(|session| {
+            session.pools[0].retain(|card| card.name != GYRUDA)
+        });
+        let before = guard_cells_snapshot();
+        let unowned = submit_deck_inner(
+            &json(&deck),
+            "[]",
+            Some(GYRUDA),
+            Some(&serde_json::to_string(&selection).unwrap()),
+        )
+        .unwrap_err();
+        assert!(unowned.contains("not in the drafted pool"), "{unowned}");
+        assert_eq!(guard_cells_snapshot(), before);
+        let action = |copy_selection| DraftAction::SubmitDeck {
+            seat: 0,
+            main_deck: deck.clone(),
+            commanders: vec![],
+            companion: None,
+            copy_selection,
+            printings: vec![],
+        };
+        let explicit = serde_json::to_string(&action(Some(selection))).unwrap();
+        assert!(apply_draft_action_inner(&explicit)
+            .unwrap_err()
+            .contains("only for local drafts"));
+        assert_eq!(guard_cells_snapshot(), before);
+        let historical = serde_json::to_string(&action(None)).unwrap();
+        assert!(apply_draft_action_inner(&historical)
+            .unwrap()
+            .contains(&DraftDelta::DeckSubmitted { seat: 0 }));
+        let view = session_cell::with_installed(|session| filter_for_player(session, 0));
+        assert_eq!(view.submitted_main_deck, Some(deck));
+        assert!(view.submitted_main_printings.is_none());
+
+        clear_state();
+    }
+
+    #[test]
+    fn legacy_local_copy_submission_keeps_commander_draft_on_historical_submission() {
+        const PIPER: &str = "The Prismatic Piper";
+        clear_state();
+        granting_commander_pod(0, 0);
+        session_cell::with_installed_mut(|session| {
+            session.pools[0].push(DraftCardInstance {
+                instance_id: "cmm-1".into(),
+                name: PIPER.into(),
+                set_code: "CMM".into(),
+                collector_number: "1".into(),
+                rarity: "special".into(),
+                printing: Some(engine::types::card_printing::CardPrinting::owner(
+                    "CMM", "1",
+                )),
+                colors: vec![],
+                cmc: 5,
+                type_line: "Legendary Creature — Shapeshifter".into(),
+                draft_effect: None,
+            });
+        });
+        let mut main_deck = vec![PIPER.to_owned()];
+        main_deck.resize(60, "Plains".into());
+        let deck = json(&main_deck);
+        let commanders = json(&[PIPER.into()]);
+        let mut slots = vec![None; 60];
+        slots[0] = Some("cmm-1");
+        let slots = serde_json::to_string(&slots).unwrap();
+        let before = guard_cells_snapshot();
+        let error = submit_deck_inner(&deck, &commanders, None, Some(&slots)).unwrap_err();
+        assert!(error.contains("unavailable in Commander Draft"), "{error}");
+        assert_eq!(guard_cells_snapshot(), before);
+        let view = submit_deck_inner(&deck, &commanders, None, None).unwrap();
+        assert_eq!(view.submitted_main_deck, Some(main_deck));
+        assert!(view.submitted_main_printings.is_none());
+        clear_state();
+    }
+
+    #[test]
     fn submit_deck_inner_carries_companion_to_the_session() {
         clear_state();
         premier_pod(0, 40);
         let (deck, companion) = companion_test_deck();
         install_gyruda_class_db(&companion, None);
 
-        submit_deck_inner(&json(&deck), "[]", Some(&companion))
+        submit_deck_inner(&json(&deck), "[]", Some(&companion), None)
             .expect("an eligible companion with a drafted copy submits");
 
         assert_eq!(submitted_companion(0), Some(Some(companion)));
@@ -7285,7 +7540,7 @@ mod create_multiplayer_draft_tests {
         install_gyruda_class_db(&companion, Some("Seat 0 Card 7"));
 
         for result in [
-            submit_deck_inner(&json(&deck), "[]", Some(&companion)),
+            submit_deck_inner(&json(&deck), "[]", Some(&companion), None),
             submit_deck_for_seat_inner(0, &json(&deck), "[]", Some(&companion)),
         ] {
             let error = result.expect_err("an odd mana value breaks the Gyruda condition");
@@ -7342,13 +7597,13 @@ mod create_multiplayer_draft_tests {
         let companion = "Seat 0 Card 60";
 
         install(ManaColor::Blue);
-        let error = submit_deck_inner(&json(&deck), &commanders, Some(companion))
+        let error = submit_deck_inner(&json(&deck), &commanders, Some(companion), None)
             .expect_err("a blue companion is outside a white commander's identity");
         assert!(error.contains("not a legal companion"), "{error}");
         assert_eq!(submitted_companion(0), None);
 
         install(ManaColor::White);
-        submit_deck_inner(&json(&deck), &commanders, Some(companion))
+        submit_deck_inner(&json(&deck), &commanders, Some(companion), None)
             .expect("a companion inside the commander's identity is admitted");
         assert_eq!(submitted_companion(0), Some(Some(companion.to_string())));
         clear_state();
@@ -7397,6 +7652,7 @@ mod create_multiplayer_draft_tests {
                 &json(&seat_deck(0, threshold - 1)),
                 &commanders,
                 Some(&yorion),
+                None,
             )
             .expect_err("one card short of twenty over the minimum");
             assert!(
@@ -7409,8 +7665,13 @@ mod create_multiplayer_draft_tests {
                 "a refused deck is not recorded"
             );
 
-            submit_deck_inner(&json(&seat_deck(0, threshold)), &commanders, Some(&yorion))
-                .unwrap_or_else(|e| panic!("minimum {minimum}: twenty over is admitted: {e}"));
+            submit_deck_inner(
+                &json(&seat_deck(0, threshold)),
+                &commanders,
+                Some(&yorion),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("minimum {minimum}: twenty over is admitted: {e}"));
             assert_eq!(submitted_companion(0), Some(Some(yorion.clone())));
             clear_state();
         }
@@ -7432,6 +7693,7 @@ mod create_multiplayer_draft_tests {
                 main_deck: deck.clone(),
                 commanders: Vec::new(),
                 companion: companion.map(str::to_string),
+                copy_selection: None,
                 printings: Vec::new(),
             })
             .expect("the action serializes")
@@ -7673,6 +7935,7 @@ mod create_multiplayer_draft_tests {
                 name: name.to_string(),
                 set_code: "TST".to_string(),
                 collector_number: "1".to_string(),
+                printing: None,
                 rarity: "common".to_string(),
                 colors: vec!["W".to_string()],
                 cmc: 2,
@@ -7858,6 +8121,7 @@ mod create_multiplayer_draft_tests {
                 name: "Contract from Below".to_string(),
                 set_code: "TST".to_string(),
                 collector_number: "0".to_string(),
+                printing: None,
                 rarity: "rare".to_string(),
                 colors: vec!["B".to_string()],
                 cmc: 1,
@@ -8134,6 +8398,7 @@ mod local_fifo_runtime_tests {
                     name: "Cogwork Librarian".to_string(),
                     set_code: "CNS".to_string(),
                     collector_number: "58".to_string(),
+                    printing: None,
                     rarity: "common".to_string(),
                     colors: Vec::new(),
                     cmc: 4,
@@ -8488,7 +8753,7 @@ mod local_fifo_runtime_tests {
         );
         assert_refused(
             "submit_deck",
-            submit_deck_inner("[]", "[]", None).map(|_| ()),
+            submit_deck_inner("[]", "[]", None, None).map(|_| ()),
         );
         assert_refused(
             "submit_deck_for_seat",
@@ -9043,6 +9308,108 @@ mod local_fifo_runtime_tests {
         reset();
     }
 
+    #[test]
+    fn fifo_local_copy_submission_keeps_the_selected_twin() {
+        struct WalkingCorpseTwins;
+
+        impl PackSource for WalkingCorpseTwins {
+            fn generate_pack(
+                &self,
+                _: &mut dyn rand::RngCore,
+                seat: u8,
+                pack_number: u8,
+            ) -> DraftPack {
+                use engine::types::card_printing::CardPrinting;
+                DraftPack(
+                    [false, true]
+                        .into_iter()
+                        .map(|foil| {
+                            let mut printing = CardPrinting::owner("ISD", "126");
+                            if foil {
+                                printing.finish = Some(serde_json::json!({"foil":"standard"}));
+                            }
+                            DraftCardInstance {
+                                instance_id: format!("isd-126-{seat}-{pack_number}-{foil}"),
+                                name: "Walking Corpse".into(),
+                                set_code: "ISD".into(),
+                                collector_number: "126".into(),
+                                printing: Some(printing),
+                                rarity: "common".into(),
+                                colors: vec!["B".into()],
+                                cmc: 2,
+                                type_line: "Creature — Zombie".into(),
+                                draft_effect: None,
+                            }
+                        })
+                        .collect(),
+                )
+            }
+        }
+
+        for (foil, deck_size) in [(false, 40), (true, 501), (true, 1_001)] {
+            reset();
+            let local = start(
+                local_quick_config(DraftSource::single_set("ISD"), 8, 2, 0),
+                local_quick_seats(8),
+                &WalkingCorpseTwins,
+                AiDifficulty::Medium,
+            )
+            .unwrap();
+            let LocalFifoSession { owner, view } = local;
+            let copies = view.current_pack.as_ref().unwrap();
+            assert_eq!(copies.len(), 2);
+            let selected = copies
+                .iter()
+                .find(|card| card.printing.as_ref().unwrap().finish.is_some() == foil)
+                .unwrap();
+            let selected_id = selected.instance_id.clone();
+            let expected_printing = selected.printing.clone().unwrap();
+            let payload = selection_json(
+                &live_prompt(&view),
+                std::slice::from_ref(&selected_id),
+                &[],
+                &[],
+            );
+            let view = local_fifo_select_inner(owner, &payload, 1001).unwrap();
+            let end = draft_every_pick(owner, view, |_| {});
+            assert_eq!(end.status, DraftStatus::Deckbuilding);
+            assert!(end.pool.iter().any(|card| card.instance_id == selected_id));
+
+            let mut deck = vec!["Swamp"; deck_size];
+            deck[0] = "Walking Corpse";
+            let deck_json = serde_json::to_string(&deck).unwrap();
+            let mut slots = vec![None; deck_size];
+            slots[0] = Some(selected_id);
+            let before = guard_cells_snapshot();
+            let malformed = local_fifo_submit_deck_inner(
+                owner,
+                &deck_json,
+                "[]",
+                9_000_000,
+                None,
+                Some("null"),
+            )
+            .unwrap_err();
+            assert!(malformed.contains("Failed to parse copy selection"));
+            assert_eq!(guard_cells_snapshot(), before);
+            let view = local_fifo_submit_deck_inner(
+                owner,
+                &deck_json,
+                "[]",
+                9_000_000,
+                None,
+                Some(&serde_json::to_string(&slots).unwrap()),
+            )
+            .unwrap();
+            assert_eq!(view.status, DraftStatus::Complete);
+            assert_eq!(view.submitted_main_deck.unwrap(), deck);
+            let rows = view.submitted_main_printings.unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].printing, expected_printing);
+        }
+        reset();
+    }
+
     /// CR 100.2b: a limited deck has a minimum deck size of 40 cards, built
     /// from the product plus basic lands.
     #[test]
@@ -9061,29 +9428,44 @@ mod local_fifo_runtime_tests {
         };
 
         let before = guard_cells_snapshot();
-        let short = local_fifo_submit_deck_inner(owner, &with_plains(30), "[]", 9_000_000, None)
-            .expect_err("a 39-card deck is refused");
+        let short =
+            local_fifo_submit_deck_inner(owner, &with_plains(30), "[]", 9_000_000, None, None)
+                .expect_err("a 39-card deck is refused");
         assert!(short.contains("minimum is 40"), "{short}");
         assert_eq!(guard_cells_snapshot(), before);
-        let unreadable =
-            local_fifo_submit_deck_inner(owner, &with_plains(31), "not json", 9_000_000, None)
-                .expect_err("an unreadable designation is refused");
+        let unreadable = local_fifo_submit_deck_inner(
+            owner,
+            &with_plains(31),
+            "not json",
+            9_000_000,
+            None,
+            None,
+        )
+        .expect_err("an unreadable designation is refused");
         assert!(
             unreadable.contains("Failed to parse commanders"),
             "{unreadable}"
         );
         assert_eq!(guard_cells_snapshot(), before);
         assert_eq!(
-            local_fifo_submit_deck_inner(retired_owner(), &with_plains(31), "[]", 9_000_000, None)
-                .unwrap_err(),
+            local_fifo_submit_deck_inner(
+                retired_owner(),
+                &with_plains(31),
+                "[]",
+                9_000_000,
+                None,
+                None
+            )
+            .unwrap_err(),
             STALE_LOCAL_OWNER
         );
         assert_eq!(guard_cells_snapshot(), before);
 
         // 9_000_000 exceeds every earlier time in this draft, so only the
         // caller's time can put it in the session.
-        let view = local_fifo_submit_deck_inner(owner, &with_plains(31), "[]", 9_000_000, None)
-            .expect("40 cards from the pool and basic lands are accepted");
+        let view =
+            local_fifo_submit_deck_inner(owner, &with_plains(31), "[]", 9_000_000, None, None)
+                .expect("40 cards from the pool and basic lands are accepted");
         assert_eq!(view.status, DraftStatus::Complete);
         let session = installed();
         assert_eq!(
@@ -9161,6 +9543,7 @@ mod local_fifo_runtime_tests {
                 name: format!("Cube Card {index}"),
                 set_code: "CUBE".to_string(),
                 collector_number: format!("{index}"),
+                printing: None,
                 rarity: "cube".to_string(),
                 colors: Vec::new(),
                 cmc: 0,

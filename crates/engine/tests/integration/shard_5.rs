@@ -494,6 +494,7 @@ mod ward_of_bones_relative_count_land_prohibition;
 mod ward_sacrifice_concession_shortfall;
 mod warning_source_shield_persists_across_damage_steps;
 mod warped_space_alt_cost_from_exile;
+mod wash_away_cast_origin;
 mod web_of_inertia;
 mod wedding_announcement_transform;
 mod wedding_ring_etb_token_copy;

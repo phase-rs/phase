@@ -3371,6 +3371,91 @@ describe("PermanentCard", () => {
       expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
     });
 
+    describe("activation-confirm ring", () => {
+      const RING = "shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]";
+      const ringOf = (container: HTMLElement) =>
+        container.querySelector<HTMLElement>('[data-ability-choice-ring="true"]');
+
+      it("draws the approved ring on Prodigal Pyromancer exactly while its chooser is open", () => {
+        seedPrintedActivation();
+        usePreferencesStore.setState({ confirmActivations: true });
+        const { container } = renderPermanent(new Set(), new Set(), new Set(), new Set([1]));
+        expect(ringOf(container)).toBeNull();
+        // The "you can act on this" glow is the same cyan; it gives way to the ring.
+        expect(affordanceHighlightClass(container)).toContain("ring-cyan-400");
+
+        fireEvent.click(screen.getByLabelText("Prodigal Pyromancer"));
+        expect(affordanceHighlightClass(container)).toBeUndefined();
+        const ring = ringOf(container);
+        expect(ring).not.toBeNull();
+        expect(ring).toHaveClass(RING, "pointer-events-none", "absolute", "inset-0");
+        expect(ring).toHaveAttribute("aria-hidden", "true");
+        expect(container.querySelector('[data-permanent-card="1"]')).toContainElement(ring);
+
+        act(() => useUiStore.getState().setPendingAbilityChoice(null));
+        expect(ringOf(container)).toBeNull();
+        expect(affordanceHighlightClass(container)).toContain("ring-cyan-400");
+      });
+
+      it("keeps the ring while the chooser is peeked away and follows a replaced prompt", () => {
+        seedPrintedActivation();
+        usePreferencesStore.setState({ confirmActivations: true });
+        const { container } = renderPermanent(new Set(), new Set(), new Set(), new Set([1]));
+        fireEvent.click(screen.getByLabelText("Prodigal Pyromancer"));
+
+        act(() => useUiStore.getState().setAbilityChoicePeeked(true));
+        expect(ringOf(container)).not.toBeNull();
+
+        act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: 99, actions: [] }));
+        expect(ringOf(container)).toBeNull();
+        act(() => useUiStore.setState({ abilityChoicePeeked: false }));
+      });
+
+      it("rings the pile's shown card when the chooser names another member of the pile", () => {
+        seedPrintedActivation();
+        const { container } = render(<PermanentCard objectId={1} coveredIds={[1, 7, 8]} />);
+        expect(ringOf(container)).toBeNull();
+        act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: 8, actions: [] }));
+        expect(ringOf(container)).not.toBeNull();
+        act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: 9, actions: [] }));
+        expect(ringOf(container)).toBeNull();
+      });
+
+      // Freed from the Real has two activated abilities, so the engine publishes
+      // no one-step fan pick for it and the second copy sits behind "+1". The
+      // fan closes itself before it opens the chooser.
+      it("shows and rings an attachment behind +N while its chooser is open", () => {
+        const aura = (id: number) => makeObject({
+          id,
+          card_id: id * 100,
+          attached_to: { type: "Object", data: 1 },
+          attachments: [],
+          name: "Freed from the Real",
+          power: null,
+          toughness: null,
+          base_power: null,
+          base_toughness: null,
+          card_types: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] },
+        });
+        const gameState = makeState();
+        gameState.objects[1].attachments = [2, 4];
+        gameState.objects[2] = aura(2);
+        gameState.objects[4] = aura(4);
+        gameState.battlefield = [1, 2, 4];
+        useGameStore.setState({
+          gameState, waitingFor: gameState.waiting_for, viewerInteraction: membershipOnly([2, 4]),
+        });
+        const { container } = renderPermanent();
+        expect(container.querySelector('[data-permanent-card="4"]')).toBeNull();
+
+        act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: 4, actions: [] }));
+        expect(container.querySelectorAll('[data-ability-choice-ring="true"]')).toHaveLength(1);
+        expect(container.querySelector('[data-permanent-card="4"]')).toContainElement(ringOf(container));
+
+        act(() => useUiStore.getState().setPendingAbilityChoice(null));
+        expect(container.querySelector('[data-permanent-card="4"]')).toBeNull();
+      });
+    });
   });
 });
 
@@ -3401,7 +3486,7 @@ describe("PermanentCard running P/T occurrence ownership", () => {
     else Reflect.deleteProperty(HTMLElement.prototype, "animate");
   });
   it.each(["full", "minimal"].flatMap(quality => ["member", "tokens", "directStamp", "root", "unmount"].map(reason => [quality, reason] as const)))(
-    "retires a live %s/%s binding without another event, leaving the unrelated creature alive", async (quality, reason) => {
+    "retires a live %s/%s binding without another event (the number only when its object ended), leaving the unrelated creature alive", async (quality, reason) => {
       usePreferencesStore.setState({ vfxQuality: quality as "full" | "minimal" });
       const grouped = reason === "member" || reason === "tokens";
       act(() => useGameStore.setState({ gameState: gameStateFactory.withObjects(bear(80), bear(81, 2), bear(82)).build() }));
@@ -3421,11 +3506,13 @@ describe("PermanentCard running P/T occurrence ownership", () => {
       if (reason === "root") view.rerender(surface([80, 81], "replacement"));
       if (reason === "unmount") view.rerender(surface([80, 81], "initial", false));
       await act(async () => { await Promise.resolve(); });
-      expect(handles[0].animation.cancel).toHaveBeenCalledTimes(1);
+      // The number lives in a fixed layer and ends only with its object; the halo ends with its element.
+      const objectDied = reason === "member";
+      expect(handles[0].animation.cancel).toHaveBeenCalledTimes(objectDied ? 1 : 0);
       expect(handles[1].animation.cancel).toHaveBeenCalledTimes(1);
       expect(handles[2].animation.cancel).not.toHaveBeenCalled();
       expect(handles[3].animation.cancel).not.toHaveBeenCalled();
-      expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(1);
+      expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(objectDied ? 1 : 2);
       expect(handles, "identity changes retire work, never restart it").toHaveLength(4);
       view.rerender(surface([80, 81], "fresh"));
       act(() => {

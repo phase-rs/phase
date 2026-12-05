@@ -6404,14 +6404,22 @@ impl ResolutionStack {
 /// Version 19 retains destruction `approved_outer`, optional SBA source,
 /// `DestroyEventsOnlySettled`, `StateBasedDestroyPopulationSettled`, and nested
 /// `PendingReplacement::destroy_provenance`. Version 19 also retains
-/// member-owned armor admissions and inherited request keys. Declared v1–18 and
+/// member-owned armor admissions and inherited request keys. Declared v1-18 and
 /// undeclared raw pauses without recorded destruction or sacrifice authority are
 /// conservatively refused for live Battlefield-to-Graveyard proposals/boundaries.
 /// Version 20 retains occurrence-bound report debt, final-move purpose and
 /// explicit mutate report receipts; older prefix publication is migrated.
 /// Version 21 records the first entry occurrence still due ordinary observation.
 /// Earlier writers observed already delivered entries before parking the owner.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 21;
+/// Version 22 retains cleanup's choose-all discard cohort and staged settlement.
+/// Legacy pre-pick counts migrate explicitly; interrupted legacy deliveries keep
+/// their historical continuation without reconstructing missing tail work.
+/// Version 23 retains the CR 303.4f host restriction on parked entries; earlier
+/// writers have none and an older reader would drop it.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 23;
+
+/// Last resolution wire version that predates the cleanup discard cohort.
+pub const LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION: u64 = 21;
 
 /// Historical full-state resolution wire version accepted only for migration.
 ///
@@ -7911,6 +7919,8 @@ impl ResolutionStateWire {
             | 18
             | LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION
             | 20
+            | LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
+            | 22
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -8374,7 +8384,22 @@ impl ResolutionStateWire {
             }
         })();
         decoded
-            .and_then(|wire: Self| {
+            .and_then(|mut wire: Self| {
+                let terminal = wire.state.game_end.is_some()
+                    || wire.state.match_phase != crate::types::match_config::MatchPhase::InGame
+                    || matches!(
+                        wire.state.waiting_for,
+                        crate::types::game_state::WaitingFor::GameOver { .. }
+                    );
+                if version <= LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION && !terminal {
+                    crate::game::turns::restore_legacy_cleanup_choices(&mut wire.state)?;
+                }
+                crate::game::turns::validate_cleanup_prompt(&wire.state)?;
+                if version > LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
+                    || wire.state.pending_cleanup_discards.is_some()
+                {
+                    crate::game::turns::validate_cleanup_ownership(&wire.state)?;
+                }
                 crate::types::game_state::validate_restored_event_context_pins(&wire.state)?;
                 Ok(wire)
             })
@@ -9744,7 +9769,7 @@ mod tests {
                 entry: ObjectId(81),
             });
         let current = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
-        assert_eq!(current["state"]["resolution_state_version"], 21);
+        assert_eq!(current["state"]["resolution_state_version"], 23);
         assert!(
             serde_json::from_value::<PersistedGameState>(current.clone())
                 .map_err(|error| error.to_string())
@@ -10791,6 +10816,7 @@ mod tests {
                 moved_count: None,
                 face_down_profile: None,
                 with_entry_effect: None,
+                host_restriction: None,
                 library_placement: None,
                 library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 enter_attached_to: None,
@@ -14679,12 +14705,20 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 21);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 23);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
         );
-        for version in [16, 17, 18, 19, 20] {
+        for version in [
+            16,
+            17,
+            18,
+            19,
+            20,
+            LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION,
+            22,
+        ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
             serde_json::from_value::<ResolutionStateWire>(predecessor)
@@ -15171,7 +15205,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in [17, 18, 19, 20] {
+        for version in [17, 18, 19, 20, 21, 22] {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -15183,6 +15217,8 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(18, 17).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(20, 19).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(21, 20).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(22, 21).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(23, 22).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,

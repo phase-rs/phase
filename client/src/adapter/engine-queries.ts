@@ -113,6 +113,11 @@ export const ENGINE_QUERIES = {
     run: (engine: EngineModule, formatConfig: FormatConfig) =>
       engine.sideboardPolicyForFormat(formatConfig),
   },
+  hordeSeatingForFormat: {
+    needsCardDb: false,
+    run: (engine: EngineModule, formatConfig: FormatConfig, isAi: readonly boolean[]) =>
+      engine.hordeSeatingForFormat(formatConfig, isAi),
+  },
   listTokenPresets: {
     needsCardDb: false,
     run: (engine: EngineModule) => engine.list_token_presets_js(),

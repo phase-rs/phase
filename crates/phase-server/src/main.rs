@@ -10201,6 +10201,7 @@ mod fifo_scheduler_tests {
                     main_deck: vec!["Plains".into(); 40],
                     commanders: Vec::new(),
                     companion: None,
+                    main_printings: None,
                     printings: Vec::new(),
                 },
             );
@@ -22684,6 +22685,7 @@ mod issue_4548_full_create_tests {
                 collector_number: i.to_string(),
                 rarity: Rarity::Common,
                 weight: 1,
+                foil_finish: None,
                 colors: Vec::new(),
                 cmc: 1,
                 type_line: "Creature".into(),
@@ -26505,7 +26507,7 @@ mod game_submission_tests {
                 request_id: draft_request_id(111),
             };
 
-            let previous = PROTOCOL_VERSION - 1;
+            let previous = PROTOCOL_VERSION.saturating_sub(1);
             let (mut outdated, _) = tokio_tungstenite::connect_async(&url).await.expect("connect");
             assert!(matches!(
                 recv_server_message(&mut outdated).await,
@@ -26534,12 +26536,32 @@ mod game_submission_tests {
             );
             assert!(app.draft_sessions.lock().await.sessions.is_empty());
 
-            let mut current = connect_and_hello(url).await;
+            let mut current = connect_and_hello(url.clone()).await;
             send_test_message(&mut current, &create, false).await;
-            assert!(matches!(
-                accepted_result(next_draft_result(&mut current).await, 111),
-                DraftCommandResult::Created { .. }
-            ));
+            let DraftCommandResult::Created { draft_code, .. } =
+                accepted_result(next_draft_result(&mut current).await, 111)
+            else {
+                panic!("a current peer must create the draft");
+            };
+            let mut guest = connect_and_hello(url).await;
+            send_test_message(
+                &mut guest,
+                &ClientMessage::JoinDraftWithPassword {
+                    draft_code,
+                    display_name: "Guest".into(),
+                    password: None,
+                    request_id: draft_request_id(112),
+                },
+                false,
+            )
+            .await;
+            let DraftCommandResult::Joined { seat_index, view, .. } =
+                accepted_result(next_draft_result(&mut guest).await, 112)
+            else {
+                panic!("a current peer must receive its first draft view");
+            };
+            assert_eq!(seat_index, 1);
+            assert_eq!(view.status, draft_core::types::DraftStatus::Lobby);
             assert_eq!(app.draft_sessions.lock().await.sessions.len(), 1);
         })
         .await;
@@ -28442,6 +28464,7 @@ mod handshake_tests {
                 main_deck: vec![],
                 commanders: vec![],
                 companion: None,
+                copy_selection: None,
                 printings: vec![],
             },
             draft_core::types::DraftAction::ReportMatchResult {

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject } from "../../../adapter/types.ts";
@@ -433,5 +433,38 @@ describe("mobile hand drawer activation confirmation", () => {
       expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
       expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
     }
+  });
+
+  it("swaps the drawer card's glow for the approved ring while its chooser is open", () => {
+    const card = buildGameObject({
+      id: 34, owner: 0, controller: 0, zone: "Hand", name: "Lightning Bolt",
+      card_types: { core_types: ["Instant"], supertypes: [], subtypes: [] },
+      mana_cost: { type: "Cost", shards: ["Red"], generic: 0 },
+    });
+    const gameState = buildGameState({
+      players: buildPlayers([{ id: 0, hand: [card.id] }, 1]),
+      objects: buildObjectMap(card), seat_order: [0, 1],
+      waiting_for: { type: "Priority", data: { player: 0 } },
+    });
+    useGameStore.setState({
+      gameMode: "local", gameState, waitingFor: gameState.waiting_for,
+      legalActions: [], legalActionsByObject: {}, spellCosts: {},
+    });
+    useUiStore.setState({ mobileHandOpen: true, pendingAbilityChoice: null });
+    mockUseCardImage.mockReturnValue({
+      src: "drawer-card.png", isLoading: false, isRotated: false, isFlip: false,
+    });
+
+    const { container } = render(<MobileHandDrawer />);
+    const button = container.querySelector(`[data-object-id="${card.id}"]`) as HTMLElement;
+    const RING = "shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]";
+    expect(button).not.toHaveClass(RING);
+
+    act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: card.id, actions: [] }));
+    expect(button).toHaveClass(RING);
+    expect(button).not.toHaveClass("ring-1");
+
+    act(() => useUiStore.getState().setPendingAbilityChoice(null));
+    expect(button).not.toHaveClass(RING);
   });
 });

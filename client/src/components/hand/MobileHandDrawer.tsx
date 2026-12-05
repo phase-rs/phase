@@ -1,4 +1,5 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
+import { ABILITY_CHOICE_RING_CLASS, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { memo, useCallback, useEffect, useId, useMemo, useRef } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -346,9 +347,14 @@ const DrawerCard = memo(function DrawerCard({
     [objectId, isPlayable, onPlay, onDebugOpen, inspectObject, setPreviewSticky, firedRef],
   );
 
-  const glowClass = hasPriority && isPlayable
-    ? "ring-2 ring-cyan-400 shadow-[0_0_12px_3px_rgba(34,211,238,0.5)]"
-    : "ring-1 ring-white/10";
+  // The button clips its children, so the open chooser's ring replaces the
+  // button's own glow instead of drawing an overlay that would be cut off.
+  const choosing = useAbilityChoiceRing(objectId);
+  const glowClass = choosing
+    ? ABILITY_CHOICE_RING_CLASS
+    : hasPriority && isPlayable
+      ? "ring-2 ring-cyan-400 shadow-[0_0_12px_3px_rgba(34,211,238,0.5)]"
+      : "ring-1 ring-white/10";
 
   return (
     <button

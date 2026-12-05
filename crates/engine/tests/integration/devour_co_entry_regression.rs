@@ -143,6 +143,7 @@ fn devour_cannot_eat_simultaneous_co_arrival() {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         },
         vec![],
         ObjectId(100),
@@ -228,6 +229,7 @@ fn two_devourers_cannot_eat_each_other() {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         },
         vec![],
         ObjectId(100),
@@ -1099,7 +1101,7 @@ fn gishath_v20_entry_prefix_survives_a_second_devour_pause() {
         assert!(pool.contains(&EGG) && ENTRANTS.iter().all(|id| !pool.contains(id)));
         let archive =
             serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
-        assert_eq!(archive["state"]["resolution_state_version"], 21);
+        assert_eq!(archive["state"]["resolution_state_version"], 23);
         let reloaded = restore(serde_json::from_value(archive).unwrap());
         for mut runner in [runner, reloaded] {
             let state = runner.state();

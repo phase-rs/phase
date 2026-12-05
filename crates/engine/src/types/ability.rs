@@ -734,6 +734,7 @@ pub(crate) fn battlefield_departure_slot(effect: &Effect) -> Option<&TargetFilte
             library_position: _,
             library_shuffle: _,
             random_order: _,
+            host_restriction: _,
         } => (*destination != Zone::Battlefield
             && matches!(origin, None | Some(Zone::Battlefield)))
         .then_some(target),

@@ -1338,7 +1338,8 @@ pub(crate) fn lower_oracle_block_ir(
                 }
                 // `body_context` is captured before normal trigger-body parsing.
                 // Clone it per sibling: each mode receives all trigger-established
-                // facts, but no mode can leak chain-local state into another.
+                // facts, including a parsed batched damage recipient, but no
+                // mode can leak chain-local state into another.
                 let mut mode_ctx = trigger.body_context.clone();
                 mode_ctx.diagnostics.clear();
                 // CR 608.2c vs CR 603.12: a NON-reflexive modal mode body is
@@ -1803,13 +1804,20 @@ pub(crate) fn lower_oracle_block(
             let relative_player_scope = super::oracle_trigger::relative_player_scope_for_condition(
                 &trigger_line.to_lowercase(),
             );
+            let relative_opponent_scope = triggers
+                .first()
+                .and_then(super::oracle_trigger::relative_opponent_scope_for_condition);
             let mut modal_ability = build_modal_ability_with_subject(
                 AbilityKind::Spell,
                 &header,
                 &modes,
-                modal_subject,
-                relative_player_scope,
-                host_self_reference,
+                ParseContext {
+                    subject: modal_subject,
+                    relative_player_scope,
+                    relative_opponent_scope,
+                    host_self_reference,
+                    ..Default::default()
+                },
             );
             if matches!(header.optionality, ModalOptionality::MayDecline) {
                 // CR 608.2c: Resolution-time optionality lives on the execute
@@ -2124,19 +2132,11 @@ fn build_modal_ability_with_subject(
     kind: AbilityKind,
     header: &ModalHeaderAst,
     modes: &[ModeAst],
-    subject: Option<TargetFilter>,
-    relative_player_scope: Option<crate::types::ability::ControllerRef>,
-    host_self_reference: Option<TargetFilter>,
+    ctx: ParseContext,
 ) -> AbilityDefinition {
     AbilityDefinition::new(kind, modal_marker_effect(header)).with_modal(
         build_modal_choice(header, modes),
-        lower_mode_abilities_with_scope(
-            modes,
-            kind,
-            subject,
-            relative_player_scope,
-            host_self_reference,
-        ),
+        lower_mode_abilities_with_context(modes, kind, ctx),
     )
 }
 
@@ -2304,31 +2304,24 @@ fn lower_mode_abilities_with_subject(
     subject: Option<TargetFilter>,
     host_self_reference: Option<TargetFilter>,
 ) -> Vec<AbilityDefinition> {
-    lower_mode_abilities_with_scope(modes, kind, subject, None, host_self_reference)
+    lower_mode_abilities_with_context(
+        modes,
+        kind,
+        ParseContext {
+            subject,
+            host_self_reference,
+            ..Default::default()
+        },
+    )
 }
 
-/// Variant of `lower_mode_abilities_with_subject` that additionally seeds
-/// `relative_player_scope` on the parse context so mode-body "that player"
-/// anaphora resolve to the correct player scope established by the trigger
-/// condition (e.g. `TriggeringPlayer` for DamageDone triggers).
-///
-/// For DamageDone triggers the damaged player is the triggering
-/// player; "that player" in each modal branch must resolve to them, not the
-/// caster or `ParentTargetController`.
+/// Lower modes with the subject and player antecedents supplied by the caller.
 #[cfg(test)]
-pub(crate) fn lower_mode_abilities_with_scope(
+fn lower_mode_abilities_with_context(
     modes: &[ModeAst],
     kind: AbilityKind,
-    subject: Option<TargetFilter>,
-    relative_player_scope: Option<crate::types::ability::ControllerRef>,
-    host_self_reference: Option<TargetFilter>,
+    mut ctx: ParseContext,
 ) -> Vec<AbilityDefinition> {
-    let mut ctx = ParseContext {
-        subject,
-        host_self_reference,
-        relative_player_scope,
-        ..Default::default()
-    };
     parse_modal_mode_irs(None, modes, kind, &mut ctx)
         .into_iter()
         .map(|mode| lower_ability_ir(&mode.ability))

@@ -145,10 +145,8 @@ pub fn validate_companion_eligibility(
 /// drafted pool cards the main deck does not use (the sideboard), so the
 /// designation needs at least one DRAFTED copy beyond those in `main_deck`.
 ///
-/// The single authority for that rule: `validate_limited_deck` enforces it at
-/// submission and draft-wasm publishes it so the deck builder never re-counts
-/// copies itself. It reads the pool alone -- never `addable_cards`, which
-/// exempts the main deck from pool accounting but supplies no owned card.
+/// The ownership check for name-only submissions and deck builder previews.
+/// It reads the pool alone because virtual copies supply no owned card.
 pub fn companion_has_drafted_copy_outside_deck(
     pool: &[String],
     main_deck: &[String],
@@ -203,6 +201,31 @@ pub fn validate_limited_deck(
     commanders_required: usize,
     // CR 702.139a: designated companion card from the player's drafted pool.
     companion: Option<&str>,
+) -> Result<(), Vec<LimitedDeckError>> {
+    let unowned_companion =
+        companion.filter(|name| !companion_has_drafted_copy_outside_deck(pool, main_deck, name));
+    validate_limited_deck_with_companion_ownership(
+        main_deck,
+        pool,
+        addable_cards,
+        min_deck_size,
+        granted_fillers,
+        commanders,
+        commanders_required,
+        unowned_companion,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn validate_limited_deck_with_companion_ownership(
+    main_deck: &[String],
+    pool: &[String],
+    addable_cards: &DeckAddableCards,
+    min_deck_size: usize,
+    granted_fillers: &[GrantableCommanderFiller],
+    commanders: &[String],
+    commanders_required: usize,
+    unowned_companion: Option<&str>,
 ) -> Result<(), Vec<LimitedDeckError>> {
     let mut errors = Vec::new();
 
@@ -304,22 +327,20 @@ pub fn validate_limited_deck(
     // owns outside the game, and it is never a sideboard card. A filler's
     // drafted copies count the same way; its added (commander) copies live in the
     // main deck.
-    if let Some(comp) = companion {
-        if !companion_has_drafted_copy_outside_deck(pool, main_deck, comp) {
-            let drafted = pool_counts.get(comp).copied().unwrap_or(0);
-            let in_deck = main_deck_counts.get(comp).copied().unwrap_or(0);
-            errors.push(if drafted == 0 {
-                LimitedDeckError::NotInPool {
-                    name: comp.to_string(),
-                }
-            } else {
-                LimitedDeckError::ExceedsPoolCount {
-                    name: comp.to_string(),
-                    requested: in_deck + 1,
-                    available: drafted,
-                }
-            });
-        }
+    if let Some(comp) = unowned_companion {
+        let drafted = pool_counts.get(comp).copied().unwrap_or(0);
+        let in_deck = main_deck_counts.get(comp).copied().unwrap_or(0);
+        errors.push(if drafted == 0 {
+            LimitedDeckError::NotInPool {
+                name: comp.to_string(),
+            }
+        } else {
+            LimitedDeckError::ExceedsPoolCount {
+                name: comp.to_string(),
+                requested: in_deck + 1,
+                available: drafted,
+            }
+        });
     }
 
     // 5. CR 702.124h: "You may designate two legendary CARDS as your commander
