@@ -4448,7 +4448,9 @@ fn a_manual_activation_cannot_sacrifice_its_mana_fodder_again() {
 fn a_lone_creature_cannot_fund_the_mana_and_pay_the_sacrifice() {
     let board = |bears: bool| {
         let mut scenario = scenario_at_main();
-        let soothsayer = add(&mut scenario, P0, "Thallid Soothsayer", Zone::Battlefield);
+        let soothsayer = scenario
+            .add_creature_from_oracle(P0, "Thallid Soothsayer", 2, 3, THALLID_SOOTHSAYER)
+            .id();
         let altar = add(&mut scenario, P0, "Ashnod's Altar", Zone::Battlefield);
         let fodder = bears.then(|| add(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield));
         scenario.add_card_to_library_top(P0, "Drawn card");
@@ -4817,6 +4819,12 @@ fn activate_in_window(
                     count: 1,
                 },
             ),
+            // A mana ability's announced X (Hazel of the Rootbloom's "Tap X
+            // untapped tokens"): the amount is the number of cards the test
+            // names for the tap cost that follows.
+            WaitingFor::PayAmountChoice { .. } => {
+                submit_pay_amount(runner, cards.len() as u32)
+            }
             other => panic!("unexpected prompt in the window: {other:?}"),
         };
     }
@@ -5178,6 +5186,11 @@ const MOLTEN_TAIL_MASTICORE: &str =
 {4}, Exile a creature card from your graveyard: This creature deals 4 damage to any target.\n\
 {2}: Regenerate this creature.";
 const VAULT_ROBBER: &str = "{1}, {T}, Exile a creature card from your graveyard: Create a Treasure token. (It's an artifact with \"{T}, Sacrifice this token: Add one mana of any color.\")";
+const THALLID_SOOTHSAYER: &str = "{2}, Sacrifice a creature: Draw a card.";
+const MOUTH_OF_RONOM: &str =
+    "{T}: Add {C}.\n{4}{S}, {T}, Sacrifice this land: It deals 4 damage to target creature. ({S} can be paid with one mana from a snow source.)";
+const DEATHBLOOM_RITUALIST: &str =
+    "{T}: Add X mana of any one color, where X is the number of creature cards in your graveyard.";
 
 fn treasures(runner: &GameRunner) -> usize {
     runner
@@ -6747,7 +6760,9 @@ fn ordinary_floating_mana(scenario: &mut GameScenario, amount: usize) {
 fn a_snow_conversion_funds_mouth_of_ronom_and_a_nonsnow_one_does_not() {
     for snow in [true, false] {
         let mut scenario = scenario_at_main();
-        let mouth = add(&mut scenario, P0, "Mouth of Ronom", Zone::Battlefield);
+        let mouth = scenario
+            .add_land_from_oracle(P0, "Mouth of Ronom", MOUTH_OF_RONOM)
+            .id();
         let elf = add(&mut scenario, P0, "Skyshroud Elf", Zone::Battlefield);
         add(&mut scenario, P0, "Rimefeather Owl", Zone::Battlefield);
         let target = add(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
@@ -6852,7 +6867,9 @@ fn deathbloom_ritualist_tapped_between_altar_sacrifices_funds_staff_of_dominatio
         let mut scenario = scenario_at_main();
         let staff = add(&mut scenario, P0, "Staff of Domination", Zone::Battlefield);
         let altar = add(&mut scenario, P0, "Ashnod's Altar", Zone::Battlefield);
-        let ritualist = add(&mut scenario, P0, "Deathbloom Ritualist", Zone::Battlefield);
+        let ritualist = scenario
+            .add_creature_from_oracle(P0, "Deathbloom Ritualist", 3, 5, DEATHBLOOM_RITUALIST)
+            .id();
         let fodder = bears.then(|| add(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield));
         scenario.add_card_to_library_top(P0, "Drawn card");
         let mut runner = build(scenario);
