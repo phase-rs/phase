@@ -5171,11 +5171,8 @@ fn trigger_details(trig: &TriggerDefinition) -> Vec<(String, String)> {
     }
     match trig.damage_received_grouping {
         crate::types::ability::DamageReceivedGrouping::PerEvent => {}
-        crate::types::ability::DamageReceivedGrouping::PerPlayerRecipient => {
-            d.push((
-                "damage received grouping".into(),
-                "per player recipient".into(),
-            ));
+        crate::types::ability::DamageReceivedGrouping::PerRecipient => {
+            d.push(("damage received grouping".into(), "per recipient".into()));
         }
         crate::types::ability::DamageReceivedGrouping::WholeBatch => {
             d.push(("damage received grouping".into(), "whole batch".into()));
@@ -19201,14 +19198,12 @@ mod tests {
 
     #[test]
     fn damage_received_grouping_reaches_parse_details() {
-        use crate::types::ability::DamageReceivedGrouping::{
-            PerEvent, PerPlayerRecipient, WholeBatch,
-        };
+        use crate::types::ability::DamageReceivedGrouping::{PerEvent, PerRecipient, WholeBatch};
 
         let mut trig = TriggerDefinition::new(TriggerMode::DamageReceived);
         for (grouping, expected) in [
             (PerEvent, None),
-            (PerPlayerRecipient, Some("per player recipient")),
+            (PerRecipient, Some("per recipient")),
             (WholeBatch, Some("whole batch")),
         ] {
             trig.damage_received_grouping = grouping;

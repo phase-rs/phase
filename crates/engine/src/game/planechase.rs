@@ -225,6 +225,7 @@ fn queue_planeswalk_trigger(
         description: Some("Planeswalking ability".into()),
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };

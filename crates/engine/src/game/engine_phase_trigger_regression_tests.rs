@@ -2132,6 +2132,7 @@ fn optional_effect_choice_accept_preserves_nested_effect_zone_choice_continuatio
         trigger_event: None,
         trigger_events: Vec::new(),
         trigger_match_count: None,
+        damage_total: None,
         return_result_occurrence: None,
         replacement_action: None,
     });
@@ -2188,6 +2189,7 @@ fn opponent_may_choice_accept_preserves_nested_effect_zone_choice_continuation()
         trigger_event: None,
         trigger_events: Vec::new(),
         trigger_match_count: None,
+        damage_total: None,
         return_result_occurrence: None,
         replacement_action: None,
     });

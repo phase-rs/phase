@@ -4033,6 +4033,7 @@ fn do_eliminate(
                     description: Some("Take the initiative — venture into Undercity".to_string()),
                     may_trigger_origin: None,
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -4866,6 +4867,7 @@ mod tests {
                     description: Some("receipt-eligible optional sacrifice".to_string()),
                     source_name: "Receipt source".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -4889,6 +4891,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
         });

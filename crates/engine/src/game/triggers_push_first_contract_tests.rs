@@ -438,6 +438,7 @@ fn push_first_no_legal_modes_due_to_targets_reports_one_placement_removal() {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -568,6 +569,7 @@ fn random_modal_trigger_resolves_without_prompting() {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -711,6 +713,7 @@ fn random_up_to_modal_trigger_choosing_no_mode_is_removed() {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };

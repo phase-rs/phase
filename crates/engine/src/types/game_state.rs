@@ -30749,6 +30749,8 @@ pub struct TriggeredAbilityProvenance {
     description: Option<String>,
     source_name: String,
     subject_match_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    damage_total: Option<u32>,
     die_result: Option<i32>,
     provenance: Option<SyntheticTriggerProvenance>,
 }
@@ -30797,6 +30799,7 @@ impl StackResolutionEntryFence {
                 description,
                 source_name,
                 subject_match_count,
+                damage_total,
                 die_result,
                 provenance,
             } => StackResolutionEntryProvenance::TriggeredAbility(Box::new(
@@ -30808,6 +30811,7 @@ impl StackResolutionEntryFence {
                     description: description.clone(),
                     source_name: source_name.clone(),
                     subject_match_count: *subject_match_count,
+                    damage_total: *damage_total,
                     die_result: *die_result,
                     provenance: provenance.clone(),
                 },
@@ -31300,6 +31304,8 @@ pub enum StackEntryKind {
         /// `valid_card` filter.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subject_match_count: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        damage_total: Option<u32>,
         /// CR 706.2 + CR 706.4 + CR 603.12: die-roll result captured at trigger
         /// push so a reflexive "When you do … the result" sub-ability that
         /// resolves on its own stack entry (in a later apply(), after the
@@ -31730,6 +31736,8 @@ pub struct ResolvingTriggerContext {
     /// CR 603.2c: The firing trigger's filtered subject/occurrence count (the
     /// batched "that many"); outranks the event amount in the cascade.
     pub match_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_total: Option<u32>,
     /// CR 706.4: A die result recorded earlier in this resolution ("roll a die …
     /// remove that many counters"); outranks the event amount in the cascade.
     pub die_result: Option<i32>,
@@ -31744,11 +31752,13 @@ impl ResolvingTriggerContext {
         (state.current_trigger_event.is_some()
             || !state.current_trigger_events.is_empty()
             || state.current_trigger_match_count.is_some()
+            || state.current_trigger_damage_total.is_some()
             || state.die_result_this_resolution.is_some())
         .then(|| Self {
             event: state.current_trigger_event.clone(),
             events: state.current_trigger_events.clone(),
             match_count: state.current_trigger_match_count,
+            damage_total: state.current_trigger_damage_total,
             die_result: state.die_result_this_resolution,
         })
     }
@@ -35583,6 +35593,9 @@ declare_game_state! {
     /// batched-trigger resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_trigger_match_count: Option<u32>,
+    /// CR 510.2 + CR 603.2c: Damage summed across the resolving firing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_trigger_damage_total: Option<u32>,
     /// CR 707.10: Transient snapshot of the spell or ability stack entry
     /// currently resolving. `resolve_top` pops the entry off `state.stack`
     /// before running its effect, so a `CopySpell { target: SelfRef }` carried
@@ -45720,6 +45733,7 @@ impl GameState {
             announced_source_x: None,
             turn_up_paid_cost_source: None,
             current_trigger_match_count: None,
+            current_trigger_damage_total: None,
             resolving_stack_entry: None,
             resolving_trigger_firing: None,
             resolving_spell_final_part: None,
@@ -49921,6 +49935,7 @@ impl GameState {
             pending_draw_step_teams: _,
             pending_untap_declines: _,
             current_trigger_match_count: _,
+            current_trigger_damage_total: _,
             announced_source_x: _,
             turn_up_paid_cost_source: _,
             resolving_trigger_firing: _,
@@ -51613,6 +51628,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         pending_untap_declines: _,
         current_trigger_event: _,
         current_trigger_match_count: _,
+        current_trigger_damage_total: _,
         // CR 107.3a announce-scoped carrier, cleared at each `resolve_top`; a decision
         // context, not durable board state — like `current_trigger_event`, it is not a
         // per-cycle accumulator and PartialEq does not compare it.
@@ -52330,6 +52346,7 @@ impl PartialEq for GameState {
             && self.last_effect_count == other.last_effect_count
             && self.last_effect_counts_by_player == other.last_effect_counts_by_player
             && self.current_trigger_match_count == other.current_trigger_match_count
+            && self.current_trigger_damage_total == other.current_trigger_damage_total
             && self.exiled_from_hand_this_resolution == other.exiled_from_hand_this_resolution
             && self.lki_cache == other.lki_cache
             && self.lki_copiable_values == other.lki_copiable_values
@@ -57487,6 +57504,7 @@ mod tests {
                 description: None,
                 source_name: "Normal trigger source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -58095,6 +58113,7 @@ mod tests {
                         event: (!plural).then(|| event.clone()),
                         events: if plural { vec![event] } else { vec![] },
                         match_count: None,
+                        damage_total: None,
                         die_result: None,
                     }),
                     continuation: crate::types::resolution::DieRollContinuation::Resolution,
@@ -59337,6 +59356,7 @@ mod tests {
                 description: None,
                 source_name: "Triggered carrier source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -63046,6 +63066,7 @@ mod tests {
                 description: None,
                 may_trigger_origin: None,
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             }));
@@ -63338,6 +63359,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         }));
@@ -63636,6 +63658,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         }));
@@ -63973,6 +63996,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -64121,6 +64145,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -64373,6 +64398,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -64658,6 +64684,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -64725,6 +64752,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -68788,6 +68816,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 trigger_event: None,
                 trigger_events,
                 trigger_match_count: None,
+                damage_total: None,
                 return_result_occurrence: None,
                 replacement_action: None,
             })
@@ -68831,6 +68860,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     vec![]
                 },
                 match_count: None,
+                damage_total: None,
                 die_result: None,
             };
             if kind >= 6 {
@@ -68975,6 +69005,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 event: None,
                 events: vec![],
                 match_count: None,
+                damage_total: None,
                 die_result: None,
             }),
         ] {
@@ -69033,6 +69064,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     description: None,
                     source_name: "Forsaken Wastes".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -69305,6 +69337,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -69387,6 +69420,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -69653,6 +69687,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -69812,6 +69847,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -69856,6 +69892,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -69932,6 +69969,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -76706,6 +76744,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         };
@@ -77116,6 +77155,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         }));
@@ -77769,6 +77809,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 description: None,
                 source_name: "Token".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -79521,6 +79562,7 @@ mod restored_exact_attack_authority_tests {
             event,
             events,
             match_count: None,
+            damage_total: None,
             die_result: None,
         };
         // These are retained-owner contract fixtures around the real observer
@@ -79614,6 +79656,7 @@ mod restored_exact_attack_authority_tests {
                             trigger_event: None,
                             trigger_events: vec![],
                             trigger_match_count: None,
+                            damage_total: None,
                             return_result_occurrence: None,
                             replacement_action: None,
                         });
@@ -79857,6 +79900,7 @@ mod restored_exact_attack_authority_tests {
                 trigger_event: trigger_event.clone(),
                 trigger_events: trigger_event.clone().into_iter().collect(),
                 trigger_match_count: None,
+                damage_total: None,
                 return_result_occurrence: None,
                 replacement_action: None,
             });
@@ -79873,6 +79917,7 @@ mod restored_exact_attack_authority_tests {
             event: trigger_event.clone(),
             events: trigger_event.into_iter().collect(),
             match_count: None,
+            damage_total: None,
             die_result: None,
         });
         state
@@ -80020,6 +80065,7 @@ mod restored_exact_attack_authority_tests {
                         trigger_event: trigger_event.clone(),
                         trigger_events: vec![],
                         trigger_match_count: None,
+                        damage_total: None,
                         return_result_occurrence: None,
                         replacement_action: None,
                     });
@@ -80415,6 +80461,7 @@ mod restored_exact_attack_authority_tests {
                             event: trigger_event.clone(),
                             events: trigger_event.clone().into_iter().collect(),
                             match_count: None,
+                            damage_total: None,
                             die_result: None,
                         }),
                         recovered: None,
@@ -80696,6 +80743,7 @@ mod restored_exact_attack_authority_tests {
                                 description: None,
                                 source_name: String::new(),
                                 subject_match_count: None,
+                                damage_total: None,
                                 die_result: None,
                                 provenance: None,
                             },
@@ -80841,6 +80889,7 @@ mod restored_exact_attack_authority_tests {
                                 description: None,
                                 source_name: String::new(),
                                 subject_match_count: None,
+                                damage_total: None,
                                 die_result: None,
                                 provenance: None,
                             },
@@ -80975,6 +81024,7 @@ mod restored_exact_attack_authority_tests {
                             event: trigger_event.clone(),
                             events: trigger_event.clone().into_iter().collect(),
                             match_count: None,
+                            damage_total: None,
                             die_result: None,
                         }),
                     )));
@@ -81052,6 +81102,7 @@ mod restored_exact_attack_authority_tests {
                             event: trigger_event.clone(),
                             events: trigger_event.clone().into_iter().collect(),
                             match_count: None,
+                            damage_total: None,
                             die_result: None,
                         }),
                     )));
@@ -81072,6 +81123,7 @@ mod restored_exact_attack_authority_tests {
                                     trigger_event: trigger_event.clone(),
                                     trigger_events: trigger_event.clone().into_iter().collect(),
                                     trigger_match_count: None,
+                                    damage_total: None,
                                     return_result_occurrence: None,
                                     replacement_action: None,
                                 }),
@@ -82052,6 +82104,7 @@ mod legacy_damage_each_player_source_restore_tests {
                 description: None,
                 source_name: source_name.to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -82352,6 +82405,7 @@ mod legacy_damage_each_player_source_restore_tests {
                 description: None,
                 source_name: "Pyrotechnic Performer".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -82523,6 +82577,7 @@ mod legacy_damage_each_player_source_restore_tests {
                 description: None,
                 source_name: "Pyrotechnic Performer".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -82706,6 +82761,7 @@ mod legacy_damage_each_player_source_restore_tests {
                 description: None,
                 source_name: "Arcbond".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

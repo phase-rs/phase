@@ -210,6 +210,7 @@ fn push_own_trigger(runner: &mut GameRunner, source: ObjectId, controller: Playe
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
