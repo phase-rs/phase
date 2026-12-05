@@ -3135,9 +3135,10 @@ enum ReferentTense {
 ///   - `is not` / `'s not` / `isn't` → present, negated
 ///   - `was` → past, positive
 ///   - `was not` / `wasn't` → past, negated
+///   - `had` → past, positive (possession; no negated form)
 ///
-/// Past-tense forms set the AST's LKI hint. Listed longest-first so
-/// `is not` wins over `is`.
+/// Past-tense forms set the AST's LKI hint. The copula forms (and their
+/// longest-first ordering) come from [`parse_copula_tense_polarity`].
 fn parse_target_anaphoric_tense_polarity(
     input: &str,
 ) -> OracleResult<'_, (ReferentPolarity, ReferentTense)> {
