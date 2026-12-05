@@ -9160,6 +9160,9 @@ fn combat_history_relative_clause_owns_suffix(input: &str) -> bool {
 /// CR 608.2c + CR 610.1: a one-shot put has no duration, so "this turn" qualifies the
 /// graveyard entry named in the population clause.
 fn zone_provenance_owns_suffix(input: &str) -> bool {
+    if crate::parser::oracle_target::zone_provenance_suffix_at_end(input) {
+        return true;
+    }
     let Ok((population, _)) = preceded(
         alt((tag("put "), tag("return "))),
         parse_leading_mass_battlefield_destination,
