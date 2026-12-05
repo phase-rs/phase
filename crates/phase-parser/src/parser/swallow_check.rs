@@ -18756,7 +18756,8 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
     /// CR 700.2b + CR 603.3c: a trigger whose modal carries only a
     /// `ConditionalSelection` override ("choose one at random. If you discarded
     /// a card this turn, you choose one instead") is a represented conditional
-    /// modal-header override, so the "instead" / "you may" detectors stand down.
+    /// modal-header override. It suppresses `Replacement_Instead`; `Optional_YouMay`
+    /// stands down only for a count override.
     /// The control is the same trigger without the constraint.
     #[test]
     fn conditional_selection_modal_is_a_conditional_modal_override() {
