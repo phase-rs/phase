@@ -4307,6 +4307,69 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     }));
   });
 
+  describe("a browser host that runs the AI before answering its own seat", () => {
+    const aiSeat = {
+      type: "SetKind",
+      data: { seatIndex: 1, kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } } },
+    } as const;
+
+    async function startedHost() {
+      const { adapter } = makeHost(2);
+      await adapter.initialize();
+      await adapter.applySeatMutation(aiSeat as never);
+      await adapter.initializeGame();
+      (mocks.getAiActionProposal as ReturnType<typeof vi.fn>).mockReset();
+      mocks.submitAiActionProposal.mockClear();
+      (mocks.getState as ReturnType<typeof vi.fn>).mockReset();
+      return adapter;
+    }
+
+    /** The AI holds priority until its one proposal is applied, then the host seat does again. */
+    function aiHoldsPriorityOnce() {
+      let aiActed = false;
+      (mocks.getState as ReturnType<typeof vi.fn>).mockImplementation(async () => ({
+        waiting_for: { type: "Priority", data: { player: aiActed ? 0 : 1 } },
+        priority_player: aiActed ? 0 : 1,
+      }));
+      mockGetAiActionProposal.mockResolvedValueOnce({
+        token: "proposal-follow-up",
+        semanticOwner: 1,
+        actor: 1,
+        action: { type: "PassPriority" },
+      });
+      (mocks.submitAiActionProposal as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+        aiActed = true;
+        return { status: "applied", result: { events: [], log_entries: [] } };
+      });
+    }
+
+    it("marks a submitted action advanced when the AI's follow-up published a board first", async () => {
+      const adapter = await startedHost();
+      aiHoldsPriorityOnce();
+      const result = await adapter.submitAction({ type: "PassPriority" } as never, 0);
+      expect(mocks.submitAiActionProposal).toHaveBeenCalledOnce();
+      expect(result.delivery).toBe("advanced");
+    });
+
+    it("marks a submitted interaction advanced when the AI's follow-up published a board first", async () => {
+      const adapter = await startedHost();
+      aiHoldsPriorityOnce();
+      const result = await adapter.submitInteraction({} as never, 0);
+      expect(mocks.submitAiActionProposal).toHaveBeenCalledOnce();
+      expect(result.delivery).toBe("advanced");
+    });
+
+    it("leaves the result plain when the AI had nothing to add", async () => {
+      const adapter = await startedHost();
+      mockGetState.mockResolvedValue({ waiting_for: { type: "Priority", data: { player: 0 } } });
+      const action = await adapter.submitAction({ type: "PassPriority" } as never, 0);
+      const interaction = await adapter.submitInteraction({} as never, 0);
+      expect(mocks.submitAiActionProposal).not.toHaveBeenCalled();
+      expect(action.delivery).toBeUndefined();
+      expect(interaction.delivery).toBeUndefined();
+    });
+  });
+
   it("bounds repeated stale AI proposals", async () => {
     const { adapter } = makeHost(2);
     await adapter.initialize();

@@ -668,6 +668,23 @@ describe("a command the engine acknowledged as a no-op", () => {
   });
 });
 
+describe("an action a browser host answered after its AI follow-up already moved the board on", () => {
+  const advanced = () => seed({ submitAction: vi.fn().mockResolvedValue({ events: [], log_entries: [], delivery: "advanced" }) });
+
+  it("is superseded by the follow-up, not applied: the board it reads is the AI's", async () => {
+    advanced();
+    await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "superseded", cause: "ai-follow-up" });
+  });
+
+  it("still resolves the void dispatch and the preference sender as before", async () => {
+    const adapter = advanced();
+    await expect(dispatchAction(pass, 0)).resolves.toBeUndefined();
+    const generation = useGameStore.getState().gameSessionGeneration;
+    await expect(dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } }, adapter, generation, 0))
+      .resolves.toBe(true);
+  });
+});
+
 describe("the legacy terminal audio follows the commit attempt, not its disposition", () => {
   const gameOver = { type: "GameOver", data: { winner: 0 } } as const;
 

@@ -95,6 +95,9 @@ export let currentSnapshot = useAnimationStore.getState().captureSnapshot();
  * - `no-op`: the command was acknowledged without a board for it (an accepted
  *   no-op, or a stale correlated completion the host answers with
  *   `action_noop`).
+ * - `ai-follow-up`: a browser host applied the action, then ran the AI before
+ *   answering, so the board read afterwards is the AI's follow-up, not the
+ *   pair this action produced.
  */
 export type DispatchSupersededCause =
   | "duplicate"
@@ -104,7 +107,8 @@ export type DispatchSupersededCause =
   | "recovery"
   | "stale-commit"
   | "state-withheld"
-  | "no-op";
+  | "no-op"
+  | "ai-follow-up";
 
 /**
  * The one settlement of a dispatch. `applied` means the store accepted the pair
@@ -1033,7 +1037,9 @@ async function runAction(
       ? { status: "superseded", cause: "state-withheld" }
       : result.delivery === "no-op"
         ? { status: "superseded", cause: "no-op" }
-        : { status: "applied" };
+        : result.delivery === "advanced"
+          ? { status: "superseded", cause: "ai-follow-up" }
+          : { status: "applied" };
     // The disposition is recorded at the store's commit boundary, before any
     // subscriber hears of the new board, so work a subscriber starts on it
     // (even synchronously) cannot settle an accepted board as abandoned.
@@ -1542,7 +1548,8 @@ export async function dispatchActionForGameSession(
   const outcome = await dispatchActionInternal(action, actor, { adapter, generation });
   return outcome.status === "applied"
     || (outcome.status === "superseded"
-      && (outcome.cause === "stale-commit" || outcome.cause === "state-withheld" || outcome.cause === "no-op"));
+      && (outcome.cause === "stale-commit" || outcome.cause === "state-withheld" || outcome.cause === "no-op"
+        || outcome.cause === "ai-follow-up"));
 }
 
 /**

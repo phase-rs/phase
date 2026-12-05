@@ -2568,30 +2568,32 @@ export class P2PHostAdapter implements EngineAdapter {
     });
   }
 
-  private async runAiLoop(): Promise<void> {
-    if (!this.ownsAuthority()) return;
-    if (this.nativeBridge) return;
-    if (!this.gameStarted) return;
+  /** Resolves whether the loop applied and published at least one AI action. */
+  private async runAiLoop(): Promise<boolean> {
+    let advanced = false;
+    if (!this.ownsAuthority()) return advanced;
+    if (this.nativeBridge) return advanced;
+    if (!this.gameStarted) return advanced;
 
     let staleRetries = 0;
     for (;;) {
-      if (!this.ownsAuthority()) return;
+      if (!this.ownsAuthority()) return advanced;
       // A disposed host must stop driving the engine. With a private worker
       // the next call threw `assertInitialized` and ended the loop; a shared
       // worker would happily keep applying AI actions to whatever game is
       // there now.
-      if (this.disposed) return;
-      if (this.gameRunState !== "running") return;
+      if (this.disposed) return advanced;
+      if (this.gameRunState !== "running") return advanced;
       const state = await this.wasm.getState();
       if (!state || typeof state !== "object" || !("waiting_for" in state)) {
-        return;
+        return advanced;
       }
       const waitingFor = state.waiting_for;
       if (!waitingFor || typeof waitingFor !== "object") {
-        return;
+        return advanced;
       }
       if (!("data" in waitingFor) || !waitingFor.data) {
-        return;
+        return advanced;
       }
       const actor = aiActorFromWaitingFor(
         waitingFor as WaitingFor,
@@ -2600,15 +2602,15 @@ export class P2PHostAdapter implements EngineAdapter {
         state.derived?.priority_decision_bindings,
       );
       if (actor == null) {
-        return;
+        return advanced;
       }
       const aiSeat = this.pregameSeatState.seats[actor];
       if (!aiSeat || aiSeat.type !== "Ai") {
-        return;
+        return advanced;
       }
       const proposal = await this.wasm.getAiActionProposal(aiSeat.data.difficulty, actor);
       if (!proposal) {
-        return;
+        return advanced;
       }
       const outcome = await this.wasm.submitAiActionProposal(proposal);
       if (outcome.status === "stale") {
@@ -2629,6 +2631,7 @@ export class P2PHostAdapter implements EngineAdapter {
       const transition = this.stampBrowserMutation(outcome.result);
       await this.publishHostSnapshot(transition.result);
       await this.broadcastStateUpdate(transition);
+      advanced = true;
       void this.persistAuthoritativeState();
     }
   }
@@ -3598,9 +3601,11 @@ export class P2PHostAdapter implements EngineAdapter {
     const transition = await this.applyBrowserAction(action, actor);
     if (isZeroCountDebugCreate(action)) return transition.result;
     await this.broadcastStateUpdate(transition);
-    await this.runAiLoop();
+    const advanced = await this.runAiLoop();
     void this.persistAuthoritativeState();
-    return transition.result;
+    // The AI's own boards are published to this host's screen as they happen, so the
+    // snapshot the caller reads after this returns is the follow-up's, not this one's.
+    return advanced ? { ...transition.result, delivery: "advanced" } : transition.result;
   }
 
   async submitInteraction(
@@ -3625,9 +3630,11 @@ export class P2PHostAdapter implements EngineAdapter {
       ? this.nativeBridge.submitInteraction(submission, actor)
       : this.wasm.submitInteraction(submission, actor));
     await this.broadcastStateUpdate(transition);
-    await this.runAiLoop();
+    const advanced = await this.runAiLoop();
     void this.persistAuthoritativeState();
-    return transition.result;
+    // The AI's own boards are published to this host's screen as they happen, so the
+    // snapshot the caller reads after this returns is the follow-up's, not this one's.
+    return advanced ? { ...transition.result, delivery: "advanced" } : transition.result;
   }
 
   async previewManaPayment(action: GameAction, actor: PlayerId): Promise<ObjectId[]> {

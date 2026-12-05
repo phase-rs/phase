@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import init, { clear_game_state, export_game_state_json, initialize_game, submit_action } from "@wasm/engine";
 import { WasmAdapter } from "../../adapter/wasm-adapter";
 import type { GameAction, LocalMutationResult, TrustedGameStateEnvelope } from "../../adapter/types";
@@ -162,28 +162,46 @@ it("drops a queued typed choice that was legal when chosen, once the first choic
   expect(useGameStore.getState().waitingFor).not.toEqual(promptBefore);
 });
 
-it("reports a typed publication the store refused, while the dispatch still owns its binding", async () => {
-  await seed("outcome-local-refused");
-  const binding = getLocalGameBinding()!;
-  const before = useGameStore.getState().localPosition?.position;
+/** The engine applies the pass, but its pair is reported unreadable on the very receipt the store tracks. */
+function failPairOnTheTrackedReceipt() {
   const submit = adapter.mutateLocal.bind(adapter);
-  // The engine applied the pass but its pair was reported unreadable, so nothing on screen can carry it.
   vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admit) => {
     const result: LocalMutationResult = await submit(request, admit);
-    return { ...result, pair: { kind: "failed", message: "pair unreadable" } } as LocalMutationResult;
+    // The receipt object itself is changed, not copied: the store matches receipts by identity.
+    (result as { pair: unknown }).pair = { kind: "failed", message: "pair unreadable" };
+    return result;
   });
-  const engineAdvanced = vi.fn();
-  const watch = useGameStore.subscribe((state) => {
-    if (state.localPosition?.position !== before) engineAdvanced();
+}
+
+describe("a typed pass whose pair was unreadable", () => {
+  it("is published by the fallback readback of the same receipt, and reports applied", async () => {
+    await seed("outcome-local-fallback-published");
+    const before = useGameStore.getState().localPosition?.position;
+    failPairOnTheTrackedReceipt();
+    const readback = vi.spyOn(adapter, "getSnapshot");
+
+    await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "applied" });
+
+    expect(readback).toHaveBeenCalled();
+    expect(useGameStore.getState().localPosition?.position).not.toBe(before);
   });
 
-  await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "superseded", cause: "stale-commit" });
+  it("reports a fallback publication the store refused, while the dispatch still owns its binding", async () => {
+    await seed("outcome-local-refused");
+    const binding = getLocalGameBinding()!;
+    const before = useGameStore.getState().localPosition?.position;
+    failPairOnTheTrackedReceipt();
+    // The fallback read answers with a board that names no installation, so the store must refuse it.
+    const read = adapter.getSnapshot.bind(adapter);
+    const readback = vi.spyOn(adapter, "getSnapshot").mockImplementation(async () => ({ ...(await read()), localPosition: undefined }));
 
-  watch();
-  // The dispatch still owned its binding, and the board it ended on was never moved on by this pass.
-  expect(getLocalGameBinding()).toBe(binding);
-  expect(engineAdvanced).not.toHaveBeenCalled();
-  expect(useGameStore.getState().localPosition?.position).toBe(before);
+    await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "superseded", cause: "stale-commit" });
+
+    // The same failed-pair receipt reached the fallback: the readback was attempted and refused.
+    expect(readback).toHaveBeenCalled();
+    expect(getLocalGameBinding()).toBe(binding);
+    expect(useGameStore.getState().localPosition?.position).toBe(before);
+  });
 });
 
 it("reports applied for a typed pass when a subscriber clears the generation synchronously on the new board", async () => {
