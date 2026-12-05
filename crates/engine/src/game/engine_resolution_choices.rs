@@ -2302,8 +2302,9 @@ fn paused_resolution_cast_needs_pipeline(
 /// continuation, dispatch the observer triggers (dies-, discarded-, etc.)
 /// produced by that move across a possible continuation pause.
 ///
-/// `event_slice_start..event_slice_end` bounds the move's own events, whose zone
-/// changes its logical owner collected. The events after it, the continuation's,
+/// `event_slice_start..event_slice_end` bounds the move's own events; when
+/// `zone_changes_are_logically_owned`, its logical owner collected their zone
+/// changes. The events after it, the continuation's,
 /// are collected here too; the collector drops an occurrence already in the
 /// consumed-trigger ledger or queued by a logical zone-change owner (CR 603.2c).
 ///
@@ -2355,8 +2356,9 @@ fn batch_or_drain_observer_triggers(
 }
 
 /// CR 603.2 + CR 608.2c: the range starts at the completion's sacrifice
-/// (`start`), which claimed its ordinary events, so every event from `start` is
-/// offered and the collector skips the claimed ones (CR 603.2c).
+/// (`start`), which claimed its ordinary events, so every event from `start`,
+/// the effect's later instructions' included, is offered and the collector skips
+/// the claimed ones (CR 603.2c).
 fn finish_sacrifice_answer(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
