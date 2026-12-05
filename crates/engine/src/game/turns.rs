@@ -297,11 +297,12 @@ fn cleanup_pass_destination(state: &GameState) -> PassDestination {
     }
     // CR 514.3a: ending continuous effects can cause an SBA or trigger;
     // a pending or delayed trigger may also require priority in cleanup.
-    // CR 500.5 + CR 106.4: entering cleanup empties every mana pool, and a
-    // player losing unspent mana can cause triggers that cleanup must put on
-    // the stack (Yurlok of Scorch Thrash with Exquisite Blood). What those
-    // observers do is not read here, so unspent mana leaves the destination
-    // unknown.
+    // CR 500.5 + CR 106.4: unspent mana empties as the end step ends, unless
+    // an effect lets its player keep it (CR 101.1, e.g. Omnath, Locus of
+    // Mana). A player losing unspent mana can cause triggers that cleanup
+    // must put on the stack (Yurlok of Scorch Thrash with Exquisite Blood).
+    // Neither retention nor those observers is read here, so any unspent
+    // mana leaves the destination unknown.
     if !state.transient_continuous_effects.is_empty()
         || !state.delayed_triggers.is_empty()
         || !state.deferred_triggers.is_empty()
