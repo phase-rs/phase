@@ -27578,16 +27578,26 @@ fn activation_window_mana_may_suffice(
         return false;
     }
     // CR 605.3a + CR 106.6 + CR 107.6: what follows bounds the window only
-    // when none of its producers converts mana or waits on another. A mana
-    // ability whose own cost spends mana (Manaforge Cinder's "{1}: Add {B} or
-    // {R}.") can turn floating mana the activation may not spend into mana it
-    // may, once per activation; an untap-symbol cost (Pili-Pala's "{2}, {Q}")
-    // is paid again each time another ability taps its source (Grand
-    // Architect). With either, only the witness can judge the window.
+    // when none of its producers converts mana, waits on another, or changes
+    // the board. A mana ability whose own cost spends mana (Manaforge Cinder's
+    // "{1}: Add {B} or {R}.") can turn floating mana the activation may not
+    // spend into mana it may, once per activation; an untap-symbol cost
+    // (Pili-Pala's "{2}, {Q}") is paid again each time another ability taps its
+    // source (Grand Architect); and a cost that sacrifices, exiles or discards
+    // a permanent can remove a static that blocks another producer (Phyrexian
+    // Tower sacrificing Collector Ouphe unlocks Sol Ring in the same window).
+    // With any of these, the start-of-window capacity is only a lower bound, so
+    // only the witness can judge the window.
     if candidates.any(|ability| {
         super::mana_abilities::mana_sub_cost_of(&ability.cost).is_some()
             || crate::types::ability::cost_has_component(&ability.cost, |component| {
-                matches!(component, AbilityCost::Untap)
+                matches!(
+                    component,
+                    AbilityCost::Untap
+                        | AbilityCost::Sacrifice(_)
+                        | AbilityCost::Exile { .. }
+                        | AbilityCost::Discard { .. }
+                )
             })
     }) {
         return true;
@@ -32238,6 +32248,12 @@ pub(crate) fn can_pay_ability_cost_now(
     if super::un_actions::cost_requires_unavailable_speech(state, player, cost) {
         return false;
     }
+    // CR 601.2g: a snapshot's generation already proved this activation payable
+    // on this board; validation reuses that proof rather than re-running the
+    // search on whatever budget is left (which could drop a payable activation).
+    if window_cost_proven(source_id, ability_index) {
+        return true;
+    }
     if activation_payment_context(state, source_id, ability_index).is_suspend() {
         let mana = activation_mana_component(cost);
         let held = [(source_id, ReservedUse::Present)];
@@ -32267,16 +32283,21 @@ pub(crate) fn can_pay_ability_cost_now(
     let locked = super::costs::lock_half_life_activation_cost(state, player, source_id, cost);
     let cost = locked.as_ref().unwrap_or(cost);
     let payable = activation_payment_dry_run(player, source_id, cost, ability_index);
-    payable_with_mana_ability_window_life(state, player, source_id, cost, life, &payable)
-        || payable_with_mana_ability_window_mana(
-            state,
-            player,
-            source_id,
-            cost,
-            ability_index,
-            life,
-            &payable,
-        )
+    let payable =
+        payable_with_mana_ability_window_life(state, player, source_id, cost, life, &payable)
+            || payable_with_mana_ability_window_mana(
+                state,
+                player,
+                source_id,
+                cost,
+                ability_index,
+                life,
+                &payable,
+            );
+    if payable {
+        record_window_cost_proven(source_id, ability_index);
+    }
+    payable
 }
 
 /// CR 118.3 + CR 601.2h: the activation payment dry run — the payment
@@ -32427,12 +32448,6 @@ fn one_of_announcements(cost: &AbilityCost) -> Vec<std::borrow::Cow<'_, AbilityC
 /// (Phyrexian Vault's only creature spent to the first Ironworks sacrifice
 /// before the Clue sacrifice that leaves it).
 const MANA_ABILITY_WINDOW_WITNESS_BUDGET: usize = 256;
-/// Maximum number of distinct ready producers to try per board
-/// ([`ManaWindowWitnessSearch::from`]). Content-identical producers (a row of
-/// Ashnod's Altars) are one producer, so a late distinct one (The Golden
-/// Throne) is still tried; a board with more distinct producers than this
-/// leaves the search inconclusive rather than unpayable.
-const MAX_CANDIDATES_PER_BOARD: usize = 16;
 
 /// The board-building and payability-probe work one legal-action enumeration may
 /// spend on [`payable_with_mana_ability_window_mana`]'s searches, across every
@@ -32463,6 +32478,35 @@ thread_local! {
     /// scope (depth 1 → 0) clears the budget; inner scopes only increment/decrement.
     static WINDOW_WITNESS_SNAPSHOT_DEPTH: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
+    /// CR 601.2g: the `(source, ability index)` activations a legal-action
+    /// snapshot's generation has already proved payable, so validation of the
+    /// same board reuses that proof instead of re-running the witness search on
+    /// a possibly exhausted budget (which would drop a payable activation).
+    /// `None` outside a snapshot; the outermost scope clears it on drop.
+    static WINDOW_COST_PROOF: std::cell::RefCell<
+        Option<std::collections::HashSet<(ObjectId, Option<usize>)>>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+/// CR 601.2g: whether a snapshot's generation already proved this activation's
+/// cost payable on the current board.
+fn window_cost_proven(source_id: ObjectId, ability_index: Option<usize>) -> bool {
+    WINDOW_COST_PROOF.with(|cache| {
+        cache
+            .borrow()
+            .as_ref()
+            .is_some_and(|set| set.contains(&(source_id, ability_index)))
+    })
+}
+
+/// CR 601.2g: record that this activation's cost is payable on the current
+/// board, for the snapshot's validation pass to reuse.
+fn record_window_cost_proven(source_id: ObjectId, ability_index: Option<usize>) {
+    WINDOW_COST_PROOF.with(|cache| {
+        if let Some(set) = cache.borrow_mut().as_mut() {
+            set.insert((source_id, ability_index));
+        }
+    });
 }
 
 /// Opens the scope in which every manual-offer window search shares one
@@ -32478,6 +32522,7 @@ impl Drop for WindowWitnessSnapshotScope {
         if self.initialized {
             WINDOW_WITNESS_SNAPSHOT_REMAINING.with(|budget| budget.set(None));
             WINDOW_WITNESS_SNAPSHOT_DEPTH.with(|depth| depth.set(0));
+            WINDOW_COST_PROOF.with(|cache| *cache.borrow_mut() = None);
         } else {
             WINDOW_WITNESS_SNAPSHOT_DEPTH.with(|depth| {
                 let d = depth.get();
@@ -32504,6 +32549,7 @@ pub(crate) fn window_witness_snapshot_scope() -> WindowWitnessSnapshotScope {
         if previous.is_none() {
             budget.set(Some(MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET));
             WINDOW_WITNESS_SNAPSHOT_DEPTH.with(|depth| depth.set(1));
+            WINDOW_COST_PROOF.with(|cache| *cache.borrow_mut() = Some(Default::default()));
             true
         } else {
             WINDOW_WITNESS_SNAPSHOT_DEPTH.with(|depth| {
@@ -32872,14 +32918,14 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
     /// activated: the boards the others reach are the same position with the
     /// sources' roles swapped, so trying them only spends the budget a
     /// distinct producer needs (twenty Ashnod's Altars ahead of The Golden
-    /// Throne). At most [`MAX_CANDIDATES_PER_BOARD`] distinct producers are
-    /// tried per board; one left untried makes the board inconclusive.
+    /// Throne). The shared search budget, not a fixed per-board count, ends the
+    /// search: a board with more distinct producers than the budget can try
+    /// runs out inconclusively rather than dropping a late distinct producer.
     fn from(&mut self, board: &GameState) -> WitnessOutcome {
         let player = self.player;
         let gates = super::mana_abilities::ManaActivationGates::compute(board);
         let mut exhausted = false;
         let mut tried: Vec<CandidateClass> = Vec::new();
-        let mut distinct = 0;
         for &(mana_source, index) in self.candidates {
             let Some(def) = board
                 .objects
@@ -32924,11 +32970,6 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
             if class.as_ref().is_some_and(|class| tried.contains(class)) {
                 continue;
             }
-            if distinct >= MAX_CANDIDATES_PER_BOARD {
-                exhausted = true;
-                break;
-            }
-            distinct += 1;
             tried.extend(class);
             // Try this activation immediately before checking the next candidate.
             // The screen already verified readiness; activate_mana_ability will
@@ -33592,34 +33633,96 @@ fn interchangeable_choice_answers<'a>(
     size: usize,
 ) -> impl Iterator<Item = Vec<ObjectId>> + 'a {
     let groups = interchangeable_choice_groups(state, choices, source_id);
-    let group_count = groups.len();
     let capacities: Vec<usize> = groups.iter().map(Vec::len).collect();
-    index_combinations(group_count, size, Repetition::Allowed)
-        .filter(move |picked| {
-            let mut used = vec![0usize; group_count];
-            picked.iter().all(|&group| {
+    capacity_multisets(&capacities, size).map(move |picked| {
+        let mut used = vec![0usize; groups.len()];
+        picked
+            .iter()
+            .map(|&group| {
+                let at = used[group];
                 used[group] += 1;
-                used[group] <= capacities[group]
+                debug_assert!(
+                    at < groups[group].len(),
+                    "group {} capacity {} exceeded at {}",
+                    group,
+                    groups[group].len(),
+                    at
+                );
+                choices[groups[group][at]]
             })
-        })
-        .map(move |picked| {
-            let mut used = vec![0usize; group_count];
-            picked
-                .iter()
-                .map(|&group| {
-                    let at = used[group];
-                    used[group] += 1;
-                    debug_assert!(
-                        at < groups[group].len(),
-                        "group {} capacity {} exceeded at {}",
-                        group,
-                        groups[group].len(),
-                        at
-                    );
-                    choices[groups[group][at]]
-                })
-                .collect()
-        })
+            .collect()
+    })
+}
+
+/// Each `size`-length non-decreasing selection of group indices `0..n` in which
+/// group `i` is chosen at most `capacities[i]` times, in lexicographic order and
+/// produced lazily. Only capacity-valid multisets are generated, so a board of
+/// many single-member groups (Hazel of the Rootbloom tapping X untapped tokens)
+/// never enumerates the over-capacity multisets `index_combinations` would
+/// reject. Yields nothing when the capacities cannot supply `size`.
+fn capacity_multisets(capacities: &[usize], size: usize) -> impl Iterator<Item = Vec<usize>> {
+    let caps = capacities.to_vec();
+    let first = (size == 0).then(Vec::new).or_else(|| {
+        let mut seq = Vec::with_capacity(size);
+        let mut remaining = size;
+        for (group, &cap) in caps.iter().enumerate() {
+            let take = cap.min(remaining);
+            seq.extend(std::iter::repeat(group).take(take));
+            remaining -= take;
+            if remaining == 0 {
+                break;
+            }
+        }
+        (remaining == 0).then_some(seq)
+    });
+    std::iter::successors(first, move |previous| {
+        next_capacity_multiset(previous, &caps)
+    })
+}
+
+/// The next capacity-valid multiset after `previous`, or `None` at the end.
+fn next_capacity_multiset(previous: &[usize], caps: &[usize]) -> Option<Vec<usize>> {
+    let n = caps.len();
+    let size = previous.len();
+    for position in (0..size).rev() {
+        let mut value = previous[position] + 1;
+        while value < n {
+            let mut candidate = previous[..position].to_vec();
+            candidate.push(value);
+            if fill_capacity_suffix(&mut candidate, value, caps, size) {
+                return Some(candidate);
+            }
+            value += 1;
+        }
+    }
+    None
+}
+
+/// Extend `candidate` (whose last element is `last`) to `size` elements with the
+/// smallest non-decreasing group indices `>= last` that keep every group within
+/// its capacity. `false` when the remaining capacity cannot fill the suffix.
+fn fill_capacity_suffix(
+    candidate: &mut Vec<usize>,
+    last: usize,
+    caps: &[usize],
+    size: usize,
+) -> bool {
+    let mut used = vec![0usize; caps.len()];
+    for &group in candidate.iter() {
+        used[group] += 1;
+    }
+    let mut group = last;
+    while candidate.len() < size {
+        while group < caps.len() && used[group] >= caps[group] {
+            group += 1;
+        }
+        if group >= caps.len() {
+            return false;
+        }
+        candidate.push(group);
+        used[group] += 1;
+    }
+    true
 }
 
 /// The interchangeable groups of `choices` ([`interchangeable_choice_answers`]):

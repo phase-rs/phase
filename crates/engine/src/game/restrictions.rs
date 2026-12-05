@@ -2712,18 +2712,6 @@ pub(crate) fn target_dependent_flash_permission_feasible(
     })
 }
 
-/// CR 805.5a: whether `player` acts on the active turn — either they are the
-/// active player, or the format uses shared team turns and they are on the
-/// active team.
-pub(crate) fn acts_on_active_turn(
-    state: &crate::types::game_state::GameState,
-    player: PlayerId,
-) -> bool {
-    state.active_player == player
-        || (super::topology::side_takes_shared_turn(state, state.active_player)
-            && super::topology::team_members(state, state.active_player).contains(&player))
-}
-
 /// CR 307.1 + CR 805.5a: Sorcery-speed timing — main phase, stack empty,
 /// active player (or, under the shared team turns option, any player on the
 /// active team — CR 805.5a: "A player may cast a spell, activate an ability,

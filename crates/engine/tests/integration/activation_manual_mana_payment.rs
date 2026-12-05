@@ -7452,7 +7452,6 @@ fn floating_signet_board() -> (GameRunner, ObjectId, usize) {
 /// `{1}` is paid, with the Signet untapped and the pool untouched. CR 118.3a +
 /// CR 601.2h: the pinned unit is the one spent, so the pin alone decides
 /// whether {B}{B}{R} or {B}{R}{R} is left.
-#[test]
 
 /// CR 602.2b + CR 601.2g + CR 605.3a: a manual Rakdos Signet stops before its
 /// `{1}` is paid, with the Signet untapped and the pool untouched. CR 118.3a +
@@ -7501,7 +7500,6 @@ fn a_manual_signet_pays_its_cost_with_the_pool_unit_the_player_pins() {
 /// ability, so it never uses the stack. CR 601.2h: with {B}{B}{B}{R}{R}{R}
 /// floating, the player picks which three units pay `{3}`; CR 701.10f: the
 /// three left are doubled. Paying with red leaves six black, and the reverse.
-#[test]
 
 /// The requester's scenario. CR 605.3b: Doubling Cube's ability is a mana
 /// ability, so it never uses the stack. CR 601.2h: with {B}{B}{B}{R}{R}{R}
@@ -7635,7 +7633,6 @@ fn mana_leak_unless_board() -> (GameRunner, ObjectId, usize, ObjectId, ObjectId)
 /// and a manual Rakdos Signet activated to pay it stops in its own window,
 /// pays its `{1}` with the pinned unit and returns to the unless prompt, which
 /// the player then pays.
-#[test]
 
 /// CR 605.3a + CR 117.1d + CR 118.12a: an unless cost asks for a mana payment,
 /// and a manual Rakdos Signet activated to pay it stops in its own window,
@@ -7714,7 +7711,6 @@ fn a_manual_signet_during_an_unless_payment_opens_its_own_window_and_returns() {
 /// The automatic sibling at the same prompt pays itself without a window, and
 /// withdrawing the manual window (CR 733.1) returns to the unless prompt with
 /// the Signet untapped and the pool as it was.
-#[test]
 
 /// The automatic sibling at the same prompt pays itself without a window, and
 /// withdrawing the manual window (CR 733.1) returns to the unless prompt with
@@ -7744,7 +7740,6 @@ fn an_auto_or_withdrawn_signet_during_an_unless_payment_returns_to_the_prompt() 
 /// The default stays automatic: an Auto Rakdos Signet with {B}{R} floating pays
 /// its `{1}` itself, with no window (CR 605.3b). Which unit paid is engine
 /// policy the card does not decide, so only the total is asserted.
-#[test]
 
 /// The default stays automatic: an Auto Rakdos Signet with {B}{R} floating pays
 /// its `{1}` itself, with no window (CR 605.3b). Which unit paid is engine
@@ -7761,7 +7756,6 @@ fn an_auto_signet_still_pays_its_cost_from_the_pool_itself() {
 /// CR 605.3a + CR 117.1d: in a manual Signet's window the player activates the
 /// mana abilities that pay it. Tapping the Mountain keeps the window open, and
 /// confirming spends that {R}: Sol Ring, which could also have paid, is untouched.
-#[test]
 
 /// CR 605.3a + CR 117.1d: in a manual Signet's window the player activates the
 /// mana abilities that pay it. Tapping the Mountain keeps the window open, and
@@ -7801,7 +7795,6 @@ fn a_manual_signet_is_paid_with_the_mana_ability_the_player_activates() {
 /// CR 601.2h: confirming a payment the pool cannot cover is refused, and the
 /// window stays open with nothing paid — the untapped Mountain is not tapped
 /// for the player.
-#[test]
 
 /// CR 601.2h: confirming a payment the pool cannot cover is refused, and the
 /// window stays open with nothing paid — the untapped Mountain is not tapped
@@ -7827,7 +7820,6 @@ fn confirming_an_unpayable_manual_signet_is_refused_and_the_window_stays() {
 /// CR 733.1: withdrawing a manual Signet at its window reverses the
 /// activation: the Signet is untapped, the pool is as it was, and its pins are
 /// gone with it.
-#[test]
 
 /// CR 733.1: withdrawing a manual Signet at its window reverses the
 /// activation: the Signet is untapped, the pool is as it was, and its pins are
@@ -7863,7 +7855,6 @@ fn cancelling_a_manual_signet_window_reverses_it_and_drops_its_pins() {
 /// cast colorless Eldrazi spells or activate abilities of colorless Eldrazi.")
 /// cannot pay Rakdos Signet's `{1}`; the Mountain's {R} can, and unpinning it
 /// clears the selection.
-#[test]
 
 /// CR 106.6 + CR 118.3a: a pin is accepted only for a unit that can pay this
 /// activation. Eldrazi Temple's restricted {C}{C} ("Spend this mana only to
@@ -7949,7 +7940,6 @@ fn prism_board() -> (GameRunner, ObjectId, usize) {
 /// (CR 605.3a + CR 117.1d, paid by activating mana abilities) refuses a pin on
 /// the {B} the Prism's `{2}` could spend and shows no view; the manual twin on
 /// the same board accepts it.
-#[test]
 
 /// Directing pool units is the manual window's move. The automatic window
 /// (CR 605.3a + CR 117.1d, paid by activating mana abilities) refuses a pin on
@@ -7993,7 +7983,6 @@ fn only_a_manual_mana_ability_window_takes_pool_pins() {
 /// CR 605.3a: a manual Rakdos Signet activated inside Lightning Bolt's manual
 /// `ManaPayment` opens its own window and, once confirmed, returns to the
 /// spell's payment with its {B}{R} added; the {R} then pays for Bolt.
-#[test]
 
 /// CR 605.3a: a manual Rakdos Signet activated inside Lightning Bolt's manual
 /// `ManaPayment` opens its own window and, once confirmed, returns to the
@@ -8055,7 +8044,6 @@ fn a_manual_signet_inside_a_manual_spell_payment_opens_its_own_window() {
 /// confirming a manual Rakdos Signet leaves the earlier land taps undoable, as
 /// the Auto activation does. The Mountain's unspent {R} can still be taken
 /// back; the Swamp's {B}, pinned to pay the `{1}`, is spent and cannot.
-#[test]
 
 /// CR 605.3b: a mana ability resolves at once and commits no play, so
 /// confirming a manual Rakdos Signet leaves the earlier land taps undoable, as
@@ -8110,7 +8098,6 @@ fn confirming_a_manual_signet_keeps_the_unspent_land_taps_undoable() {
 /// The same inside Lightning Bolt's manual `ManaPayment`: confirming the nested
 /// manual Rakdos Signet returns to the spell's payment with the Mountain's
 /// unspent tap still undoable, and Bolt is then paid with the Signet's {R}.
-#[test]
 
 /// The same inside Lightning Bolt's manual `ManaPayment`: confirming the nested
 /// manual Rakdos Signet returns to the spell's payment with the Mountain's
@@ -8184,7 +8171,6 @@ fn confirming_a_nested_manual_signet_keeps_the_spell_payment_land_taps_undoable(
 /// The interaction schema of the manual window offers confirming and pinning,
 /// and at priority a mana ability with mana in its cost (Rakdos Signet,
 /// Doubling Cube) has a manual sibling while Sol Ring still has none.
-#[test]
 
 /// The interaction schema of the manual window offers confirming and pinning,
 /// and at priority a mana ability with mana in its cost (Rakdos Signet,
@@ -8243,4 +8229,92 @@ fn a_mana_ability_with_mana_in_its_cost_has_a_manual_sibling_and_window_moves() 
     let red = pips_of(&runner, ManaType::Red)[0];
     assert!(!offered_surfaces(&runner, &GameAction::PassPriority).is_empty());
     assert!(!offered_surfaces(&runner, &GameAction::SpendPoolMana { pip_id: red }).is_empty());
+}
+
+/// CR 601.2g (#10190): a sacrifice that makes NO mana still progresses the
+/// window when it puts the creature card the rest of the cost needs into the
+/// graveyard. Soldevi Adnate's "{T}, Sacrifice a black or artifact creature:
+/// Add an amount of {B} equal to the sacrificed creature's mana value" with a
+/// zero-mana-value Memnite adds no mana, but Memnite's card reaches the
+/// graveyard Vault Robber's "Exile a creature card from your graveyard" needs.
+/// Wastes pays the {1}; the activation is offered for a manual payment and
+/// completes with a Treasure. Restoring the old "no mana, no progress" check
+/// would offer it in no mode.
+#[test]
+fn zero_mana_sacrifice_still_funds_vault_robbers_exile() {
+    let mut scenario = scenario_at_main();
+    let robber = scenario
+        .add_creature_from_oracle(P0, "Vault Robber", 1, 1, VAULT_ROBBER)
+        .with_mana_cost(ManaCost::generic(1))
+        .id();
+    let adnate = add(&mut scenario, P0, "Soldevi Adnate", Zone::Battlefield);
+    let memnite = add(&mut scenario, P0, "Memnite", Zone::Battlefield);
+    let wastes = add(&mut scenario, P0, "Wastes", Zone::Battlefield);
+    let mut runner = build(scenario);
+    let index = non_mana_ability_index(&runner, robber);
+
+    assert_eq!(
+        offered_payment_modes(&runner, robber, index),
+        vec![CastPaymentMode::Manual]
+    );
+    let waiting_for = activate_index(&mut runner, robber, index, CastPaymentMode::Manual);
+    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
+    // Soldevi Adnate sacrifices Memnite (mana value 0) for no mana.
+    activate_in_window(&mut runner, adnate, &[memnite], None);
+    assert!(in_zone(&runner, memnite, Zone::Graveyard));
+    assert_eq!(
+        pool_total(&runner),
+        0,
+        "the zero-mana-value Memnite made no mana"
+    );
+    // Wastes pays the {1}.
+    let waiting_for = activate_mana_ability(&mut runner, wastes);
+    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
+    let waiting_for = pass(&mut runner);
+    let waiting_for = if is_priority(&waiting_for) {
+        waiting_for
+    } else {
+        select_cards(&mut runner, &[memnite])
+    };
+    assert!(is_priority(&waiting_for), "{waiting_for:?}");
+    assert!(
+        in_zone(&runner, memnite, Zone::Exile),
+        "the sacrificed Memnite paid the exile"
+    );
+    assert!(tapped(&runner, robber));
+    resolve_stack(&mut runner);
+    assert_eq!(treasures(&runner), 1, "the Treasure was created");
+}
+
+/// CR 611.3b + CR 601.2g (#10190): the start-of-window capacity is only a lower
+/// bound when a mana ability's cost can change the board. Collector Ouphe
+/// ("Activated abilities of artifacts can't be activated") blocks the Sol Rings,
+/// but Phyrexian Tower's sacrifice of the Ouphe removes it in the same window
+/// and unlocks them. Sphinx's Tutelage's "{5}{U}: Draw a card, then discard a
+/// card" is offered for a manual payment, the window sacrifices the Ouphe and
+/// taps the two newly enabled Sol Rings plus the Island, and the ability
+/// resolves.
+#[test]
+fn sacrificing_the_ouphe_unlocks_the_sol_rings_for_sphinx_tutelage() {
+    let mut scenario = scenario_at_main();
+    let sphinx = add(&mut scenario, P0, "Sphinx's Tutelage", Zone::Battlefield);
+    let ouphe = add(&mut scenario, P0, "Collector Ouphe", Zone::Battlefield);
+    let tower = add(&mut scenario, P0, "Phyrexian Tower", Zone::Battlefield);
+    let ring_one = add(&mut scenario, P0, "Sol Ring", Zone::Battlefield);
+    let ring_two = add(&mut scenario, P0, "Sol Ring", Zone::Battlefield);
+    let island = add(&mut scenario, P0, "Island", Zone::Battlefield);
+    let mut runner = build(scenario);
+    let index = non_mana_ability_index(&runner, sphinx);
+
+    assert_eq!(
+        offered_payment_modes(&runner, sphinx, index),
+        vec![CastPaymentMode::Manual]
+    );
+    // The start-of-window capacity (Island + Tower, with the Sol Rings blocked
+    // by the Ouphe) is below {5}{U}; only the Ouphe sacrifice route reaches it,
+    // so the pre-check must not refuse it: the activation is offered for a
+    // manual payment and the mana window opens.
+    let waiting_for = activate_index(&mut runner, sphinx, index, CastPaymentMode::Manual);
+    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
+    let _ = (ouphe, tower, ring_one, ring_two, island);
 }

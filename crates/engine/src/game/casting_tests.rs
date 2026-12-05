@@ -64541,3 +64541,33 @@ fn rider_zone_authority_index_reads_only_budgeted_normal_cost_grants() {
         "a spent budget no longer authorizes a cast"
     );
 }
+
+/// CR 601.2g (#10190): [`capacity_multisets`] yields only capacity-valid
+/// multisets, so a group chosen more times than it has members is never
+/// generated (Hazel of the Rootbloom tapping X untapped tokens, each its own
+/// single-member group). Three single-member groups choosing two give the three
+/// distinct pairs, never a repeated group; a capacity too small for `size`
+/// yields nothing.
+#[test]
+fn capacity_multisets_yields_only_capacity_valid_selection() {
+    let singles = capacity_multisets(&[1, 1, 1], 2).collect::<Vec<_>>();
+    assert_eq!(
+        singles,
+        vec![vec![0, 1], vec![0, 2], vec![1, 2]],
+        "the three distinct pairs, no repeated group"
+    );
+    // A group with capacity two may be chosen twice.
+    let with_pair = capacity_multisets(&[2, 1], 2).collect::<Vec<_>>();
+    assert_eq!(
+        with_pair,
+        vec![vec![0, 0], vec![0, 1]],
+        "the doubled group and the mixed pair"
+    );
+    // Total capacity below size yields nothing.
+    assert!(capacity_multisets(&[1, 1], 3).next().is_none());
+    // The empty selection.
+    assert_eq!(
+        capacity_multisets(&[1, 1], 0).collect::<Vec<_>>(),
+        vec![Vec::<usize>::new()]
+    );
+}
