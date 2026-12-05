@@ -715,7 +715,9 @@ mod tests {
             .id()
     }
 
-    fn add_opposing_terror_of_the_peaks(scenario: &mut crate::game::scenario::GameScenario) {
+    fn add_opposing_terror_of_the_peaks(
+        scenario: &mut crate::game::scenario::GameScenario,
+    ) -> ObjectId {
         use crate::game::scenario::P1;
 
         scenario.add_creature_from_oracle(
@@ -724,6 +726,157 @@ mod tests {
             5,
             4,
             "Flying\nSpells your opponents cast that target this creature cost an additional 3 life to cast.\nWhenever another creature you control enters, this creature deals damage equal to that creature's power to any target.",
+        ).id()
+    }
+
+    fn dragonstorm_terror_trial_scenario() -> (crate::game::scenario::GameScenario, ObjectId) {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain).with_life(P0, 2);
+        scenario.with_mana_pool(
+            P0,
+            (0..5)
+                .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let fodder = scenario
+            .add_creature(P0, "Nimble Mongoose", 1, 1)
+            .from_oracle_text_with_keywords(
+                &["Shroud"],
+                "Shroud (This creature can't be the target of spells or abilities.)\nThreshold — This creature gets +2/+2 as long as there are seven or more cards in your graveyard.",
+            )
+            .id();
+        (scenario, fodder)
+    }
+
+    #[test]
+    fn dragonstorm_bone_splinters_keeps_untaxed_target_after_terror() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::{P0, P1};
+        use crate::types::ability::TargetRef;
+        use crate::types::actions::GameAction;
+
+        let (mut scenario, fodder) = dragonstorm_terror_trial_scenario();
+        let terror = add_opposing_terror_of_the_peaks(&mut scenario);
+        let cadet = scenario.add_creature(P1, "Eager Cadet", 1, 1).id();
+        let hit = scenario
+            .add_spell_to_library_top(P0, "Bone Splinters", false)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 0,
+            })
+            .from_oracle_text(
+                "As an additional cost to cast this spell, sacrifice a creature.\nDestroy target creature.",
+            )
+            .id();
+        let storm = add_breaching_dragonstorm(&mut scenario);
+        let mut runner = scenario.build();
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        // CR 119.4 + CR 601.2f: the first target's life cost is unaffordable.
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Exile);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+        let measurements = resolution_cast_projection_measurements();
+        assert_eq!(measurements.trial_target_assignments, 2, "{measurements:?}");
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        let WaitingFor::TargetSelection {
+            player: P0,
+            target_slots,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected Bone Splinters target selection");
+        };
+        assert_eq!(
+            target_slots[0].legal_targets,
+            [TargetRef::Object(terror), TargetRef::Object(cadet)]
+        );
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(cadet)),
+            })
+            .unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![fodder],
+            })
+            .unwrap();
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert_eq!(state.objects[&storm].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&terror].zone, Zone::Battlefield);
+        for object in [cadet, fodder, hit] {
+            assert_eq!(state.objects[&object].zone, Zone::Graveyard);
+        }
+        assert_eq!(runner.life(P0), 2);
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    }
+
+    #[test]
+    fn dragonstorm_ruthless_disposal_visits_each_unpayable_pair_once() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::{P0, P1};
+
+        let (mut scenario, _) = dragonstorm_terror_trial_scenario();
+        let discard = scenario.add_creature_to_hand(P0, "Eager Cadet", 1, 1).id();
+        for _ in 0..8 {
+            add_opposing_terror_of_the_peaks(&mut scenario);
+        }
+        let hit = scenario
+            .add_spell_to_library_top(P0, "Ruthless Disposal", false)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 4,
+            })
+            .from_oracle_text(
+                "As an additional cost to cast this spell, discard a card and sacrifice a creature.\nTwo target creatures each get -13/-13 until end of turn.",
+            )
+            .id();
+        let storm = add_breaching_dragonstorm(&mut scenario);
+        let mut runner = scenario.build();
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert_eq!(runner.battlefield_count(P1), 8);
+        assert_eq!(state.objects[&storm].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&discard].zone, Zone::Hand);
+        assert_eq!(state.objects[&hit].zone, Zone::Hand);
+        assert_eq!(runner.life(P0), 2);
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        let measurements = resolution_cast_projection_measurements();
+        // Discard prevents sharing. Its fixed count does not read either
+        // target, so replay one trial per unordered pair of Terrors.
+        assert_eq!(
+            measurements.visited_target_assignments, 28,
+            "{measurements:?}"
+        );
+        assert_eq!(
+            measurements.trial_target_assignments, 28,
+            "{measurements:?}"
         );
     }
 
