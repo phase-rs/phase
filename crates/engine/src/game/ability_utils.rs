@@ -10770,6 +10770,56 @@ pub(super) fn any_legal_target_assignment(
     constraints: &[TargetSelectionConstraint],
     mut accepts: impl FnMut(&[Option<TargetRef>]) -> bool,
 ) -> bool {
+    let mut work = usize::MAX;
+    walk_target_assignments(
+        state,
+        ability,
+        target_slots,
+        constraints,
+        |view, current| visit_target_assignments(view, current, None, &mut work, &mut accepts),
+    )
+}
+
+/// CR 601.2c: try fewer targets first. A search that exhausts its work
+/// budget leaves the cast offered so ordinary announcement can settle it.
+pub(super) fn any_legal_target_assignment_by_cardinality(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    remaining: &mut usize,
+    mut accepts: impl FnMut(&[Option<TargetRef>], &mut usize) -> bool,
+) -> bool {
+    // Charge partial assignments too, since constraints can make legal
+    // completions sparse. Allow one full walk per trial at a minimum.
+    let mut work = remaining.saturating_mul(target_slots.len().saturating_add(1));
+    let optional = target_slots.iter().filter(|slot| slot.optional).count();
+    walk_target_assignments(
+        state,
+        ability,
+        target_slots,
+        constraints,
+        |view, current| {
+            (0..=optional).any(|count| {
+                visit_target_assignments(view, current, Some(count), &mut work, &mut |targets| {
+                    if *remaining == 0 {
+                        return true;
+                    }
+                    *remaining -= 1;
+                    accepts(targets, remaining)
+                })
+            })
+        },
+    )
+}
+
+fn walk_target_assignments(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    visit: impl FnOnce(&AbilityTargetingView<'_>, &mut Vec<Option<TargetRef>>) -> bool,
+) -> bool {
     let specs = target_slot_specs(state, ability);
     let view = AbilityTargetingView {
         state,
@@ -10779,15 +10829,24 @@ pub(super) fn any_legal_target_assignment(
         constraints,
     };
     let mut current = Vec::with_capacity(target_slots.len());
-    visit_target_assignments(&view, 0, &mut current, &mut accepts)
+    visit(&view, &mut current)
 }
 
 fn visit_target_assignments(
     view: &AbilityTargetingView<'_>,
-    index: usize,
     current: &mut Vec<Option<TargetRef>>,
+    optional_left: Option<usize>,
+    work: &mut usize,
     accepts: &mut impl FnMut(&[Option<TargetRef>]) -> bool,
 ) -> bool {
+    if *work == 0 {
+        return true;
+    }
+    *work -= 1;
+    let index = current.len();
+    if optional_left.is_some_and(|left| left > view.target_slots.len() - index) {
+        return false;
+    }
     let valid = |assignment: &[Option<TargetRef>]| {
         validate_selected_slots_with_specs(
             view.state,
@@ -10803,16 +10862,29 @@ fn visit_target_assignments(
         return valid(current) && accepts(current);
     }
 
-    let mut try_slot = |current: &mut Vec<_>, target| {
+    let mut try_slot = |current: &mut Vec<_>, target, next_optional| {
+        if *work == 0 {
+            return true;
+        }
         current.push(target);
-        let accepted =
-            valid(current) && visit_target_assignments(view, index + 1, current, accepts);
+        let accepted = if valid(current) {
+            visit_target_assignments(view, current, next_optional, work, accepts)
+        } else {
+            *work -= 1;
+            false
+        };
         current.pop();
         accepted
     };
-    if view.target_slots[index].optional && try_slot(current, None) {
-        return true;
+    let optional = view.target_slots[index].optional;
+    if optional {
+        match optional_left {
+            Some(0) => return try_slot(current, None, optional_left),
+            None if try_slot(current, None, optional_left) => return true,
+            _ => {}
+        }
     }
+    let next_optional = optional_left.map(|left| left - usize::from(optional));
 
     legal_targets_for_spec_slot(
         view.state,
@@ -10823,7 +10895,8 @@ fn visit_target_assignments(
         current,
     )
     .into_iter()
-    .any(|target| try_slot(current, Some(target)))
+    .any(|target| try_slot(current, Some(target), next_optional))
+        || (optional && optional_left.is_some() && try_slot(current, None, optional_left))
 }
 
 fn build_target_selection_progress(
@@ -28275,6 +28348,23 @@ mod tests {
 
         assert_eq!(slots.len(), 3);
         assert!(slots.iter().all(|slot| slot.optional));
+
+        let mut remaining = 3;
+        let mut sizes = Vec::new();
+        let offer = any_legal_target_assignment_by_cardinality(
+            &state,
+            &ability,
+            &slots,
+            &[],
+            &mut remaining,
+            |targets, _| {
+                sizes.push(targets.iter().flatten().count());
+                false
+            },
+        );
+        assert!(offer, "exhausting the budget must preserve the offer");
+        assert_eq!(sizes, [0, 1, 1]);
+        assert_eq!(remaining, 0);
     }
 
     #[test]

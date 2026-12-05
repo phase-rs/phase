@@ -83,6 +83,7 @@ use super::targeting;
 use super::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult};
 
 const FORETELL_SPECIAL_ACTION_COST: u32 = 2;
+const RESOLUTION_CAST_TARGET_TRIAL_LIMIT: usize = 64;
 
 /// Test-only accounting for the deliberately narrow resolution-cast
 /// projection. These are local to Casting rather than the product perf
@@ -98,6 +99,7 @@ pub(crate) struct ResolutionCastProjectionMeasurements {
     pub(crate) face_clones: u32,
     pub(crate) projected_target_checks: u32,
     pub(crate) trial_casts: u32,
+    pub(crate) trial_target_assignments: u32,
     pub(crate) target_helper_fallback_clone_flushes: u32,
 }
 
@@ -110,6 +112,7 @@ impl ResolutionCastProjectionMeasurements {
         face_clones: 0,
         projected_target_checks: 0,
         trial_casts: 0,
+        trial_target_assignments: 0,
         target_helper_fallback_clone_flushes: 0,
     };
 }
@@ -17696,9 +17699,94 @@ fn trial_capped_resolution_cast(
     // live undo checkpoint. The confirmed-take guard suppresses recording
     // the action boundary just as it does for an already-confirmed cast.
     let _take = super::engine_casting::ConfirmedTakeGuard::enter();
+    let mut target_trials_left = RESOLUTION_CAST_TARGET_TRIAL_LIMIT;
     continue_with_prepared(state, player, prepared, &mut Vec::new()).is_ok_and(|prompt| {
-        !has_required_cost || trial_resolution_required_cost(state, player, object_id, prompt)
+        !has_required_cost
+            || trial_resolution_required_cost(
+                state,
+                player,
+                object_id,
+                prompt,
+                &mut target_trials_left,
+            )
     })
+}
+
+/// CR 601.2f + CR 601.2h: a target-independent floor bounds a generic-only
+/// obligation even if every reduction applies. Only use that bound when all
+/// possible mana additions are generic and there is no alternate payment
+/// method that can bypass the ordinary mana probe.
+fn resolution_trial_mana_floor_is_unpayable(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> bool {
+    let object = &state.objects[&pending.object_id];
+    let view = SpellCostView::for_variant(
+        state,
+        player,
+        pending.object_id,
+        Some(pending.casting_variant),
+    );
+    let Some(floor) = collect_cost_floors(&view, None, false).into_iter().max() else {
+        return false;
+    };
+    let generic_only = |cost: &ManaCost| match cost {
+        ManaCost::Cost { shards, .. } => shards.is_empty(),
+        _ => cost.is_without_paying_mana(),
+    };
+    if pending.casting_variant != CastingVariant::Normal
+        || object.modal.is_some()
+        || !effective_spell_keywords_for(state, player, pending.object_id, false).is_empty()
+        || static_kind_present(state, StaticModeKind::ImposeAdditionalCost)
+        || pending.additional_cost_flow.is_some()
+        || pending.deferred_required_additional_cost.is_some()
+        || !pending.additional_cost_queue.is_empty()
+        || pending.additional_cost_payment_mode.is_some()
+        || pending.deferred_target_selection
+        || !pending.base_cost.as_ref().is_some_and(generic_only)
+        || !pending.declared_mana_additions.iter().all(generic_only)
+        || !object.strive_cost.as_ref().is_none_or(generic_only)
+        || required_resolution_cost_passes(object.additional_cost.as_ref(), |cost| {
+            // A branch with non-generic mana or another payment method is
+            // outside this proof. Let its ordinary trial decide.
+            casting_costs::split_declared_mana_addition_and_residual(
+                Some(state),
+                Some(pending),
+                cost.clone(),
+            )
+            .map_or(true, |split| {
+                split.payment_mode.is_some() || !split.declared.iter().all(generic_only)
+            })
+        })
+    {
+        return false;
+    }
+
+    let modifiers = CollectedCostModifiers::collect_on_view(
+        &view,
+        None,
+        pending.casting_permission_index,
+        &CostFinalizeContext::from_pending(pending),
+    );
+    if modifiers
+        .non_floor
+        .into_iter()
+        .chain(collect_target_dependent_cost_modifiers(
+            &view,
+            SpellCostTargets::Any,
+        ))
+        .any(|modifier| modifier.is_raise && !generic_only(&modifier.amount))
+    {
+        return false;
+    }
+
+    !can_feasibly_pay_mana_cost(
+        state,
+        player,
+        Some(pending.object_id),
+        &ManaCost::generic(floor),
+    )
 }
 
 /// CR 700.2a + CR 601.2c + CR 601.2f: the required cost must be payable under a legal
@@ -17708,6 +17796,7 @@ fn trial_resolution_required_cost(
     player: PlayerId,
     object_id: ObjectId,
     prompt: WaitingFor,
+    target_trials_left: &mut usize,
 ) -> bool {
     if state.objects[&object_id].zone == Zone::Stack {
         return true;
@@ -17734,7 +17823,15 @@ fn trial_resolution_required_cost(
                 let mut trial = state.clone();
                 trial.waiting_for = prompt.clone();
                 handle_select_modes(&mut trial, *chooser, indices, &mut Vec::new()).is_ok_and(
-                    |next| trial_resolution_required_cost(&trial, player, object_id, next),
+                    |next| {
+                        trial_resolution_required_cost(
+                            &trial,
+                            player,
+                            object_id,
+                            next,
+                            target_trials_left,
+                        )
+                    },
                 )
             }),
         WaitingFor::TargetSelection {
@@ -17742,31 +17839,44 @@ fn trial_resolution_required_cost(
             target_slots,
             ..
         } => {
-            // CR 601.2f + CR 601.2h: if targets cannot change the total, avoid
-            // enumerating announcements for an unaffordable mana component.
-            if pending_mana_obligation_is_stable_before_targets(state, player, pending_cast)
-                && !required_resolution_cost_passes(
-                    state.objects[&object_id].additional_cost.as_ref(),
-                    |cost| {
-                        casting_costs::required_declaration_offerable(
-                            state,
-                            player,
-                            pending_cast,
-                            cost,
-                            None,
-                        )
-                        .unwrap_or(false)
-                    },
-                )
-            {
+            // CR 601.2f + CR 601.2h: reject once if the obligation is already
+            // unaffordable, even under the best possible target reductions.
+            let unpayable =
+                if pending_mana_obligation_is_stable_before_targets(state, player, pending_cast) {
+                    !required_resolution_cost_passes(
+                        state.objects[&object_id].additional_cost.as_ref(),
+                        |cost| {
+                            casting_costs::required_declaration_offerable(
+                                state,
+                                player,
+                                pending_cast,
+                                cost,
+                                None,
+                            )
+                            .unwrap_or(false)
+                        },
+                    )
+                } else {
+                    resolution_trial_mana_floor_is_unpayable(state, player, pending_cast)
+                };
+            if unpayable {
                 return false;
             }
-            super::ability_utils::any_legal_target_assignment(
+            // CR 601.2c + CR 601.2f: a singleton can already satisfy an
+            // “if it targets X” reduction, and per-target increases favor
+            // smaller announcements. On exhaustion keep the offer, as the
+            // uncapped resolution path does, and let casting validate payment.
+            super::ability_utils::any_legal_target_assignment_by_cardinality(
                 state,
                 &pending_cast.ability,
                 target_slots,
                 &pending_cast.target_constraints,
-                |targets| {
+                target_trials_left,
+                |targets, target_trials_left| {
+                    #[cfg(test)]
+                    record_resolution_cast_projection_measurement(|measurements| {
+                        measurements.trial_target_assignments += 1;
+                    });
                     let mut ability = (*pending_cast.ability).clone();
                     if assign_selected_slots_in_chain(state, &mut ability, targets).is_err() {
                         return false;
@@ -17781,7 +17891,13 @@ fn trial_resolution_required_cost(
                         &mut Vec::new(),
                     )
                     .is_ok_and(|next| {
-                        trial_resolution_required_cost(&trial, player, object_id, next)
+                        trial_resolution_required_cost(
+                            &trial,
+                            player,
+                            object_id,
+                            next,
+                            target_trials_left,
+                        )
                     })
                 },
             )
@@ -17797,7 +17913,9 @@ fn trial_resolution_required_cost(
                 None,
                 &mut Vec::new(),
             )
-            .is_ok_and(|next| trial_resolution_required_cost(&trial, player, object_id, next))
+            .is_ok_and(|next| {
+                trial_resolution_required_cost(&trial, player, object_id, next, target_trials_left)
+            })
         }
         // These prompts carry choices already admitted by the payment authority.
         WaitingFor::ChooseXValue { min, max, .. } => min <= max,
@@ -17823,7 +17941,15 @@ fn trial_resolution_required_cost(
                     index,
                     &mut Vec::new(),
                 )
-                .is_ok_and(|next| trial_resolution_required_cost(&trial, player, object_id, next))
+                .is_ok_and(|next| {
+                    trial_resolution_required_cost(
+                        &trial,
+                        player,
+                        object_id,
+                        next,
+                        target_trials_left,
+                    )
+                })
             })
         }
         WaitingFor::DefilerPayment {
@@ -17844,7 +17970,9 @@ fn trial_resolution_required_cost(
                 pay,
                 &mut Vec::new(),
             )
-            .is_ok_and(|next| trial_resolution_required_cost(&trial, player, object_id, next))
+            .is_ok_and(|next| {
+                trial_resolution_required_cost(&trial, player, object_id, next, target_trials_left)
+            })
         }),
         WaitingFor::ManaPayment { convoke_mode, .. } => {
             let cost = &pending.cost;

@@ -640,6 +640,80 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dragonstorm_rejects_unpayable_scapegoat_without_visiting_target_assignments() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            (0..5)
+                .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        for index in 0..19 {
+            scenario.add_creature(P0, &format!("Warrior {index}"), 1, 1);
+        }
+        scenario.add_creature_from_oracle(
+            P0,
+            "Killian, Ink Duelist",
+            2,
+            2,
+            "Lifelink\nMenace (This creature can't be blocked except by two or more creatures.)\nSpells you cast that target a creature cost {2} less to cast.",
+        );
+        let trinisphere = scenario
+            .add_artifact_from_oracle(
+                P0,
+                "Trinisphere",
+                "As long as this artifact is untapped, each spell that would cost less than three mana to cast costs three mana to cast. (Additional mana in the cost may be paid with any color of mana or colorless mana. For example, a spell that would cost {1}{B} to cast costs {2}{B} to cast instead.)",
+            )
+            .id();
+        let hit = scenario
+            .add_spell_to_library_top(P0, "Scapegoat", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White],
+                generic: 0,
+            })
+            .from_oracle_text(
+                "As an additional cost to cast this spell, sacrifice a creature.\nReturn any number of target creatures you control to their owner's hand.",
+            )
+            .id();
+        let storm = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Breaching Dragonstorm",
+                false,
+                "When this enchantment enters, exile cards from the top of your library until you exile a nonland card. You may cast it without paying its mana cost if that spell's mana value is 8 or less. If you don't, put that card into your hand.\nWhen a Dragon you control enters, return this enchantment to its owner's hand.",
+            )
+            .as_enchantment()
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 4,
+            })
+            .id();
+
+        let mut runner = scenario.build();
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        let state = runner.state();
+        assert_eq!(state.objects[&storm].zone, Zone::Battlefield);
+        assert!(!state.objects[&trinisphere].tapped);
+        assert!(state.players[0].mana_pool.is_empty());
+        assert_eq!(state.objects[&hit].zone, Zone::Hand);
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        let measurements = resolution_cast_projection_measurements();
+        assert!(measurements.trial_casts > 0, "{measurements:?}");
+        assert_eq!(measurements.trial_target_assignments, 0, "{measurements:?}");
+    }
+
     fn add_targeted_aura_card(state: &mut GameState, zone: Zone) -> ObjectId {
         let id = add_card(state, PlayerId(0), zone, CoreType::Enchantment, 1);
         let object = state.objects.get_mut(&id).unwrap();
