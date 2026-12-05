@@ -559,6 +559,14 @@ async function processAction(
       return failedPair ? "applied" as const : undefined;
     }
     if (canPresentTyped()) playGameOverStinger(events);
+    else if (events.some((event) => event.type === "GameOver")) {
+      const presentationClaim = currentEngineClaim();
+      void waitForLocalPublication(binding).then((allowed) => {
+        if (allowed && presentationClaim === currentEngineClaim() && canPresentTyped()) {
+          playGameOverStinger(events);
+        }
+      });
+    }
     return "applied" as const;
   };
   if (retry && (binding !== retry.binding || binding.position?.position !== retry.position)) return;

@@ -998,9 +998,11 @@ export interface InitOutput {
     readonly checkDeckPrintingsBounds: (a: any) => [number, number];
     readonly classify_deck_js: (a: any) => [number, number, number];
     readonly clear_game_state: () => void;
+    readonly clear_replay_playback: () => void;
     readonly commanderCandidates: (a: any, b: any) => [number, number, number];
     readonly commanderPartnerCandidates: (a: number, b: number, c: any, d: any) => [number, number, number];
     readonly companionCandidates: (a: any) => [number, number, number];
+    readonly create_initial_state: () => any;
     readonly customFormatFromLobbyConfig: (a: number, b: number, c: any) => [number, number, number];
     readonly deckCopyLimit: (a: number, b: number) => any;
     readonly deckSupplyForFormat: (a: any) => any;
@@ -1016,6 +1018,8 @@ export interface InitOutput {
     readonly formatConfigForCustomRules: (a: any) => [number, number, number];
     readonly getAiActionProposalFromLlmResponse: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
     readonly getBracketDifficultyTable: () => [number, number, number];
+    readonly getChallengeDeckRegistry: () => any;
+    readonly getFormatRegistry: () => any;
     readonly get_ai_action_proposal: (a: number, b: number, c: number) => [number, number, number];
     readonly get_ai_action_proposal_from_scores: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number];
     readonly get_ai_action_proposal_from_scores_with_diagnostics: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number];
@@ -1037,6 +1041,7 @@ export interface InitOutput {
     readonly hordeSeatingForFormat: (a: any, b: any) => [number, number, number];
     readonly import_game_state: (a: number, b: number) => [number, number];
     readonly inferCommander: (a: any, b: number, c: number) => [number, number, number];
+    readonly init_panic_hook: () => void;
     readonly initialize_draft_match_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;
     readonly initialize_draft_match_host_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;
     readonly initialize_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number) => any;
@@ -1047,6 +1052,8 @@ export interface InitOutput {
     readonly is_multiplayer_mode: () => number;
     readonly legal_targets_for_castable_js: (a: number) => any;
     readonly legal_targets_for_castables_js: (a: any) => any;
+    readonly list_token_presets_js: () => any;
+    readonly llmProviderCatalog: () => any;
     readonly load_card_database: (a: number, b: number) => [number, number, number];
     readonly load_combo_table: (a: number, b: number) => [number, number, number];
     readonly load_replay_for_playback: (a: number, b: number) => [number, number, number];
@@ -1058,6 +1065,8 @@ export interface InitOutput {
     readonly preview_interaction_js: (a: number, b: any) => any;
     readonly preview_mana_payment_js: (a: number, b: any) => any;
     readonly project_seat_view: (a: number, b: number) => [number, number, number];
+    readonly replay_header_js: () => any;
+    readonly replay_length_js: () => number;
     readonly replay_seek_js: (a: number) => [number, number, number];
     readonly request_takeback_js: (a: number, b: number, c: number) => [number, number, number];
     readonly resolveDeckPrintingFinishes: (a: any) => [number, number, number];
@@ -1087,15 +1096,6 @@ export interface InitOutput {
     readonly take_last_panic_message: () => [number, number];
     readonly undo_to_checkpoint: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly validateLlmProbeResponse: (a: number, b: number, c: number, d: number, e: number) => any;
-    readonly create_initial_state: () => any;
-    readonly getChallengeDeckRegistry: () => any;
-    readonly getFormatRegistry: () => any;
-    readonly clear_replay_playback: () => void;
-    readonly list_token_presets_js: () => any;
-    readonly llmProviderCatalog: () => any;
-    readonly replay_length_js: () => number;
-    readonly replay_header_js: () => any;
-    readonly init_panic_hook: () => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_exn_store: (a: number) => void;

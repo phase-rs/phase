@@ -786,32 +786,60 @@ describe("engine recovery session fencing", () => {
     expect(isEngineRecovering(useGameStore.getState())).toBe(false);
   });
 
-  it("retains a joining panic diagnostic through the typed deadline exactly once", async () => {
+  it.each(["already settled", "late physical settlement"] as const)("permanently retires the typed deadline owner (%s)", async (ordering) => {
     const { a, adapter, binding, resume } = await setup();
+    save("owned-game", a.state);
+    checkpoints("owned-game", [a.state]);
+    const gameKey = GAME_KEY_PREFIX + "owned-game";
+    const ringKey = GAME_CHECKPOINTS_PREFIX + "owned-game";
+    const oldSave = idb.records.get(gameKey);
+    const oldRing = idb.records.get(ringKey);
     const physical = deferred<LocalResumeInstall>();
+    const late = deferred<void>();
     const lost = vi.fn();
     const off = onEngineLost(lost);
     const tracked = vi.spyOn(telemetry, "trackEvent");
     const before = binding.position!;
-    const receipt: Extract<LocalMutationResult, { kind: "completed" }> = {
-      kind: "completed", before, after: { ...before, position: "applied-before-deadline" },
-      outcome: { status: "applied", result: { events: [], log_entries: [] } },
+    const advanced = pair(4, binding.installation);
+    const oldLog = {
+      seq: 0, turn: advanced.state.turn_number, phase: advanced.state.phase, category: "State" as const,
+      segments: [{ type: "Text" as const, value: "Expired action" }],
     };
+    const receipt: Extract<LocalMutationResult, { kind: "completed" }> = {
+      kind: "completed", before, after: advanced.localPosition!,
+      pair: { kind: "read", snapshot: advanced },
+      checkpoint: { state: { state: a.state }, scope: before.scope! },
+      outcome: { status: "applied", result: {
+        events: [{ type: "LifeChanged", data: { player_id: 0, amount: 1, new_total: 21 } }],
+        log_entries: [oldLog],
+      } },
+    };
+    const posted = vi.fn();
+    const settled = vi.fn();
     vi.mocked(adapter.mutateLocal!).mockImplementationOnce(async (_request, admission) => {
       admission.posted();
+      posted();
+      if (ordering === "late physical settlement") await late.promise;
       admission.settled(receipt);
+      settled();
       return receipt;
     });
-    await submitLocalMutation(binding, { kind: "action", actor: 0, action: { type: "PassPriority" } });
+    const mutation = submitLocalMutation(binding, { kind: "action", actor: 0, action: { type: "PassPriority" } });
+    if (ordering === "already settled") await mutation;
     adapter.getSnapshot.mockClear();
     vi.useFakeTimers();
+    let restoring: Promise<unknown> | undefined;
     try {
       resume.mockReturnValueOnce(physical.promise);
-      const restoring = attemptStateRehydrate(binding);
+      restoring = attemptStateRehydrate(binding);
       const sentClaim = currentEngineClaim();
       expect(getLocalGameBinding()).toBeUndefined();
-      requestLocalMutationPublication(binding, receipt);
-      expect(binding.forward).toBeDefined();
+      expect(posted).toHaveBeenCalledOnce();
+      if (ordering === "already settled") {
+        requestLocalMutationPublication(binding, receipt);
+        expect(binding.forward).toBeDefined();
+        expect(settled).toHaveBeenCalledOnce();
+      } else expect(settled).not.toHaveBeenCalled();
       expect(adapter.getSnapshot).not.toHaveBeenCalled();
       await routePanic("submitAction-panic", "first captured diagnostic", binding, sentClaim);
       await routePanic("contest-panic", "second captured diagnostic", binding, sentClaim);
@@ -821,14 +849,87 @@ describe("engine recovery session fencing", () => {
       expect(tracked).toHaveBeenCalledExactlyOnceWith("engine_panic", expect.objectContaining({
         fatal: true, reason: "submitAction-panic", panic: "first captured diagnostic",
       }));
-      physical.resolve(installed(pair(a.state.turn_number, "too-late")));
+      physical.resolve({ kind: "current", snapshot: advanced });
+      late.resolve();
+      await expect(mutation).resolves.toBe(receipt);
       await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toHaveBeenCalledOnce();
       expect(useGameStore.getState().gameState).toBe(a.state);
       expect(lost).toHaveBeenCalledOnce();
       expect(binding.forward).toBeUndefined();
       expect(adapter.getSnapshot).not.toHaveBeenCalled();
       expect(isEngineRecovering(useGameStore.getState())).toBe(false);
+      expect(getLocalGameBinding()).toBeUndefined();
+      expect(binding.delivery).toEqual([]);
+      const writes = vi.mocked(idbSet).mock.calls.length;
+      const expired = { ...advanced, seq: nextSnapshotSeq() };
+      const cut = useGameStore.getState();
+      expect(cut.commitEngineSnapshot(expired)).toBe(false);
+      expect(cut.commitEngineSnapshot({ ...expired, localPosition: undefined })).toBe(false);
+      expect(useGameStore.getState()).toBe(cut);
+      expect(idb.records.get(gameKey)).toBe(oldSave);
+      expect(idb.records.get(ringKey)).toBe(oldRing);
+      expect(idbSet).toHaveBeenCalledTimes(writes);
+
+      adapter.restoreState.mockRejectedValueOnce(new Error("invalid import"));
+      await expect(restoreGameState(a.state, { source: "external" })).resolves.toBe("invalid import");
+      expect(getLocalGameBinding()).toBeUndefined();
+      expect(useGameStore.getState().commitEngineSnapshot({ ...advanced, seq: nextSnapshotSeq() })).toBe(false);
+
+      const next = pair(6, "verified-same-adapter");
+      resume.mockResolvedValueOnce(installed(next));
+      // This synthetic resume has no eligible game-one checkpoints. Leave
+      // the old ring for the negative assertions above, then start afresh.
+      idb.records.delete(ringKey);
+      vi.mocked(idbSet).mockImplementationOnce(async (key, value) => { idb.records.set(String(key), value); });
+      await expect(useGameStore.getState().resumeGame("owned-game", adapter, { state: next.state })).resolves.toBe("installed");
+      const successor = getLocalGameBinding()!;
+      expect(successor.installation).toBe(next.localPosition?.installation);
+      expect(successor.adapter).toBe(adapter);
+      const newest = pair(7, successor.installation);
+      const fresh: typeof receipt = {
+        ...receipt, before: next.localPosition!, after: newest.localPosition!,
+        pair: { kind: "read", snapshot: newest },
+        checkpoint: { state: { state: next.state }, scope: next.localPosition!.scope! },
+        outcome: { status: "applied", result: {
+          events: [{ type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: 19 } }],
+          log_entries: [{
+            ...oldLog, turn: newest.state.turn_number, segments: [{ type: "Text", value: "Verified successor" }],
+          }],
+        } },
+      };
+      vi.mocked(adapter.mutateLocal!).mockImplementationOnce(async (_request, admission) => {
+        admission.posted();
+        admission.settled(fresh);
+        return fresh;
+      });
+      adapter.captureLocalCheckpoint.mockResolvedValueOnce({
+        kind: "captured", context: newest.localPosition!, state: { state: newest.state },
+      });
+      vi.mocked(idbSet).mockImplementationOnce(async (key, value) => { idb.records.set(String(key), value); });
+      await useGameStore.getState().dispatch({ type: "PassPriority" });
+      await vi.advanceTimersByTimeAsync(0);
+      const live = useGameStore.getState();
+      expect(live.localPosition).toBe(newest.localPosition);
+      expect(live.stateHistory).toHaveLength(1);
+      expect(live.eventHistory).toEqual([{ type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: 19 } }]);
+      expect(live.logHistory[0].segments).toEqual([{ type: "Text", value: "Verified successor" }]);
+      expect(idb.records.get(gameKey)).toEqual({ state: newest.state });
+      if (receipt.outcome.status !== "applied") throw new Error("Expected old sidecars");
+      const oldPublish = { ...advanced, seq: nextSnapshotSeq() };
+      expect(oldPublish.seq).toBeGreaterThan(live.lastCommittedSeq);
+      expect(live.commitEngineSnapshot(oldPublish, {
+        events: receipt.outcome.result.events, logEntries: receipt.outcome.result.log_entries,
+        undoCheckpoint: receipt.checkpoint,
+      })).toBe(false);
+      expect(useGameStore.getState()).toBe(live);
+      expect(idb.records.get(gameKey)).toEqual({ state: newest.state });
+      expect(idb.records.get(ringKey)).toBeUndefined();
+      expect(idbSet).toHaveBeenCalledTimes(writes + 2);
     } finally {
+      late.resolve();
+      physical.resolve({ kind: "current", snapshot: advanced });
+      await Promise.allSettled([mutation, restoring]);
       tracked.mockRestore();
       off();
       vi.useRealTimers();

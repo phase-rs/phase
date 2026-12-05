@@ -522,6 +522,7 @@ let currentLocalInstall: LocalInstallAttempt | null = null;
 
 type OwnedLocalReceipt = Extract<LocalMutationResult, { kind: "completed" }>;
 type TrustedLocalCapture = Extract<LocalCaptureResult, { kind: "captured" }>;
+type AcceptedLocalDelivery = { snapshot: EngineSnapshot; batch: LocalDeliveryBatch };
 type LocalDelivery = {
   outcome?: LocalMutationResult | "canceled" | "uncertain";
   observed?: boolean;
@@ -538,8 +539,9 @@ export interface LocalGameBinding {
   lastVerifiedGameNumber: number;
   delivery: LocalDelivery[];
   capture?: { position: string; promise: Promise<TrustedLocalCapture | undefined> };
+  deferredCapture?: AcceptedLocalDelivery;
   recoverySavePosition?: string;
-  delivered: WeakMap<OwnedLocalReceipt, { snapshot: EngineSnapshot; batch: LocalDeliveryBatch }>;
+  delivered: WeakMap<OwnedLocalReceipt, AcceptedLocalDelivery>;
   refusedDelivery: WeakSet<OwnedLocalReceipt>;
   publicationWaiters: Map<OwnedLocalReceipt, (accepted: boolean) => void>;
   trusted?: TrustedLocalCapture;
@@ -551,7 +553,7 @@ export interface LocalGameBinding {
     before: LocalGamePosition;
     onError: (error: unknown) => void;
     settlesMutation?: boolean;
-    published?: { snapshot: EngineSnapshot; batch: LocalDeliveryBatch };
+    published?: AcceptedLocalDelivery;
   };
   readingForward: boolean;
   forwardSavedPosition?: string;
@@ -559,6 +561,11 @@ export interface LocalGameBinding {
 }
 
 let localBinding: LocalGameBinding | undefined;
+// A new verified binding can replace the board, but cannot revive a timed-out installation.
+let expiredLocalRecovery: (LocalImportOwner & {
+  adapter: EngineAdapter;
+  installations: Set<string>;
+}) | undefined;
 
 export function retainsLocalGameBinding(binding: LocalGameBinding): boolean {
   const current = useGameStore.getState();
@@ -633,6 +640,8 @@ export function commitLocalGameSnapshot(
 
 export function retireLocalGameBinding(binding = localBinding): void {
   if (!binding || localBinding !== binding) return;
+  binding.deferredCapture = undefined;
+  binding.forward = undefined;
   binding.writing = undefined;
   binding.pendingCapture = undefined;
   binding.delivery.length = 0;
@@ -651,6 +660,7 @@ function observeLocalPosition(binding: LocalGameBinding, position: LocalGamePosi
     binding.writing = undefined;
     binding.forwardSavedPosition = undefined;
     binding.capture = undefined;
+    binding.deferredCapture = undefined;
     binding.recoverySavePosition = undefined;
   }
   if (own?.position !== binding.position?.position) binding.position = own;
@@ -659,6 +669,16 @@ function observeLocalPosition(binding: LocalGameBinding, position: LocalGamePosi
 
 function releaseLocalAttempt(binding: LocalGameBinding): void {
   if (!isLocalGameBindingCurrent(binding) || binding.submitted.size) return;
+  const capture = binding.deferredCapture;
+  if (capture && localPublicationAllowed(binding)) {
+    binding.deferredCapture = undefined;
+    const published = useGameStore.getState().localPosition;
+    const position = capture.snapshot.localPosition;
+    if (position && binding.position?.position === position.position && published?.position === position.position
+      && provenLocalDelivery(binding, published, position)) {
+      void finishLocalDeliveryCapture(binding, capture.snapshot, capture.batch);
+    }
+  }
   if (useGameStore.getState().pendingUndoId === null) binding.writing?.resume();
   if (binding.forward) void recoverLocalForward(binding);
 }
@@ -676,8 +696,14 @@ export function wakeLocalRecoveryPublication(binding: LocalGameBinding): void {
 
 export function discardTimedOutLocalPublication(binding: LocalGameBinding): void {
   if (!retainsRecoveryBinding(binding)) return;
-  refuseLocalDelivery(binding);
-  binding.writing = undefined;
+  const installations = expiredLocalRecovery?.adapter === binding.adapter
+    ? expiredLocalRecovery.installations : new Set<string>();
+  installations.add(binding.installation);
+  expiredLocalRecovery = {
+    adapter: binding.adapter, gameId: binding.gameId, gameSessionGeneration: binding.generation,
+    rewindCount: binding.rewindCount, installations,
+  };
+  retireLocalGameBinding(binding);
 }
 
 export function watchLocalMutationPublication(
@@ -827,10 +853,12 @@ export function requestLocalForwardRecovery(
 }
 
 export function requestLocalMutationPublication(binding: LocalGameBinding, receipt: OwnedLocalReceipt): void {
+  if (!retainsLocalGameBinding(binding)) return;
   const accepted = binding.delivered.get(receipt);
   if (accepted) {
-    if (localPublicationAllowed(binding) && !binding.forward?.published) {
-      void finishLocalDeliveryCapture(binding, accepted.snapshot, accepted.batch);
+    if (!binding.forward?.published && accepted.snapshot.localPosition?.position === binding.position?.position) {
+      binding.deferredCapture = accepted;
+      releaseLocalAttempt(binding);
     }
     return;
   }
@@ -1445,6 +1473,7 @@ export function retireLocalInstallation(setup: object): EngineAdapter | undefine
   const { adapter } = currentLocalInstall;
   currentLocalInstall = null;
   retireLocalGameBinding();
+  if (expiredLocalRecovery?.adapter === adapter) expiredLocalRecovery = undefined;
   return adapter;
 }
 
@@ -1627,12 +1656,21 @@ export const useGameStore = create<GameStore>()(
       const previous = get();
       const installation = opts?.localInstall;
       if (installation && installation.claim !== currentLocalInstall) return false;
+      const position = snapshot.localPosition;
+      const expired = expiredLocalRecovery;
+      if (expired && expired.adapter === (installation?.adapter ?? previous.adapter)
+        && !isAuthorityRemote(previous.gameMode)) {
+        if (position && expired.installations.has(position.installation)) return false;
+        if (!installation && previous.gameId === expired.gameId
+          && previous.gameSessionGeneration === expired.gameSessionGeneration && previous.rewindCount === expired.rewindCount
+          && (!localBinding || !retainsLocalGameBinding(localBinding)
+            || position?.installation !== localBinding.installation)) return false;
+      }
       if (currentLocalInstall?.importing && currentLocalInstall.adapter === previous.adapter && !installation) return false;
       const recovering = currentLocalInstall?.recovering && currentLocalInstall.adapter === previous.adapter;
       if (recovering && !installation && opts?.localRecovery !== currentLocalInstall) return false;
       const accepted = snapshot.seq >= previous.lastCommittedSeq;
       const binding = opts?.localDelivery?.binding ?? getLocalGameBinding();
-      const position = snapshot.localPosition;
       const batch = opts?.localDelivery?.batch ?? (accepted && binding && position && localPublicationAllowed(binding)
         ? provenLocalDelivery(binding, previous.localPosition, position)
         : undefined);
@@ -2095,6 +2133,7 @@ export const useGameStore = create<GameStore>()(
       claimEngine();
       currentLocalInstall = null;
       retireLocalGameBinding();
+      expiredLocalRecovery = undefined;
       const { adapter } = get();
       if (adapter) {
         adapter.dispose();

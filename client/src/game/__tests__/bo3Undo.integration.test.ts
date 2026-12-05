@@ -33,7 +33,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
 import { abandonPendingDispatches, dispatchAction, isDispatchIdle, restoreGameState, undoLastAction } from "../dispatch";
-import { attemptStateRehydrate, onEngineLost, onNonFatalPanic, routePanic } from "../engineRecovery";
+import { attemptStateRehydrate, onEngineLost, onNonFatalPanic, RECOVERY_DEADLINE_MS, routePanic } from "../engineRecovery";
 
 // Keep all storage real, including the cleanup lookup held by the writer test.
 vi.mock("idb-keyval", async (original) => ({ ...await original<typeof import("idb-keyval")>() }));
@@ -398,6 +398,84 @@ it.each(["before-capture", "during-capture"] as const)("a newer Show AI Hand pro
     expect(saved && persistedGameStateView(saved).waiting_for.type).toBe("BetweenGamesSideboard");
   });
   await expectSideboard(gameId);
+}, 30_000);
+
+it.each(["retained", "expired"] as const)("keeps the projected finishing receipt's capture under recovery only while %s", async (disposition) => {
+  const gameId = "bo3-project-before-recovery-" + disposition;
+  const releaseDispatch = await parkFinalDispatch(gameId);
+  const binding = getLocalGameBinding()!;
+  const applied = binding.delivery[0]?.outcome;
+  if (typeof applied !== "object") throw new Error("Expected the observed finishing receipt");
+  const receipt = forwardReceipt(applied);
+  await idb.set(GAME_CHECKPOINTS_PREFIX + gameId, [beforeLoss], rawGameStore);
+  const old = await rawLocalSave(gameId);
+  expect(old.game && (persistedGameStateView(old.game).game_number ?? 1)).toBe(1);
+  expect(old.ring).toEqual([beforeLoss]);
+  const capture = vi.spyOn(adapter, "captureLocalCheckpoint");
+  const stinger = vi.spyOn(audioManager, "playStinger").mockImplementation(() => {});
+  const writes = vi.spyOn(IDBObjectStore.prototype, "put");
+  const reveal = vi.spyOn(adapter, "setDebugHandReveal");
+  const resume = adapter.resumeLocalGame.bind(adapter);
+  const probed = defer<LocalResumeInstall>();
+  const releaseProbe = defer<void>();
+  const probe = vi.spyOn(adapter, "resumeLocalGame").mockImplementationOnce(async (...args) => {
+    const outcome = await resume(...args);
+    probed.resolve(outcome);
+    await releaseProbe.promise;
+    return outcome;
+  });
+  let recovery: Promise<unknown> | undefined;
+  try {
+    renderHook(() => useDebugHandReveal(true));
+    await waitFor(() => expect(useGameStore.getState().localPosition).toEqual(receipt.after));
+    expect(reveal).toHaveBeenCalledWith(true);
+    expect(binding.delivered.has(receipt)).toBe(true);
+    expectReceiptSidecars(receipt);
+    expect(capture).not.toHaveBeenCalled();
+    if (disposition === "expired") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const restoring = attemptStateRehydrate(binding);
+    recovery = restoring;
+    expect(await probed.promise).toMatchObject({ kind: "current", snapshot: { localPosition: receipt.after } });
+    expect(isEngineRecovering(useGameStore.getState())).toBe(true);
+    await releaseDispatch();
+    expect(capture).not.toHaveBeenCalled();
+    expect(stinger).not.toHaveBeenCalled();
+    expect(writes).not.toHaveBeenCalled();
+    expect(await rawLocalSave(gameId)).toEqual(old);
+
+    if (disposition === "expired") {
+      await vi.advanceTimersByTimeAsync(RECOVERY_DEADLINE_MS);
+      await expect(restoring).resolves.toMatchObject({ kind: "failed" });
+      releaseProbe.resolve();
+      await probe.mock.results[0].value;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getLocalGameBinding()).toBeUndefined();
+      expect(useGameStore.getState().localPosition).toEqual(receipt.after);
+      expect(useGameStore.getState().eventHistory).toEqual(
+        receipt.outcome.status === "applied" ? receipt.outcome.result.events : [],
+      );
+      expect(capture).not.toHaveBeenCalled();
+      expect(stinger).not.toHaveBeenCalled();
+      expect(writes).not.toHaveBeenCalled();
+      expect(await rawLocalSave(gameId)).toEqual(old);
+    } else {
+      releaseProbe.resolve();
+      await expect(restoring).resolves.toMatchObject({ kind: "current" });
+      await waitFor(() => expect(capture).toHaveBeenCalledExactlyOnceWith(receipt.after?.position));
+      const captured = await capture.mock.results[0].value;
+      if (captured.kind !== "captured") throw new Error("Expected the exact finishing save");
+      await waitFor(async () => expect(await rawLocalSave(gameId)).toEqual({ game: captured.state, ring: [] }));
+      expect(writes.mock.calls).toEqual([[captured.state, GAME_KEY_PREFIX + gameId], [[], GAME_CHECKPOINTS_PREFIX + gameId]]);
+      const [saveStore, ringStore] = writes.mock.contexts as IDBObjectStore[];
+      expect(saveStore.transaction).toBe(ringStore.transaction);
+      expect(stinger).toHaveBeenCalledExactlyOnceWith("victory");
+      expectReceiptSidecars(receipt);
+      await expectSideboard(gameId);
+    }
+  } finally {
+    releaseProbe.resolve();
+    await Promise.allSettled([releaseDispatch(), recovery]);
+  }
 }, 30_000);
 
 it.each(["export refusal", "empty export", "IndexedDB rejection"] as const)("does not rewind or discard the save after %s", async (failure) => {
@@ -995,7 +1073,7 @@ function reachTurnStartingPass(): { before: TrustedGameStateEnvelope; actor: num
   throw new Error("Expected real priority to advance to the next turn");
 }
 
-it.each(["failed export", "captured"] as const)(
+it.each(["failed export", "captured", "deadline"] as const)(
   "finishes a healthy turn recovery independently of its save (%s)", async (disposition) => {
     const { before, actor } = reachTurnStartingPass();
     const gameId = "bo3-live-turn-" + disposition;
@@ -1005,8 +1083,20 @@ it.each(["failed export", "captured"] as const)(
     const incumbent = getLocalGameBinding()!;
     const release = defer<void>();
     const reached = defer<LocalMutationResult>();
+    const actualCapture = adapter.captureLocalCheckpoint.bind(adapter);
     const capture = vi.spyOn(adapter, "captureLocalCheckpoint");
+    const reachedCapture = defer<Awaited<ReturnType<typeof actualCapture>>>();
+    const releaseCapture = defer<void>();
     if (disposition === "failed export") capture.mockRejectedValueOnce(new Error("turn export failed"));
+    if (disposition === "deadline") {
+      capture.mockImplementationOnce(async (expected) => {
+        const captured = await actualCapture(expected);
+        reachedCapture.resolve(captured);
+        await releaseCapture.promise;
+        return captured;
+      });
+    }
+    const writes = vi.spyOn(IDBObjectStore.prototype, "put");
     const warning = vi.spyOn(useAppNotificationStore.getState(), "showNotification");
     const mutate = adapter.mutateLocal.bind(adapter);
     vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
@@ -1016,14 +1106,44 @@ it.each(["failed export", "captured"] as const)(
       return receipt;
     });
     const confirmed = vi.fn();
+    const lost = vi.fn();
     const off = onNonFatalPanic(confirmed);
+    const offLost = onEngineLost(lost);
     const pending = dispatchAction(pass, actor);
+    let recovering: Promise<void> | undefined;
     try {
       const receipt = await reached.promise;
       if (receipt.kind !== "completed" || receipt.outcome.status !== "applied" || !receipt.after) {
         throw new Error("Expected a real advancing turn receipt");
       }
       expect(receipt.outcome.result.events.some((event) => event.type === "TurnStarted")).toBe(true);
+      if (disposition === "deadline") {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        recovering = routePanic("confirmed-turn", "live probe", incumbent);
+        const captured = await reachedCapture.promise;
+        expect(captured).toMatchObject({ kind: "captured", context: receipt.after });
+        expect(capture).toHaveBeenCalledExactlyOnceWith(receipt.after.position);
+        expect(useGameStore.getState().localPosition).toEqual(receipt.after);
+        expectReceiptSidecars(receipt);
+        expect(isEngineRecovering(useGameStore.getState())).toBe(true);
+        await vi.advanceTimersByTimeAsync(RECOVERY_DEADLINE_MS);
+        await recovering;
+        expect(lost).toHaveBeenCalledExactlyOnceWith({ reason: "confirmed-turn", panic: "live probe" });
+        expect(confirmed).not.toHaveBeenCalled();
+        const cut = useGameStore.getState();
+        releaseCapture.resolve();
+        await capture.mock.results[0].value;
+        release.resolve();
+        await pending;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(useGameStore.getState()).toBe(cut);
+        expect(cut.turnCheckpoints).toBe(priorTurnCheckpoints);
+        expect(incumbent.trusted?.context.position).not.toBe(receipt.after.position);
+        expect(warning).not.toHaveBeenCalled();
+        expect(writes).not.toHaveBeenCalled();
+        expect(await rawLocalSave(gameId)).toEqual(old);
+        return;
+      }
       await routePanic("confirmed-turn", "live probe", incumbent);
       expect(isEngineRecovering(useGameStore.getState())).toBe(false);
       expect(confirmed).toHaveBeenCalledExactlyOnceWith({ reason: "confirmed-turn", panic: "live probe" });
@@ -1050,8 +1170,10 @@ it.each(["failed export", "captured"] as const)(
       expect(capture).toHaveBeenCalledTimes(1);
     } finally {
       off();
+      offLost();
       release.resolve();
-      await pending;
+      releaseCapture.resolve();
+      await Promise.allSettled([pending, recovering]);
     }
   }, 12_000,
 );
