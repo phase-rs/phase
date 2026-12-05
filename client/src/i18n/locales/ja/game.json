@@ -505,6 +505,7 @@
   },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
+    "sharedTeam": "共有チームライフ",
     "libraryLabel": "CARDS",
     "libraryTooltip": "Hordeにライフ総量はなく、ダメージは代わりにライブラリーを切削する。Hordeはライブラリーが空でクリーチャーをコントロールしていないときに敗北する（このデッキ：残り{{library}}枚、クリーチャー{{creatures}}体）。",
     "creaturesLeft_one": "残り{{count}}体のクリーチャー",
@@ -1310,7 +1311,11 @@
       "backToDraft": "ドラフトに戻る",
       "continueRun": "連戦を続ける",
       "backToLobby": "ロビーに戻る",
-      "rematch": "再戦"
+      "rematch": "再戦",
+      "viewBoard": "盤面を表示",
+      "showResults": "結果を表示",
+      "reviewBanner": "ゲーム終了：盤面を確認中",
+      "finalBoardUnavailable": "最終盤面は表示できません"
     },
     "abilityChoice": {
       "subtitleSneak": "戻す攻撃クリーチャーを選択（Sneakコスト）",
@@ -2631,6 +2636,7 @@
     "cost": {
       "card": "カード",
       "cards": "カード",
+      "countAnyNumber": "任意の数の",
       "filteredCard": "{{types}}のカード",
       "filteredCards": "{{types}}のカード",
       "nonType": "非{{type}}",

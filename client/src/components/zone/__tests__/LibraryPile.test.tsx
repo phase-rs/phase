@@ -343,6 +343,20 @@ describe("LibraryPile play/cast surfacing (#297)", () => {
     });
   });
 
+  it("rings the top card while its chooser is open (Bolas's Citadel)", () => {
+    const actions = [castAction(42), castAction(42)];
+    setStore({ canPeek: true, actions });
+    const { container } = render(<LibraryPile playerId={0} />);
+    const ring = () => container.querySelector('[data-ability-choice-ring="true"]');
+    expect(ring()).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /play sol ring from top of library/i }));
+    expect(ring()).toHaveClass("shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]");
+
+    act(() => useUiStore.getState().setPendingAbilityChoice(null));
+    expect(ring()).toBeNull();
+  });
+
   it("shows an opponent library top when Rust projects it as visible", () => {
     setOpponentLibraryTop("Lightning Bolt", { displayVisible: true });
     render(<LibraryPile playerId={1} />);

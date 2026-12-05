@@ -1,4 +1,5 @@
 import { memo, useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { AbilityChoiceRing, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { AnimatePresence, motion, useMotionValue, useSpring, useTransform, useReducedMotion } from "framer-motion";
 import type { MotionValue, PanInfo } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -987,10 +988,11 @@ const HandCard = memo(function HandCard({
     setPreviewSticky(true);
   });
 
-  const glowClass = hasPriority
-    ? isPlayable
-      ? "shadow-[0_0_16px_4px_rgba(34,211,238,0.6)] ring-2 ring-cyan-400"
-      : ""
+  // The open chooser's ring replaces the playable glow and selection ring: all
+  // three are cyan, and the ring is the one that says "this card is asking".
+  const choosing = useAbilityChoiceRing(objectId);
+  const glowClass = !choosing && hasPriority && isPlayable
+    ? "shadow-[0_0_16px_4px_rgba(34,211,238,0.6)] ring-2 ring-cyan-400"
     : "";
 
   // `rotation`, `arcOffset` and `marginLeft` come from the parent's whole-row
@@ -1074,9 +1076,10 @@ const HandCard = memo(function HandCard({
       {...longPressHandlers}
     >
       <motion.div
-        className={`relative rounded-lg ${glowClass} ${isSelected ? "ring-2 ring-cyan-400" : ""}`}
+        className={`relative rounded-lg ${glowClass} ${isSelected && !choosing ? "ring-2 ring-cyan-400" : ""}`}
         style={{ x: displaceX }}
       >
+        <AbilityChoiceRing objectId={objectId} />
         <CardImage
           cardName={cardName}
           size="normal"
@@ -1187,6 +1190,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     setPreviewSticky(true);
   });
   const flightHidden = useFlightVeil(objectId);
+  const choosing = useAbilityChoiceRing(objectId);
 
   const effectiveCost = useGameStore((s) => s.spellCosts[String(objectId)]);
   const { displayCost, isReduced } = spellCostDisplay(effectiveCost, manaCost);
@@ -1268,7 +1272,8 @@ const ZoneFanCard = memo(function ZoneFanCard({
         <div className={`pointer-events-none absolute inset-0 transition-colors ${theme.overlayCard}`} />
       </div>
       {/* Per-zone castable glow ring (sibling of the clipped image so it isn't cropped). */}
-      <div className={`pointer-events-none absolute inset-0 rounded-lg ${theme.ring}`} />
+      <div className={`pointer-events-none absolute inset-0 rounded-lg ${choosing ? "" : theme.ring}`} />
+      <AbilityChoiceRing objectId={objectId} />
       {/* @container overlay sized to the card so the pips scale in cqi with
           --hand-card-w (see the hand-card render above). */}
       <div className="pointer-events-none absolute inset-0 @container">

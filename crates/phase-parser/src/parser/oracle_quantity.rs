@@ -25,7 +25,9 @@ use nom::multi::separated_list1;
 use nom::sequence::{pair, preceded, terminated};
 use nom::Parser;
 
-use super::oracle_ir::context::{ParseContext, PlayerAntecedents, TriggerConditionObjects};
+use super::oracle_ir::context::{
+    DepartureSubjectNoun, ParseContext, PlayerAntecedents, TriggerConditionObjects,
+};
 use super::oracle_nom::bridge::nom_on_lower;
 use super::oracle_nom::condition::{
     inject_controller_you, parse_life_total_comparator, parse_spell_history_filter,
@@ -183,6 +185,71 @@ fn parse_cross_player_life_extremum(input: &str) -> OracleResult<'_, QuantityRef
     Ok((rest, QuantityRef::LifeTotal { player }))
 }
 
+pub(crate) fn parse_departure_subject_noun(input: &str) -> OracleResult<'_, DepartureSubjectNoun> {
+    alt((
+        value(DepartureSubjectNoun::Creature, tag("creature")),
+        value(DepartureSubjectNoun::Permanent, tag("permanent")),
+    ))
+    .parse(input)
+}
+
+/// CR 122.1 + CR 603.10a + CR 608.2h: bind a demonstrative counter count to
+/// the departure when the trigger introduces the matching singular noun.
+pub(crate) fn parse_demonstrative_counter_count<'a>(
+    input: &'a str,
+    antecedent: Option<DepartureSubjectNoun>,
+) -> OracleResult<'a, QuantityRef> {
+    fn subject(input: &str) -> OracleResult<'_, DepartureSubjectNoun> {
+        preceded(
+            (tag("counter"), opt(tag("s")), tag(" on that ")),
+            parse_departure_subject_noun,
+        )
+        .parse(input)
+    }
+
+    let primary = preceded(
+        opt(tag("the number of ")),
+        alt((
+            map(subject, |noun| (None, noun)),
+            (
+                map(
+                    terminated(nom_primitives::parse_counter_type_typed, tag(" ")),
+                    Some,
+                ),
+                subject,
+            ),
+        )),
+    )
+    .parse(input);
+    let (tail, counter_type, scope) = match primary {
+        Ok((tail, (counter_type, noun))) => (
+            tail,
+            counter_type,
+            if Some(noun) == antecedent {
+                ObjectScope::EventSource
+            } else {
+                ObjectScope::Target
+            },
+        ),
+        Err(_) => {
+            // Preserve the legacy exact-match quantity lead-ins and counter names.
+            let (prefix, _, tail) =
+                nom_primitives::scan_preceded(input, |input| all_consuming(subject).parse(input))
+                    .ok_or_else(|| super::oracle_nom::error::oracle_err(input))?;
+            let counter_type = parse_counter_quantity_type(prefix)
+                .ok_or_else(|| super::oracle_nom::error::oracle_err(input))?;
+            (tail, counter_type, ObjectScope::Target)
+        }
+    };
+    Ok((
+        tail,
+        QuantityRef::CountersOn {
+            scope,
+            counter_type,
+        },
+    ))
+}
+
 pub(crate) fn parse_quantity_ref_with_context(
     text: &str,
     ctx: &mut ParseContext,
@@ -242,20 +309,10 @@ pub(crate) fn parse_quantity_ref_with_context(
         });
     }
 
-    if all_consuming(pair(
-        tag::<_, _, OracleError<'_>>("the number of"),
-        alt((
-            tag(" counters on that creature"),
-            tag(" counters on that permanent"),
-        )),
-    ))
-    .parse(trimmed)
-    .is_ok()
+    if let Ok(("", qty)) =
+        all_consuming(|input| parse_demonstrative_counter_count(input, None)).parse(trimmed)
     {
-        return Some(QuantityRef::CountersOn {
-            scope: ObjectScope::Target,
-            counter_type: None,
-        });
+        return Some(qty);
     }
 
     // "[counter type] counter(s) on ~" / "[counter type] counter(s) on it"
@@ -269,22 +326,6 @@ pub(crate) fn parse_quantity_ref_with_context(
         if let Some(counter_type) = parse_counter_quantity_type(rest) {
             return Some(QuantityRef::CountersOn {
                 scope: ObjectScope::Source,
-                counter_type,
-            });
-        }
-    }
-
-    // "[counter type] counter(s) on that creature/permanent" — anaphoric reference
-    // to a previously targeted object, not self. Distinct from CountersOnSelf.
-    if let Some(rest) = trimmed
-        .strip_suffix(" counters on that creature")
-        .or_else(|| trimmed.strip_suffix(" counters on that permanent"))
-        .or_else(|| trimmed.strip_suffix(" counter on that creature"))
-        .or_else(|| trimmed.strip_suffix(" counter on that permanent"))
-    {
-        if let Some(counter_type) = parse_counter_quantity_type(rest) {
-            return Some(QuantityRef::CountersOn {
-                scope: ObjectScope::Target,
                 counter_type,
             });
         }
@@ -3726,6 +3767,17 @@ pub(crate) fn parse_for_each_clause_with_context(
     // Declined up front so it never falls through to a counter-name read.
     if counter_kinds_pronoun_number(clause).is_some() {
         return None;
+    }
+    let clause = clause.trim().trim_end_matches('.');
+    if let Ok((
+        "",
+        qty @ QuantityRef::CountersOn {
+            scope: ObjectScope::EventSource,
+            ..
+        },
+    )) = parse_demonstrative_counter_count(clause, ctx.departure_subject_noun())
+    {
+        return Some(qty);
     }
     let mut qty = parse_for_each_clause_with_they_controller(
         clause,
@@ -11200,5 +11252,61 @@ mod tests {
                     .properties(vec![FilterProp::IsCommander])
             )
         );
+    }
+}
+
+#[cfg(test)]
+mod departure_counter_binding_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_demonstrative_counter_count_keeps_target_scope_with_departure() {
+        assert_eq!(
+            parse_demonstrative_counter_count(
+                "number of +1/+1 counters on that creature",
+                Some(DepartureSubjectNoun::Creature),
+            ),
+            Ok((
+                "",
+                QuantityRef::CountersOn {
+                    scope: ObjectScope::Target,
+                    counter_type: Some(CounterType::Plus1Plus1),
+                },
+            )),
+        );
+    }
+
+    #[test]
+    fn demonstrative_counter_count_keeps_existing_scope_without_a_matching_departure() {
+        let departure = ParseContext {
+            departure_subject_noun: Some(DepartureSubjectNoun::Creature),
+            ..Default::default()
+        };
+        let prior_target = ParseContext {
+            prior_trigger_body_object_target:
+                crate::parser::oracle_ir::context::PriorTriggerBodyTargets::ObjectTargetDeclared,
+            ..departure.clone()
+        };
+        let mut delayed = departure.clone();
+        delayed.enter_delayed_trigger_body();
+        for (ctx, noun) in [
+            (ParseContext::default(), "creature"),
+            (departure.clone_for_independent_body(), "creature"),
+            (delayed, "creature"),
+            (prior_target.clone_player_antecedents(), "creature"),
+            (departure, "permanent"),
+        ] {
+            let clause = format!("the number of +1/+1 counters on that {noun}");
+            assert_eq!(
+                parse_demonstrative_counter_count(&clause, ctx.departure_subject_noun()),
+                Ok((
+                    "",
+                    QuantityRef::CountersOn {
+                        scope: ObjectScope::Target,
+                        counter_type: Some(CounterType::Plus1Plus1)
+                    }
+                )),
+            );
+        }
     }
 }

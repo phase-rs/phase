@@ -40,6 +40,27 @@ use super::{
 };
 use crate::types::proposed_event::TokenAttackRequest;
 
+/// CR 514.3a: advance only an uneventful, fully settled cleanup.
+pub(super) fn advance_after_cleanup_settlement(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    settled: &WaitingFor,
+) {
+    public_state::sync_waiting_for(state, settled);
+    super::engine::settle_resolving_stack_entry_after_continuation_resume(state);
+    if matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && state.stack.is_empty()
+        && !turns::phase_transition_requires_settlement(state)
+        && matches!(
+            turns::advance_phase_once(state, events),
+            turns::AdvancePhaseOnce::Entry(_)
+        )
+    {
+        let advanced = super::engine::auto_advance_settling_deferral(state, events);
+        public_state::sync_waiting_for(state, &advanced);
+    }
+}
+
 /// CR 608.2c: does the parked zone-choice continuation `chain` treat
 /// the objects NOT picked as "the rest" for its next instruction (a
 /// `ChooseFromZone` partition)?
@@ -780,7 +801,38 @@ pub(crate) fn settle_player_scope_sacrifice_after_departure(
 pub(crate) fn settle_player_scope_choice_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
+    departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
+    // CR 800.4a + CR 805.6: keep surviving choices and selections.
+    turns::reconcile_cleanup_order(state);
+    if let WaitingFor::DiscardToHandSize { player, .. } = state.waiting_for {
+        if state.pending_cleanup_discards.is_some() && !super::players::is_alive(state, player) {
+            if departure_triggers != DepartureTriggers::CollectedByDeparture {
+                // CR 704.3 + CR 514.3a: the enclosing SBA pass must finish and
+                // collect its whole batch before any trigger can be placed.
+                let batch = state
+                    .pending_cleanup_discards
+                    .take()
+                    .expect("departed cleanup chooser retains collection authority");
+                let start = events.len();
+                turns::deliver_cleanup_discards_before_sba(state, *batch, start, events);
+                return Ok(DepartureSettlement::Settled);
+            }
+            let event_start = events.len();
+            let outcome = handle_resolution_choice(
+                state,
+                WaitingFor::DiscardToHandSize {
+                    player,
+                    count: 0,
+                    cards: Vec::new(),
+                },
+                GameAction::SelectCards { cards: Vec::new() },
+                events,
+            )?;
+            adopt_departure_choice_outcome(state, events, outcome, event_start);
+            return Ok(DepartureSettlement::Settled);
+        }
+    }
     match effects::scoped_discard::reconcile_player_scope_discard(state) {
         effects::scoped_discard::PlayerScopeDiscardReconciliation::Unchanged
         | effects::scoped_discard::PlayerScopeDiscardReconciliation::Retired => {}
@@ -1001,6 +1053,43 @@ pub(crate) fn settle_resolution_object_choice_after_departure(
             ));
         }
     }
+    resume_instructions_after_departure(state, events)?;
+    Ok(DepartureSettlement::Settled)
+}
+
+/// CR 508.4 + CR 608.2d + CR 609.3 + CR 800.4a: recompute the entering
+/// attacker's destinations after a departure removes defenders or changes
+/// control of their permanents. A sole destination is forced, several need
+/// a fresh choice, and an entrant with no legal destination stays out of combat.
+pub(crate) fn settle_entry_attack_choice_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::EntryAttackTargetChoice {
+        player,
+        object_id,
+        purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+        ..
+    } = state.waiting_for
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    if !super::players::is_alive(state, player) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+
+    let controller = state
+        .objects
+        .get(&object_id)
+        .filter(|object| object.zone == Zone::Battlefield)
+        .map(|object| object.controller);
+    if controller.is_some_and(|controller| {
+        super::combat::choose_entry_attack_target_or_enter(state, object_id, controller).is_some()
+    }) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+
+    set_priority(state, player);
     resume_instructions_after_departure(state, events)?;
     Ok(DepartureSettlement::Settled)
 }
@@ -1500,7 +1589,7 @@ fn collect_resumed_span_observer_triggers(
     // observers are collected by `copy_spell`, and a parked entry event by its
     // replay site.
     let trigger_events = super::triggers::paused_observer_trigger_events(state, candidates);
-    super::triggers::collect_triggers_into_deferred(state, &trigger_events);
+    super::triggers::collect_action_end_triggers_into_deferred(state, &trigger_events, events);
     if announced {
         return Some(ResolutionChoiceOutcome::WaitingFor(
             state.waiting_for.clone(),
@@ -7884,6 +7973,14 @@ pub(super) fn handle_resolution_choice(
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
+            if count == 0
+                && (super::players::is_alive(state, player)
+                    || state.pending_cleanup_discards.is_none())
+            {
+                return Err(EngineError::InvalidAction(
+                    "No external zero-count cleanup answer".into(),
+                ));
+            }
             if chosen.len() != count {
                 return Err(EngineError::InvalidAction(format!(
                     "Must discard exactly {} card(s), got {}",
@@ -7891,10 +7988,20 @@ pub(super) fn handle_resolution_choice(
                     chosen.len()
                 )));
             }
-            for card_id in &chosen {
-                if !cards.contains(card_id) {
+            for (index, card_id) in chosen.iter().enumerate() {
+                if !cards.contains(card_id)
+                    || chosen[..index].contains(card_id)
+                    || !state
+                        .players
+                        .iter()
+                        .any(|p| p.id == player && p.hand.contains(card_id))
+                    || !state
+                        .objects
+                        .get(card_id)
+                        .is_some_and(|o| o.owner == player && o.zone == Zone::Hand)
+                {
                     return Err(EngineError::InvalidAction(
-                        "Selected card not in hand".to_string(),
+                        "Select distinct cards from the current owner hand".to_string(),
                     ));
                 }
             }
@@ -7909,7 +8016,9 @@ pub(super) fn handle_resolution_choice(
             // Synchronize the provisional priority first: this is the authority
             // that normalizes legacy waiting states and derives the authorized
             // priority submitter under turn control.
-            let provisional_cleanup_priority = WaitingFor::Priority { player };
+            let provisional_cleanup_priority = WaitingFor::Priority {
+                player: super::engine::living_priority_seat(state),
+            };
             public_state::sync_waiting_for(state, &provisional_cleanup_priority);
             let settled = engine_priority::run_post_action_pipeline_from(
                 state,
@@ -7919,30 +8028,7 @@ pub(super) fn handle_resolution_choice(
                 false, // skip_trigger_scan
                 false, // skip_deferred_trigger_drain
             )?;
-            public_state::sync_waiting_for(state, &settled);
-
-            // A cleanup discard can be the final child of a nested resolution.
-            // Retire a now-complete carrier before asking the phase interpreter
-            // to cross Cleanup -> Untap; an unfinished carrier remains visible
-            // and the guarded transition below leaves the Priority window in
-            // place for the owner pipeline to resume it.
-            super::engine::settle_resolving_stack_entry_after_continuation_resume(state);
-
-            if matches!(state.waiting_for, WaitingFor::Priority { .. })
-                && state.stack.is_empty()
-                && !turns::phase_transition_requires_settlement(state)
-            {
-                match turns::advance_phase_once(state, events) {
-                    turns::AdvancePhaseOnce::Deferred => {}
-                    turns::AdvancePhaseOnce::Entry(_) => {
-                        // CR 502.3 + CR 500.8: the run can enter an added untap step
-                        // whose leave ends the turn and defers; the deferral goes to
-                        // the settlement an untap-choice answer uses.
-                        let advanced = super::engine::auto_advance_settling_deferral(state, events);
-                        public_state::sync_waiting_for(state, &advanced);
-                    }
-                }
-            }
+            advance_after_cleanup_settlement(state, events, &settled);
 
             // The suffix pipeline above already processed this action's discard
             // events, including persistent delayed triggers. Return the completed
@@ -10234,6 +10320,39 @@ pub(super) fn handle_resolution_choice(
             set_priority(state, player);
             resume_with_error_propagation(state, events)?;
             ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
+        }
+        (
+            WaitingFor::NamedChoice {
+                choice_type: ChoiceType::Player { .. },
+                source: None,
+                options,
+                ..
+            },
+            GameAction::ChooseOption { choice },
+        ) if state.pending_cleanup_discards.is_some()
+            && (state
+                .pending_cleanup_discards
+                .as_ref()
+                .is_some_and(|batch| !batch.choices.is_empty())
+                || zone_pipeline::cleanup_replacement_order_pending(state)) =>
+        {
+            let seat = choice
+                .parse::<u8>()
+                .ok()
+                .filter(|_| options.contains(&choice))
+                .map(crate::types::player::PlayerId)
+                .ok_or_else(|| {
+                    EngineError::InvalidAction(
+                        "Choose a player with an outstanding decision".into(),
+                    )
+                })?;
+            let next = turns::choose_cleanup_discarder(state, seat)
+                .or_else(|| zone_pipeline::choose_cleanup_replacement_player(state, seat, events))
+                .ok_or_else(|| {
+                    EngineError::InvalidAction("No cleanup decision for that player".into())
+                })?;
+            public_state::sync_waiting_for(state, &next);
+            ResolutionChoiceOutcome::WaitingFor(next)
         }
         (
             WaitingFor::NamedChoice {

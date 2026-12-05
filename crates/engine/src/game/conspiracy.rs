@@ -111,6 +111,7 @@ pub fn apply_face_down_conspiracy_characteristics(obj: &mut GameObject) {
     obj.replacement_definitions = Default::default();
     obj.base_replacement_definitions = Arc::new(Vec::new());
     obj.static_definitions = Default::default();
+    obj.static_grant_timestamps.clear();
     obj.base_static_definitions = Arc::new(Vec::new());
     obj.color = Vec::new();
     obj.base_color = Vec::new();

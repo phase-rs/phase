@@ -2,6 +2,26 @@ use std::cell::Cell;
 #[cfg(feature = "test-support")]
 use std::cell::RefCell;
 
+#[cfg(feature = "test-support")]
+thread_local! {
+    static PT_PUBLICATION_SCANS: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn record_pt_publication_scan() {
+    PT_PUBLICATION_SCANS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn pt_publication_scans() -> u64 {
+    PT_PUBLICATION_SCANS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_pt_publication_scans() {
+    PT_PUBLICATION_SCANS.with(|count| count.set(0));
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PerfCounterSnapshot {
     pub state_clone_for_legality: u64,
@@ -1573,6 +1593,8 @@ impl TakeCostRecorder {
 
 pub fn reset() {
     COUNTERS.with(|c| c.set(PerfCounterSnapshot::default()));
+    #[cfg(feature = "test-support")]
+    reset_pt_publication_scans();
     #[cfg(feature = "test-support")]
     HOMOGENEOUS_TARGET_WALK_CACHE_COUNTERS
         .with(|counters| counters.set(HomogeneousTargetWalkCacheCounters::default()));

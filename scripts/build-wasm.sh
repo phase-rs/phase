@@ -9,18 +9,32 @@ PROFILE="${1:-wasm-dev}"
 # target/ for CI/deploy/setup callers that don't set it.
 TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 
-# Build a single WASM crate: compile, bind, optimize.
-build_wasm_crate() {
-  local PACKAGE="$1"
-  local OUT_NAME="$2"
+# Compile every WASM crate in ONE cargo invocation. Cargo resolves features per
+# invocation, and the two crates enable different features on shared
+# dependencies (engine-wasm's state-codec turns on serde_json's `raw_value`,
+# draft-wasm turns on phase-llm's `draft`). Separate calls therefore fingerprint
+# the whole engine stack twice and the second call recompiles all of it; one
+# call unifies the features and compiles each crate once.
+build_wasm_crates() {
+  local packages=()
+  local package
+  for package in "$@"; do
+    packages+=(--package "$package")
+  done
 
-  echo "Building $PACKAGE (profile: $PROFILE)..."
+  echo "Building $* (profile: $PROFILE)..."
 
   if [ "$PROFILE" = "release" ]; then
-    cargo build --package "$PACKAGE" --target wasm32-unknown-unknown --release
+    cargo build "${packages[@]}" --target wasm32-unknown-unknown --release
   else
-    cargo build --package "$PACKAGE" --target wasm32-unknown-unknown --profile "$PROFILE"
+    cargo build "${packages[@]}" --target wasm32-unknown-unknown --profile "$PROFILE"
   fi
+}
+
+# Bind one compiled WASM crate for the web, then optimize it under release.
+bind_wasm_crate() {
+  local PACKAGE="$1"
+  local OUT_NAME="$2"
 
   wasm-bindgen \
     --target web \
@@ -66,9 +80,10 @@ assert_wasm_stack() {
 
 mkdir -p "$WASM_OUT"
 
-build_wasm_crate engine-wasm engine_wasm
+build_wasm_crates engine-wasm draft-wasm
+bind_wasm_crate engine-wasm engine_wasm
 assert_wasm_stack "$WASM_OUT/engine_wasm_bg.wasm" 200
-build_wasm_crate draft-wasm draft_wasm
+bind_wasm_crate draft-wasm draft_wasm
 
 echo ""
 echo "WASM build complete. Output in $WASM_OUT"

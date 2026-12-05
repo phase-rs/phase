@@ -18,7 +18,7 @@ const gameState = {} as GameState;
 
 describe("useGameplayPreferencesSync", () => {
   beforeEach(() => {
-    vi.mocked(dispatchActionForGameSession).mockClear();
+    vi.mocked(dispatchActionForGameSession).mockReset().mockResolvedValue(true);
     usePreferencesStore.setState({
       phaseStops: [],
       priorityPassingMode: "Standard",
@@ -103,10 +103,38 @@ describe("useGameplayPreferencesSync", () => {
     await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(10));
   });
 
+  // A restore (undo, an approved takeback, a debug restore of the same game)
+  // puts back an engine state from before some sends, and keeps the session.
+  it("sends every preference again after a rewind, including one a rewind overtakes", async () => {
+    useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1, rewindCount: 0 });
+    renderHook(() => useGameplayPreferencesSync());
+    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(3));
+
+    // A mode change is still being sent when the game is rewound.
+    let finishSend!: () => void;
+    vi.mocked(dispatchActionForGameSession).mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => { finishSend = () => resolve(true); }),
+    );
+    act(() => usePreferencesStore.getState().setPriorityPassingMode("SkipLowUseWindows"));
+    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
+    act(() => useGameStore.setState({ rewindCount: 1 }));
+    await act(async () => finishSend());
+
+    // All three go again, onto the rewound game, and only once.
+    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(7));
+    expect(vi.mocked(dispatchActionForGameSession).mock.calls.slice(4).map(([action]) => action)).toEqual([
+      { type: "SetPhaseStops", data: { stops: [] } },
+      { type: "SetPriorityPassingMode", data: { mode: "SkipLowUseWindows" } },
+      { type: "UnAction", data: { action: { type: "SetEnabled", data: { enabled: false } } } },
+    ]);
+    act(() => useGameStore.setState({ engineCommitEpoch: 2 }));
+    expect(dispatchActionForGameSession).toHaveBeenCalledTimes(7);
+  });
+
   it("retries rejected sends without duplicating successful preferences", async () => {
     vi.mocked(dispatchActionForGameSession)
       .mockRejectedValueOnce(new Error("transient"))
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(true);
     useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1 });
     renderHook(() => useGameplayPreferencesSync());
 

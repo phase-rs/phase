@@ -1,32 +1,46 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type {
-  EngineAdapter,
-  EngineSnapshot,
-  FormatConfig,
-  GameState,
-  LegalActionsResult,
+import {
+  AdapterError,
+  AdapterErrorCode,
+  nextSnapshotSeq,
+  type EngineAdapter,
+  type EngineSnapshot,
+  type FormatConfig,
+  type GameState,
+  type LegalActionsResult,
+  type RestoredGameStateResult,
 } from "../../adapter/types";
-import { useGameStore } from "../../stores/gameStore";
+import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
+import { canUndo, useGameStore } from "../../stores/gameStore";
+import { isEngineRecovering } from "../../stores/engineRecoveryGate";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
 import {
   buildGameState,
   buildLegalActionsResult,
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
-import { attemptStateRehydrate } from "../engineRecovery";
+import { attemptStateRehydrate, onEngineLost, onNonFatalPanic, routePanic } from "../engineRecovery";
+import { dispatchInteraction } from "../dispatch";
+
+const idb = vi.hoisted(() => ({ records: new Map<string, unknown>() }));
 
 vi.mock("idb-keyval", () => ({
   createStore: vi.fn(() => ({})),
   del: vi.fn().mockResolvedValue(undefined),
-  get: vi.fn().mockResolvedValue(undefined),
+  get: vi.fn(async (key: string) => idb.records.get(key)),
   set: vi.fn().mockResolvedValue(undefined),
 }));
 
-import { get as idbGet } from "idb-keyval";
-
 const PRIORITY = buildPriorityWaitingFor({ data: { player: 0 } });
 const LEGAL = buildLegalActionsResult({ actions: [] }) as LegalActionsResult;
+const NOOP_PRESENTATION: RestoredGameStateResult["presentation"] = {
+  outcome: "noop",
+  automatedResolutionCount: 0,
+  omittedEventCount: 0,
+  logEntries: [],
+};
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -36,73 +50,62 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-describe("engine recovery session fencing", () => {
+function save(gameId: string, state: GameState) {
+  idb.records.set(GAME_KEY_PREFIX + gameId, state);
+}
+
+function checkpoints(gameId: string, states: GameState[]) {
+  idb.records.set(GAME_CHECKPOINTS_PREFIX + gameId, states);
+}
+
+/** A viewer projection of the board: what the screen holds, never a save. */
+function projection(turn: number): GameState {
+  return buildGameState({ waiting_for: PRIORITY, turn_number: turn });
+}
+
+describe("engine recovery from the trusted save", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    idb.records.clear();
     useGameStore.getState().reset();
+    usePreferencesStore.setState({ priorityPassingMode: "Standard", phaseStops: [] });
   });
 
-  it("drops a restored automation snapshot after the game session changes", async () => {
-    const staleState = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
-    const replacementState = buildGameState({ waiting_for: PRIORITY, turn_number: 8 });
-    const resumed = deferred<{
-      snapshot: EngineSnapshot;
-      presentation: {
-        outcome: "progressed";
-        automatedResolutionCount: number;
-        omittedEventCount: number;
-        logEntries: [];
-      };
-    }>();
-    const oldAdapter = {
-      restoreState: vi.fn(async () => undefined),
-      resumeRestoredGameState: vi.fn(() => resumed.promise),
-      dispose: vi.fn(),
-    } as unknown as EngineAdapter;
-    const newAdapter = { dispose: vi.fn() } as unknown as EngineAdapter;
-
+  it("restores the saved game, not the viewer's projection on screen", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
+    save("g1", trusted);
+    const restored: GameState[] = [];
+    const adapter = buildEngineAdapterMock(trusted, {
+      restoreState: vi.fn(async (state: GameState) => {
+        restored.push(state);
+      }),
+    });
     useGameStore.setState({
-      adapter: oldAdapter,
+      adapter,
       gameMode: "local",
-      gameState: staleState,
-      gameId: "old-game",
-      gameSessionGeneration: 17,
-      lastCommittedSeq: 20,
-      restoredStackAutomation: null,
+      gameState: projection(5),
+      gameId: "g1",
+      gameSessionGeneration: 1,
     });
 
-    const recovery = attemptStateRehydrate();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(oldAdapter.restoreState).toHaveBeenCalledWith(staleState);
-    expect(oldAdapter.resumeRestoredGameState).toHaveBeenCalledOnce();
+    await expect(attemptStateRehydrate()).resolves.toBe(true);
 
+    expect(restored).toHaveLength(1);
+    expect(restored[0].turn_number).toBe(3);
+  });
+
+  it("refuses to restore when there is no trusted save, even with a board on screen", async () => {
+    const adapter = buildEngineAdapterMock(projection(5));
     useGameStore.setState({
-      adapter: newAdapter,
-      gameState: replacementState,
-      gameSessionGeneration: 18,
-      lastCommittedSeq: 30,
-      restoredStackAutomation: null,
-    });
-    resumed.resolve({
-      snapshot: {
-        state: staleState,
-        legalResult: LEGAL,
-        seq: 99,
-      },
-      presentation: {
-        outcome: "progressed",
-        automatedResolutionCount: 1,
-        omittedEventCount: 0,
-        logEntries: [],
-      },
+      adapter,
+      gameMode: "local",
+      gameState: projection(5),
+      gameId: "no-save",
+      gameSessionGeneration: 1,
     });
 
-    await expect(recovery).resolves.toBe(true);
-    expect(useGameStore.getState().adapter).toBe(newAdapter);
-    expect(useGameStore.getState().gameState).toBe(replacementState);
-    expect(useGameStore.getState().lastCommittedSeq).toBe(30);
-    expect(useGameStore.getState().restoredStackAutomation).toBeNull();
+    await expect(attemptStateRehydrate()).resolves.toBe(false);
+    expect(adapter.restoreState).not.toHaveBeenCalled();
   });
 
   it("migrates a pre-v42 checkpoint before the real restore path", async () => {
@@ -113,7 +116,7 @@ describe("engine recovery session fencing", () => {
       command_zone: true,
       deck_size: 60 as never,
     } as FormatConfig;
-    vi.mocked(idbGet).mockResolvedValueOnce([checkpoint]);
+    checkpoints("legacy-checkpoint", [checkpoint]);
 
     const restored: GameState[] = [];
     const adapter = buildEngineAdapterMock(checkpoint, {
@@ -134,5 +137,541 @@ describe("engine recovery session fencing", () => {
     expect(restored[0]).toMatchObject({
       format_config: { deck_size: { type: "Minimum", data: 60 } },
     });
+  });
+
+  it("fences the old queue and session before publishing the restored board", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
+    save("g2", trusted);
+    const onScreen = projection(5);
+    const adapter = buildEngineAdapterMock(trusted);
+    useGameStore.setState({
+      adapter,
+      gameMode: "ai",
+      gameState: onScreen,
+      gameId: "g2",
+      gameSessionGeneration: 40,
+      stateHistory: [{ state: onScreen, logSeq: 0 }],
+      rewindTargets: [],
+    });
+    // Recorded, not asserted inline: recovery swallows a throw as a failure.
+    const seenAtFence: { board?: GameState | null; generation?: number } = {};
+    const fence = vi.fn(() => {
+      const current = useGameStore.getState();
+      seenAtFence.board = current.gameState;
+      seenAtFence.generation = current.gameSessionGeneration;
+    });
+
+    await expect(attemptStateRehydrate(fence)).resolves.toBe(true);
+
+    expect(fence).toHaveBeenCalledOnce();
+    // The old queue is fenced while the old board and session are still live.
+    expect(seenAtFence).toEqual({ board: onScreen, generation: 40 });
+    const after = useGameStore.getState();
+    expect(after.gameSessionGeneration).not.toBe(40);
+    expect(after.gameState?.turn_number).toBe(3);
+    expect(after.stateHistory).toEqual([]);
+    expect(after.turnCheckpoints).toEqual([]);
+  });
+
+  it("installs local priority preferences before the restored automation runs", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
+    save("g3", trusted);
+    usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
+    const order: string[] = [];
+    const adapter = buildEngineAdapterMock(trusted, {
+      submitAction: vi.fn(async (action) => {
+        order.push(action.type);
+        return { events: [] };
+      }),
+      resumeRestoredGameState: vi.fn(async () => {
+        order.push("resume");
+        return {
+          snapshot: { state: trusted, legalResult: LEGAL, seq: nextSnapshotSeq() },
+          presentation: NOOP_PRESENTATION,
+        };
+      }),
+    });
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameId: "g3",
+      gameSessionGeneration: 1,
+    });
+
+    await expect(attemptStateRehydrate()).resolves.toBe(true);
+
+    expect(order).toEqual(["SetPriorityPassingMode", "resume"]);
+  });
+
+  it("drops a restored automation snapshot after the game session changes", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
+    save("old-game", trusted);
+    const replacementState = buildGameState({ waiting_for: PRIORITY, turn_number: 8 });
+    const resumed = deferred<RestoredGameStateResult>();
+    const oldAdapter = buildEngineAdapterMock(trusted, {
+      resumeRestoredGameState: vi.fn(() => resumed.promise),
+    });
+    const newAdapter = { dispose: vi.fn() } as unknown as EngineAdapter;
+    const fence = vi.fn();
+
+    useGameStore.setState({
+      adapter: oldAdapter,
+      gameMode: "local",
+      gameState: projection(5),
+      gameId: "old-game",
+      gameSessionGeneration: 17,
+      lastCommittedSeq: 20,
+      restoredStackAutomation: null,
+    });
+
+    const recovery = attemptStateRehydrate(fence);
+    await vi.waitFor(() => expect(oldAdapter.resumeRestoredGameState).toHaveBeenCalledOnce());
+    expect(oldAdapter.restoreState).toHaveBeenCalledWith(trusted);
+
+    useGameStore.setState({
+      adapter: newAdapter,
+      gameState: replacementState,
+      gameSessionGeneration: 18,
+      lastCommittedSeq: 30,
+      restoredStackAutomation: null,
+    });
+    resumed.resolve({
+      snapshot: { state: trusted, legalResult: LEGAL, seq: 99 } satisfies EngineSnapshot,
+      presentation: { ...NOOP_PRESENTATION, outcome: "progressed", automatedResolutionCount: 1 },
+    });
+
+    await expect(recovery).resolves.toBe(true);
+    expect(fence).not.toHaveBeenCalled();
+    expect(useGameStore.getState().adapter).toBe(newAdapter);
+    expect(useGameStore.getState().gameState).toBe(replacementState);
+    expect(useGameStore.getState().lastCommittedSeq).toBe(30);
+    expect(useGameStore.getState().restoredStackAutomation).toBeNull();
+  });
+});
+
+describe("recovery gate", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    idb.records.clear();
+    useGameStore.getState().reset();
+    usePreferencesStore.setState({ priorityPassingMode: "Standard", phaseStops: [] });
+  });
+
+  it("holds back a choice made on the old board while the save is being restored", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
+    save("gate", trusted);
+    const restoring = deferred<void>();
+    const adapter = buildEngineAdapterMock(trusted, {
+      restoreState: vi.fn(() => restoring.promise),
+    });
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameState: projection(5),
+      gameId: "gate",
+      gameSessionGeneration: 1,
+    });
+
+    const recovery = attemptStateRehydrate();
+    await vi.waitFor(() => expect(adapter.restoreState).toHaveBeenCalledOnce());
+    expect(isEngineRecovering(useGameStore.getState())).toBe(true);
+
+    // A click on the board that is about to be replaced never reaches the
+    // engine: its commit would be dropped with the old session.
+    await expect(useGameStore.getState().dispatch({ type: "PassPriority" })).resolves.toEqual([]);
+    expect(adapter.submitAction).not.toHaveBeenCalled();
+
+    restoring.resolve();
+    await expect(recovery).resolves.toBe(true);
+    expect(isEngineRecovering(useGameStore.getState())).toBe(false);
+    expect(useGameStore.getState().engineRecoverySession).toBeNull();
+  });
+
+  it("clears the gate when recovery fails", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
+    save("gate-fail", trusted);
+    const adapter = buildEngineAdapterMock(trusted, {
+      restoreState: vi.fn(async () => {
+        throw new Error("restore refused");
+      }),
+    });
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameState: projection(5),
+      gameId: "gate-fail",
+      gameSessionGeneration: 1,
+    });
+
+    await expect(attemptStateRehydrate()).resolves.toBe(false);
+    expect(isEngineRecovering(useGameStore.getState())).toBe(false);
+    expect(useGameStore.getState().engineRecoverySession).toBeNull();
+  });
+
+  it("clears the gate when the game is replaced under a recovery, and does not allow undo meanwhile", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
+    save("swap", trusted);
+    const restoring = deferred<void>();
+    const adapter = buildEngineAdapterMock(trusted, {
+      restoreState: vi.fn(() => restoring.promise),
+    });
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameState: projection(5),
+      gameId: "swap",
+      gameSessionGeneration: 1,
+      stateHistory: [{ state: projection(4), logSeq: 0 }],
+    });
+
+    const recovery = attemptStateRehydrate();
+    await vi.waitFor(() => expect(adapter.restoreState).toHaveBeenCalledOnce());
+    // An undo would restore a second state into the engine mid-recovery.
+    expect(canUndo(useGameStore.getState())).toBe(false);
+
+    // The player starts another game with a new adapter before recovery ends.
+    useGameStore.setState({ adapter: buildEngineAdapterMock(projection(1)), gameSessionGeneration: 2 });
+    restoring.resolve();
+    await recovery;
+
+    expect(isEngineRecovering(useGameStore.getState())).toBe(false);
+    expect(useGameStore.getState().engineRecoverySession).toBeNull();
+  });
+
+  it("does not hold back a game that replaces the session while the old restore is still pending", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
+    save("old-game", trusted);
+    const restoring = deferred<void>();
+    const oldAdapter = buildEngineAdapterMock(trusted, {
+      restoreState: vi.fn(() => restoring.promise),
+    });
+    useGameStore.setState({
+      adapter: oldAdapter,
+      gameMode: "local",
+      gameState: projection(5),
+      gameId: "old-game",
+      gameSessionGeneration: 1,
+    });
+    const recovery = attemptStateRehydrate();
+    await vi.waitFor(() => expect(oldAdapter.restoreState).toHaveBeenCalledOnce());
+
+    // A new game starts on a new adapter while the old restore never answers.
+    const newGame = buildGameState({ waiting_for: PRIORITY, turn_number: 1 });
+    const newAdapter = buildEngineAdapterMock(newGame);
+    useGameStore.setState({
+      adapter: newAdapter,
+      gameState: newGame,
+      gameId: "new-game",
+      gameSessionGeneration: 2,
+    });
+
+    await useGameStore.getState().dispatch({ type: "PassPriority" });
+    expect(newAdapter.submitAction).toHaveBeenCalledOnce();
+
+    restoring.resolve();
+    await recovery;
+    expect(useGameStore.getState().adapter).toBe(newAdapter);
+  });
+
+  it("refuses an interaction made on the board a recovery is replacing", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
+    save("interaction", trusted);
+    const restoring = deferred<void>();
+    const adapter = buildEngineAdapterMock(trusted, {
+      restoreState: vi.fn(() => restoring.promise),
+    });
+    const submitInteraction = vi.fn();
+    Object.assign(adapter, { submitInteraction });
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameState: projection(5),
+      gameId: "interaction",
+      gameSessionGeneration: 1,
+    });
+    const recovery = attemptStateRehydrate();
+    await vi.waitFor(() => expect(adapter.restoreState).toHaveBeenCalledOnce());
+
+    await expect(dispatchInteraction({} as never)).resolves.toEqual({ status: "stale" });
+    expect(submitInteraction).not.toHaveBeenCalled();
+
+    restoring.resolve();
+    await recovery;
+  });
+
+  it("starts its own restore for a session that replaced the one a recovery began under", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
+    save("keyed", trusted);
+    const firstRestore = deferred<void>();
+    const adapter = buildEngineAdapterMock(trusted, {
+      restoreState: vi
+        .fn<EngineAdapter["restoreState"]>()
+        .mockImplementationOnce(() => firstRestore.promise)
+        .mockResolvedValue(undefined),
+    });
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameState: projection(5),
+      gameId: "keyed",
+      gameSessionGeneration: 1,
+    });
+    const first = attemptStateRehydrate();
+    await vi.waitFor(() => expect(adapter.restoreState).toHaveBeenCalledOnce());
+
+    // Same adapter, new session (a restore of a saved state, say), engine lost again.
+    useGameStore.setState({ gameSessionGeneration: 2 });
+    const second = attemptStateRehydrate();
+    await vi.waitFor(() => expect(adapter.restoreState).toHaveBeenCalledTimes(2));
+
+    firstRestore.resolve();
+    await expect(second).resolves.toBe(true);
+    await first;
+  });
+
+  it("reports an engine loss when the restored board is refused", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
+    save("refused", trusted);
+    const adapter = buildEngineAdapterMock(trusted);
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameState: projection(5),
+      gameId: "refused",
+      gameSessionGeneration: 1,
+      // A commit newer than anything the restore can read has already landed.
+      lastCommittedSeq: Number.MAX_SAFE_INTEGER,
+    });
+    const lost = vi.fn();
+    const off = onEngineLost(lost);
+
+    await expect(attemptStateRehydrate()).resolves.toBe(false);
+    off();
+
+    expect(lost).toHaveBeenCalledWith({ reason: "recovery-commit-refused", panic: undefined });
+    expect(useGameStore.getState().gameState?.turn_number).toBe(5);
+  });
+
+  it("resumes the saved game's automation even when a live choice freezes preferences", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
+    save("frozen", trusted);
+    usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
+    const frozenLegal = {
+      ...LEGAL,
+      viewerInteraction: { waitingForKind: { simultaneous: null, terminal: false, code: "shortcut", preferencesFrozen: true } },
+    } as unknown as LegalActionsResult;
+    const resume = vi.fn(async () => ({
+      snapshot: { state: trusted, legalResult: frozenLegal, seq: nextSnapshotSeq() },
+      presentation: NOOP_PRESENTATION,
+    }));
+    const adapter = buildEngineAdapterMock(trusted, {
+      getSnapshot: vi.fn(async () => ({ state: trusted, legalResult: frozenLegal, seq: nextSnapshotSeq() })),
+      resumeRestoredGameState: resume,
+    });
+    useGameStore.setState({ adapter, gameMode: "local", gameId: "frozen", gameSessionGeneration: 1 });
+
+    await expect(attemptStateRehydrate()).resolves.toBe(true);
+
+    // No preference action is sent into a frozen prompt, but the resume runs.
+    expect(adapter.submitAction).not.toHaveBeenCalled();
+    expect(resume).toHaveBeenCalledOnce();
+  });
+
+  it("shares one restore between callers that lose the engine together", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
+    save("single", trusted);
+    const adapter = buildEngineAdapterMock(trusted);
+    useGameStore.setState({
+      adapter,
+      gameMode: "ai",
+      gameState: projection(5),
+      gameId: "single",
+      gameSessionGeneration: 1,
+    });
+
+    const [first, second] = await Promise.all([attemptStateRehydrate(), attemptStateRehydrate()]);
+
+    expect([first, second]).toEqual([true, true]);
+    expect(adapter.restoreState).toHaveBeenCalledOnce();
+  });
+
+  it("does not restore over an undo in progress", async () => {
+    save("undoing", buildGameState({ waiting_for: PRIORITY, turn_number: 3 }));
+    const adapter = buildEngineAdapterMock(projection(5));
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameState: projection(5),
+      gameId: "undoing",
+      gameSessionGeneration: 1,
+      pendingUndoId: 7,
+    });
+
+    await expect(attemptStateRehydrate()).resolves.toBe(false);
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+  });
+
+  it("keeps a restored game when a saved preference cannot be installed", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
+    save("prefs", trusted);
+    usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
+    const resume = vi.fn(async () => ({
+      snapshot: { state: trusted, legalResult: LEGAL, seq: nextSnapshotSeq() },
+      presentation: NOOP_PRESENTATION,
+    }));
+    const adapter = buildEngineAdapterMock(trusted, {
+      submitAction: vi.fn(async () => {
+        throw new Error("preference refused");
+      }),
+      resumeRestoredGameState: resume,
+    });
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameId: "prefs",
+      gameSessionGeneration: 1,
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    await expect(attemptStateRehydrate()).resolves.toBe(true);
+    expect(resume).toHaveBeenCalledOnce();
+  });
+});
+
+describe("routePanic", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    idb.records.clear();
+    useGameStore.getState().reset();
+  });
+
+  it("keeps a surviving game: a panic in a side path never rewinds it to the save", async () => {
+    save("live", buildGameState({ waiting_for: PRIORITY, turn_number: 2 }));
+    const live = buildGameState({ waiting_for: PRIORITY, turn_number: 6 });
+    const adapter = buildEngineAdapterMock(live);
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameState: projection(6),
+      gameId: "live",
+      gameSessionGeneration: 1,
+    });
+    const nonFatal = vi.fn();
+    const off = onNonFatalPanic(nonFatal);
+
+    await routePanic("submitAction-panic", "side path");
+    off();
+
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+    expect(useGameStore.getState().gameState?.turn_number).toBe(6);
+    expect(nonFatal).toHaveBeenCalledOnce();
+  });
+
+  it("does not publish its live probe while a recovery owns the session", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 2 });
+    save("owned", trusted);
+    const live = buildGameState({ waiting_for: PRIORITY, turn_number: 6 });
+    const restoring = deferred<void>();
+    const adapter = buildEngineAdapterMock(live, {
+      restoreState: vi.fn(() => restoring.promise),
+    });
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameState: projection(5),
+      gameId: "owned",
+      gameSessionGeneration: 1,
+    });
+    const recovery = attemptStateRehydrate();
+    await vi.waitFor(() => expect(adapter.restoreState).toHaveBeenCalledOnce());
+
+    // A second panic arrives mid-restore.
+    await routePanic("getSnapshot-panic", "second panic");
+
+    // The restored board is published by the recovery's own commit, not here.
+    expect(useGameStore.getState().gameState?.turn_number).toBe(5);
+
+    restoring.resolve();
+    await recovery;
+  });
+
+  it("does not restore into an adapter that was bound after the probe began", async () => {
+    save("probed", buildGameState({ waiting_for: PRIORITY, turn_number: 2 }));
+    let failProbe!: (err: unknown) => void;
+    const loseState = new Promise<EngineSnapshot>((_, reject) => { failProbe = reject; });
+    const oldAdapter = buildEngineAdapterMock(projection(5), {
+      getSnapshot: vi.fn(() => loseState),
+    });
+    const newAdapter = buildEngineAdapterMock(projection(1));
+    useGameStore.setState({
+      adapter: oldAdapter,
+      gameMode: "local",
+      gameState: projection(5),
+      gameId: "probed",
+      gameSessionGeneration: 1,
+    });
+
+    const panic = routePanic("submitAction-panic", "panic");
+    await vi.waitFor(() => expect(oldAdapter.getSnapshot).toHaveBeenCalledOnce());
+    // `initGame` binds the new adapter before it advances the generation.
+    useGameStore.setState({ adapter: newAdapter });
+    failProbe(new AdapterError(AdapterErrorCode.STATE_LOST, "engine state lost", true));
+    await panic;
+
+    expect(newAdapter.restoreState).not.toHaveBeenCalled();
+    expect(oldAdapter.restoreState).not.toHaveBeenCalled();
+  });
+
+  it("stays quiet when the live probe's board is older than what the store already holds", async () => {
+    const live = buildGameState({ waiting_for: PRIORITY, turn_number: 6 });
+    const adapter = buildEngineAdapterMock(live);
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameState: projection(6),
+      gameId: "newer",
+      gameSessionGeneration: 1,
+      lastCommittedSeq: Number.MAX_SAFE_INTEGER,
+    });
+    const nonFatal = vi.fn();
+    const lost = vi.fn();
+    const offNonFatal = onNonFatalPanic(nonFatal);
+    const offLost = onEngineLost(lost);
+
+    await routePanic("submitAction-panic", "side path");
+    offNonFatal();
+    offLost();
+
+    // The engine is alive and ahead of the probe: no restore, toast or modal.
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+    expect(nonFatal).not.toHaveBeenCalled();
+    expect(lost).not.toHaveBeenCalled();
+  });
+
+  it("restores the save only when the engine confirms its state is gone", async () => {
+    const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 2 });
+    save("lost", trusted);
+    let lost = true;
+    const adapter = buildEngineAdapterMock(trusted, {
+      getSnapshot: vi.fn(async (): Promise<EngineSnapshot> => {
+        if (lost) throw new AdapterError(AdapterErrorCode.STATE_LOST, "engine state lost", true);
+        return { state: trusted, legalResult: LEGAL, seq: nextSnapshotSeq() };
+      }),
+      restoreState: vi.fn(async () => {
+        lost = false;
+      }),
+    });
+    useGameStore.setState({
+      adapter,
+      gameMode: "local",
+      gameState: projection(6),
+      gameId: "lost",
+      gameSessionGeneration: 1,
+    });
+
+    await routePanic("submitAction-panic", "state gone");
+
+    expect(adapter.restoreState).toHaveBeenCalledWith(trusted);
+    expect(useGameStore.getState().gameState?.turn_number).toBe(2);
   });
 });

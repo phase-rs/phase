@@ -469,6 +469,7 @@
   },
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
+    "sharedTeam": "Vie d'équipe partagée",
     "libraryLabel": "CARTES",
     "libraryTooltip": "La Horde n'a pas de total de points de vie — les blessures la font meuler sa bibliothèque à la place. La Horde perd lorsque ses bibliothèques sont vides et qu'elle ne contrôle aucune créature (ce deck : {{library}} cartes, {{creatures}} créatures).",
     "creaturesLeft_one": "{{count}} créature restante",
@@ -1274,7 +1275,11 @@
       "backToDraft": "Retour au Draft",
       "continueRun": "Continuer le parcours",
       "backToLobby": "Retour au salon",
-      "rematch": "Revanche"
+      "rematch": "Revanche",
+      "viewBoard": "Voir le plateau",
+      "showResults": "Voir les résultats",
+      "reviewBanner": "Partie terminée : consultation du plateau",
+      "finalBoardUnavailable": "Plateau final indisponible"
     },
     "abilityChoice": {
       "subtitleSneak": "Choisissez quel attaquant renvoyer (coût de Sneak)",
@@ -2590,6 +2595,7 @@
     "cost": {
       "card": "carte",
       "cards": "cartes",
+      "countAnyNumber": "n'importe quel nombre de",
       "filteredCard": "carte {{types}}",
       "filteredCards": "cartes {{types}}",
       "nonType": "non-{{type}}",
