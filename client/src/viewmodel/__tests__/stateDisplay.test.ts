@@ -329,6 +329,35 @@ describe("stateDisplay", () => {
     expect(teammate.light).toEqual({ side: "bottom", tone: "emerald" });
   });
 
+  it("lights the pending owner, not the controller's rendered seat, on a controlled team turn (CR 805.8)", () => {
+    // Four-player Two-Headed Giant: P2 controls the P0/P1 team (Mindslaver) and
+    // has passed for both controlled seats and for self. The engine names P3 as
+    // the pending owner, publishes no singleton binding, and authorizes both P2
+    // and P3, so it publishes no unique submitter. The turn-control latch still
+    // names P2.
+    const gameState = buildGameState({
+      turn_number: 4,
+      active_player: 0,
+      turn_decision_controller: 2,
+      players: buildPlayers([0, 1, 2, 3]),
+      derived: {},
+    });
+    const rotated: WaitingFor = { type: "Priority", data: { player: 3 } };
+
+    // P2's client renders P0's seat (the controlled player) at the bottom and may still submit.
+    const controller = display(rotated, { gameState, perspective: 0, canActLocal: true });
+    expect(controller.actors).toEqual([3]);
+    expect(controller.mine).toBe(false);
+    expect(controller.act).toBe("them");
+    expect(controller.light).toEqual({ side: "top", tone: "rose" });
+
+    // P3's own client.
+    const owner = display(rotated, { gameState, perspective: 3, canActLocal: true });
+    expect(owner.actors).toEqual([3]);
+    expect(owner.mine).toBe(true);
+    expect(owner.light).toEqual({ side: "bottom", tone: "emerald" });
+  });
+
   it("turns the local light amber while an auto-pass session is armed", () => {
     const state = display(PRIORITY_THEIRS, {
       canActLocal: false,
@@ -414,6 +443,7 @@ describe("stateDisplay", () => {
         turn_number: 4,
         active_player: 1,
         turn_decision_controller: 0,
+        derived: { unique_authorized_submitter: 0 },
         stack: [],
       }),
       waitingFor: PRIORITY_THEIRS,

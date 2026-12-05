@@ -173,6 +173,6 @@ describe("PriorityControl", () => {
       );
       expect(segment.className).toContain("min-h-8");
     });
-    expect(buttons[buttons.length - 1].className).toContain("after:-inset-3.5");
+    expect(buttons[buttons.length - 1].className).toContain("after:-top-7");
   });
 });

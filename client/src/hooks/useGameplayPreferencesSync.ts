@@ -115,12 +115,19 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         // that ends it notifies the sync again.
         if (!applied) continue;
 
-        const currentStops = usePreferencesStore.getState().phaseStops;
-        if (isCurrentSession(adapter, generation, claim, rewind) && phaseStopsEqual(currentStops, stops)) {
+        // The engine now holds `stops`, whatever the selection did while the
+        // send was in flight: record what was applied, then reconcile with the
+        // latest selection on the next pass. Skipping the record would let a
+        // selection that returned to the cached value look already sent.
+        if (isCurrentSession(adapter, generation, claim, rewind)) {
           lastSent = {
             ...successfulSendFor(adapter, generation, claim, rewind),
             stops: stops.slice(),
           };
+          if (!phaseStopsEqual(usePreferencesStore.getState().phaseStops, stops)) {
+            syncRequested = true;
+            continue;
+          }
         } else {
           syncRequested = true;
           continue;
@@ -153,11 +160,14 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         }
         if (!applied) continue;
 
-        if (
-          isCurrentSession(adapter, generation, claim, rewind)
-          && effectivePriorityPassingMode() === mode
-        ) {
+        // As for the stops: the engine applied `mode`, so record it for this
+        // session even when the selection has moved on, then reconcile.
+        if (isCurrentSession(adapter, generation, claim, rewind)) {
           lastSent = { ...successfulSendFor(adapter, generation, claim, rewind), mode };
+          if (effectivePriorityPassingMode() !== mode) {
+            syncRequested = true;
+            continue;
+          }
         } else {
           syncRequested = true;
           continue;

@@ -243,6 +243,34 @@ describe("useGameplayPreferencesSync", () => {
     });
   });
 
+  it("leaves the engine on Normal after Full Control is chosen and reverted while its send is in flight", async () => {
+    useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1 });
+    renderHook(() => useGameplayPreferencesSync());
+    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(3));
+
+    // The engine's mode, as the sends reach it. The Full Control send is held.
+    let engineMode = "Standard";
+    let releaseFullControl: () => void = () => {};
+    vi.mocked(dispatchActionForGameSession).mockImplementation(async (action) => {
+      if (action.type !== "SetPriorityPassingMode") return true;
+      if (action.data.mode === "FullControl") {
+        await new Promise<void>((resolve) => { releaseFullControl = resolve; });
+      }
+      engineMode = action.data.mode;
+      return true;
+    });
+
+    act(() => usePreferencesStore.getState().setPriorityPassingMode("FullControl"));
+    await waitFor(() => expect(vi.mocked(dispatchActionForGameSession).mock.calls.at(-1)?.[0])
+      .toEqual({ type: "SetPriorityPassingMode", data: { mode: "FullControl" } }));
+    // Back to Normal before the first send returns.
+    act(() => usePreferencesStore.getState().setPriorityPassingMode("Standard"));
+    await act(async () => { releaseFullControl(); });
+
+    await waitFor(() => expect(engineMode).toBe("Standard"));
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+  });
+
   it("explicitly syncs Un-card actions preference on session start, and updates when toggled", async () => {
     useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1 });
     renderHook(() => useGameplayPreferencesSync());
