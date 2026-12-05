@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import type { LocalGamePosition } from "../src/adapter/types.ts";
+import type { LocalGamePosition, LocalSnapshotPair } from "../src/adapter/types.ts";
 import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
 
@@ -244,9 +244,14 @@ async function holdSurveilWorkerCaptures(page: Page) {
       requests.delete(id);
       if (type !== "result") return;
       if (request === "restoreState") restored = true;
-      if (request === "getSnapshot" && data?.state?.waiting_for?.type === "SurveilChoice") {
-        const position: LocalGamePosition | undefined = data.localPosition;
-        if (position?.position && position.resumable && position.scope) {
+      if (request === "getSnapshot") {
+        const snapshot = data as LocalSnapshotPair | undefined;
+        // This listener sees the WASM envelope before the adapter unwraps it.
+        const wireState = snapshot?.state;
+        const state = wireState && "state" in wireState ? wireState.state : wireState;
+        const position = snapshot?.localPosition;
+        if (state?.waiting_for?.type === "SurveilChoice"
+          && position?.position && position.resumable && position.scope) {
           gate.position ??= position;
           if (position.installation === gate.position.installation) positions.add(position.position);
         }
