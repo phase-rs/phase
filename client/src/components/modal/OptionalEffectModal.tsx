@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { GameAction, GameState, WaitingFor } from "../../adapter/types.ts";
 import { SHORT_LANDSCAPE_QUERY } from "../../constants/ui.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
+import { renderDescription } from "../../utils/description.ts";
 import { ChoiceModal } from "./ChoiceModal.tsx";
 
 type OptionalEffectWaitingFor = Extract<
@@ -39,7 +40,10 @@ export function OptionalEffectModalContent({
       ? undefined
       : objects?.[waitingFor.data.decision_subject_id];
   const previewObj = decisionSubjectObj ?? sourceObj;
-  const description = waitingFor.data.description as string | undefined;
+  const rawDescription = waitingFor.data.description;
+  const description = rawDescription
+    ? renderDescription(rawDescription, sourceObj?.name ?? "this")
+    : undefined;
   const canRemember =
     waitingFor.type === "OptionalEffectChoice" && waitingFor.data.may_trigger_key != null;
   const sameCardAvailable =

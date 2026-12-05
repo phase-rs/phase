@@ -228,6 +228,28 @@ describe("OptionalEffectModalContent", () => {
     expect(screen.getByLabelText(sameCardLabel)).not.toBeChecked();
     expect(screen.getByLabelText(rememberLabel)).not.toBeChecked();
   });
+
+  it("substitutes the source name for the engine's self-reference in the description", () => {
+    const bre = gameObjectFactory
+      .creature(2, 2)
+      .legendary()
+      .named("Bre of Clan Stoutarm")
+      .withId(100)
+      .build();
+    const waitingFor = optionalEffectChoiceWaitingForFactory
+      .withData({
+        player: 0,
+        source_id: bre.id,
+        description: "When ~ enters, you may draw a card.",
+      })
+      .build();
+
+    renderModal(waitingFor, { [bre.id]: bre });
+
+    expect(
+      screen.getByText("When Bre of Clan Stoutarm enters, you may draw a card."),
+    ).toBeInTheDocument();
+  });
 });
 
 // Issue #11006: on a phone on its side the stacked prompt was a narrow column
