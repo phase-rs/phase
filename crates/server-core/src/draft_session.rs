@@ -2271,13 +2271,13 @@ mod tests {
         )
     }
 
-    /// The names of the cards draft seat 0 brings to its spawned game in `round`.
-    fn seat_zero_card_names(
+    /// The spawned game and mapped player for draft seat 0 in this round.
+    fn seat_zero_game(
         mgr: &mut DraftSessionManager,
         code: &str,
         db: &std::sync::Arc<CardDatabase>,
         round: u8,
-    ) -> Vec<String> {
+    ) -> (engine::types::game_state::GameState, PlayerId) {
         let mut games = SessionManager::new();
         let spawns = mgr
             .spawn_match_games_for_round(code, &mut games, db, &ComboTable::default(), round)
@@ -2292,32 +2292,84 @@ mod tests {
             })
             .expect("seat 0 is paired this round");
         let game = games.try_session(&spawn.game_code).unwrap();
-        game.state
-            .objects
-            .values()
-            .filter(|object| object.owner == player.game_player)
-            .map(|object| object.name.clone())
-            .collect()
+        (game.state.clone(), player.game_player)
     }
 
     #[test]
-    fn casual_between_rounds_revision_reaches_the_next_rounds_spawned_game() {
-        let db = printing_database();
-        let (mut mgr, code, tokens) = printing_pod(DraftKind::Premier);
-        mgr.sessions
-            .get_mut(&code)
-            .unwrap()
-            .session
-            .config
-            .pod_policy = PodPolicy::Casual;
-        for token in &tokens {
-            submit_printing_frame(&mut mgr, &code, token, vec!["Plains".into(); 40], None).unwrap();
+    fn casual_between_rounds_exact_revision_preserves_resolved_face_order() {
+        use engine::types::card_printing::{deck_face_identity, DeckSection};
+
+        const BLOOD_CRYPT: &str = "Blood Crypt";
+        const REVERSIBLE: &str = "Blood Crypt // Blood Crypt";
+        let db = std::sync::Arc::new(
+            CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap(),
+        );
+        assert_eq!(
+            deck_face_identity(db.get_face_by_name(BLOOD_CRYPT).unwrap()),
+            deck_face_identity(db.get_face_by_name(REVERSIBLE).unwrap())
+        );
+        let printings = [
+            exact_fixture_printing("ecl", "262", "foil"),
+            exact_fixture_printing("ecl", "349", "foil"),
+            exact_fixture_printing("ecl", "262", "nonfoil"),
+        ];
+        let copies: Vec<_> = [BLOOD_CRYPT, REVERSIBLE, BLOOD_CRYPT]
+            .into_iter()
+            .zip(&printings)
+            .cycle()
+            .take(6)
+            .enumerate()
+            .map(|(index, (name, printing))| {
+                exact_fixture_copy(&index.to_string(), name, Some(printing.clone()))
+            })
+            .collect();
+
+        let (mgr, code, tokens) = printing_pod(DraftKind::Premier);
+        let mut mgr = mgr.with_card_db(db.clone());
+        let core = &mut mgr.sessions.get_mut(&code).unwrap().session;
+        core.config.pod_policy = PodPolicy::Casual;
+        core.pools.iter_mut().for_each(Vec::clear);
+        core.pools[0] = copies.clone();
+
+        let submit = |mgr: &mut DraftSessionManager,
+                      selected: &[draft_core::types::DraftCardInstance]| {
+            let mut main_deck = vec!["Forest".into(); 40];
+            let mut slots = vec![None; 40];
+            for (index, card) in selected.iter().enumerate() {
+                main_deck[index] = card.name.clone();
+                slots[index] = Some(card.instance_id.clone());
+            }
+            mgr.handle_draft_action(
+                &code,
+                &tokens[0],
+                DraftAction::SubmitDeck {
+                    seat: 0,
+                    main_deck,
+                    commanders: vec![],
+                    companion: None,
+                    copy_selection: Some(slots),
+                    printings: vec![],
+                },
+                None,
+            )
+            .unwrap();
+        };
+        submit(&mut mgr, &copies[..1]);
+        for token in &tokens[1..] {
+            submit_printing_frame(&mut mgr, &code, token, vec!["Forest".into(); 40], None).unwrap();
         }
         mgr.ensure_pairings_generated(&code).unwrap();
 
-        // Reach guard: round 1 plays the original submission.
-        let round_one = seat_zero_card_names(&mut mgr, &code, &db, 1);
-        assert_eq!(round_one, vec!["Plains".to_string(); 40]);
+        let loaded_crypts = |state: &engine::types::game_state::GameState, owner| {
+            state
+                .objects
+                .values()
+                .filter(|object| object.owner == owner && object.name == BLOOD_CRYPT)
+                .map(|object| object.printing.get().as_deref().cloned().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let (round_one, owner) = seat_zero_game(&mut mgr, &code, &db, 1);
+        assert_eq!(loaded_crypts(&round_one, owner), printings[..1]);
 
         let pairings = mgr.sessions[&code].session.pairings.clone();
         for pairing in pairings {
@@ -2336,24 +2388,143 @@ mod tests {
             DraftStatus::RoundComplete
         );
 
-        // MTR 7.3: the revision arrives through the client wire between rounds.
-        submit_printing_frame(&mut mgr, &code, &tokens[0], vec!["Island".into(); 40], None)
+        submit(&mut mgr, &copies[3..]);
+        let core = &mgr.sessions[&code].session;
+        assert_eq!(core.status, DraftStatus::RoundComplete);
+        let accepted = core.submitted_decks[&PlayerId(0)]
+            .accepted_copy_partition
+            .as_ref()
             .unwrap();
         assert_eq!(
-            mgr.sessions[&code].session.status,
-            DraftStatus::RoundComplete,
-            "a revision never advances the round"
+            accepted
+                .sideboard
+                .iter()
+                .map(|card| card.instance_id.as_str())
+                .collect::<Vec<_>>(),
+            ["0", "1", "2"]
         );
         mgr.handle_draft_action(&code, &tokens[0], DraftAction::AdvanceRound, None)
             .unwrap();
         mgr.ensure_pairings_generated(&code).unwrap();
 
-        let round_two = seat_zero_card_names(&mut mgr, &code, &db, 2);
-        assert_eq!(
-            round_two,
-            vec!["Island".to_string(); 40],
-            "the next round's game is built from the revised submission"
+        let (round_two, owner) = seat_zero_game(&mut mgr, &code, &db, 2);
+        let pool = round_two
+            .deck_pools
+            .iter()
+            .find(|pool| pool.player == owner)
+            .unwrap();
+        assert_wish_printing_order(&db, pool, &printings);
+        let loaded = loaded_crypts(&round_two, owner);
+        assert_eq!(loaded.len(), printings.len());
+        for printing in &printings {
+            assert!(
+                loaded.contains(printing),
+                "missing main-deck stamp {printing:?}"
+            );
+        }
+
+        // The loader shuffles physical placement. Read submission order at
+        // the resolved positions that feed that shuffle.
+        let submission = &mgr.sessions[&code].session.submitted_decks[&PlayerId(0)];
+        let payload =
+            deck_payload_from_submission(&db, &ComboTable::default(), submission).unwrap();
+        let main_ordinals: Vec<_> = payload
+            .printing_entry_names
+            .iter()
+            .filter(|binding| {
+                binding.section == DeckSection::MainDeck && binding.name == BLOOD_CRYPT
+            })
+            .flat_map(|binding| binding.row_positions.as_ref().unwrap())
+            .map(|position| &payload.printings[position.unwrap()].printing)
+            .collect();
+        assert_eq!(main_ordinals, printings.iter().collect::<Vec<_>>());
+    }
+
+    fn assert_wish_printing_order(
+        db: &CardDatabase,
+        pool: &engine::types::game_state::PlayerDeckPool,
+        expected: &[CardPrinting],
+    ) {
+        use engine::game::scenario::GameScenario;
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::actions::{GameAction, OutsideGameSelection};
+        use engine::types::game_state::{OutsideGameChoiceSource, WaitingFor};
+        use engine::types::identifiers::ObjectId;
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::phase::Phase;
+        use engine::types::zones::Zone;
+
+        let owner = PlayerId(0);
+        let mut scenario =
+            GameScenario::new_with_format(engine::types::format::FormatConfig::limited(), 2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            owner,
+            (0..expected.len() * 2)
+                .map(|_| ManaUnit::new(ManaType::Green, ObjectId(999), false, vec![]))
+                .collect(),
         );
+        let wishes: Vec<_> = expected
+            .iter()
+            .map(|_| scenario.add_real_card(owner, "Living Wish", Zone::Hand, db))
+            .collect();
+        let mut runner = scenario.build();
+        let mut registered = pool.clone();
+        registered.player = owner;
+        runner.state_mut().deck_pools = vec![registered];
+        for (index, (wish, printing)) in wishes.into_iter().zip(expected).enumerate() {
+            runner.cast(wish).resolve();
+            let WaitingFor::OutsideGameChoice {
+                player,
+                source_id,
+                destination,
+                choices,
+                ..
+            } = &runner.state().waiting_for
+            else {
+                panic!(
+                    "Living Wish must reach the sideboard choice: {:?}",
+                    runner.state().waiting_for
+                );
+            };
+            assert_eq!(
+                (*player, *source_id, *destination),
+                (owner, wish, Zone::Hand)
+            );
+            // CR 100.4b + CR 400.11a + CR 400.11b: Living Wish brings a sideboard land into hand.
+            let entry = choices
+                .iter()
+                .find(|choice| choice.name == "Blood Crypt")
+                .unwrap();
+            let OutsideGameChoiceSource::Sideboard {
+                sideboard_index, ..
+            } = entry.source
+            else {
+                panic!("Blood Crypt must be offered from the sideboard");
+            };
+            let first_new_id = runner.state().next_object_id;
+            runner
+                .act(GameAction::ChooseOutsideGameCards {
+                    selections: vec![OutsideGameSelection::Sideboard { sideboard_index }],
+                })
+                .unwrap();
+            let state = runner.state();
+            assert!(
+                matches!(state.waiting_for, WaitingFor::Priority { player } if player == owner)
+            );
+            assert!(state.stack.is_empty());
+            assert_eq!(state.objects[&wish].zone, Zone::Exile);
+            let fetched = &state.objects[&ObjectId(first_new_id)];
+            assert_eq!(
+                (fetched.owner, fetched.zone, fetched.name.as_str()),
+                (owner, Zone::Hand, "Blood Crypt")
+            );
+            assert_eq!(
+                fetched.printing.get().as_deref(),
+                Some(printing),
+                "Wish copy {index}"
+            );
+        }
     }
 
     #[test]

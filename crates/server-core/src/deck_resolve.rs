@@ -141,6 +141,7 @@ pub fn resolve_deck_with_trusted_printings(
     append_trusted_positions(
         db,
         DeckSection::MainDeck,
+        &mut payload.main_deck,
         &deck.main_deck,
         main_slots.iter().map(Option::as_ref),
         None,
@@ -159,6 +160,7 @@ pub fn resolve_deck_with_trusted_printings(
     append_trusted_positions(
         db,
         DeckSection::Companion,
+        &mut payload.companion,
         &deck.companion,
         companion.into_iter().map(Some),
         None,
@@ -167,6 +169,7 @@ pub fn resolve_deck_with_trusted_printings(
     append_trusted_positions(
         db,
         DeckSection::Sideboard,
+        &mut payload.sideboard,
         &deck.sideboard,
         sideboard_slots.iter().map(Some),
         companion_index,
@@ -179,20 +182,36 @@ pub fn resolve_deck_with_trusted_printings(
 fn append_trusted_positions<'a>(
     db: &CardDatabase,
     section: DeckSection,
+    resolved: &mut Vec<DeckEntry>,
     names: &[String],
     mut slots: impl Iterator<Item = Option<&'a AcceptedPhysicalCopy>>,
     excluded_index: Option<usize>,
     positions: &mut Vec<TrustedPrintingPosition>,
 ) -> Result<(), String> {
+    // The engine consumes one printing stream per resolved face. Coalesce
+    // aliases before binding, retaining the first occurrence of each face.
     let mut entries = HashMap::new();
+    let mut grouped: Vec<DeckEntry> = Vec::new();
+    for entry in resolved.iter() {
+        let next_index = grouped.len();
+        let (index, _) = *entries
+            .entry(deck_face_identity(&entry.card))
+            .or_insert((next_index, 0));
+        if index == next_index {
+            grouped.push(entry.clone());
+        } else {
+            grouped[index].count += entry.count;
+        }
+    }
     for (index, name) in names.iter().enumerate() {
         let copy = slots
             .next()
             .ok_or("Trusted copy count does not match submitted section")?;
-        let next_index = entries.len();
-        let (entry_index, ordinal) = entries.entry(name.as_str()).or_insert((next_index, 0));
+        let face = db.get_face_by_name(name).ok_or("Missing resolved card")?;
+        let (entry_index, ordinal) = entries
+            .get_mut(&deck_face_identity(face))
+            .ok_or("Missing trusted printing entry")?;
         if let Some(copy) = copy {
-            let face = db.get_face_by_name(name).ok_or("Missing resolved card")?;
             let copy_face = db
                 .get_face_by_name(&copy.name)
                 .ok_or("Missing trusted card")?;
@@ -220,6 +239,7 @@ fn append_trusted_positions<'a>(
     if slots.next().is_some() {
         return Err("Trusted copy count does not match submitted section".into());
     }
+    *resolved = grouped;
     Ok(())
 }
 
@@ -465,29 +485,15 @@ mod tests {
                 resolve_deck_with_trusted_printings(&db, &combos, source, &slots, &[], None)
                     .unwrap()
             };
-            let mut expected = [
-                Some(art.clone()),
-                Some(foil.clone()),
-                Some(legacy_art.clone()),
-            ];
+            let mut expected = [Some(art.clone()), Some(legacy_art.clone()), None];
             if foil_slot == 0 {
-                expected = [
-                    Some(foil.clone()),
-                    Some(art.clone()),
-                    Some(legacy_art.clone()),
-                ];
+                expected.rotate_right(1);
             }
-            let actual = stamps(resolve(&source));
-            // In the resolved deck, submitted slots 0 and 2 are grouped before slot 1.
-            assert_eq!(actual[foil_slot / 2], Some(foil.clone()), "canonical foil");
+            expected[foil_slot] = Some(foil.clone());
             assert_eq!(
-                actual[1 - foil_slot / 2],
-                Some(art.clone()),
-                "M21 owner art must survive"
-            );
-            assert_eq!(
-                actual, expected,
-                "residual art must follow resolved uncovered slots"
+                stamps(resolve(&source)),
+                expected,
+                "canonical foil and residual owner art must follow submitted slots"
             );
 
             let bare = DeckData {
@@ -496,7 +502,7 @@ mod tests {
             };
             let actual = stamps(resolve(&bare));
             let mut expected = [None, None, None];
-            expected[foil_slot / 2] = Some(foil.clone());
+            expected[foil_slot] = Some(foil.clone());
             assert_eq!(actual, expected, "holes preserve original ordinals");
 
             let position = |entry_index, ordinal, section, name: &str| TrustedPrintingPosition {

@@ -388,6 +388,7 @@ function view(fields: Record<string, unknown>): DraftPlayerView {
     launch_capability: "None",
     distribution: "PickAndPass",
     commanders_required: 0,
+    deck_submission_open: false,
     current_pack_number: 0,
     pick_number: 0,
     pass_direction: "Left",
@@ -610,7 +611,7 @@ describe("the native draft owner", () => {
         colors: ["B"], cmc: 2, type_line: "Creature — Zombie", rarity: "common",
       }));
       const building = view({
-        status: "Deckbuilding", pool, pool_groups: EMPTY_DRAFT_POOL_GROUPS, addable_cards: ["Swamp"],
+        status: "Deckbuilding", deck_submission_open: true, pool, pool_groups: EMPTY_DRAFT_POOL_GROUPS, addable_cards: ["Swamp"],
       });
       const accepted = view({ ...building, status: "Pairing" });
       const owner = native.instances[0]!;
@@ -650,11 +651,32 @@ describe("the native draft owner", () => {
       await submissionBeforeUpdate;
       expect(store()).toMatchObject({ view: advanced, phase: "matchInProgress" });
 
+      const betweenRounds = view({
+        ...building, status: "RoundComplete", pod_policy: "Casual", current_round: 1,
+      });
+      owner.emit({ type: "draftViewUpdated", view: betweenRounds });
+      store().setWorkspacePlacement(kept, { zone: "sideboard", row: 0, column: 0, order: 1 });
+      store().setWorkspacePlacement(moved, { zone: "deck", row: 0, column: 0, order: 0 });
+      const roundReply = held<DraftPlayerView>();
+      owner.submitDeck.mockReturnValueOnce(roundReply.promise);
+      const revision = store().submitDeck();
+      expect(owner.submitDeck).toHaveBeenNthCalledWith(
+        3, ["Walking Corpse", "Swamp"], [], undefined, [moved, null],
+      );
+      expect(store().submittedWorkspaceState?.placements[kept]?.zone).toBe("deck");
+      const revised = view({ ...betweenRounds, standings: [] });
+      roundReply.resolve(revised);
+      await revision;
+      expect(store()).toMatchObject({
+        view: revised, phase: "roundComplete",
+        submittedWorkspaceState: { placements: { [moved]: { zone: "deck" }, [kept]: { zone: "sideboard" } } },
+      });
+
       owner.emit({ type: "draftViewUpdated", view: building });
       const retiredReply = held<DraftPlayerView>();
       owner.submitDeck.mockReturnValueOnce(retiredReply.promise);
       const retiredSubmission = store().submitDeck();
-      expect(owner.submitDeck).toHaveBeenCalledTimes(3);
+      expect(owner.submitDeck).toHaveBeenCalledTimes(4);
       await joinP2PGuest();
       retiredReply.resolve(accepted);
       await retiredSubmission;

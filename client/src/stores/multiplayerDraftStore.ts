@@ -3258,7 +3258,7 @@ export const useMultiplayerDraftStore = create<
     const workspace = reconcileWorkspaceState(workspaceState, view.pool);
     const owner = installedDraftOwner;
     if (owner?.role === "native") {
-      if (view.status !== "Deckbuilding" || view.commanders_required > 0) return;
+      if (!view.deck_submission_open || view.commanders_required > 0) return;
       const { mainCopySelection, ...partition } = projectWorkspaceSubmission(workspace, view.pool);
       const capturedCommanders = [...commanders];
       const nextView = await owner.adapter.submitDeck(
