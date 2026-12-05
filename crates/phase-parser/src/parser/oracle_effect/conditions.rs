@@ -5541,6 +5541,24 @@ pub(super) fn carries_unbound_target_controller_suffix(text: &str) -> bool {
     })
 }
 
+/// CR 601.2e: this suffix limits the proposed cast. Keep it on the cast
+/// clause so the cast parser can carry it into the legality check.
+fn has_anaphoric_free_cast_ceiling(lower: &str) -> bool {
+    all_consuming((
+        tag("you may cast "),
+        alt((tag("it"), tag("that card"), tag("the exiled card"))),
+        tag(" without paying its mana cost "),
+        verify(super::parse_proposed_spell_mana_value, |quantity| {
+            matches!(quantity, QuantityExpr::Fixed { .. })
+        }),
+        multispace0,
+        tag("or less"),
+        opt(char('.')),
+    ))
+    .parse(lower.trim())
+    .is_ok()
+}
+
 /// Strip a trailing "<effect> if <condition>" rider into a clause-level gate,
 /// also naming the recognizer family ([`LeadingConditionRoute`]) that produced
 /// it, so the chain parser applies the same route-specific binding guard it
@@ -5552,6 +5570,9 @@ pub(super) fn strip_routed_suffix_conditional(
 ) -> (Option<(AbilityCondition, LeadingConditionRoute)>, String) {
     let general = |condition| Some((condition, LeadingConditionRoute::General));
     let lower = text.to_lowercase();
+    if has_anaphoric_free_cast_ceiling(&lower) {
+        return (None, text.to_string());
+    }
     let Some(if_pos) = find_trailing_condition_start(&lower) else {
         return (None, text.to_string());
     };

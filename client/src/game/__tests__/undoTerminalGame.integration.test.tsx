@@ -24,7 +24,13 @@ import { bindLocalGame, claimLocalInstallation, useGameStore } from "../../store
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
 import i18n from "../../i18n";
-import { abandonPendingDispatches, dispatchAction, isDispatchIdle, restoreGameState } from "../dispatch";
+import {
+  abandonPendingDispatches,
+  dispatchAction,
+  dispatchAiActionProposal,
+  isDispatchIdle,
+  restoreGameState,
+} from "../dispatch";
 
 /**
  * Ordinary Undo against the real engine, through the store, the dispatch
@@ -177,7 +183,12 @@ it.each(["undo", "debug"] as const)("preserves the game ended by a lethal Bolt d
   // P1's pass resolves the Bolt. CR 120.3a: its 3 damage takes P1 from 3 life
   // to 0. CR 704.5a: P1 loses the game. CR 104.2a: P0, the only player left,
   // wins.
-  const lethal = dispatchAction({ type: "PassPriority" }, AI_SEAT);
+  // The AI seat's pass goes through the production AI path: the engine issues
+  // the proposal and the dispatcher submits it. A human pass needs the bound
+  // offer a viewer-scoped snapshot carries; this proof's snapshot is P0's.
+  const proposal = await adapter.getAiActionProposal("Medium", AI_SEAT);
+  expect(proposal).toMatchObject({ actor: AI_SEAT, action: { type: "PassPriority" } });
+  const lethal = dispatchAiActionProposal(proposal!);
   await vi.advanceTimersByTimeAsync(0);
 
   // The engine has ended the game while the store still presents the board
