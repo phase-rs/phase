@@ -118050,35 +118050,45 @@ fn unrepresentable_enchanted_this_way_riders_stay_unimplemented() {
     );
 }
 
-/// Every `DealDamage` in `def` and its chain, as (recipient, damage source).
-fn damage_bindings(def: &AbilityDefinition) -> Vec<(TargetFilter, Option<DamageSource>)> {
+/// How one damage-dealing effect names its recipient.
+#[derive(Debug, Clone, PartialEq)]
+enum DamageBinding {
+    /// `DealDamage`: (recipient, damage source).
+    Single(TargetFilter, Option<DamageSource>),
+    /// Any group damage effect. None of the self-damage cards may lower to one:
+    /// a shared recipient cannot say "each creature damages itself".
+    Group,
+}
+
+/// Every damage effect anywhere in `def`, however deeply it is nested.
+fn damage_bindings(def: &AbilityDefinition) -> Vec<DamageBinding> {
     let mut found = Vec::new();
-    let mut next = Some(def);
-    while let Some(node) = next {
-        match &*node.effect {
+    let _ = crate::types::ability_visit::visit_ability_def(def, &mut |effect| {
+        match effect {
             Effect::DealDamage {
                 target,
                 damage_source,
                 ..
-            } => found.push((target.clone(), *damage_source)),
-            Effect::FlipCoins { lose_effect, .. } => {
-                found.extend(lose_effect.as_deref().into_iter().flat_map(damage_bindings));
-            }
+            } => found.push(DamageBinding::Single(target.clone(), *damage_source)),
+            Effect::DamageAll { .. }
+            | Effect::DamageEachPlayer { .. }
+            | Effect::EachDealsDamageEqualToPower { .. }
+            | Effect::EachSourceDealsDamage { .. } => found.push(DamageBinding::Group),
             _ => {}
         }
-        next = node.sub_ability.as_deref();
-    }
+        std::ops::ControlFlow::Continue(())
+    });
     found
 }
 
-/// Parses printed Oracle text and returns the damage bindings of every ability.
-fn printed_damage_bindings(
-    name: &str,
-    types: &[&str],
-    text: &str,
-) -> Vec<(TargetFilter, Option<DamageSource>)> {
-    let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
-    let parsed = crate::parser::oracle::parse_oracle_text(text, name, &[], &types, &[]);
+/// Parses a printed card's Oracle text with its real types and subtypes.
+fn parse_printed(name: &str, types: &[&str], subtypes: &[&str], text: &str) -> ParsedAbilities {
+    let owned = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+    crate::parser::oracle::parse_oracle_text(text, name, &[], &owned(types), &owned(subtypes))
+}
+
+/// The damage bindings of every ability and trigger on a parsed card.
+fn printed_damage_bindings(parsed: &ParsedAbilities) -> Vec<DamageBinding> {
     parsed
         .abilities
         .iter()
@@ -118097,7 +118107,7 @@ fn printed_damage_bindings(
 /// with no `DamageSource`. Printed text for each such card.
 #[test]
 fn source_subject_itself_binds_the_source_on_printed_cards() {
-    let source_bound = (TargetFilter::SelfRef, None);
+    let source_bound = DamageBinding::Single(TargetFilter::SelfRef, None);
     for (name, text) in [
         ("Stuffy Doll", "{T}: This creature deals 1 damage to itself."),
         (
@@ -118113,13 +118123,17 @@ fn source_subject_itself_binds_the_source_on_printed_cards() {
             "Whenever you roll one or more dice, you may have Vrondiss deal 1 damage to itself.",
         ),
     ] {
-        let bindings = printed_damage_bindings(name, &["Creature"], text);
+        let bindings =
+            printed_damage_bindings(&parse_printed(name, &["Creature"], &[], text));
         assert!(
             bindings.contains(&source_bound),
             "{name}: expected a source-bound self-damage clause, got {bindings:?}"
         );
         assert!(
-            !bindings.contains(&(TargetFilter::ParentTarget, Some(DamageSource::Target))),
+            !bindings.contains(&DamageBinding::Single(
+                TargetFilter::ParentTarget,
+                Some(DamageSource::Target)
+            )),
             "{name}: no clause may wait on a declared target, got {bindings:?}"
         );
     }
@@ -118131,7 +118145,8 @@ fn source_subject_itself_binds_the_source_on_printed_cards() {
 /// `EachSourceDealsDamage` with one shared recipient. Printed text throughout.
 #[test]
 fn non_source_subject_itself_keeps_target_binding_on_printed_cards() {
-    let subject_bound = (TargetFilter::ParentTarget, Some(DamageSource::Target));
+    let subject_bound =
+        DamageBinding::Single(TargetFilter::ParentTarget, Some(DamageSource::Target));
     for (name, types, text) in [
         (
             "Justice Strike",
@@ -118158,16 +118173,49 @@ fn non_source_subject_itself_keeps_target_binding_on_printed_cards() {
             "Sorcery",
             "Each creature deals damage to itself equal to its power.",
         ),
-        (
-            "The Akroan War",
-            "Sorcery",
-            "Each tapped creature deals damage to itself equal to its power.",
-        ),
     ] {
-        let bindings = printed_damage_bindings(name, &[types], text);
+        let bindings = printed_damage_bindings(&parse_printed(name, &[types], &[], text));
         assert!(
             !bindings.is_empty() && bindings.iter().all(|binding| *binding == subject_bound),
             "{name}: expected only subject-bound damage, got {bindings:?}"
         );
     }
+}
+
+/// CR 714.2b: the group form printed as a Saga chapter ability. The whole card
+/// is parsed as a Saga so chapter III is the production trigger definition, and
+/// it stays on the same fail-closed shape as the two sorceries.
+#[test]
+fn akroan_war_chapter_three_keeps_target_binding() {
+    let parsed = parse_printed(
+        "The Akroan War",
+        &["Enchantment"],
+        &["Saga"],
+        "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\n\
+         I — Gain control of target creature for as long as this Saga remains on the battlefield.\n\
+         II — Until your next turn, creatures your opponents control attack each combat if able.\n\
+         III — Each tapped creature deals damage to itself equal to its power.",
+    );
+    let chapter_three: Vec<_> = parsed
+        .triggers
+        .iter()
+        .filter(|trigger| {
+            trigger
+                .counter_filter
+                .as_ref()
+                .is_some_and(|filter| filter.threshold == Some(3))
+        })
+        .collect();
+    assert_eq!(chapter_three.len(), 1, "one chapter III trigger");
+    let execute = chapter_three[0]
+        .execute
+        .as_deref()
+        .expect("chapter III has an effect");
+    assert_eq!(
+        damage_bindings(execute),
+        vec![DamageBinding::Single(
+            TargetFilter::ParentTarget,
+            Some(DamageSource::Target)
+        )],
+    );
 }

@@ -24,6 +24,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -213,6 +214,94 @@ fn equipped_doll_tap_deals_infect_damage_to_itself() {
         runner.state().objects[&doll].damage_marked,
         0,
         "infect damage is not marked on the creature"
+    );
+}
+
+/// Tainted Strike, verbatim Oracle text.
+const TAINTED_STRIKE: &str = "Target creature gets +1/+0 and gains infect until end of turn. (It deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)";
+
+/// CR 608.2h: the damage uses the Doll's keywords as the ability resolves, not
+/// as it was activated. The Doll has no infect at activation; Tainted Strike
+/// grants it in response, so the damage is a -1/-1 counter (CR 702.90c).
+#[test]
+fn infect_gained_in_response_applies_to_the_self_damage() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let doll = scenario
+        .add_creature_to_hand_from_oracle(P0, "Stuffy Doll", 0, 1, STUFFY_DOLL)
+        .with_mana_cost(cost(&[], 5))
+        .id();
+    let strike = spell(
+        &mut scenario,
+        P1,
+        "Tainted Strike",
+        TAINTED_STRIKE,
+        cost(&[ManaCostShard::Black], 0),
+    );
+    scenario.with_mana_pool(P0, mana(5, ManaType::Colorless));
+    let mut runner = scenario.build();
+
+    runner.cast(doll).commit();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner
+        .act(GameAction::ChooseOption {
+            choice: P1.0.to_string(),
+        })
+        .expect("choose a player");
+    let mut events = Vec::new();
+    start_next_turn(runner.state_mut(), &mut events);
+    start_next_turn(runner.state_mut(), &mut events);
+    // Mana empties between turns, so P1's is added once the turns have passed.
+    for unit in mana(1, ManaType::Black) {
+        runner.state_mut().players[usize::from(P1.0)]
+            .mana_pool
+            .add(unit);
+    }
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: doll,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce the tap ability");
+    assert!(
+        !runner.state().objects[&doll].has_keyword(&Keyword::Infect),
+        "the Doll must not have infect at activation"
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    runner.cast(strike).target_objects(&[doll]).commit();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        runner.state().objects[&doll].has_keyword(&Keyword::Infect),
+        "Tainted Strike must have granted infect"
+    );
+    assert_eq!(runner.state().stack.len(), 1, "the activation still waits");
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    let resolved = runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert!(
+        resolved.events.iter().any(|event| matches!(
+            event,
+            GameEvent::CounterAdded {
+                object_id,
+                counter_type: CounterType::Minus1Minus1,
+                count: 1,
+                ..
+            } if *object_id == doll
+        )),
+        "the resolving activation must put a -1/-1 counter on the Doll, got {:?}",
+        resolved.events
+    );
+    assert_eq!(runner.state().objects[&doll].damage_marked, 0);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "the activation resolves and play returns to priority"
     );
 }
 
