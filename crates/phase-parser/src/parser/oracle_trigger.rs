@@ -25,9 +25,9 @@ use super::oracle_effect::{
 };
 use super::oracle_ir::ast::{parsed_clause, ParsedEffectClause};
 use super::oracle_ir::context::{
-    ConditionObjectAntecedent, DeclaredSlotRegistry, ObjectPronounRole, ParseContext,
-    RelativeOpponent, ResolvedChainRoot, TriggerConditionObjects, TriggerConditionScope,
-    TriggerZoneChangeProvenance,
+    ConditionObjectAntecedent, DeclaredSlotRegistry, DemonstrativeObjectPin, ObjectPronounRole,
+    ParseContext, RelativeOpponent, ResolvedChainRoot, TriggerConditionObjects,
+    TriggerConditionScope, TriggerZoneChangeProvenance,
 };
 use super::oracle_ir::doc::PrintedTriggerIndex;
 use super::oracle_ir::effect_chain::{
@@ -2180,6 +2180,7 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         };
 
     let if_pronoun_ref = trigger_object_pronoun_ref_for_intervening_if(&if_condition);
+    let demonstrative_object_ref = anaphors.demonstrative_pin(&partial_def);
     let mut effect_ctx = ParseContext {
         subject: Some(trigger_subject.clone()),
         card_name: Some(card_name.to_string()),
@@ -2240,7 +2241,7 @@ pub(crate) fn parse_trigger_line_with_index_ir(
             .is_none()
             .then_some(anaphors.condition_object_antecedent)
             .flatten(),
-        demonstrative_object_ref: anaphors.demonstrative_object_ref,
+        demonstrative_object_ref,
         plural_object_pronoun_ref: trigger_plural_object_pronoun_ref_for_intervening_if(
             &if_condition,
         ),
@@ -2259,22 +2260,6 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         // CR 603.1 + CR 608.2k: what the condition names decides whether a
         // bare "it" in the body can only be the ability's own object.
         trigger_condition_objects: trigger_condition_objects(&cond_lower, &partial_def),
-        // CR 603.2 + CR 608.2k: these events identify a singular object that
-        // the mana-value comparand can name by its type.
-        trigger_mana_value_subject_types: match condition {
-            TriggerMode::SpellCast => vec![TypeFilter::Card],
-            TriggerMode::Attacks | TriggerMode::ChangesZone
-                if !partial_def.batched
-                    && (condition == TriggerMode::Attacks
-                        || partial_def.destination == Some(Zone::Battlefield)) =>
-            {
-                match &partial_def.valid_card {
-                    Some(TargetFilter::Typed(subject)) => subject.type_filters.clone(),
-                    _ => Vec::new(),
-                }
-            }
-            _ => Vec::new(),
-        },
         departure_subject_noun: if !partial_def.batched
             && matches!(partial_def.valid_card, Some(TargetFilter::Typed(_)))
             && (condition == TriggerMode::LeavesBattlefield
@@ -15287,7 +15272,37 @@ pub(crate) struct TriggerConditionAnaphors {
     pub(crate) object_pronoun_ref: Option<TargetFilter>,
     pub(crate) object_pronoun_role: ObjectPronounRole,
     pub(crate) condition_object_antecedent: Option<ConditionObjectAntecedent>,
-    pub(crate) demonstrative_object_ref: Option<TargetFilter>,
+    demonstrative_object_ref: Option<TargetFilter>,
+}
+
+impl TriggerConditionAnaphors {
+    pub(crate) fn demonstrative_pin(
+        &self,
+        definition: &TriggerDefinition,
+    ) -> Option<Box<DemonstrativeObjectPin>> {
+        if let Some(filter) = &self.demonstrative_object_ref {
+            return Some(DemonstrativeObjectPin::object(filter.clone()));
+        }
+
+        // CR 608.2k: a characteristic comparand can name the singular event
+        // object. This pin is limited to the mana-value grammar so that the
+        // object-target grammar still leaves cast-spell replacements alone.
+        let types = match definition.mode {
+            TriggerMode::SpellCast => vec![TypeFilter::Card],
+            TriggerMode::Attacks | TriggerMode::ChangesZone
+                if !definition.batched
+                    && (definition.mode == TriggerMode::Attacks
+                        || definition.destination == Some(Zone::Battlefield)) =>
+            {
+                let Some(TargetFilter::Typed(subject)) = &definition.valid_card else {
+                    return None;
+                };
+                subject.type_filters.clone()
+            }
+            _ => return None,
+        };
+        (!types.is_empty()).then(|| Box::new(DemonstrativeObjectPin::EventManaValue(types)))
+    }
 }
 
 pub(crate) fn trigger_condition_anaphors(
@@ -15926,7 +15941,9 @@ fn parse_bare_becomes_blocked(input: &str) -> OracleResult<'_, ()> {
 /// because which references a given antecedent may capture is a property of the
 /// grammar, not of the antecedent alone.
 ///
-/// Only the damage-RECIPIENT provenance qualifies. A demonstrative names an
+/// Only the damage-RECIPIENT provenance qualifies for a direct-object pin.
+/// A mana-value comparand uses the typed pin on `TriggerConditionAnaphors`.
+/// A direct-object demonstrative names an
 /// object the condition acted UPON, which is exactly what the `"to <object>"`
 /// tail (active voice) and the grammatical subject (passive voice) supply.
 ///

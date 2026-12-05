@@ -411,6 +411,26 @@ pub enum PriorTriggerBodyTargets {
     ObjectTargetDeclared,
 }
 
+/// The grammar that can consume a singular demonstrative's antecedent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DemonstrativeObjectPin {
+    Object(TargetFilter),
+    EventManaValue(Vec<TypeFilter>),
+}
+
+impl DemonstrativeObjectPin {
+    pub(crate) fn object(filter: TargetFilter) -> Box<Self> {
+        Box::new(Self::Object(filter))
+    }
+
+    pub(crate) fn object_filter(&self) -> Option<&TargetFilter> {
+        match self {
+            Self::Object(filter) => Some(filter),
+            Self::EventManaValue(_) => None,
+        }
+    }
+}
+
 /// Parser-only provenance: which objects the enclosing trigger's CONDITION
 /// names, as classified from that condition's parsed `TriggerDefinition` and
 /// its text (`oracle_trigger::trigger_condition_objects`).
@@ -850,13 +870,8 @@ pub struct ParseContext {
     /// `plural_object_pronoun_ref` from it: which references may capture a given
     /// antecedent is a property of the surface grammar, not of the antecedent.
     ///
-    /// Set only for the damage-RECIPIENT provenance (a demonstrative names an
-    /// object the condition acted upon), by
-    /// `oracle_trigger::trigger_demonstrative_object_ref_for_condition`. The
-    /// spell-cast provenance is excluded: "exile THAT CARD ... instead of putting
-    /// it into your graveyard as it resolves" is a replacement clause whose
-    /// demonstrative belongs to its own grammar.
-    pub demonstrative_object_ref: Option<TargetFilter>,
+    /// A pin may name an object directly or supply its type for a mana-value comparison.
+    pub demonstrative_object_ref: Option<Box<DemonstrativeObjectPin>>,
     /// CR 608.2c + CR 601.2c: antecedent for a PLURAL demonstrative ("one of
     /// those creatures") naming the set of creature targets an earlier
     /// instruction announced. `Some(ParentTarget)` only when that set is the
@@ -1457,10 +1472,6 @@ pub struct ParseContext {
     /// [`TriggerConditionObjects`].
     pub trigger_condition_objects: TriggerConditionObjects,
 
-    /// Type constraints on the singular event object introduced by the trigger
-    /// head, for binding an explicit mana-value comparand such as "that Aura".
-    pub trigger_mana_value_subject_types: Vec<TypeFilter>,
-
     /// The singular noun named by a proven battlefield-departure trigger.
     pub departure_subject_noun: Option<DepartureSubjectNoun>,
     /// Whether earlier instructions in this trigger body declared an object target.
@@ -1562,13 +1573,11 @@ impl ParseContext {
         })
     }
 
-    pub(crate) fn trigger_mana_value_subject_types(&self) -> &[TypeFilter] {
-        if self.demonstrative_object_ref.is_some()
-            || self.prior_trigger_body_object_target != PriorTriggerBodyTargets::NoObjectTarget
-        {
-            return &[];
-        }
-        &self.trigger_mana_value_subject_types
+    pub(crate) fn event_mana_value_pin(&self) -> Option<&DemonstrativeObjectPin> {
+        self.demonstrative_object_ref.as_deref().filter(|pin| {
+            matches!(pin, DemonstrativeObjectPin::EventManaValue(_))
+                && self.prior_trigger_body_object_target == PriorTriggerBodyTargets::NoObjectTarget
+        })
     }
 
     /// CR 608.2c: carry the caller's player antecedents and the proven singular
@@ -1582,7 +1591,7 @@ impl ParseContext {
             prior_player_declaration: self.prior_player_declaration,
             trigger_condition_scope: self.trigger_condition_scope,
             departure_subject_noun: self.departure_subject_noun(),
-            trigger_mana_value_subject_types: self.trigger_mana_value_subject_types().to_vec(),
+            demonstrative_object_ref: self.event_mana_value_pin().map(|pin| Box::new(pin.clone())),
             ..Self::default()
         }
     }
@@ -1644,7 +1653,11 @@ impl ParseContext {
             trigger_condition_objects: TriggerConditionObjects::Unestablished,
             relative_opponent_scope: None,
             departure_subject_noun: None,
-            trigger_mana_value_subject_types: Vec::new(),
+            demonstrative_object_ref: self
+                .demonstrative_object_ref
+                .as_ref()
+                .filter(|pin| matches!(pin.as_ref(), DemonstrativeObjectPin::Object(_)))
+                .cloned(),
             return_mana_value_comparand: None,
             ..self.clone()
         }
@@ -1666,7 +1679,12 @@ impl ParseContext {
         self.trigger_condition_objects = TriggerConditionObjects::Unestablished;
         self.relative_opponent_scope = None;
         self.departure_subject_noun = None;
-        self.trigger_mana_value_subject_types.clear();
+        if matches!(
+            self.demonstrative_object_ref.as_deref(),
+            Some(DemonstrativeObjectPin::EventManaValue(_))
+        ) {
+            self.demonstrative_object_ref = None;
+        }
     }
 
     /// CR 608.2c + CR 608.2k: the binding a bare "that spell" anaphor takes here.

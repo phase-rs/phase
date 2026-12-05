@@ -32,7 +32,7 @@ use super::oracle_effect::{
 use super::oracle_ir::ast::AnaphorNumber;
 use super::oracle_ir::context::{
     bind_controller_phrase, ChainPriorPublishers, ChosenColorQualifierScope, DeclaredSlotRegistry,
-    ParseContext, SpellAnaphorBinding, TriggerConditionObjects,
+    DemonstrativeObjectPin, ParseContext, SpellAnaphorBinding, TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
 use super::oracle_nom::condition::parse_apostrophe;
@@ -1399,7 +1399,12 @@ fn parse_target_with_referent<'a>(
             // Goliath Daydreamer) is a replacement clause whose demonstrative is
             // consumed by its own grammar, and binding it to the cast spell
             // reclassifies the clause into a silently swallowed replacement.
-            if let Some(pinned) = ctx.demonstrative_object_ref.clone() {
+            if let Some(pinned) = ctx
+                .demonstrative_object_ref
+                .as_deref()
+                .and_then(DemonstrativeObjectPin::object_filter)
+                .cloned()
+            {
                 return (pinned, rem, syntax);
             }
             // CR 608.2c + CR 701.21a: a gated "If you do," clause whose
@@ -8144,26 +8149,30 @@ fn resolve_relation_subject(
     kind: CombatClauseKind,
     ctx: &ParseContext,
 ) -> Option<CombatRelationSubject> {
-    let names_earlier_target = |pin: &Option<TargetFilter>| {
+    let names_earlier_target = |pin: Option<&TargetFilter>| {
         kind == CombatClauseKind::History && matches!(pin, Some(TargetFilter::ParentTarget))
     };
     match word {
         CombatRelationSubjectWord::SelfName => Some(CombatRelationSubject::Source),
-        CombatRelationSubjectWord::Pronoun if names_earlier_target(&ctx.object_pronoun_ref) => {
+        CombatRelationSubjectWord::Pronoun
+            if names_earlier_target(ctx.object_pronoun_ref.as_ref()) =>
+        {
             Some(CombatRelationSubject::AnaphoricTarget)
         }
         CombatRelationSubjectWord::Pronoun => {
             bare_pronoun_names_ability_source(ctx).then_some(CombatRelationSubject::Source)
         }
-        CombatRelationSubjectWord::Demonstrative => {
-            names_earlier_target(&ctx.demonstrative_object_ref)
-                .then_some(CombatRelationSubject::AnaphoricTarget)
-        }
+        CombatRelationSubjectWord::Demonstrative => names_earlier_target(
+            ctx.demonstrative_object_ref
+                .as_deref()
+                .and_then(DemonstrativeObjectPin::object_filter),
+        )
+        .then_some(CombatRelationSubject::AnaphoricTarget),
         // CR 608.2c + CR 601.2c: "those creatures" names the creatures the earlier
         // instruction announced as targets when they are the nearest antecedent;
         // the relation holds for any of them.
         CombatRelationSubjectWord::OneOfThose => {
-            names_earlier_target(&ctx.plural_demonstrative_object_ref)
+            names_earlier_target(ctx.plural_demonstrative_object_ref.as_ref())
                 .then_some(CombatRelationSubject::AnaphoricTarget)
         }
         CombatRelationSubjectWord::TargetCreature => Some(CombatRelationSubject::ParentTarget),
@@ -9034,8 +9043,10 @@ fn parse_mana_value_suffix_with_referent(
                                 | ObjectScope::Source,
                         },
                 },
-            ) = crate::parser::oracle_quantity::parse_event_context_quantity(phrase.trim())
-            {
+            ) = crate::parser::oracle_quantity::parse_event_context_quantity_with_context(
+                phrase.trim(),
+                ctx,
+            ) {
                 return Some((
                     FilterProp::Cmc {
                         comparator: Comparator::EQ,
@@ -9109,8 +9120,8 @@ fn parse_mana_value_suffix_with_referent(
                 || parse_zone_suffix(after.trim_start()).is_some()
         }) {
             (qty, after)
-        } else if let Ok((after, qty)) =
-            crate::parser::oracle_quantity::parse_trigger_object_mana_value(a, ctx)
+        } else if let Ok((after, (qty, _))) =
+            crate::parser::oracle_quantity::parse_event_context_mana_value(a, ctx)
         {
             (qty, after)
         } else if let Ok((a2, _)) = tag::<_, _, Vbe>("that ").parse(a) {
@@ -9482,8 +9493,8 @@ fn parse_relative_mana_value_suffix<'a>(
     .ok()?;
 
     let parse_reference = |input| {
-        if let Ok((rest, qty)) =
-            crate::parser::oracle_quantity::parse_trigger_object_mana_value(input, ctx)
+        if let Ok((rest, (qty, _))) =
+            crate::parser::oracle_quantity::parse_event_context_mana_value(input, ctx)
         {
             let expr = apply_mana_value_reference_offset(QuantityExpr::Ref { qty }, rest);
             return Some((expr, consume_mana_value_reference_offset(rest)));
@@ -15633,7 +15644,9 @@ mod tests {
             ..Default::default()
         };
         let demonstrative_pin = || ParseContext {
-            demonstrative_object_ref: Some(TargetFilter::ParentTarget),
+            demonstrative_object_ref: Some(DemonstrativeObjectPin::object(
+                TargetFilter::ParentTarget,
+            )),
             ..Default::default()
         };
 
@@ -15718,7 +15731,9 @@ mod tests {
                     "TriggeringSource pin",
                     ParseContext {
                         object_pronoun_ref: Some(TargetFilter::TriggeringSource),
-                        demonstrative_object_ref: Some(TargetFilter::TriggeringSource),
+                        demonstrative_object_ref: Some(DemonstrativeObjectPin::object(
+                            TargetFilter::TriggeringSource,
+                        )),
                         ..Default::default()
                     },
                 ),
@@ -27652,6 +27667,48 @@ mod tests {
                 },
             },
         }));
+    }
+
+    #[test]
+    fn nightmares_and_daydreams_delayed_mill_reads_the_cast_spell() {
+        use crate::types::ability::{DelayedTriggerCondition, Effect};
+        use crate::types::triggers::TriggerMode;
+
+        let parsed = crate::parser::parse_oracle_text(
+            "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after IV.)\nI, II, III — Until your next turn, whenever you cast an instant or sorcery spell, target player mills cards equal to that spell's mana value.\nIV — Draw a card. If a graveyard has twenty or more cards in it, draw three cards instead.",
+            "Nightmares and Daydreams",
+            &[],
+            &["Enchantment".to_string()],
+            &["Saga".to_string()],
+        );
+        let chapter = parsed.triggers[0].execute.as_deref().expect("chapter I");
+        let Effect::CreateDelayedTrigger {
+            condition: DelayedTriggerCondition::WheneverEvent { trigger, .. },
+            effect,
+            ..
+        } = chapter.effect.as_ref()
+        else {
+            panic!(
+                "expected the delayed cast trigger, got {:?}",
+                chapter.effect
+            );
+        };
+        assert_eq!(trigger.mode, TriggerMode::SpellCast);
+        assert!(
+            matches!(
+                effect.effect.as_ref(),
+                Effect::Mill {
+                    count: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectManaValue {
+                            scope: ObjectScope::EventSource
+                        }
+                    },
+                    ..
+                }
+            ),
+            "{:?}",
+            effect.effect
+        );
     }
 
     /// CR 202.3: guard — the fixed-parity head must not shadow the RELATIVE

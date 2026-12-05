@@ -26,7 +26,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
-    AbilityDefinition, Effect, TargetFilter, TriggerCondition, TypedFilter,
+    AbilityDefinition, Effect, TargetFilter, TargetRef, TriggerCondition, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
@@ -1053,4 +1053,126 @@ fn light_paws_reads_entrant_mana_value_after_the_card_returns_face_down() {
         .unwrap();
     assert_eq!(runner.state().objects[&defang].zone, Zone::Battlefield);
     assert_light_paws_search_finished(&runner, &result.events, 1);
+}
+
+#[test]
+fn hammerhead_tyrant_uses_the_countered_spells_last_known_mana_value() {
+    // Parse this printed card directly so the test exercises the parser change.
+    const TYRANT_NAME: &str = concat!("Hammerhead ", "Tyrant");
+    const TYRANT: &str = "Flying\nWhenever you cast a spell, return up to one target nonland permanent an opponent controls with mana value less than or equal to that spell's mana value to its owner's hand.";
+    const BALLISTA: &str = "This creature enters with X +1/+1 counters on it.\n{4}: Put a +1/+1 counter on this creature.\nRemove a +1/+1 counter from this creature: It deals 1 damage to any target.";
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let tyrant = scenario
+        .add_creature_from_oracle(P0, TYRANT_NAME, 6, 6, TYRANT)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 4,
+            shards: vec![ManaCostShard::Blue; 2],
+        })
+        .id();
+    let ballista = scenario
+        .add_creature_to_hand_from_oracle(P0, "Walking Ballista", 0, 0, BALLISTA)
+        .as_artifact_creature()
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::X; 2],
+        })
+        .id();
+    let bears = scenario
+        .add_creature(P1, "Grizzly Bears", 2, 2)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Green],
+        })
+        .id();
+    let counterspell = scenario
+        .add_spell_to_hand_from_oracle(P1, "Counterspell", true, "Counter target spell.")
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Blue; 2],
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        [9_820, 9_821]
+            .map(|id| ManaUnit::new(ManaType::Colorless, ObjectId(id), false, vec![]))
+            .to_vec(),
+    );
+    scenario.with_mana_pool(
+        P1,
+        [9_822, 9_823]
+            .map(|id| ManaUnit::new(ManaType::Blue, ObjectId(id), false, vec![]))
+            .to_vec(),
+    );
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&ballista].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: ballista,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseXValue { player: P0, .. }
+    ));
+    runner.act(GameAction::ChooseX { value: 1 }).unwrap();
+
+    // CR 202.3e: each X contributes 1 on the stack, so Bears is eligible.
+    assert_eq!(runner.state().objects[&ballista].effective_mana_value(), 2);
+    let WaitingFor::TriggerTargetSelection {
+        player: P0,
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Tyrant's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let target = TargetRef::Object(bears);
+    assert!(target_slots[selection.current_slot]
+        .legal_targets
+        .contains(&target));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(target),
+        })
+        .unwrap();
+    assert_eq!(runner.state().stack.len(), 2);
+    assert_eq!(runner.state().stack.back().unwrap().source_id, tyrant);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0, .. }
+    ) {
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1, .. }
+    ));
+    runner.cast(counterspell).target_object(ballista).commit();
+    runner.resolve_top();
+
+    let ballista = &runner.state().objects[&ballista];
+    assert_eq!(ballista.zone, Zone::Graveyard);
+    assert_eq!(ballista.effective_mana_value(), 0);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack.back().unwrap().source_id, tyrant);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
+
+    // CR 608.2b + CR 608.2h: the target recheck uses the spell's last known mana value.
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }

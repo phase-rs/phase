@@ -20,15 +20,14 @@ use std::str::FromStr;
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till1, take_until};
-use nom::combinator::{
-    all_consuming, eof, map, map_opt, not, opt, peek, recognize, rest, value, verify,
-};
+use nom::combinator::{all_consuming, eof, map, map_opt, not, opt, peek, recognize, rest, value};
 use nom::multi::separated_list1;
 use nom::sequence::{pair, preceded, terminated};
 use nom::Parser;
 
 use super::oracle_ir::context::{
-    DepartureSubjectNoun, ParseContext, PlayerAntecedents, TriggerConditionObjects,
+    DemonstrativeObjectPin, DepartureSubjectNoun, ParseContext, PlayerAntecedents,
+    TriggerConditionObjects,
 };
 use super::oracle_nom::bridge::nom_on_lower;
 use super::oracle_nom::condition::{
@@ -185,30 +184,6 @@ fn parse_cross_player_life_extremum(input: &str) -> OracleResult<'_, QuantityRef
     ))
     .parse(rest)?;
     Ok((rest, QuantityRef::LifeTotal { player }))
-}
-
-/// CR 202.3 + CR 608.2k: bind a mana-value comparand to the event
-/// object only if the trigger introduced an object of the named type.
-pub(crate) fn parse_trigger_object_mana_value<'a>(
-    input: &'a str,
-    ctx: &ParseContext,
-) -> OracleResult<'a, QuantityRef> {
-    let subject_types = ctx.trigger_mana_value_subject_types();
-    let (rest, _) = preceded(
-        tag("that "),
-        verify(crate::types::text_grammar::parse_type_filter_word, |noun| {
-            subject_types.contains(noun)
-        }),
-    )
-    .parse(input)?;
-    let (rest, _) = opt(alt((tag("'s mana value"), tag("’s mana value")))).parse(rest)?;
-    not(alt((tag("'"), tag("’")))).parse(rest)?;
-    Ok((
-        rest,
-        QuantityRef::ObjectManaValue {
-            scope: ObjectScope::EventSource,
-        },
-    ))
 }
 
 pub(crate) fn parse_departure_subject_noun(input: &str) -> OracleResult<'_, DepartureSubjectNoun> {
@@ -2085,18 +2060,29 @@ fn parse_anaphoric_power_toughness_sum(
     }
 }
 
+/// Bind the mana-value grammar to the trigger's demonstrative pin if the
+/// current instruction has no nearer object antecedent.
+pub(crate) fn parse_event_context_mana_value<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> OracleResult<'a, (QuantityRef, Option<ObjectProperty>)> {
+    let Some(DemonstrativeObjectPin::EventManaValue(subject_types)) = ctx.event_mana_value_pin()
+    else {
+        return Err(super::oracle_nom::error::oracle_err(input));
+    };
+    nom_quantity::parse_event_subject_mana_value(input, subject_types)
+}
+
 /// Parse event-context quantity references from Oracle text fragments.
 /// Returns None for unrecognized patterns (caller falls back to Variable).
 pub(crate) fn parse_event_context_quantity(text: &str) -> Option<QuantityExpr> {
     parse_event_context_quantity_with_context(text, &ParseContext::default())
 }
 
-/// `parse_event_context_quantity` under the caller's player antecedents. The
-/// composite branch and the named-quantity fallbacks each parse under an
-/// antecedent-only clone of `ctx` (`clone_player_antecedents`), so a "that
-/// player" / "they" inside the amount binds the player the caller's scope names
-/// (CR 608.2c) and nothing else of the caller's context reaches the sub-parse;
-/// the clone's diagnostics are dropped with it.
+/// `parse_event_context_quantity` under the caller's player antecedents and
+/// singular event mana-value pin. The composite and named-quantity fallbacks
+/// parse under an antecedent-only clone so relative player pronouns can bind
+/// (CR 608.2c). The clone's diagnostics are dropped with it.
 pub(crate) fn parse_event_context_quantity_with_context(
     text: &str,
     ctx: &ParseContext,
@@ -2264,6 +2250,12 @@ pub(crate) fn parse_event_context_quantity_with_context(
     // resolves against the triggering event's source (Adamant family,
     // Expressive Firedancer conditional rider).
     if let Some(qty) = parse_mana_spent_to_cast_amount(lower) {
+        return Some(QuantityExpr::Ref { qty });
+    }
+
+    if let Ok((_, (qty, Some(_)))) =
+        all_consuming(|i| parse_event_context_mana_value(i, ctx)).parse(lower)
+    {
         return Some(QuantityExpr::Ref { qty });
     }
 
