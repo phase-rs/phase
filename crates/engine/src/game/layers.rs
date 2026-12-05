@@ -10744,7 +10744,8 @@ fn order_with_dependencies(
     // CR 613.8c: This fixed graph serves buckets without a referenced-provider grant;
     // its predicate is state-blind, so computing it once equals re-evaluating after each
     // application. Buckets with a live provider read use the one-at-a-time selector below.
-    // CR 613.7a: an effect's modifications apply contiguously in written order.
+    // Each effect's modifications are emitted together, in written order (an engine
+    // convention; CR 613.7a gives a static ability's effects one shared timestamp).
     dependency_application_order(dependencies, in_degree)
         .into_iter()
         .flat_map(|node| members[node].iter().map(|&entry| sorted[entry].clone()))
@@ -10756,7 +10757,7 @@ fn order_with_dependencies(
 /// timestamp order. Equal-timestamp same-source effects (a single static
 /// ability's modifications all share one timestamp) get a deterministic
 /// written-order tiebreak via `mod_index`, the index of the modification within
-/// the source's `modifications` Vec, i.e. Oracle written order (CR 613.7).
+/// the source's `modifications` Vec, i.e. Oracle written order (an engine convention).
 fn sorted_for_dependency_ordering<'a>(
     effects: &[&'a ActiveContinuousEffect],
 ) -> Vec<&'a ActiveContinuousEffect> {
@@ -10824,7 +10825,8 @@ fn needs_creature_type_grant_selection(effects: &[&ActiveContinuousEffect]) -> b
 }
 
 /// The generator identity `depends_on` uses to keep one ability's own
-/// modifications out of the dependency relation (CR 613.7a).
+/// modifications out of the dependency relation, which CR 613.8a defines
+/// between distinct effects.
 fn continuous_effect_identity(
     effect: &ActiveContinuousEffect,
 ) -> (ObjectId, Option<usize>, Option<u64>) {
