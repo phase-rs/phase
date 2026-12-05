@@ -1014,7 +1014,7 @@ export interface PhaseStop {
 }
 
 /** Standing engine preference for ordinary priority recommendations. */
-export type PriorityPassingMode = "Standard" | "SkipLowUseWindows" | "FullControl";
+export type PriorityPassingMode = "Standard" | "SkipLowUseWindows" | "AutoPass" | "FullControl";
 
 /** CR 117.3d: which priority representatives a Resolve All request binds.
  *  `Own` is the player-facing button — it pre-commits only the requester and so
@@ -4793,6 +4793,15 @@ export interface DecisionBinding {
   authorized_actor: PlayerId;
 }
 
+/** CR 117.4: what consecutive passes would do. Mirrors
+ *  `engine::game::derived_views::PassDestination`. `Unknown`: passing is legal
+ *  but a choice or cleanup settlement can intervene. */
+export type PassDestination =
+  | { type: "Resolve" }
+  | { type: "Step"; data: Phase }
+  | { type: "NextTurn" }
+  | { type: "Unknown" };
+
 /** One engine-published shared reading; clients never reconstruct membership. */
 export interface SharedLifeView {
   current: number;
@@ -4814,6 +4823,11 @@ export interface TurnView {
 }
 
 export interface DerivedViews {
+  /** Where the viewer's next pass leads. `null` is the engine withholding it
+   *  (an explicit null on the wire); absent means a writer that predates it. */
+  pass_destination?: PassDestination | null;
+  /** The engine's own pass, as the exact interaction submission. */
+  pass_submission?: InteractionSubmission;
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;
   /** Chooser-private printed creature types, ranked by deck frequency. */
   named_choice_suggestions?: string[];
@@ -5370,6 +5384,8 @@ export interface GameState {
   auto_pass?: Record<number, AutoPassMode>;
   phase_stops?: Record<number, PhaseStop[]>;
   priority_passing_modes?: Record<number, PriorityPassingMode>;
+  /** Viewer-private interruption of standing AutoPass, retained across reconnects. */
+  priority_passing_interrupted?: PlayerId[];
   /** CR 117.3d: the viewer's standing priority-yield preferences. */
   priority_yields?: PriorityYield[];
   /** CR 603.5: the viewer's stored "don't ask again" auto-choices for optional ("may") triggers. */
