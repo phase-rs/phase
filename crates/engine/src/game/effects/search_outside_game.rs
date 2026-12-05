@@ -218,6 +218,7 @@ pub(crate) fn put_face_up_exile_into(
         // Search-from-outside brings cards in face up.
         face_down_profile: None,
         with_entry_effect: None,
+        host_restriction: None,
         library_placement: None,
         library_shuffle: LibraryShuffleMode::PerObject,
         enter_attached_to: None,

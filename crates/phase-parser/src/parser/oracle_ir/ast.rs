@@ -702,6 +702,11 @@ pub(crate) enum ContinuationAst {
     /// CR 708.2a + CR 205.1a: "They're N/M [types] [subtypes] creatures." after a
     /// put-face-down clause — refines the preceding face-down move's profile.
     FaceDownProfileSpec { profile: FaceDownProfile },
+    /// CR 303.4f + CR 109.2: "Only <permanents> can be enchanted this way." after a
+    /// put-onto-the-battlefield `ChangeZoneAll` (Retether) — narrows the hosts an Aura
+    /// that move puts onto the battlefield may be attached to. Patched onto the
+    /// preceding `ChangeZoneAll.host_restriction`.
+    ChangeZoneHostRestriction { filter: TargetFilter },
     /// CR 508.4 / CR 614.1: "It/The token enters tapped and attacking [that player]"
     /// Absorbs into preceding CopyTokenOf, Token, or ChangeZone by setting
     /// enters_attacking and tapped/enter_tapped flags.
