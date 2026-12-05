@@ -1103,8 +1103,8 @@ fn parse_theyre_pt_and_types(input: &str) -> Option<(&str, Vec<ContinuousModific
 /// for color) vs per-color `AddColor`; `replace_types` selects whether an exact
 /// creature subtype replaces the copied creature types (via `RemoveAllSubtypes`)
 /// or is merely added. The descriptor must name a card type to change it.
-/// Color is applied at layer 5
-/// (CR 613.1e); type/subtype changes at layer 4 (CR 613.1d). A `N/M` token
+/// Under CR 613.2a and CR 707.9b, these exceptions modify the token’s
+/// copiable values as part of the copy effect. A `N/M` token
 /// inside the list (Absorbing Man: "a legendary 4/4 Human Villain creature in
 /// addition to his other types") is a CR 707.9b power/toughness override, not
 /// a type word — classified before the type/subtype arms below so it never
@@ -1233,7 +1233,7 @@ fn append_color_and_type_modifications(
         mods.push(ContinuousModification::SetCardTypes { core_types });
     }
     if replace_types && has_exact_creature_subtype {
-        // CR 707.9b + CR 707.9d + CR 205.3d: the specified creature subtypes
+        // CR 205.1a + CR 205.3d + CR 707.9b: the specified creature subtypes
         // replace the copied creature subtypes. Subtype replacement preserves
         // the card types supplied by the source and any explicit type overrides.
         mods.push(ContinuousModification::RemoveAllSubtypes {

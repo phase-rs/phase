@@ -4256,9 +4256,9 @@ pub(crate) fn parse_for_each_object_filter_clause_with_context(
             scope: CountScope::Controller,
             ..
         } => {
-            // CR 108.2b + CR 608.2c: Grist copies each creature card in its
-            // controller's graveyard. Keep the existing zone and holder
-            // predicates together, and require a card for every copy source.
+            // CR 108.2b + CR 608.2c: Use the controller's graveyard population
+            // as the copy sources. Keep its zone, holder, and qualifier predicates,
+            // and require each source object to be represented by a card.
             let population = nom_quantity::population_count_filter(&qty)?;
             let represented =
                 TypedFilter::default().properties(vec![FilterProp::RepresentedByCard]);
