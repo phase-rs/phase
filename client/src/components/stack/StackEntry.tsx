@@ -28,7 +28,7 @@ import { triggerArrival } from "./triggerArrival.ts";
 import {
   STACK_ABILITY_RAIL_WIDTH_PX, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
   stackNameTagMaxWidthPx, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagTopPx,
-  stackNameTitleFontPx, stackTargetsChipHeightPx,
+  stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx,
 } from "./stackLayout.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
@@ -337,7 +337,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
                 style={{
                   height: stackTargetsChipHeightPx(cardSize.height),
                   lineHeight: `${stackTargetsChipHeightPx(cardSize.height)}px`,
-                  fontSize: Math.max(10, stackNameTagFontPx(cardSize.height) - 1),
+                  fontSize: stackChipFontPx(cardSize.height),
                   paddingInline: stackNameTagPadXPx(cardSize.height),
                 }}
               >
@@ -375,6 +375,16 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         )}
       </PopoverMenu>
   );
+  // On a spell the paid, storm and revealed chips match the targets chip, so they grow with the card.
+  const spellChipStyle = isSpell
+    ? {
+        fontSize: stackChipFontPx(cardSize.height),
+        height: stackTargetsChipHeightPx(cardSize.height),
+        lineHeight: `${stackTargetsChipHeightPx(cardSize.height)}px`,
+        paddingBlock: 0,
+        paddingInline: stackNameTagPadXPx(cardSize.height),
+      }
+    : undefined;
   const metadata = (stormCopyCount !== undefined || revealedLabel !== undefined || (!isSpell && targetLabels.length > 0) || paidLabels.length > 0 || contextLabels.length > 0) && (
     <div
       className={`${isSpell ? "" : "mt-1 "}flex flex-wrap items-start gap-1`}
@@ -382,6 +392,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       {stormCopyCount !== undefined && (
         <span
           className="max-w-full rounded bg-violet-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-violet-100 shadow"
+          style={spellChipStyle}
           title={t("storm.copies", { count: stormCopyCount })}
         >
           {t("storm.copies", { count: stormCopyCount })}
@@ -391,6 +402,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         <span
           data-testid="stack-revealed-cards"
           className="max-w-full truncate rounded bg-emerald-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-emerald-100 shadow"
+          style={spellChipStyle}
           title={revealedLabel}
         >
           {revealedLabel}
@@ -408,7 +420,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       {paidLabels.slice(0, 2).map((label) => (
         <span
           key={`paid-${label}`}
+          data-testid="stack-paid-chip"
           className="max-w-full rounded bg-amber-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-amber-100 shadow"
+          style={spellChipStyle}
           title={label}
         >
           {label}
@@ -580,18 +594,22 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
 
       {/* Badge: ×N coalesce count for engine-grouped mass triggers. */}
       {groupCount > 1 && (
-        <span className="pointer-events-none absolute -left-1.5 -top-2 z-30 rounded-full bg-purple-600 px-2 py-0.5 text-[10px] font-bold leading-none text-white shadow-md">
+        <span
+          data-testid="stack-group-count"
+          className="pointer-events-none absolute -left-1.5 -top-2 z-30 rounded-full bg-purple-600 px-2 py-0.5 text-[10px] font-bold leading-none text-white shadow-md"
+          style={{ fontSize: stackChipFontPx(cardSize.height) }}
+        >
           ×{groupCount}
         </span>
       )}
 
       {/* Badge: "Casting..." for pending spells, "Next" for top of stack */}
       {isPending ? (
-        <span className="absolute -right-1 -top-2 animate-pulse rounded-full bg-cyan-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md">
+        <span className="absolute -right-1 -top-2 animate-pulse rounded-full bg-cyan-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md" style={{ fontSize: stackChipFontPx(cardSize.height) }}>
           {t("stack.casting")}
         </span>
       ) : isTop && (
-        <span className="absolute -right-1 -top-2 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md">
+        <span data-testid="stack-next-badge" className="absolute -right-1 -top-2 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md" style={{ fontSize: stackChipFontPx(cardSize.height) }}>
           {t("stack.next")}
         </span>
       )}

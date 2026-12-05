@@ -182,8 +182,8 @@ it.each(cases)("fits the shared rectangle: $dock $scale× $width log=$log safe=$
       // The parent-produced fan exposes the visible name pill (18px up to the
       // desktop scale-1 card, growing with the card above that) and its 44px-or-larger transparent
       // hit box, and a covered spell gets no more than that.
-      // Name text: 3.6% of the card's height, 11px to 15px.
-      const fontPx = Math.min(15, Math.max(11, Math.round(height * 0.036)));
+      // Name text: 3.6% of the card's height, 11px to 17px.
+      const fontPx = Math.min(17, Math.max(11, Math.round(height * 0.036)));
       const pillHeight = Math.max(18, Math.round(1.6 * fontPx));
       const hitHeight = Math.max(44, pillHeight);
       // The pill starts below the title text and below the printed title bar (about 12% of the card's height).

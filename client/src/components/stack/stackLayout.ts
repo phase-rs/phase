@@ -10,7 +10,7 @@ export const STACK_NAME_TAG_MIN_HEIGHT_PX = 18;
 export const STACK_NAME_TAG_MIN_FONT_PX = 11;
 const NAME_TAG_FONT_RATIO = 0.036;
 // Past this the pill stops growing, so it never outweighs the card at large stack scales.
-export const STACK_NAME_TAG_MAX_FONT_PX = 15;
+export const STACK_NAME_TAG_MAX_FONT_PX = 17;
 const NAME_TAG_HEIGHT_RATIO = 1.6;
 const NAME_TAG_PAD_X_RATIO = 7 / 18;
 const NAME_TAG_MAX_WIDTH_BASE_PX = 80;
@@ -53,7 +53,7 @@ export function stackNameTagPillHeightPx(cardHeight: number): number {
   return Math.max(STACK_NAME_TAG_MIN_HEIGHT_PX, Math.round(stackNameTagFontPx(cardHeight) * NAME_TAG_HEIGHT_RATIO));
 }
 
-/** Bold label size: proportional to the card like the printed title, 11px to 15px. */
+/** Bold label size: proportional to the card like the printed title, 11px to 17px. */
 export function stackNameTagFontPx(cardHeight: number): number {
   return Math.min(
     STACK_NAME_TAG_MAX_FONT_PX,
@@ -70,6 +70,12 @@ export function stackNameTagMaxWidthPx(cardHeight: number): number {
   return Math.round(
     (NAME_TAG_MAX_WIDTH_BASE_PX * stackNameTagPillHeightPx(cardHeight)) / STACK_NAME_TAG_MIN_HEIGHT_PX,
   );
+}
+
+/** Text of the smaller chips and corner badges on a card (targets, paid, Next, xN): one size
+ *  below the name, never below the 10px they have always had, so they grow with the card too. */
+export function stackChipFontPx(cardHeight: number): number {
+  return Math.max(10, stackNameTagFontPx(cardHeight) - 1);
 }
 
 /** The spell's targets chip: a little shorter than the name pill above it, never below 18px. */

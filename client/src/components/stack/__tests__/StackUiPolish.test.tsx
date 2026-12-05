@@ -6,7 +6,7 @@ import { StackDisplay } from "../StackDisplay.tsx";
 import { StackEntry } from "../StackEntry.tsx";
 import {
   followsAbilityRow, stackFanStepPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
-  stackNameTagTopPx, stackNameTitleFontPx, abilityOverlapHitTopPx, stackTargetsChipHeightPx,
+  stackNameTagTopPx, stackNameTitleFontPx, abilityOverlapHitTopPx, stackTargetsChipHeightPx, stackChipFontPx,
 } from "../stackLayout.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -255,6 +255,19 @@ describe("stack X chip", () => {
     render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 160, height: 224 }} details={rowDetails} />);
     expect(screen.getByTestId("stack-x-badge")).toHaveTextContent("X=4 \u00B7 8 mana");
     expect(screen.getByTestId("stack-spell-details")).not.toHaveTextContent("mana");
+  });
+  it("grows the paid chip, the Next badge and the xN badge with the card, from their 10px floor", () => {
+    const paid = { ...details, paid: [{ type: "ManaSpent", data: { amount: 1 } }] } as StackEntryDisplay;
+    for (const [size, font] of [[cardSize, 10], [{ width: 480, height: 670 }, 16]] as const) {
+      cleanup();
+      setGameStoreForTest({ gameMode: "ai", gameState: gameStateFactory.withStack(entry).build() });
+      render(<StackEntry entry={entry} index={0} isTop groupCount={2} cardSize={size} details={paid} />);
+      expect(stackChipFontPx(size.height)).toBe(font);
+      for (const id of ["stack-paid-chip", "stack-next-badge", "stack-group-count", "stack-targets-chip"]) {
+        expect(screen.getByTestId(id).style.fontSize).toBe(`${font}px`);
+      }
+      expect(screen.getByTestId("stack-paid-chip").style.height).toBe(`${stackTargetsChipHeightPx(size.height)}px`);
+    }
   });
   it("keeps the mana-spent chip for a spell with no X", () => {
     mountEntry({ ...details, paid: [{ type: "ManaSpent", data: { amount: 3 } }] } as StackEntryDisplay);
@@ -548,16 +561,16 @@ describe("stack count and fan", () => {
     const pill = within(tag).getByTestId("stack-controller-name-pill");
     const cardHeight = [covered, ...covered.querySelectorAll<HTMLElement>("[style]")]
       .map((element) => Number.parseFloat(element.style.height)).find((height) => height > 100) ?? Number.NaN;
-    // A flat pill, not a 44px disc: 1.6 times its text (3.6% of the card, 11px to 15px), never below 18px.
-    const fontPx = Math.min(15, Math.max(11, Math.round(cardHeight * 0.036)));
+    // A flat pill, not a 44px disc: 1.6 times its text (3.6% of the card, 11px to 17px), never below 18px.
+    const fontPx = Math.min(17, Math.max(11, Math.round(cardHeight * 0.036)));
     const pillHeight = Number.parseFloat(pill.style.height);
     expect(pillHeight).toBe(Math.max(18, Math.round(1.6 * fontPx)));
     expect(pillHeight).toBeGreaterThanOrEqual(18);
     expect(pill).toHaveClass("rounded-full", "truncate");
-    // Readable text: at least 11px, 3.6% of the card's height as it grows, at most 15px.
+    // Readable text: at least 11px, 3.6% of the card's height as it grows, at most 17px.
     expect(Number.parseFloat(pill.style.fontSize)).toBeGreaterThanOrEqual(11);
     expect(Number.parseFloat(pill.style.fontSize)).toBe(fontPx);
-    expect(Number.parseFloat(pill.style.fontSize)).toBeLessThanOrEqual(15);
+    expect(Number.parseFloat(pill.style.fontSize)).toBeLessThanOrEqual(17);
     expect(Number.parseFloat(pill.style.minWidth)).toBe(pillHeight);
     expect(Number.parseFloat(pill.style.paddingInline)).toBeGreaterThanOrEqual(7);
     expect(tag.className).not.toMatch(/rounded|bg-(?!transparent)/);
@@ -591,15 +604,15 @@ describe("stack count and fan", () => {
   });
 
   it("draws the no-art card title at the size it is given, one pixel above the player name", () => {
-    // A 500px-tall card: name 15px (the cap), title 16px, so the title is not the tile's default 12px.
+    // A 500px-tall card: name 17px (the cap), title 18px, so the title is not the tile's default 12px.
     imageState.src = null;
     const tall = { width: 360, height: 500 };
     setGameStoreForTest({ gameMode: "ai", gameState: gameStateFactory.withStack(entry).build() });
     render(<StackEntry entry={entry} index={0} isTop cardSize={tall} details={details} />);
     const title = screen.getByRole("img", { name: "Fireball" });
     const pill = screen.getByTestId("stack-controller-name-pill");
-    expect(stackNameTitleFontPx(500)).toBe(16);
-    expect(title.style.fontSize).toBe("16px");
+    expect(stackNameTitleFontPx(500)).toBe(18);
+    expect(title.style.fontSize).toBe("18px");
     expect(Number.parseFloat(title.style.fontSize)).toBe(Number.parseFloat(pill.style.fontSize) + 1);
   });
 
