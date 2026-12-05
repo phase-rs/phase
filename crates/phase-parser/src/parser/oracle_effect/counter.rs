@@ -462,8 +462,10 @@ fn resolve_counter_placement_target<'a>(
     // above), and tracked-set populations (a zone-crossing set keeps its
     // tracked identity) all keep their existing routes: only a non-tracked-set
     // broadcast population rebinds. "Them" is the set of objects that clause
-    // affected, fixed when its effect began (CR 611.2c), so the recipient is
-    // the chain's recorded set (`TrackedSet(0)`, the sentinel the bare "they"
+    // affected. For a P/T change or continuous grant, CR 611.2c fixes that set
+    // when the effect begins; for a mass tap or untap, the resolver records the
+    // selected population (CR 608.2c + CR 701.26a/b). The recipient is the
+    // chain's recorded set (`TrackedSet(0)`, the sentinel the bare "they"
     // route in `subject.rs` emits), never the clause's filter searched again.
     // `chain_nearest_mass_population` admits only the producers whose
     // resolution records that whole set (see
