@@ -17712,11 +17712,11 @@ fn trial_capped_resolution_cast(
     })
 }
 
-/// CR 601.2f + CR 601.2h: a target-independent floor bounds a generic-only
-/// obligation even if every reduction applies. Only use that bound when all
-/// possible mana additions are generic and there is no alternate payment
-/// method that can bypass the ordinary mana probe.
-fn resolution_trial_mana_floor_is_unpayable(
+/// CR 601.2f + CR 601.2h: bound the generic obligation by assuming every
+/// target-dependent reduction applies and omitting all target-dependent
+/// increases. The bound requires generic-only increases and ordinary mana
+/// payment.
+fn resolution_trial_mana_lower_bound_is_unpayable(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
@@ -17728,7 +17728,7 @@ fn resolution_trial_mana_floor_is_unpayable(
         pending.object_id,
         Some(pending.casting_variant),
     );
-    let Some(floor) = collect_cost_floors(&view, None, false).into_iter().max() else {
+    let Some(base_cost) = &pending.base_cost else {
         return false;
     };
     let generic_only = |cost: &ManaCost| match cost {
@@ -17744,7 +17744,7 @@ fn resolution_trial_mana_floor_is_unpayable(
         || !pending.additional_cost_queue.is_empty()
         || pending.additional_cost_payment_mode.is_some()
         || pending.deferred_target_selection
-        || !pending.base_cost.as_ref().is_some_and(generic_only)
+        || !generic_only(base_cost)
         || !pending.declared_mana_additions.iter().all(generic_only)
         || !object.strive_cost.as_ref().is_none_or(generic_only)
         || required_resolution_cost_passes(object.additional_cost.as_ref(), |cost| {
@@ -17763,30 +17763,41 @@ fn resolution_trial_mana_floor_is_unpayable(
         return false;
     }
 
-    let modifiers = CollectedCostModifiers::collect_on_view(
+    let ctx = CostFinalizeContext::from_pending(pending);
+    let mut modifiers = CollectedCostModifiers::collect_on_view(
         &view,
         None,
         pending.casting_permission_index,
-        &CostFinalizeContext::from_pending(pending),
+        &ctx,
     );
+    let target_dependent = collect_target_dependent_cost_modifiers(&view, SpellCostTargets::Any);
     if modifiers
         .non_floor
-        .into_iter()
-        .chain(collect_target_dependent_cost_modifiers(
-            &view,
-            SpellCostTargets::Any,
-        ))
+        .iter()
+        .chain(&target_dependent)
         .any(|modifier| modifier.is_raise && !generic_only(&modifier.amount))
     {
         return false;
     }
 
-    !can_feasibly_pay_mana_cost(
-        state,
-        player,
-        Some(pending.object_id),
-        &ManaCost::generic(floor),
-    )
+    // CR 601.2f: With a generic-only total, reductions can only remove
+    // generic mana and commute. Apply the possible target discounts alongside
+    // the guaranteed modifiers, then apply the target-independent floors.
+    modifiers.non_floor.extend(
+        target_dependent
+            .into_iter()
+            .filter(|modifier| !modifier.is_raise),
+    );
+    let mut lower_bound = pending
+        .declared_mana_additions
+        .iter()
+        .fold(base_cost.clone(), |cost, addition| {
+            super::restrictions::add_mana_cost(&cost, addition)
+        });
+    apply_non_floor_cost_modifiers_using(&mut lower_bound, &modifiers, ctx.election());
+    apply_cost_floors(&mut lower_bound, &collect_cost_floors(&view, None, false));
+
+    !can_feasibly_pay_mana_cost(state, player, Some(pending.object_id), &lower_bound)
 }
 
 /// CR 700.2a + CR 601.2c + CR 601.2f: the required cost must be payable under a legal
@@ -17857,15 +17868,16 @@ fn trial_resolution_required_cost(
                         },
                     )
                 } else {
-                    resolution_trial_mana_floor_is_unpayable(state, player, pending_cast)
+                    resolution_trial_mana_lower_bound_is_unpayable(state, player, pending_cast)
                 };
             if unpayable {
                 return false;
             }
             // CR 601.2c + CR 601.2f: a singleton can already satisfy an
             // “if it targets X” reduction, and per-target increases favor
-            // smaller announcements. On exhaustion keep the offer, as the
-            // uncapped resolution path does, and let casting validate payment.
+            // smaller announcements. If the best-case bound allows the search
+            // and it exhausts the budget, keep the offer and let casting validate
+            // payment.
             super::ability_utils::any_legal_target_assignment_by_cardinality(
                 state,
                 &pending_cast.ability,

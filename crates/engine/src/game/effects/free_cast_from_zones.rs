@@ -640,11 +640,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn dragonstorm_rejects_unpayable_scapegoat_without_visiting_target_assignments() {
-        use crate::game::casting::{
-            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
-        };
+    fn dragonstorm_scapegoat_scenario(
+        red_mana: usize,
+    ) -> (
+        crate::game::scenario::GameScenario,
+        ObjectId,
+        ObjectId,
+        ObjectId,
+        ObjectId,
+    ) {
         use crate::game::scenario::{GameScenario, P0};
         use crate::types::mana::{ManaType, ManaUnit};
         use crate::types::phase::Phase;
@@ -653,27 +657,21 @@ mod tests {
         scenario.at_phase(Phase::PreCombatMain);
         scenario.with_mana_pool(
             P0,
-            (0..5)
+            (0..red_mana)
                 .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
                 .collect(),
         );
-        for index in 0..19 {
+        let sacrifice = scenario.add_creature(P0, "Warrior 0", 1, 1).id();
+        for index in 1..19 {
             scenario.add_creature(P0, &format!("Warrior {index}"), 1, 1);
         }
-        scenario.add_creature_from_oracle(
+        let target = scenario.add_creature_from_oracle(
             P0,
             "Killian, Ink Duelist",
             2,
             2,
             "Lifelink\nMenace (This creature can't be blocked except by two or more creatures.)\nSpells you cast that target a creature cost {2} less to cast.",
-        );
-        let trinisphere = scenario
-            .add_artifact_from_oracle(
-                P0,
-                "Trinisphere",
-                "As long as this artifact is untapped, each spell that would cost less than three mana to cast costs three mana to cast. (Additional mana in the cost may be paid with any color of mana or colorless mana. For example, a spell that would cost {1}{B} to cast costs {2}{B} to cast instead.)",
-            )
-            .id();
+        ).id();
         let hit = scenario
             .add_spell_to_library_top(P0, "Scapegoat", true)
             .with_mana_cost(ManaCost::Cost {
@@ -698,6 +696,24 @@ mod tests {
             })
             .id();
 
+        (scenario, storm, hit, target, sacrifice)
+    }
+
+    #[test]
+    fn dragonstorm_rejects_unpayable_scapegoat_without_visiting_target_assignments() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::P0;
+
+        let (mut scenario, storm, hit, _, _) = dragonstorm_scapegoat_scenario(5);
+        let trinisphere = scenario
+            .add_artifact_from_oracle(
+                P0,
+                "Trinisphere",
+                "As long as this artifact is untapped, each spell that would cost less than three mana to cast costs three mana to cast. (Additional mana in the cost may be paid with any color of mana or colorless mana. For example, a spell that would cost {1}{B} to cast costs {2}{B} to cast instead.)",
+            )
+            .id();
         let mut runner = scenario.build();
         runner.cast(storm).commit();
         reset_resolution_cast_projection_measurements();
@@ -712,6 +728,84 @@ mod tests {
         let measurements = resolution_cast_projection_measurements();
         assert!(measurements.trial_casts > 0, "{measurements:?}");
         assert_eq!(measurements.trial_target_assignments, 0, "{measurements:?}");
+    }
+
+    #[test]
+    fn dragonstorm_bounds_scapegoat_cost_after_sphere_taxes_and_killian_discount() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::{P0, P1};
+        use crate::types::ability::TargetRef;
+        use crate::types::actions::GameAction;
+
+        for remaining_mana in [0, 1] {
+            let (mut scenario, storm, hit, target, sacrifice) =
+                dragonstorm_scapegoat_scenario(8 + remaining_mana);
+            for _ in 0..3 {
+                scenario.add_artifact_from_oracle(
+                    P1,
+                    "Sphere of Resistance",
+                    "Spells cost {1} more to cast.",
+                );
+            }
+
+            let mut runner = scenario.build();
+            runner.cast(storm).commit();
+            reset_resolution_cast_projection_measurements();
+            runner.advance_until_stack_empty();
+
+            assert_eq!(runner.state().objects[&storm].zone, Zone::Battlefield);
+            assert_eq!(runner.state().players[0].mana_pool.total(), remaining_mana);
+            let measurements = resolution_cast_projection_measurements();
+            assert!(measurements.trial_casts > 0, "{measurements:?}");
+            if remaining_mana == 0 {
+                assert_eq!(runner.state().objects[&hit].zone, Zone::Hand);
+                assert!(matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { .. }
+                ));
+                assert_eq!(measurements.trial_target_assignments, 0, "{measurements:?}");
+                continue;
+            }
+
+            assert_eq!(runner.state().objects[&hit].zone, Zone::Exile);
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: true })
+                .expect("accept the Dragonstorm offer");
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::SelectTargets {
+                    targets: vec![TargetRef::Object(target)],
+                })
+                .expect("target Killian with Scapegoat");
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::PayCost { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::SelectCards {
+                    cards: vec![sacrifice],
+                })
+                .expect("sacrifice another creature");
+            if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pay the remaining generic mana from the pool");
+            }
+            assert_eq!(runner.state().objects[&sacrifice].zone, Zone::Graveyard);
+            assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+            assert!(runner.state().players[0].mana_pool.is_empty());
+            runner.advance_until_stack_empty();
+            assert_eq!(runner.state().objects[&target].zone, Zone::Hand);
+        }
     }
 
     fn add_targeted_aura_card(state: &mut GameState, zone: Zone) -> ObjectId {
