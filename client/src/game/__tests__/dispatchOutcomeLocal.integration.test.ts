@@ -208,25 +208,37 @@ describe("a typed pass whose pair was unreadable", () => {
 
 describe("a typed pass whose board was accepted only as part of a later receipt's", () => {
   /**
-   * The pass is held at its presentation, after the engine applied it and after the dispatch registered
-   * its publication watcher; a later preference is applied and published first, so the batch commit's
-   * own acceptance callback (not the already-delivered branch) settles the earlier dispatch.
+   * The pass is held after the engine applied it, a later preference is applied, and recovery publishes
+   * the later receipt's board while it waits. Where it waits decides which store branch settles it:
+   * `adapter-return` holds `mutateLocal`'s return, so the publication happens before the dispatch registers
+   * its watcher (the already-delivered branch); `after-registration` holds the first await after the watcher
+   * is registered (a pass has nothing to animate), so the batch commit's own acceptance callback settles it.
    */
-  async function publishLaterReceiptOnly(gameId: string) {
+  async function publishLaterReceiptOnly(gameId: string, pausePoint: "adapter-return" | "after-registration") {
     await seed(gameId);
     const binding = getLocalGameBinding()!;
-    const reached = defer<void>();
-    const release = defer<void>();
-    // The first await after the dispatch registered its publication watcher (a pass has nothing to animate).
-    const capture = gameStoreModule.captureLocalMutation;
-    vi.spyOn(gameStoreModule, "captureLocalMutation").mockImplementationOnce(async (...args) => {
-      reached.resolve();
-      await release.promise;
-      return capture(...args);
-    });
+    let reached: Promise<void>;
+    let release: () => void;
+    if (pausePoint === "adapter-return") {
+      const held = holdMutation();
+      reached = held.reached.promise;
+      release = held.release.resolve;
+    } else {
+      const hold = defer<void>();
+      const at = defer<void>();
+      const capture = gameStoreModule.captureLocalMutation;
+      vi.spyOn(gameStoreModule, "captureLocalMutation").mockImplementationOnce(async (...args) => {
+        at.resolve();
+        await hold.promise;
+        return capture(...args);
+      });
+      reached = at.promise;
+      release = hold.resolve;
+    }
     const pending = dispatchActionWithOutcome(pass, 0);
-    await Promise.race([reached.promise, pending.then(() => { throw new Error("The pass finished without pausing"); })]);
-    expect(binding.publicationAcceptors.size).toBe(1);
+    await Promise.race([reached, pending.then(() => { throw new Error("The pass finished without pausing"); })]);
+    // Which branch the later publication will meet: no acceptor before the watcher, one after it.
+    expect(binding.publicationAcceptors.size).toBe(pausePoint === "adapter-return" ? 0 : 1);
     const later = await submitLocalMutation(binding, {
       kind: "action", actor: 0, action: { type: "SetPhaseStops", data: { stops: [{ phase: "End", scope: "AllTurns" }] } },
     });
@@ -237,11 +249,14 @@ describe("a typed pass whose board was accepted only as part of a later receipt'
     return { pending, release };
   }
 
-  it("resolves the earlier dispatch as superseded, not applied", async () => {
-    const { pending, release } = await publishLaterReceiptOnly("outcome-local-batched");
-    release.resolve();
-    await expect(pending).resolves.toEqual({ status: "superseded", cause: "stale-commit" });
-  });
+  it.each(["adapter-return", "after-registration"] as const)(
+    "resolves the earlier dispatch as superseded, not applied (paused at %s)",
+    async (pausePoint) => {
+      const { pending, release } = await publishLaterReceiptOnly(`outcome-local-batched-${pausePoint}`, pausePoint);
+      release();
+      await expect(pending).resolves.toEqual({ status: "superseded", cause: "stale-commit" });
+    },
+  );
 });
 
 it("reports applied for a typed pass when a subscriber clears the generation synchronously on the new board", async () => {
