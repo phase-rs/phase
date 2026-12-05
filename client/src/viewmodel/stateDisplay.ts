@@ -362,9 +362,11 @@ export function stateDisplayFor({
   const bindingsAuthoritative = publishedActors.length > 0;
   // CR 723.5: a named seat's decision is someone else's to submit only when the
   // engine published ONE authorized submitter for it. A team window (CR 805.5a)
-  // authorizes every teammate, so it publishes none and the named seat stays the
-  // actor, even during a controlled turn: the turn-control latch says who
-  // controls the turn, not who owes the pending decision.
+  // authorizes every teammate, so with several submitters it publishes none and
+  // the named seat stays the actor; when one player controls the whole team,
+  // every member maps to that controller and the engine publishes it as the
+  // unique submitter. The turn-control latch says who controls the turn, not
+  // who owes the pending decision, so only the published submitter counts.
   const submissionIsControlled = gameState?.derived?.unique_authorized_submitter != null;
   let actors = semanticActors;
   if (
