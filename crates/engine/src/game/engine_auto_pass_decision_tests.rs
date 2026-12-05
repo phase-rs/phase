@@ -5635,10 +5635,13 @@ fn a_real_cast_does_not_interrupt_opposing_auto_pass_seats_at_three_seats() {
         state.priority_pass_count = 0;
     }
     idle_turn::opt_in(runner.state_mut(), [0, 2]);
-    assert_eq!(
-        runner.state().priority_passing_mode(P1),
-        PriorityPassingMode::Standard
-    );
+    for (seat, mode) in [
+        (P0, PriorityPassingMode::AutoPass),
+        (P1, PriorityPassingMode::Standard),
+        (P2, PriorityPassingMode::AutoPass),
+    ] {
+        assert_eq!(runner.state().priority_passing_mode(seat), mode);
+    }
     let at = |runner: &crate::game::scenario::GameRunner, seat: PlayerId| {
         matches!(
             runner.state().waiting_for,
