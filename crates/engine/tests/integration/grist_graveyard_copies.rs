@@ -15,7 +15,7 @@ use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::ManaColor;
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -283,4 +283,83 @@ fn grist_copy_does_not_inherit_changeling() {
 #[test]
 fn grist_copy_does_not_inherit_devoid() {
     assert_grist_copy_drops_cda_keyword("Snapping Voidcraw", Keyword::Devoid);
+}
+
+/// CR 707.9d + CR 702.73a: Changing card types alone leaves Changeling on
+/// the copy. CR 205.3d prevents the resulting noncreature from having creature subtypes.
+#[test]
+fn myrkul_copy_retains_changeling() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let myrkul = scenario.add_real_card(P0, "Myrkul, Lord of Bones", Zone::Battlefield, cards());
+    let donor = scenario.add_real_card(P0, "Universal Automaton", Zone::Battlefield, cards());
+    let spell = scenario.add_real_card(P0, "Doom Blade", Zone::Hand, cards());
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = cards().creature_type_vocabulary().to_vec();
+    assert!(runner.state().objects[&donor].has_keyword(&Keyword::Changeling));
+
+    runner.cast(spell).target_object(donor).commit();
+
+    let mut accepted_exile = false;
+    for _ in 0..8 {
+        if runner.state().stack.is_empty()
+            && runner.state().waiting_for == (WaitingFor::Priority { player: P0 })
+        {
+            break;
+        }
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { player: P0 | P1 } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice {
+                player: P0,
+                source_id,
+                ..
+            } if *source_id == myrkul && !accepted_exile => {
+                assert_eq!(
+                    runner.state().objects[&donor].zone,
+                    Zone::Graveyard,
+                    "Doom Blade must have destroyed Universal Automaton",
+                );
+                accepted_exile = true;
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            other => panic!("unexpected prompt resolving Doom Blade and Myrkul: {other:?}"),
+        };
+        runner.act(action).expect("advance Doom Blade and Myrkul");
+    }
+
+    assert!(
+        accepted_exile,
+        "Myrkul must offer to exile Universal Automaton"
+    );
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+    );
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&donor].zone, Zone::Exile);
+
+    let tokens: Vec<_> = runner
+        .state()
+        .objects
+        .values()
+        .filter(|obj| obj.is_token && obj.zone == Zone::Battlefield)
+        .collect();
+    let [token] = tokens.as_slice() else {
+        panic!("expected exactly one token, got {}", tokens.len());
+    };
+    assert_eq!(token.name, "Universal Automaton");
+    assert_eq!(token.controller, P0);
+    assert_eq!(token.card_types.core_types, [CoreType::Enchantment]);
+    assert!(token.card_types.subtypes.is_empty());
+    assert!(
+        token.has_keyword(&Keyword::Changeling),
+        "replacing card types alone must retain Changeling",
+    );
 }

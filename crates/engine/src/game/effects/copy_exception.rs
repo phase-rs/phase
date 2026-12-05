@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::types::ability::{ContinuousModification, StaticDefinition, TargetFilter};
+use crate::types::card_type::SubtypeSet;
 use crate::types::keywords::Keyword;
 
 /// The copiable characteristic axes an "except" clause supplies while copying.
@@ -75,6 +76,10 @@ pub(crate) fn prune_copy_exception_overridden_cdas(
         };
     }
 
+    let replaces_creature_subtypes =
+        modifications.contains(&ContinuousModification::RemoveAllSubtypes {
+            set: SubtypeSet::Creature,
+        });
     let mut retained = Vec::with_capacity(definitions.len());
     let mut all_definitions_classified = true;
     for definition in definitions.iter() {
@@ -97,11 +102,14 @@ pub(crate) fn prune_copy_exception_overridden_cdas(
             continue;
         }
 
-        // CR 707.9d + CR 702.73a + CR 702.114a: Changeling and Devoid
-        // also have keyword representations. If their synthesized SelfRef
-        // definition is excluded by a copy exception, exclude the keyword too.
+        // CR 109.3 + CR 707.9d: Card types and subtypes are distinct
+        // characteristics. Remove Changeling (CR 702.73a) only when creature
+        // subtypes are replaced. Remove Devoid (CR 702.114a) when color is
+        // overridden.
         let keyword = match (&definition.affected, definition.modifications.as_slice()) {
-            (Some(TargetFilter::SelfRef), [ContinuousModification::AddAllCreatureTypes]) => {
+            (Some(TargetFilter::SelfRef), [ContinuousModification::AddAllCreatureTypes])
+                if replaces_creature_subtypes =>
+            {
                 Some(Keyword::Changeling)
             }
             (Some(TargetFilter::SelfRef), [ContinuousModification::SetColor { colors }])

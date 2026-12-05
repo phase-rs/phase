@@ -4,6 +4,30 @@
     "version": "5.3.0+20261123"
   },
   "data": {
+    "Doom Blade": [
+      {
+        "name": "Doom Blade",
+        "layout": "normal",
+        "type": "Instant",
+        "types": [
+          "Instant"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "manaCost": "{1}{B}",
+        "manaValue": 2.0,
+        "text": "Destroy target nonblack creature.",
+        "colors": [
+          "B"
+        ],
+        "colorIdentity": [
+          "B"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "59e7f2ae-4535-4191-98be-3e65b6b2befa"
+        }
+      }
+    ],
     "Grist, the Hunger Tide": [
       {
         "name": "Grist, the Hunger Tide",
@@ -141,6 +165,40 @@
         ],
         "identifiers": {
           "scryfallOracleId": "123d2b6e-114e-4767-860d-50790382ca4a"
+        }
+      }
+    ],
+    "Myrkul, Lord of Bones": [
+      {
+        "name": "Myrkul, Lord of Bones",
+        "layout": "normal",
+        "type": "Legendary Creature — God",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "God"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "manaCost": "{4}{W}{B}{G}",
+        "manaValue": 7.0,
+        "power": "7",
+        "toughness": "5",
+        "text": "As long as your life total is less than or equal to half your starting life total, Myrkul has indestructible.\nWhenever another nontoken creature you control dies, you may exile it. If you do, create a token that's a copy of that card, except it's an enchantment and loses all other card types.",
+        "colors": [
+          "B",
+          "G",
+          "W"
+        ],
+        "colorIdentity": [
+          "B",
+          "G",
+          "W"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "11329dd8-b10b-4659-b747-fbdbecf16308"
         }
       }
     ],
