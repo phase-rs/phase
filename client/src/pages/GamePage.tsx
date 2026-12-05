@@ -4451,13 +4451,10 @@ function SayPhrasePanel({
   // expire before that saying is made. Once said >= required the payment is
   // complete and no timer runs.
   useEffect(() => {
-    // CR 702.24a + CR 118.12a: the "quickly" pace times the pause BETWEEN
-    // sayings. If only one saying is required (required === 1), there is no
-    // gap to measure — the timer must NEVER start, even if the engine has
-    // already accepted a saying (said > 0) from a restored payment, because
-    // the payment completes on that single saying and there is no subsequent
-    // gap to time. The timer only runs when required > 1 AND we have a gap
-    // to measure (said > 0 or a local click).
+    // Toy Boat's reminder text forbids pausing between sayings, and the window's
+    // length is this client's digital timing policy. With one saying owed there
+    // is no gap to time, so the expiry report is never scheduled. The engine
+    // judges every report against its own deadline.
     const hasGapToMeasure = required > 1 && (said > 0 || lastSaidAt.current !== null);
     const isComplete = said >= required;
 
