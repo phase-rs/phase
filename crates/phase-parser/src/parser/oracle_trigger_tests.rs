@@ -49130,9 +49130,13 @@ fn you_attack_head_tail_grammar() {
         )),
         "Bitter Work's power-4 rider must survive as the per-attacker filter"
     );
-    // CR 603.2: a threshold this class does not contain fails closed rather
-    // than carrying a count the matcher never enforces. No card prints
-    // "two or more" in this position (corpus census 2026-12-05).
+    // CR 603.2: a threshold this tail does not model fails closed rather than
+    // guessing. That is a grammar gap, not an engine limit — the matcher can
+    // enforce a count (`TriggerCondition::AttackersDeclaredCount`, which
+    // `try_parse_attack_with_n_creatures` already sets). No card prints
+    // "two or more" in this position (corpus census 2026-12-05), so extending
+    // that player-led parser to take the attacked-player object is the tracked
+    // follow-up, not a prerequisite here.
     assert_eq!(
         parse_you_attack_head(
             "whenever you attack a player with two or more creatures with power 4 or greater"

@@ -35603,9 +35603,14 @@ fn you_attack_trigger_binds_its_attacked_player_object() {
                 Some(AttackTargetFilter::Player),
                 "{name}: CR 508.3e attacked-player object must bind"
             );
+            // CR 508.3e + CR 603.2c: the "one or more" ceiling comes from the
+            // CR 508.3e fan-out (one occurrence per attacked player), NOT from
+            // `batched`. `batched` would route the trigger through the
+            // whole-declaration batch and collapse two attacked players into a
+            // single firing, so it must stay false here.
             assert!(
-                trigger.batched,
-                "{name}: CR 603.2c \"one or more\" fires once per batch"
+                !trigger.batched,
+                "{name}: an attacked-player rider must not take the whole-declaration batch"
             );
             let filter = trigger
                 .valid_card

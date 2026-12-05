@@ -1470,31 +1470,42 @@ fn parse_you_attack_tail(rest: &str) -> YouAttackTail {
     .map_or(YouAttackTail::Unrecognized, |(_, tail)| tail)
 }
 
-/// CR 508.1 + CR 603.2c: the attacker rider on an attacked-player tail —
+/// CR 508.1a: whether an attacker rider actually narrows who may attack. A
+/// filter that constrains nothing would bind the trigger to every declaration,
+/// so only shapes naming a real restriction are admitted: a `Typed` filter with
+/// a meaningful type constraint, or a non-empty `Or` whose every arm constrains
+/// (one unconstrained arm makes the disjunction match everything). Anything
+/// else — e.g. `Not`, which no card prints in this position — declines so the
+/// head fails closed.
+fn attacker_filter_constrains(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(typed) => typed.has_meaningful_type_constraint(),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(attacker_filter_constrains)
+        }
+        _ => false,
+    }
+}
+
+/// CR 508.1a + CR 603.2c: the attacker rider on an attacked-player tail —
 /// "with one or more <type phrase>". The type phrase is the per-attacker gate
-/// carried by `valid_card`; "one or more" is the batched trigger condition the
-/// caller records with `batched`, so there is no count to parse. Both cards in
-/// the class print "one or more" and none prints another threshold in this
-/// position (corpus census 2026-12-05: 2 cards), so any other N declines and
-/// the head fails closed as `Unknown` rather than carrying a count the matcher
-/// never enforces. The clause family mirrors the subject-led
-/// `try_parse_n_or_more_attacks` and the player-led
-/// `try_parse_attack_with_n_creatures`.
+/// carried by `valid_card`. No count is parsed and no `batched` flag is set: a
+/// "you attack a player" trigger is CR 508.3e, whose event occurs once per
+/// attacked player however many creatures attacked them, so the per-player
+/// fan-out in `matching_you_attack_events_by_attacked_player` already is the
+/// "one or more" ceiling. Both cards in the class print "one or more" (corpus
+/// census 2026-12-05: 2 cards). A different threshold ("two or more ...") is
+/// not modelled HERE yet, and the head fails closed as `Unknown` rather than
+/// guessing; the matcher can enforce a count
+/// (`TriggerCondition::AttackersDeclaredCount`), so the follow-up is to extend
+/// the player-led `try_parse_attack_with_n_creatures` — which already
+/// parameterizes actor × count × comparator × head noun — to accept the
+/// attacked-player object before " with ", then delete this tail. The
+/// subject-led `try_parse_n_or_more_attacks` is the sibling shape.
 fn parse_you_attack_attacker_quantifier(input: &str) -> OracleResult<'_, TargetFilter> {
     let (rest, _) = tag("one or more ").parse(input)?;
     let (filter, rest) = parse_type_phrase_folding(rest);
-    // "with one or more" always takes a type phrase, and a filter that
-    // constrains nothing would leave a trigger firing on every declaration.
-    // Only the shapes this tail models are admitted (`Typed` carrying a real
-    // constraint, `Or`); any other — e.g. `Not`, which no card prints in this
-    // position — declines so the head fails closed rather than binding a
-    // trigger that gates on nothing.
-    let constrains = match &filter {
-        TargetFilter::Typed(typed) => typed.has_meaningful_type_constraint(),
-        TargetFilter::Or { .. } => true,
-        _ => false,
-    };
-    if !constrains {
+    if !attacker_filter_constrains(&filter) {
         return Err(oracle_err(input));
     }
     Ok((rest, filter))
@@ -23996,16 +24007,18 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         Some(YouAttackTail::AttackedPlayer(filter)) => return Some(you_attack(Some(filter))),
         // CR 508.3e + CR 603.2c: the attacked-player object keeps its
         // restriction and per-firing binding, while "one or more <filter>"
-        // becomes the per-attacker gate (`valid_card`) and the batched
-        // condition (`batched`). `valid_target` stays `None` (the controller is
-        // the attacking player, CR 506.2), matching the plain `AttackedPlayer`
-        // arm. `batched` is the whole "one or more" condition: no card in the
-        // class prints another threshold in this position, and the grammar
-        // declines one rather than carrying a count the matcher cannot enforce.
+        // becomes the per-attacker gate (`valid_card`). `valid_target` stays
+        // `None`: the acting player is "you", the source's controller
+        // (CR 109.5), which during combat is the attacking player (CR 506.2);
+        // that matches the plain `AttackedPlayer` arm. `batched` stays false on
+        // purpose — the CR 508.3e fan-out already splits one declaration into
+        // one occurrence per attacked player, which IS the "one or more"
+        // ceiling. Setting it would route the trigger through the
+        // whole-declaration batch (`contextual_batched_trigger_event`) and
+        // collapse every attacked player into a single firing.
         Some(YouAttackTail::AttackedPlayerWithFilter { target, filter }) => {
             let (mode, mut def) = you_attack(Some(target));
             def.valid_card = Some(filter);
-            def.batched = true;
             return Some((mode, def));
         }
         // CR 603.2: fail closed. `parse_trigger_condition` claims this case first
