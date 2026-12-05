@@ -1458,28 +1458,8 @@ fn parse_target_with_referent<'a>(
         );
     }
 
-    // "any target" — matches any legal target, optionally narrowed by a trailing
-    // "that isn't a <Subtype>" clause (Wrathful Red Dragon, Wrathful Raptors).
-    if let Some((negated_suffix, rest)) = nom_on_lower(text, &lower, |input| {
-        let (rest, _) = tag::<_, _, OracleError<'_>>("any target").parse(input)?;
-        Ok((rest, parse_that_isnt_subtype_suffix(rest)))
-    }) {
-        if let Some((negated_types, consumed)) = negated_suffix {
-            // CR 115.4 + CR 205.3: spell "any target" out as a player or a
-            // creature, planeswalker or battle, and exclude the subtype from the
-            // permanents only; a player has no subtypes, so every player stays
-            // legal.
-            let mut permanent = TypedFilter::any_target_permanent();
-            permanent.type_filters.extend(negated_types);
-            return (
-                TargetFilter::Or {
-                    filters: vec![TargetFilter::Player, TargetFilter::Typed(permanent)],
-                },
-                &rest[consumed..],
-                syntax,
-            );
-        }
-        return (TargetFilter::Any, rest, syntax);
+    if let Some((filter, rest)) = parse_any_target(text, &lower) {
+        return (filter, rest, syntax);
     }
 
     // CR 610.3 / CR 406.6: linked exile and counter-marked exile phrases are
@@ -12304,6 +12284,31 @@ fn parse_that_isnt_subtype_suffix(text: &str) -> Option<(Vec<TypeFilter>, usize)
             .collect(),
         total,
     ))
+}
+
+#[inline(never)]
+fn parse_any_target<'a>(text: &'a str, lower: &str) -> Option<(TargetFilter, &'a str)> {
+    // "any target" — matches any legal target, optionally narrowed by a trailing
+    // "that isn't a <Subtype>" clause (Wrathful Red Dragon, Wrathful Raptors).
+    let (negated_suffix, rest) = nom_on_lower(text, lower, |input| {
+        let (rest, _) = tag::<_, _, OracleError<'_>>("any target").parse(input)?;
+        Ok((rest, parse_that_isnt_subtype_suffix(rest)))
+    })?;
+    if let Some((negated_types, consumed)) = negated_suffix {
+        // CR 115.4 + CR 205.3: spell "any target" out as a player or a
+        // creature, planeswalker or battle, and exclude the subtype from the
+        // permanents only; a player has no subtypes, so every player stays
+        // legal.
+        let mut permanent = TypedFilter::any_target_permanent();
+        permanent.type_filters.extend(negated_types);
+        return Some((
+            TargetFilter::Or {
+                filters: vec![TargetFilter::Player, TargetFilter::Typed(permanent)],
+            },
+            &rest[consumed..],
+        ));
+    }
+    Some((TargetFilter::Any, rest))
 }
 
 /// One "[a/an] <Subtype>" leg of a relative-clause subtype list. Returns the
