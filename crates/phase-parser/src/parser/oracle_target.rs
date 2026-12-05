@@ -7497,6 +7497,48 @@ fn parse_controller_suffix(text: &str, ctx: &ParseContext) -> Option<(Controller
     Some((ctrl, leading_ws + trimmed.len() - rest.len()))
 }
 
+#[cfg(test)]
+#[test]
+fn demonstrative_controller_suffix_requires_an_antecedent_for_that_opponent() {
+    let unbound = ParseContext::default();
+    let bound = ParseContext {
+        relative_player_scope: Some(ControllerRef::TriggeringPlayer),
+        ..ParseContext::default()
+    };
+    for text in [
+        " that opponent controls",
+        " that opponent controlled",
+        " controlled by that opponent",
+    ] {
+        assert_eq!(parse_controller_suffix(text, &unbound), None, "{text}");
+        assert_eq!(
+            parse_controller_suffix(text, &bound),
+            Some((ControllerRef::TriggeringPlayer, text.len())),
+            "{text}",
+        );
+    }
+    let legacy = " that player controls";
+    assert_eq!(
+        parse_controller_suffix(legacy, &unbound),
+        Some((ControllerRef::You, legacy.len())),
+    );
+
+    let speculative = ParseContext {
+        relative_player_scope: Some(ControllerRef::TargetPlayer),
+        ..ParseContext::default()
+    };
+    let text = " that opponent controls";
+    assert_eq!(parse_controller_suffix(text, &speculative), None);
+    let declared = ParseContext {
+        declared_player_scope: Some(ControllerRef::TargetOpponent),
+        ..speculative
+    };
+    assert_eq!(
+        parse_controller_suffix(text, &declared),
+        Some((ControllerRef::TargetOpponent, text.len())),
+    );
+}
+
 /// The controller phrases this reader admits.
 fn legacy_reader_admits(phrase: &nom_target::ControllerPhrase) -> bool {
     match (&phrase.subject, phrase.tense) {
@@ -7510,7 +7552,9 @@ fn legacy_reader_admits(phrase: &nom_target::ControllerPhrase) -> bool {
             admits_past_direct_controller(controller)
         }
         (
-            ControllerSubject::Anaphoric(PlayerAnaphor::ThatPlayer | PlayerAnaphor::They),
+            ControllerSubject::Anaphoric(
+                PlayerAnaphor::ThatPlayer | PlayerAnaphor::ThatOpponent | PlayerAnaphor::They,
+            ),
             ControllerTense::Present | ControllerTense::Past,
         ) => true,
         // Present tense only; a past-tense look-back ("its controller
@@ -7574,7 +7618,9 @@ fn interim_you_anaphor_seed(phrase: &nom_target::ControllerPhrase) -> Option<Con
         )
         | (
             ControllerSubject::Direct(_)
-            | ControllerSubject::Anaphoric(PlayerAnaphor::ItsController),
+            | ControllerSubject::Anaphoric(
+                PlayerAnaphor::ItsController | PlayerAnaphor::ThatOpponent,
+            ),
             ControllerTense::Present | ControllerTense::Past,
         ) => None,
     }
@@ -7600,7 +7646,9 @@ fn look_back_scoped_player_seed(phrase: &nom_target::ControllerPhrase) -> Option
         )
         | (
             ControllerSubject::Direct(_)
-            | ControllerSubject::Anaphoric(PlayerAnaphor::ItsController),
+            | ControllerSubject::Anaphoric(
+                PlayerAnaphor::ItsController | PlayerAnaphor::ThatOpponent,
+            ),
             ControllerTense::Present | ControllerTense::Past,
         ) => None,
     }

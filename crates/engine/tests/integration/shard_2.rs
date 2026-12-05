@@ -292,6 +292,7 @@ mod city_of_traitors_land_played_deferred;
 mod cityscape_leveler_powerstone;
 mod civilized_scholar_discard_transform;
 mod claim_jumper_repeat;
+mod cleanup_and_priority_windows;
 mod cleanup_control_reversion_triggers;
 mod cleanup_discard_trigger_pipeline;
 mod cleave_text_changing_cost;
