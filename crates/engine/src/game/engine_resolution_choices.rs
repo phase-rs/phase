@@ -603,6 +603,7 @@ fn reconcile_direct_optional_sacrifice_after_departure(
         return_result_occurrence,
         replacement_action,
         parked_poll: None,
+        prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
     });
 
     // CR 608.2n + CR 117.5: the ordinary boundary still owns finalization

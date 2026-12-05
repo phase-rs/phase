@@ -42217,6 +42217,21 @@ impl GameState {
         self.resolution_stack.active_optional_effect_mut()
     }
 
+    /// CR 605.3a + CR 608.2d: hands the active optional-effect offer's prompt
+    /// to `owner`. `ManaAbility` while a mana ability activated at the offer
+    /// asks its own question (the frame then owns no prompt,
+    /// `FrameGate::AfterChild`); `Frame` once that ability's root restores the
+    /// offer (`mana_abilities::restore_optional_effect_offer`). Idempotent; a
+    /// no-op when no optional-effect frame is active.
+    pub fn set_optional_effect_prompt_owner(
+        &mut self,
+        owner: crate::types::resolution::OptionalEffectPromptOwner,
+    ) {
+        if let Some(frame) = self.active_optional_effect_frame_mut() {
+            frame.prompt_owner = owner;
+        }
+    }
+
     /// Parks one optional-effect prompt with its trigger context.
     pub fn push_optional_effect_frame(&mut self, frame: OptionalEffectFrame) {
         self.resolution_stack.push_optional_effect(frame);
@@ -68655,6 +68670,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 trigger_match_count: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
             })
         }
 
@@ -79465,6 +79481,7 @@ mod restored_exact_attack_authority_tests {
                             trigger_match_count: None,
                             return_result_occurrence: None,
                             replacement_action: None,
+                            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                         });
                     state
                         .resolution_stack
@@ -79708,6 +79725,7 @@ mod restored_exact_attack_authority_tests {
                 trigger_match_count: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
             });
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: P0,
@@ -79871,6 +79889,7 @@ mod restored_exact_attack_authority_tests {
                         trigger_match_count: None,
                         return_result_occurrence: None,
                         replacement_action: None,
+                        prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                     });
                 state
                     .resolution_stack
@@ -80923,6 +80942,7 @@ mod restored_exact_attack_authority_tests {
                                     trigger_match_count: None,
                                     return_result_occurrence: None,
                                     replacement_action: None,
+                                    prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                                 }),
                                 selected: vec![],
                             },

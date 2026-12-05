@@ -25901,19 +25901,21 @@ mod stage2_injector_tests {
     /// to the previous pin, so no PRODUCER appeared and no production READER moved — only
     /// the in-test column moved, from 43 to 46 (partition `4 / 9 / 46`).
     ///
-    /// The issue #11696 delta is four production readers and one in-test site, all of them
-    /// the CR 605.3a mana-ability resumption of a parked optional offer: the parked-prompt
-    /// field unpacker (`engine_payment_choices.rs::OptionalEffectPrompt::from_waiting_for`), the
-    /// untap reconstruction (`engine_payment_choices.rs::handle_optional_effect_payment_untap_land_for_mana`),
-    /// `mana_abilities.rs::resume_waiting_for`'s restore arm, and
-    /// `mana_abilities.rs::finish_mana_root_after_deferred_life_payment`'s restore arm,
-    /// plus the grouped-map gate test in `ai_support/mod.rs`'s `#[cfg(test)]` module. None
-    /// mints a production prompt: the unpacker reads the live offer, the other three
-    /// production sites restore it verbatim, and the test parks a synthetic one (the `..`-guarded predicates in the
-    /// same change — `optional_effect_pays_mana`, `refuse_mana_outside_optional_effect_payment`
-    /// — are invisible to this census by construction). The producer multiset is
-    /// byte-identical to the previous pin, so no PRODUCER appeared; the partition moved
-    /// from `4 / 9 / 46` to `4 / 13 / 47`.
+    /// The issue #11696 delta is two production readers and two in-test sites, all of
+    /// them the CR 605.3a mana-ability resumption of a parked optional offer. The
+    /// production readers are the parked-prompt unpacker
+    /// (`engine_payment_choices.rs::optional_effect_payment_resume`, which reads the live
+    /// offer into its `ManaAbilityResume::OptionalEffectPayment` root) and `mana_abilities.rs::resume_waiting_for`'s restore arm — the single restoration
+    /// authority every other restore delegates to (the untap reconstruction and
+    /// `finish_mana_root_after_deferred_life_payment` no longer rebuild the prompt). The
+    /// in-test sites are the grouped-map gate test's no-frame prompt in
+    /// `ai_support/mod.rs` and the prompt-owner gate test in `types/resolution.rs`. None
+    /// mints a production prompt: the unpacker reads the live offer and the restore arm
+    /// rebuilds it verbatim (the `..`-guarded predicates in the same change —
+    /// `optional_effect_pays_mana`, `hand_offer_prompt_to_mana_ability_child` — are
+    /// invisible to this census by construction). The producer multiset is byte-identical
+    /// to the previous pin, so no PRODUCER appeared; with #11781's fixture merged in, the
+    /// partition is `4 / 11 / 49`.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_sixth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -25956,7 +25958,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            65,
+            64,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -25964,17 +25966,18 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 13, 48),
-            "the partition, not just the total: four PRODUCTION producers, 13 PRODUCTION \
-             readers (including the two optional-subject projection reads and the four \
-             optional-payment mana-resumption sites), and 48 \
+            (4, 11, 49),
+            "the partition, not just the total: four PRODUCTION producers, 11 PRODUCTION \
+             readers (including the two optional-subject projection reads and the two \
+             optional-payment mana-resumption sites), and 49 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
              retained repeat/choice restore fixtures, and the `phase_out` suspension fixture \
              that parks a typed prompt on a clone, and the legacy-placement predicate fixture that \
              constructs each accepted triggered-mana pause (both test-only: neither mints a producer), \
              plus the three `announcement_in_flight_recipient` accessor fixtures in \
-             `types/game_state.rs`, the pending Ascension event fixture's prompt read and the \
-             grouped-map gate test in `ai_support/mod.rs`.\n\
+             `types/game_state.rs`, the pending Ascension event fixture's prompt read, the \
+             grouped-map gate test in `ai_support/mod.rs` and the prompt-owner gate test in \
+             `types/resolution.rs`.\n\
              producers={producers:#?}\nreaders={readers:#?}"
         );
         // The one delta against the first pin, named rather than counted away: the `phase_out`
@@ -26468,6 +26471,7 @@ mod stage2_injector_tests {
             trigger_match_count: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
         });
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: asked,

@@ -4751,63 +4751,125 @@ mod tests {
     /// CR 605.3a + CR 608.2d: an optional-effect offer exposes the board's
     /// mana actions only when its "may" pays mana. `optional_effect_pays_mana`
     /// is the single predicate; the dispatch arms refuse the same actions.
+    /// The two offer shapes are reached through real cards and the production
+    /// prompt path — Mentor of the Meek's "you may pay {1}" exposes an
+    /// untapped Plains' tap at its offer, Wicked Guardian's manaless may
+    /// offers none — so removing the predicate or the gated arm fails here.
     #[test]
     fn legal_actions_by_object_expose_mana_actions_only_at_a_paying_optional_offer() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        // Without a parked offer the predicate fails closed.
         let mut state = setup_priority();
         let forest = create_land(&mut state, "Forest", &["Forest"]);
-        let offer = |state: &mut GameState| {
-            state.waiting_for = WaitingFor::OptionalEffectChoice {
-                player: PlayerId(0),
-                decision_subject_id: None,
-                source_id: ObjectId(9_001),
-                description: None,
-                may_trigger_key: None,
-                same_card_may_trigger_choice_available: false,
-            };
+        state.waiting_for = WaitingFor::OptionalEffectChoice {
+            player: PlayerId(0),
+            decision_subject_id: None,
+            source_id: ObjectId(9_001),
+            description: None,
+            may_trigger_key: None,
+            same_card_may_trigger_choice_available: false,
         };
-        offer(&mut state);
-        // Without a parked frame the predicate fails closed.
         let (_, _, grouped) = legal_actions_full(&state);
         assert!(
             !bucket_has_tap_land(&grouped, forest),
             "no parked offer, no mana actions"
         );
 
-        let mut paying = empty_effect(ObjectId(9_001));
-        paying.effect = Effect::PayCost {
-            cost: AbilityCost::Mana {
-                cost: ManaCost::generic(1),
-            },
-            scale: None,
-            payer: TargetFilter::Controller,
-        };
-        paying.optional = true;
-        state.push_optional_effect_frame(
-            crate::types::resolution::OptionalEffectFrame::live_offer(paying, &state),
+        // A real paying offer: Mentor of the Meek's "you may pay {1}" opens
+        // when the cast Grizzly Bears enters. The cast pays {1}{G} from four
+        // Plains and a Forest, so an untapped Plains remains to be offered.
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = crate::game::scenario::GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        scenario.add_real_card(
+            crate::game::scenario::P0,
+            "Mentor of the Meek",
+            Zone::Battlefield,
+            db,
         );
-        let (_, _, grouped) = legal_actions_full(&state);
-        assert!(
-            bucket_has_tap_land(&grouped, forest),
-            "a mana-paying may exposes the board's mana actions"
-        );
+        let mut plains = Vec::new();
+        for _ in 0..4 {
+            plains.push(scenario.add_basic_land(crate::game::scenario::P0, ManaColor::White));
+        }
+        scenario.add_basic_land(crate::game::scenario::P0, ManaColor::Green);
+        let bears =
+            scenario.add_real_card(crate::game::scenario::P0, "Grizzly Bears", Zone::Hand, db);
+        let mut runner = scenario.build();
+        crate::game::printed_cards::rehydrate_game_from_card_db(runner.state_mut(), db);
 
-        // A manaless may ("you may draw a card") offers none.
-        let mut manaless = empty_effect(ObjectId(9_001));
-        manaless.effect = Effect::Draw {
-            count: QuantityExpr::Fixed { value: 1 },
-            target: TargetFilter::Controller,
-        };
-        manaless.optional = true;
-        state
-            .replace_active_optional_effect_frame(
-                crate::types::resolution::OptionalEffectFrame::live_offer(manaless, &state),
-            )
-            .expect("the frame is on the stack top");
-        let (_, _, grouped) = legal_actions_full(&state);
+        let card_id = runner.state().objects[&bears].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: bears,
+                card_id,
+                targets: vec![],
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+            })
+            .expect("the cast is offered");
+        pass_until_optional_offer(&mut runner, "Mentor of the Meek");
+        let (_, _, grouped) = legal_actions_full(runner.state());
+        plains
+            .iter()
+            .copied()
+            .find(|&plains_id| {
+                !runner.state().objects[&plains_id].tapped
+                    && bucket_has_tap_land(&grouped, plains_id)
+            })
+            .expect("a mana-paying may exposes an untapped Plains' mana actions");
+
+        // A real manaless may: Wicked Guardian's "you may have it deal 2
+        // damage …" opens with its {3}{B} paid by four of five Swamps, so the
+        // fifth Swamp is untapped and offered nowhere.
+        let mut scenario = crate::game::scenario::GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        scenario.add_vanilla(crate::game::scenario::P0, 2, 2);
+        let mut swamps = Vec::new();
+        for _ in 0..5 {
+            swamps.push(scenario.add_basic_land(crate::game::scenario::P0, ManaColor::Black));
+        }
+        let guardian =
+            scenario.add_real_card(crate::game::scenario::P0, "Wicked Guardian", Zone::Hand, db);
+        let mut runner = scenario.build();
+        crate::game::printed_cards::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+        let card_id = runner.state().objects[&guardian].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: guardian,
+                card_id,
+                targets: vec![],
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+            })
+            .expect("the cast is offered");
+        pass_until_optional_offer(&mut runner, "Wicked Guardian");
+        let (_, _, grouped) = legal_actions_full(runner.state());
+        let held_swamp = swamps
+            .iter()
+            .copied()
+            .find(|&swamp_id| !runner.state().objects[&swamp_id].tapped)
+            .expect("the cast leaves the fifth Swamp untapped");
         assert!(
-            !bucket_has_tap_land(&grouped, forest),
+            !bucket_has_tap_land(&grouped, held_swamp),
             "a manaless may offers no mana actions"
         );
+    }
+
+    /// Passes priority until an `OptionalEffectChoice` settles, failing if the
+    /// game never opens one.
+    fn pass_until_optional_offer(runner: &mut crate::game::scenario::GameRunner, card: &str) {
+        for _ in 0..12 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("priority pass is accepted");
+                }
+                WaitingFor::OptionalEffectChoice { .. } => return,
+                other => panic!("{card}'s offer never opened, got {other:?}"),
+            }
+        }
+        panic!("priority passing never settled on {card}'s offer");
     }
 
     #[test]
