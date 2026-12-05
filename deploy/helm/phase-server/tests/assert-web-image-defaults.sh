@@ -11,6 +11,9 @@ set -euo pipefail
 #     yields a /config.js the client reads exactly as it reads the chart's: the
 #     files are evaluated and their window.__PHASE_CONFIG__ objects compared,
 #     because comments and layout are free to differ.
+#   - The Supabase variables, which have no chart value yet, reach /config.js
+#     as a pair, a lone one is reported at start, and only a browser key
+#     (publishable, or an anon JWT) is ever written to the public file.
 #
 # Needs helm and node (both on GitHub's ubuntu runners).
 
@@ -158,5 +161,104 @@ expected=$(node -e 'console.log(JSON.stringify({ multiplayerServerUrl: process.a
 [ "$(image_config "PHASE_MULTIPLAYER_SERVER_URL=wss://a.example.test/ws
 x" "PHASE_PREVIEW_SITE_URL=$preview_url")" = "{\"previewSiteUrl\":\"$preview_url\"}" ] ||
   fail "a line break in one variable must drop that key only"
+
+# ── Supabase: image only, the chart has no value for these yet ──────────────
+supabase_url=https://project-ref.example.test
+supabase_key=sb_publishable_example
+
+# Runs the start script with the given VAR=value arguments as its whole
+# environment. Sets $warnings to what it said on stderr and $written to the
+# window.__PHASE_CONFIG__ it wrote, both from that one run, and fails the test
+# if it exits non-zero (which would stop the container from starting).
+start_script() {
+  local out="$work_dir/start-config"
+  rm -rf "$out"
+  warnings=$({ env -i PATH="$PATH" PHASE_WEB_CONFIG_DIR="$out" "$@" \
+    sh "$image_dir/40-phase-web-config.sh" >/dev/null; } 2>&1) ||
+    fail "the start script exits non-zero with: ${*:-nothing set}"
+  written=$(evaluate_config "$out/config.js")
+  written_file="$out/config.js"
+}
+
+# $written as JSON with sorted keys, for the given key=value pairs.
+expect_written() {
+  node -e '
+    const config = Object.fromEntries(process.argv.slice(1).map((pair) => {
+      const at = pair.indexOf("=");
+      return [pair.slice(0, at), pair.slice(at + 1)];
+    }));
+    console.log(JSON.stringify(config, Object.keys(config).sort()));
+  ' "$@"
+}
+
+pair_warning='name one project'
+refused_warning='is not a Supabase publishable or anon key'
+
+# <label> <expected keys, space-separated key=value> <pair warning: yes|no> <VAR=value>...
+supabase_case() {
+  local label=$1 expected=$2 warns=$3 want
+  shift 3
+  start_script "$@"
+  # shellcheck disable=SC2086
+  want=$(expect_written $expected)
+  [ "$written" = "$want" ] || fail "$label: config.js reads as $written, expected $want"
+  if [ "$warns" = yes ]; then
+    grep -qF "$pair_warning" <<<"$warnings" || fail "$label: no warning that the client ignores a lone Supabase key"
+  else
+    ! grep -qF "$pair_warning" <<<"$warnings" || fail "$label: warns about a lone Supabase key"
+  fi
+}
+
+# Positive controls first: the "no warning" and "key absent" cases below would
+# pass against a script that never warns or never writes these keys.
+supabase_case "pair" "supabaseUrl=$supabase_url supabaseAnonKey=$supabase_key" no \
+  "PHASE_SUPABASE_URL=$supabase_url" "PHASE_SUPABASE_ANON_KEY=$supabase_key"
+supabase_case "URL only" "supabaseUrl=$supabase_url" yes "PHASE_SUPABASE_URL=$supabase_url"
+supabase_case "key only" "supabaseAnonKey=$supabase_key" yes "PHASE_SUPABASE_ANON_KEY=$supabase_key"
+supabase_case "nothing set" "" no
+# A value dropped for its line break counts as unset; its sibling is still written.
+supabase_case "URL with a line break" "supabaseAnonKey=$supabase_key" yes "PHASE_SUPABASE_URL=$supabase_url
+x" "PHASE_SUPABASE_ANON_KEY=$supabase_key"
+grep -qF "ignoring PHASE_SUPABASE_URL: it contains a line break" <<<"$warnings" ||
+  fail "a Supabase URL with a line break is dropped without saying why"
+
+# /config.js is public, so only a key meant for browsers may reach it.
+# A legacy key is a JWT; its role claim tells the anon key from service_role.
+jwt() {
+  node -e '
+    const b64url = (text) => Buffer.from(text).toString("base64url");
+    console.log([b64url(JSON.stringify({ alg: "HS256", typ: "JWT" })), b64url(process.argv[1]), "c2lnbmF0dXJl"].join("."));
+  ' "$1"
+}
+# Three payload lengths in a row cover every base64url padding case, and the
+# last payload encodes to both base64url-only characters, - and _.
+anon_payloads=(
+  '{"iss":"supabase","ref":"a","role":"anon"}'
+  '{"iss":"supabase","ref":"ab","role":"anon"}'
+  '{"iss":"supabase","ref":"abc","role":"anon"}'
+  '{"role":"anon","x":"???~~~>>>"}'
+)
+anon_jwt=$(jwt "${anon_payloads[3]}")
+[[ ${anon_jwt%.*} == *-* && ${anon_jwt%.*} == *_* ]] ||
+  fail "the fixture meant to carry - and _ no longer does: $anon_jwt"
+for payload in "${anon_payloads[@]}"; do
+  anon_jwt=$(jwt "$payload")
+  supabase_case "anon JWT key $payload" "supabaseUrl=$supabase_url supabaseAnonKey=$anon_jwt" no \
+    "PHASE_SUPABASE_URL=$supabase_url" "PHASE_SUPABASE_ANON_KEY=$anon_jwt"
+done
+service_role_jwt=$(jwt '{"iss":"supabase","ref":"abc","role":"service_role"}')
+# A refused value is one key that is not for browsers, or a browser key with a
+# second key (or an env file's inline comment) after it.
+for secret in sb_secret_example "$service_role_jwt" not-a-supabase-key \
+  "$supabase_key sb_secret_example" "${supabase_key}sb_secret_example" \
+  "${supabase_key}.sb_secret_example" "${supabase_key}$service_role_jwt" \
+  "$service_role_jwt$supabase_key" "$supabase_key # the browser key" \
+  "$anon_jwt $service_role_jwt" "$anon_jwt.$service_role_jwt"; do
+  supabase_case "refused key $secret" "supabaseUrl=$supabase_url" yes \
+    "PHASE_SUPABASE_URL=$supabase_url" "PHASE_SUPABASE_ANON_KEY=$secret"
+  grep -qF "$refused_warning" <<<"$warnings" || fail "refused key $secret: dropped without saying why"
+  ! grep -qF "$secret" "$written_file" || fail "refused key $secret: it still appears in config.js"
+  ! grep -qF "$secret" <<<"$warnings" || fail "refused key $secret: the start log repeats it"
+done
 
 echo "assert-web-image-defaults: PASS"
