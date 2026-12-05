@@ -1238,6 +1238,11 @@ pub struct TriggerSourceContext {
     pub printing: DisplayOnly<Option<SharedPrinting>>,
     #[serde(default)]
     pub is_token: bool,
+    /// CR 601.2a + CR 707.13 + CR 400.11: whether the observed object was
+    /// created outside the game. Its `cast_from_zone` value is only the
+    /// casting pipeline's staging zone and is not a cast origin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub created_outside_game: bool,
     #[serde(default)]
     pub face_down: bool,
     /// CR 202.1 + CR 707.2 + CR 708.2a: The observed object's layered mana cost
@@ -1894,13 +1899,14 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
     }
 
     /// CR 601.2a + CR 707.13: whether the source was cast from OUTSIDE the game,
-    /// so its `cast_from_zone` stamp is only a staging zone. A latched snapshot
-    /// answers `false`: an outside-the-game copy ceases to exist (CR 704.5e) when
-    /// it leaves the stack or battlefield, so no departed incarnation is read.
+    /// so its `cast_from_zone` stamp is only a staging zone. The latched source
+    /// context retains the same bit for the zone-change/LKI evaluation window;
+    /// an outside-the-game copy ceases to exist (CR 704.5e) after it leaves the
+    /// stack or battlefield.
     pub fn cast_from_outside_game(self) -> bool {
         match self {
             Self::ExactLive(object) => object.created_outside_game,
-            Self::Latched(_) => false,
+            Self::Latched(context) => context.created_outside_game,
         }
     }
 
@@ -48169,6 +48175,7 @@ impl GameState {
                 printed_ref: _,
                 printing: _,
                 is_token: _,
+                created_outside_game: _,
                 face_down: _,
                 mana_cost: _,
                 transformed: _,

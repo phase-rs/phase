@@ -470,7 +470,6 @@ per-player target announcement.
 - Ladies' Knight
 - Lae'zel, Primal Warrior
 - Lae'zel, Vlaakith's Champion
-- Laquatus's Disdain
 - Lara Croft, Tomb Raider
 - Lazav, Wearer of Faces
 - Legion of Clay
@@ -775,7 +774,6 @@ per-player target announcement.
 - Wallop
 - Wandermare
 - Warpath
-- Wash Away
 - Waste Not
 - Weathered Runestone
 - Weaver of Harmony
