@@ -52,7 +52,7 @@ use crate::types::game_state::{
     SyntheticTriggerProvenance, TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
-use crate::types::interaction::InteractionId;
+use crate::types::interaction::{InteractionId, InteractionSubmission};
 use crate::types::keywords::Keyword;
 use crate::types::layers::Layer;
 use crate::types::mana::{ManaCost, ManaPipId, ManaPool, PaymentContext};
@@ -730,6 +730,18 @@ pub struct UnblockedAttackPreview {
     pub life_loss: u32,
 }
 
+/// CR 117.4: what consecutive passes would do, not a promise that the
+/// viewer's individual pass resolves anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum PassDestination {
+    Resolve,
+    Step(crate::types::phase::Phase),
+    NextTurn,
+    /// Passing is legal, but a choice or cleanup settlement can intervene.
+    Unknown,
+}
+
 /// CR 810.9 + CR 810.9a: one displayed pool, retaining individual event attribution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedLifeView {
@@ -765,6 +777,14 @@ pub struct TurnView {
 /// otherwise have to compute game logic (a CLAUDE.md violation).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DerivedViews {
+    /// Where the viewer's next pass leads. Serialized as an explicit `null` when
+    /// the engine withholds it, so a display can tell "withheld" apart from an
+    /// older writer that never carried the field.
+    #[serde(default)]
+    pub pass_destination: Option<PassDestination>,
+    /// The same opaque pass as the exact choice, even if that list was omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_submission: Option<InteractionSubmission>,
     /// Library pile keys for spells whose announcement starts before the card moves.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stack_library_pile_seats: BTreeMap<ObjectId, PlayerId>,
@@ -1980,13 +2000,28 @@ fn turn_view(state: &GameState) -> Option<TurnView> {
 /// viewing. Partner commanders under the same controller each get their
 /// own `CommanderDamageView` entry, not a summed total.
 pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews {
+    derive_views_with_authority(state, state, viewer)
+}
+
+/// `authority` is the unfiltered state: viewer projections clear interaction
+/// slots, so the pass window is derived from it, not from `state`.
+fn derive_views_with_authority(
+    state: &GameState,
+    authority: &GameState,
+    viewer: Option<PlayerId>,
+) -> DerivedViews {
+    let (priority_decision_bindings, pass_destination) = priority_window_view(authority, viewer);
     let (starting_life, shared_life) = life_views(state);
     let mut views = DerivedViews {
         starting_life,
         shared_life,
         turn: turn_view(state),
-        unique_authorized_submitter: unique_authorized_submitter(state),
-        priority_decision_bindings: priority_decision_bindings(state),
+        unique_authorized_submitter: unique_authorized_submitter(authority),
+        priority_decision_bindings,
+        pass_destination,
+        pass_submission: viewer
+            .filter(|_| pass_destination.is_some())
+            .and_then(|actor| super::interaction::pass_submission(authority, actor)),
         scry_prompt_id: viewer
             .and_then(|viewer| crate::game::interaction::scry_prompt_id_for_viewer(state, viewer)),
         blocker_assignment_pairs: blocker_assignment_pairs(state),
@@ -2646,7 +2681,7 @@ pub fn derive_filtered_views(
     filtered_state: &GameState,
     viewer: Option<PlayerId>,
 ) -> DerivedViews {
-    let mut views = derive_views(filtered_state, viewer);
+    let mut views = derive_views_with_authority(filtered_state, authoritative_state, viewer);
     // The viewer filter clears `resolving_begin_game_abilities`, the only signal
     // of a beginning-of-game ability prompt (CR 103.6), so the turn owner is read
     // from the pre-filter state or a viewer would see it before the first turn.
@@ -2682,8 +2717,6 @@ pub fn derive_filtered_views(
         }
         _ => Vec::new(),
     };
-    views.unique_authorized_submitter = unique_authorized_submitter(authoritative_state);
-    views.priority_decision_bindings = priority_decision_bindings(authoritative_state);
     // CR 702.24a: whether the prompt continues a payment already begun is read
     // from the payment's parked owner, which the viewer projection drops.
     if let Some(draw) = views.unless_draw_cost.as_mut() {
@@ -3078,19 +3111,35 @@ fn unique_authorized_submitter(state: &GameState) -> Option<PlayerId> {
 /// engine re-derives to the controller. The list is published only when a
 /// teammate can act on the window, which keeps individual-seat updates
 /// unchanged.
-fn priority_decision_bindings(state: &GameState) -> Vec<DecisionBinding> {
+fn priority_window_view(
+    state: &GameState,
+    viewer: Option<PlayerId>,
+) -> (Vec<DecisionBinding>, Option<PassDestination>) {
     let WaitingFor::Priority { player: holder } = state.waiting_for else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
-    let bindings = crate::game::turn_control::pending_decision_bindings(state);
-    let owners: Vec<PlayerId> = bindings
-        .iter()
-        .map(|binding| binding.semantic_owner)
-        .collect();
-    if owners == [holder] {
-        return Vec::new();
+    let mut bindings = crate::game::turn_control::pending_decision_bindings(state);
+    // CR 117.4 + CR 723.5: the destination goes only to an actor with an
+    // unpassed seat to answer for. A controller of several seats passes one
+    // seat per snapshot; `pass_submission` targets the first passable slot.
+    let destination = viewer
+        .filter(|actor| {
+            bindings.iter().any(|binding| {
+                binding.authorized_actor == *actor
+                    && super::priority::pass_offered(state, binding.semantic_owner)
+            })
+        })
+        .map(|_| {
+            if state.stack.is_empty() {
+                super::turns::projected_pass_step(state)
+            } else {
+                PassDestination::Resolve
+            }
+        });
+    if matches!(bindings.as_slice(), [only] if only.semantic_owner == holder) {
+        bindings.clear();
     }
-    bindings
+    (bindings, destination)
 }
 
 /// CR 103.1: the starting player of the game this state describes, once it has

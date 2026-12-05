@@ -254,8 +254,56 @@ pub(crate) fn push_triggered_to_stack(
 
 fn push_to_stack_with_firing(
     state: &mut GameState,
+    entry: StackEntry,
+    trigger_firing: Option<TriggerFiring>,
+    events: &mut Vec<GameEvent>,
+) {
+    push_to_stack_latching(state, entry, trigger_firing, StackPushLatch::Now, events);
+}
+
+/// CR 601.2a + CR 601.2i + CR 117.3d: when a stack push interrupts opposing
+/// standing passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StackPushLatch {
+    /// The push is new opposing activity as it happens.
+    Now,
+    /// A spell announced onto the stack (CR 601.2a) is not yet cast: it may
+    /// still be reversed (CR 733.1), so its interruption is latched when it
+    /// becomes cast (CR 601.2i) by [`latch_cast_finalization`].
+    AtCastFinalization,
+}
+
+/// CR 601.2a: put a spell onto the stack at announcement. The spell is not yet
+/// cast (CR 601.2i), so it does not yet interrupt an opponent's standing pass.
+pub(crate) fn push_announced_spell_to_stack(
+    state: &mut GameState,
+    entry: StackEntry,
+    events: &mut Vec<GameEvent>,
+) {
+    debug_assert!(matches!(entry.kind, StackEntryKind::Spell { .. }));
+    push_to_stack_latching(
+        state,
+        entry,
+        None,
+        StackPushLatch::AtCastFinalization,
+        events,
+    );
+}
+
+/// CR 601.2i + CR 117.3d: the spell became cast, so it is new opposing
+/// activity. Returns the actors newly interrupted, for the finalization record.
+pub(crate) fn latch_cast_finalization(
+    state: &mut GameState,
+    controller: PlayerId,
+) -> Vec<PlayerId> {
+    super::priority::latch_auto_pass_interruptions(state, controller)
+}
+
+fn push_to_stack_latching(
+    state: &mut GameState,
     mut entry: StackEntry,
     trigger_firing: Option<TriggerFiring>,
+    latch: StackPushLatch,
     events: &mut Vec<GameEvent>,
 ) {
     let source_ref = state
@@ -310,7 +358,13 @@ fn push_to_stack_with_firing(
     // CR 733: journal the settled push after every source-referential stamp
     // above has been written into the entry, so the record carries the stamped
     // values themselves rather than the state they were derived from.
-    journal_stack_push(state, &entry, trigger_firing, ResolvedStackPushOrigin::Put);
+    journal_stack_push(
+        state,
+        &entry,
+        trigger_firing,
+        ResolvedStackPushOrigin::Put,
+        latch,
+    );
     if let Some(firing) = trigger_firing {
         state.stack_trigger_firings.insert(entry.id, firing);
     }
@@ -391,7 +445,13 @@ pub(crate) fn push_copy_to_stack(
     // operand set under a different origin rather than a sibling command.
     let trigger_firing = matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
         .then_some(copied_trigger_firing.unwrap_or(TriggerFiring::Ordinary));
-    journal_stack_push(state, &entry, trigger_firing, ResolvedStackPushOrigin::Copy);
+    journal_stack_push(
+        state,
+        &entry,
+        trigger_firing,
+        ResolvedStackPushOrigin::Copy,
+        StackPushLatch::Now,
+    );
     if let Some(firing) = trigger_firing {
         state.stack_trigger_firings.insert(entry.id, firing);
     }
@@ -409,6 +469,7 @@ fn journal_stack_push(
     entry: &StackEntry,
     trigger_firing: Option<TriggerFiring>,
     origin: ResolvedStackPushOrigin,
+    latch: StackPushLatch,
 ) {
     let resulting_position = state.stack.len();
     let cause = state.current_or_begin_rules_execution_node();
@@ -425,6 +486,14 @@ fn journal_stack_push(
         trigger_firing,
         origin,
         resulting_position,
+        // CR 117.3d: the latch is computed once, here, and journaled so replay
+        // never recomputes it from later preferences or turn control.
+        interrupted_actors: match latch {
+            StackPushLatch::Now => {
+                super::priority::latch_auto_pass_interruptions(state, entry.controller)
+            }
+            StackPushLatch::AtCastFinalization => Vec::new(),
+        },
         spell_announcement,
         cause,
     };
@@ -485,6 +554,9 @@ pub fn apply_resolved_stack_push(
         ));
     }
 
+    state
+        .priority_passing_interrupted
+        .extend(command.interrupted_actors.iter().copied());
     state.stack.push_back(command.entry.as_ref().clone());
     if let Some(firing) = command.trigger_firing {
         state.stack_trigger_firings.insert(command.entry.id, firing);
@@ -591,6 +663,7 @@ pub(crate) fn finalize_completed_cycle(
             expected_old_cast_occurrence: None,
             resulting_cast_occurrence: None,
             resulting_cycling_occurrence: Some(occurrence),
+            interrupted_actors: Vec::new(),
             cause,
         })
         .expect("cycling finalization must have a live journal cause");
@@ -677,6 +750,10 @@ pub fn apply_resolved_stack_entry_finalize(
         .get_mut(command.entry_position)
         .expect("the entry was just read at this position")
         .kind = command.resulting_kind.as_ref().clone();
+    // CR 117.3d + CR 601.2i: the interruption the cast finalization latched.
+    state
+        .priority_passing_interrupted
+        .extend(command.interrupted_actors.iter().copied());
     if let Some(paid) = command.resulting_paid_facts.as_deref() {
         state.stack_paid_facts.insert(command.object, paid.clone());
         state

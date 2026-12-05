@@ -58,6 +58,7 @@ import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost
 import { useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
+import { currentPass, needsBoundPass } from "../viewmodel/passAdmission";
 
 /** Localized, upper-cased turn-banner headline. The whole template goes
  *  through i18n so a translated player name never lands inside an English
@@ -74,6 +75,14 @@ export function turnBannerText(turnPlayerId: number, isYourTurn: boolean): strin
  */
 export let currentSnapshot = useAnimationStore.getState().captureSnapshot();
 
+/**
+ * What a `PassPriority` is bound to when it is dispatched: the engine's own pass
+ * submission when the connection binds passes, otherwise the prompt it answers.
+ * A pass whose binding no longer matches the live offer is dropped, never
+ * replayed against a newer prompt (CR 117.4).
+ */
+type PassBinding = InteractionSubmission | { seq: number; prompt: WaitingFor };
+
 interface PendingLocalAction {
   kind: "local";
   action: GameAction;
@@ -87,6 +96,7 @@ interface PendingLocalAction {
   proposalOutcome?: (outcome: "applied" | "stale") => void;
   /** Loop-issued (auto-pass) rather than player-initiated: no undo checkpoint. */
   automated: boolean;
+  pass?: PassBinding;
   resolve: (outcome?: "applied") => void;
   reject: (err: unknown) => void;
 }
@@ -389,14 +399,47 @@ function waitingForActorMatches(
   );
 }
 
+function passStillApplies(pass: PassBinding, actor: number, automated: boolean): boolean {
+  const store = useGameStore.getState();
+  if (
+    automated &&
+    (!store.autoPassRecommended ||
+      actor !== getPlayerId() ||
+      useUiStore.getState().fullControl)
+  ) {
+    return false;
+  }
+  if (store.waitingFor?.type !== "Priority" || store.gameState?.derived?.pass_destination === null) {
+    return false;
+  }
+  if ("seq" in pass) {
+    return !needsBoundPass(store) && store.lastCommittedSeq === pass.seq && store.waitingFor === pass.prompt;
+  }
+  const live = currentPass(store, actor);
+  return (
+    live?.interactionId === pass.interactionId &&
+    live.response.type === "choose" &&
+    pass.response.type === "choose" &&
+    live.response.data.choiceId === pass.response.data.choiceId
+  );
+}
+
 function isStandingLocalAction(action: GameAction): boolean {
   return action.type === "SetPhaseStops" || action.type === "SetPriorityPassingMode"
     || action.type === "CancelAutoPass" || action.type === "SetMayTriggerAutoChoice"
     || action.type === "SetReplacementAutoChoice";
 }
 
+/** A queued action selected at a position whose publication was refused. */
+function selectedPositionRefused(next: PendingLocalAction): boolean {
+  const selected = next.selection?.position;
+  return !!selected && refusedQueuedPosition?.installation === selected.installation
+    && refusedQueuedPosition.position === selected.position;
+}
+
 function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
   if (!isBoundGameSessionCurrent(next.session)) return false;
+  if (next.pass) return !selectedPositionRefused(next) && passStillApplies(next.pass, next.actor, next.automated);
   if (isStandingLocalAction(next.action)) return true;
   if (next.action.type === "UnAction") {
     // CR 400.7: an Un-card touch must target the object's exact live incarnation.
@@ -413,9 +456,8 @@ function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
     return true;
   }
   const { gameState, legalActions, waitingFor, localPosition } = useGameStore.getState();
+  if (selectedPositionRefused(next)) return false;
   const selected = next.selection?.position;
-  if (selected && refusedQueuedPosition?.installation === selected.installation
-    && refusedQueuedPosition.position === selected.position) return false;
   const positionChanged = selected && (selected.installation !== localPosition?.installation
     || selected.position !== localPosition.position);
   if (!positionChanged && Object.is(next.waitingFor, waitingFor)) return true;
@@ -424,7 +466,7 @@ function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
   // Resolve All begins from Priority but is deliberately absent from normal
   // legal actions: it opens its own engine-authored consent protocol.
   return (
-    (next.action.type === "PassPriority" || next.action.type === "BeginResolveAll") &&
+    next.action.type === "BeginResolveAll" &&
     waitingFor?.type === "Priority" &&
     gameState != null
   );
@@ -497,6 +539,7 @@ async function processAction(
   selection?: DispatchSelection,
   retry?: DispatchRetry,
   queuedPosition?: string,
+  pass?: PassBinding,
 ): Promise<"applied" | undefined> {
   if (!isDispatchContextCurrent(generation, session)) return;
   const { adapter, gameState } = useGameStore.getState();
@@ -574,6 +617,10 @@ async function processAction(
   };
   if (retry && (binding !== retry.binding || binding.position?.position !== retry.position)) return;
   if (queuedPosition && (binding !== selection?.binding || binding?.position?.position !== queuedPosition)) return;
+  // CR 117.4: a pass is revalidated against the live offer immediately before
+  // it is sent; one whose offer has moved on is dropped.
+  if (pass && !passStillApplies(pass, actor, automated)) return;
+  const interactionPass = pass && "interactionId" in pass ? pass : undefined;
   if (binding) {
     const before = binding.position ?? undefined;
     let trusted: LocalGameBinding["trusted"];
@@ -591,7 +638,9 @@ async function processAction(
     try {
       localResult = await submitLocalMutation(binding, proposal
         ? { kind: "proposal", proposal }
-        : { kind: "action", actor, action }, shouldSaveHistory, retry?.position ?? queuedPosition, witness);
+        : interactionPass
+          ? { kind: "interaction", actor, submission: interactionPass }
+          : { kind: "action", actor, action }, shouldSaveHistory, retry?.position ?? queuedPosition, witness);
     } catch (error) {
       if (witness.sentClaim !== undefined && (isEnginePanic(error) || isStateLost(error))) {
         await handleOwnedLocalEngineFailure(error, binding, "submitAction", false, witness.sentClaim, abandonPendingDispatches);
@@ -669,7 +718,10 @@ async function processAction(
       throw error;
     };
     try {
-      if (!proposal) {
+      if (interactionPass) {
+        if (!adapter.submitInteraction) return;
+        result = await adapter.submitInteraction(interactionPass, actor);
+      } else if (!proposal) {
         result = await adapter.submitAction(action, actor);
       } else {
         if (!adapter.submitAiActionProposal) {
@@ -879,6 +931,7 @@ async function processQueue(generation: number): Promise<void> {
             next.selection,
             next.retry,
             revalidatedPosition,
+            next.pass,
           );
           next.resolve(outcome);
         } finally {
@@ -995,6 +1048,19 @@ async function dispatchActionInternal(
   const selection = binding && position?.installation === binding.installation
     ? { binding, position, claim: currentEngineClaim(), actor, prompt: JSON.stringify(currentWaitingFor) }
     : undefined;
+  // CR 117.4: a Priority pass answers the engine's current pass offer, not the
+  // client's memory of it. Without an offer for this actor there is nothing to
+  // send, so the pass is dropped rather than guessed.
+  let pass: PassBinding | undefined;
+  if (!proposal && action.type === "PassPriority" && currentWaitingFor?.type === "Priority") {
+    pass = needsBoundPass(currentDecision)
+      ? currentPass(currentDecision, actor)
+      : { seq: currentDecision.lastCommittedSeq, prompt: currentWaitingFor };
+    if (!pass || !passStillApplies(pass, actor, automated)) {
+      debugLog("dropping PassPriority: no live engine pass offer for this actor", "info");
+      return;
+    }
+  }
 
   if (isAnimating) {
     // Same action + same actor + same prompt is a duplicate. A changed prompt
@@ -1035,6 +1101,7 @@ async function dispatchActionInternal(
         proposal,
         proposalOutcome,
         automated,
+        pass,
         resolve,
         reject,
       });
@@ -1050,7 +1117,9 @@ async function dispatchActionInternal(
     waitingFor: currentWaitingFor,
   };
   try {
-    return await processAction(submittedAction, actor, generation, session, proposal, proposalOutcome, automated, selection, retry);
+    return await processAction(
+      submittedAction, actor, generation, session, proposal, proposalOutcome, automated, selection, retry, undefined, pass,
+    );
   } catch (e) {
     if (!isDispatchContextCurrent(generation, session)) return;
     debugLog(`dispatch error for ${submittedAction.type}: ${e instanceof Error ? e.message : String(e)}`);
