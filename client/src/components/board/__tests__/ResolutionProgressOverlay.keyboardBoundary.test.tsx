@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameEvent } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { useUiStore } from "../../../stores/uiStore.ts";
+import { holdsFullControl, usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import {
   PASS_PRIORITY,
@@ -84,10 +84,10 @@ describe("ResolutionProgressOverlay global activation boundary", () => {
     mountNotice();
     const dismiss = screen.getByRole("button", { name: "Dismiss" });
     dismiss.focus();
-    const before = useUiStore.getState().fullControl;
+    const before = holdsFullControl(usePreferencesStore.getState());
 
     fireEvent.keyDown(dismiss, { key: "f" });
 
-    expect(useUiStore.getState().fullControl).toBe(!before);
+    expect(holdsFullControl(usePreferencesStore.getState())).toBe(!before);
   });
 });

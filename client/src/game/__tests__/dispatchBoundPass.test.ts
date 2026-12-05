@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EngineAdapter, GameAction } from "../../adapter/types";
 import { useGameStore } from "../../stores/gameStore";
-import { useUiStore } from "../../stores/uiStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
 import {
   buildGameState,
@@ -46,7 +46,7 @@ function install(state: ReturnType<typeof priorityState>, overrides: Partial<Eng
 describe("dispatching a PassPriority against the engine's pass offer", () => {
   beforeEach(() => {
     useGameStore.getState().reset();
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -89,7 +89,7 @@ describe("dispatching a PassPriority against the engine's pass offer", () => {
     const { submitAction, submitInteraction } = install(priorityState({ ...offer }));
     useGameStore.setState({ autoPassRecommended: true });
 
-    useUiStore.setState({ fullControl: true });
+    usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
     await dispatchAction(PASS, 0, { automated: true } as never);
     expect(submitInteraction).not.toHaveBeenCalled();
     expect(submitAction).not.toHaveBeenCalled();

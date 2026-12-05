@@ -242,3 +242,53 @@ describe("GameBoard multiplayer layout", () => {
     expect(useUiStore.getState().selectedAttackers).toEqual([2]);
   });
 });
+
+describe("GameBoard table wash under turn control (CR 723.5)", () => {
+  // Player A has taken control of player B's turn (Mindslaver): the prompt
+  // names B, the engine authorizes A to submit it.
+  const controlled = () => buildGameState({
+    turn_number: 4,
+    active_player: 1,
+    turn_decision_controller: 0,
+    priority_player: 0,
+    players: buildPlayers([{ id: 0, life: 20 }, { id: 1, life: 20 }]),
+    seat_order: [0, 1],
+    eliminated_players: [],
+    waiting_for: buildPriorityWaitingFor({ data: { player: 1 } }),
+    derived: { unique_authorized_submitter: 0 },
+  });
+
+  const lit = () => Array.from(document.querySelectorAll('[data-state-lit="true"]'))
+    .map((element) => `${element.getAttribute("data-state-tone")}/${element.getAttribute("data-state-side")}`);
+
+  function wash(seat: number): string[] {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    useMultiplayerStore.setState({ activePlayerId: seat, isSpectator: false });
+    useGameStore.setState({
+      gameMode: "online",
+      gameState: controlled(),
+      waitingFor: buildPriorityWaitingFor({ data: { player: 1 } }),
+      legalActionsByObject: {},
+    });
+    render(<GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />);
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    return lit();
+  }
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    useGameStore.setState({ gameState: null, waitingFor: null, gameMode: null });
+    useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
+  });
+
+  it("lights the controller's side emerald and the controlled seat's side rose", () => {
+    // Client A may submit the prompt; client B is only named by it.
+    expect(wash(0)).toEqual(["emerald/bottom"]);
+    cleanup();
+    expect(wash(1)).toEqual(["rose/top"]);
+  });
+});

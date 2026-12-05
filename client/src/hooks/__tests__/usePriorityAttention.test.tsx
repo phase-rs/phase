@@ -11,7 +11,6 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePriorityAttentionStore } from "../../stores/priorityAttentionStore.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
 import { buildGameObject } from "../../test/factories/gameObjectFactory.ts";
 import {
   buildFormatConfig,
@@ -85,7 +84,7 @@ describe("usePriorityAttentionController", () => {
       waitingFor: null,
       autoPassRecommended: false,
     });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
     useMultiplayerStore.setState({ isSpectator: false, activePlayerId: null });
     usePriorityAttentionStore.setState({ cue: "none", chimeCount: 0 });
   });
@@ -134,7 +133,7 @@ describe("usePriorityAttentionController", () => {
     const { result } = mount();
 
     act(() => {
-      useUiStore.setState({ fullControl: true });
+      usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
       vi.advanceTimersByTime(MIN_WAIT_BEFORE_ALERT_MS);
     });
     commit(LOCAL, true);
@@ -604,7 +603,7 @@ describe("windows that differ only below the phase", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     useGameStore.setState({ gameMode: null, gameState: null, waitingFor: null, autoPassRecommended: false });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
     useMultiplayerStore.setState({ isSpectator: false, activePlayerId: null });
     usePriorityAttentionStore.setState({ cue: "none", chimeCount: 0 });
   });
@@ -742,7 +741,7 @@ describe("presence and visibility", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     useGameStore.setState({ gameMode: null, gameState: null, waitingFor: null, autoPassRecommended: false });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
     useMultiplayerStore.setState({ isSpectator: false, activePlayerId: null });
     usePriorityAttentionStore.setState({ cue: "none", chimeCount: 0 });
   });

@@ -43,6 +43,22 @@ export type AiDeckSelection = typeof AI_DECK_RANDOM | string;
 export type AiArchetypeFilter = "Any" | DeckArchetype;
 export const DEFAULT_AI_COVERAGE_FLOOR = 90;
 
+/** Every standing priority-passing mode, in the order the Priority control shows
+ *  them. The persisted preference is one of these; hydration rejects anything else. */
+export const PRIORITY_PASSING_MODES: readonly PriorityPassingMode[] = [
+  "FullControl",
+  "Standard",
+  "SkipLowUseWindows",
+  "AutoPass",
+];
+
+/** CR 117.1: Full Control is the standing refusal to let any priority window
+ *  pass, so the client's own auto-pass loop and attention cues stand down for it.
+ *  The selected preference is the single source; there is no separate toggle. */
+export function holdsFullControl(state: { priorityPassingMode: PriorityPassingMode }): boolean {
+  return state.priorityPassingMode === "FullControl";
+}
+
 /** Per-seat AI preferences. Index 0 = first AI opponent. The `aiSeats` array
  *  grows to `playerCount - 1` via `ensureAiSeatCount` whenever the user changes
  *  the player count slider. Archetype and coverage filters remain global: they
@@ -1316,6 +1332,9 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide
             : "right",
+          priorityPassingMode: saved.priorityPassingMode !== undefined && PRIORITY_PASSING_MODES.includes(saved.priorityPassingMode)
+            ? saved.priorityPassingMode
+            : current.priorityPassingMode,
           humanPoolSelection: saved.humanPoolSelection === undefined
             ? current.humanPoolSelection
             : normalizePoolSelection(saved.humanPoolSelection),

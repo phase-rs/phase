@@ -1,0 +1,114 @@
+/// <reference lib="dom" />
+import { readFileSync } from "node:fs";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+// Where a pointer lands, not what a handler does: the info badge sits on the
+// corner of the control and must not take taps meant for the mode tile beside
+// it. Real WASM adapter, real layout, real pointer coordinates.
+const envelope: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
+if (!envelope || typeof envelope !== "object" || !("data" in envelope)
+  || !envelope.data || typeof envelope.data !== "object" || !("state" in envelope.data)
+  || !envelope.data.state || typeof envelope.data.state !== "object") {
+  throw new Error("StateUpdate contract fixture has no state");
+}
+const native = envelope.data.state as { players: Array<Record<string, unknown>> } & Record<string, unknown>;
+const template = native.players[0];
+const state = {
+  ...native,
+  turn_number: 2,
+  active_player: 0,
+  phase: "PreCombatMain",
+  players: [0, 1].map((id) => ({ ...template, id, library: [], hand: [], graveyard: [] })),
+  seat_order: [0, 1],
+  objects: {}, battlefield: [], stack: [], exile: [], command_zone: [], next_object_id: 1,
+  priority_player: 0,
+  waiting_for: { type: "Priority", data: { player: 0 } },
+};
+const database = {
+  forest: {
+    name: "Forest", mana_cost: { type: "NoCost" }, card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },
+    power: null, toughness: null, loyalty: null, defense: null, oracle_text: "({T}: Add {G}.)",
+    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+  },
+};
+
+async function loadControl(page: Page): Promise<Locator> {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.addInitScript(() => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 41,
+      state: {
+        language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0, masterVolume: 0,
+        sfxVolume: 0, musicVolume: 0, priorityPassingMode: "Standard", cardPreviewMode: "side", boardBackground: "none",
+      },
+    }));
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(state));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  const control = page.getByTestId("priority-control");
+  await expect(control).toBeVisible();
+  return control;
+}
+
+const LAYOUTS = [
+  { name: "four columns (desktop)", viewport: { width: 1440, height: 900 }, columns: 4 },
+  { name: "two columns (tablet portrait)", viewport: { width: 768, height: 1024 }, columns: 2 },
+];
+
+for (const layout of LAYOUTS) {
+  test(`the info badge and the mode tiles have disjoint pointer targets: ${layout.name}`, async ({ page }) => {
+    await page.setViewportSize(layout.viewport);
+    const control = await loadControl(page);
+    const group = control.getByRole("group");
+    const tiles = group.getByRole("button");
+    await expect(tiles).toHaveCount(4);
+    const badge = control.getByRole("button", { name: "What the priority modes do" });
+
+    // Each tile column count, as laid out.
+    const columns = await group.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(" ").length);
+    expect(columns).toBe(layout.columns);
+
+    // Every point on a grid inside each visible tile lands on that tile, not on the badge.
+    for (let index = 0; index < 4; index++) {
+      const box = await tiles.nth(index).boundingBox();
+      if (!box) throw new Error("tile has no box");
+      for (const fx of [0.02, 0.25, 0.5, 0.75, 0.98]) {
+        for (const fy of [0.05, 0.5, 0.95]) {
+          const x = box.x + box.width * fx;
+          const y = box.y + box.height * fy;
+          const hit = await page.evaluate(([px, py]) => {
+            const target = document.elementFromPoint(px, py);
+            return target?.closest("button")?.getAttribute("aria-label") ?? null;
+          }, [x, y]);
+          expect(hit, `tile ${index} at ${fx},${fy}`).toBe(await tiles.nth(index).getAttribute("aria-label"));
+        }
+      }
+    }
+
+    // A real tap on the outer corner of the top-right tile selects it and leaves help closed.
+    const topRight = tiles.nth(layout.columns === 4 ? 3 : 1);
+    const tileBox = await topRight.boundingBox();
+    if (!tileBox) throw new Error("tile has no box");
+    await page.mouse.click(tileBox.x + tileBox.width - 2, tileBox.y + 2);
+    await expect(topRight).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("priority-control-info")).toHaveCount(0);
+
+    // The badge itself opens help; Escape closes it; the part of its target above
+    // the badge, outside the control, opens it too (to the right it can be covered by
+    // the game log, so only the part above is asserted).
+    const badgeBox = await badge.boundingBox();
+    if (!badgeBox) throw new Error("badge has no box");
+    await page.mouse.click(badgeBox.x + badgeBox.width / 2, badgeBox.y + badgeBox.height / 2);
+    await expect(page.getByTestId("priority-control-info")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("priority-control-info")).toHaveCount(0);
+    await page.mouse.move(10, 10);
+    await page.mouse.click(badgeBox.x + badgeBox.width / 2, badgeBox.y - 12);
+    await expect(page.getByTestId("priority-control-info")).toBeVisible();
+  });
+}

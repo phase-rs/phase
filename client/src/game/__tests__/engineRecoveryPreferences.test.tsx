@@ -5,7 +5,6 @@ import type { GameAction, GameState, PhaseStop } from "../../adapter/types";
 import { useGameplayPreferencesSync } from "../../hooks/useGameplayPreferencesSync";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
-import { useUiStore } from "../../stores/uiStore";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
 import { buildGameState, buildPriorityWaitingFor } from "../../test/factories/gameStateFactory";
 import { attemptStateRehydrate } from "../engineRecovery";
@@ -30,7 +29,7 @@ describe("a preference changed while a recovery runs", () => {
     idb.records.clear();
     useGameStore.getState().reset();
     usePreferencesStore.setState({ priorityPassingMode: "Standard", phaseStops: [], unCardActionsEnabled: false });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
   });
 
   afterEach(() => cleanup());
@@ -65,8 +64,8 @@ describe("a preference changed while a recovery runs", () => {
     const recovery = attemptStateRehydrate();
     await vi.waitFor(() => expect(adapter.restoreState).toHaveBeenCalledOnce());
     // Turned on while the recovery runs: the engine is not told yet.
-    useUiStore.setState({ fullControl: true });
-    await vi.waitFor(() => expect(useUiStore.getState().fullControl).toBe(true));
+    usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
+    await vi.waitFor(() => expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl"));
     expect(sent).toEqual([]);
 
     await expect(restoreGameState(checkpoint, { preserveCheckpoints: true })).resolves.toBeNull();
@@ -82,7 +81,7 @@ describe("a preference the engine already holds before a checkpoint restore", ()
     idb.records.clear();
     useGameStore.getState().reset();
     usePreferencesStore.setState({ priorityPassingMode: "Standard", phaseStops: [], unCardActionsEnabled: false });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
   });
 
   afterEach(() => cleanup());
@@ -103,7 +102,7 @@ describe("a preference the engine already holds before a checkpoint restore", ()
       gameId: "already-sent",
       gameSessionGeneration: 7101,
     });
-    useUiStore.setState({ fullControl: true });
+    usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
     renderHook(() => useGameplayPreferencesSync());
     await vi.waitFor(() => expect(sent).toContainEqual({ type: "SetPriorityPassingMode", data: { mode: "FullControl" } }));
     sent.length = 0;
@@ -121,7 +120,7 @@ describe("a phase stop changed before a checkpoint is loaded", () => {
     idb.records.clear();
     useGameStore.getState().reset();
     usePreferencesStore.setState({ priorityPassingMode: "Standard", phaseStops: [], unCardActionsEnabled: false });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
   });
 
   afterEach(() => cleanup());

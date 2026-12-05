@@ -1,6 +1,5 @@
 import type { PriorityPassingMode } from "../adapter/types";
 import { usePreferencesStore } from "./preferencesStore";
-import { useUiStore } from "./uiStore";
 
 /**
  * The mode the engine must hold for this player.
@@ -9,11 +8,10 @@ import { useUiStore } from "./uiStore";
  * so it has to be engine state, not a frontend flag. An auto-pass session
  * another player installed (Resolve All) is driven inside the engine's own
  * priority loop and never consults a client, so a purely local toggle could not
- * stop it. It stays a per-session `uiStore` toggle in the UI — this only
- * projects it onto the synced preference while it is on.
+ * stop it. The persisted preference is the one selected mode (Full Control is
+ * one of its values); it is sent once per engine session and whenever it
+ * changes, never re-sent because the engine interrupted it.
  */
 export function effectivePriorityPassingMode(): PriorityPassingMode {
-  return useUiStore.getState().fullControl
-    ? "FullControl"
-    : usePreferencesStore.getState().priorityPassingMode;
+  return usePreferencesStore.getState().priorityPassingMode;
 }

@@ -1,4 +1,4 @@
-import type { GameState, PlayerId, WaitingFor } from "../adapter/types";
+import type { GameState, PlayerId, ViewerInteraction, WaitingFor } from "../adapter/types";
 import { getPlayerId } from "../hooks/usePlayerId";
 import { shouldAutoPass } from "./autoPass";
 
@@ -65,7 +65,26 @@ export type AttentionObservation =
 export function windowKey(gameState: GameState, seat: PlayerId): string {
   const stack = gameState.stack.map((entry) => entry.id).join(",");
   const occurrence = gameState.steps_started_this_turn?.[gameState.phase] ?? 0;
-  return `${gameState.turn_number}:${gameState.phase}#${occurrence}:${seat}:${stack}`;
+  // CR 117.3c: playing a land is a special action that does not use the stack,
+  // and the player receives priority afterward, so the window that follows has
+  // the same turn, step, seat and stack. The land count is the engine's record
+  // of that action.
+  const landsPlayed = gameState.lands_played_this_turn ?? 0;
+  return `${gameState.turn_number}:${gameState.phase}#${occurrence}:${seat}:${landsPlayed}:${stack}`;
+}
+
+/**
+ * The engine-minted identity of the viewer's live decision slot, or `""` when
+ * the viewer holds no opportunity (a seat that may not submit). The engine
+ * mints a fresh id at every action boundary that leaves a decision standing
+ * differently (a special action such as Foretell returns priority to the same
+ * player, CR 117.3c, and mints a new one) and leaves it alone for preference-only
+ * actions (`action_preserves_interaction`), so it separates windows that no
+ * published state field does. Only a viewer who can submit has one: another
+ * viewer's opponent window keeps the state-field key alone.
+ */
+export function windowIdentity(viewerInteraction: ViewerInteraction | null | undefined): string {
+  return viewerInteraction?.opportunities[0]?.interactionId ?? "";
 }
 
 /**
