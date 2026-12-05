@@ -19010,6 +19010,7 @@ mod draft_socket_authority_tests {
             let foil = printing("126", CardFinish::Foil(FoilTreatment::Standard));
             let residual = CardPrinting::owner("isd", "126");
             let guest_printing = printing("120", CardFinish::Foil(FoilTreatment::Standard));
+            let guest_residual = CardPrinting::owner("isd", "120");
             let ids: Vec<_> = (0..34).map(|index| format!("foil-{index}")).collect();
             let card = |id: &str, printing: CardPrinting| DraftCardInstance {
                 instance_id: id.into(),
@@ -19030,18 +19031,22 @@ mod draft_socket_authority_tests {
                 core.pools[0] = std::iter::once(card("residual", residual.clone()))
                     .chain(ids.iter().map(|id| card(id, foil.clone())))
                     .collect();
-                core.pools[1] = vec![DraftCardInstance {
-                    instance_id: "guest-rats".into(),
+                let rats = |id: &str, printing: CardPrinting| DraftCardInstance {
+                    instance_id: id.into(),
                     name: RATS.into(),
                     set_code: "ISD".into(),
                     collector_number: "120".into(),
                     rarity: "common".into(),
-                    printing: Some(guest_printing.clone()),
+                    printing: Some(printing),
                     colors: vec!["B".into()],
                     cmc: 1,
                     type_line: "Creature — Rat".into(),
                     draft_effect: None,
-                }];
+                };
+                core.pools[1] = vec![
+                    rats("guest-residual", guest_residual.clone()),
+                    rats("guest-rats", guest_printing.clone()),
+                ];
             }
             let make_submit = |seat, id, main_deck, copy_selection| ClientMessage::DraftAction {
                 draft_code: draft_code.clone(),
@@ -19291,6 +19296,25 @@ mod draft_socket_authority_tests {
                             ["resolved_finish"],
                         serde_json::json!(CardFinish::Foil(FoilTreatment::Standard)),
                         "guest Typhoid Rats resolved finish"
+                    );
+                    let guest_pool = game
+                        .state
+                        .deck_pools
+                        .iter()
+                        .find(|pool| pool.player == *opponent_id)
+                        .expect("guest deck pool");
+                    let [outside] = guest_pool.registered_sideboard.as_slice() else {
+                        panic!("the guest's physical complement must contain exactly one card");
+                    };
+                    assert_eq!(outside.card.name, RATS);
+                    assert_eq!(outside.count, 1);
+                    assert_eq!(
+                        guest_pool.printings.get().as_deref().unwrap().printing_of(
+                            DeckSection::Sideboard,
+                            &outside.card,
+                            0,
+                        ),
+                        Some(&guest_residual)
                     );
                 }
             }
