@@ -4,11 +4,10 @@
 //! Exile ("was all colors"); every card is built from its verbatim Oracle text at test time.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
+use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -20,6 +19,7 @@ const JENSON: &str = "Whenever you cast a multicolored spell, scry 1. If that sp
 const ELEMENTAL_SUMMONING: &str = "Create a 4/4 blue and red Elemental creature token.";
 const DIVINATION: &str = "Draw two cards.";
 const COUNTERSPELL: &str = "Counter target spell.";
+const MOONLACE: &str = "Target spell or permanent becomes colorless.";
 const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
 const YORE_TILLER_NEPHILIM: &str = "Whenever this creature attacks, return target creature card from your graveyard to the battlefield tapped and attacking.";
 
@@ -94,39 +94,6 @@ fn controlled_with_subtype(state: &GameState, player: PlayerId, subtype: &str) -
             obj.controller == player && obj.card_types.subtypes.iter().any(|s| s == subtype)
         })
         .collect()
-}
-
-/// Announce `spell` through the production `CastSpell` action, answering a spell target prompt
-/// with `target` and finalizing the auto-paid cost, until the caster gets priority.
-fn cast_targeting(runner: &mut GameRunner, spell: ObjectId, target: TargetRef) {
-    let card_id = runner.state().objects[&spell].card_id;
-    runner
-        .act(GameAction::CastSpell {
-            object_id: spell,
-            card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .unwrap_or_else(|e| panic!("cast {spell:?}: {e:?}"));
-    for _ in 0..10 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::Priority { .. } => return,
-            WaitingFor::TargetSelection { .. } => {
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(target.clone()),
-                    })
-                    .expect("choose the spell's target");
-            }
-            WaitingFor::ManaPayment { .. } => {
-                runner
-                    .act(GameAction::PassPriority)
-                    .expect("finalize payment");
-            }
-            other => panic!("unexpected prompt while casting: {other:?}"),
-        }
-    }
-    panic!("the cast never reached priority");
 }
 
 /// Pass priority until the stack is empty or a non-priority decision appears; returns the state.
@@ -212,10 +179,11 @@ fn toph_lesson_cast_puts_the_additional_counter() {
     );
 }
 
-/// R3: CR 608.2h + CR 400.7: the Lesson is countered before Toph's trigger resolves; the
-/// trigger still reads it through its last known information.
+/// R3: the Lesson is countered before Toph's trigger resolves and the additional counter still
+/// happens. The card is a Lesson in both zones, so this does not show which one was read;
+/// `jenson_reads_a_countered_spell_as_it_left_the_stack` does.
 #[test]
-fn toph_reads_a_countered_lesson_through_last_known_information() {
+fn toph_counts_a_countered_lesson() {
     let mut sc = scenario();
     let land = add_toph_and_land(&mut sc);
     sc.with_mana_pool(P0, elemental_summoning_mana());
@@ -233,7 +201,19 @@ fn toph_reads_a_countered_lesson_through_last_known_information() {
         "the Lesson and Toph's trigger are on the stack"
     );
     runner.act(GameAction::PassPriority).expect("P0 passes");
-    cast_targeting(&mut runner, counterspell, TargetRef::Object(lesson));
+    let _ = runner.cast(counterspell).target_object(lesson).commit();
+    assert_eq!(
+        runner.state().stack.len(),
+        3,
+        "Counterspell is above Toph's pending trigger"
+    );
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach guard: the Lesson left the stack and Toph's trigger is still pending"
+    );
+    assert_eq!(plus_counters(runner.state(), land), 0);
     let waiting = drain(&mut runner);
 
     assert!(
@@ -324,17 +304,37 @@ fn toph_each_trigger_reads_its_own_spell() {
     );
 }
 
-/// Jenson Carthalion, Druid Exile ({G}{W}, Legendary Creature — Human Druid, 2/2) on the
-/// battlefield, `spell` cast; drives to the scry prompt, answers it, finishes the stack and
-/// returns the Angels P0 then controls.
-fn jenson_cast(stage: impl FnOnce(&mut GameScenario) -> ObjectId, mana: &[ManaType]) -> usize {
-    let mut sc = scenario();
+/// Jenson Carthalion, Druid Exile ({G}{W}, Legendary Creature — Human Druid, 2/2).
+fn add_jenson(sc: &mut GameScenario) {
     let mut jenson = sc.add_creature(P0, "Jenson Carthalion, Druid Exile", 2, 2);
     jenson
         .as_legendary()
         .with_subtypes(vec!["Human", "Druid"])
         .from_oracle_text(JENSON)
         .with_mana_cost(parse_mtgjson_mana_cost("{G}{W}"));
+}
+
+/// Fusion Elemental ({W}{U}{B}{R}{G}, Creature — Elemental, 8/8).
+fn add_fusion_elemental(sc: &mut GameScenario) -> ObjectId {
+    let mut b = sc.add_creature_to_hand(P0, "Fusion Elemental", 8, 8);
+    b.with_subtypes(vec!["Elemental"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{W}{U}{B}{R}{G}"));
+    b.id()
+}
+
+const WUBRG: [ManaType; 5] = [
+    ManaType::White,
+    ManaType::Blue,
+    ManaType::Black,
+    ManaType::Red,
+    ManaType::Green,
+];
+
+/// Jenson on the battlefield, `spell` cast; drives to the scry prompt, answers it, finishes the
+/// stack and returns the Angels P0 then controls.
+fn jenson_cast(stage: impl FnOnce(&mut GameScenario) -> ObjectId, mana: &[ManaType]) -> usize {
+    let mut sc = scenario();
+    add_jenson(&mut sc);
     sc.with_mana_pool(P0, pool(mana));
     let spell = stage(&mut sc);
     let mut runner = sc.build();
@@ -376,21 +376,7 @@ fn jenson_cast(stage: impl FnOnce(&mut GameScenario) -> ObjectId, mana: &[ManaTy
 /// Angel is created after the scry prompt.
 #[test]
 fn jenson_creates_the_angel_for_an_all_color_spell() {
-    let angels = jenson_cast(
-        |sc| {
-            let mut b = sc.add_creature_to_hand(P0, "Fusion Elemental", 8, 8);
-            b.with_subtypes(vec!["Elemental"])
-                .with_mana_cost(parse_mtgjson_mana_cost("{W}{U}{B}{R}{G}"));
-            b.id()
-        },
-        &[
-            ManaType::White,
-            ManaType::Blue,
-            ManaType::Black,
-            ManaType::Red,
-            ManaType::Green,
-        ],
-    );
+    let angels = jenson_cast(add_fusion_elemental, &WUBRG);
     assert_eq!(angels, 1, "one 4/4 Angel for an all-color spell");
 }
 
@@ -419,4 +405,82 @@ fn jenson_creates_no_angel_for_a_four_color_spell() {
         ],
     );
     assert_eq!(angels, 0, "four colors are not all colors");
+}
+
+/// CR 608.2h + CR 400.7 + CR 105.2c: Fusion Elemental is all colors when cast, Moonlace makes
+/// the spell colorless, and Counterspell counters it before Jenson's trigger resolves. The
+/// trigger reads the spell as it left the stack (colorless), not as it was cast or as the card
+/// now in the graveyard (both all colors): scry, no Angel.
+#[test]
+fn jenson_reads_a_countered_spell_as_it_left_the_stack() {
+    let mut sc = scenario();
+    add_jenson(&mut sc);
+    let mut mana = pool(&WUBRG);
+    mana.extend(pool(&[ManaType::Blue]));
+    sc.with_mana_pool(P0, mana);
+    sc.with_mana_pool(P1, pool(&[ManaType::Blue, ManaType::Blue]));
+    let elemental = add_fusion_elemental(&mut sc);
+    let mut b = sc.add_spell_to_hand_from_oracle(P0, "Moonlace", true, MOONLACE);
+    b.with_mana_cost(parse_mtgjson_mana_cost("{U}"));
+    let moonlace = b.id();
+    let mut b = sc.add_spell_to_hand_from_oracle(P1, "Counterspell", true, COUNTERSPELL);
+    b.with_mana_cost(parse_mtgjson_mana_cost("{U}{U}"));
+    let counterspell = b.id();
+    let mut runner = sc.build();
+
+    let _ = runner.cast(elemental).commit();
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "the spell and Jenson's trigger are on the stack"
+    );
+    assert_eq!(
+        runner.state().objects[&elemental].color.len(),
+        5,
+        "reach guard: all colors as cast"
+    );
+    let _ = runner.cast(moonlace).target_object(elemental).commit();
+    runner.resolve_top();
+    assert!(
+        runner.state().objects[&elemental].color.is_empty(),
+        "reach guard: the spell is colorless on the stack"
+    );
+    assert_eq!(runner.state().stack.len(), 2);
+
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    let _ = runner.cast(counterspell).target_object(elemental).commit();
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach guard: Jenson's trigger is still pending"
+    );
+    assert_eq!(runner.state().objects[&elemental].zone, Zone::Graveyard);
+    assert_eq!(
+        runner.state().objects[&elemental].color.len(),
+        5,
+        "reach guard: the graveyard card is all colors again"
+    );
+
+    let waiting = drain(&mut runner);
+    assert!(
+        matches!(waiting, WaitingFor::ScryChoice { .. }),
+        "reach guard: Jenson's trigger resolved to its scry, got {waiting:?}"
+    );
+    runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("scry");
+    let waiting = drain(&mut runner);
+    assert!(
+        matches!(waiting, WaitingFor::Priority { .. }),
+        "resolution completed: {waiting:?}"
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        controlled_with_subtype(runner.state(), P0, "Angel").is_empty(),
+        "the spell left the stack colorless: no Angel"
+    );
+    for spell in [elemental, moonlace, counterspell] {
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    }
 }

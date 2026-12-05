@@ -20981,6 +20981,8 @@ mod spell_copula_tests {
 
     /// CR 608.2c + CR 603.2: in a trigger body "that spell" is the event's spell. Each shape
     /// lowers to the exact filter, so a dropped qualifier or a narrowed disjunction fails.
+    /// Printed rows name their card; a SYNTHETIC row is on no printed card and only guards a
+    /// grammar boundary.
     #[test]
     fn spell_copula_reads_type_and_color_predicates_on_the_event_spell() {
         let ctx = trigger_ctx();
@@ -20988,10 +20990,14 @@ mod spell_copula_tests {
         let cases = [
             // CR 205.3k: Lesson is a spell subtype (Toph, Hardheaded Teacher).
             ("that spell is a lesson", gate(lesson(), false, event)),
+            // SYNTHETIC: the "<type> spell" noun phrase. Nearest printed: Undersimplify ("If
+            // it's a creature spell").
             (
                 "that spell is a creature spell",
                 gate(TargetFilter::Typed(TypedFilter::creature()), false, event),
             ),
+            // SYNTHETIC: a disjunction keeps every leg. Nearest printed: Galvanoth ("if it's
+            // an instant or sorcery spell").
             (
                 "that spell is an instant or sorcery spell",
                 gate(
@@ -21005,6 +21011,9 @@ mod spell_copula_tests {
                     event,
                 ),
             ),
+            // SYNTHETIC: a negated copula wraps the gate in Not instead of dropping the
+            // negation. Nearest printed: Toph, Hardheaded Teacher ("If that spell is a
+            // Lesson").
             (
                 "that spell isn't a lesson",
                 AbilityCondition::Not {
@@ -21018,6 +21027,9 @@ mod spell_copula_tests {
                 "that spell was all colors",
                 gate(color_count(Comparator::EQ, 5), true, event),
             ),
+            // SYNTHETIC: another predicate of the shared color authority, in the present
+            // tense (no LKI hint). Nearest printed: Jenson Carthalion, Druid Exile ("If that
+            // spell was all colors").
             (
                 "that spell is multicolored",
                 gate(color_count(Comparator::GE, 2), false, event),
@@ -21030,8 +21042,10 @@ mod spell_copula_tests {
                 "{text}"
             );
         }
-        // Outside a trigger body the anaphor reads the announced target, and the threshold
-        // route's binding guard applies.
+        // SYNTHETIC context (Toph's clause outside a trigger body): the anaphor reads the
+        // announced target and the threshold route's binding guard applies. Nearest printed:
+        // Commandeer's reminder text ("If that spell is an artifact, enchantment, or
+        // planeswalker").
         assert_eq!(
             parse_referent_noun_condition_text("that spell is a lesson", &ParseContext::default()),
             Some((
@@ -21072,12 +21086,17 @@ mod spell_copula_tests {
     #[test]
     fn spell_copula_declines_outcomes_possession_and_residue() {
         let ctx = trigger_ctx();
-        // Reach guard: the same router accepts the printed clause.
+        // Reach guard: the same router accepts Toph's printed clause.
         assert!(parse_referent_noun_condition_text("that spell is a lesson", &ctx).is_some());
         for text in [
+            // Printed in a trigger body: Bloodstone Goblin (a cast fact, not a characteristic).
             "that spell was kicked",
+            // Printed in a trigger body: Kheru Spellsnatcher (an event outcome).
             "that spell is countered this way",
+            // SYNTHETIC: possession is not a copula. Nearest printed: Toph, Hardheaded Teacher.
             "that spell had a lesson",
+            // SYNTHETIC: unconsumed residue rejects the whole clause. Nearest printed: Toph,
+            // Hardheaded Teacher.
             "that spell is a lesson and something unreadable",
         ] {
             assert_eq!(
@@ -21086,6 +21105,7 @@ mod spell_copula_tests {
                 "{text}"
             );
         }
+        // Printed: Prismari Pianist (the possessive mana-value wording).
         assert!(parse_referent_predicate(
             "that spell's mana value is 5 or greater",
             ReferentSurface::SpellCopula
