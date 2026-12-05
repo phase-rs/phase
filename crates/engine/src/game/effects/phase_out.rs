@@ -1368,6 +1368,7 @@ mod tests {
                 trigger_match_count: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
             });
             parked.waiting_for = WaitingFor::OptionalEffectChoice {
                 player: P1,

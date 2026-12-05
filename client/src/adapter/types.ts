@@ -5027,6 +5027,16 @@ export interface DerivedViews {
    * `engine::game::derived_views::DerivedViews::mana_ability_payment`.
    */
   mana_ability_payment?: ManaAbilityPaymentView;
+  /**
+   * CR 605.3b + CR 723.5: the recorded manual mana taps that the live prompt
+   * lets the viewing player undo (`UntapLandForMana`) — including a
+   * controlled player's taps when the viewer controls that player, and none
+   * of the viewer's own while someone else controls them. Each passes the reducer's own
+   * check, so a land whose mana was already spent is absent. The board's undo
+   * affordance renders from this list alone. Omitted when empty. Mirrors
+   * `engine::game::derived_views::DerivedViews::undoable_mana_taps`.
+   */
+  undoable_mana_taps?: ObjectId[];
   /** Engine-authored Planechase state and planar-die legality. */
   planechase?: PlanechaseView | null;
   /** Engine-authored Archenemy state. */
