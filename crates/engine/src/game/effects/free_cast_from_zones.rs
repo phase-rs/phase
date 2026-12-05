@@ -671,9 +671,9 @@ mod tests {
                 .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
                 .collect(),
         );
-        let sacrifice = scenario.add_creature(P0, "Warrior 0", 1, 1).id();
-        for index in 1..19 {
-            scenario.add_creature(P0, &format!("Warrior {index}"), 1, 1);
+        let sacrifice = scenario.add_creature(P0, "Eager Cadet", 1, 1).id();
+        for _ in 1..19 {
+            scenario.add_creature(P0, "Eager Cadet", 1, 1);
         }
         let target = scenario.add_creature_from_oracle(
             P0,
@@ -707,6 +707,66 @@ mod tests {
             .id();
 
         (scenario, storm, hit, target, sacrifice)
+    }
+
+    #[test]
+    fn dragonstorm_scapegoat_offer_visits_only_zero_targets() {
+        use crate::game::casting::{
+            reset_resolution_cast_projection_measurements, resolution_cast_projection_measurements,
+        };
+        use crate::game::scenario::P0;
+        use crate::types::actions::GameAction;
+
+        let (scenario, storm, hit, target, sacrifice) = dragonstorm_scapegoat_scenario(5);
+        let mut runner = scenario.build();
+        assert_eq!(runner.battlefield_count(P0), 20);
+        runner.cast(storm).commit();
+        reset_resolution_cast_projection_measurements();
+        runner.advance_until_stack_empty();
+
+        assert_eq!(runner.state().objects[&storm].zone, Zone::Battlefield);
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Exile);
+        assert!(runner.state().players[0].mana_pool.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+        let measurements = resolution_cast_projection_measurements();
+        assert_eq!(
+            measurements.visited_target_assignments, 1,
+            "{measurements:?}"
+        );
+        assert_eq!(measurements.trial_target_assignments, 1, "{measurements:?}");
+
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::SelectTargets { targets: vec![] })
+            .unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![sacrifice],
+            })
+            .unwrap();
+        assert_eq!(runner.state().objects[&sacrifice].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&target].zone, Zone::Battlefield);
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
     }
 
     #[test]
@@ -779,7 +839,7 @@ mod tests {
                 continue;
             }
 
-            assert_eq!(measurements.trial_target_assignments, 1, "{measurements:?}");
+            assert_eq!(measurements.trial_target_assignments, 2, "{measurements:?}");
             assert_eq!(runner.state().objects[&hit].zone, Zone::Exile);
             assert!(matches!(
                 runner.state().waiting_for,
@@ -942,6 +1002,124 @@ mod tests {
             );
             assert_eq!(runner.state().objects[&wizards[1]].zone, Zone::Battlefield);
         }
+    }
+
+    #[test]
+    fn discover_fumarole_can_use_an_untaxed_target_after_a_taxed_one() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::ability::TargetRef;
+        use crate::types::actions::{CastChoice, GameAction};
+        use crate::types::game_state::CastOfferKind;
+        use crate::types::mana::{ManaColor, ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain).with_life(P0, 20);
+        scenario.with_mana_pool(
+            P0,
+            (0..6)
+                .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        // Kasmina has already used her loyalty ability to create the Wizard.
+        scenario.add_planeswalker_from_oracle(
+            P1,
+            "Kasmina, Enigmatic Mentor",
+            "Kasmina",
+            3,
+            "Spells your opponents cast that target a creature or planeswalker you control cost {2} more to cast.\n[−2]: Create a 2/2 blue Wizard creature token. Draw a card, then discard a card.",
+        );
+        let wizard = scenario
+            .add_creature(P1, "Wizard", 2, 2)
+            .with_subtypes(vec!["Wizard"])
+            .with_color(vec![ManaColor::Blue])
+            .id();
+        let land = scenario.add_basic_land(P1, ManaColor::Blue);
+        let carnosaur = scenario
+            .add_creature_to_hand_from_oracle(
+                P0,
+                "Trumpeting Carnosaur",
+                7,
+                6,
+                "Trample\nWhen this creature enters, discover 5.\n{2}{R}, Discard this card: It deals 3 damage to target creature or planeswalker.",
+            )
+            .with_subtypes(vec!["Dinosaur"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red; 2],
+                generic: 4,
+            })
+            .id();
+        let hit = scenario
+            .add_spell_to_library_top(P0, "Fumarole", false)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+                generic: 3,
+            })
+            .from_oracle_text("As an additional cost to cast this spell, pay 3 life.\nDestroy target creature and target land.")
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&wizard)
+            .unwrap()
+            .is_token = true;
+        runner.cast(carnosaur).commit();
+        runner.advance_until_stack_empty();
+
+        assert!(runner.state().players[0].mana_pool.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::CastOffer {
+                player: P0,
+                kind: CastOfferKind::Discover { hit_card, source_id, discover_value: 5, .. },
+            } if hit_card == hit && source_id == carnosaur
+        ));
+        runner
+            .act(GameAction::DiscoverChoice {
+                choice: CastChoice::Cast,
+            })
+            .unwrap();
+
+        let WaitingFor::TargetSelection {
+            player: P0,
+            target_slots,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "Discover must let Fumarole announce targets: {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(
+            target_slots[0].legal_targets,
+            [TargetRef::Object(wizard), TargetRef::Object(carnosaur)],
+        );
+        for target in [carnosaur, land] {
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { player: P0, .. }
+            ));
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(target)),
+                })
+                .unwrap();
+        }
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+        assert_eq!(runner.life(P0), 17);
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&hit].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&carnosaur].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&land].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&wizard].zone, Zone::Battlefield);
+        assert!(runner.state().players[0].mana_pool.is_empty());
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
     }
 
     fn add_targeted_aura_card(state: &mut GameState, zone: Zone) -> ObjectId {

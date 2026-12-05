@@ -98,6 +98,7 @@ pub(crate) struct ResolutionCastProjectionMeasurements {
     pub(crate) face_clones: u32,
     pub(crate) projected_target_checks: u32,
     pub(crate) trial_casts: u32,
+    pub(crate) visited_target_assignments: u32,
     pub(crate) trial_target_assignments: u32,
     pub(crate) target_helper_fallback_clone_flushes: u32,
 }
@@ -111,6 +112,7 @@ impl ResolutionCastProjectionMeasurements {
         face_clones: 0,
         projected_target_checks: 0,
         trial_casts: 0,
+        visited_target_assignments: 0,
         trial_target_assignments: 0,
         target_helper_fallback_clone_flushes: 0,
     };
@@ -17899,8 +17901,8 @@ fn resolution_target_trial_can_share_payment(
 /// CR 608.2d + CR 601.2h: replay a legal target announcement through the
 /// required-cost trial before offering the resolution cast. Some payment
 /// prompts use candidate availability as a feasibility check rather than
-/// completing the payment. Price representative announcements with the same
-/// mana recomputation used by the cast, before replaying the declaration.
+/// completing the payment. When payment is independent of target identity,
+/// replay one representative for each distinct cost modifier profile.
 fn trial_resolution_target_assignments(
     state: &GameState,
     player: PlayerId,
@@ -17940,68 +17942,45 @@ fn trial_resolution_target_assignments(
             .collect()
     };
     let view = SpellCostView::for_variant(state, player, object_id, Some(pending.casting_variant));
-    let ctx = CostFinalizeContext::from_pending(pending);
-    let mut priced = Vec::new();
-    let found = super::ability_utils::any_legal_target_assignment_by_cardinality(
+    let mut profiles = Vec::new();
+    super::ability_utils::any_legal_target_assignment_by_cardinality(
         state,
         &pending.ability,
         slots,
         &pending.target_constraints,
         share_payment.then_some(&signature as super::ability_utils::TargetCostSignature<'_>),
         |targets| {
+            #[cfg(test)]
+            record_resolution_cast_projection_measurement(|measurements| {
+                measurements.visited_target_assignments += 1;
+            });
             let mut ability = (*pending.ability).clone();
             if assign_selected_slots_in_chain(state, &mut ability, targets).is_err() {
                 return false;
             }
-            if !share_payment {
-                return replay(ability);
-            }
-
-            // Preserve the modifier profile as well as the price ordering.
-            // Equal mana values can hide different colored obligations or
-            // elections when a player applies reductions in another order.
-            let required = (
-                spell
-                    .strive_cost
-                    .as_ref()
-                    .map(|_| declared_targets_in_chain(&ability).len()),
-                collect_target_dependent_cost_modifiers(&view, SpellCostTargets::Chosen(&ability)),
-                collect_cost_floors(&view, Some(&ability), true)
-                    .into_iter()
-                    .max(),
-            );
-            if priced.iter().any(|(_, prior, _)| *prior == required) {
-                return false;
-            }
-
-            let mut announcement = pending.clone();
-            announcement.ability = Box::new(ability);
-            if let Some(AdditionalCost::Required(cost)) = &spell.additional_cost {
-                let Ok(split) = casting_costs::split_declared_mana_addition_and_residual(
-                    Some(state),
-                    Some(&announcement),
-                    cost.clone(),
-                ) else {
+            if share_payment {
+                // Modifier profiles preserve colored obligations and reduction elections.
+                let profile = (
+                    spell
+                        .strive_cost
+                        .as_ref()
+                        .map(|_| declared_targets_in_chain(&ability).len()),
+                    collect_target_dependent_cost_modifiers(
+                        &view,
+                        SpellCostTargets::Chosen(&ability),
+                    ),
+                    collect_cost_floors(&view, Some(&ability), true)
+                        .into_iter()
+                        .max(),
+                );
+                if profiles.contains(&profile) {
                     return false;
-                };
-                announcement.declared_mana_additions.extend(split.declared);
+                }
+                profiles.push(profile);
             }
-            let cost = recompute_pending_mana_total_with(
-                state,
-                player,
-                &announcement,
-                announcement.ability.chosen_x,
-                &ctx,
-            );
-            priced.push((cost.mana_value(), required, announcement.ability));
-            false
+            replay(ability)
         },
-    );
-    if found {
-        return true;
-    }
-    priced.sort_by_key(|(mana_value, _, _)| *mana_value);
-    priced.into_iter().any(|(_, _, ability)| replay(*ability))
+    )
 }
 
 /// CR 700.2a + CR 601.2c + CR 601.2f: the required cost must be payable under a legal
