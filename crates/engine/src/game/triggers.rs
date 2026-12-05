@@ -64175,6 +64175,7 @@ pub mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             Vec::new(),
             ObjectId(9002),
@@ -64526,6 +64527,7 @@ pub mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             Vec::new(),
             ObjectId(9100),
@@ -64607,6 +64609,7 @@ pub mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             LogicalZoneProductionCarrier::BatchDelivery => Effect::BounceAll {
                 target: TargetFilter::Typed(TypedFilter::default().with_type(TypeFilter::Creature)),

@@ -165,6 +165,24 @@ describe("useGameplayPreferencesSync", () => {
     await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
   });
 
+  it("retries an unavailable preference on the next notification, keeping applied values cached", async () => {
+    useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1 });
+    vi.mocked(dispatchActionForGameSession)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    renderHook(() => useGameplayPreferencesSync());
+    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(dispatchActionForGameSession).toHaveBeenCalledTimes(2);
+
+    act(() => useGameStore.setState({ engineCommitEpoch: 2 }));
+    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
+    expect(vi.mocked(dispatchActionForGameSession).mock.calls.slice(2).map(([action]) => action)).toEqual([
+      { type: "SetPriorityPassingMode", data: { mode: "Standard" } },
+      { type: "UnAction", data: { action: { type: "SetEnabled", data: { enabled: false } } } },
+    ]);
+  });
+
   it("holds preferences while the engine freezes them, and sends them once it stops", async () => {
     const endStop = { phase: "End", scope: "AllTurns" } as const;
     const offerOpen = (preferencesFrozen: boolean) =>

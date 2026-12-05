@@ -3772,6 +3772,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             library_position,
             library_shuffle,
             random_order,
+            host_restriction,
         } => {
             // CR 608.2c: the instruction's performer, shown only when the parser
             // bound a subject (the `ExileTop` arm's convention).
@@ -3818,6 +3819,9 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             }
             if *random_order {
                 d.push(("random_order".into(), "true".into()));
+            }
+            if let Some(f) = host_restriction {
+                d.push(("host_restriction".into(), fmt_target(f)));
             }
         }
         Effect::Dig {
@@ -20194,6 +20198,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         for effect in [pick(subject.clone()), mass(subject.clone())] {
             assert!(keys(effect).iter().any(|k| k == "actor"));
@@ -20226,6 +20231,7 @@ mod tests {
                 library_position: None,
                 library_shuffle,
                 random_order: false,
+                host_restriction: None,
             })
         };
 

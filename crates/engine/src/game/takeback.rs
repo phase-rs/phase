@@ -94,8 +94,8 @@ pub enum RewindRefusal {
 /// retiring its history at the game boundary.
 ///
 /// Rewinding is product policy, not a rule; CR 104.1 is the boundary it keeps.
-/// A restore that installs a game rather than rewinding one (import, recovery,
-/// the debug panel's restore) does not ask.
+/// A replacement install for recovery or an explicit import does not ask.
+/// The debug panel's in-game checkpoint restore is a rewind and asks.
 pub fn admit_rewind(state: &GameState) -> Result<(), RewindRefusal> {
     if matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
         return Err(RewindRefusal::GameEnded);

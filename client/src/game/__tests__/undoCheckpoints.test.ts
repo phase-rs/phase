@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { EngineAdapter, GameState } from "../../adapter/types";
 import { useGameStore } from "../../stores/gameStore";
-import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
+import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory";
 import { buildGameState } from "../../test/factories/gameStateFactory";
 import { dispatchAction } from "../dispatch";
 
@@ -17,6 +17,7 @@ describe("undo checkpoints", () => {
     useGameStore.setState({
       adapter,
       gameState: state,
+      localPosition: mockLocalPosition(state),
       gameMode: "ai",
       aiSeatIds,
       stateHistory: [],
@@ -37,7 +38,7 @@ describe("undo checkpoints", () => {
     expect(exportPersistenceState.mock.invocationCallOrder[0]).toBeLessThan(
       adapter.submitAction.mock.invocationCallOrder[0],
     );
-    expect(useGameStore.getState().stateHistory).toEqual([{ state: envelope, logSeq: 0 }]);
+    expect(useGameStore.getState().stateHistory).toEqual([{ state: envelope, scope: mockLocalPosition(state).scope, logSeq: 0 }]);
   });
 
   it("AI-seat dispatch pushes no checkpoint but still applies", async () => {

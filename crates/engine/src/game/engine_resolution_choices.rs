@@ -9270,6 +9270,8 @@ pub(super) fn handle_resolution_choice(
                             library_shuffle,
                             enter_attached_to,
                             with_entry_effect: with_entry_effect.clone(),
+                            // CR 303.4f: no restricted instruction raises a card choice.
+                            host_restriction: None,
                         };
                         let requests =
                             effects::change_zone::change_zone_member_requests(&ctx, &members);
@@ -9376,6 +9378,8 @@ pub(super) fn handle_resolution_choice(
                             // instruction's resolver entry, carried across the round-trip;
                             // never re-derived here.
                             with_entry_effect: with_entry_effect.clone(),
+                            // CR 303.4f: no restricted instruction raises a card choice.
+                            host_restriction: None,
                             library_placement: library_position.clone(),
                             // CR 701.24a + CR 730.3: the parked choice carries
                             // whether its position is a terminal shuffle's.
@@ -9477,6 +9481,7 @@ pub(super) fn handle_resolution_choice(
                                         // face-down profile across a further pause.
                                         face_down_profile: ctx.face_down_profile.clone(),
                                         with_entry_effect: ctx.with_entry_effect.clone(),
+                                        host_restriction: ctx.host_restriction.clone(),
                                         library_placement: ctx.library_placement.clone(),
                                         library_shuffle: ctx.library_shuffle,
                                         enter_attached_to: ctx.enter_attached_to,
@@ -9555,6 +9560,7 @@ pub(super) fn handle_resolution_choice(
                                         // face-down profile across a further pause.
                                         face_down_profile: ctx.face_down_profile.clone(),
                                         with_entry_effect: ctx.with_entry_effect.clone(),
+                                        host_restriction: ctx.host_restriction.clone(),
                                         library_placement: ctx.library_placement.clone(),
                                         library_shuffle: ctx.library_shuffle,
                                         enter_attached_to: ctx.enter_attached_to,
@@ -9918,6 +9924,8 @@ pub(super) fn handle_resolution_choice(
                         face_down_profile: face_down_profile.clone(),
                         // CR 611.2e + CR 614.12: carried across the round-trip, never re-derived.
                         with_entry_effect: with_entry_effect.clone(),
+                        // CR 303.4f: no restricted instruction raises a card choice.
+                        host_restriction: None,
                         library_placement: None,
                         library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                         // CR 118.1: a cost-payment exile is paid, not a forwarded Aura put;
@@ -10031,6 +10039,7 @@ pub(super) fn handle_resolution_choice(
                                         moved_count: None,
                                         face_down_profile: ctx.face_down_profile.clone(),
                                         with_entry_effect: ctx.with_entry_effect.clone(),
+                                        host_restriction: ctx.host_restriction.clone(),
                                         library_placement: ctx.library_placement.clone(),
                                         library_shuffle: ctx.library_shuffle,
                                         enter_attached_to: None,
@@ -10081,6 +10090,7 @@ pub(super) fn handle_resolution_choice(
                                         moved_count: None,
                                         face_down_profile: ctx.face_down_profile.clone(),
                                         with_entry_effect: ctx.with_entry_effect.clone(),
+                                        host_restriction: ctx.host_restriction.clone(),
                                         library_placement: ctx.library_placement.clone(),
                                         library_shuffle: ctx.library_shuffle,
                                         enter_attached_to: None,
