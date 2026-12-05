@@ -283,9 +283,19 @@ fn a_manaless_optional_offer_refuses_mana_abilities() {
         .expect("the fifth Swamp's tap is offered at priority");
     // The Signet's activation is likewise legal at priority; the manual
     // payment mode is the player's directing the {1} themselves.
-    let signet_activation = match offered_activation(&runner, signet)
-        .expect("the Signet's mana ability is offered at priority")
-    {
+    let signet_offered = offered_activation(&runner, signet)
+        .expect("the Signet's mana ability is offered at priority");
+    // Both are offered through the typed interaction at priority too, so its
+    // silence at the offer below is a suppression.
+    assert!(
+        interaction_submission_for(&mut runner, P0, &held_tap).is_some(),
+        "the typed interaction offers the fifth Swamp's tap at priority"
+    );
+    assert!(
+        interaction_submission_for(&mut runner, P0, &signet_offered).is_some(),
+        "the typed interaction offers the Signet's activation at priority"
+    );
+    let signet_activation = match signet_offered.clone() {
         GameAction::ActivateAbility {
             source_id,
             ability_index,
@@ -298,6 +308,13 @@ fn a_manaless_optional_offer_refuses_mana_abilities() {
         other => panic!("expected a mana-ability activation, got {other:?}"),
     };
 
+    // Pay the guardian's {3}{B} from four Swamps tapped by hand: an automatic
+    // payment would tap the Signet (it nets a mana), leaving nothing for the
+    // Signet assertions below to suppress.
+    for &swamp in &swamps[..4] {
+        let tap = offered_tap(&runner, swamp).expect("each Swamp's tap is offered at priority");
+        runner.act(tap).expect("the Swamp taps at priority");
+    }
     let card_id = runner.state().objects[&guardian].card_id;
     runner
         .act(GameAction::CastSpell {
@@ -326,11 +343,16 @@ fn a_manaless_optional_offer_refuses_mana_abilities() {
         "Wicked Guardian offers its may, got {:?}",
         runner.state().waiting_for
     );
-    // The cast paid {3}{B} from four Swamps; the fifth is still untapped, so
-    // the manaless offer's silence about it is a suppression, not a tautology.
+    // The cast paid {3}{B} from four Swamps; the fifth and the Signet are
+    // still untapped, so the manaless offer's silence about them is a
+    // suppression, not a tautology.
     assert!(
         !tapped(&runner, held_swamp),
         "the fifth Swamp is untapped at the manaless offer"
+    );
+    assert!(
+        !tapped(&runner, signet),
+        "the Signet is untapped at the manaless offer"
     );
     let (_, _, grouped) = legal_actions_full(runner.state());
     assert!(
@@ -343,6 +365,24 @@ fn a_manaless_optional_offer_refuses_mana_abilities() {
             .flatten()
             .all(|action| !action.is_mana_ability()),
         "a manaless may offers no mana actions anywhere"
+    );
+    // `is_mana_ability` covers land taps only; the Signet's activation is an
+    // `ActivateAbility`, so its own bucket is checked against the activation
+    // captured at priority.
+    assert!(
+        !grouped
+            .get(&signet)
+            .is_some_and(|actions| actions.contains(&signet_offered)),
+        "a manaless may does not offer the Signet's activation"
+    );
+    // The typed interaction offers neither either.
+    assert!(
+        interaction_submission_for(&mut runner, P0, &held_tap).is_none(),
+        "the typed interaction offers no land tap at a manaless may"
+    );
+    assert!(
+        interaction_submission_for(&mut runner, P0, &signet_offered).is_none(),
+        "the typed interaction offers no Signet activation at a manaless may"
     );
     // And the same authority refuses the submitted actions.
     runner
@@ -606,4 +646,531 @@ fn a_signet_paid_manually_at_extort_returns_to_the_offer() {
     assert_eq!(life(&runner, P1), 19, "the opponent loses 1 life");
     assert_eq!(life(&runner, P0), 21, "and extort's controller gains it");
     assert_eq!(pool_total(&runner), 1, "one built unit paid the extort");
+}
+
+/// The typed interaction a human seat is shown — the authority bound, the
+/// state filtered for `viewer`, the projection derived from that copy — and
+/// the submission that picks `action` from it: the exact choice whose action
+/// surface names `action`, under its opportunity's ID. `None` when the
+/// projection does not offer `action`.
+fn interaction_submission_for(
+    runner: &mut GameRunner,
+    viewer: PlayerId,
+    action: &GameAction,
+) -> Option<engine::types::interaction::InteractionSubmission> {
+    use engine::game::interaction::{
+        bind_interaction_authority, derive_viewer_interaction, interaction_action_id,
+    };
+    use engine::types::interaction::{
+        InteractionOpportunityResponse, InteractionPresentationSurface, InteractionResponse,
+        InteractionSessionId, InteractionSubmission,
+    };
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("issue-11696".to_string()),
+    )
+    .expect("the interaction authority binds");
+    let state = runner.state();
+    let filtered = engine::game::visibility::filter_state_for_viewer(state, viewer);
+    let view = derive_viewer_interaction(state, &filtered, viewer);
+    let wanted = interaction_action_id(action);
+    view.opportunities.iter().find_map(|opportunity| {
+        let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+            return None;
+        };
+        choices
+            .iter()
+            .find(|choice| {
+                choice.surfaces.iter().any(|surface| {
+                    matches!(
+                        surface,
+                        InteractionPresentationSurface::Action { action_id: Some(id), .. }
+                            if *id == wanted
+                    )
+                })
+            })
+            .map(|choice| InteractionSubmission {
+                interaction_id: opportunity.interaction_id.clone(),
+                response: InteractionResponse::Choose {
+                    choice_id: choice.id.clone(),
+                },
+            })
+    })
+}
+
+/// Submit `action` through the typed interaction `viewer` is shown.
+fn submit_through_interaction(runner: &mut GameRunner, viewer: PlayerId, action: &GameAction) {
+    let submission = interaction_submission_for(runner, viewer, action)
+        .unwrap_or_else(|| panic!("the typed interaction offers {action:?}"));
+    let applied =
+        engine::game::interaction::submit_interaction(runner.state_mut(), viewer, submission)
+            .expect("the published choice is accepted");
+    assert_eq!(
+        &applied.action, action,
+        "the published choice materializes the offered action"
+    );
+}
+
+/// The engine-published undo affordance `viewer` receives
+/// (`DerivedViews::undoable_mana_taps`), derived the way every transport
+/// derives it: from the state filtered for that viewer.
+fn published_undos(runner: &GameRunner, viewer: PlayerId) -> Vec<ObjectId> {
+    let state = runner.state();
+    let filtered = engine::game::visibility::filter_state_for_viewer(state, viewer);
+    engine::game::derived_views::derive_filtered_views(state, &filtered, Some(viewer))
+        .undoable_mana_taps
+}
+
+/// CR 605.3a + CR 608.2g: a client using the typed interaction contract can
+/// choose which land pays Extort. The Plains' tap is published as an exact
+/// choice at the offer, submitting its ID taps that Plains and returns to the
+/// same offer, and accepting spends the white mana it made — the second usable
+/// Plains is never touched.
+#[test]
+fn a_typed_interaction_client_chooses_the_land_that_pays_extort() {
+    let mut board = extort_board();
+    cast_growth(&mut board);
+    pass_until_extort_offer(&mut board.runner);
+    assert_extort_offer(&board.runner, board.blind_obedience);
+
+    let tap = offered_tap(&board.runner, board.plains)
+        .expect("the engine offers the Plains' mana ability at the extort offer");
+    submit_through_interaction(&mut board.runner, P0, &tap);
+    assert_extort_offer(&board.runner, board.blind_obedience);
+    assert!(tapped(&board.runner, board.plains));
+    assert_eq!(pool_total(&board.runner), 1, "the W pip is in the pool");
+
+    // The undo is published through the same projection.
+    let undo = GameAction::UntapLandForMana {
+        object_id: board.plains,
+    };
+    assert!(
+        interaction_submission_for(&mut board.runner, P0, &undo).is_some(),
+        "the typed interaction offers the undo of the fresh tap"
+    );
+
+    board
+        .runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("the extort payment is accepted");
+    assert!(
+        !tapped(&board.runner, board.second_plains),
+        "the second usable Plains stays untapped"
+    );
+    assert!(!tapped(&board.runner, board.mountain), "no auto-selection");
+    assert_eq!(pool_total(&board.runner), 0, "the chosen Plains' W paid");
+    assert_eq!(life(&board.runner, P1), 19);
+    assert_eq!(life(&board.runner, P0), 21);
+}
+
+/// CR 605.3a + CR 118.12: the typed projection's mana gate is the one the
+/// board map shares, so the sibling payment prompt — Censor's "Counter target
+/// spell unless its controller pays {1}" — publishes the payer's land taps
+/// too: a typed client chooses the Plains, returns to the same unless payment,
+/// and pays it from that mana while the second Plains stays untapped.
+#[test]
+fn a_typed_interaction_client_chooses_the_land_that_pays_an_unless_cost() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    let plains = scenario.add_basic_land(P0, ManaColor::White);
+    let second_plains = scenario.add_basic_land(P0, ManaColor::White);
+    let bears = scenario.add_vanilla(P0, 2, 2);
+    let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    let censor = scenario.add_real_card(P1, "Censor", Zone::Hand, db);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    let card_id = runner.state().objects[&growth].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: growth,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast is offered");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bears)),
+            })
+            .expect("the vanilla creature is a legal target");
+    }
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes with Giant Growth on the stack");
+    let card_id = runner.state().objects[&censor].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: censor,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 casts Censor");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(growth)),
+            })
+            .expect("Giant Growth is a legal target");
+    }
+    for _ in 0..6 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority pass is accepted");
+            }
+            WaitingFor::UnlessPayment { player, .. } => {
+                assert_eq!(player, P0, "Giant Growth's controller is asked to pay");
+                break;
+            }
+            other => panic!("Censor's unless payment never opened, got {other:?}"),
+        }
+    }
+
+    let tap = offered_tap(&runner, plains)
+        .expect("the engine offers the Plains' mana ability at the unless payment");
+    submit_through_interaction(&mut runner, P0, &tap);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::UnlessPayment { player: P0, .. }
+        ),
+        "the tap returns to the same unless payment, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(tapped(&runner, plains));
+    assert_eq!(pool_total(&runner), 1, "the W pip is in the pool");
+
+    runner
+        .act(GameAction::PayUnlessCost { pay: true })
+        .expect("the unless cost is paid");
+    assert!(
+        !tapped(&runner, second_plains),
+        "the second Plains stays untapped"
+    );
+    assert_eq!(
+        pool_total(&runner),
+        0,
+        "the chosen Plains' W paid the {{1}}"
+    );
+    assert_eq!(
+        runner.state().objects[&growth].zone,
+        Zone::Stack,
+        "the paid unless cost keeps Giant Growth on the stack"
+    );
+}
+
+/// CR 605.3b: the board's undo affordance is the reducer's own check. The
+/// Plains tapped at Extort's offer is published for undo at once; while the
+/// Signet's own payment window asks its question, nothing is (that prompt
+/// accepts no undo); and after the Plains' W paid the Signet's {1}, the
+/// Plains is still on the tap record but no longer published — and the
+/// reducer refuses its undo, so the board offers nothing that fails.
+#[test]
+fn the_undo_affordance_drops_a_land_whose_mana_paid_for_the_signet() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let blind_obedience = scenario.add_real_card(P0, "Blind Obedience", Zone::Battlefield, db);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    let plains = scenario.add_basic_land(P0, ManaColor::White);
+    let signet = scenario.add_real_card(P0, "Orzhov Signet", Zone::Battlefield, db);
+    let bears = scenario.add_vanilla(P0, 2, 2);
+    let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    let card_id = runner.state().objects[&growth].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: growth,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast is offered");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bears)),
+            })
+            .expect("the vanilla creature is a legal target");
+    }
+    pass_until_extort_offer(&mut runner);
+    assert_extort_offer(&runner, blind_obedience);
+    assert!(
+        published_undos(&runner, P0).is_empty(),
+        "nothing is tapped yet"
+    );
+
+    let tap = offered_tap(&runner, plains)
+        .expect("the engine offers the Plains' mana ability at the extort offer");
+    runner
+        .act(tap)
+        .expect("the Plains taps at the extort offer");
+    assert_eq!(
+        published_undos(&runner, P0),
+        vec![plains],
+        "the fresh tap is published for undo"
+    );
+    assert!(
+        published_undos(&runner, P1).is_empty(),
+        "the affordance is the viewer's own"
+    );
+
+    let activation = match offered_activation(&runner, signet)
+        .expect("the engine offers the Signet's mana ability at the extort offer")
+    {
+        GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            ..
+        } => GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            payment_mode: CastPaymentMode::Manual,
+        },
+        other => panic!("expected a mana-ability activation, got {other:?}"),
+    };
+    runner
+        .act(activation)
+        .expect("the Signet's mana ability activates at the extort offer");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ManaAbilityManaPayment { .. }
+        ),
+        "the manual activation stops in its own payment window"
+    );
+    assert!(
+        published_undos(&runner, P0).is_empty(),
+        "the Signet's payment window accepts no undo, so none is published"
+    );
+
+    let pip = pool_pips(&runner, P0)[0];
+    runner
+        .act(GameAction::SpendPoolMana { pip_id: pip })
+        .expect("the pinned unit pays the {1}");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the payment is confirmed");
+    assert_extort_offer(&runner, blind_obedience);
+
+    // Reach: the Plains is still on the tap record, so the absence below is
+    // the spent-mana check, not a missing record.
+    assert!(
+        runner
+            .state()
+            .lands_tapped_for_mana
+            .get(&P0)
+            .is_some_and(|ids| ids.contains(&plains)),
+        "the Plains' tap stays on record after its mana paid the Signet"
+    );
+    assert!(
+        published_undos(&runner, P0).is_empty(),
+        "a land whose mana was spent is not published for undo"
+    );
+    let undo = GameAction::UntapLandForMana { object_id: plains };
+    assert!(
+        interaction_submission_for(&mut runner, P0, &undo).is_none(),
+        "nor offered through the typed interaction"
+    );
+    runner
+        .act(undo)
+        .expect_err("the reducer refuses the same undo");
+    assert!(tapped(&runner, plains));
+}
+
+/// CR 800.4f + CR 605.3a: in a three-player game, Smothering Tithe ("Whenever
+/// an opponent draws a card, that player may pay {2}. If the player doesn't,
+/// you create a Treasure token.") asks P1 after their Reach Through Mists
+/// draw. P1 activates Birds of Paradise at the offer and concedes at its color
+/// choice. The cost is not paid: the Tithe's controller gets exactly one
+/// Treasure, the offer's frame is gone, and the surviving players play on.
+#[test]
+fn conceding_at_a_mana_abilitys_own_question_declines_the_offer() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Smothering Tithe", Zone::Battlefield, db);
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    let plains = scenario.add_basic_land(P1, ManaColor::White);
+    let second_plains = scenario.add_basic_land(P1, ManaColor::White);
+    let birds = scenario.add_real_card(P1, "Birds of Paradise", Zone::Battlefield, db);
+    let mists = scenario.add_real_card(P1, "Reach Through Mists", Zone::Hand, db);
+    scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    // P0 passes; P1 casts the draw during P0's turn.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    let card_id = runner.state().objects[&mists].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: mists,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 casts Reach Through Mists");
+    let mut offered = false;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority pass is accepted");
+            }
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                assert_eq!(player, P1, "the drawing opponent is asked to pay");
+                offered = true;
+                break;
+            }
+            other => panic!("Smothering Tithe's offer never opened, got {other:?}"),
+        }
+    }
+    assert!(offered, "Smothering Tithe's offer opens");
+    assert!(
+        !tapped(&runner, plains) && !tapped(&runner, second_plains),
+        "two usable Plains are untapped at the offer"
+    );
+
+    let activation = offered_activation(&runner, birds)
+        .expect("the engine offers the Birds' mana ability at the Tithe offer");
+    runner
+        .act(activation)
+        .expect("the Birds' mana ability activates at the Tithe offer");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseManaColor { .. }
+        ),
+        "the Birds ask their own color question, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let treasures_before = treasures(&runner, P0);
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes at the color choice");
+
+    assert_eq!(
+        treasures(&runner, P0),
+        treasures_before + 1,
+        "the unpaid cost gives the Tithe's controller exactly one Treasure"
+    );
+    assert!(
+        runner.state().active_optional_effect_frame().is_none(),
+        "the offer's frame is settled, not stranded"
+    );
+    match runner.state().waiting_for.clone() {
+        WaitingFor::Priority { player } => assert_ne!(player, P1, "a surviving player acts"),
+        other => panic!("the survivors return to priority, got {other:?}"),
+    }
+    // The survivors play on: the stack drains through ordinary passes.
+    for _ in 0..8 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            || runner.state().stack.is_empty()
+        {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("a surviving player passes priority");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the survivors keep playing, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// CR 104.3a + CR 800.4f: in a duel, the payer conceding at a mana ability's
+/// own question at Extort ends the game cleanly — the offer's frame waiting on
+/// that question does not wedge the finished game.
+#[test]
+fn conceding_a_duel_at_a_mana_abilitys_own_question_ends_the_game() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Blind Obedience", Zone::Battlefield, db);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    let birds = scenario.add_real_card(P0, "Birds of Paradise", Zone::Battlefield, db);
+    let bears = scenario.add_vanilla(P0, 2, 2);
+    let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    let card_id = runner.state().objects[&growth].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: growth,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast is offered");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bears)),
+            })
+            .expect("the vanilla creature is a legal target");
+    }
+    pass_until_extort_offer(&mut runner);
+    let activation = offered_activation(&runner, birds)
+        .expect("the engine offers the Birds' mana ability at the extort offer");
+    runner
+        .act(activation)
+        .expect("the Birds' mana ability activates at the extort offer");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseManaColor { .. }
+    ));
+
+    runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("P0 concedes at the color choice");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::GameOver { winner: Some(P1) }
+        ),
+        "the duel ends with the other player winning, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// Treasure tokens `player` controls on the battlefield.
+fn treasures(runner: &GameRunner, player: PlayerId) -> usize {
+    runner
+        .state()
+        .battlefield
+        .iter()
+        .filter(|id| {
+            let object = &runner.state().objects[id];
+            object.controller == player && object.name == "Treasure"
+        })
+        .count()
 }

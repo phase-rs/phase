@@ -1401,6 +1401,85 @@ pub(crate) fn activate_mana_source_option_with_output_and_settle(
     Ok(waiting)
 }
 
+/// CR 605.3b: whether `player` can undo their recorded manual mana tap of
+/// `object_id` right now — the tap is on record ([`record_undoable_mana_tap`])
+/// and some of the mana it produced is still in their pool. A mana ability
+/// resolves immediately, so once its mana is spent the tap is irreversible.
+/// The single check behind both the `UntapLandForMana` reducer
+/// (`engine::handle_untap_land_for_mana`) and the published undo affordance
+/// ([`undoable_mana_taps`]), so the board never offers an undo the reducer
+/// refuses.
+pub(crate) fn check_mana_tap_undoable(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> Result<(), EngineError> {
+    let tracked = state
+        .lands_tapped_for_mana
+        .get(&player)
+        .is_some_and(|ids| ids.contains(&object_id));
+    if !tracked {
+        return Err(EngineError::InvalidAction(
+            "Land was not manually tapped for mana".to_string(),
+        ));
+    }
+    let unspent = state
+        .players
+        .iter()
+        .find(|candidate| candidate.id == player)
+        .is_some_and(|data| {
+            data.mana_pool
+                .count_where(|shape| shape.source_id == object_id)
+                > 0
+        });
+    if !unspent {
+        return Err(EngineError::InvalidAction(
+            "Mana from this source was already spent".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// CR 605.3a + CR 605.3b: the prompts whose reducer arms accept
+/// `UntapLandForMana` for the prompt's payer — priority, a spell's or
+/// ability's mana payment, an unless payment, and an optional "you may pay
+/// {cost}" offer whose "may" pays mana
+/// (`engine_payment_choices::optional_effect_pays_mana`). A mana ability paused
+/// on its own question (`ChooseManaColor` and the like) accepts no undo.
+fn prompt_accepts_mana_tap_undo(state: &GameState) -> bool {
+    match &state.waiting_for {
+        WaitingFor::Priority { .. }
+        | WaitingFor::ManaPayment { .. }
+        | WaitingFor::UnlessPayment { .. } => true,
+        WaitingFor::OptionalEffectChoice { .. } => {
+            super::engine_payment_choices::optional_effect_pays_mana(state)
+        }
+        _ => false,
+    }
+}
+
+/// CR 605.3b: the recorded manual mana taps `player` can undo at the live
+/// prompt, in tap order — the engine-published undo affordance
+/// (`DerivedViews::undoable_mana_taps`). Each passes
+/// [`check_mana_tap_undoable`], the reducer's own check, so a tap whose mana
+/// already paid for something (a Plains whose {W} paid Orzhov Signet's {1})
+/// is not offered.
+pub(crate) fn undoable_mana_taps(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
+    if !prompt_accepts_mana_tap_undo(state) {
+        return Vec::new();
+    }
+    let mut seen = std::collections::HashSet::new();
+    state
+        .lands_tapped_for_mana
+        .get(&player)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|object_id| seen.insert(*object_id))
+        .filter(|object_id| check_mana_tap_undoable(state, player, *object_id).is_ok())
+        .collect()
+}
+
 /// CR 605.3b: the single authority for offering an undo of a mana tap
 /// (`UntapLandForMana`). Undo is an engine convenience, not a rules action, so
 /// it is offered only when it can reverse everything the tap did: the mana and

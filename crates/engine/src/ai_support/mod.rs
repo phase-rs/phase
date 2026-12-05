@@ -3037,7 +3037,12 @@ pub fn stuck_decision_diagnostic(state: &GameState) -> Option<StuckDecisionDiagn
     })
 }
 
-fn mana_action_player(state: &GameState) -> Option<PlayerId> {
+/// CR 117.1d + CR 605.3a: the player who may activate mana abilities at the
+/// live prompt, if any — the single gate for the grouped board map
+/// (`activatable_object_mana_actions`) and the human interaction projection
+/// (`interaction::actor_candidates`); the dispatch arms refuse the same
+/// actions where it answers `None`.
+pub(crate) fn mana_action_player(state: &GameState) -> Option<PlayerId> {
     match &state.waiting_for {
         // CR 605.3a: an unless payment that asks for no mana admits no mana
         // ability, at its offer and at its continuation;

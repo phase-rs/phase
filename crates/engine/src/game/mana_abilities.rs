@@ -5088,10 +5088,12 @@ fn resume_mana_ability_root_payment(
 /// ([`OptionalEffectPromptOwner::Frame`]) in the same step keeps the restored
 /// prompt and the frame's ownership consistent. Every non-synchronous end of
 /// an `OptionalEffectPayment` root (a settled colour choice, its own mana
-/// payment window, a cancelled activation, a deferred life payment) routes
+/// payment window, a cancelled activation, a deferred life payment, an
+/// activation retired because its payer left the game —
+/// `engine_payment_choices::return_departed_payer_to_optional_offer`) routes
 /// through here; the stack validator refuses a `ManaAbility` owner at the
 /// restored prompt, so a path that skipped it would fail loudly.
-fn restore_optional_effect_offer(
+pub(crate) fn restore_optional_effect_offer(
     state: &mut GameState,
     mana_source_controller: PlayerId,
     resume: ManaAbilityResume,

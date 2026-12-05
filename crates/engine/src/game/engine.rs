@@ -21349,16 +21349,9 @@ pub(super) fn handle_untap_land_for_mana(
     object_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    // Validate: object_id is in this player's lands_tapped_for_mana
-    let tracked = state
-        .lands_tapped_for_mana
-        .get(&player)
-        .is_some_and(|ids| ids.contains(&object_id));
-    if !tracked {
-        return Err(EngineError::InvalidAction(
-            "Land was not manually tapped for mana".to_string(),
-        ));
-    }
+    // CR 605.3b: the tap is on record and some of its mana is unspent — the
+    // same check that publishes the undo affordance.
+    super::mana_sources::check_mana_tap_undoable(state, player, object_id)?;
 
     // CR 605.3: Mana abilities resolve immediately — once consumed, irreversible.
     // CR 605.1b: Aura/Equipment with a `TapsForMana` trigger that fired off this
@@ -21381,11 +21374,10 @@ pub(super) fn handle_untap_land_for_mana(
         .find(|p| p.id == player)
         .expect("player exists");
     let removed = player_data.mana_pool.remove_from_source(object_id);
-    if removed == 0 {
-        return Err(EngineError::InvalidAction(
-            "Mana from this source was already spent".to_string(),
-        ));
-    }
+    debug_assert!(
+        removed > 0,
+        "check_mana_tap_undoable admitted only a tap with unspent mana"
+    );
     for aura_id in &aura_sources {
         player_data.mana_pool.remove_from_source(*aura_id);
     }

@@ -3427,6 +3427,7 @@ pub(super) fn handle_optional_effect_payment_untap_land_for_mana(
     object_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    refuse_mana_outside_optional_effect_payment(state)?;
     let (player, resume) = optional_effect_payment_resume(waiting_for)?;
 
     handle_untap_land_for_mana(state, player, object_id, events)?;
@@ -3491,6 +3492,53 @@ fn hand_offer_prompt_to_mana_ability_child(state: &mut GameState, waiting_for: &
         _ => OptionalEffectPromptOwner::ManaAbility,
     };
     state.set_optional_effect_prompt_owner(owner);
+}
+
+/// CR 800.4f + CR 605.3a + CR 608.2g: a payer who leaves the game while a mana
+/// ability they activated at a "you may pay {cost}" offer is asking its own
+/// question (an any-color source's `ChooseManaColor`, its own
+/// `ManaAbilityManaPayment` window, a cost selection) can neither finish that
+/// activation nor answer the offer, and "that cost is not paid". Retire the
+/// child activation and hand the live offer back to its frame
+/// (`mana_abilities::restore_optional_effect_offer`, the same restoration a
+/// completed or cancelled activation uses), so the departure reconcilers that
+/// answer a departed chooser's open offer as a decline
+/// (`elimination::settle_departed_optional_effect_choice_after_departure`,
+/// `engine_resolution_choices::settle_departed_seat_optional_offer_after_departure`)
+/// settle it exactly as they settle an offer the payer left at. Without it the
+/// generic dead-actor repoint gives priority over the stranded frame and the
+/// surviving controller's "if the player doesn't" rider never runs.
+///
+/// A no-op unless the active offer's prompt is owned by a mana ability whose
+/// activation the live prompt continues, rooted at this offer, and its payer
+/// has left. Runs after the departure sweep and before those reconcilers.
+pub(crate) fn return_departed_payer_to_optional_offer(state: &mut GameState) {
+    if !state
+        .active_optional_effect_frame()
+        .is_some_and(|frame| frame.prompt_owner == OptionalEffectPromptOwner::ManaAbility)
+    {
+        return;
+    }
+    let Some(root) = state
+        .waiting_for
+        .continued_mana_ability()
+        .and_then(|pending| pending.suspended_chain().last())
+        .map(|outermost| outermost.resume.clone())
+    else {
+        return;
+    };
+    let crate::types::game_state::ManaAbilityResume::OptionalEffectPayment { player, .. } = root
+    else {
+        return;
+    };
+    if super::players::is_alive(state, player) {
+        return;
+    }
+    // The departed payer's unfinished activation is dropped with them: its
+    // sources left the game with their owner (CR 800.4a) and no mana it would
+    // have produced is ever spent, because the offer it was paying for is
+    // answered as a decline (CR 800.4f).
+    state.waiting_for = mana_abilities::restore_optional_effect_offer(state, player, root);
 }
 
 pub(super) fn handle_ward_discard_choice(

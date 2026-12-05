@@ -2286,11 +2286,9 @@ fn mana_payment_direct_actions(
         return Err(InteractionReasonCode::PayloadTooLarge);
     }
     let mut actions = payment_window_mana_actions(state, player);
-    let tapped_for_mana = state
-        .lands_tapped_for_mana
-        .get(&player)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    // CR 605.3b: the undos offered are the reducer-accepted ones, from the
+    // single check that also publishes the board's undo affordance.
+    let tapped_for_mana = super::mana_sources::undoable_mana_taps(state, player);
     let pool = state
         .players
         .iter()
@@ -7388,15 +7386,23 @@ fn actor_candidates(
     if candidates.len() > MAX_INTERACTION_LIST_LEN {
         return Err(InteractionReasonCode::PayloadTooLarge);
     }
-    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+    // CR 117.1d + CR 605.3a + CR 608.2g: the human projection offers the mana
+    // actions the board's grouped map offers. At priority they belong to the
+    // semantic owner; at a prompt that asks for a mana payment (an unless
+    // payment, an optional "you may pay {cost}" offer such as Extort) they
+    // belong to the prompt's payer, and `ai_support::mana_action_player` is the
+    // single gate the board map and the dispatch arms share. The undos are the
+    // reducer-accepted ones (`mana_sources::undoable_mana_taps`). The AI's
+    // candidate list is untouched.
+    let offers_mana = match &state.waiting_for {
+        WaitingFor::Priority { .. } => true,
+        _ => crate::ai_support::mana_action_player(state) == Some(semantic_owner),
+    };
+    if offers_mana {
         let mana_actions =
             super::mana_sources::mana_actions_for_player(state, semantic_owner, EXPLICIT_MANA);
-        let undo_actions = state
-            .lands_tapped_for_mana
-            .get(&semantic_owner)
+        let undo_actions = super::mana_sources::undoable_mana_taps(state, semantic_owner)
             .into_iter()
-            .flatten()
-            .copied()
             .map(|object_id| GameAction::UntapLandForMana { object_id });
         for action in mana_actions.into_iter().chain(undo_actions) {
             if candidates
