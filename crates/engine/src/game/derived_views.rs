@@ -1097,12 +1097,14 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mana_ability_payment: Option<ManaAbilityPaymentView>,
 
-    /// CR 605.3b: the viewer's recorded manual mana taps that the live prompt
-    /// lets them undo (`GameAction::UntapLandForMana`) — each passes the
-    /// reducer's own check (`mana_sources::check_mana_tap_undoable`), so a
-    /// land whose mana was already spent is not offered. The board renders
-    /// its undo affordance from this list alone. Viewer-scoped, like
-    /// `pending_payment_remaining`.
+    /// CR 605.3b + CR 723.5: the recorded manual mana taps the live prompt
+    /// lets the viewer undo (`GameAction::UntapLandForMana`) — each seat's
+    /// taps, published to that seat's authorized submitter (so a player
+    /// controlling another player sees the controlled player's undos), and
+    /// each passes the reducer's own check
+    /// (`mana_sources::check_mana_tap_undoable`), so a land whose mana was
+    /// already spent is not offered. The board renders its undo affordance
+    /// from this list alone. Viewer-scoped, like `pending_payment_remaining`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub undoable_mana_taps: Vec<ObjectId>,
 
@@ -2285,7 +2287,8 @@ fn derive_views_with_authority(
     if let Some(viewer) = viewer {
         views.pending_payment_remaining = pending_payment_remaining(state, viewer);
         views.mana_ability_payment = mana_ability_payment_view(state, viewer);
-        views.undoable_mana_taps = crate::game::mana_sources::undoable_mana_taps(state, viewer);
+        views.undoable_mana_taps =
+            crate::game::interaction::undoable_mana_taps_for_submitter(state, viewer);
     }
 
     if state.format_config.format.is_planechase_family() {
@@ -2727,12 +2730,13 @@ pub fn derive_filtered_views(
         }
         _ => Vec::new(),
     };
-    // CR 605.3b: whether the live prompt accepts an undo reads the parked
-    // optional offer's payment (`optional_effect_pays_mana`), which the viewer
-    // projection does not carry. The answer names only the viewer's own
-    // tapped permanents, so it is read from authority like the reducer reads it.
+    // CR 605.3b + CR 723.5: whether the live prompt accepts an undo reads the
+    // parked optional offer's payment (`optional_effect_pays_mana`), which the
+    // viewer projection does not carry. The answer names only permanents whose
+    // taps the viewer is authorized to undo, so it is read from authority like
+    // the reducer reads it.
     views.undoable_mana_taps = viewer.map_or_else(Vec::new, |viewer| {
-        crate::game::mana_sources::undoable_mana_taps(authoritative_state, viewer)
+        crate::game::interaction::undoable_mana_taps_for_submitter(authoritative_state, viewer)
     });
     // CR 702.24a: whether the prompt continues a payment already begun is read
     // from the payment's parked owner, which the viewer projection drops.

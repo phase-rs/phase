@@ -1458,9 +1458,11 @@ fn prompt_accepts_mana_tap_undo(state: &GameState) -> bool {
     }
 }
 
-/// CR 605.3b: the recorded manual mana taps `player` can undo at the live
-/// prompt, in tap order — the engine-published undo affordance
-/// (`DerivedViews::undoable_mana_taps`). Each passes
+/// CR 605.3b: the recorded manual mana taps booked to seat `player` that can
+/// be undone at the live prompt, in tap order. The engine-published undo
+/// affordance (`DerivedViews::undoable_mana_taps`) gives each seat's list to
+/// that seat's authorized submitter
+/// (`interaction::undoable_mana_taps_for_submitter`, CR 723.5). Each passes
 /// [`check_mana_tap_undoable`], the reducer's own check, so a tap whose mana
 /// already paid for something (a Plains whose {W} paid Orzhov Signet's {1})
 /// is not offered.

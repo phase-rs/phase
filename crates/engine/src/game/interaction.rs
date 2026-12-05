@@ -745,6 +745,34 @@ pub(crate) fn interaction_submitter_for_owner(
     frozen.unwrap_or_else(|| turn_control::authorized_submitter_for_player(state, semantic_owner))
 }
 
+/// CR 605.3b + CR 723.5 + CR 805.5a: the recorded manual mana taps `submitter`
+/// can undo at the live prompt — the board's undo affordance
+/// (`DerivedViews::undoable_mana_taps`). A tap is booked to the seat whose
+/// mana source it activated (CR 723.5a), and the reducer reads that seat's
+/// record for whoever is authorized to submit for it, so the list is each
+/// semantic owner's reducer-accepted undos
+/// (`mana_sources::undoable_mana_taps`), published to that owner's authorized
+/// submitter: a player controlling another player (Mindslaver) receives the
+/// controlled player's undos, and the controlled player receives none. The
+/// typed interaction derives its undo choices from the same per-owner list.
+pub(crate) fn undoable_mana_taps_for_submitter(
+    state: &GameState,
+    submitter: PlayerId,
+) -> Vec<ObjectId> {
+    let mut undoable = Vec::new();
+    for (owner, _) in semantic_slots(state) {
+        if interaction_submitter_for_owner(state, owner) != submitter {
+            continue;
+        }
+        for object_id in super::mana_sources::undoable_mana_taps(state, owner) {
+            if !undoable.contains(&object_id) {
+                undoable.push(object_id);
+            }
+        }
+    }
+    undoable
+}
+
 fn interaction_authorized_submitters(state: &GameState) -> Vec<PlayerId> {
     let mut submitters = Vec::new();
     for (owner, _) in semantic_slots(state) {

@@ -1174,3 +1174,379 @@ fn treasures(runner: &GameRunner, player: PlayerId) -> usize {
         })
         .count()
 }
+
+/// P0 passes; P1 taps `island` and casts Reach Through Mists ("Draw a card.")
+/// with its {U} during P0's turn, and the game passes priority until
+/// Smothering Tithe asks P1 whether to pay {2}. Tapping the Island by hand
+/// keeps the automatic payment off every other mana source.
+fn open_tithe_offer(runner: &mut GameRunner, island: ObjectId, mists: ObjectId) {
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    let tap = offered_tap(runner, island).expect("P1 can tap the Island at priority");
+    runner.act(tap).expect("P1 taps the Island");
+    let card_id = runner.state().objects[&mists].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: mists,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 casts Reach Through Mists");
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority pass is accepted");
+            }
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                assert_eq!(player, P1, "the drawing opponent is asked to pay");
+                return;
+            }
+            other => panic!("Smothering Tithe's offer never opened, got {other:?}"),
+        }
+    }
+    panic!("priority passing never settled on Smothering Tithe's offer");
+}
+
+/// Whether the trusted save of the live state carries `key` with a value: the
+/// engine's private continuations are serialized only there.
+fn trusted_save_carries(runner: &GameRunner, key: &str) -> bool {
+    fn find(value: &serde_json::Value, key: &str) -> bool {
+        match value {
+            serde_json::Value::Object(map) => map
+                .iter()
+                .any(|(name, inner)| (name == key && !inner.is_null()) || find(inner, key)),
+            serde_json::Value::Array(items) => items.iter().any(|inner| find(inner, key)),
+            _ => false,
+        }
+    }
+    let persisted = engine::types::game_state::PersistedGameState::capture(runner.state().clone());
+    find(
+        &serde_json::to_value(&persisted).expect("the trusted save serializes"),
+        key,
+    )
+}
+
+/// After P1 concedes at a nested question of the mana ability they activated
+/// at Smothering Tithe's offer: the unpaid cost gives P0 exactly one Treasure
+/// (CR 800.4f), the offer's frame and `parked_key`'s continuation are gone,
+/// and a surviving player takes a legal action.
+fn assert_tithe_declined_after_concession(
+    runner: &mut GameRunner,
+    treasures_before: usize,
+    parked_key: &str,
+) {
+    assert_eq!(
+        treasures(runner, P0),
+        treasures_before + 1,
+        "the unpaid cost gives the Tithe's controller exactly one Treasure"
+    );
+    assert!(
+        runner.state().active_optional_effect_frame().is_none(),
+        "the offer's frame is settled, not stranded"
+    );
+    assert!(
+        !trusted_save_carries(runner, parked_key),
+        "the retired activation's {parked_key} continuation is cleared"
+    );
+    match runner.state().waiting_for.clone() {
+        WaitingFor::Priority { player } => assert_ne!(player, P1, "a surviving player acts"),
+        other => panic!("the survivors return to priority, got {other:?}"),
+    }
+    runner
+        .act(GameAction::PassPriority)
+        .expect("a surviving player passes priority");
+}
+
+/// CR 800.4f + CR 605.4a: in a three-player game P1 activates Gyre Engineer
+/// ("{T}: Add {G}{U}.") at Smothering Tithe's offer. Kinnan, Bonder Prodigy
+/// ("Whenever you tap a nonland permanent for mana, add one mana of any type
+/// that permanent produced.") then asks P1 to choose green or blue — a
+/// triggered mana ability paused inside the activation, which itself has
+/// finished. P1 concedes at that choice: the cost is not paid, P0 gets exactly
+/// one Treasure, the paused trigger and the offer are both settled, and the
+/// survivors play on.
+#[test]
+fn conceding_at_a_triggered_mana_abilitys_question_declines_the_offer() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Smothering Tithe", Zone::Battlefield, db);
+    let island = scenario.add_basic_land(P1, ManaColor::Blue);
+    scenario.add_real_card(P1, "Kinnan, Bonder Prodigy", Zone::Battlefield, db);
+    let gyre = scenario.add_real_card(P1, "Gyre Engineer", Zone::Battlefield, db);
+    let mists = scenario.add_real_card(P1, "Reach Through Mists", Zone::Hand, db);
+    scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    open_tithe_offer(&mut runner, island, mists);
+    assert!(
+        !tapped(&runner, gyre),
+        "Gyre Engineer is untapped at the offer"
+    );
+    let activation = offered_activation(&runner, gyre)
+        .expect("the engine offers Gyre Engineer's mana ability at the Tithe offer");
+    runner
+        .act(activation)
+        .expect("Gyre Engineer's mana ability activates at the Tithe offer");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseManaColor { .. }
+        ),
+        "Kinnan asks which type to add, got {:?}",
+        runner.state().waiting_for
+    );
+    // Reach: the question belongs to the triggered mana ability's carrier, not
+    // to the (finished) Gyre Engineer activation.
+    assert!(
+        trusted_save_carries(&runner, "pending_triggered_mana_resume"),
+        "Kinnan's trigger is paused in its own carrier"
+    );
+
+    let treasures_before = treasures(&runner, P0);
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes at Kinnan's choice");
+    assert_tithe_declined_after_concession(
+        &mut runner,
+        treasures_before,
+        "pending_triggered_mana_resume",
+    );
+}
+
+/// CR 800.4f + CR 616.1: in a three-player game P1 activates Phyrexian Altar
+/// ("Sacrifice a creature: Add one mana of any color.") at Smothering Tithe's
+/// offer and sacrifices Darksteel Colossus under Rest in Peace, so the
+/// sacrifice pauses at P1's choice of replacement. P1 concedes at that choice:
+/// the cost is not paid, P0 gets exactly one Treasure, the paused sacrifice and
+/// the offer are both settled, and the survivors play on.
+#[test]
+fn conceding_at_a_mana_abilitys_cost_replacement_choice_declines_the_offer() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Smothering Tithe", Zone::Battlefield, db);
+    let island = scenario.add_basic_land(P1, ManaColor::Blue);
+    // Two Plains make the {2} payable, so the offer is a real choice.
+    scenario.add_basic_land(P1, ManaColor::White);
+    scenario.add_basic_land(P1, ManaColor::White);
+    let altar = scenario.add_real_card(P1, "Phyrexian Altar", Zone::Battlefield, db);
+    let colossus = scenario.add_real_card(P1, "Darksteel Colossus", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db);
+    let mists = scenario.add_real_card(P1, "Reach Through Mists", Zone::Hand, db);
+    scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    open_tithe_offer(&mut runner, island, mists);
+    let activation = match offered_activation(&runner, altar)
+        .expect("the engine offers Phyrexian Altar's mana ability at the Tithe offer")
+    {
+        GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            ..
+        } => GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            payment_mode: CastPaymentMode::Manual,
+        },
+        other => panic!("expected a mana-ability activation, got {other:?}"),
+    };
+    runner
+        .act(activation)
+        .expect("Phyrexian Altar's mana ability activates at the Tithe offer");
+    if !matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ) {
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![colossus],
+            })
+            .expect("Darksteel Colossus is sacrificed to the Altar");
+    }
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "Rest in Peace and Darksteel Colossus compete for the sacrifice, got {:?}",
+        runner.state().waiting_for
+    );
+    // Reach: the question belongs to the Altar's parked sacrifice.
+    assert!(
+        trusted_save_carries(&runner, "pending_cost_move_resume"),
+        "the Altar's paused sacrifice is parked in its mana-ability root"
+    );
+
+    let treasures_before = treasures(&runner, P0);
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes at the replacement choice");
+    assert_tithe_declined_after_concession(
+        &mut runner,
+        treasures_before,
+        "pending_cost_move_resume",
+    );
+}
+
+/// Pass priority (declaring no attackers or blockers) until `player`'s
+/// precombat main phase gives priority.
+fn advance_to_main_phase_of(runner: &mut GameRunner, player: PlayerId) {
+    for _ in 0..80 {
+        let state = runner.state();
+        if state.active_player == player
+            && state.phase == Phase::PreCombatMain
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            && state.stack.is_empty()
+        {
+            return;
+        }
+        let action = match state.waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            ref other => panic!("unexpected prompt while advancing turns: {other:?}"),
+        };
+        runner.act(action).expect("the turn advances");
+    }
+    panic!("never reached {player:?}'s precombat main phase");
+}
+
+/// CR 723.5 + CR 605.3b: P0 activates Mindslaver ("{4}, {T}, Sacrifice
+/// Mindslaver: You control target player during that player's next turn.")
+/// targeting P1. During P1's controlled turn P0 casts Giant Growth for P1, who
+/// controls Blind Obedience (Extort), and taps P1's Plains at the offer. The
+/// tap is booked to P1, and only P0 can submit its undo, so only P0's board
+/// receives the undo affordance; P1's submission is refused, and P0's untaps
+/// the Plains and restores the same offer.
+#[test]
+fn the_undo_affordance_goes_to_the_player_controlling_the_payer() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mindslaver = scenario.add_real_card(P0, "Mindslaver", Zone::Battlefield, db);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::Black);
+    }
+    let blind_obedience = scenario.add_real_card(P1, "Blind Obedience", Zone::Battlefield, db);
+    scenario.add_basic_land(P1, ManaColor::Green);
+    let plains = scenario.add_basic_land(P1, ManaColor::White);
+    let bears = scenario.add_vanilla(P1, 2, 2);
+    let growth = scenario.add_real_card(P1, "Giant Growth", Zone::Hand, db);
+    for seat in [P0, P1] {
+        for _ in 0..3 {
+            scenario.add_real_card(seat, "Grizzly Bears", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: mindslaver,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P0 activates Mindslaver");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            })
+            .expect("P1 is a legal target");
+    }
+    advance_to_main_phase_of(&mut runner, P1);
+    assert_eq!(
+        runner.state().turn_decision_controller,
+        Some(P0),
+        "P0 controls P1's turn"
+    );
+
+    let card_id = runner.state().objects[&growth].card_id;
+    engine::game::engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::CastSpell {
+            object_id: growth,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        },
+    )
+    .expect("P0 casts Giant Growth for P1");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        engine::game::engine::apply(
+            runner.state_mut(),
+            P0,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bears)),
+            },
+        )
+        .expect("the vanilla creature is a legal target");
+    }
+    for _ in 0..12 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority pass is accepted");
+            }
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                assert_eq!(player, P1, "the controlled player is the one asked to pay");
+                break;
+            }
+            other => panic!("extort offer never opened, got {other:?}"),
+        }
+    }
+    assert_extort_offer(&runner, blind_obedience);
+
+    let tap =
+        offered_tap(&runner, plains).expect("the engine offers P1's Plains at the extort offer");
+    engine::game::engine::apply(runner.state_mut(), P0, tap)
+        .expect("P0 taps P1's Plains at the extort offer");
+    assert!(tapped(&runner, plains));
+    assert_eq!(
+        published_undos(&runner, P0),
+        vec![plains],
+        "the controlling player's board receives the undo"
+    );
+    assert!(
+        published_undos(&runner, P1).is_empty(),
+        "the controlled player's board offers no undo they cannot submit"
+    );
+    let undo = GameAction::UntapLandForMana { object_id: plains };
+    assert!(
+        interaction_submission_for(&mut runner, P0, &undo).is_some(),
+        "the typed interaction offers the controller the same undo"
+    );
+
+    engine::game::engine::apply(runner.state_mut(), P1, undo.clone())
+        .expect_err("the controlled player cannot submit the undo");
+    assert!(tapped(&runner, plains));
+    engine::game::engine::apply(runner.state_mut(), P0, undo)
+        .expect("the controlling player undoes the tap");
+    assert!(!tapped(&runner, plains), "the Plains untaps");
+    assert_extort_offer(&runner, blind_obedience);
+    assert!(
+        published_undos(&runner, P0).is_empty(),
+        "nothing is left to undo"
+    );
+}
