@@ -1479,18 +1479,8 @@ fn deck_payload_from_submission(
     combos: &ComboTable,
     submission: &DraftDeckSubmission,
 ) -> Result<engine::game::deck_loading::PlayerDeckPayload, String> {
-    let deck = DeckData {
+    let mut deck = DeckData {
         main_deck: submission.main_deck.clone(),
-        sideboard: submission
-            .accepted_copy_partition
-            .as_ref()
-            .map_or_else(Vec::new, |partition| {
-                partition
-                    .sideboard
-                    .iter()
-                    .map(|copy| copy.name.clone())
-                    .collect()
-            }),
         // DEFERRED(out of scope -- the server-hosted draft launches 1v1
         // pairings only). Two independent reasons this slot stays empty rather
         // than being filled from `submission.commanders`.
@@ -1518,13 +1508,39 @@ fn deck_payload_from_submission(
         ..Default::default()
     };
     if let Some(partition) = &submission.accepted_copy_partition {
+        if partition
+            .companion_index
+            .is_some_and(|index| index >= partition.sideboard.len())
+        {
+            return Err("Accepted companion index is outside the sideboard".into());
+        }
+        let mut sideboard = Vec::with_capacity(partition.sideboard.len());
+        let mut companion_index = None;
+        for (index, copy) in partition.sideboard.iter().enumerate() {
+            let designated = partition.companion_index == Some(index);
+            if engine::database::removed_cards::is_removed_offensive_card(&copy.name) {
+                if designated {
+                    return Err(format!(
+                        "Excluded card designated as companion: {}",
+                        copy.name
+                    ));
+                }
+                continue;
+            }
+            if designated {
+                companion_index = Some(sideboard.len());
+            }
+            // CR 100.4b: The unused cards in the playable Limited pool form the sideboard.
+            deck.sideboard.push(copy.name.clone());
+            sideboard.push(copy.clone());
+        }
         deck_resolve::resolve_deck_with_trusted_printings(
             db,
             combos,
             &deck,
             &partition.main_slots,
-            &partition.sideboard,
-            partition.companion_index,
+            &sideboard,
+            companion_index,
         )
     } else {
         deck_resolve::resolve_deck(db, combos, &deck)
@@ -2007,6 +2023,255 @@ mod tests {
         std::sync::Arc::new(
             CardDatabase::from_json_str(&serde_json::Value::Object(cards).to_string()).unwrap(),
         )
+    }
+
+    #[test]
+    fn native_sealed_historical_excluded_pool_card_does_not_strand_pairing() {
+        use engine::game::engine::apply;
+        use engine::game::scenario::GameRunner;
+        use engine::types::actions::{GameAction, MulliganChoice};
+        use engine::types::card_printing::{CardFinish, DeckSection, FoilTreatment};
+        use engine::types::game_state::{CompanionChoiceSource, CompanionDeclaration, WaitingFor};
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::phase::Phase;
+        use engine::types::zones::Zone;
+        use engine::types::ObjectId;
+
+        const EXCLUDED: &str = "Stone-Throwing Devils";
+        let standard_foil = CardFinish::Foil(FoilTreatment::Standard);
+        let printing = |finish| {
+            let mut printing = CardPrinting::owner("iko", "221");
+            printing.finish = Some(serde_json::to_value(finish).unwrap());
+            printing
+        };
+        let foil = printing(standard_foil);
+        let nonfoil = printing(CardFinish::Nonfoil);
+        let forest = CardPrinting::owner("m21", "274");
+        let db = exact_fixture_database();
+        let combos = ComboTable::default();
+        let mut manager = DraftSessionManager::new();
+        let config = DraftConfig {
+            kind: DraftKind::Sealed,
+            pod_size: 2,
+            pack_count: 6,
+            ..test_config()
+        };
+        let (code, host, _) = manager.create_draft(config, "Host".into());
+        let (guest, _, _) = manager.join_draft(&code, "Guest".into(), None).unwrap();
+        let source = draft_core::pack_source::FixturePackSource {
+            set_code: "TST".into(),
+            cards_per_pack: 14,
+        };
+        manager
+            .apply_system_action(&code, DraftAction::StartDraft, Some(&source))
+            .unwrap();
+        let mut snapshot = manager.sessions[&code].to_persisted();
+        for pool in &mut snapshot.session.pools {
+            for copy in pool {
+                *copy = exact_fixture_copy(&copy.instance_id, "Forest", Some(forest.clone()));
+            }
+        }
+        let host_pool = &mut snapshot.session.pools[0];
+        for (copy, (name, printing)) in host_pool.iter_mut().zip([
+            (EXCLUDED, CardPrinting::owner("arn", "33")),
+            (GYRUDA, foil.clone()),
+            (GYRUDA, nonfoil.clone()),
+        ]) {
+            *copy = exact_fixture_copy(&copy.instance_id, name, Some(printing));
+        }
+        let designated_id = host_pool[1].instance_id.clone();
+        let mut manager = DraftSessionManager::new().with_card_db(db.clone());
+        manager.restore_persisted_session(snapshot).unwrap();
+        for (seat, token) in [&host, &guest].into_iter().enumerate() {
+            let action = DraftAction::SubmitDeck {
+                seat: 1 - seat as u8,
+                main_deck: vec!["Forest".into(); 40],
+                commanders: vec![],
+                companion: (seat == 0).then(|| GYRUDA.into()),
+                copy_selection: Some(vec![None; 40]),
+                printings: vec![],
+            };
+            crate::draft_action_payload_guard::guard_draft_action_payload(&action).unwrap();
+            manager
+                .handle_draft_action(&code, token, action, None)
+                .unwrap();
+        }
+        let submission = &manager.sessions[&code].session.submitted_decks[&PlayerId(0)];
+        let partition = submission.accepted_copy_partition.as_ref().unwrap();
+        assert_eq!(partition.sideboard[0].name, EXCLUDED);
+        assert_eq!(partition.companion_index, Some(1));
+        assert_eq!(partition.sideboard[1].instance_id, designated_id);
+        let receipt = submission.clone();
+
+        manager.ensure_pairings_generated(&code).unwrap();
+        assert_eq!(manager.sessions[&code].session.pairings.len(), 1);
+        let mut games = SessionManager::new();
+        let spawns = manager
+            .spawn_match_games_for_round(&code, &mut games, &db, &combos, 1)
+            .unwrap();
+        assert_eq!(spawns.len(), 1, "the accepted pairing must materialize");
+        assert_eq!(
+            manager.sessions[&code].session.submitted_decks[&PlayerId(0)],
+            receipt
+        );
+        let spawn = &spawns[0];
+        let game = games.try_session(&spawn.game_code).unwrap();
+        assert!(game.game_started);
+        let mut runner = GameRunner::from_state(game.state.clone());
+        let mut mapped = [&spawn.player_a, &spawn.player_b];
+        mapped.sort_by_key(|player| player.draft_seat);
+        assert_eq!(mapped.map(|player| player.draft_seat), [0, 1]);
+        let [owner, opponent] = mapped.map(|player| player.game_player);
+        for player in [owner, opponent] {
+            assert_eq!(
+                runner
+                    .state()
+                    .objects
+                    .values()
+                    .filter(|card| card.owner == player && card.name == "Forest")
+                    .count(),
+                40
+            );
+        }
+
+        let WaitingFor::ChooseStartingPlayer {
+            player: chooser, ..
+        } = runner.state().waiting_for
+        else {
+            panic!("expected starting-player contest");
+        };
+        let result = apply(
+            runner.state_mut(),
+            chooser,
+            GameAction::ChooseStartingPlayer { player: owner },
+        )
+        .unwrap();
+        let WaitingFor::CompanionReveal {
+            player,
+            eligible_companions,
+        } = result.waiting_for
+        else {
+            panic!("expected companion reveal");
+        };
+        assert_eq!(player, owner);
+        // CR 702.139a: An eligible starting deck permits the pregame reveal.
+        let choice = eligible_companions
+            .into_iter()
+            .find(|choice| {
+                choice.name == GYRUDA && choice.source == CompanionChoiceSource::Dedicated
+            })
+            .expect("the dedicated Gyruda is offered");
+        let result = apply(
+            runner.state_mut(),
+            owner,
+            GameAction::DeclareCompanion {
+                choice: CompanionDeclaration::Reveal(choice),
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            result.waiting_for,
+            WaitingFor::MulliganDecision { .. }
+        ));
+        for player in [owner, opponent] {
+            apply(
+                runner.state_mut(),
+                player,
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+            )
+            .unwrap();
+        }
+        runner.advance_to_phase(Phase::PreCombatMain);
+        let assert_priority = |runner: &GameRunner| {
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == owner)
+            );
+            assert!(runner.state().stack.is_empty());
+        };
+        assert_priority(&runner);
+        for _ in 0..3 {
+            runner.state_mut().players[usize::from(owner.0)]
+                .mana_pool
+                .add(ManaUnit::new(ManaType::White, ObjectId(999), false, vec![]));
+        }
+        apply(runner.state_mut(), owner, GameAction::CompanionToHand).unwrap();
+        assert_priority(&runner);
+        let card = runner
+            .state()
+            .objects
+            .values()
+            .find(|card| card.owner == owner && card.zone == Zone::Hand && card.name == GYRUDA)
+            // CR 702.139a: The special action puts the revealed card into hand.
+            .expect("the purchased Gyruda is in hand");
+        let purchased = card.printing.get();
+        let purchased = purchased.as_deref().unwrap();
+        assert_eq!(purchased.set_code, "iko");
+        assert_eq!(purchased.collector_number, "221");
+        assert_eq!(
+            serde_json::to_value(purchased).unwrap()["resolved_finish"],
+            serde_json::to_value(standard_foil).unwrap()
+        );
+
+        let pool = runner
+            .state()
+            .deck_pools
+            .iter()
+            .find(|pool| pool.player == owner)
+            .unwrap();
+        let residual = pool
+            .registered_sideboard
+            .iter()
+            .find(|entry| entry.card.name == GYRUDA)
+            .unwrap();
+        assert_eq!(residual.count, 1);
+        let printings = pool.printings.get();
+        let residual_printing =
+            printings
+                .as_deref()
+                .unwrap()
+                .printing_of(DeckSection::Sideboard, &residual.card, 0);
+        assert_eq!(residual_printing, Some(&nonfoil));
+
+        let mut invalid = receipt.clone();
+        invalid.main_deck[0] = EXCLUDED.into();
+        let partition = invalid.accepted_copy_partition.as_mut().unwrap();
+        partition.main_slots[0] = Some(partition.sideboard.remove(0));
+        partition.companion_index = Some(0);
+        assert!(deck_payload_from_submission(&db, &combos, &invalid)
+            .err()
+            .unwrap()
+            .contains("main:Stone-Throwing Devils"));
+
+        let mut invalid = receipt.clone();
+        invalid.companion = Some(EXCLUDED.into());
+        invalid
+            .accepted_copy_partition
+            .as_mut()
+            .unwrap()
+            .companion_index = Some(0);
+        assert!(deck_payload_from_submission(&db, &combos, &invalid)
+            .err()
+            .unwrap()
+            .contains("Excluded card designated as companion"));
+
+        let mut invalid = receipt.clone();
+        let unknown = &mut invalid.accepted_copy_partition.as_mut().unwrap().sideboard[0];
+        unknown.name = "Llanowar Visionary".into();
+        unknown.printing = Some(CardPrinting::owner("m21", "193"));
+        assert!(deck_payload_from_submission(&db, &combos, &invalid)
+            .err()
+            .unwrap()
+            .contains("sideboard:Llanowar Visionary"));
+
+        let mut invalid = receipt;
+        let partition = invalid.accepted_copy_partition.as_mut().unwrap();
+        partition.companion_index = Some(partition.sideboard.len());
+        assert!(deck_payload_from_submission(&db, &combos, &invalid)
+            .err()
+            .unwrap()
+            .contains("outside the sideboard"));
     }
 
     #[test]
