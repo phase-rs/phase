@@ -92,8 +92,9 @@ export let currentSnapshot = useAnimationStore.getState().captureSnapshot();
  *   local publication) kept this action's pair from being the one shown.
  * - `state-withheld`: an online engine applied the action but sent this client no
  *   board for it (the state frame was withheld), so its effect is not shown.
- * - `no-op`: the engine acknowledged the command as producing no state change,
- *   so no board was produced for it.
+ * - `no-op`: the command was acknowledged without a board for it (an accepted
+ *   no-op, or a stale correlated completion the host answers with
+ *   `action_noop`).
  */
 export type DispatchSupersededCause =
   | "duplicate"
