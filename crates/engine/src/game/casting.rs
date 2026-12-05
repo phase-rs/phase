@@ -8605,7 +8605,7 @@ pub(super) fn exile_land_play_authorization(
     // Grantee is the owner, as on the cast side (`has_exile_cast_permission`);
     // CR 715.3d's "that player" is the spell's controller, which differs only
     // when a player casts another player's adventurer card as an Adventure. The
-    // unit variant records no controller (tracked follow-up).
+    // unit variant records no controller (#11834).
     if obj.zone == Zone::Exile && obj.owner == player {
         if let Some(index) = obj
             .casting_permissions
