@@ -14,7 +14,7 @@ import { WasmAdapter } from "../../adapter/wasm-adapter";
 import { director, type DirectorInput } from "../../animation/director";
 import { audioManager } from "../../audio/AudioManager";
 import { AdapterError, AdapterErrorCode, persistedGameStateView } from "../../adapter/types";
-import type { ActionResult, EngineSnapshot, GameAction, GameState, LocalCaptureResult, LocalMutationResult, LocalResumeInstall, PersistedGameState, TrustedGameStateEnvelope } from "../../adapter/types";
+import type { ActionResult, EngineSnapshot, GameAction, GameState, LocalCaptureResult, LocalMutationRequest, LocalMutationResult, LocalResumeInstall, PersistedGameState, TrustedGameStateEnvelope } from "../../adapter/types";
 import { DebugPanel } from "../../components/chrome/DebugPanel";
 import { ContestOverlay } from "../../components/contest/ContestOverlay";
 import { BetweenGamesSideboardModal } from "../../components/multiplayer/BetweenGamesSideboardModal";
@@ -305,10 +305,12 @@ async function parkFinalDispatch(gameId: string) {
     await release.promise;
     return result;
   });
+  const submission = useGameStore.getState().gameState?.derived?.pass_submission;
+  expect(submission).toBeTruthy();
   const inFlight = dispatchAction(pass, 0);
   await reached.promise;
   expect(held).toHaveBeenCalledWith(expect.objectContaining({
-    command: { kind: "action", action: pass, actor: 0 },
+    command: { kind: "interaction", actor: 0, submission },
   }), expect.anything());
   expect(trusted().state.match_score?.p0_wins).toBe(1);
   expect(trusted().state.waiting_for.type).toBe("BetweenGamesSideboard");
@@ -1633,11 +1635,15 @@ it("does not borrow a later exact capture for a queued action selected at an old
   const selected = binding.position!;
   const priorStops = usePreferencesStore.getState().phaseStops;
   const initialPrompt = useGameStore.getState().waitingFor;
+  const offered = useGameStore.getState().gameState?.derived?.pass_submission;
+  expect(offered).toBeTruthy();
   const reached = defer<void>();
   const release = defer<void>();
   const real = adapter.mutateLocal.bind(adapter);
-  let passPosts = 0;
-  const mutate = vi.spyOn(adapter, "mutateLocal")
+  // The engine-issued pass is this test's only interaction answer; the
+  // state is lost under the first one the dispatcher posts.
+  const passPosts: LocalMutationRequest[] = [];
+  vi.spyOn(adapter, "mutateLocal")
     .mockImplementationOnce(async (request, admission) => {
       const result = await real(request, admission);
       reached.resolve();
@@ -1645,9 +1651,7 @@ it("does not borrow a later exact capture for a queued action selected at an old
       return result;
     })
     .mockImplementation((request, admission) => {
-      if (request.command.kind === "action" && request.command.action.type === "PassPriority" && ++passPosts === 1) {
-        clear_game_state();
-      }
+      if (request.command.kind === "interaction" && passPosts.push(request) === 1) clear_game_state();
       return real(request, admission);
     });
   const resume = vi.spyOn(adapter, "resumeLocalGame");
@@ -1668,15 +1672,20 @@ it("does not borrow a later exact capture for a queued action selected at an old
     await waitFor(() => expect(binding.trusted?.context.position).toBe(advanced.position));
     release.resolve();
     await Promise.all([blocker, queued]);
-    expect(passPosts).toBe(1);
+    expect(passPosts).toHaveLength(1);
+    expect(passPosts[0]).toMatchObject({
+      command: { kind: "interaction", actor: 0, submission: offered },
+      expectedPosition: advanced.position,
+    });
     expect(resume).toHaveBeenCalledOnce();
     const restored = await resume.mock.results[0].value;
     expect(restored).toMatchObject({ kind: "installed", result: { positionUnchanged: true } });
     expect(trusted().state.waiting_for).toEqual(initialPrompt);
+    const reoffered = useGameStore.getState().gameState?.derived?.pass_submission;
+    expect(reoffered).toBeTruthy();
     await dispatchAction(pass, 0);
-    expect(passPosts).toBe(2);
-    expect(mutate.mock.calls.filter(([request]) => request.command.kind === "action"
-      && request.command.action.type === "PassPriority")).toHaveLength(2);
+    expect(passPosts).toHaveLength(2);
+    expect(passPosts[1].command).toEqual({ kind: "interaction", actor: 0, submission: reoffered });
     expect(trusted().state.waiting_for).toEqual({ type: "Priority", data: { player: 1 } });
   } finally {
     usePreferencesStore.setState({ phaseStops: priorStops });
