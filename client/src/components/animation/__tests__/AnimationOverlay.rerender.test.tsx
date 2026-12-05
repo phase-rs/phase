@@ -219,6 +219,28 @@ describe("settled P/T mounted one-shot ownership", () => {
     expect([...document.querySelectorAll<HTMLElement>("[data-pt-float]")].map(l => l.style.top)).toEqual(["0px", "32px"]);
   });
 
+  it("keeps the number to the end of its tail when the commit replaces the pumped card's element (stack split)", () => {
+    const view = board();
+    const disconnected = vi.spyOn(MutationObserver.prototype, "disconnect");
+    act(() => enqueue(growth()));
+    expect(handles.map(h => h.duration)).toEqual([900, 700]);
+    act(() => vi.advanceTimersByTime(150));
+    expect(useAnimationStore.getState().activeStep).toBeNull();
+    // The commit re-renders the board: the pumped object is still live but its element is gone from the document.
+    view.rerender(<>{false}<PermanentCard objectId={71} /><AnimationOverlay containerRef={containerRef} /></>);
+    act(() => commit());
+    expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(1);
+    expect(vi.mocked(handles[0].animation.cancel)).not.toHaveBeenCalled();
+    // The halo belongs to the element that is gone, so it ends at the commit.
+    expect(vi.mocked(handles[1].animation.cancel)).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(550));
+    expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(1);
+    expect(disconnected).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(200));
+    expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(0);
+    expect(disconnected).toHaveBeenCalledTimes(1);
+  });
+
   it("natural promotion/drain and same-occurrence commits preserve tails; successor commits retire only the old Bear", () => {
     board();
     const presented = vi.spyOn(director, "presented");
@@ -293,7 +315,7 @@ describe("settled P/T mounted one-shot ownership", () => {
     expect(handles[2].animation.cancel).not.toHaveBeenCalled();
     expect(handles[3].animation.cancel).not.toHaveBeenCalled();
   });
-  it.each(["clearActive", "clearDrained", "block", "all", "abandon", "undo", "session", "hidden", "unmount"])(
+  it.each(["clearActive", "clearDrained", "block", "all", "abandon", "undo", "takeback", "session", "hidden", "unmount"])(
     "explicit %s cancels live owned handles and new work gets a fresh lifetime", reason => {
       const view = board();
       act(() => enqueue(growth()));
@@ -306,6 +328,7 @@ describe("settled P/T mounted one-shot ownership", () => {
           case "all": director.skip("all"); break;
           case "abandon": director.abandon(); break;
           case "undo": useGameStore.setState({ pendingUndoId: 9 }); break;
+          case "takeback": useGameStore.setState(s => ({ rewindCount: s.rewindCount + 1 })); break;
           case "session": useGameStore.setState(s => ({ gameSessionGeneration: s.gameSessionGeneration + 1 })); break;
           case "hidden": {
             const visibility = vi.spyOn(document, "hidden", "get").mockReturnValue(true);

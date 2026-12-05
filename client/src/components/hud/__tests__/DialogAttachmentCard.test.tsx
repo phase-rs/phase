@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
@@ -212,6 +212,21 @@ describe("DialogAttachmentCard activation gate", () => {
     expect(dispatchAction).toHaveBeenCalledWith(CURSE_TAP);
     expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
     expect(benign.onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("rings the dialog's card while the chooser it opened is pending", () => {
+    seed({
+      abilities: [{ effect: { type: "Tap" }, consumes_source: true }],
+      legalActionsByObject: { [String(CURSE_ID)]: [CURSE_TAP] },
+    });
+    const ring = () => document.querySelector('[data-ability-choice-ring="true"]');
+    expect(ring()).toBeNull();
+
+    fireEvent.click(interactiveCard() as HTMLElement);
+    expect(ring()).toHaveClass("shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]");
+
+    act(() => useUiStore.getState().setPendingAbilityChoice(null));
+    expect(ring()).toBeNull();
   });
 
   // FU-B: this site now consumes `derived.counter_display` with NO raw-map fallback and no

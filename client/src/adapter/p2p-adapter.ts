@@ -12,6 +12,7 @@ import type {
   GameEvent,
   GameLogEntry,
   GameState,
+  HordeSeating,
   LegalActionsResult,
   MatchConfig,
   ObjectId,
@@ -1496,21 +1497,6 @@ export function playerSlotsFromSeatView(view: SeatView): PlayerSlot[] {
             ? ""
             : `Player ${playerId + 1}`,
   }));
-}
-
-/**
- * Horde Magic: the lowest seat anchoring one contiguous run of AI seats
- * covering the whole Horde roster (`rosterSize` = 1 + co-Horde decks), or
- * -1 when the layout has no such run. The engine designates
- * `archenemy..archenemy+N` as the Horde, and those seats must ALL be AI —
- * the survivors are the humans — so the caller rejects a -1 layout rather
- * than reassigning a human seat. Same rule as server-core's `horde_anchor`
- * on the WS path.
- */
-export function hordeAnchorSeat(seats: SeatKind[], rosterSize: number): number {
-  return seats.findIndex((_, s) =>
-    Array.from({ length: rosterSize }, (_, o) => seats[s + o]?.type === "Ai").every(Boolean),
-  );
 }
 
 /**
@@ -3350,18 +3336,28 @@ export class P2PHostAdapter implements EngineAdapter {
       // AI seats covering the whole Horde roster, so the engine designates
       // those seats as the Horde: it loads the challenge-deck libraries
       // there, seats the humans as the survivor team, and gives the
-      // survivors the first turn. Same rule as server-core's
-      // `horde_anchor`/`start_game` gate on the WS path: a layout with no
-      // such run (e.g. Two Towers at [human, AI, human]) is rejected here
-      // rather than reassigning a human seat.
+      // survivors the first turn. The engine resolves the anchor
+      // (`FormatConfig::horde_anchor`, the same rule server-core's
+      // `start_game` gate runs on the WS path): a layout with no such run
+      // (e.g. Two Towers at [human, AI, human]) is rejected here rather than
+      // reassigning a human seat.
       let formatConfigForInit = this.formatConfig;
       if (formatConfigForInit?.format === "Horde") {
-        const rosterSize = 1 + (formatConfigForInit.horde_ruleset?.co_horde_decks?.length ?? 0);
-        const hordeSeat = hordeAnchorSeat(this.pregameSeatState.seats, rosterSize);
-        if (hordeSeat <= 0) {
+        const seating = (await this.wasm.query(
+          "hordeSeatingForFormat",
+          formatConfigForInit,
+          this.pregameSeatState.seats.map((seat) => seat.type === "Ai"),
+        )) as HordeSeating | null;
+        const rosterSize = seating?.roster_size ?? 1;
+        const hordeSeat = seating?.anchor ?? null;
+        if (hordeSeat === null || hordeSeat <= 0) {
+          // Actionable, mirroring the WS path's `HordeSeatsNotAi`: a
+          // full-human room cannot gain seats, so the message names both
+          // outs — convert seats or re-host. Pluralized per locale via
+          // `count` (a four-form family: Polish resolves `_few`/`_many`).
           throw new AdapterError(
             "P2P_ERROR",
-            `Cannot start Horde game: no run of ${rosterSize} contiguous AI seats for the Horde roster`,
+            i18n.t("multiplayer:p2pHordeNoAiRun", { count: rosterSize }),
             false,
           );
         }

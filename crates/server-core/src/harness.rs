@@ -122,6 +122,7 @@ impl TournamentHarness {
                     main_deck,
                     commanders: Vec::new(),
                     companion: None,
+                    copy_selection: None,
                     printings: Vec::new(),
                 },
                 Some(&self.source),

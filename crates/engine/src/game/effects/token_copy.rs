@@ -1873,10 +1873,15 @@ fn apply_copy_token_batch_on_board(
         // It reads `entrant_body`, built above, which predates an inline
         // determined-0 payment latch; that latch writes only a
         // `ChosenAttribute::Number`, which host legality doesn't read.
+        // CR 303.4f + CR 614.12: the tokens entering in the same event are never
+        // hosts.
         let hosts = match entrant_body.as_ref() {
-            Some(entrant) => {
-                crate::game::zone_pipeline::entering_aura_hosts_projected(state, token_id, entrant)
-            }
+            Some(entrant) => crate::game::zone_pipeline::entering_aura_hosts_projected(
+                state,
+                token_id,
+                entrant,
+                &copy_token_co_entrants(state, token_id, &created_ids),
+            ),
             None => crate::game::zone_pipeline::EnteringAuraHosts::NotApplicable,
         };
         if matches!(
@@ -2351,10 +2356,15 @@ pub(crate) fn continue_copy_token_after_entry_payment(
             );
             projection
         });
+        // CR 303.4f + CR 614.12: the batch ledger the payment pause wrote holds
+        // the tokens entering in the same event, which are never hosts.
         let hosts = match entrant_projection.as_ref() {
-            Some(entrant) => {
-                crate::game::zone_pipeline::entering_aura_hosts_projected(state, token_id, entrant)
-            }
+            Some(entrant) => crate::game::zone_pipeline::entering_aura_hosts_projected(
+                state,
+                token_id,
+                entrant,
+                &copy_token_co_entrants(state, token_id, &state.last_created_token_ids),
+            ),
             None => crate::game::zone_pipeline::EnteringAuraHosts::NotApplicable,
         };
         if matches!(
