@@ -1,6 +1,5 @@
 /// <reference lib="dom" />
 import { expect, test, type WebSocketRoute } from "@playwright/test";
-import { EMPTY_DRAFT_POOL_GROUPS, type DraftCardInstance, type DraftPlayerView } from "../src/adapter/draft-adapter";
 import { PROTOCOL_VERSION } from "../src/generated/protocol-versions";
 
 const endpoint = "wss://native-draft.example/ws";
@@ -9,7 +8,9 @@ const playerToken = "native-draft-test-seat";
 
 // ISD 126 was printed with both finishes. The IDs distinguish the opened
 // copies even when the build has no generated printing or image catalogs.
-const twins = (["nonfoil", "foil"] as const).map((finish): DraftCardInstance => ({
+// The fixtures stay untyped: the e2e project cannot load the draft adapter,
+// which imports the draft WASM module.
+const twins = (["nonfoil", "foil"] as const).map((finish) => ({
   instance_id: `corpse-${finish}`, name: "Walking Corpse", set_code: "isd", collector_number: "126",
   printing: {
     set_code: "isd", collector_number: "126", finish,
@@ -17,17 +18,20 @@ const twins = (["nonfoil", "foil"] as const).map((finish): DraftCardInstance => 
   },
   colors: ["B"], cmc: 2, type_line: "Creature — Zombie", rarity: "common",
 }));
-const swamps: DraftCardInstance[] = Array.from({ length: 39 }, (_, index) => ({
+const swamps = Array.from({ length: 39 }, (_, index) => ({
   instance_id: `swamp-${index}`, name: "Swamp", set_code: "isd", collector_number: "256",
   colors: [], cmc: 0, type_line: "Basic Land — Swamp", rarity: "common",
 }));
-const view: DraftPlayerView = {
+const view = {
   status: "Deckbuilding", kind: "Premier", launch_capability: "None", distribution: "PickAndPass",
   commanders_required: 0, current_pack_number: 3, pick_number: 14, pass_direction: "Left",
   current_pack: null, required_pick_count: 0, pick_selection_mode: "Direct",
   pool: [...twins, ...swamps], draft_effects: [],
   pool_groups: {
-    ...EMPTY_DRAFT_POOL_GROUPS,
+    color_groups: [], type_groups: [], cmc_groups: [], rarity_groups: [],
+    type_filter_options: [], color_filter_options: [],
+    color_counts: { white: 0, blue: 0, black: 0, red: 0, green: 0 },
+    workspace_capabilities: { rarity_group_order: null },
     workspace_row_classification: {
       creature_instance_ids: twins.map((card) => card.instance_id),
       noncreature_instance_ids: swamps.map((card) => card.instance_id),
