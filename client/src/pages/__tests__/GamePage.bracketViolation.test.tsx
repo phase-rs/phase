@@ -1508,7 +1508,18 @@ describe("GamePage — the priority control mount", () => {
       // action rail), so the missing control is the gate, not an empty page.
       expect(capturedGameMenuProps).toBeDefined();
       expect(screen.queryByTestId("priority-control")).toBeNull();
+
+      // The F shortcut is the control's other way in: a spectator pressing it
+      // must not replace the mode saved for the next game they join.
+      act(() => usePreferencesStore.setState({ priorityPassingMode: "AutoPass" }));
+      const stored = localStorage.getItem("phase-preferences");
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" }));
+      });
+      expect(usePreferencesStore.getState().priorityPassingMode).toBe("AutoPass");
+      expect(localStorage.getItem("phase-preferences")).toBe(stored);
     } finally {
+      act(() => usePreferencesStore.setState({ priorityPassingMode: "Standard" }));
       mockMultiplayerState.isSpectator = false;
     }
   });

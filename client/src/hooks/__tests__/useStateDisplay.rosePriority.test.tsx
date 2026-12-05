@@ -511,6 +511,48 @@ describe("the shared priority pause", () => {
     expect(seatAttentionTone(result.current, 1)).toBe("rose");
   });
 
+  it("restarts the pause for a different window of the same seat with no null state between", () => {
+    // Seat 0 (the bottom seat, 800 ms) holds the upkeep window, then the engine
+    // publishes the draw-step window for the same seat in the next snapshot.
+    setWait(buildPriorityWaitingFor({ data: { player: 0 } }), { phase: "Upkeep" });
+    const { result } = renderHook(() => useStateDisplay());
+    act(() => {
+      vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS);
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+
+    act(() => {
+      setWait(buildPriorityWaitingFor({ data: { player: 0 } }), { phase: "Draw" });
+    });
+    expect(result.current.priorityPauseLit).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS - 1);
+    });
+    expect(result.current.priorityPauseLit).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+  });
+
+  it("keeps the elapsed pause through updates inside one window", () => {
+    setWait(buildPriorityWaitingFor({ data: { player: 0 } }), { phase: "Upkeep" });
+    const { result } = renderHook(() => useStateDisplay());
+    act(() => {
+      vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS);
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+
+    // A life change and a new snapshot object: the same window.
+    act(() => {
+      setWait(buildPriorityWaitingFor({ data: { player: 0 } }), {
+        phase: "Upkeep",
+        players: buildPlayers([0, 1, 2, 3]).map((player) => ({ ...player, life: 17 })),
+      });
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+  });
+
   it("forgets the old session's remembered waits when a game is replaced", () => {
     useGameStore.setState({ gameSessionGeneration: 1 });
     setWait(buildPriorityWaitingFor({ data: { player: 1 } }));

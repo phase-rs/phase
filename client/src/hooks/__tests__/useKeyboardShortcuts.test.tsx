@@ -6,6 +6,7 @@ import { keepActivationKeysLocal, useKeyboardShortcuts } from "../useKeyboardSho
 import { dispatchAction, undoLastAction } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
 import { useUiStore } from "../../stores/uiStore";
+import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import {
   buildGameState,
@@ -528,6 +529,24 @@ describe("useKeyboardShortcuts F (priority mode)", () => {
     act(() => usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" }));
     pressKey({ key: "f" });
     expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+  });
+
+  it.each([
+    ["a spectate-mode game", () => useGameStore.setState({ gameMode: "spectate" })],
+    ["a spectating seat", () => useMultiplayerStore.setState({ isSpectator: true })],
+  ])("leaves the saved mode and browser storage alone in %s", (_label, becomeSpectator) => {
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "AutoPass" }));
+    const stored = localStorage.getItem("phase-preferences");
+    act(() => becomeSpectator());
+    render(<KeyboardHarness />);
+    pressKey({ key: "f" });
+    pressKey({ key: "F" });
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("AutoPass");
+    expect(localStorage.getItem("phase-preferences")).toBe(stored);
+    act(() => {
+      useGameStore.setState({ gameMode: null });
+      useMultiplayerStore.setState({ isSpectator: false });
+    });
   });
 
   it("does not flip the mode while typing in a field", () => {

@@ -15,6 +15,7 @@ import {
   buildGameState,
   buildPlayers,
   buildPriorityWaitingFor,
+  recommendedPassView,
 } from "../../test/factories/gameStateFactory.ts";
 import { useCanActForWaitingState } from "../usePlayerId";
 
@@ -90,5 +91,36 @@ describe("useCanActForWaitingState — shared-team priority bindings", () => {
     setLocalSeat(1, []);
     const { result } = renderHook(() => useCanActForWaitingState());
     expect(result.current).toBe(false);
+  });
+
+  it("follows the engine's submission answer after the prompt rotates to the teammate", () => {
+    // CR 805.5a: the representative (seat 0) passed and the window now names
+    // teammate 1, while the team still has priority. The engine collapses the
+    // pending bindings to the teammate's singleton, yet still issues the
+    // representative a submission slot, so the viewer projection decides.
+    const rotated = buildPriorityWaitingFor({ data: { player: 1 } });
+    const rotatedGame = buildGameState({
+      active_player: 0,
+      players: buildPlayers([0, 1, 2, 3]),
+      waiting_for: rotated,
+      derived: { priority_decision_bindings: [] },
+    });
+    const view = (canSubmit: boolean) => ({ ...recommendedPassView("pass", 0), canSubmit });
+    const seeded = (seat: number, canSubmit: boolean | null) => {
+      useGameStore.setState({
+        gameMode: "online",
+        gameState: rotatedGame,
+        waitingFor: rotated,
+        viewerInteraction: canSubmit === null ? null : view(canSubmit),
+      });
+      useMultiplayerStore.setState({ activePlayerId: seat, isSpectator: false });
+      return renderHook(() => useCanActForWaitingState()).result.current;
+    };
+
+    expect(seeded(0, true)).toBe(true);
+    expect(seeded(0, false)).toBe(false);
+    // Nothing published yet: the named seat keeps its controls.
+    expect(seeded(1, null)).toBe(true);
+    expect(seeded(0, null)).toBe(false);
   });
 });
