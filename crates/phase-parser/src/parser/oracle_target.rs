@@ -4597,8 +4597,8 @@ fn parse_type_phrase_folding_unbound<'a>(
                     left_extras,
                 );
                 let combined = merge_or_filters(left, other_filter);
-                // CR 109.2 + CR 608.2c: An explicitly qualified bare-card leg
-                // describes its own objects. Its suffix does not bind the left leg.
+                // CR 608.2c: An explicitly qualified bare-card leg describes its
+                // own objects. Its suffix does not bind the left leg.
                 if qualified_card_candidate {
                     return (combined, final_rest);
                 }
