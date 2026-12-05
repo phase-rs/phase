@@ -25,6 +25,7 @@
 import type { EngineSnapshot, GameState } from "../adapter/types";
 import { debugLog } from "./debugLog";
 import { isDispatchIdle, processRemoteUpdate } from "./dispatch";
+import { isEngineRecovering } from "../stores/engineRecoveryGate";
 import { useGameStore } from "../stores/gameStore";
 
 /** Quiet time after a commit before its one-shot divergence check fires. */
@@ -79,8 +80,9 @@ export async function resyncFromAdapter(reason: string): Promise<void> {
   const { adapter, gameState } = useGameStore.getState();
   // The await may cross a game teardown/swap — a snapshot from the old
   // adapter must not be committed over the new game (same guard as the
-  // deferred check).
-  if (!gameState || adapter !== adapterBefore) return;
+  // deferred check). While a recovery restores a save, the adapter's board
+  // is not the one the screen is waiting on: its own commit publishes it.
+  if (!gameState || adapter !== adapterBefore || isEngineRecovering(useGameStore.getState())) return;
   debugLog(`stale-screen resync (${reason})`, "warn");
   await processRemoteUpdate(snapshot, [], undefined);
 }
@@ -148,7 +150,8 @@ export function createStaleStateWatchdog(): StaleStateWatchdog {
     // A busy pipeline will normally re-arm through its own commit, but a
     // queue that drains through rejections commits nothing — keep our own
     // re-arm so that case still gets its check.
-    if (!isDispatchIdle()) {
+    // An AI-started recovery leaves the dispatch pipeline idle.
+    if (!isDispatchIdle() || isEngineRecovering(useGameStore.getState())) {
       arm();
       return;
     }
@@ -161,7 +164,7 @@ export function createStaleStateWatchdog(): StaleStateWatchdog {
     // must not be compared to (or committed over) the live game.
     if (!snapshot || !gameState || adapter !== adapterBefore) return;
     if (gen !== generation) return;
-    if (!isDispatchIdle()) {
+    if (!isDispatchIdle() || isEngineRecovering(useGameStore.getState())) {
       arm();
       return;
     }

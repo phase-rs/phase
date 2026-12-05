@@ -1,4 +1,5 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
+import { AbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { useCallback, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { libraryBack } from "../../services/sleeves.ts";
@@ -228,6 +229,7 @@ export function LibraryPile({ playerId, size, onView }: LibraryPileProps) {
           />
         )}
       </button>
+      <AbilityChoiceRing objectId={topObjectId as ObjectId | undefined} />
 
       {/* Count badge */}
       <div className="absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-gray-900 text-[9px] font-bold text-gray-300 ring-1 ring-gray-600">

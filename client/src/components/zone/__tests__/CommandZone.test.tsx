@@ -293,6 +293,28 @@ describe("CommandZone emblem chip activation gate", () => {
     });
     expect(dispatchAction).not.toHaveBeenCalled();
   });
+
+  it("rings the emblem chip exactly while its chooser is open", () => {
+    seed({
+      abilities: [
+        { description: "{X}: Create a token.", effect: { type: "CreateToken" } },
+        { description: "{2}: Draw a card.", effect: { type: "Draw" } },
+      ],
+      legalActionsByObject: { [String(EMBLEM_ID)]: [EMBLEM_ABILITY_0, EMBLEM_ABILITY_1] },
+    });
+    const chip = screen.getByTestId("emblem-card");
+    const ring = () => chip.querySelector('[data-ability-choice-ring="true"]');
+    expect(ring()).toBeNull();
+
+    fireEvent.click(chip);
+    expect(ring()).toHaveClass(
+      "shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]",
+      "pointer-events-none",
+    );
+
+    act(() => useUiStore.getState().setPendingAbilityChoice(null));
+    expect(ring()).toBeNull();
+  });
 });
 
 /**

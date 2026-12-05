@@ -2,10 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use draft_core::session::project_main_printings;
 use draft_core::types::{DeckAddableCardPolicy, DeckAddableCards, DraftCardInstance};
 use engine::database::CardDatabase;
 use engine::game::deck_validation::card_color_identity;
 use engine::game::face_uses_ante;
+use engine::types::card_printing::DeckPrinting;
 use engine::types::mana::{ManaColor, ManaType};
 use engine::types::CardFace;
 use phase_ai::config::AiDifficulty;
@@ -15,6 +17,7 @@ use phase_ai::{draft_eval, mana_colors};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SuggestedDeck {
     pub main_deck: Vec<String>,
+    pub main_printings: Vec<DeckPrinting>,
     pub lands: HashMap<String, u8>,
     /// CR 903.3 + CR 903.5a: the designated commander(s). Every name here is
     /// also a member of `main_deck` -- a designation is a label on a deck card,
@@ -64,6 +67,7 @@ pub fn suggest_deck(
     if pool.is_empty() {
         return SuggestedDeck {
             main_deck: Vec::new(),
+            main_printings: Vec::new(),
             lands: HashMap::new(),
             commander: Vec::new(),
         };
@@ -222,9 +226,9 @@ pub fn suggest_deck(
     ) {
         select_fixing_lands(pool_in_identity, &best_colors, card_db, land_total)
     } else {
-        HashMap::new()
+        Vec::new()
     };
-    let nonbasic_count: u8 = nonbasic_lands.values().copied().sum();
+    let nonbasic_count = nonbasic_lands.len() as u8;
     let basics_total = land_total.saturating_sub(nonbasic_count);
     let lands = suggest_addable_cards(
         &spell_names,
@@ -235,23 +239,9 @@ pub fn suggest_deck(
         identity.as_ref(),
     );
 
-    // Preserve drafted-pool order when adding selected nonbasic lands. A count
-    // map is used for selection, so decrement it as each matching pool entry is
-    // included to handle multiple drafted copies correctly.
-    let mut selected_land_counts = nonbasic_lands;
-    let mut main_deck = spell_names;
-    // The spells occupy `..spell_count`; the drafted nonbasics are appended
-    // after them. CR 903.5a's insertion below displaces a SPELL, never one of
-    // those lands, so the manabase this function already sized stays intact.
-    let spell_count = main_deck.len();
-    for card in pool_in_identity {
-        if let Some(count) = selected_land_counts.get_mut(&card.name) {
-            if *count > 0 {
-                main_deck.push(card.name.clone());
-                *count -= 1;
-            }
-        }
-    }
+    let mut selected = spells;
+    let spell_count = selected.len();
+    selected.extend(nonbasic_lands);
 
     // CR 903.5a: "Each deck must contain exactly 100 cards, INCLUDING its
     // commander." A designation is a label on a deck card, never an extra card
@@ -262,46 +252,49 @@ pub fn suggest_deck(
     // highest-scoring eligible card and `select_spells_with_curve` normally takes
     // it, but "normally" is not a guarantee.
     for name in &commander {
-        if main_deck.contains(name) {
+        if selected.iter().any(|card| &card.name == name) {
             continue;
         }
-        if let Some(victim) = main_deck[..spell_count]
+        let Some(card) = pool_in_identity.iter().find(|card| &card.name == name) else {
+            continue;
+        };
+        if let Some(victim) = selected[..spell_count]
             .iter()
-            .rposition(|existing| !commander.contains(existing))
+            .rposition(|existing| !commander.contains(&existing.name))
         {
-            main_deck[victim] = name.clone();
+            selected[victim] = card;
         } else {
-            main_deck.push(name.clone());
+            selected.push(card);
         }
     }
 
     SuggestedDeck {
-        main_deck,
+        main_deck: selected.iter().map(|card| card.name.clone()).collect(),
+        main_printings: project_main_printings(selected),
         lands,
         commander,
     }
 }
 
-/// On-color drafted nonbasic fixing lands as a `name -> copy-count` map, capped at
+/// On-color drafted nonbasic fixing lands in pool order, capped at
 /// `cap` lands total. A fixing land is a drafted nonbasic that taps for 2+ colors
 /// (via basic land subtypes and/or `Effect::Mana` abilities — shared with draft
 /// pick value through [`mana_colors::land_produced_color_types`]) including at
 /// least one of the deck's colors. Each admitted copy is a real drafted entry, so
 /// copy counts never exceed what the drafter owns. Empty without a card database
 /// (produced colors can't be read from the printed type line alone).
-fn select_fixing_lands(
-    pool: &[DraftCardInstance],
+fn select_fixing_lands<'a>(
+    pool: &'a [DraftCardInstance],
     best_colors: &[&str],
     card_db: Option<&CardDatabase>,
     cap: u8,
-) -> HashMap<String, u8> {
+) -> Vec<&'a DraftCardInstance> {
     let Some(db) = card_db else {
-        return HashMap::new();
+        return Vec::new();
     };
-    let mut result: HashMap<String, u8> = HashMap::new();
-    let mut admitted: u8 = 0;
+    let mut result = Vec::new();
     for card in pool {
-        if admitted >= cap {
+        if result.len() >= usize::from(cap) {
             break;
         }
         if !is_land(card) {
@@ -322,8 +315,7 @@ fn select_fixing_lands(
         if !on_color {
             continue;
         }
-        *result.entry(card.name.clone()).or_insert(0) += 1;
-        admitted += 1;
+        result.push(card);
     }
     result
 }
@@ -768,6 +760,7 @@ mod tests {
             name: name.to_string(),
             set_code: "TST".to_string(),
             collector_number: "1".to_string(),
+            printing: None,
             rarity: "common".to_string(),
             colors: colors.iter().map(|s| s.to_string()).collect(),
             cmc,
@@ -928,6 +921,71 @@ mod tests {
             !deck.lands.contains_key("On Color Dual"),
             "drafted lands must not be reported as unlimited addable lands, got {:?}",
             deck.lands
+        );
+    }
+
+    #[test]
+    fn drafted_tranquil_cove_keeps_its_foil_printing_in_the_suggested_main_deck() {
+        use engine::types::card_printing::{CardPrinting, DeckSection};
+
+        let db = CardDatabase::from_json_str(
+            r#"{"tranquil cove": {
+                "name": "Tranquil Cove", "mana_cost": {"type": "NoCost"},
+                "card_type": {"supertypes": [], "core_types": ["Land"], "subtypes": []},
+                "oracle_text": "This land enters tapped.\nWhen this land enters, you gain 1 life.\n{T}: Add {W} or {U}.",
+                "abilities": [{
+                    "kind": "Activated",
+                    "effect": {"type": "Mana", "produced": {
+                        "type": "AnyOneColor", "count": {"type": "Fixed", "value": 1},
+                        "color_options": ["White", "Blue"]
+                    }},
+                    "cost": {"type": "Tap"}, "is_mana_ability": true
+                }],
+                "triggers": [], "static_abilities": [], "replacements": [], "keywords": []
+            }, "pearled unicorn": {
+                "name": "Pearled Unicorn", "mana_cost": {"type": "Cost", "shards": ["White"], "generic": 2},
+                "card_type": {"supertypes": [], "core_types": ["Creature"], "subtypes": ["Unicorn"]},
+                "power": "2", "toughness": "2", "abilities": [], "triggers": [],
+                "static_abilities": [], "replacements": [], "keywords": []
+            }, "wind drake": {
+                "name": "Wind Drake", "mana_cost": {"type": "Cost", "shards": ["Blue"], "generic": 2},
+                "card_type": {"supertypes": [], "core_types": ["Creature"], "subtypes": ["Drake"]},
+                "power": "2", "toughness": "2", "oracle_text": "Flying", "abilities": [], "triggers": [],
+                "static_abilities": [], "replacements": [], "keywords": ["Flying"]
+            }}"#,
+        )
+        .unwrap();
+        let printing = CardPrinting {
+            finish: Some(serde_json::json!({"foil":"standard"})),
+            ..CardPrinting::owner("KTK", "246")
+        };
+        let mut cove = instance("Tranquil Cove", &[], 0, "Land");
+        cove.instance_id = "ktk-246-foil".into();
+        cove.set_code = "KTK".into();
+        cove.collector_number = "246".into();
+        cove.printing = Some(printing.clone());
+        let deck = suggest_deck(
+            &[
+                instance("Pearled Unicorn", &["W"], 3, "Creature — Unicorn"),
+                instance("Wind Drake", &["U"], 3, "Creature — Drake"),
+                cove,
+            ],
+            AiDifficulty::Medium,
+            Some(&db),
+            6,
+            0,
+            &DeckAddableCards::standard_basics(),
+        );
+
+        assert!(deck.main_deck.iter().any(|name| name == "Tranquil Cove"));
+        assert_eq!(
+            deck.main_printings,
+            [DeckPrinting {
+                section: DeckSection::MainDeck,
+                name: "Tranquil Cove".into(),
+                count: 1,
+                printing,
+            }]
         );
     }
 

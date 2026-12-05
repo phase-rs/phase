@@ -1,4 +1,5 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
+import { AbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { useCallback, useMemo, useRef } from "react";
 import { motion } from "framer-motion";
 import type { PanInfo } from "framer-motion";
@@ -262,6 +263,7 @@ function CommanderCard({
       }
       style={{ width: "var(--card-w)", height: "var(--card-h)" }}
     >
+      <AbilityChoiceRing objectId={commander.id} />
       {/* Card image */}
       <div className="relative h-full w-full overflow-hidden rounded-lg border border-amber-400/60 shadow-md">
         {/* Three-state art contract, mirroring StackEntry: a pulsing skeleton

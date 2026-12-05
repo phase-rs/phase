@@ -9242,12 +9242,12 @@ fn extract_if_condition_with_card_name(
     // intervening-if, so an unpaid trigger must never be put on the stack or
     // ask for targets. The effect parser's resolution-time condition is too
     // late for this shape.
-    if let Some((before, condition, rest)) =
-        scan_preceded(&lower, parse_additional_cost_intervening_if)
+    let leading = text.trim_start();
+    if let Ok((rest, condition)) =
+        parse_additional_cost_intervening_if(leading, head_enters_battlefield && source_is_self)
     {
-        let clause_len = lower.len() - before.len() - rest.len();
         return IfExtraction::hoisted(
-            strip_condition_clause(text, before.len(), clause_len),
+            strip_condition_clause(text, text.len() - leading.len(), leading.len() - rest.len()),
             condition,
         );
     }
@@ -12163,21 +12163,56 @@ fn parse_cast_using_variant_intervening_if(input: &str) -> OracleResult<'_, Trig
     ))
 }
 
-fn parse_additional_cost_intervening_if(input: &str) -> OracleResult<'_, TriggerCondition> {
-    let (input, _) = tag("if ").parse(input)?;
-    let (input, source) = alt((
-        value(
-            AdditionalCostPaymentSource::Kicker,
-            alt((tag("it was kicked"), tag("~ was kicked"))),
-        ),
-        value(
-            AdditionalCostPaymentSource::NonKicker,
-            alt((tag("it was bargained"), tag("~ was bargained"))),
-        ),
-    ))
+fn parse_additional_cost_intervening_if(
+    input: &str,
+    self_entry: bool,
+) -> OracleResult<'_, TriggerCondition> {
+    use nom::bytes::complete::tag_no_case;
+
+    let (input, _) = preceded(
+        tag_no_case("if "),
+        alt((
+            tag_no_case("it was "),
+            tag_no_case("~ was "),
+            verify(
+                alt((
+                    tag_no_case("he was "),
+                    tag_no_case("she was "),
+                    tag_no_case("they were "),
+                )),
+                |_: &str| self_entry,
+            ),
+        )),
+    )
     .parse(input)?;
-    let (input, min_count) =
-        alt((value(2, tag(" twice")), value(1, peek(tag(","))))).parse(input)?;
+    let (input, (source, min_count, kicker_cost)) = terminated(
+        alt((
+            map(
+                preceded(
+                    tag_no_case("kicked"),
+                    alt((
+                        map(
+                            delimited(
+                                tag_no_case(" with its "),
+                                nom_primitives::parse_mana_cost,
+                                tag_no_case(" kicker"),
+                            ),
+                            |cost| (1, Some(cost)),
+                        ),
+                        value((2, None), tag_no_case(" twice")),
+                        value((1, None), peek(tag(","))),
+                    )),
+                ),
+                |(count, cost)| (AdditionalCostPaymentSource::Kicker, count, cost),
+            ),
+            value(
+                (AdditionalCostPaymentSource::NonKicker, 1, None),
+                tag_no_case("bargained"),
+            ),
+        )),
+        peek(tag(",")),
+    )
+    .parse(input)?;
     Ok((
         input,
         TriggerCondition::AdditionalCostPaid {
@@ -12186,7 +12221,7 @@ fn parse_additional_cost_intervening_if(input: &str) -> OracleResult<'_, Trigger
                 .then_some(AdditionalCostOrigin::Bargain),
             origin_ordinal: None,
             variant: None,
-            kicker_cost: None,
+            kicker_cost,
             min_count,
         },
     ))
