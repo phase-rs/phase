@@ -15488,11 +15488,11 @@ mod tests {
     /// + CR 401.4), and the "other cards" rest subject belongs to another arm.
     #[test]
     fn revealed_not_put_remainder_combinator_reads_the_class_and_refuses_other_shapes() {
-        let parts = |text: &str| {
+        fn parts(text: &str) -> Option<(&str, Zone, Zone, DigRestOrder)> {
             parse_revealed_not_put_remainder(text)
                 .ok()
                 .map(|(rest, parts)| (rest, parts.excluded, parts.destination, parts.rest_order))
-        };
+        }
         let graveyard = Some((
             "",
             Zone::Battlefield,
