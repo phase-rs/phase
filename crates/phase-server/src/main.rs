@@ -10202,6 +10202,7 @@ mod fifo_scheduler_tests {
                     commanders: Vec::new(),
                     companion: None,
                     main_printings: None,
+                    accepted_copy_partition: None,
                     printings: Vec::new(),
                 },
             );
