@@ -2263,6 +2263,10 @@ export function GameProvider({
       } else {
         scheduleStoreReset(reset);
       }
+      if (shouldUseNativeAi) useMultiplayerStore.getState().setStateWithheld(null);
+      // Issue #2369: the next mount can cancel the timer, so clear the
+      // departing owner's prompt overlays synchronously.
+      clearPromptOverlayState();
     };
 
     if (shouldUseNativeAi && nativeEngineKey) {
@@ -2566,9 +2570,7 @@ export function GameProvider({
         // explicit Concede (useConcedeHandler) ends the game. `dispose()` still
         // tears down the socket/loop; it just omits the concede frame.
         nativeAdapter?.dispose();
-        useMultiplayerStore.getState().setStateWithheld(null);
         audioManager.setContext("menu");
-        clearPromptOverlayState();
         resetLocalStore();
       };
     }
@@ -2579,9 +2581,6 @@ export function GameProvider({
       cancelled = true;
       if (controller) controller.dispose();
       audioManager.setContext("menu");
-      // Issue #2369: drop prompt overlays synchronously so the next mount's
-      // `cancelPendingStoreReset` cannot resurrect convoke payment UI.
-      clearPromptOverlayState();
       resetLocalStore();
     };
   }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, useBroker, roomName, source, draftId, originUrl, pile, launchDeck]);

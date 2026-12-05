@@ -1860,13 +1860,15 @@ export const useGameStore = create<GameStore>()(
       const events: GameEvent[] = [];
       const logs: GameLogEntry[] = [];
       const pendingRead = batch?.count && !opts?.localDelivery && binding?.readingForward ? binding.forward : undefined;
-      const ownsCapture = !!opts?.localDelivery || !!binding?.forward
+      let ownsCapture = !!opts?.localDelivery || !!binding?.forward
         || batch?.receipts.at(-1)?.pair?.kind !== "read";
       if (batch?.count && binding) {
         const replacement = pendingLocalReplacementSave(binding);
         if (replacement && position && batch.receipts.some((receipt) =>
           receipt.before.position !== receipt.after?.position && localMutationSidecars(receipt))) {
           replacement.position = position.position;
+          // Claim the batch's checkpoint ring before the generic replacement wake can capture this position.
+          ownsCapture = true;
         }
         binding.delivery.splice(0, batch.count);
         if (pendingRead) pendingRead.published = { snapshot, batch };

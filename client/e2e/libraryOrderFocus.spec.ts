@@ -222,6 +222,7 @@ async function holdSurveilWorkerCaptures(page: Page) {
     const requests = new Map<number, string>();
     const positions = new Set<string>();
     let worker: Worker | undefined;
+    let originalOnMessage: Worker["onmessage"] = null;
     let released = false;
     let restored = false;
     const gate: LibraryCaptureGate = {
@@ -234,7 +235,7 @@ async function holdSurveilWorkerCaptures(page: Page) {
       close() {
         gate.release();
         Worker.prototype.postMessage = original;
-        worker?.removeEventListener("message", onReply, true);
+        if (worker?.onmessage === handleReply) worker.onmessage = originalOnMessage;
         delete window.libraryCaptureGate;
       },
     };
@@ -266,9 +267,18 @@ async function holdSurveilWorkerCaptures(page: Page) {
         gate.captured.push(JSON.parse(data.json));
       }
     }
+    function handleReply(this: Worker, event: MessageEvent) {
+      try {
+        onReply(event);
+      } finally {
+        originalOnMessage?.call(this, event);
+      }
+    }
     function trackRestore(target: Worker, id: number) {
       worker = target;
-      target.addEventListener("message", onReply, true);
+      originalOnMessage = target.onmessage;
+      // The client can post a follow-up in a microtask before a later listener runs.
+      target.onmessage = handleReply;
       requests.set(id, "restoreState");
     }
     Worker.prototype.postMessage = function (

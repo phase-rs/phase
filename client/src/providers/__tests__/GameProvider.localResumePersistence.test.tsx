@@ -5,15 +5,17 @@ import { WasmAdapter } from "../../adapter/wasm-adapter";
 import { EngineWorkerClient } from "../../adapter/engine-worker-client";
 import { audioManager } from "../../audio/AudioManager";
 import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
-import { AdapterErrorCode, type LocalGamePosition, type LocalResumeExecution, type LocalResumeWireResult,
+import { AdapterErrorCode, type ActionRejection, type GameAction, type LocalGamePosition, type LocalResumeExecution, type LocalResumeWireResult,
   type PhaseStop, type RestoredStackAutomationPresentation } from "../../adapter/types";
+import { dispatchAction, isDispatchIdle } from "../../game/dispatch";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { claimEngine, currentEngineClaim } from "../../stores/engineRecoveryGate";
 import { useGameStore } from "../../stores/gameStore";
+import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { mockLocalPosition } from "../../test/factories/engineAdapterFactory";
-import { buildGameState, buildLegalActionsResult } from "../../test/factories/gameStateFactory";
+import { buildGameState, buildLegalActionsResult, buildManaPaymentWaitingFor } from "../../test/factories/gameStateFactory";
 import { GameProvider } from "../GameProvider";
 
 const io = vi.hoisted(() => ({
@@ -27,6 +29,7 @@ const io = vi.hoisted(() => ({
   draftRun: vi.fn(),
   controllerStart: vi.fn(),
   controllerDispose: vi.fn(),
+  nativeEnabled: false,
 }));
 
 vi.mock("idb-keyval", () => ({
@@ -50,7 +53,8 @@ vi.mock("../../services/quickDraftPersistence", async (importOriginal) => ({
 
 vi.mock("../../services/nativeEngine", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../services/nativeEngine")>(),
-  canAttemptNativeEngine: () => false,
+  canAttemptNativeEngine: () => io.nativeEnabled,
+  nativeEngineKeyForCurrentOrigin: () => io.nativeEnabled ? { release: { version: "test" } } : null,
 }));
 
 vi.mock("../../game/controllers/gameLoopController", () => ({
@@ -116,6 +120,18 @@ class ResumeWorker {
     }));
   }
 
+  rejectStaleAction(command: WorkerCommand) {
+    const rejection: ActionRejection = {
+      code: "stale_action",
+      disposition: "stale",
+      message: "The payment prompt has advanced",
+      related_object_ids: [],
+    };
+    this.onmessage?.(new MessageEvent("message", { data: {
+      type: "error", id: command.id, message: rejection.message, actionRejection: rejection,
+    } }));
+  }
+
   install(command: WorkerCommand, reply: LocalResumeWireResult) {
     this.live = reply.snapshot.localPosition ?? null;
     this.result(command, reply);
@@ -163,6 +179,22 @@ function projectForeignGame(adapter: WasmAdapter) {
   return projection;
 }
 
+function projectPromptOverlay() {
+  const action: GameAction = { type: "CancelCast" };
+  const prompt = {
+    waitingFor: buildManaPaymentWaitingFor(),
+    legalActions: [action],
+    restoredStackAutomation: { ...resumePresentation, outcome: "progressed", automatedResolutionCount: 1 },
+  } satisfies Partial<ReturnType<typeof useGameStore.getState>>;
+  const pendingAbilityChoice = {
+    objectId: 7,
+    actions: [{ type: "ActivateAbility", data: { source_id: 7, ability_index: 1 } }],
+  } satisfies NonNullable<ReturnType<typeof useUiStore.getState>["pendingAbilityChoice"]>;
+  useGameStore.setState(prompt);
+  useUiStore.getState().setPendingAbilityChoice(pendingAbilityChoice);
+  return { action, prompt, pendingAbilityChoice };
+}
+
 function nextTimerTurn() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -205,6 +237,9 @@ describe("local GameProvider resume with usable installed state", () => {
 
   afterEach(() => {
     cleanup();
+    io.nativeEnabled = false;
+    useMultiplayerStore.getState().setStateWithheld(null);
+    useUiStore.getState().setPendingAbilityChoice(null);
     vi.unstubAllGlobals();
   });
 
@@ -350,7 +385,12 @@ describe("local GameProvider resume with usable installed state", () => {
     expect(io.controllerStart).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("preserves the live host after an occupied reply (received after unmount: %s)", async (late) => {
+  it.each([
+    { late: false, route: "local" },
+    { late: true, route: "local" },
+    { late: false, route: "native fallback" },
+    { late: true, route: "native fallback" },
+  ])("preserves the live host after an occupied reply (route: $route, reply after unmount: $late)", async ({ late, route }) => {
     const gameId = "occupied-engine";
     const { saved, savedKey, checkpoints, checkpointsKey } = seedSavedGame(gameId);
     const { adapter, worker, admitted, settled, invocation } = installWorkerBackend();
@@ -358,40 +398,58 @@ describe("local GameProvider resume with usable installed state", () => {
     const onNoDeck = vi.fn();
     const onResumeReset = vi.fn();
     const refusal = "restore_game_state refused: undo is disabled in multiplayer sessions";
+    io.nativeEnabled = route === "native fallback";
     worker.live = "multiplayer";
-    const app = render(<GameProvider gameId={gameId} mode="local" onNoDeck={onNoDeck} onResumeReset={onResumeReset}><div /></GameProvider>);
+    const app = render(<GameProvider gameId={gameId} mode={io.nativeEnabled ? "ai" : "local"} onNoDeck={onNoDeck} onResumeReset={onResumeReset}><div /></GameProvider>);
 
     await waitFor(() => expect(admitted).toHaveBeenCalledOnce());
     expect(worker.commands("resumeLocalGame")).toHaveLength(1);
     const [post] = worker.commands("resumeLocalGame");
     expect(post).toMatchObject({ stateJson: JSON.stringify(saved), checkpoints: checkpoints.map((point) => JSON.stringify(point)) });
+    useGameStore.getState().setGameMode("p2p-host");
+    const { action, prompt, pendingAbilityChoice } = projectPromptOverlay();
+    const withheld = { revision: 41, reason: "Host state was withheld" };
+    useMultiplayerStore.getState().setStateWithheld(withheld);
+    const dispatched = dispatchAction(action, 0);
+    const [actionPost] = worker.commands("submitAction");
+    expect(actionPost).toMatchObject({ action, actor: 0 });
+    expect(isDispatchIdle()).toBe(false);
     const claim = currentEngineClaim();
-    if (late) {
-      app.unmount();
+    try {
+      if (late) {
+        app.unmount();
+        expect(currentEngineClaim()).toBe(claim);
+        expect(settled).not.toHaveBeenCalled();
+      }
+      await act(async () => { worker.occupy(post, refusal); });
+      expect(settled).toHaveBeenCalledExactlyOnceWith({ kind: "occupied" });
+      if (late) {
+        await expect(invocation.mock.results[0]?.value).resolves.toEqual({ kind: "superseded" });
+        expect(onNoDeck).not.toHaveBeenCalled();
+      } else {
+        await expect(invocation.mock.results[0]?.value).rejects.toMatchObject({ code: AdapterErrorCode.ENGINE_OCCUPIED, message: refusal });
+        expect(onNoDeck).toHaveBeenCalledExactlyOnceWith(refusal);
+        app.unmount();
+        expect(currentEngineClaim()).toBe(claim);
+      }
+      await nextTimerTurn();
       expect(currentEngineClaim()).toBe(claim);
-      expect(settled).not.toHaveBeenCalled();
+      expect(worker.sent).toEqual([post, actionPost]);
+      expect(worker.live).toBe("multiplayer");
+      expect(useGameStore.getState()).toMatchObject(projection);
+      expect.soft(useGameStore.getState()).toMatchObject(prompt);
+      expect.soft(useUiStore.getState().pendingAbilityChoice).toBe(pendingAbilityChoice);
+      expect.soft(useMultiplayerStore.getState().stateWithheld).toBe(withheld);
+      expect.soft(isDispatchIdle()).toBe(false);
+      expect(io.records.get(savedKey)).toBe(saved);
+      expect(io.records.get(checkpointsKey)).toBe(checkpoints);
+      expect(io.del).not.toHaveBeenCalled();
+      expect(onResumeReset).not.toHaveBeenCalled();
+      expect(io.controllerStart).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => { worker.rejectStaleAction(actionPost); await dispatched; });
     }
-    await act(async () => { worker.occupy(post, refusal); });
-    expect(settled).toHaveBeenCalledExactlyOnceWith({ kind: "occupied" });
-    if (late) {
-      await expect(invocation.mock.results[0]?.value).resolves.toEqual({ kind: "superseded" });
-      expect(onNoDeck).not.toHaveBeenCalled();
-    } else {
-      await expect(invocation.mock.results[0]?.value).rejects.toMatchObject({ code: AdapterErrorCode.ENGINE_OCCUPIED, message: refusal });
-      expect(onNoDeck).toHaveBeenCalledExactlyOnceWith(refusal);
-      app.unmount();
-      expect(currentEngineClaim()).toBe(claim);
-    }
-    await nextTimerTurn();
-    expect(currentEngineClaim()).toBe(claim);
-    expect(worker.sent).toEqual([post]);
-    expect(worker.live).toBe("multiplayer");
-    expect(useGameStore.getState()).toMatchObject(projection);
-    expect(io.records.get(savedKey)).toBe(saved);
-    expect(io.records.get(checkpointsKey)).toBe(checkpoints);
-    expect(io.del).not.toHaveBeenCalled();
-    expect(onResumeReset).not.toHaveBeenCalled();
-    expect(io.controllerStart).not.toHaveBeenCalled();
+    expect(isDispatchIdle()).toBe(true);
   });
 
   it.each(["lost", "incomplete"] as const)("grants no cleanup when the admitted reply is %s", async (reply) => {
@@ -437,6 +495,7 @@ describe("local GameProvider resume with usable installed state", () => {
 
     await waitFor(() => expect(admitted).toHaveBeenCalledOnce());
     const [post] = worker.commands("resumeLocalGame");
+    const { prompt, pendingAbilityChoice } = projectPromptOverlay();
     const claim = currentEngineClaim();
     app.unmount();
     expect(currentEngineClaim()).toBe(claim);
@@ -458,6 +517,8 @@ describe("local GameProvider resume with usable installed state", () => {
     expect(worker.commands("resetGame")).toHaveLength(1);
     expect(currentEngineClaim()).toBe(claim);
     expect(useGameStore.getState()).toMatchObject(projection);
+    expect(useGameStore.getState()).toMatchObject(prompt);
+    expect(useUiStore.getState().pendingAbilityChoice).toBe(pendingAbilityChoice);
     expect(io.records.get(savedKey)).toBe(saved);
     expect(io.controllerStart).not.toHaveBeenCalled();
   });
@@ -496,7 +557,11 @@ describe("local GameProvider resume with usable installed state", () => {
     if (successor === "provider effect") await act(async () => { releaseNext(undefined); });
   });
 
-  it.each([false, true])("releases its published game before controller start (unmount in notification: %s)", async (reentrant) => {
+  it.each([
+    { reentrant: false, route: "local" },
+    { reentrant: true, route: "local" },
+    { reentrant: false, route: "native fallback" },
+  ])("releases its published game before controller start (route: $route, unmount in notification: $reentrant)", async ({ reentrant, route }) => {
     const gameId = "published-local-resume";
     const { saved, savedKey } = seedSavedGame(gameId);
     const { adapter, worker, admitted } = installWorkerBackend();
@@ -504,17 +569,23 @@ describe("local GameProvider resume with usable installed state", () => {
     const firstWrite = vi.fn(() => new Promise((resolve) => { releaseWrite = resolve; }));
     io.get.mockImplementation(async (key: string) => key === "phase-full-terminal-cleanup:" + gameId
       ? firstWrite() : io.records.get(key));
-    const app = render(<GameProvider gameId={gameId} mode="local"><div /></GameProvider>);
+    io.nativeEnabled = route === "native fallback";
+    const app = render(<GameProvider gameId={gameId} mode={io.nativeEnabled ? "ai" : "local"}><div /></GameProvider>);
     await waitFor(() => expect(admitted).toHaveBeenCalledOnce());
     const [post] = worker.commands("resumeLocalGame");
     const claim = currentEngineClaim();
     const removePublishedOwner = vi.fn(() => {
       expect(useGameStore.getState()).toMatchObject({ adapter, gameId, gameState: { turn_number: 8 } });
+      projectPromptOverlay();
+      if (io.nativeEnabled) useMultiplayerStore.getState().setStateWithheld({ revision: 42, reason: "State was withheld" });
       app.unmount();
       expect(currentEngineClaim()).toBe(claim + 1);
       expect(worker.commands("resetGame")).toEqual([expect.not.objectContaining({ expectedInstallation: expect.anything() })]);
       expect(worker.live).toBeNull();
       expect(useGameStore.getState().gameId).toBe(gameId);
+      expect(useGameStore.getState()).toMatchObject({ waitingFor: null, legalActions: [], restoredStackAutomation: null });
+      expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+      expect(useMultiplayerStore.getState().stateWithheld).toBeNull();
     });
     const unsubscribe = reentrant ? useGameStore.subscribe((next, previous) => {
       if (next.gameId === gameId && previous.gameId !== gameId) removePublishedOwner();

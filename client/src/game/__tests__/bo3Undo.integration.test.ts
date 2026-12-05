@@ -1997,6 +1997,103 @@ it("keeps the Debug ring replacement when mounted preferences advance the held i
   }
 }, 30_000);
 
+it("saves the Debug successor turn checkpoint when Show AI Hand publishes before dispatch returns", async () => {
+  const gameId = "bo3-debug-save-revealed-turn";
+  const { before, actor } = reachTurnStartingPass();
+  const prior = await seedGameOneSave(gameId);
+  const held = holdDebugCapture();
+  const turnCapture = defer<LocalCaptureResult>();
+  const releaseCapture = defer<void>();
+  held.calls.mockImplementationOnce(async (position) => {
+    const captured = await held.capture(position);
+    turnCapture.resolve(captured);
+    await releaseCapture.promise;
+    return captured;
+  });
+  const mutate = adapter.mutateLocal.bind(adapter);
+  const applied = defer<LocalMutationResult>();
+  const releaseDispatch = defer<void>();
+  const mutation = vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
+    const receipt = await mutate(request, admission);
+    applied.resolve(receipt);
+    await releaseDispatch.promise;
+    return receipt;
+  });
+  const put = IDBObjectStore.prototype.put;
+  const writes: { key: IDBValidKey | undefined; transaction: IDBTransaction }[] = [];
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value, key) {
+    if (key === GAME_KEY_PREFIX + gameId || key === GAME_CHECKPOINTS_PREFIX + gameId) {
+      writes.push({ key, transaction: this.transaction });
+    }
+    return put.call(this, value, key);
+  });
+  const panel = mountDebugImport();
+  const success = "State restored from import";
+  let dispatch: Promise<void> | undefined;
+  let unmountReveal: (() => void) | undefined;
+  try {
+    panel.submit(JSON.stringify(before));
+    const { binding, position } = await held.reached.promise;
+    expect(useGameStore.getState().waitingFor).toEqual(before.state.waiting_for);
+    expect(useGameStore.getState().turnCheckpoints).toEqual([]);
+
+    dispatch = dispatchAction(pass, actor);
+    const receipt = await applied.promise;
+    if (receipt.kind !== "completed" || receipt.outcome.status !== "applied"
+      || !receipt.after?.scope || receipt.pair?.kind !== "read") {
+      throw new Error("Expected the real turn-starting pass and its paired read");
+    }
+    const after = receipt.after;
+    expect(mutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      command: { kind: "action", action: pass, actor },
+    }), expect.anything());
+    expect(receipt.before).toMatchObject({ position, installation: binding.installation });
+    expect(after).toMatchObject({ installation: binding.installation, scope: receipt.before.scope });
+    expect(after.position).not.toBe(position);
+    expect(receipt.pair.snapshot.localPosition).toEqual(after);
+    expect(receipt.outcome.result.events).toContainEqual(expect.objectContaining({
+      type: "TurnStarted", data: expect.objectContaining({ turn_number: after.turnNumber }),
+    }));
+    expect(useGameStore.getState().localPosition?.position).toBe(position);
+    expect(held.calls).toHaveBeenCalledExactlyOnceWith(position);
+
+    const reveal = vi.spyOn(adapter, "setDebugHandReveal");
+    unmountReveal = renderHook(() => useDebugHandReveal(true)).unmount;
+    await waitFor(() => expect(useGameStore.getState().localPosition).toEqual(after));
+    expect(reveal).toHaveBeenCalledExactlyOnceWith(true);
+    expect(getLocalGameBinding()).toBe(binding);
+    const captured = await turnCapture.promise;
+    if (captured.kind !== "captured") throw new Error("Expected the exact successor capture");
+    expect(captured.context).toEqual(after);
+    expect(await readDebugSavePair(gameId)).toEqual([prior.game, prior.ring]);
+    expect(writes).toEqual([]);
+    expect(screen.queryByText(success)).not.toBeInTheDocument();
+
+    held.release.resolve();
+    await expect(held.calls.mock.results[0].value).resolves.toEqual({ kind: "stale" });
+    releaseCapture.resolve();
+    expect(await screen.findByText(success)).toBeInTheDocument();
+    const [savedGame, savedRing] = await readDebugSavePair(gameId);
+    expect(savedGame).toEqual(captured.state);
+    expect(savedRing).toHaveLength(1);
+    expect(savedRing).toEqual([captured.state]);
+
+    releaseDispatch.resolve();
+    await dispatch;
+    expect(held.calls.mock.calls).toEqual([[position], [after.position]]);
+    expect(writes.map(({ key }) => key)).toEqual([GAME_KEY_PREFIX + gameId, GAME_CHECKPOINTS_PREFIX + gameId]);
+    expect(writes[0].transaction).toBe(writes[1].transaction);
+    expect(useGameStore.getState().turnCheckpoints).toEqual([{ state: captured.state, scope: after.scope }]);
+  } finally {
+    held.release.resolve();
+    releaseCapture.resolve();
+    releaseDispatch.resolve();
+    await dispatch;
+    unmountReveal?.();
+    panel.close();
+  }
+}, 30_000);
+
 it("wakes the parked Debug writer after a real ordered no-effect refusal", async () => {
   const gameId = "bo3-debug-save-refused-tail";
   startMatch();
