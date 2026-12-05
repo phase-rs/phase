@@ -33,6 +33,7 @@ import type {
   LocalMutationWire,
   LocalResumeInstall,
   LocalRecoveryIntent,
+  LocalResumePreferences,
   LocalResumeWireReply,
   LocalSnapshotPair,
   LegalActionsResult,
@@ -1196,6 +1197,7 @@ export class WasmAdapter
     checkpoints: readonly PersistedGameState[],
     admit: LocalInstallAdmission,
     recovery?: LocalRecoveryIntent,
+    readPreferences?: () => LocalResumePreferences,
   ): Promise<LocalResumeInstall> {
     this.assertInitialized("resumeLocalGame");
     try {
@@ -1203,11 +1205,15 @@ export class WasmAdapter
       const json = saved === null ? null : JSON.stringify(saved);
       const stored = checkpoints.map((checkpoint) => JSON.stringify(checkpoint));
       if (!admit()) return { kind: "superseded" };
-      const resumed = this.engine
-        ? recovery
-          ? await this.engine.resumeLocalGame(json, stored, PLAYER_ID, recovery)
-          : await this.engine.resumeLocalGame(json, stored, PLAYER_ID)
-        : await this.fallback!.resumeLocalGame(json, stored, PLAYER_ID, admit, recovery);
+      let resumed: LocalResumeWireReply;
+      if (this.engine) {
+        const preferences = readPreferences?.();
+        if (preferences) resumed = await this.engine.resumeLocalGame(json, stored, PLAYER_ID, recovery, preferences);
+        else if (recovery) resumed = await this.engine.resumeLocalGame(json, stored, PLAYER_ID, recovery);
+        else resumed = await this.engine.resumeLocalGame(json, stored, PLAYER_ID);
+      } else {
+        resumed = await this.fallback!.resumeLocalGame(json, stored, PLAYER_ID, admit, recovery, readPreferences);
+      }
       if (!admit()) return { kind: "superseded" };
       if ("kind" in resumed) {
         return resumed.kind === "current"
@@ -1985,7 +1991,10 @@ interface MainThreadFallback {
   undoToCheckpoint(stateJson: string, scope: string): Promise<UndoOutcome>;
   resumeRestoredGameState(viewerId: number): Promise<RestoredFallbackResult>;
   captureLocalCheckpoint(expectedPosition?: string): Promise<LocalCaptureWire>;
-  resumeLocalGame(stateJson: string | null, checkpoints: string[], viewerId: number, admit: LocalInstallAdmission, recovery?: LocalRecoveryIntent): Promise<LocalResumeWireReply>;
+  resumeLocalGame(
+    stateJson: string | null, checkpoints: string[], viewerId: number, admit: LocalInstallAdmission,
+    recovery?: LocalRecoveryIntent, readPreferences?: () => LocalResumePreferences,
+  ): Promise<LocalResumeWireReply>;
   resumeMultiplayerHostState(
     stateJson: string,
     viewerId: number,
@@ -2309,9 +2318,10 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
     captureLocalCheckpoint: (expectedPosition?: string) =>
       enqueue(() => wasm.capture_local_checkpoint(expectedPosition) as LocalCaptureWire),
 
-    resumeLocalGame: (stateJson, checkpoints, viewerId, admit, recovery) =>
+    resumeLocalGame: (stateJson, checkpoints, viewerId, admit, recovery, readPreferences) =>
       enqueue(() => {
         if (!admit()) return { kind: "superseded" };
+        const preferences = readPreferences?.();
         return resumeLocalGameInline(
           () => wasm.restore_game_state(stateJson!),
           () => wasm.resume_restored_game_state() as RestoredStackAutomationPresentation,
@@ -2322,6 +2332,7 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
             intent: recovery, hasTrustedState: stateJson !== null,
             position: () => wasm.local_game_position() as LocalGamePosition | null,
           },
+          preferences && { viewerId, preferences, action: wasm.submit_action },
         );
       }),
 

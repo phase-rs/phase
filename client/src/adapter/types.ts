@@ -5573,6 +5573,11 @@ export interface LocalRecoveryIntent {
   installation: string;
 }
 
+export interface LocalResumePreferences {
+  priorityPassingMode: PriorityPassingMode;
+  phaseStops: readonly PhaseStop[];
+}
+
 export type LocalResumeWireReply = LocalResumeWireResult
   | { kind: "current"; snapshot: LocalSnapshotPair }
   | { kind: "superseded" }
@@ -5583,6 +5588,33 @@ export type LocalResumeInstall =
   | { kind: "current"; snapshot: EngineSnapshot }
   | { kind: "superseded" }
   | { kind: "failed" };
+
+function installLocalResumePreferences(
+  snapshot: LocalSnapshotPair,
+  viewerId: PlayerId,
+  preferences: LocalResumePreferences,
+  submit: LocalMutationEngine["action"],
+): boolean {
+  if (!snapshot.localPosition) throw new Error("Local engine did not publish its restored position");
+  const mode = snapshot.state.priority_passing_modes?.[viewerId] ?? "Standard";
+  const stops = snapshot.state.phase_stops?.[viewerId] ?? [];
+  const modeMatches = mode === preferences.priorityPassingMode;
+  const stopsMatch = stops.length === preferences.phaseStops.length
+    && stops.every(({ phase, scope }, index) =>
+      phase === preferences.phaseStops[index].phase && scope === preferences.phaseStops[index].scope);
+  if (modeMatches && stopsMatch) return true;
+  if (snapshot.legalResult.viewerInteraction?.waitingForKind.preferencesFrozen) return false;
+
+  const apply = (action: GameAction) => {
+    const outcome = submittedLocalAction(submit(viewerId, action));
+    if (outcome.status === "rejected") {
+      console.warn("[preferences] could not install gameplay preferences before resuming", outcome.rejection);
+    }
+  };
+  if (!modeMatches) apply({ type: "SetPriorityPassingMode", data: { mode: preferences.priorityPassingMode } });
+  if (!stopsMatch) apply({ type: "SetPhaseStops", data: { stops: [...preferences.phaseStops] } });
+  return false;
+}
 
 /** Run a queued local resume without yielding between install, readback and capture. */
 export function resumeLocalGameInline(
@@ -5595,6 +5627,11 @@ export function resumeLocalGameInline(
     intent: LocalRecoveryIntent;
     hasTrustedState: boolean;
     position: () => LocalGamePosition | null;
+  },
+  gameplay?: {
+    viewerId: PlayerId;
+    preferences: LocalResumePreferences;
+    action: LocalMutationEngine["action"];
   },
 ): LocalResumeWireReply {
   if (recovery) {
@@ -5612,6 +5649,9 @@ export function resumeLocalGameInline(
   }
   restore();
   const restored = recovery?.position();
+  const preferencesUnchanged = !gameplay || installLocalResumePreferences(
+    snapshotAfterResume(restored ?? undefined), gameplay.viewerId, gameplay.preferences, gameplay.action,
+  );
   const presentation = resume();
   const after = recovery?.position();
   const snapshot = snapshotAfterResume(after ?? undefined);
@@ -5619,7 +5659,8 @@ export function resumeLocalGameInline(
   if (!position) throw new Error("Local engine did not publish its installed position");
   const eligible = eligibleCheckpoints();
   const positionUnchanged = recovery
-    ? !!restored && !!after && restored.installation === after.installation && restored.position === after.position
+    ? preferencesUnchanged && !!restored && !!after
+      && restored.installation === after.installation && restored.position === after.position
     : undefined;
   if (!position.resumable) return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "skipped" } };
   try {
@@ -6585,6 +6626,7 @@ export interface EngineAdapter {
     checkpoints: readonly PersistedGameState[],
     admit: LocalInstallAdmission,
     recovery?: LocalRecoveryIntent,
+    readPreferences?: () => LocalResumePreferences,
   ): Promise<LocalResumeInstall>;
   mutateLocal?(
     request: LocalMutationRequest,

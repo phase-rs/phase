@@ -15,6 +15,7 @@ import type {
   LocalGamePosition,
   LocalMutationCommand,
   LocalMutationResult,
+  LocalResumePreferences,
   ManaCost,
   MatchConfig,
   ObjectAction,
@@ -37,6 +38,8 @@ import i18n from "../i18n";
 import { loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints, saveOwnedLocalGame } from "../services/gamePersistence";
 import { resetStackThroughput } from "../utils/stackThroughput";
 import { useAppNotificationStore } from "./appToastStore";
+import { usePreferencesStore } from "./preferencesStore";
+import { useUiStore } from "./uiStore";
 
 /** Map a LegalActionsResult to the store fields it owns — single source of truth. */
 export function legalResultState(result: LegalActionsResult): Pick<GameStoreState, "legalActions" | "autoPassRecommended" | "endContinuousEffectOffers" | "manaPaymentShortcutActions" | "spellCosts" | "legalActionsByObject" | "activationBlockReasons" | "stuckDiagnostic" | "viewerInteraction"> {
@@ -931,6 +934,14 @@ export type LocalGameRecovery =
   | { kind: "current" | "installed"; binding: LocalGameBinding; snapshot: EngineSnapshot; retryPosition?: string }
   | { kind: "superseded" | "failed" };
 
+function readLocalResumePreferences(): LocalResumePreferences {
+  const { priorityPassingMode, phaseStops } = usePreferencesStore.getState();
+  return {
+    priorityPassingMode: useUiStore.getState().fullControl ? "FullControl" : priorityPassingMode,
+    phaseStops,
+  };
+}
+
 export async function recoverLocalGame(binding: LocalGameBinding): Promise<LocalGameRecovery> {
   if (!isLocalGameBindingCurrent(binding)) return { kind: "superseded" };
   if (!localPublicationAllowed(binding) || !binding.adapter.resumeLocalGame) return { kind: "failed" };
@@ -953,6 +964,7 @@ export async function recoverLocalGame(binding: LocalGameBinding): Promise<Local
   try {
     const outcome = await binding.adapter.resumeLocalGame(
       trusted?.state ?? null, ring.map(({ state }) => state), admit, { installation: binding.installation },
+      readLocalResumePreferences,
     );
     if (!admit() || outcome.kind === "superseded") return { kind: "superseded" };
     if (outcome.kind === "failed") return { kind: "failed" };
@@ -1451,7 +1463,7 @@ export const useGameStore = create<GameStore>()(
         const savedCheckpoints = await loadCheckpoints(gameId);
         if (!admit()) return "superseded";
         if (!adapter.resumeLocalGame) throw new Error("The adapter cannot resume a local game");
-        const outcome = await adapter.resumeLocalGame(savedState, savedCheckpoints, admit);
+        const outcome = await adapter.resumeLocalGame(savedState, savedCheckpoints, admit, undefined, readLocalResumePreferences);
         if (!admit() || outcome.kind !== "installed") return "superseded";
 
         const { snapshot, eligible, persistence, presentation } = outcome.result;

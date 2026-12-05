@@ -19,6 +19,7 @@ import type {
   AiDecisionDiagnosticReceipt,
   EngineAdapter,
   GameEvent,
+  LocalResumePreferences,
   SubmitResult,
 } from "../types";
 import { AdapterError, AdapterErrorCode } from "../types";
@@ -1116,6 +1117,68 @@ describe("WasmAdapter", () => {
       await expect(first).resolves.toEqual({ kind: "superseded" });
       await expect(second).resolves.toMatchObject({ kind: "installed", result: { snapshot: { localPosition } } });
       expect(mockWorkerClient.resumeLocalGame).toHaveBeenCalledExactlyOnceWith(JSON.stringify(state), [], PLAYER_ID);
+    });
+
+    it.each([false, true])("reads preferences only after fallback admission (superseded: %s)", async (superseded) => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      let current: LocalResumePreferences = { priorityPassingMode: "Standard", phaseStops: [] };
+      const latest: LocalResumePreferences = {
+        priorityPassingMode: "FullControl", phaseStops: [{ phase: "Upkeep", scope: "AllTurns" }],
+      };
+      let ownsInstallation = true;
+      const admit = vi.fn(() => ownsInstallation).mockImplementationOnce(() => {
+        queueMicrotask(() => {
+          current = latest;
+          ownsInstallation = !superseded;
+        });
+        return true;
+      });
+      const trace: string[] = [];
+      const readPreferences = vi.fn(() => { trace.push("preferences"); return current; });
+      const after = { ...localPosition, position: "after-settings" };
+      const finalState = { ...state, priority_passing_modes: { [PLAYER_ID]: latest.priorityPassingMode },
+        phase_stops: { [PLAYER_ID]: [...latest.phaseStops] } };
+      const saved = { state: finalState, precast_shortcut_runtime: null };
+      if (!superseded) {
+        restoreGameStateJs.mockImplementationOnce(() => { trace.push("restore"); });
+        getGameStateJs.mockImplementationOnce(() => { trace.push("read"); return state; })
+          .mockImplementationOnce(() => { trace.push("pair"); return finalState; });
+        localGamePositionJs.mockReturnValueOnce(localPosition).mockReturnValueOnce(after);
+        const apply = { status: "applied", result: { events: [], log_entries: [] } };
+        submitActionJs.mockImplementationOnce(() => { trace.push("mode"); return apply; })
+          .mockImplementationOnce(() => { trace.push("stops"); return apply; });
+        resumeRestoredGameState.mockImplementationOnce(() => { trace.push("resume"); return presentation; });
+        eligibleLocalCheckpointsJs.mockImplementationOnce(() => { trace.push("scope"); return [0]; });
+        captureLocalCheckpointJs.mockImplementationOnce(() => {
+          trace.push("capture");
+          return { kind: "captured", context: after, json: JSON.stringify(saved) };
+        });
+      }
+
+      const installed = await adapter.resumeLocalGame(state, [state], admit, undefined, readPreferences);
+
+      if (superseded) {
+        expect(admit).toHaveBeenCalledTimes(3);
+        expect(installed).toEqual({ kind: "superseded" });
+        expect(readPreferences).not.toHaveBeenCalled();
+        expect(restoreGameStateJs).not.toHaveBeenCalled();
+        expect(submitActionJs).not.toHaveBeenCalled();
+        expect(resumeRestoredGameState).not.toHaveBeenCalled();
+        expect(captureLocalCheckpointJs).not.toHaveBeenCalled();
+      } else {
+        expect(trace).toEqual(["preferences", "restore", "read", "mode", "stops", "resume", "pair", "scope", "capture"]);
+        expect(readPreferences).toHaveReturnedWith(latest);
+        expect(submitActionJs.mock.calls).toEqual([
+          [PLAYER_ID, { type: "SetPriorityPassingMode", data: { mode: "FullControl" } }],
+          [PLAYER_ID, { type: "SetPhaseStops", data: { stops: latest.phaseStops } }],
+        ]);
+        expect(captureLocalCheckpointJs).toHaveBeenCalledExactlyOnceWith(after.position);
+        expect(installed).toMatchObject({ kind: "installed", result: {
+          snapshot: { state: finalState, localPosition: after },
+          eligible: [0], persistence: { kind: "captured", captured: saved },
+        } });
+      }
     });
 
     it("keeps the usable fallback installation visible after the actual export rejects", async () => {

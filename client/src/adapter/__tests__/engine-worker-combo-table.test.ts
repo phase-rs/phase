@@ -173,6 +173,100 @@ describe("engine worker local checkpoints", () => {
     });
   });
 
+  it.each(["changed", "already matches", "frozen", "refused"] as const)("resumes with %s saved preferences", async (scenario) => {
+    const scope = installWorkerScope();
+    await loadWorker(scope);
+    const viewerId = 1;
+    const stops = [{ phase: "End", scope: "OwnTurn" }];
+    const preferences = { priorityPassingMode: "FullControl", phaseStops: stops };
+    const restored = { ...context, installation: "restored" };
+    const after = scenario === "changed" ? { ...restored, position: "advanced" } : restored;
+    let mode = scenario === "already matches" ? "FullControl" : "Standard";
+    let currentStops = scenario === "already matches" ? stops.map((stop) => ({ ...stop })) : [];
+    const trace: string[] = [];
+    const rejection = {
+      code: "action_not_allowed", disposition: "unavailable", message: "Preference unavailable", related_object_ids: [],
+    };
+    const installed = () => ({ turn_number: 4, priority_passing_modes: { 0: "SkipLowUseWindows", [viewerId]: mode },
+      phase_stops: { [viewerId]: currentStops } });
+    const legalResult = scenario === "frozen"
+      ? { actions: [], viewerInteraction: { waitingForKind: { preferencesFrozen: true } } }
+      : { actions: [] };
+    const captured = { kind: "captured", context: after, json: '{"state":{"turn_number":4}}' };
+    wasm.localPosition.mockImplementationOnce(() => { throw "NOT_INITIALIZED: no state"; })
+      .mockReturnValueOnce(restored).mockReturnValueOnce(after);
+    wasm.restoreGameState.mockImplementationOnce(() => { trace.push("restore"); });
+    wasm.gameState.mockImplementationOnce(() => { trace.push("read"); return installed(); })
+      .mockImplementationOnce(() => { trace.push("pair"); return installed(); });
+    wasm.legalActions.mockReturnValueOnce(legalResult).mockReturnValueOnce(legalResult);
+    const apply = { status: "applied", result: { events: [], log_entries: [] } };
+    if (scenario === "changed" || scenario === "refused") {
+      wasm.submitAction.mockImplementationOnce(() => {
+        trace.push("mode");
+        if (scenario === "refused") return { status: "rejected", rejection };
+        mode = preferences.priorityPassingMode;
+        return apply;
+      }).mockImplementationOnce(() => {
+        trace.push("stops");
+        if (scenario === "refused") return { status: "rejected", rejection };
+        currentStops = stops;
+        return apply;
+      });
+    }
+    wasm.resumeRestoredGameState.mockImplementationOnce(() => {
+      trace.push("resume");
+      const wanted = scenario === "changed" || scenario === "already matches";
+      expect(mode).toBe(wanted ? "FullControl" : "Standard");
+      expect(currentStops).toEqual(wanted ? stops : []);
+      return { outcome: "noop" };
+    });
+    wasm.eligibleCheckpoints.mockImplementationOnce(() => { trace.push("scope"); return [1]; });
+    wasm.captureCheckpoint.mockImplementationOnce(() => { trace.push("capture"); return captured; });
+
+    await dispatch(scope, { type: "resumeLocalGame", id: 16, viewerId, stateJson: "{}", checkpoints: ["{}", "{}"],
+      recovery: { installation: context.installation }, preferences });
+
+    const writes = scenario === "changed" || scenario === "refused";
+    expect(trace).toEqual(["restore", "read", ...(writes ? ["mode", "stops"] : []), "resume", "pair", "scope", "capture"]);
+    expect(wasm.submitAction.mock.calls).toEqual(writes ? [
+      [viewerId, { type: "SetPriorityPassingMode", data: { mode: "FullControl" } }],
+      [viewerId, { type: "SetPhaseStops", data: { stops } }],
+    ] : []);
+    expect(wasm.legalActions.mock.calls).toEqual([[viewerId], [viewerId]]);
+    expect(wasm.captureCheckpoint).toHaveBeenCalledExactlyOnceWith(after.position);
+    expect(scope.postMessage).toHaveBeenCalledExactlyOnceWith({
+      type: "result", id: 16,
+      data: {
+        snapshot: { state: installed(), legalResult, localPosition: after }, eligible: [1],
+        presentation: { outcome: "noop" }, positionUnchanged: scenario === "already matches",
+        persistence: { kind: "captured", captured },
+      },
+    });
+  });
+
+  it.each(["lost preference action", "unreadable installed board"] as const)("surfaces a %s before saved automation", async (failure) => {
+    const scope = installWorkerScope();
+    await loadWorker(scope);
+    if (failure === "unreadable installed board") {
+      wasm.gameState.mockReturnValueOnce(null);
+    } else {
+      wasm.localPosition.mockReturnValueOnce(context);
+      wasm.submitAction.mockReturnValueOnce("NOT_INITIALIZED: no state");
+    }
+
+    await dispatch(scope, { type: "resumeLocalGame", id: 17, viewerId: 0, stateJson: "{}", checkpoints: [],
+      preferences: { priorityPassingMode: "FullControl", phaseStops: [] } });
+
+    expect(wasm.restoreGameState).toHaveBeenCalledExactlyOnceWith("{}");
+    expect(wasm.gameState).toHaveBeenCalledOnce();
+    expect(wasm.submitAction).toHaveBeenCalledTimes(failure === "lost preference action" ? 1 : 0);
+    expect(wasm.resumeRestoredGameState).not.toHaveBeenCalled();
+    expect(wasm.captureCheckpoint).not.toHaveBeenCalled();
+    expect(scope.postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      type: "error", id: 17, message: expect.stringContaining("NOT_INITIALIZED:"),
+    }));
+  });
+
   it("forwards typed checkpoint restore and preserves a stale capture", async () => {
     const scope = installWorkerScope();
     await loadWorker(scope);
@@ -235,7 +329,8 @@ describe("engine worker local checkpoints", () => {
   it("recovery distinguishes a healthy installation from a missing engine and pairs the installed version", async () => {
     const scope = installWorkerScope();
     await loadWorker(scope);
-    const message = { type: "resumeLocalGame", id: 13, viewerId: 0, stateJson: "{}", checkpoints: [], recovery: { installation: context.installation } };
+    const message = { type: "resumeLocalGame", id: 13, viewerId: 0, stateJson: "{}", checkpoints: [],
+      recovery: { installation: context.installation }, preferences: { priorityPassingMode: "Standard", phaseStops: [] } };
     wasm.localPosition.mockReturnValueOnce(context);
     await dispatch(scope, message);
     expect(scope.postMessage).toHaveBeenCalledWith(expect.objectContaining({
@@ -243,6 +338,14 @@ describe("engine worker local checkpoints", () => {
     }));
     expect(wasm.restoreGameState).not.toHaveBeenCalled();
     expect(wasm.resumeRestoredGameState).not.toHaveBeenCalled();
+    expect(wasm.submitAction).not.toHaveBeenCalled();
+
+    wasm.localPosition.mockReturnValueOnce({ ...context, installation: "replacement" });
+    await dispatch(scope, { ...message, id: 18 });
+    expect(scope.postMessage).toHaveBeenCalledWith({ type: "result", id: 18, data: { kind: "superseded" } });
+    expect(wasm.restoreGameState).not.toHaveBeenCalled();
+    expect(wasm.resumeRestoredGameState).not.toHaveBeenCalled();
+    expect(wasm.submitAction).not.toHaveBeenCalled();
 
     const restored = { ...context, installation: "new-install" };
     const advanced = { ...restored, position: "advanced" };
@@ -252,6 +355,7 @@ describe("engine worker local checkpoints", () => {
     await dispatch(scope, { ...message, id: 14 });
     expect(wasm.restoreGameState).toHaveBeenCalledOnce();
     expect(wasm.resumeRestoredGameState).toHaveBeenCalledOnce();
+    expect(wasm.submitAction).not.toHaveBeenCalled();
     expect(wasm.captureCheckpoint).toHaveBeenCalledExactlyOnceWith(advanced.position);
     expect(scope.postMessage).toHaveBeenCalledWith(expect.objectContaining({
       id: 14, data: expect.objectContaining({ positionUnchanged: false, snapshot: expect.objectContaining({ localPosition: advanced }) }),

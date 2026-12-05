@@ -1,12 +1,14 @@
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { WasmAdapter } from "../../adapter/wasm-adapter";
 import { audioManager } from "../../audio/AudioManager";
 import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
-import type { LocalResumeWireResult, RestoredStackAutomationPresentation } from "../../adapter/types";
+import type { LocalResumeWireResult, PhaseStop, RestoredStackAutomationPresentation } from "../../adapter/types";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useGameStore } from "../../stores/gameStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
+import { useUiStore } from "../../stores/uiStore";
 import { mockLocalPosition } from "../../test/factories/engineAdapterFactory";
 import { buildGameState, buildLegalActionsResult } from "../../test/factories/gameStateFactory";
 import { GameProvider } from "../GameProvider";
@@ -104,6 +106,8 @@ describe("local GameProvider resume with usable installed state", () => {
     });
     useGameStore.getState().reset();
     useAppNotificationStore.getState().clearNotification();
+    usePreferencesStore.setState({ priorityPassingMode: "Standard", phaseStops: [] });
+    useUiStore.setState({ fullControl: false });
   });
 
   afterEach(() => {
@@ -126,6 +130,10 @@ describe("local GameProvider resume with usable installed state", () => {
     const backend = { resumeLocalGame: vi.fn().mockResolvedValue(outcome(5, failure === "write" ? "valid" : failure)) };
     if (failure === "write") io[branch === "draft" ? "setMany" : "set"].mockRejectedValueOnce(new Error("quota exceeded"));
     const { adapter } = installBackend(backend);
+    const requirements = adapter as unknown as { requireCardDb(): Promise<void> };
+    let releaseCardDb!: () => void;
+    const prepare = vi.spyOn(requirements, "requireCardDb").mockImplementationOnce(() =>
+      new Promise<void>((resolve) => { releaseCardDb = resolve; }));
     const init = vi.spyOn(adapter, "initializeGame");
     const onResumeReset = vi.fn();
     const onNoDeck = vi.fn();
@@ -143,9 +151,21 @@ describe("local GameProvider resume with usable installed state", () => {
     render(<GameProvider gameId={gameId} mode="ai" source={branch === "draft" ? "draft" : undefined}
       draftId={branch === "draft" ? "draft" : undefined} onResumeReset={onResumeReset} onNoDeck={onNoDeck}><div /></GameProvider>);
 
+    await waitFor(() => expect(prepare).toHaveBeenCalledOnce());
+    expect(useGameStore.getState().gameState).toBeNull();
+    expect(backend.resumeLocalGame).not.toHaveBeenCalled();
+    const phaseStops: PhaseStop[] = [{ phase: "End", scope: "OpponentsTurns" }];
+    await act(async () => {
+      usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows", phaseStops });
+      useUiStore.setState({ fullControl: branch === "ordinary" });
+      releaseCardDb();
+    });
     await waitFor(() => expect(io.controllerStart).toHaveBeenCalledOnce());
     expect(audioManager.setContext).toHaveBeenCalledWith("battlefield");
-    expect(backend.resumeLocalGame).toHaveBeenCalledExactlyOnceWith(JSON.stringify(saved), branch === "draft" ? legacy.map((point) => JSON.stringify(point)) : [], 0);
+    expect(backend.resumeLocalGame).toHaveBeenCalledExactlyOnceWith(
+      JSON.stringify(saved), branch === "draft" ? legacy.map((point) => JSON.stringify(point)) : [], 0, undefined,
+      { priorityPassingMode: branch === "ordinary" ? "FullControl" : "SkipLowUseWindows", phaseStops },
+    );
     expect(useGameStore.getState().gameState?.turn_number).toBe(5);
     expect(useAppNotificationStore.getState().notification?.title).toMatch(/\S/);
     expect(useAppNotificationStore.getState().expiresAt).toBeGreaterThan(Date.now());

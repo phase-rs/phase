@@ -92,6 +92,7 @@ import {
   type LocalCaptureWire,
   type LocalGamePosition,
   type LocalRecoveryIntent,
+  type LocalResumePreferences,
   type LocalSnapshotPair,
   type RestoredStackAutomationPresentation,
   type GameRestoreSource,
@@ -201,7 +202,7 @@ type EngineRequest =
   | { type: "llmProviderCatalog"; id: number }
   | { type: "restoreState"; id: number; stateJson: string; source?: GameRestoreSource }
   | { type: "captureLocalCheckpoint"; id: number; expectedPosition?: string }
-  | { type: "resumeLocalGame"; id: number; viewerId: number; stateJson: string | null; checkpoints: string[]; recovery?: LocalRecoveryIntent }
+  | { type: "resumeLocalGame"; id: number; viewerId: number; stateJson: string | null; checkpoints: string[]; recovery?: LocalRecoveryIntent; preferences?: LocalResumePreferences }
   | { type: "mutateLocal"; id: number; request: LocalMutationRequest; viewerId: number }
   | { type: "undoToCheckpoint"; id: number; stateJson: string; scope: string }
   | { type: "resumeRestoredGameState"; id: number; viewerId: number }
@@ -889,6 +890,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
             intent: msg.recovery, hasTrustedState: msg.stateJson !== null,
             position: () => local_game_position() as LocalGamePosition | null,
           },
+          msg.preferences && { viewerId: msg.viewerId, preferences: msg.preferences, action: submit_action },
         ));
         break;
       }

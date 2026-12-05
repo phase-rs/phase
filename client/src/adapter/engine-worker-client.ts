@@ -19,6 +19,7 @@ import type {
   LocalMutationRequest,
   LocalMutationWire,
   LocalRecoveryIntent,
+  LocalResumePreferences,
   LocalResumeWireReply,
   LocalSnapshotPair,
   LegalActionsResult,
@@ -671,8 +672,9 @@ export class EngineWorkerClient {
 
   async resumeLocalGame(
     stateJson: string | null, checkpoints: string[], viewerId: number, recovery?: LocalRecoveryIntent,
+    preferences?: LocalResumePreferences,
   ): Promise<LocalResumeWireReply> {
-    return this.request<LocalResumeWireReply>({ type: "resumeLocalGame", stateJson, checkpoints, viewerId, recovery });
+    return this.request<LocalResumeWireReply>({ type: "resumeLocalGame", stateJson, checkpoints, viewerId, recovery, preferences });
   }
 
   mutateLocal(
