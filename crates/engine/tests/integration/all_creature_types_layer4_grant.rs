@@ -623,6 +623,49 @@ fn second_animation_keeps_a_type_loss_newer_than_the_grant() {
     assert!(subtypes.is_empty(), "{subtypes:?}");
 }
 
+/// CR 613.8a + CR 613.8c: the grant's dependency is reevaluated as layer 4
+/// applies effects. Amoeboid Changeling gives itself every creature type, then
+/// Song of the Dryads ("Enchanted permanent is a colorless Forest land") and
+/// Nature's Revolt ("All lands are 2/2 creatures that are still lands")
+/// arrive. Song changes what the grant does, so it applies first; once it has,
+/// Nature's Revolt is what makes the grant add types again, so the grant waits
+/// for it too. Amoeboid's printed changeling applied before Song (CR 613.3), so
+/// only the grant can give it creature types here.
+#[test]
+fn type_grant_waits_for_a_later_animation_after_a_type_reset() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let amoeboid = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db());
+    let song = scenario.add_real_card(P0, "Song of the Dryads", Zone::Hand, db());
+    let revolt = scenario.add_real_card(P0, "Nature's Revolt", Zone::Hand, db());
+    scenario.with_mana_pool(P0, mana(&[ManaType::Green; 8], false));
+    let mut runner = build(scenario);
+
+    runner
+        .activate(amoeboid, 0)
+        .target_object(amoeboid)
+        .resolve();
+    runner.advance_until_stack_empty();
+    runner.cast(song).target_object(amoeboid).resolve();
+    runner.advance_until_stack_empty();
+    let object = &runner.state().objects[&amoeboid];
+    assert_eq!(object.card_types.core_types, vec![CoreType::Land]);
+    assert_eq!(object.card_types.subtypes, vec!["Forest".to_string()]);
+
+    runner.cast(revolt).resolve();
+    runner.advance_until_stack_empty();
+
+    let core_types = &runner.state().objects[&amoeboid].card_types.core_types;
+    assert!(
+        core_types.contains(&CoreType::Land) && core_types.contains(&CoreType::Creature),
+        "{core_types:?}"
+    );
+    assert_eq!(pt(&runner, amoeboid), (Some(2), Some(2)));
+    assert!(has_subtype(&runner, amoeboid, "Forest"));
+    assert!(has_subtype(&runner, amoeboid, "Merfolk"));
+    assert!(has_subtype(&runner, amoeboid, "Goblin"));
+}
+
 /// CR 707.9d + CR 702.73a: The Scarab God's "except it's a 4/4 black Zombie"
 /// supplies the creature types, so Universal Automaton's changeling (their
 /// characteristic-defining ability) isn't copied: the token is no Merfolk and

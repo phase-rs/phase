@@ -4229,6 +4229,15 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
                     &mut zone_cache,
                     &mut started_effect_sets,
                 );
+            } else if *layer == Layer::Type && needs_creature_type_grant_selection(&layer_effects) {
+                apply_type_effects_with_creature_type_grants(
+                    state,
+                    &layer_effects,
+                    None,
+                    &mut abilities_suppressed,
+                    &mut zone_cache,
+                    &mut started_effect_sets,
+                );
             } else {
                 let ordered = if layer.has_dependency_ordering() {
                     order_with_dependencies(&layer_effects, state)
@@ -7923,6 +7932,15 @@ fn apply_layers_incremental(
                     &mut zone_cache,
                     &mut started_effect_sets,
                 );
+            } else if *layer == Layer::Type && needs_creature_type_grant_selection(&layer_effects) {
+                apply_type_effects_with_creature_type_grants(
+                    state,
+                    &layer_effects,
+                    Some(&recipient_ids),
+                    &mut abilities_suppressed,
+                    &mut zone_cache,
+                    &mut started_effect_sets,
+                );
             } else {
                 let ordered = if layer.has_dependency_ordering() {
                     order_with_dependencies(&layer_effects, state)
@@ -10709,13 +10727,40 @@ fn order_with_dependencies(
         return effects.iter().map(|e| (*e).clone()).collect();
     }
 
-    // CR 613.7a: Effects in the same layer apply in timestamp order.
-    // CR 613.3: Within layers 2-6, apply effects from CDAs first (see CR 604.3), then others in timestamp order.
+    let sorted = sorted_for_dependency_ordering(effects);
+
+    // CR 613.8a: dependency is a relation between effects, so the graph node is the effect,
+    // keyed as the CR 613.6 applier keys it; a copy exception therefore stays with its own
+    // copy effect (CR 707.9b) instead of being reordered against a later copy.
+    let (members, node_of) = effect_nodes_with_index(&sorted, state);
+    let edges = state_blind_node_dependencies(&sorted, &node_of, state);
+    let mut dependencies: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
+    let mut in_degree = vec![0usize; members.len()];
+    for (provider, dependent) in edges {
+        dependencies[provider].push(dependent);
+        in_degree[dependent] += 1;
+    }
+
+    // CR 613.8c: This fixed graph serves buckets without a referenced-provider grant;
+    // its predicate is state-blind, so computing it once equals re-evaluating after each
+    // application. Buckets with a live provider read use the one-at-a-time selector below.
+    // CR 613.7a: an effect's modifications apply contiguously in written order.
+    dependency_application_order(dependencies, in_degree)
+        .into_iter()
+        .flat_map(|node| members[node].iter().map(|&entry| sorted[entry].clone()))
+        .collect()
+}
+
+/// CR 613.3 + CR 613.7: the order dependency selection starts from. Within
+/// layers 2-6, effects from CDAs apply first (CR 604.3), then the others in
+/// timestamp order. Equal-timestamp same-source effects (a single static
+/// ability's modifications all share one timestamp) get a deterministic
+/// written-order tiebreak via `mod_index`, the index of the modification within
+/// the source's `modifications` Vec, i.e. Oracle written order (CR 613.7).
+fn sorted_for_dependency_ordering<'a>(
+    effects: &[&'a ActiveContinuousEffect],
+) -> Vec<&'a ActiveContinuousEffect> {
     let mut sorted: Vec<&ActiveContinuousEffect> = effects.to_vec();
-    // CR 613.7: equal-timestamp same-source effects (a single static ability's
-    // modifications all share one timestamp per CR 613.7a) get a deterministic
-    // written-order tiebreak via `mod_index` — the index of the modification
-    // within the source's `modifications` Vec, i.e. Oracle written order.
     sorted.sort_by_key(|e| {
         (
             !e.characteristic_defining,
@@ -10725,18 +10770,32 @@ fn order_with_dependencies(
             e.mod_index,
         )
     });
+    sorted
+}
 
-    // CR 613.8a: dependency is a relation between effects, so the graph node is the effect,
-    // keyed as the CR 613.6 applier keys it; a copy exception therefore stays with its own
-    // copy effect (CR 707.9b) instead of being reordered against a later copy.
-    let members = effect_nodes(&sorted, state);
+/// `effect_nodes` plus, for each entry of `sorted`, the node it belongs to.
+fn effect_nodes_with_index(
+    sorted: &[&ActiveContinuousEffect],
+    state: &GameState,
+) -> (Vec<Vec<usize>>, Vec<usize>) {
+    let members = effect_nodes(sorted, state);
     let mut node_of = vec![0usize; sorted.len()];
     for (node, entries) in members.iter().enumerate() {
         for &entry in entries {
             node_of[entry] = node;
         }
     }
-    let mut edges: BTreeSet<(usize, usize)> = BTreeSet::new();
+    (members, node_of)
+}
+
+/// CR 613.8a: `(provider, dependent)` node pairs from the state-blind
+/// `depends_on` relation.
+fn state_blind_node_dependencies(
+    sorted: &[&ActiveContinuousEffect],
+    node_of: &[usize],
+    state: &GameState,
+) -> BTreeSet<(usize, usize)> {
+    let mut edges = BTreeSet::new();
     for (i, dependent) in sorted.iter().enumerate() {
         for (j, provider) in sorted.iter().enumerate() {
             if node_of[i] != node_of[j] && depends_on(dependent, provider, state) {
@@ -10744,78 +10803,199 @@ fn order_with_dependencies(
             }
         }
     }
-    for (grant, provider) in creature_type_grant_dependencies(&sorted, state) {
-        if node_of[grant] != node_of[provider] {
-            edges.insert((node_of[provider], node_of[grant]));
-        }
-    }
-    let mut dependencies: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
-    let mut in_degree = vec![0usize; members.len()];
-    for (provider, dependent) in edges {
-        dependencies[provider].push(dependent);
-        in_degree[dependent] += 1;
-    }
-
-    // CR 613.8c: This fixed graph serves buckets without a referenced-provider grant.
-    // `depends_on` is state-blind, so computing it once equals re-evaluating after each
-    // application; the one state read, `creature_type_grant_dependencies`, names the
-    // single provider whose application ends that dependency. Buckets with a live provider read use the one-at-a-time selector below.
-    // CR 613.7a: an effect's modifications apply contiguously in written order.
-    dependency_application_order(dependencies, in_degree)
-        .into_iter()
-        .flat_map(|node| members[node].iter().map(|&entry| sorted[entry].clone()))
-        .collect()
+    edges
 }
 
-/// CR 613.8a + CR 205.3d: `(grant, provider)` index pairs into `sorted` where a
-/// grant of every creature type depends on `provider`. A grant adds nothing to a
-/// recipient without a card type that owns the creature types, so applying the
-/// effect that gives *that recipient* one changes what the grant does. A
-/// recipient that already has such a type, and an effect that animates some
-/// other object, create no dependency. Only the first provider in application
-/// order counts for each recipient: once it has applied the recipient has the
-/// type, so no later provider changes anything (CR 613.8c). A first provider
-/// older than the grant leaves the timestamp order as it is.
-fn creature_type_grant_dependencies(
-    sorted: &[&ActiveContinuousEffect],
-    state: &GameState,
-) -> Vec<(usize, usize)> {
-    let grants: Vec<usize> = (0..sorted.len())
-        .filter(|&i| {
-            matches!(
-                sorted[i].modification,
-                ContinuousModification::AddAllCreatureTypes
-            )
+/// CR 205.3d + CR 613.8a: whether a layer-4 bucket needs the live
+/// creature-type-grant selector: it holds a grant of every creature type and,
+/// in another effect of the same CDA class (CR 613.8a(c)), a card-type change
+/// that can decide whether that grant's recipients own creature types.
+fn needs_creature_type_grant_selection(effects: &[&ActiveContinuousEffect]) -> bool {
+    effects.iter().any(|grant| {
+        matches!(
+            grant.modification,
+            ContinuousModification::AddAllCreatureTypes
+        ) && effects.iter().any(|provider| {
+            provider.characteristic_defining == grant.characteristic_defining
+                && may_change_creature_type_ownership(&provider.modification)
+                && continuous_effect_identity(provider) != continuous_effect_identity(grant)
         })
+    })
+}
+
+/// The generator identity `depends_on` uses to keep one ability's own
+/// modifications out of the dependency relation (CR 613.7a).
+fn continuous_effect_identity(
+    effect: &ActiveContinuousEffect,
+) -> (ObjectId, Option<usize>, Option<u64>) {
+    (effect.source_id, effect.def_index, effect.transient_id)
+}
+
+/// CR 613.1d + CR 613.8a-c: apply a layer-4 bucket one effect at a time when
+/// it holds a grant of every creature type whose effect turns on a card type
+/// another effect can add or remove (`needs_creature_type_grant_selection`).
+///
+/// CR 205.3d: "An object can't gain a subtype that doesn't correspond to one of
+/// that object's types", so the grant adds creature types only to a recipient
+/// that is then a creature or kindred. An effect that would change whether one
+/// of the grant's recipients has such a type changes "what it does to any of
+/// the things it applies to" (CR 613.8a), so the grant waits until just after
+/// it (CR 613.8b). That question is asked of the state as it stands at that
+/// point in the evaluation and asked again after each effect applies
+/// (CR 613.8c): an effect that animates the recipient only once an earlier
+/// effect has stopped it being a creature becomes a dependency then, and one
+/// that animates a recipient already a creature, or another object, is none.
+/// The state-blind `depends_on` relation still supplies every other edge.
+fn apply_type_effects_with_creature_type_grants(
+    state: &mut GameState,
+    effects: &[&ActiveContinuousEffect],
+    restrict_to: Option<&BTreeSet<ObjectId>>,
+    abilities_suppressed: &mut HashSet<ObjectId>,
+    zone_cache: &mut LayerZoneObjectCache,
+    started_effect_sets: &mut StartedContinuousEffectSets,
+) {
+    let sorted = sorted_for_dependency_ordering(effects);
+    let (members, node_of) = effect_nodes_with_index(&sorted, state);
+    let mut static_dependencies: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); members.len()];
+    for (provider, dependent) in state_blind_node_dependencies(&sorted, &node_of, state) {
+        static_dependencies[dependent].insert(provider);
+    }
+
+    // Pending nodes stay in `effect_nodes` order, which `select_next_effect`
+    // reads as timestamp order.
+    let mut pending: Vec<usize> = (0..members.len()).collect();
+    while !pending.is_empty() {
+        let next = {
+            let mut edges: Vec<Vec<usize>> = pending
+                .iter()
+                .map(|&node| {
+                    pending
+                        .iter()
+                        .enumerate()
+                        .filter(|&(_, provider)| static_dependencies[node].contains(provider))
+                        .map(|(position, _)| position)
+                        .collect()
+                })
+                .collect();
+            for (grant_position, provider_position) in live_creature_type_grant_dependencies(
+                state,
+                &sorted,
+                &members,
+                &pending,
+                restrict_to,
+                abilities_suppressed,
+                started_effect_sets,
+            ) {
+                if !edges[grant_position].contains(&provider_position) {
+                    edges[grant_position].push(provider_position);
+                }
+            }
+            select_next_effect(&edges)
+        };
+        // An effect's modifications apply together, in written order (`effect_nodes`).
+        for &entry in &members[pending.remove(next)] {
+            apply_continuous_effect_filtered(
+                state,
+                sorted[entry],
+                restrict_to,
+                abilities_suppressed,
+                zone_cache,
+                started_effect_sets,
+            );
+        }
+    }
+}
+
+/// CR 613.8a + CR 205.3d: `(grant, provider)` positions into `pending` where a
+/// pending grant of every creature type depends on a pending provider in the
+/// current state: applying the provider would change whether one of the grant's
+/// recipients has a card type that owns creature types. Each candidate provider
+/// is previewed once on a scratch copy through the ordinary apply path, so its
+/// condition, affected set and CR 613.6 retained set are read exactly as
+/// applying it would read them.
+fn live_creature_type_grant_dependencies(
+    state: &GameState,
+    sorted: &[&ActiveContinuousEffect],
+    members: &[Vec<usize>],
+    pending: &[usize],
+    restrict_to: Option<&BTreeSet<ObjectId>>,
+    abilities_suppressed: &HashSet<ObjectId>,
+    started_effect_sets: &StartedContinuousEffectSets,
+) -> Vec<(usize, usize)> {
+    let owns_creature_types = |state: &GameState, id: &ObjectId| {
+        state.objects.get(id).is_some_and(|object| {
+            core_types_own_subtype_set(&object.card_types.core_types, SubtypeSet::Creature)
+        })
+    };
+    let mut zone_cache = LayerZoneObjectCache::default();
+    // (position, CDA class, recipients) for each pending grant node.
+    let grants: Vec<(usize, bool, Vec<ObjectId>)> = pending
+        .iter()
+        .enumerate()
+        .flat_map(|(position, &node)| {
+            members[node]
+                .iter()
+                .map(|&entry| sorted[entry])
+                .filter(|entry| {
+                    matches!(
+                        entry.modification,
+                        ContinuousModification::AddAllCreatureTypes
+                    )
+                })
+                .map(move |grant| (position, grant))
+        })
+        .map(|(position, grant)| {
+            let recipients = continuous_effect_group_key(state, grant)
+                .and_then(|key| started_effect_sets.get(&key).cloned())
+                .unwrap_or_else(|| scan_affected_ids(state, grant, restrict_to, &mut zone_cache));
+            (position, grant.characteristic_defining, recipients)
+        })
+        .filter(|(_, _, recipients)| !recipients.is_empty())
         .collect();
-    let providers: Vec<usize> = (0..sorted.len())
-        .filter(|&i| adds_creature_type_owner(&sorted[i].modification))
-        .collect();
-    if grants.is_empty() || providers.is_empty() {
+    if grants.is_empty() {
         return Vec::new();
     }
 
-    let mut zone_cache = LayerZoneObjectCache::default();
-    let provided: Vec<Vec<ObjectId>> = providers
-        .iter()
-        .map(|&i| scan_affected_ids(state, sorted[i], None, &mut zone_cache))
-        .collect();
     let mut dependencies = Vec::new();
-    for grant in grants {
-        for id in scan_affected_ids(state, sorted[grant], None, &mut zone_cache) {
-            let owns_creature_types = state.objects.get(&id).is_some_and(|object| {
-                core_types_own_subtype_set(&object.card_types.core_types, SubtypeSet::Creature)
-            });
-            if owns_creature_types {
-                continue;
-            }
-            let first = providers.iter().zip(&provided).find(|&(&provider, ids)| {
-                // CR 613.8a(c): only effects of the same CDA class can depend.
-                sorted[provider].characteristic_defining == sorted[grant].characteristic_defining
-                    && ids.contains(&id)
-            });
-            if let Some((&provider, _)) = first {
-                dependencies.push((grant, provider));
+    for (provider_position, &provider_node) in pending.iter().enumerate() {
+        let provider_entries: Vec<&ActiveContinuousEffect> = members[provider_node]
+            .iter()
+            .map(|&entry| sorted[entry])
+            .collect();
+        let affected_grants: Vec<&(usize, bool, Vec<ObjectId>)> = grants
+            .iter()
+            .filter(|(grant_position, characteristic_defining, _)| {
+                *grant_position != provider_position
+                    // CR 613.8a(c): only effects of the same CDA class can depend.
+                    && provider_entries.iter().any(|entry| {
+                        entry.characteristic_defining == *characteristic_defining
+                            && may_change_creature_type_ownership(&entry.modification)
+                    })
+            })
+            .collect();
+        if affected_grants.is_empty() {
+            continue;
+        }
+        let mut scratch = state.clone();
+        let mut scratch_suppressed = abilities_suppressed.clone();
+        let mut scratch_started = started_effect_sets.clone();
+        let mut scratch_zones = LayerZoneObjectCache::default();
+        for entry in &provider_entries {
+            apply_continuous_effect_filtered(
+                &mut scratch,
+                entry,
+                restrict_to,
+                &mut scratch_suppressed,
+                &mut scratch_zones,
+                &mut scratch_started,
+            );
+        }
+        for (grant_position, _, recipients) in affected_grants {
+            if recipients
+                .iter()
+                .any(|id| owns_creature_types(state, id) != owns_creature_types(&scratch, id))
+            {
+                dependencies.push((*grant_position, provider_position));
             }
         }
     }
@@ -11687,16 +11867,16 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, _state: &G
     b_changes_pt && filter_references_pt_stat(&a.affected_filter)
 }
 
-/// CR 205.3d + CR 205.3m: whether `modification` gives an object a card type
-/// whose subtype list is the creature types (Creature, Kindred, Tribal).
-fn adds_creature_type_owner(modification: &ContinuousModification) -> bool {
+/// CR 205.1a + CR 205.3d: whether a type-changing modification can decide
+/// whether an object has a card type that owns creature types (creature or
+/// kindred): adding or removing such a type, or replacing the card-type set.
+fn may_change_creature_type_ownership(modification: &ContinuousModification) -> bool {
     let owns_creature_types =
         |core_type: &CoreType| core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature);
     match modification {
-        ContinuousModification::AddType { core_type } => owns_creature_types(core_type),
-        ContinuousModification::SetCardTypes { core_types } => {
-            core_types.iter().any(owns_creature_types)
-        }
+        ContinuousModification::AddType { core_type }
+        | ContinuousModification::RemoveType { core_type } => owns_creature_types(core_type),
+        ContinuousModification::SetCardTypes { .. } => true,
         _ => false,
     }
 }
