@@ -3246,7 +3246,13 @@ fn settle_interruption_after_announcement(
     let completed = AnnouncementStep::between(before, state).completed(state, |controller| {
         super::turn_control::authorized_submitter_for_player(state, controller) == actor
     });
-    if !completed {
+    // CR 104.3a + CR 800.4a: a seat that left during the action (it conceded)
+    // has no interruption to give back.
+    let departed = state
+        .players
+        .iter()
+        .any(|player| player.id == actor && player.is_eliminated);
+    if !completed && !departed {
         state.priority_passing_interrupted.insert(actor);
     }
 }
@@ -13935,6 +13941,9 @@ fn apply_non_priority_pass_action(
     let resolution_live = casting::announcement_resolution_live(state, &state.waiting_for);
     let stack_len_before = state.stack.len();
     let cancelled_casts_before = state.cancelled_casts.clone();
+    // CR 116.2b + CR 702.37e: a turn-face-up payment (a special action's cost
+    // prompt) was open when this action began.
+    let face_up_payment_before = state.has_turn_face_up_payment();
 
     // CR 601.2c + CR 601.2f + CR 602.2: an activation whose cost lock waits for
     // its targets is accepted where that lock runs, which is inside whichever
@@ -19121,14 +19130,24 @@ fn apply_non_priority_pass_action(
         stack_len_before,
         pre_window: pre_action_play_window,
         continued_pending_cast: pre_announcer.is_some() && !resolution_live,
-        reversed: state.cancelled_casts != cancelled_casts_before,
+        // CR 733.1: a cancel reverses the whole action it answers, including a
+        // special action's cost prompt that has no pending cast to rewind.
+        reversed: state.cancelled_casts != cancelled_casts_before
+            || matches!(action_for_divergence, GameAction::CancelCast),
         open_after: waiting_for.has_pending_cast()
-            || waiting_for.chooses_play_before_announcement(),
+            || waiting_for.chooses_play_before_announcement()
+            || state.has_turn_face_up_payment(),
     };
-    let announcement_open_before =
-        pre_action_play_window.chooses_play_before_announcement || pre_announcer.is_some();
+    let announcement_open_before = pre_action_play_window.chooses_play_before_announcement
+        || pre_announcer.is_some()
+        || face_up_payment_before;
+    // CR 702.37e: the answer that pays a turn-face-up cost and turns the
+    // creature face up completes that special action.
+    let face_up_completed =
+        face_up_payment_before && !announcement_step.open_after && !announcement_step.reversed;
     let commits_a_choice = announcement_step
         .completed(state, |controller| controller == semantic_actor)
+        || face_up_completed
         || !(announcement_step.open_after || announcement_open_before);
     if commits_a_choice {
         super::precast_copy_shortcut::note_meaningful_action(

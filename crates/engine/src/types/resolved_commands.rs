@@ -1517,6 +1517,10 @@ pub struct ResolvedStackEntryFinalizeCommand {
     pub resulting_cast_occurrence: Option<CastOccurrence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resulting_cycling_occurrence: Option<CyclingOccurrence>,
+    /// CR 117.3d + CR 601.2i: the interruption latches installed when the
+    /// spell became cast. Selective replay must not consult later preferences.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) interrupted_actors: Vec<PlayerId>,
     pub cause: RulesExecutionNodeRef,
 }
 

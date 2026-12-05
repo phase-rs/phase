@@ -4690,48 +4690,21 @@ fn p0_interrupted_by_a_bolt(
 /// completing the crew is a response and acknowledges the interruption.
 #[test]
 fn cancelling_a_crew_activation_keeps_the_auto_pass_interruption() {
-    use crate::game::scenario::{P0, P1};
-    use crate::types::keywords::Keyword;
+    use crate::database::card_db::CardDatabase;
+    use crate::game::scenario::P0;
+    use crate::game::scenario_db::GameScenarioDbExt;
 
-    let mut elves = None;
+    // The printed cards from the pinned integration fixture: Smuggler's Copter
+    // ("Crew 1") and Llanowar Elves, so the test reads the real keyword.
+    let db = CardDatabase::from_integration_fixture_cached().expect("fixture loads");
+    let mut cards = None;
     let (mut runner, _) = p0_interrupted_by_a_bolt(|scenario| {
-        elves = Some(
-            scenario
-                .add_creature_from_oracle(P0, "Llanowar Elves", 1, 1, "{T}: Add {G}.")
-                .id(),
-        );
+        cards = Some((
+            scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, &db),
+            scenario.add_real_card(P0, "Smuggler's Copter", Zone::Battlefield, &db),
+        ));
     });
-    let elves = elves.unwrap();
-    let next_id = runner.state().next_object_id;
-    let copter = create_object(
-        runner.state_mut(),
-        CardId(next_id),
-        P0,
-        "Smuggler's Copter".to_string(),
-        Zone::Battlefield,
-    );
-    {
-        let obj = runner.state_mut().objects.get_mut(&copter).unwrap();
-        obj.card_types.core_types.push(CoreType::Artifact);
-        obj.card_types.subtypes.push("Vehicle".to_string());
-        obj.base_card_types = obj.card_types.clone();
-        obj.keywords.push(Keyword::Crew {
-            power: 1,
-            once_per_turn: None,
-        });
-        obj.power = Some(3);
-        obj.toughness = Some(3);
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
-        obj.summoning_sick = false;
-    }
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&elves)
-        .unwrap()
-        .summoning_sick = false;
-    let _ = P1;
+    let (elves, copter) = cards.unwrap();
 
     apply(
         runner.state_mut(),
@@ -4777,6 +4750,265 @@ fn cancelling_a_crew_activation_keeps_the_auto_pass_interruption() {
     assert!(
         runner.state().priority_passing_interrupted.is_empty(),
         "a completed crew activation acknowledges the interruption"
+    );
+}
+
+/// CR 601.2a + CR 601.2i + CR 733.1 + CR 117.3d: a spell is put on the stack at
+/// announcement but is not cast until it is paid for, and a cancel reverses the
+/// whole action. P1 starts a Bolt and backs out: P0's standing pass was never
+/// interrupted, so it stays armed; the same Bolt, completed, interrupts it.
+#[test]
+fn a_cancelled_spell_announcement_does_not_interrupt_an_opponents_standing_pass() {
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for seat in 0..2u8 {
+        for _ in 0..12 {
+            scenario.add_card_to_library_top(PlayerId(seat), "Forest");
+        }
+    }
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        state.priority_passes.clear();
+        state.priority_pass_count = 0;
+    }
+    idle_turn::opt_in(runner.state_mut(), [0]);
+    assert!(runner.state().priority_passing_interrupted.is_empty());
+
+    let card_id = runner.state().objects[&bolt].card_id;
+    let start = |runner: &mut crate::game::scenario::GameRunner| {
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::CastSpell {
+                object_id: bolt,
+                card_id,
+                targets: Vec::new(),
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+            },
+        )
+        .expect("P1 starts the Bolt");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ),
+            "reach guard: the cast is unfinished, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    start(&mut runner);
+    assert!(
+        runner.state().priority_passing_interrupted.is_empty(),
+        "an announced, uncast spell does not interrupt"
+    );
+    apply(runner.state_mut(), P1, GameAction::CancelCast).expect("P1 backs out");
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: the cancel reversed the whole action"
+    );
+    assert!(
+        runner.state().priority_passing_interrupted.is_empty(),
+        "a reversed cast never interrupted P0's standing pass"
+    );
+    // The standing pass is still armed: P1 passing on the empty stack is
+    // answered by P0 automatically and the turn moves on, instead of P0 being
+    // held on priority over nothing (a scratch copy; the game below goes on).
+    let mut probe = runner.state().clone();
+    apply(&mut probe, P1, GameAction::PassPriority).expect("P1 passes on the empty stack");
+    assert_ne!(
+        probe.phase,
+        Phase::PreCombatMain,
+        "P0's standing pass answered P1's pass"
+    );
+
+    start(&mut runner);
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::ChooseTarget {
+            target: Some(crate::types::ability::TargetRef::Player(P0)),
+        },
+    )
+    .expect("P1 completes the Bolt");
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert_eq!(
+        runner.state().priority_passing_interrupted,
+        std::collections::BTreeSet::from([P0]),
+        "the completed cast interrupts P0"
+    );
+
+    // CR 117.3d + CR 601.2i: the latch is journaled where it is taken, on the
+    // cast finalization, and not on the provisional push. Replay extends from
+    // that record, and a journal written without the field loads with none.
+    use crate::types::resolved_commands::{
+        ResolvedRulesCommand, ResolvedStackEntryFinalizeCommand,
+    };
+    let entries = runner.state().resolved_rules_journal.entries();
+    let finalize = entries
+        .iter()
+        .rev()
+        .find_map(|entry| match entry.command.clone() {
+            Some(ResolvedRulesCommand::StackEntryFinalize(command)) => Some(*command),
+            _ => None,
+        })
+        .expect("the cast finalization is journaled");
+    assert_eq!(finalize.interrupted_actors, vec![P0]);
+    let latched_pushes = entries
+        .iter()
+        .filter_map(|entry| match entry.command.clone() {
+            Some(ResolvedRulesCommand::StackPush(command)) => Some(command.interrupted_actors),
+            _ => None,
+        })
+        .filter(|actors| !actors.is_empty())
+        .count();
+    assert_eq!(latched_pushes, 0, "the provisional push latches nothing");
+    let mut json = serde_json::to_value(&finalize).unwrap();
+    let round_trip: ResolvedStackEntryFinalizeCommand =
+        serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(round_trip, finalize);
+    json.as_object_mut().unwrap().remove("interrupted_actors");
+    let old: ResolvedStackEntryFinalizeCommand = serde_json::from_value(json).unwrap();
+    assert!(old.interrupted_actors.is_empty());
+}
+
+/// CR 104.3a + CR 800.4a: a player who concedes leaves the game, so the
+/// interruption an action's settlement would give back is not restored to a
+/// seat that is no longer in it.
+#[test]
+fn conceding_does_not_restore_the_departed_seats_interruption() {
+    let mut state = idle_turn::table(3);
+    idle_turn::opt_in(&mut state, [1]);
+    state.priority_passing_interrupted.insert(PlayerId(1));
+    apply(
+        &mut state,
+        PlayerId(1),
+        GameAction::Concede {
+            player_id: PlayerId(1),
+        },
+    )
+    .expect("a seat may always concede");
+    assert!(
+        state
+            .players
+            .iter()
+            .any(|player| player.id == PlayerId(1) && player.is_eliminated),
+        "reach guard: P1 left the game"
+    );
+    assert!(
+        !state.priority_passing_interrupted.contains(&PlayerId(1)),
+        "{:?}",
+        state.priority_passing_interrupted
+    );
+}
+
+/// CR 116.2b + CR 702.37e + CR 733.1 + CR 117.3d: turning a creature face up is
+/// a special action, not a response. Starting it and backing out reverses the
+/// whole action, and completing it answers nothing either, so an interrupted
+/// Auto-pass seat stays interrupted and holding priority over the Bolt both times.
+#[test]
+fn a_turn_face_up_special_action_keeps_the_auto_pass_interruption() {
+    use crate::game::scenario::P0;
+    use crate::types::game_state::PayCostKind;
+    use crate::types::mana::ManaColor;
+
+    let mut cards = None;
+    let (mut runner, _) = p0_interrupted_by_a_bolt(|scenario| {
+        let islands = [
+            scenario.add_basic_land(P0, ManaColor::Blue),
+            scenario.add_basic_land(P0, ManaColor::Blue),
+        ];
+        let seer = scenario
+            .add_creature(P0, "Fathom Seer", 1, 3)
+            .from_oracle_text(
+                "Morph—Return two Islands you control to their owner's hand.\nWhen this creature is turned face up, draw two cards.",
+            )
+            .id();
+        cards = Some((seer, islands));
+    });
+    let (seer, islands) = cards.unwrap();
+    {
+        // The face-down permanent keeps its printed face (CR 708.2) to be turned up.
+        let obj = runner.state_mut().objects.get_mut(&seer).unwrap();
+        obj.back_face = Some(crate::game::printed_cards::snapshot_object_face(obj));
+        obj.face_down = true;
+    }
+    let interrupted = std::collections::BTreeSet::from([P0]);
+
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::TurnFaceUp {
+            object_id: seer,
+            x: 0,
+        },
+    )
+    .expect("P0 starts turning the seer face up");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost {
+                kind: PayCostKind::ReturnToHand,
+                ..
+            }
+        ),
+        "reach guard: the payment is unfinished, got {:?}",
+        runner.state().waiting_for
+    );
+    apply(runner.state_mut(), P0, GameAction::CancelCast).expect("P0 backs out");
+    assert!(
+        runner.state().objects[&seer].face_down,
+        "reach guard: reversed"
+    );
+    assert_eq!(runner.state().priority_passing_interrupted, interrupted);
+
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::TurnFaceUp {
+            object_id: seer,
+            x: 0,
+        },
+    )
+    .expect("P0 starts again");
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SelectCards {
+            cards: islands.to_vec(),
+        },
+    )
+    .expect("P0 pays the morph cost");
+    assert!(
+        !runner.state().objects[&seer].face_down,
+        "reach guard: the special action completed"
+    );
+    assert_eq!(
+        runner.state().priority_passing_interrupted,
+        interrupted,
+        "a special action answers nothing: the Bolt still interrupts P0"
     );
 }
 
