@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Previous choices",
+    "declined": "Declined",
+    "object": "Object #{{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "Waiting",
@@ -428,6 +433,7 @@
   },
   "player": {
     "opponent": "Opp {{seat}}",
+    "seat": "Seat {{seat}}",
     "cardsInHand": "Cards in hand",
     "hand": "Hand",
     "creaturesAbbr": "Crt",
@@ -499,6 +505,7 @@
   },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
+    "sharedTeam": "Shared team life",
     "libraryLabel": "CARDS",
     "libraryTooltip": "The Horde has no life total — damage mills its library instead. The Horde loses when its libraries are empty and it controls no creatures (this deck: {{library}} cards, {{creatures}} creatures).",
     "creaturesLeft_one": "{{count}} creature left",
@@ -1304,7 +1311,11 @@
       "backToDraft": "Back to Draft",
       "continueRun": "Continue Run",
       "backToLobby": "Back to Lobby",
-      "rematch": "Rematch"
+      "rematch": "Rematch",
+      "viewBoard": "View Board",
+      "showResults": "Show Results",
+      "reviewBanner": "Game over: reviewing the board",
+      "finalBoardUnavailable": "Final board unavailable"
     },
     "abilityChoice": {
       "subtitleSneak": "Choose which attacker to return (Sneak cost)",
@@ -1451,7 +1462,8 @@
     "toasts": {
       "connectionFailed": "Connection failed. Retry or change server in Settings.",
       "eliminatedSpectating": "You have been eliminated. Now spectating.",
-      "retainedTerminalUnreadable": "Retained terminal delivery could not be read"
+      "retainedTerminalUnreadable": "Retained terminal delivery could not be read",
+      "localSaveFailed": "Could not save the current game."
     },
     "resumeReset": {
       "appUpdated": "The app was updated and your saved game is incompatible with the new version.",
@@ -1787,6 +1799,7 @@
       "labelConfirm": "Confirm ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "Choose {{min}} to {{max}} permanents to sacrifice",
       "title": "Sacrifice",
       "subtitle_one": "Choose {{count}} permanent to sacrifice",
       "subtitle_other": "Choose {{count}} permanents to sacrifice"
@@ -1898,7 +1911,8 @@
     },
     "spellCopyOrder": {
       "title": "Order the copies",
-      "subtitle": "Choose the spell whose copy goes on the stack next"
+      "subtitle": "Choose the spell or ability whose copy goes on the stack next",
+      "unknownEntry": "Spell or ability"
     },
     "memberOrder": {
       "title": "Order the cards",
@@ -2282,7 +2296,7 @@
     "title": "Choose Opponent",
     "subtitle": "Choose which opponent makes the choice.",
     "orderTitle": "Choose Next Player",
-    "orderSubtitle": "Choose whose selection to make next.",
+    "orderSubtitle": "Choose whose selection comes next.",
     "substituteTitle": "Choose Player",
     "substituteSubtitle": "Choose who makes this choice."
   },
@@ -2623,6 +2637,7 @@
     "cost": {
       "card": "card",
       "cards": "cards",
+      "countAnyNumber": "any number",
       "filteredCard": "{{types}} card",
       "filteredCards": "{{types}} cards",
       "nonType": "non{{type}}",
@@ -2894,6 +2909,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "This checkpoint is outside the active game",
     "aiDecisionVisibility": "Show AI decisions",
     "aiDecisionUnavailable": "AI decision diagnostics are unavailable for this game."
   },

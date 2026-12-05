@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Scelte precedenti",
+    "declined": "Ha rinunciato",
+    "object": "Oggetto n. {{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "In attesa",
@@ -392,6 +397,7 @@
   },
   "player": {
     "opponent": "Avv {{seat}}",
+    "seat": "Posto {{seat}}",
     "cardsInHand": "Carte in mano",
     "hand": "Mano",
     "creaturesAbbr": "Crt",
@@ -463,6 +469,7 @@
   },
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
+    "sharedTeam": "Vita condivisa della squadra",
     "libraryLabel": "CARTE",
     "libraryTooltip": "L'Orda non ha punti vita — il danno le fa invece macinare il grimorio. L'Orda perde quando i suoi grimori sono vuoti e non controlla creature (questo mazzo: {{library}} carte, {{creatures}} creature).",
     "creaturesLeft_one": "{{count}} creatura rimasta",
@@ -1268,7 +1275,11 @@
       "backToDraft": "Torna al Draft",
       "continueRun": "Continua la run",
       "backToLobby": "Torna alla lobby",
-      "rematch": "Rivincita"
+      "rematch": "Rivincita",
+      "viewBoard": "Vedi il campo",
+      "showResults": "Mostra i risultati",
+      "reviewBanner": "Partita finita: revisione del campo",
+      "finalBoardUnavailable": "Campo finale non disponibile"
     },
     "abilityChoice": {
       "subtitleSneak": "Scegli quale attaccante restituire (costo di Sneak)",
@@ -1410,7 +1421,8 @@
     "toasts": {
       "connectionFailed": "Connessione fallita. Riprova o cambia server nelle Impostazioni.",
       "eliminatedSpectating": "Sei stato eliminato. Ora sei in modalità spettatore.",
-      "retainedTerminalUnreadable": "Impossibile leggere la consegna conservata del risultato finale"
+      "retainedTerminalUnreadable": "Impossibile leggere la consegna conservata del risultato finale",
+      "localSaveFailed": "Impossibile salvare la partita in corso."
     },
     "resumeReset": {
       "appUpdated": "L'app è stata aggiornata e la tua partita salvata è incompatibile con la nuova versione.",
@@ -1738,6 +1750,7 @@
       "labelConfirm": "Conferma ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "Scegli da {{min}} a {{max}} permanenti da sacrificare",
       "title": "Sacrifica",
       "subtitle_one": "Scegli {{count}} permanente da sacrificare",
       "subtitle_other": "Scegli {{count}} permanenti da sacrificare"
@@ -1849,7 +1862,8 @@
     },
     "spellCopyOrder": {
       "title": "Ordina le copie",
-      "subtitle": "Scegli la magia la cui copia va successivamente in pila"
+      "subtitle": "Scegli la magia o l’abilità la cui copia va successivamente in pila",
+      "unknownEntry": "Magia o abilità"
     },
     "memberOrder": {
       "title": "Ordina le carte",
@@ -2241,7 +2255,7 @@
     "title": "Scegli avversario",
     "subtitle": "Scegli quale avversario effettua la scelta.",
     "orderTitle": "Scegli il giocatore successivo",
-    "orderSubtitle": "Scegli per chi effettuare la prossima selezione.",
+    "orderSubtitle": "Scegli a chi spetta la prossima selezione.",
     "substituteTitle": "Scegli giocatore",
     "substituteSubtitle": "Scegli chi effettua questa scelta."
   },
@@ -2582,6 +2596,7 @@
     "cost": {
       "card": "carta",
       "cards": "carte",
+      "countAnyNumber": "un numero qualsiasi di",
       "filteredCard": "carta {{types}}",
       "filteredCards": "carte {{types}}",
       "nonType": "non {{type}}",
@@ -2894,6 +2909,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Questo punto di ripristino non appartiene alla partita in corso.",
     "aiDecisionVisibility": "Mostra decisioni IA",
     "aiDecisionUnavailable": "La diagnostica delle decisioni IA non è disponibile per questa partita."
   },

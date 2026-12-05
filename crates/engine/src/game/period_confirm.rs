@@ -1284,7 +1284,7 @@ fn step(
     let before = outcomes_admitted().then(|| BeforeStep::of(replay));
     let from = events.len();
     events.extend(
-        apply_for_seat_with_mode(replay, seat, action, PublicFinalizeMode::Immediate)
+        apply_for_seat_with_mode(replay, seat, action, PublicFinalizeMode::RulesOnly)
             .map_err(|error| match error {
                 crate::game::engine::EngineError::LifeChangeUnrepresentable { player } => {
                     OfferRefusal::LifeChangeUnrepresentable { player }
@@ -1799,7 +1799,7 @@ fn decision_paths(prompt: &GameState, limit: usize) -> Option<(PromptKey, Vec<Ke
     for answer in answers {
         let mut next = prompt.clone();
         let action = answer_action(&next, &answer)?;
-        apply_for_seat_with_mode(&mut next, seat, action, PublicFinalizeMode::Immediate).ok()?;
+        apply_for_seat_with_mode(&mut next, seat, action, PublicFinalizeMode::RulesOnly).ok()?;
         let tails = if next.waiting_for.option_point().is_some() {
             decision_paths(&next, limit)?.1
         } else {
@@ -2976,12 +2976,6 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     // self-copying tokens each trigger again, grows past the last repetition every time, so only
     // performing it counts the repetitions a take reaches: it is the counting replay's, as a spend
     // is.
-    let resolutions = |events: &[GameEvent]| {
-        events
-            .iter()
-            .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
-            .count()
-    };
     let sign = match sign {
         Ok(PeriodSign::Unbounded(_))
             if second == CycleEnd::CameRound
@@ -2989,8 +2983,10 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                     != ObjectGrowthVerdict::ResourceRecurrence(Some(
                         RecurrenceCover::GrowthRead,
                     ))
-                && resolutions(&events[second_from..])
-                    > resolutions(&events[first_from..second_from]) =>
+                && super::engine_resolve_batch::stack_resolved_count(&events[second_from..])
+                    > super::engine_resolve_batch::stack_resolved_count(
+                        &events[first_from..second_from],
+                    ) =>
         {
             Ok(PeriodSign::Spend)
         }

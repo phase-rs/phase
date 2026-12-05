@@ -6,6 +6,9 @@ use engine::ai_support::{auto_pass_recommended, legal_actions_full as engine_leg
 use engine::database::legality::{validate_cedh_bracket, CedhBracketError};
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::deck_loading::{DeckPayload, PlayerDeckPayload};
+use engine::game::deck_validation::{
+    supplementary_deck_violations, validate_supplied_horde_seat_supplementary_decks,
+};
 use engine::game::engine::{
     apply_with_rejection,
     resume_restored_stack_automation as resume_engine_restored_stack_automation, start_game,
@@ -472,6 +475,10 @@ pub struct AiSeatSetup {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StartGameError {
     Bracket(CedhBracketError),
+    InvalidSupplementaryDeck {
+        seat_index: u8,
+        reasons: Vec<String>,
+    },
     /// A seat reached the start with no deck — a restored seat whose choice
     /// could not be re-resolved, or an AI seat whose deck failed resolution.
     /// Dealing it an empty library would eliminate that player on their first
@@ -505,6 +512,10 @@ impl From<CedhBracketError> for StartGameError {
 impl std::fmt::Display for StartGameError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            StartGameError::InvalidSupplementaryDeck {
+                seat_index,
+                reasons,
+            } => write!(f, "Seat {seat_index} deck: {}", reasons.join("; ")),
             StartGameError::Bracket(inner) => write!(f, "Cannot start cEDH game: {inner}"),
             StartGameError::SeatDeckMissing { seat_index } => write!(
                 f,
@@ -513,10 +524,22 @@ impl std::fmt::Display for StartGameError {
             StartGameError::HordeSeatsNotAi {
                 horde_seat_count,
                 player_count,
-            } => write!(
-                f,
-                "Horde needs {horde_seat_count} contiguous AI seats and this {player_count}-player table has no such run; the Horde roster cannot take a human seat"
-            ),
+            } => {
+                // Actionable: a full-human room cannot be repaired in place
+                // (seats can only be removed, never added), so the message
+                // names both outs — convert seats or re-host.
+                let seats = if *horde_seat_count == 1 {
+                    "seat"
+                } else {
+                    "seats"
+                };
+                write!(
+                    f,
+                    "Horde needs {horde_seat_count} contiguous AI {seats} and this {player_count}-player table has no such run; \
+                     the Horde roster cannot take a human seat. Switch {horde_seat_count} {seats} to AI, \
+                     or re-host with an extra seat kept as AI",
+                )
+            }
         }
     }
 }
@@ -992,24 +1015,25 @@ impl GameSession {
     /// pairing), and those seats must ALL be AI: the survivors are the
     /// humans. There is deliberately no lowest-AI-seat fallback — anchoring
     /// a partial run would load the challenge library onto a human seat.
-    /// The same rule runs on the P2P path (client-side start); both reject
-    /// the layout instead of reassigning a human seat.
+    /// Delegates to the engine (`FormatConfig::horde_anchor`), the single
+    /// authority the P2P host and the lobby display also resolve through;
+    /// every path rejects the layout instead of reassigning a human seat.
     fn horde_anchor(&self, player_count: u8) -> Option<PlayerId> {
-        let horde_seat_count = self
-            .state
+        self.state
             .format_config
-            .horde_ruleset
-            .as_ref()
-            .map_or(1, |r| r.horde_decks().len()) as u8;
-        (0..player_count)
-            .find(|&s| {
-                (0..horde_seat_count)
-                    .all(|offset| self.ai_seats.contains(&PlayerId(s.saturating_add(offset))))
-            })
-            .map(PlayerId)
+            .horde_anchor(&self.ai_seat_layout(player_count))
     }
 
-    fn rebuild_pregame_state(&mut self, player_count: u8) {
+    /// Seat `i` is AI-piloted iff entry `i` is true — the layout shape the
+    /// engine's Horde seating rule (`FormatConfig::horde_anchor` /
+    /// `horde_seating`) consumes.
+    fn ai_seat_layout(&self, player_count: u8) -> Vec<bool> {
+        (0..player_count)
+            .map(|s| self.ai_seats.contains(&PlayerId(s)))
+            .collect()
+    }
+
+    fn seated_format_config(&self, player_count: u8) -> FormatConfig {
         let mut format_config = self.state.format_config.clone();
         // Horde Magic: the Horde is the self-piloting deck, which is played by an
         // AI seat — not the host (seat 0), who is a survivor. The default
@@ -1031,6 +1055,11 @@ impl GameSession {
                 }
             }
         }
+        format_config
+    }
+
+    fn rebuild_pregame_state(&mut self, player_count: u8) {
+        let format_config = self.seated_format_config(player_count);
         let match_config = self.state.match_config;
         self.state = GameState::new(format_config, player_count, rand::rng().random());
         // CR 732.2a: re-read the immutable match config (incl. the combo-detector
@@ -1368,19 +1397,56 @@ impl GameSession {
         // Towers at [human, AI, human]) is rejected here, before the rebuild
         // — designating it would load the challenge library onto a human
         // seat. Same rule as the P2P path's client-side start.
-        if self.state.format_config.format == GameFormat::Horde
-            && self.horde_anchor(self.player_count).is_none()
+        if let Some(seating) = self
+            .state
+            .format_config
+            .horde_seating(&self.ai_seat_layout(self.player_count))
+            .filter(|seating| seating.anchor.is_none())
         {
-            let horde_seat_count = self
-                .state
-                .format_config
-                .horde_ruleset
-                .as_ref()
-                .map_or(1, |r| r.horde_decks().len()) as u8;
             return Err(StartGameError::HordeSeatsNotAi {
-                horde_seat_count,
+                horde_seat_count: seating.roster_size,
                 player_count: self.player_count,
             });
+        }
+
+        let horde_seats = if self.state.format_config.format == GameFormat::Horde {
+            self.seated_format_config(self.player_count)
+                .horde_designated_seats()
+        } else {
+            Vec::new()
+        };
+        for (seat_index, deck) in self.decks.iter().enumerate() {
+            let Some(deck) = deck else { continue };
+            let reasons = if horde_seats.contains(&PlayerId(seat_index as u8)) {
+                validate_supplied_horde_seat_supplementary_decks(
+                    &deck.attraction_deck,
+                    &deck.contraption_deck,
+                    &deck.sticker_sheets,
+                )
+                .err()
+                .unwrap_or_default()
+            } else {
+                if deck.attraction_deck.is_empty()
+                    && deck.contraption_deck.is_empty()
+                    && deck.sticker_sheets.is_empty()
+                {
+                    continue;
+                }
+                let names = crate::deck_resolve::deck_data_from_payload(db, deck);
+                supplementary_deck_violations(
+                    db,
+                    &self.state.format_config,
+                    &names.attraction_deck,
+                    &names.contraption_deck,
+                    &names.sticker_sheets,
+                )
+            };
+            if !reasons.is_empty() {
+                return Err(StartGameError::InvalidSupplementaryDeck {
+                    seat_index: seat_index as u8,
+                    reasons,
+                });
+            }
         }
 
         let player_deck = self.decks[0].clone().unwrap_or_default();
@@ -8367,6 +8433,179 @@ mod tests {
         assert!(!session.game_started);
     }
 
+    /// The reported 2-human Horde co-op failure: a single-Horde table whose
+    /// seats are ALL human has no AI run for the 1-seat roster, so
+    /// `start_game` rejects it instead of loading the challenge library
+    /// onto a human seat. The multiplayer host flow must therefore reserve
+    /// an AI seat for the Horde — the server never reassigns one.
+    #[test]
+    fn horde_all_human_table_is_rejected_at_start() {
+        let db = Arc::new(CardDatabase::default());
+        let mut mgr = SessionManager::new();
+        let horde = FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset());
+        let (code, _token0) = mgr
+            .create_game_n_players(
+                make_deck(),
+                None,
+                "Host".to_string(),
+                None,
+                2,
+                MatchConfig::default(),
+                Some(horde),
+            )
+            .expect("2-player Horde room creates");
+        let (_token1, _) = join_game(&mut mgr, &code, make_deck(), None).unwrap();
+
+        let mut session = mgr.try_session(&code).unwrap();
+        assert!(session.ai_seats.is_empty());
+        let result = session.start_game(&db);
+        assert!(
+            matches!(
+                result,
+                Err(StartGameError::HordeSeatsNotAi {
+                    horde_seat_count: 1,
+                    player_count: 2,
+                })
+            ),
+            "all-human layout must be rejected, got: {result:?}",
+        );
+        assert!(!session.game_started);
+    }
+
+    /// The repaired layout for the report above: two human survivors plus
+    /// one AI seat starts, anchors the Horde on the AI seat, and loads the
+    /// challenge library there (replacing the placeholder the AI seat
+    /// submitted) while the humans stay the survivor team.
+    #[test]
+    fn horde_two_humans_plus_ai_horde_starts() {
+        use engine::game::decks::cyberman_horde::{
+            CYBERMAN_HORDE_NONTOKEN_CARDS, CYBERMAN_HORDE_TOKENS,
+        };
+
+        let mut names = vec!["Forest".to_string(), "Mountain".to_string()];
+        names.extend(
+            CYBERMAN_HORDE_NONTOKEN_CARDS
+                .iter()
+                .map(|(_, name)| name.to_string()),
+        );
+        let db = db_with_names(&names);
+        let data = name_deck("Forest", 40);
+        let mut mgr = SessionManager::new();
+        let horde = FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset());
+        let (code, _token0) = mgr
+            .create_game_n_players(
+                crate::resolve_deck(&db, &ComboTable::default(), &data).unwrap(),
+                None,
+                "Host".to_string(),
+                None,
+                3,
+                MatchConfig::default(),
+                Some(horde),
+            )
+            .expect("3-player Horde room creates");
+        join_game_with_name(
+            &mut mgr,
+            &code,
+            crate::resolve_deck(&db, &ComboTable::default(), &data).unwrap(),
+            Some(DeckChoice::DeckList(Box::new(data.clone()))),
+            "Guest".to_string(),
+        )
+        .unwrap();
+        // Seat 2 becomes the AI Horde through the seat reducer, the way the
+        // pregame lobby assigns it.
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(2, list_choice("Forest", 40)),
+        );
+
+        let mut session = mgr.try_session(&code).unwrap();
+        session
+            .start_game(&db)
+            .expect("two survivors plus an AI Horde starts");
+        assert!(session.game_started);
+        assert_eq!(
+            session.state.format_config.archenemy_player,
+            Some(PlayerId(2))
+        );
+        let expected_library: usize = CYBERMAN_HORDE_NONTOKEN_CARDS
+            .iter()
+            .map(|(count, _)| *count as usize)
+            .sum::<usize>()
+            + CYBERMAN_HORDE_TOKENS
+                .iter()
+                .map(|(count, _)| *count as usize)
+                .sum::<usize>();
+        let horde_library = session
+            .state
+            .players
+            .iter()
+            .find(|p| p.id == PlayerId(2))
+            .expect("Horde seat exists")
+            .library
+            .len();
+        assert_eq!(
+            horde_library, expected_library,
+            "the Horde seat plays the injected challenge library, not the submitted placeholder"
+        );
+    }
+
+    /// The Horde ceiling is 6 seats: five survivors plus the Horde starts,
+    /// anchoring the roster on the lone AI seat.
+    #[test]
+    fn horde_six_seat_table_starts() {
+        use engine::game::decks::cyberman_horde::CYBERMAN_HORDE_NONTOKEN_CARDS;
+
+        let mut names = vec!["Forest".to_string(), "Mountain".to_string()];
+        names.extend(
+            CYBERMAN_HORDE_NONTOKEN_CARDS
+                .iter()
+                .map(|(_, name)| name.to_string()),
+        );
+        let db = db_with_names(&names);
+        let data = name_deck("Forest", 40);
+        let mut mgr = SessionManager::new();
+        let horde = FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset());
+        let (code, _token0) = mgr
+            .create_game_n_players(
+                crate::resolve_deck(&db, &ComboTable::default(), &data).unwrap(),
+                None,
+                "Host".to_string(),
+                None,
+                6,
+                MatchConfig::default(),
+                Some(horde),
+            )
+            .expect("6-player Horde room creates");
+        for guest in 1..5 {
+            join_game_with_name(
+                &mut mgr,
+                &code,
+                crate::resolve_deck(&db, &ComboTable::default(), &data).unwrap(),
+                Some(DeckChoice::DeckList(Box::new(data.clone()))),
+                format!("Guest{guest}"),
+            )
+            .unwrap();
+        }
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(5, list_choice("Forest", 40)),
+        );
+
+        let mut session = mgr.try_session(&code).unwrap();
+        session
+            .start_game(&db)
+            .expect("five survivors plus an AI Horde starts");
+        assert!(session.game_started);
+        assert_eq!(
+            session.state.format_config.archenemy_player,
+            Some(PlayerId(5))
+        );
+    }
+
     /// R2-#4: the Horde anchor is the lowest seat starting a full-AI run
     /// covering the roster; without one the rebuild clears the default
     /// anchor so the pregame state designates nothing (and `start_game`
@@ -8528,6 +8767,7 @@ mod tests {
             library_owner: dig_player,
             cards: top_three.clone(),
             keep_count: 3,
+            public_keep_count: Some(3),
             up_to: false,
             selectable_cards: top_three.clone(),
             kept_destination: Some(Zone::Library),
@@ -8538,6 +8778,9 @@ mod tests {
             source_id: None,
             enter_tapped: false,
             enters_attacking: false,
+            enter_with_counters: vec![],
+            second_keep: None,
+            prior_kept: vec![],
         };
 
         // Non-canonical permutation [c, a, b] — not an enumerated candidate.
@@ -10681,6 +10924,69 @@ mod tests {
         );
     }
 
+    /// A Horde ruleset admitted at three seats, where two survivors share a pool
+    /// of one and a single survivor would be dealt zero. Dropping the waiting seat
+    /// must be refused up front: the rebuild deals for one survivor and
+    /// `starting_life_seeds` panics on an invalid pool. The room must stay usable
+    /// after the refusal.
+    #[test]
+    fn horde_room_refuses_a_seat_removal_its_ruleset_cannot_deal() {
+        let mut ruleset = engine::types::format::ChallengeDeck::CybermanHorde.default_ruleset();
+        ruleset.combined_base_life = 0;
+        ruleset.per_extra_survivor_life_delta = 1;
+        let format = FormatConfig::horde(ruleset);
+        let mut mgr = SessionManager::new();
+        let (code, _token) = mgr
+            .create_game_n_players(
+                make_deck(),
+                None,
+                "Host".to_string(),
+                None,
+                3,
+                MatchConfig::default(),
+                Some(format),
+            )
+            .expect("two survivors have a pool of 1, so three seats are admitted");
+        let db = lands_db();
+        let resolver = NameListResolver;
+        let ctx = seat_reducer::types::ReducerCtx {
+            platform: Platform::Native,
+            deck_resolver: &resolver,
+        };
+
+        // The Horde is the AI seat; the other two seats are survivors.
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(2, list_choice("Forest", 1)),
+        );
+        let mut seat_state = mgr.try_session(&code).unwrap().seat_state();
+        let seats_before = seat_state.seats.clone();
+        let err = seat_reducer::apply(
+            &mut seat_state,
+            SeatMutation::Remove { seat_index: 1 },
+            &ctx,
+        )
+        .expect_err("a one-survivor pool of 0 is not a dealable roster");
+        assert!(
+            matches!(&err, seat_reducer::types::SeatError::InvalidRoster(reason)
+                if reason.contains("Horde starting totals")),
+            "{err:?}"
+        );
+        assert_eq!(seat_state.seats, seats_before, "no seat was dropped");
+
+        // The refused change never reached the session; the room still takes
+        // a legal change and keeps its three seats.
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(2, list_choice("Mountain", 1)),
+        );
+        assert_eq!(mgr.try_session(&code).unwrap().seat_state().seats.len(), 3);
+    }
+
     #[test]
     fn removing_a_seat_renumbers_deck_and_choice_together() {
         let mut mgr = SessionManager::new();
@@ -11552,6 +11858,169 @@ mod tests {
             choice,
             resolved: crate::resolve_deck(db, &ComboTable::default(), data).unwrap(),
         });
+    }
+
+    #[test]
+    fn horde_start_rejects_each_supplementary_registration_on_the_supplied_seat() {
+        let db = Arc::new(CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap());
+        let mut survivor = name_deck("Plains", 99);
+        survivor.commander.push("Isamaru, Hound of Konda".into());
+        let (mut mgr, code) = hosted_room(&db, &survivor);
+        mgr.try_session(&code).unwrap().state.format_config =
+            FormatConfig::horde(ChallengeDeck::SauronHorde.default_ruleset());
+
+        for registration in [
+            crate::starter_decks::DeckData {
+                attraction_deck: vec!["Clown Extruder".into()],
+                ..Default::default()
+            },
+            crate::starter_decks::DeckData {
+                contraption_deck: vec!["Hard Hat Area".into()],
+                ..Default::default()
+            },
+            crate::starter_decks::DeckData {
+                sticker_sheets: vec!["Playable Delusionary Hydra".into()],
+                ..Default::default()
+            },
+        ] {
+            install_ai_seat(
+                &mut mgr,
+                &code,
+                &db,
+                AiDifficulty::Easy,
+                DeckChoice::DeckList(Box::new(registration.clone())),
+                &registration,
+            );
+            let mut session = mgr.try_session(&code).unwrap();
+            let revision = session.state_revision;
+            assert!(matches!(
+                session.start_game(&db),
+                Err(StartGameError::InvalidSupplementaryDeck { seat_index: 1, reasons })
+                    if reasons[0].starts_with("Horde challenge seats")
+            ));
+            assert_eq!(session.state_revision, revision);
+            assert!(!session.game_started);
+        }
+        let empty = crate::starter_decks::DeckData::default();
+        install_ai_seat(
+            &mut mgr,
+            &code,
+            &db,
+            AiDifficulty::Easy,
+            DeckChoice::DeckList(Box::new(empty.clone())),
+            &empty,
+        );
+        let mut session = mgr.try_session(&code).unwrap();
+        session.decks[0].as_mut().unwrap().sticker_sheets =
+            vec!["Playable Delusionary Hydra".into()];
+        assert!(matches!(
+            session.start_game(&db),
+            Err(StartGameError::InvalidSupplementaryDeck { seat_index: 0, reasons })
+                if reasons[0].contains("at least 10")
+        ));
+        session.decks[0].as_mut().unwrap().sticker_sheets.clear();
+        session.start_game(&db).expect("empty Horde seat starts");
+        assert!(session.game_started);
+        assert!(session.state.seats_with_empty_library().is_empty());
+    }
+
+    #[test]
+    fn supplementary_gate_at_start_uses_the_changed_ai_seats_resolved_counts_and_custom_bans() {
+        let names = [
+            "Balloon Stand",
+            "Bounce Chamber",
+            "Bumper Cars",
+            "Clown Extruder",
+            "Concession Stand",
+            "Costume Shop",
+            "Drop Tower",
+            "Ferris Wheel",
+            "Foam Weapons Kiosk",
+            "Fortune Teller",
+        ];
+        let mut rows = serde_json::Map::new();
+        let forest = make_deck().main_deck[0].card.clone();
+        rows.insert("forest".into(), serde_json::to_value(forest).unwrap());
+        for name in names {
+            let mut card = CardFace {
+                name: name.into(),
+                ..Default::default()
+            };
+            card.card_type.core_types = vec![engine::types::card_type::CoreType::Artifact];
+            card.card_type.subtypes = vec!["Attraction".into()];
+            rows.insert(name.to_lowercase(), serde_json::to_value(card).unwrap());
+        }
+        let db = Arc::new(
+            CardDatabase::from_json_str(&serde_json::Value::Object(rows).to_string()).unwrap(),
+        );
+        let host = name_deck("Forest", 40);
+        let (mut mgr, code) = hosted_room(&db, &host);
+        let mut ai = host.clone();
+        ai.attraction_deck = names.iter().map(|name| name.to_string()).collect();
+        ai.attraction_deck.push(names[0].into());
+        install_ai_seat(
+            &mut mgr,
+            &code,
+            &db,
+            AiDifficulty::Easy,
+            DeckChoice::DeckList(Box::new(ai.clone())),
+            &ai,
+        );
+        let mut rules = engine::types::custom_format::CustomFormatDef::from_lobby_config(
+            "Registered pool".into(),
+            &FormatConfig::standard(),
+        )
+        .unwrap()
+        .rules;
+        rules.legality.banned.push("Clown Extruder".into());
+        let mut session = mgr.try_session(&code).unwrap();
+        session.state.format_config = FormatConfig::for_custom_rules(&rules);
+        let revision = session.state_revision;
+        assert_eq!(
+            session.decks[1].as_ref().unwrap().attraction_deck[0].count,
+            2
+        );
+        let Err(StartGameError::InvalidSupplementaryDeck {
+            seat_index: 1,
+            reasons,
+        }) = session.start_game(&db)
+        else {
+            panic!("AI registration must be refused")
+        };
+        assert!(reasons
+            .iter()
+            .any(|reason| reason.contains("Attraction deck: duplicate card Balloon Stand")));
+        assert!(reasons
+            .iter()
+            .any(|reason| reason.contains("Attraction deck: Clown Extruder is not legal")));
+        assert_eq!(session.state_revision, revision);
+        assert!(!session.game_started);
+        drop(session);
+        ai.attraction_deck.pop();
+        install_ai_seat(
+            &mut mgr,
+            &code,
+            &db,
+            AiDifficulty::Easy,
+            DeckChoice::DeckList(Box::new(ai.clone())),
+            &ai,
+        );
+        let mut session = mgr.try_session(&code).unwrap();
+        let Err(StartGameError::InvalidSupplementaryDeck {
+            seat_index: 1,
+            reasons,
+        }) = session.start_game(&db)
+        else {
+            panic!("the custom ban still applies at a legal count")
+        };
+        assert_eq!(reasons.len(), 1);
+        assert!(reasons[0].contains("Attraction deck: Clown Extruder is not legal"));
+        rules.legality.banned.clear();
+        session.state.format_config = FormatConfig::for_custom_rules(&rules);
+        session
+            .start_game(&db)
+            .expect("legacy admission checks only the supplied registration");
+        assert!(session.game_started);
     }
 
     #[test]

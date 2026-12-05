@@ -18,8 +18,7 @@ use crate::types::ability::{cost_has_component, ManaSpendRestriction};
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ControllerRef,
     CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr, ResolvedAbility,
-    SacrificeCost, SacrificeRequirement, TargetFilter, TriggerDefinition, TriggerDefinitionRef,
-    TypedFilter,
+    SacrificeCost, TargetFilter, TriggerDefinition, TriggerDefinitionRef, TypedFilter,
 };
 use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
@@ -1535,8 +1534,8 @@ pub(crate) fn has_unambiguous_self_sacrifice_component(cost: &Option<AbilityCost
                     leaf,
                     AbilityCost::Sacrifice(SacrificeCost {
                         target: TargetFilter::SelfRef,
-                        requirement: SacrificeRequirement::Count { count: 1 },
-                    })
+                        requirement,
+                    }) if requirement.fixed_count() == Some(1)
                 )
             }) == 1
             // CR 118.3: a permanent that's already tapped can't be tapped to pay
@@ -6437,7 +6436,10 @@ mod tests {
                 cost,
                 AbilityCost::Sacrifice(SacrificeCost {
                     target: TargetFilter::SelfRef,
-                    requirement: SacrificeRequirement::Count { count: 1 },
+                    requirement: SacrificeRequirement::ObjectCount {
+                        bounds: crate::types::ability::CostObjectCount::Exactly { count: 1 }
+                    },
+                    ..
                 })
             )
         };

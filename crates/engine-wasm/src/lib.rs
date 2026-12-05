@@ -28,12 +28,15 @@ use engine::game::preview::{
     preview_action_with_rejection, preview_auto_payment_sources_with_rejection,
 };
 use engine::game::takeback::{
-    RewindTarget, TakebackCapture, TakebackLedger, TakebackOutcome, TakebackResolution,
-    TakebackVote,
+    admit_rewind, RewindRefusal, RewindTarget, TakebackCapture, TakebackLedger, TakebackOutcome,
+    TakebackResolution, TakebackVote,
 };
 // Deep-path import by design: `engine::game::mod` re-exports `deck_validation`'s
 // public surface, but this phase must not edit that file.
-use engine::game::deck_validation::{draft_set_concessions_for, evaluate_deck_format_gate};
+use engine::game::deck_validation::{
+    draft_set_concessions_for, evaluate_deck_format_gate, validate_player_deck_for_format,
+    validate_supplied_horde_seat_supplementary_decks,
+};
 use engine::game::visibility::HandDisclosure;
 use engine::game::CardDbRehydrationFinalization;
 use engine::game::{
@@ -43,10 +46,9 @@ use engine::game::{
     is_card_commander_eligible_for_format as engine_is_card_commander_eligible_for_format,
     is_commander_eligible, load_and_hydrate_decks, max_deck_copies,
     rehydrate_game_from_card_db_with_finalization, resolve_deck_list,
-    signature_spell_selection_policy, start_game, start_game_with_starting_player,
-    validate_name_deck_for_format_full, BracketEstimate, BracketEstimateRequest,
-    CommanderDeckComposition, CommanderInferenceRow, DeckCompatibilityRequest, DeckList,
-    PlayerDeckList, ReplayPlayer,
+    signature_spell_selection_policy, start_game, start_game_with_starting_player, BracketEstimate,
+    BracketEstimateRequest, CommanderDeckComposition, CommanderInferenceRow,
+    DeckCompatibilityRequest, DeckList, PlayerDeckList, ReplayPlayer,
 };
 use engine::types::actions::{DebugAction, DebugCardCreationKind};
 use engine::types::card_printing::{
@@ -829,6 +831,8 @@ thread_local! {
     /// rewinding a single client's view would desync from the authoritative
     /// game on the wire. See `restore_game_state`.
     static MULTIPLAYER_MODE: Cell<bool> = const { Cell::new(false) };
+    /// Runtime identity for local checkpoints, independent of interaction IDs.
+    static LOCAL_INSTALLATION: Cell<Option<u128>> = const { Cell::new(None) };
     /// Per-thread cache of the last-built `AiSession`, keyed by deck-composition
     /// fingerprint. The WASM bridge cannot hold the session on the stack across
     /// JS round-trips (unlike native `run_ai_actions`), so it caches here and
@@ -883,10 +887,25 @@ struct HostedTakeback {
     ai_seats: Vec<PlayerId>,
 }
 
-/// Install `state` as this engine's game, or clear it. The only production
-/// writer of `GAME_STATE`, so every install starts with no takeback history,
-/// no vote and no concession record.
+#[derive(Clone, Copy)]
+enum LocalInstall {
+    Replace,
+    Rewind,
+}
+
 fn install_game_state(state: Option<GameState>) {
+    install_game_state_with_intent(state, LocalInstall::Replace);
+}
+
+/// Install the engine state, or clear it. All replacements start a new
+/// checkpoint installation; a guarded rewind stays within its installation.
+fn install_game_state_with_intent(state: Option<GameState>, intent: LocalInstall) {
+    match intent {
+        LocalInstall::Replace => {
+            LOCAL_INSTALLATION.with(|slot| slot.set(state.as_ref().map(|_| rand::rng().random())));
+        }
+        LocalInstall::Rewind => {}
+    }
     TAKEBACK.with(|cell| {
         cell.set(state.as_ref().map(|state| HostedTakeback {
             ledger: TakebackLedger::new(state.game_number),
@@ -1468,8 +1487,18 @@ pub fn get_card_face_data(name: &str) -> JsValue {
         let Some(db) = db.as_ref() else {
             return JsValue::NULL;
         };
+        #[derive(Serialize)]
+        struct FaceData<'a> {
+            #[serde(flatten)]
+            face: &'a engine::types::CardFace,
+            round_trip_name: String,
+        }
+
         match db.get_face_by_name(name) {
-            Some(face) => to_js(face),
+            Some(face) => to_js(&FaceData {
+                face,
+                round_trip_name: engine::game::deck_loading::round_trip_name(db, face),
+            }),
             None => JsValue::NULL,
         }
     })
@@ -1814,6 +1843,26 @@ pub fn sideboard_policy_for_format(format_config: JsValue) -> Result<JsValue, Js
     let format_config: FormatConfig = serde_wasm_bindgen::from_value(format_config)
         .map_err(|e| JsValue::from_str(&format!("Invalid FormatConfig: {e}")))?;
     Ok(to_js(&format_config.sideboard_policy))
+}
+
+/// Horde Magic pregame seating for a lobby: the roster size, its survivor
+/// floor, the seats a hosted lobby reserves as AI, and — given the current
+/// layout (`is_ai[i]` is true iff seat `i` is AI-piloted) — the seats the
+/// start path would designate as the Horde. `null` for non-Horde formats.
+///
+/// Stateless: the lobby asks before any game exists. The engine is the
+/// single authority for the Horde seating rule; the frontend only renders
+/// what this reports.
+#[wasm_bindgen(js_name = hordeSeatingForFormat)]
+pub fn horde_seating_for_format(
+    format_config: JsValue,
+    is_ai: JsValue,
+) -> Result<JsValue, JsValue> {
+    let format_config: FormatConfig = serde_wasm_bindgen::from_value(format_config)
+        .map_err(|e| JsValue::from_str(&format!("Invalid FormatConfig: {e}")))?;
+    let is_ai: Vec<bool> = serde_wasm_bindgen::from_value(is_ai)
+        .map_err(|e| JsValue::from_str(&format!("Invalid AI-seat layout: {e}")))?;
+    Ok(to_js(&format_config.horde_seating(&is_ai)))
 }
 
 /// Return the authoritative list of user-selectable formats as a typed array.
@@ -2603,31 +2652,27 @@ fn validate_deck_list_seats(
     match_type: Option<MatchType>,
     player_count: usize,
 ) -> Option<Vec<String>> {
-    // Horde seats run the engine-supplied challenge library, never a
-    // player-built deck: the local path submits an empty seat for them, which
-    // must not face the survivor deck-shape check (an empty submission is
-    // only exempt for non-`PlayerBuilt` supplies, and Horde is `PlayerBuilt`
-    // for its survivors). Skip the designated Horde seats; every survivor
-    // seat is still validated. Empty for non-Horde formats — a no-op there.
+    // Horde seats receive the engine-supplied challenge library and only
+    // check submitted supplementary decks. Survivors use the regular format gate.
     let horde_seats = format_config.horde_designated_seats();
     for (seat_idx, (seat, deck)) in labelled_seats(deck_list).enumerate() {
-        if horde_seats.contains(&PlayerId(seat_idx as u8)) {
-            continue;
-        }
-        if let Err(reasons) = validate_name_deck_for_format_full(
-            db,
-            &deck.main_deck,
-            &deck.sideboard,
-            &deck.commander,
-            &deck.companion,
-            &deck.planar_deck,
-            &deck.scheme_deck,
-            &deck.signature_spell,
-            &deck_list.draft_set_codes,
-            format_config,
-            match_type,
-            player_count,
-        ) {
+        let validation = if horde_seats.contains(&PlayerId(seat_idx as u8)) {
+            validate_supplied_horde_seat_supplementary_decks(
+                &deck.attraction_deck,
+                &deck.contraption_deck,
+                &deck.sticker_sheets,
+            )
+        } else {
+            validate_player_deck_for_format(
+                db,
+                deck.clone(),
+                &deck_list.draft_set_codes,
+                format_config,
+                match_type,
+                player_count,
+            )
+        };
+        if let Err(reasons) = validation {
             return Some(
                 reasons
                     .into_iter()
@@ -4661,15 +4706,122 @@ pub fn list_token_presets_js() -> JsValue {
 /// Used by the engine worker to transfer state to AI workers for root parallelism.
 #[wasm_bindgen]
 pub fn export_game_state_json() -> Result<String, JsValue> {
-    with_state_mut(|state| {
-        // Capture the live ChaCha20 stream position so `restore_game_state` can
-        // fast-forward to it (issue #5466); `rng` is `#[serde(skip)]`. The
-        // randomness logic lives in the engine (`GameState::capture_rng_word_pos`),
-        // keeping this WASM boundary a thin serialization step.
-        state.capture_rng_word_pos();
-        serde_json::to_string(&TrustedGameStateEnvelope::capture(state.clone()))
-            .map_err(|e| JsValue::from_str(&format!("Failed to serialize GameState: {e}")))
+    with_state_mut(serialize_trusted_game_state)?.map_err(|error| JsValue::from_str(&error))
+}
+
+fn serialize_trusted_game_state(state: &mut GameState) -> Result<String, String> {
+    state.capture_rng_word_pos();
+    serde_json::to_string(&TrustedGameStateEnvelope::capture(state.clone()))
+        .map_err(|error| format!("Failed to serialize GameState: {error}"))
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalGamePosition {
+    installation: String,
+    position: String,
+    scope: Option<String>,
+    resumable: bool,
+    game_number: u8,
+    turn_number: u32,
+}
+
+fn describe_local_game(state: &GameState) -> Result<LocalGamePosition, String> {
+    let installation = LOCAL_INSTALLATION
+        .with(Cell::get)
+        .ok_or_else(|| NOT_INITIALIZED_ERR.to_string())?;
+    let installation = format!("{installation:032x}");
+    let boundary = state.local_checkpoint_boundary();
+    Ok(LocalGamePosition {
+        position: format!("{installation}:{}", state.state_revision),
+        scope: boundary
+            .playable
+            .then(|| format!("{installation}:{}", boundary.game_number)),
+        installation,
+        resumable: boundary.resumable,
+        game_number: boundary.game_number,
+        turn_number: boundary.turn_number,
+    })
+}
+
+fn local_game_position_inner() -> Result<Option<LocalGamePosition>, String> {
+    if is_multiplayer_mode() {
+        return Ok(None);
+    }
+    with_installed_state(describe_local_game)?.map(Some)
+}
+
+/// Runtime checkpoint context for the browser-local adapter only.
+#[wasm_bindgen]
+pub fn local_game_position() -> Result<JsValue, JsValue> {
+    Ok(to_js(
+        &local_game_position_inner().map_err(|error| JsValue::from_str(&error))?,
+    ))
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum LocalCheckpointCapture {
+    Captured {
+        context: LocalGamePosition,
+        json: String,
+    },
+    Stale,
+}
+
+fn capture_local_checkpoint_inner(
+    expected_position: Option<&str>,
+) -> Result<LocalCheckpointCapture, String> {
+    if is_multiplayer_mode() {
+        return Err("Local checkpoint capture is unavailable in a hosted game".into());
+    }
+    with_installed_state_mut(|state| {
+        let context = describe_local_game(state)?;
+        if expected_position.is_some_and(|expected| context.position != expected) {
+            return Ok(LocalCheckpointCapture::Stale);
+        }
+        Ok(LocalCheckpointCapture::Captured {
+            context,
+            json: serialize_trusted_game_state(state)?,
+        })
     })?
+}
+
+/// Capture trusted bytes and the position they describe in one engine call.
+#[wasm_bindgen]
+pub fn capture_local_checkpoint(expected_position: Option<String>) -> Result<JsValue, JsValue> {
+    Ok(to_js(
+        &capture_local_checkpoint_inner(expected_position.as_deref())
+            .map_err(|error| JsValue::from_str(&error))?,
+    ))
+}
+
+fn eligible_local_checkpoints_inner(checkpoints: &[String]) -> Result<Vec<usize>, String> {
+    let Some(context) = local_game_position_inner()? else {
+        return Ok(Vec::new());
+    };
+    if context.scope.is_none() {
+        return Ok(Vec::new());
+    }
+    Ok(checkpoints
+        .iter()
+        .enumerate()
+        .filter_map(|(index, json)| {
+            let prepared = prepare_restored_game_state(json).ok()?;
+            let boundary = prepared.state.local_checkpoint_boundary();
+            (boundary.playable && boundary.game_number == context.game_number).then_some(index)
+        })
+        .collect())
+}
+
+/// Classify stored checkpoints from the resumed game's own persistence key.
+#[wasm_bindgen]
+pub fn eligible_local_checkpoints(checkpoints: JsValue) -> Result<JsValue, JsValue> {
+    let checkpoints: Vec<String> = serde_wasm_bindgen::from_value(checkpoints)?;
+    Ok(to_js(
+        &eligible_local_checkpoints_inner(&checkpoints)
+            .map_err(|error| JsValue::from_str(&error))?,
+    ))
 }
 
 fn rehydrate_restored_state_from_card_db(state: &mut GameState) -> Result<(), String> {
@@ -4857,6 +5009,14 @@ fn restore_local_game_state(
     json_str: &str,
     validate: impl FnOnce(&GameState) -> Result<(), String>,
 ) -> Result<(), String> {
+    restore_local_game_state_with_intent(json_str, LocalInstall::Replace, validate)
+}
+
+fn restore_local_game_state_with_intent(
+    json_str: &str,
+    intent: LocalInstall,
+    validate: impl FnOnce(&GameState) -> Result<(), String>,
+) -> Result<(), String> {
     if MULTIPLAYER_MODE.with(|cell| cell.get()) {
         return Err("restore_game_state refused: undo is disabled in multiplayer sessions".into());
     }
@@ -4879,7 +5039,7 @@ fn restore_local_game_state(
         state.state_revision = replaced_revision;
         engine::game::public_state::bump_state_revision(&mut state);
     }
-    install_game_state(Some(state));
+    install_game_state_with_intent(Some(state), intent);
     // Restoring (undo, or resuming a save from a fresh worker that never saw
     // `initialize_game`) invalidates any in-progress recording — the restored
     // state's history no longer matches the recorded action sequence.
@@ -4887,6 +5047,62 @@ fn restore_local_game_state(
     invalidate_ai_proposals();
     clear_llm_memories();
     Ok(())
+}
+
+/// What an undo did to the installed game. A refusal is an answer, not an
+/// error: the client keeps the work it has in flight.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "status")]
+enum UndoOutcome {
+    /// The checkpoint replaced the installed game, as [`restore_game_state`] does.
+    Restored,
+    /// The installed game has ended and was left as it is, its replay recording included.
+    GameEnded,
+}
+
+/// Undo: put a checkpoint back over the installed game, unless that game has
+/// ended. Admission is the engine's `admit_rewind`, the rule
+/// `TakebackLedger::request` shares. It reads the game this call would
+/// replace, in the same call, so an action that ends the game cannot land
+/// between the check and the restore, whatever board the client is still
+/// presenting.
+///
+/// Import, recovery and the debug panel's deliberate import use
+/// [`restore_game_state`], which admits any game.
+#[wasm_bindgen]
+pub fn undo_to_checkpoint(json_str: &str, expected_scope: &str) -> Result<JsValue, JsValue> {
+    undo_to_checkpoint_inner(json_str, expected_scope)
+        .map(|outcome| to_js(&outcome))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+const STALE_GAME_CHECKPOINT: &str =
+    "undo_to_checkpoint refused: checkpoint is outside the active game";
+
+fn undo_to_checkpoint_inner(json_str: &str, expected_scope: &str) -> Result<UndoOutcome, String> {
+    if is_multiplayer_mode() {
+        return Err("restore_game_state refused: undo is disabled in multiplayer sessions".into());
+    }
+    match with_installed_state(admit_rewind) {
+        Ok(Ok(())) => {}
+        Ok(Err(RewindRefusal::GameEnded)) => return Ok(UndoOutcome::GameEnded),
+        Err(_) => return Err(STALE_GAME_CHECKPOINT.into()),
+    }
+    let Some(context) = local_game_position_inner().ok().flatten() else {
+        return Err(STALE_GAME_CHECKPOINT.into());
+    };
+    if context.scope.as_deref() != Some(expected_scope) {
+        return Err(STALE_GAME_CHECKPOINT.into());
+    }
+    restore_local_game_state_with_intent(json_str, LocalInstall::Rewind, |checkpoint| {
+        let boundary = checkpoint.local_checkpoint_boundary();
+        if boundary.playable && boundary.game_number == context.game_number {
+            Ok(())
+        } else {
+            Err(STALE_GAME_CHECKPOINT.into())
+        }
+    })?;
+    Ok(UndoOutcome::Restored)
 }
 
 /// Explicitly drive any persisted stack automation after a successful restore.
@@ -5225,6 +5441,122 @@ mod restored_card_db_requirements_tests {
                 decoded_revision
             );
         }
+        clear_game_state();
+    }
+
+    /// Records a replay for `state` and installs it, as `initialize_game` does.
+    fn install_recorded_game(state: GameState) {
+        let header = ReplayHeader {
+            format_config: state.format_config.clone(),
+            match_config: state.match_config,
+            player_count: state.players.len() as u8,
+            first_player: Some(state.active_player.0),
+            seed: state.rng_seed,
+            deck_data: None,
+        };
+        REPLAY_LOG.with(|cell| cell.set(Some(ReplayLog::new(header))));
+        install_game_state(Some(state));
+    }
+
+    #[test]
+    fn undo_leaves_an_ended_game_and_its_replay_alone() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut ended = GameState::new_two_player(17);
+        ended.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(0)),
+        };
+        ended.state_revision = 41;
+        install_recorded_game(ended);
+
+        assert_eq!(
+            undo_to_checkpoint_inner("malformed checkpoint", "ended scope"),
+            Ok(UndoOutcome::GameEnded)
+        );
+        assert_eq!(
+            with_state(|state| (state.waiting_for.clone(), state.state_revision)).unwrap(),
+            (
+                WaitingFor::GameOver {
+                    winner: Some(PlayerId(0))
+                },
+                41
+            )
+        );
+        assert!(has_replay_recording(), "the ended game's replay survives");
+        clear_game_state();
+        REPLAY_LOG.with(|cell| cell.set(None));
+    }
+
+    #[test]
+    fn undo_restores_the_checkpoint_of_a_game_in_progress() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.turn_number = 3;
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+        let mut live = GameState::new_two_player(17);
+        live.turn_number = 4;
+        live.state_revision = 41;
+        install_recorded_game(live);
+
+        let scope = local_game_position_inner().unwrap().unwrap().scope.unwrap();
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        assert_eq!(
+            with_state(|state| (state.turn_number, state.state_revision)).unwrap(),
+            (3, 42)
+        );
+        assert!(
+            !has_replay_recording(),
+            "the rewound game's replay no longer matches it"
+        );
+        clear_game_state();
+    }
+
+    #[test]
+    fn undo_refuses_an_empty_and_replaced_installation_scope_before_decoding() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        let mut state = GameState::new_two_player(17);
+        state.state_revision = 41;
+        install_recorded_game(state.clone());
+        let old_scope = local_game_position_inner().unwrap().unwrap().scope.unwrap();
+        install_recorded_game(state);
+        let before = local_game_position_inner().unwrap().unwrap();
+        assert_ne!(before.scope.as_deref(), Some(old_scope.as_str()));
+        for scope in ["", old_scope.as_str()] {
+            assert_eq!(
+                undo_to_checkpoint_inner("malformed checkpoint", scope),
+                Err(STALE_GAME_CHECKPOINT.to_string())
+            );
+        }
+        let after = local_game_position_inner().unwrap().unwrap();
+        assert_eq!(before.position, after.position);
+        assert!(has_replay_recording());
+        clear_game_state();
+    }
+
+    #[test]
+    fn undo_refuses_when_no_game_is_installed() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.turn_number = 3;
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, "missing scope"),
+            Err(STALE_GAME_CHECKPOINT.to_string())
+        );
+        assert_eq!(
+            local_game_position_inner().err().as_deref(),
+            Some(NOT_INITIALIZED_ERR)
+        );
         clear_game_state();
     }
 
@@ -6288,6 +6620,189 @@ mod restored_card_db_requirements_tests {
             ),
             "game 1 is over and P0 chooses next: {waiting_for:?}"
         );
+    }
+
+    fn trusted_checkpoint_json() -> String {
+        with_installed_state(|state| {
+            serde_json::to_string(&TrustedGameStateEnvelope::capture(state.clone())).unwrap()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn rejected_local_action_reports_a_changed_position_after_entry_repair() {
+        use std::io::Read;
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(
+            &include_bytes!(
+                "../../engine/tests/integration/fixtures/mycoloth_devour_wedge_turn20.json.gz"
+            )[..],
+        )
+        .read_to_string(&mut json)
+        .expect("the committed capture inflates");
+        let mut envelope: serde_json::Value = serde_json::from_str(&json).unwrap();
+        engine::types::game_state::record_captured_onsets(&mut envelope);
+        let mut snapshot = envelope["gameState"].take();
+        let object = snapshot.as_object_mut().unwrap();
+        let frames = object.remove("resolution_stack").unwrap();
+        object.insert("resolution_frames".into(), frames);
+        object.insert("resolution_state_version".into(), 2.into());
+        let wedged =
+            serde_json::from_value::<engine::types::resolution::ResolutionStateWire>(snapshot)
+                .unwrap()
+                .into_game_state();
+        assert!(!wedged.resolution_stack.is_empty());
+
+        // Deliberately bypass the public restore finalizer, which repairs this
+        // historical capture before a browser action could see the old wedge.
+        install_recorded_game(wedged);
+        let before = local_game_position_inner().unwrap().unwrap();
+        assert!(matches!(
+            submit_action_inner(PlayerId(0), GameAction::PassPriority),
+            Ok(SubmittedAction::Rejected { .. }),
+        ));
+        let after = local_game_position_inner().unwrap().unwrap();
+        assert_eq!(before.installation, after.installation);
+        assert_ne!(before.position, after.position);
+        assert!(with_installed_state(|state| state.resolution_stack.is_empty()).unwrap());
+        assert!(matches!(
+            capture_local_checkpoint_inner(Some(&before.position)).unwrap(),
+            LocalCheckpointCapture::Stale
+        ));
+
+        clear_game_state();
+        let mut healthy = GameState::new_two_player(0);
+        healthy.priority_player = PlayerId(1);
+        healthy.waiting_for = WaitingFor::Priority {
+            player: PlayerId(1),
+        };
+        install_recorded_game(healthy);
+        let before = local_game_position_inner().unwrap().unwrap();
+        assert!(matches!(
+            submit_action_inner(PlayerId(0), GameAction::PassPriority),
+            Ok(SubmittedAction::Rejected { .. }),
+        ));
+        let after = local_game_position_inner().unwrap().unwrap();
+        assert_eq!(before.position, after.position);
+        clear_game_state();
+    }
+
+    #[test]
+    fn checkpoint_restore_requires_the_active_playable_game() {
+        let mut log = start_a_best_of_three(Some(0));
+        let game_one = trusted_checkpoint_json();
+        let before = local_game_position_inner().unwrap().unwrap();
+        let game_one_scope = before.scope.clone().unwrap();
+        undo_to_checkpoint_inner(&game_one, &game_one_scope)
+            .expect("a game-one checkpoint is still live");
+        let rewound = local_game_position_inner().unwrap().unwrap();
+        assert_eq!(rewound.scope, before.scope);
+        assert_eq!(rewound.installation, before.installation);
+        assert_ne!(rewound.position, before.position);
+        assert!(matches!(
+            capture_local_checkpoint_inner(Some(&before.position)).unwrap(),
+            LocalCheckpointCapture::Stale
+        ));
+        assert!(matches!(
+            capture_local_checkpoint_inner(Some(&rewound.position)).unwrap(),
+            LocalCheckpointCapture::Captured { context, .. } if context.position == rewound.position
+        ));
+
+        submit_logged(
+            &mut log,
+            PlayerId(0),
+            GameAction::Concede {
+                player_id: PlayerId(0),
+            },
+        );
+        let between = trusted_checkpoint_json();
+        assert_eq!(with_installed_state(|state| state.game_number).unwrap(), 2);
+        for checkpoint in [&game_one, &between] {
+            assert_eq!(
+                undo_to_checkpoint_inner(checkpoint, &game_one_scope),
+                Err(STALE_GAME_CHECKPOINT.into())
+            );
+            assert_eq!(trusted_checkpoint_json(), between);
+        }
+
+        keep_both_decks(&mut log);
+        submit_logged(
+            &mut log,
+            PlayerId(0),
+            GameAction::ChoosePlayDraw { play_first: true },
+        );
+        let game_two = trusted_checkpoint_json();
+        let game_two_context = local_game_position_inner().unwrap().unwrap();
+        let game_two_scope = game_two_context.scope.clone().unwrap();
+        assert_eq!(game_two_context.installation, before.installation);
+        assert_ne!(game_two_scope, game_one_scope);
+        assert_eq!(
+            undo_to_checkpoint_inner(&game_one, &game_one_scope),
+            Err(STALE_GAME_CHECKPOINT.into())
+        );
+        assert_eq!(trusted_checkpoint_json(), game_two);
+
+        // A legacy raw checkpoint with no match-phase field defaults to
+        // InGame. The saved sideboard prompt still bars its restoration.
+        let mut legacy =
+            serde_json::from_str::<serde_json::Value>(&between).unwrap()["state"].clone();
+        legacy.as_object_mut().unwrap().remove("match_phase");
+        assert_eq!(
+            undo_to_checkpoint_inner(&legacy.to_string(), &game_two_scope),
+            Err(STALE_GAME_CHECKPOINT.into())
+        );
+        let mut terminal = legacy;
+        terminal["waiting_for"] = serde_json::json!({
+            "type": "GameOver",
+            "data": { "winner": 1 },
+        });
+        assert_eq!(
+            undo_to_checkpoint_inner(&terminal.to_string(), &game_two_scope),
+            Err(STALE_GAME_CHECKPOINT.into())
+        );
+        let game_two_raw =
+            serde_json::from_str::<serde_json::Value>(&game_two).unwrap()["state"].to_string();
+        assert_eq!(
+            eligible_local_checkpoints_inner(&[
+                game_one.clone(),
+                game_two.clone(),
+                game_two_raw,
+                terminal.to_string(),
+                "invalid".to_string(),
+            ])
+            .unwrap(),
+            vec![1, 2]
+        );
+        undo_to_checkpoint_inner(&game_two, &game_two_scope)
+            .expect("a game-two checkpoint is still live");
+        assert_eq!(
+            with_installed_state(|state| state.match_score.p1_wins).unwrap(),
+            1
+        );
+
+        restore_game_state_inner(&game_two).expect("ordinary restore installs another lineage");
+        let replacement = local_game_position_inner().unwrap().unwrap();
+        assert_ne!(replacement.installation, game_two_context.installation);
+        assert_eq!(replacement.game_number, game_two_context.game_number);
+        assert_eq!(
+            undo_to_checkpoint_inner(&game_two, &game_two_scope),
+            Err(STALE_GAME_CHECKPOINT.into())
+        );
+        MULTIPLAYER_MODE.with(|mode| mode.set(true));
+        assert!(local_game_position_inner().unwrap().is_none());
+        assert!(capture_local_checkpoint_inner(None).is_err());
+        MULTIPLAYER_MODE.with(|mode| mode.set(false));
+
+        clear_game_state();
+        assert_eq!(
+            undo_to_checkpoint_inner(&game_two, &game_two_scope),
+            Err(STALE_GAME_CHECKPOINT.into())
+        );
+        restore_game_state_inner(&game_one).expect("the explicit saved-game restore still loads");
+        assert_eq!(with_installed_state(|state| state.game_number).unwrap(), 1);
     }
 
     /// Whether any of `entries` carries `text`.
@@ -13874,6 +14389,7 @@ mod engine_claim_guard_tests {
 mod deck_list_seat_validation_tests {
     use super::*;
     use engine::database::CardDatabase;
+    use engine::game::deck_loading::momir_fixed_deck_names;
     use engine::types::card::CardFace;
     use engine::types::card_type::{CardType, CoreType, Supertype};
     use engine::types::custom_format::CustomFormatId;
@@ -14017,6 +14533,23 @@ mod deck_list_seat_validation_tests {
         );
     }
 
+    #[test]
+    fn supplementary_gate_labels_the_registered_seat() {
+        let db = test_db();
+        let mut seats = three_seat_list(&["CMM"]);
+        seats.player.sticker_sheets = vec!["Notorious Sliver War".into()];
+        seats.ai_decks[0].sticker_sheets = vec!["Playable Delusionary Hydra".into(); 3];
+        let rules = FormatConfig::commander_draft();
+        assert_eq!(validate_deck_list_seats(&db, &seats, &rules, None, 4), None);
+        seats.ai_decks[0].sticker_sheets[1] = "Unknown sheet".into();
+        assert_eq!(
+            validate_deck_list_seats(&db, &seats, &rules, None, 4),
+            Some(vec![
+                "AI player 2 deck: Sticker sheets: unknown sheet Unknown sheet".into()
+            ])
+        );
+    }
+
     fn plains_seat(n: usize) -> PlayerDeckList {
         PlayerDeckList {
             main_deck: n_plains(n),
@@ -14126,6 +14659,58 @@ mod deck_list_seat_validation_tests {
     }
 
     #[test]
+    fn horde_initializer_rejects_each_supplementary_registration_on_the_supplied_seat() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap();
+        let previous = CARD_DB.with(|cell| cell.replace(Some(Arc::new(db))));
+        clear_game_state();
+        let mut format = FormatConfig::horde(ChallengeDeck::SauronHorde.default_ruleset());
+        format.archenemy_player = Some(PlayerId(1));
+        let survivor = PlayerDeckList {
+            main_deck: n_plains(99),
+            commander: vec!["Isamaru, Hound of Konda".into()],
+            ..Default::default()
+        };
+        let initialize = |opponent| {
+            initialize_game_inner(
+                Some(Ok(two_seat_list(survivor.clone(), opponent))),
+                42,
+                Some(Ok(serde_json::to_value(&format).unwrap())),
+                MatchConfig::default(),
+                2,
+                Some(0),
+                None,
+                InitSessionKind::Local,
+            )
+        };
+        for opponent in [
+            PlayerDeckList {
+                attraction_deck: vec!["Clown Extruder".into()],
+                ..Default::default()
+            },
+            PlayerDeckList {
+                contraption_deck: vec!["Hard Hat Area".into()],
+                ..Default::default()
+            },
+            PlayerDeckList {
+                sticker_sheets: vec!["Playable Delusionary Hydra".into()],
+                ..Default::default()
+            },
+        ] {
+            let error = initialize(opponent).expect_err("supplied Horde seat rejects registration");
+            let reason = error["reasons"][0].as_str().unwrap();
+            assert!(
+                reason.starts_with("AI opponent deck: Horde challenge seats"),
+                "{error}"
+            );
+            assert!(!game_state_present());
+        }
+        initialize(PlayerDeckList::default()).expect("empty Horde seat gets its supplied library");
+        assert!(with_installed_state(|state| state.seats_with_empty_library().is_empty()).unwrap());
+        clear_game_state();
+        CARD_DB.with(|cell| *cell.borrow_mut() = previous);
+    }
+
+    #[test]
     fn momir_admits_empty_seats_and_validates_a_submitted_deck() {
         let db = test_db();
         let momir = FormatConfig::momir();
@@ -14146,6 +14731,52 @@ mod deck_list_seat_validation_tests {
             refused[0].starts_with("Player deck: Momir's Madness"),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn fixed_deck_initializers_reject_supplementary_submissions_and_start_empty_seats() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap();
+        let previous = CARD_DB.with(|cell| cell.replace(Some(Arc::new(db))));
+        for (format, main_deck) in [
+            (FormatConfig::dandan(), n_plains(80)),
+            (FormatConfig::momir(), momir_fixed_deck_names()),
+        ] {
+            clear_game_state();
+            let initialize = |player| {
+                initialize_game_inner(
+                    Some(Ok(two_seat_list(player, PlayerDeckList::default()))),
+                    42,
+                    Some(Ok(serde_json::to_value(&format).unwrap())),
+                    MatchConfig::default(),
+                    2,
+                    Some(0),
+                    None,
+                    InitSessionKind::Local,
+                )
+            };
+            initialize(PlayerDeckList::default())
+                .expect("empty seats start with their supplied library");
+            assert!(
+                with_installed_state(|state| state.seats_with_empty_library().is_empty()).unwrap()
+            );
+            clear_game_state();
+            let error = initialize(PlayerDeckList {
+                main_deck,
+                attraction_deck: vec!["Clown Extruder".into()],
+                contraption_deck: vec!["Hard Hat Area".into()],
+                sticker_sheets: vec!["Playable Delusionary Hydra".into()],
+                ..Default::default()
+            })
+            .expect_err("supplementary submissions are rejected before game installation");
+            assert!(error["reasons"].as_array().unwrap().iter().any(|reason| {
+                reason.as_str().is_some_and(|text| {
+                    text.starts_with("Player deck:")
+                        && text.contains("does not use Attraction decks, Contraption decks, or sticker sheets")
+                })
+            }), "{error}");
+            assert!(!game_state_present());
+        }
+        CARD_DB.with(|cell| *cell.borrow_mut() = previous);
     }
 
     #[test]

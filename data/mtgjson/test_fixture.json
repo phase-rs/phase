@@ -4,6 +4,147 @@
         "version": "5.3.0"
     },
     "data": {
+        "Colfenor's Urn": [
+            {
+                "colorIdentity": [],
+                "colors": [],
+                "convertedManaCost": 3.0,
+                "edhrecRank": 6940,
+                "edhrecSaltiness": 0.25,
+                "firstPrinting": "LRW",
+                "foreignData": [
+                    {
+                        "language": "Chinese Simplified",
+                        "name": "柯芬诺的瓮",
+                        "skuIds": {
+                            "foil": "680f767b-8f88-5ee2-a42c-24e802677de8",
+                            "nonfoil": "3779b51c-e0f3-5f72-b2b7-a3a13177bfa8"
+                        },
+                        "text": "每当一个力量大于或等于4的生物从场上置入你的坟墓场时，你可以将它移出对战。\n在回合结束时，如果三张或更多牌已经被柯芬诺的瓮移出对战，则牺牲之。 若你如此作，则将这些牌在其拥有者的操控下移回场上。",
+                        "type": "神器"
+                    },
+                    {
+                        "language": "French",
+                        "name": "Urne de Colfénor",
+                        "skuIds": {
+                            "foil": "d39439f7-d1df-5be8-bb13-33a6ab6644b9",
+                            "nonfoil": "fdde95da-8951-5cb1-a11b-60a3270d80d6"
+                        },
+                        "text": "À chaque fois qu'une créature d'endurance supérieure ou égale à 4 est mise dans votre cimetière depuis le jeu, vous pouvez la retirer de la partie.\nÀ la fin du tour, si au moins trois cartes ont été retirées de la partie par l'Urne de Colfénor, sacrifiez-la. Si vous faites ainsi, renvoyez ces cartes en jeu sous le contrôle de leur propriétaire.",
+                        "type": "Artefact"
+                    },
+                    {
+                        "language": "German",
+                        "name": "Colfenors Urne",
+                        "skuIds": {
+                            "foil": "7c74db15-1717-5a6f-b7d2-f0e2da744674",
+                            "nonfoil": "159f9ecb-559d-55a3-b7ac-20fb95ca78e6"
+                        },
+                        "text": "Immer wenn eine Kreatur mit Widerstandskraft 4 oder mehr aus dem Spiel auf deinen Friedhof gelegt wird, kannst du sie ganz aus dem Spiel entfernen.\nOpfere Colfenors Urne am Ende des Zuges, falls drei oder mehr Karten mit ihr ganz aus dem Spiel entfernt wurden. Falls du dies tust, bringe diese Karten unter der Kontrolle ihrer Besitzer ins Spiel zurück.",
+                        "type": "Artefakt"
+                    },
+                    {
+                        "language": "Italian",
+                        "name": "Urna di Colfenor",
+                        "skuIds": {
+                            "foil": "462f8f33-4cb3-58d8-bd9f-6be9b7d0876c",
+                            "nonfoil": "95fbc7f7-ceff-583e-891e-81fb41cb850e"
+                        },
+                        "text": "Ogniqualvolta una creatura con costituzione pari o superiore a 4 viene messa nel tuo cimitero dal gioco, puoi rimuoverla dal gioco.\nAlla fine del turno, se tre o più carte sono state rimosse dal gioco con l'Urna di Colfenor, sacrificala. Se lo fai, rimetti in gioco quelle carte sotto il controllo dei loro proprietari.",
+                        "type": "Artefatto"
+                    },
+                    {
+                        "language": "Japanese",
+                        "name": "コルフェノールの骨壷",
+                        "skuIds": {
+                            "foil": "2afcee24-05b7-5918-b2d7-c5b6aeeb2333",
+                            "nonfoil": "a26046c9-6abc-5892-a7fb-955afcd9f566"
+                        },
+                        "text": "いずれかのタフネスが４以上のクリーチャーが場からあなたの墓地に置かれるたび、あなたはそれをゲームから取り除いてもよい。\nターン終了時に、コルフェノールの骨壷により３枚以上のカードがゲームから取り除かれている場合、コルフェノールの骨壷を生け贄に捧げる。 そうした場合、それらのカードをオーナーのコントロール下で場に戻す。",
+                        "type": "アーティファクト"
+                    },
+                    {
+                        "language": "Portuguese (Brazil)",
+                        "name": "Urna de Colfenor",
+                        "skuIds": {
+                            "foil": "77ab1925-185b-5526-b689-f88431e88003",
+                            "nonfoil": "01eb2bf8-5925-5e7a-82ca-219554d4935d"
+                        },
+                        "text": "Toda vez que uma criatura com resistência maior ou igual a 4 é colocada no seu cemitério vinda do jogo, você pode removê-la do jogo.\nNo final do turno, se três ou mais cards tiverem sido removidos do jogo com Urna de Colfenor, sacrifique-o. Se fizer isso, devolva esses cards ao jogo sob o controle de seus donos.",
+                        "type": "Artefato"
+                    },
+                    {
+                        "language": "Russian",
+                        "name": "Погребальная Урна Колфенора",
+                        "skuIds": {
+                            "foil": "aaf75175-02a5-5050-b054-a1e8cd91db4e",
+                            "nonfoil": "bd9c2f7e-4960-5574-9c28-fa34f4171476"
+                        },
+                        "text": "Каждый раз, когда существо с выносливостью 4 или более попадает из игры на ваше кладбище, вы можете удалить его из игры.\nВ конце хода, если три или более карт были удалены из игры через способность Погребальной Урны Колфенора, пожертвуйте ее. Если вы это делаете, верните те карты в игру под контролем их владельца.",
+                        "type": "Артефакт"
+                    },
+                    {
+                        "language": "Spanish",
+                        "name": "Urna de Cólfenor",
+                        "skuIds": {
+                            "foil": "e0b477b9-9c15-564b-8f11-4a04b817ae2f",
+                            "nonfoil": "b5e0a628-66c6-5e2c-8b92-4f37996cf295"
+                        },
+                        "text": "Siempre que una criatura con resistencia de 4 o más vaya a un cementerio desde el juego, puedes removerla del juego.\nAl final del turno, si fueron removidas del juego tres o más cartas con la Urna de Cólfenor, sacrifícala. Si lo haces, regresa esas cartas al juego bajo el control de sus propietarios.",
+                        "type": "Artefacto"
+                    }
+                ],
+                "identifiers": {
+                    "scryfallOracleId": "920c4df3-9517-44cd-8304-28b1ef69d60e"
+                },
+                "layout": "normal",
+                "legalities": {
+                    "commander": "Legal",
+                    "duel": "Legal",
+                    "legacy": "Legal",
+                    "modern": "Legal",
+                    "oathbreaker": "Legal",
+                    "penny": "Legal",
+                    "predh": "Legal",
+                    "vintage": "Legal"
+                },
+                "manaCost": "{3}",
+                "manaValue": 3.0,
+                "name": "Colfenor's Urn",
+                "printings": [
+                    "LRW",
+                    "TDC"
+                ],
+                "purchaseUrls": {
+                    "cardKingdom": "https://mtgjson.com/links/7c1d4e1177e08747",
+                    "cardKingdomFoil": "https://mtgjson.com/links/5f4dbdc02768ff78",
+                    "cardmarket": "https://mtgjson.com/links/09c7e3d3f47e13f2",
+                    "cardmarketFoil": "https://mtgjson.com/links/6f03e29a25878167",
+                    "tcgplayer": "https://mtgjson.com/links/e3fe97334bbb65a9"
+                },
+                "rulings": [
+                    {
+                        "date": "2007-10-01",
+                        "text": "The first ability triggers when a token creature with toughness 4 or greater is put into your graveyard. However, that token will cease to exist before Colfenor’s Plans can exile it."
+                    },
+                    {
+                        "date": "2007-10-01",
+                        "text": "The second ability checks how many creatures have been exiled with Colfenor’s Urn over the course of the entire game."
+                    },
+                    {
+                        "date": "2007-10-01",
+                        "text": "The second ability forces you to sacrifice Colfenor’s Urn. If the ability triggers and the Urn isn’t sacrificed (because it left the battlefield or changed controllers, for example), the exiled cards won’t be returned to the battlefield."
+                    }
+                ],
+                "subtypes": [],
+                "supertypes": [],
+                "text": "Whenever a creature with toughness 4 or greater is put into your graveyard from the battlefield, you may exile it.\nAt the beginning of the end step, if three or more cards have been exiled with this artifact, sacrifice it. If you do, return those cards to the battlefield under their owner's control.",
+                "type": "Artifact",
+                "types": [
+                    "Artifact"
+                ]
+            }
+        ],
         "Lightning Bolt": [
             {
                 "name": "Lightning Bolt",
@@ -11284,6 +11425,685 @@
                 "type": "Sorcery",
                 "types": [
                     "Sorcery"
+                ]
+            }
+        ],
+        "Prowl, Stoic Strategist // Prowl, Pursuit Vehicle": [
+            {
+                "colorIdentity": [
+                    "W"
+                ],
+                "colors": [
+                    "W"
+                ],
+                "faceName": "Prowl, Stoic Strategist",
+                "identifiers": {
+                    "scryfallOracleId": "8dfd9baf-c3cc-4d2f-a0b0-b323b6480562"
+                },
+                "keywords": [
+                    "Convert",
+                    "Living metal",
+                    "More Than Meets the Eye"
+                ],
+                "layout": "transform",
+                "manaCost": "{3}{W}",
+                "manaValue": 4.0,
+                "name": "Prowl, Stoic Strategist // Prowl, Pursuit Vehicle",
+                "power": "3",
+                "side": "a",
+                "subtypes": [
+                    "Robot"
+                ],
+                "supertypes": [
+                    "Legendary"
+                ],
+                "text": "More Than Meets the Eye {2}{W} (You may cast this card converted for {2}{W}.)\nWhenever Prowl attacks, exile up to one other target tapped creature or Vehicle. For as long as that card remains exiled, its owner may play it.\nWhenever a player plays a card exiled with Prowl, you draw a card and convert Prowl.",
+                "toughness": "3",
+                "type": "Legendary Artifact Creature — Robot",
+                "types": [
+                    "Artifact",
+                    "Creature"
+                ]
+            },
+            {
+                "colorIdentity": [
+                    "W"
+                ],
+                "colors": [
+                    "W"
+                ],
+                "faceName": "Prowl, Pursuit Vehicle",
+                "identifiers": {
+                    "scryfallOracleId": "8dfd9baf-c3cc-4d2f-a0b0-b323b6480562"
+                },
+                "keywords": [
+                    "Convert",
+                    "Living metal",
+                    "More Than Meets the Eye"
+                ],
+                "layout": "transform",
+                "manaValue": 4.0,
+                "name": "Prowl, Stoic Strategist // Prowl, Pursuit Vehicle",
+                "power": "2",
+                "side": "b",
+                "subtypes": [
+                    "Vehicle"
+                ],
+                "supertypes": [
+                    "Legendary"
+                ],
+                "text": "Living metal (During your turn, this Vehicle is also a creature.)\nWhenever another creature or Vehicle you control enters, put a +1/+1 counter on Prowl. If this is the second time this ability has resolved this turn, convert Prowl.",
+                "toughness": "3",
+                "type": "Legendary Artifact — Vehicle",
+                "types": [
+                    "Artifact"
+                ]
+            }
+        ],
+        "Voltaic Visionary // Volt-Charged Berserker": [
+            {
+                "colorIdentity": [
+                    "R"
+                ],
+                "colors": [
+                    "R"
+                ],
+                "faceName": "Voltaic Visionary",
+                "identifiers": {
+                    "scryfallOracleId": "8ffe9e3f-fd9f-4d8b-9467-4cd301e3c8b4"
+                },
+                "keywords": [
+                    "Transform"
+                ],
+                "layout": "transform",
+                "manaCost": "{1}{R}",
+                "manaValue": 2.0,
+                "name": "Voltaic Visionary // Volt-Charged Berserker",
+                "power": "3",
+                "side": "a",
+                "subtypes": [
+                    "Human",
+                    "Wizard"
+                ],
+                "supertypes": [],
+                "text": "{T}: This creature deals 2 damage to you. Exile the top card of your library. You may play that card this turn. Activate only as a sorcery.\nWhen you play a card exiled with this creature, transform this creature.",
+                "toughness": "1",
+                "type": "Creature — Human Wizard",
+                "types": [
+                    "Creature"
+                ]
+            },
+            {
+                "colorIdentity": [
+                    "R"
+                ],
+                "colors": [
+                    "R"
+                ],
+                "faceName": "Volt-Charged Berserker",
+                "identifiers": {
+                    "scryfallOracleId": "8ffe9e3f-fd9f-4d8b-9467-4cd301e3c8b4"
+                },
+                "keywords": [
+                    "Transform"
+                ],
+                "layout": "transform",
+                "manaValue": 2.0,
+                "name": "Voltaic Visionary // Volt-Charged Berserker",
+                "power": "4",
+                "side": "b",
+                "subtypes": [
+                    "Human",
+                    "Berserker"
+                ],
+                "supertypes": [],
+                "text": "This creature can't block.",
+                "toughness": "3",
+                "type": "Creature — Human Berserker",
+                "types": [
+                    "Creature"
+                ]
+            }
+        ],
+        "Dawnhand Dissident": [
+            {
+                "colorIdentity": [
+                    "B"
+                ],
+                "colors": [
+                    "B"
+                ],
+                "convertedManaCost": 1.0,
+                "edhrecRank": 6531,
+                "edhrecSaltiness": 0.1,
+                "firstPrinting": "ECL",
+                "foreignData": [
+                    {
+                        "language": "French",
+                        "name": "Dissident solarianeur",
+                        "skuIds": {
+                            "foil": "9e666839-6d02-5aa6-bc52-c76e838ae259",
+                            "nonfoil": "145dd53f-1da3-5b0a-a79e-b55fa644d791"
+                        },
+                        "text": "{T}, gangrène 1 : Surveillez 1.\n{T}, gangrène 2 : Exilez une carte ciblée depuis un cimetière.\nPendant votre tour, vous pouvez lancer des sorts de créature parmi les cartes que vous possédez exilées par cette créature en retirant trois marqueurs parmi les créatures que vous contrôlez en plus de payer leurs autres coûts."
+                    },
+                    {
+                        "language": "German",
+                        "name": "Morgenheiler-Dissident",
+                        "skuIds": {
+                            "foil": "28f3554e-849c-51bf-a203-6c4348780860",
+                            "nonfoil": "ed25f43a-e31e-511a-b7ee-6fbebdf80fb0"
+                        },
+                        "text": "{T}, Fäulnis 1: Überwachen 1.\n{T}, Fäulnis 2: Schicke eine Karte deiner Wahl aus einem Friedhof ins Exil.\nWährend deines Zuges kannst du von den Karten, die du besitzt und die von dieser Kreatur ins Exil geschickt wurden, Kreaturenzauber wirken, indem du zusätzlich zu ihren anderen Kosten von den Kreaturen, die du kontrollierst, drei Marken entfernst."
+                    },
+                    {
+                        "language": "Italian",
+                        "name": "Dissidente della Mano dell'Aurora",
+                        "skuIds": {
+                            "foil": "21e35008-8a13-5528-b22b-09571d653845",
+                            "nonfoil": "fc12ad3f-428c-5d3c-9331-69cdf4ee8283"
+                        },
+                        "text": "{T}, Piaga 1: Sorveglia 1.\n{T}, Piaga 2: Esilia una carta bersaglio da un cimitero.\nDurante il tuo turno, puoi lanciare magie creatura scelte tra le carte che possiedi esiliate con questa creatura, rimuovendo tre segnalini tra le creature che controlli oltre a pagare gli altri loro costi."
+                    },
+                    {
+                        "language": "Japanese",
+                        "name": "アケノテブクロ使いの造反者",
+                        "skuIds": {
+                            "foil": "c049f694-22c7-5db6-ad2c-b3d46d8b79d9",
+                            "nonfoil": "edbbc4e8-3159-5210-90c1-849d307ee587"
+                        },
+                        "text": "{T}, 枯朽１を行う：諜報１を行う。\n{T}, 枯朽２を行う：墓地にあるカード１枚を対象とする。それを追放する。\nあなたのターンの間、このクリーチャーによって追放されていてあなたがオーナーであるカードの中からクリーチャー・呪文１つを、他のコストの支払いに加えて、あなたがコントロールしているクリーチャーの上からカウンター合計３個を取り除くことで唱えてもよい。"
+                    },
+                    {
+                        "language": "Spanish",
+                        "name": "Disidente manoáurea",
+                        "skuIds": {
+                            "foil": "0447323c-860f-5f88-a482-cb61004093fb",
+                            "nonfoil": "492be83a-db17-5784-852a-ccb3fc7f820a"
+                        },
+                        "text": "{T}, perjudicar 1: Escruta 1.\n{T}, perjudicar 2: Exilia la carta objetivo de un cementerio.\nDurante tu turno, puedes lanzar hechizos de criatura de entre las cartas de las cuales eres propietario exiliadas con esta criatura removiendo tres contadores de entre las criaturas que controlas además de pagar sus otros costes."
+                    }
+                ],
+                "identifiers": {
+                    "scryfallOracleId": "2cabf7a4-17af-45c7-b314-a84f5dc0d070"
+                },
+                "keywords": [
+                    "Blight",
+                    "Surveil"
+                ],
+                "layout": "normal",
+                "legalities": {
+                    "alchemy": "Legal",
+                    "brawl": "Legal",
+                    "commander": "Legal",
+                    "competitivebrawl": "Legal",
+                    "duel": "Legal",
+                    "future": "Legal",
+                    "gladiator": "Legal",
+                    "historic": "Legal",
+                    "legacy": "Legal",
+                    "modern": "Legal",
+                    "oathbreaker": "Legal",
+                    "penny": "Legal",
+                    "pioneer": "Legal",
+                    "standard": "Legal",
+                    "standardbrawl": "Legal",
+                    "timeless": "Legal",
+                    "vintage": "Legal"
+                },
+                "manaCost": "{B}",
+                "manaValue": 1.0,
+                "name": "Dawnhand Dissident",
+                "power": "1",
+                "printings": [
+                    "ECL",
+                    "PECL"
+                ],
+                "purchaseUrls": {
+                    "cardKingdom": "https://mtgjson.com/links/c548a4aee62c17e8",
+                    "cardKingdomFoil": "https://mtgjson.com/links/8c19ebae7a9d1c3b",
+                    "cardmarket": "https://mtgjson.com/links/5cb1591e4ac8f11d",
+                    "cardmarketFoil": "https://mtgjson.com/links/453b635f0d76c0ba",
+                    "tcgplayer": "https://mtgjson.com/links/c9063d1027641307"
+                },
+                "rulings": [
+                    {
+                        "date": "2025-11-17",
+                        "text": "All of the -1/-1 counters must be put on a single creature. You can't choose to split them up between multiple creatures."
+                    },
+                    {
+                        "date": "2025-11-17",
+                        "text": "Dawnhand Dissident must be under your control in order for you to start casting a creature spell using its last ability, but it doesn't need to stay under your control throughout that process or be under your control as the spell resolves. If, for example, you sacrifice Dawnhand Dissident to pay an additional cost of the spell or it's destroyed in response, the spell will still resolve normally."
+                    },
+                    {
+                        "date": "2025-11-17",
+                        "text": "If a creature has +1/+1 counters and -1/-1 counters on it, state-based actions remove the same number of each so that it has only one kind of those counters on it. For example, if a creature has three +1/+1 counters on it and two -1/-1 counters are put on it, state-based actions will remove two of each of those kinds of counters, leaving the creature with just one +1/+1 counter."
+                    },
+                    {
+                        "date": "2025-11-17",
+                        "text": "If a creature that has +1/+1 counters on it receives enough -1/-1 counters to cause it to be destroyed by lethal damage or put into its owner's graveyard for having 0 or less toughness, effects that refer to the counters on that creature when it died will see all of those +1/+1 and -1/-1 counters."
+                    },
+                    {
+                        "date": "2025-11-17",
+                        "text": "If you can't place -1/-1 counters on any creatures you control (probably because you control no creatures), you can't choose to blight."
+                    },
+                    {
+                        "date": "2025-11-17",
+                        "text": "Once you've announced that you're casting a spell or activating an ability, players can't take actions until you've finished doing so. Notably, opponents can't try to destroy or otherwise remove your creatures to stop you from blighting as part of paying the cost of that spell or ability."
+                    },
+                    {
+                        "date": "2025-11-17",
+                        "text": "The creature you choose to put -1/-1 counters on doesn't have to have enough toughness to survive the process. For example, if you blight 2, you can choose to put the counters on a 1/1 creature you control."
+                    },
+                    {
+                        "date": "2025-11-17",
+                        "text": "You must still pay all costs and follow any timing restrictions and permissions for creature spells you cast from exile this way. Normally, you'll be able to cast them only during your main phase while the stack is empty."
+                    }
+                ],
+                "subtypes": [
+                    "Elf",
+                    "Warlock"
+                ],
+                "supertypes": [],
+                "text": "{T}, Blight 1: Surveil 1.\n{T}, Blight 2: Exile target card from a graveyard.\nDuring your turn, you may cast creature spells from among cards you own exiled with this creature by removing three counters from among creatures you control in addition to paying their other costs.",
+                "toughness": "2",
+                "type": "Creature — Elf Warlock",
+                "types": [
+                    "Creature"
+                ]
+            }
+        ],
+        "Momentary Blink": [
+            {
+                "colorIdentity": [
+                    "U",
+                    "W"
+                ],
+                "colors": [
+                    "W"
+                ],
+                "convertedManaCost": 2.0,
+                "edhrecRank": 2789,
+                "edhrecSaltiness": 0.09,
+                "firstPrinting": "TSP",
+                "foreignData": [
+                    {
+                        "language": "Chinese Simplified",
+                        "name": "瞬时闪动",
+                        "skuIds": {
+                            "nonfoil": "1b4167f0-1e25-535e-9910-6f5aa344e467"
+                        },
+                        "text": "放逐目标由你操控的生物，然后将它在其拥有者的操控下移回战场。\n返照{3}{U}（你可以从你的坟墓场施放此牌，并支付其返照费用，然后将它放逐。）",
+                        "type": "瞬间"
+                    },
+                    {
+                        "language": "Chinese Traditional",
+                        "name": "瞬時閃動",
+                        "skuIds": {
+                            "nonfoil": "83ee6605-c4b1-5a9c-b29b-d271cba4aa67"
+                        },
+                        "text": "放逐目標由你操控的生物，然後將它在其擁有者的操控下移回戰場。\n返照{3}{U}（你可以從你的墳墓場施放此牌，並支付其返照費用。然後將它放逐。）",
+                        "type": "瞬間"
+                    },
+                    {
+                        "language": "French",
+                        "name": "Scintillement momentané",
+                        "skuIds": {
+                            "nonfoil": "a5db905a-dd6f-52da-bfbc-cce96b9a5141"
+                        },
+                        "text": "Exilez une créature ciblée que vous contrôlez, puis renvoyez-la sur le champ de bataille sous le contrôle de son propriétaire.\nFlashback {3}{U} (Vous pouvez lancer cette carte depuis votre cimetière pour son coût de flashback. Exilez-la ensuite.)",
+                        "type": "Éphémère"
+                    },
+                    {
+                        "language": "German",
+                        "name": "Kurzzeitiges Flimmern",
+                        "skuIds": {
+                            "nonfoil": "4c935e06-fd90-57d8-a768-2ae52a59b911"
+                        },
+                        "text": "Schicke eine Kreatur deiner Wahl, die du kontrollierst, ins Exil und bringe sie dann unter der Kontrolle ihres Besitzers ins Spiel zurück.\nRückblende {3}{U} (Du kannst diese Karte aus deinem Friedhof für ihre Rückblendekosten wirken. Schicke sie danach ins Exil.)",
+                        "type": "Spontanzauber"
+                    },
+                    {
+                        "language": "Italian",
+                        "name": "Intermittenza Momentanea",
+                        "skuIds": {
+                            "nonfoil": "fdb57740-c7cb-54ec-94ca-e2b3d2f4f734"
+                        },
+                        "text": "Esilia una creatura bersaglio che controlli, poi rimettila sul campo di battaglia sotto il controllo del suo proprietario.\nFlashback {3}{U} (Puoi lanciare questa carta dal tuo cimitero pagando il suo costo di flashback. Poi esiliala.)",
+                        "type": "Istantaneo"
+                    },
+                    {
+                        "language": "Japanese",
+                        "name": "一瞬の瞬き",
+                        "skuIds": {
+                            "nonfoil": "2991fbb9-8287-5328-818d-bad98193dcf8"
+                        },
+                        "text": "あなたがコントロールしているクリーチャー１体を対象とする。それを追放する。その後、それをオーナーのコントロール下で戦場に戻す。\nフラッシュバック{3}{U}（あなたはあなたの墓地から、このカードをこれのフラッシュバック・コストで唱えてもよい。その後、これを追放する。）",
+                        "type": "インスタント"
+                    },
+                    {
+                        "language": "Portuguese (Brazil)",
+                        "name": "Piscadela Momentânea",
+                        "skuIds": {
+                            "nonfoil": "e477cf3c-6aee-562b-b517-e86f31079118"
+                        },
+                        "text": "Exile a criatura alvo que você controla, depois, devolva-a ao campo de batalha sob o controle de seu dono.\nRecapitular {3}{U} (Você pode conjurar este card de seu cemitério pagando seu custo de recapitular. Depois, exile-o.)",
+                        "type": "Mágica Instantânea"
+                    },
+                    {
+                        "language": "Russian",
+                        "name": "Молниеносное Мигание",
+                        "skuIds": {
+                            "nonfoil": "2d1062af-549d-53e7-865e-acd24d3acd87"
+                        },
+                        "text": "Изгоните целевое существо под вашим контролем, затем верните его на поле битвы под контролем его владельца.\nВоспоминание {3}{U} (Вы можете разыграть эту карту из вашего кладбища за ее стоимость Воспоминания. Затем изгоните ее.)",
+                        "type": "Мгновенное заклинание"
+                    },
+                    {
+                        "language": "Spanish",
+                        "name": "Pestañeo momentáneo",
+                        "skuIds": {
+                            "nonfoil": "50fb808b-17b9-57f0-8a62-40569de2d5ce"
+                        },
+                        "text": "Exilia la criatura objetivo que controlas, luego regrésala al campo de batalla bajo el control de su propietario.\nRetrospectiva {3}{U}. (Puedes lanzar esta carta desde tu cementerio pagando su coste de retrospectiva. Luego exíliala.)",
+                        "type": "Instantáneo"
+                    }
+                ],
+                "identifiers": {
+                    "scryfallOracleId": "a3ec6b5d-08ec-4ae0-b1db-c4b87a1849c7"
+                },
+                "keywords": [
+                    "Flashback"
+                ],
+                "layout": "normal",
+                "legalities": {
+                    "brawl": "Legal",
+                    "commander": "Legal",
+                    "competitivebrawl": "Legal",
+                    "duel": "Legal",
+                    "gladiator": "Legal",
+                    "historic": "Legal",
+                    "legacy": "Legal",
+                    "modern": "Legal",
+                    "oathbreaker": "Legal",
+                    "pauper": "Legal",
+                    "paupercommander": "Legal",
+                    "penny": "Legal",
+                    "predh": "Legal",
+                    "timeless": "Legal",
+                    "vintage": "Legal"
+                },
+                "manaCost": "{1}{W}",
+                "manaValue": 2.0,
+                "name": "Momentary Blink",
+                "printings": [
+                    "2X2",
+                    "DDQ",
+                    "DMR",
+                    "HA3",
+                    "KHC",
+                    "MM3",
+                    "PLST",
+                    "PRM",
+                    "SLD",
+                    "TD0",
+                    "TSP",
+                    "TSR"
+                ],
+                "purchaseUrls": {
+                    "cardKingdom": "https://mtgjson.com/links/c2c850013834b2ae",
+                    "cardmarket": "https://mtgjson.com/links/29c7bff304f38334",
+                    "tcgplayer": "https://mtgjson.com/links/42b38abeb379ae3d"
+                },
+                "rulings": [
+                    {
+                        "date": "2021-03-19",
+                        "text": "\"Flashback [cost]\" means \"You may cast this card from your graveyard by paying [cost] rather than paying its mana cost\" and \"If the flashback cost was paid, exile this card instead of putting it anywhere else any time it would leave the stack.\""
+                    },
+                    {
+                        "date": "2021-03-19",
+                        "text": "A spell cast using flashback will always be exiled afterward, whether it resolves, is countered, or leaves the stack in some other way."
+                    },
+                    {
+                        "date": "2021-03-19",
+                        "text": "If a card with flashback is put into your graveyard during your turn, you can cast it if it's legal to do so before any other player can take any actions."
+                    },
+                    {
+                        "date": "2021-03-19",
+                        "text": "To determine the total cost of a spell, start with the mana cost or alternative cost (such as a flashback cost) you're paying, add any cost increases, then apply any cost reductions. The mana value of the spell is determined only by its mana cost, no matter what the total cost to cast the spell was."
+                    },
+                    {
+                        "date": "2021-03-19",
+                        "text": "You can cast a spell using flashback even if it was somehow put into your graveyard without having been cast."
+                    },
+                    {
+                        "date": "2021-03-19",
+                        "text": "You must still follow any timing restrictions and permissions, including those based on the card's type. For instance, you can cast a sorcery using flashback only when you could normally cast a sorcery."
+                    },
+                    {
+                        "date": "2022-12-08",
+                        "text": "If a token is exiled this way, it will cease to exist and won't return to the battlefield."
+                    },
+                    {
+                        "date": "2022-12-08",
+                        "text": "When the card returns to the battlefield, it will be a new object with no connection to the card that was exiled. Auras attached to the exiled creature will be put into their owners' graveyards. Any Equipment will become unattached and remain on the battlefield. Any counters on the exiled creature will cease to exist."
+                    }
+                ],
+                "subtypes": [],
+                "supertypes": [],
+                "text": "Exile target creature you control, then return it to the battlefield under its owner's control.\nFlashback {3}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)",
+                "type": "Instant",
+                "types": [
+                    "Instant"
+                ]
+            }
+        ],
+        "Rona, Disciple of Gix": [
+            {
+                "colorIdentity": [
+                    "B",
+                    "U"
+                ],
+                "colors": [
+                    "B",
+                    "U"
+                ],
+                "convertedManaCost": 3.0,
+                "edhrecRank": 24564,
+                "edhrecSaltiness": 0.0,
+                "firstPrinting": "DOM",
+                "foreignData": [
+                    {
+                        "language": "Chinese Simplified",
+                        "name": "基克斯信徒罗娜",
+                        "skuIds": {
+                            "foil": "49af8d09-9ca3-5d5d-9519-dd383da72e3b",
+                            "nonfoil": "5f28bbf5-fe6e-518c-ac91-b51edbeaeb5a"
+                        },
+                        "text": "当基克斯信徒罗娜进战场时，你可以将目标史迹牌从你的坟墓场放逐。（神器、传奇和传纪是史迹。）\n你可以施放以罗娜放逐的非地牌。\n{4}，{T}：放逐你的牌库顶牌。",
+                        "type": "传奇生物 ～人类／神器师"
+                    },
+                    {
+                        "language": "Chinese Traditional",
+                        "name": "基克斯信徒羅娜",
+                        "skuIds": {
+                            "foil": "c3a5cb9e-5918-544c-ad72-88005c9e81f2",
+                            "nonfoil": "62c3e265-6f63-5a05-8ab8-4f1ffd6a5582"
+                        },
+                        "text": "當基克斯信徒羅娜進戰場時，你可以將目標史跡牌從你的墳墓場放逐。（神器、傳奇和傳紀是史跡。）\n你可以施放以羅娜放逐的非地牌。\n{4}，{T}：放逐你的牌庫頂牌。",
+                        "type": "傳奇生物 ～人類／神器師"
+                    },
+                    {
+                        "language": "French",
+                        "name": "Rona, disciple de Gix",
+                        "skuIds": {
+                            "foil": "00a24685-d79a-5ad0-964a-031dc917d8fd",
+                            "nonfoil": "f0316272-9bdb-5918-ba4c-4605c7b3f064"
+                        },
+                        "text": "Quand Rona, disciple de Gix arrive sur le champ de bataille, vous pouvez exiler une carte historique ciblée depuis votre cimetière. (Les artefacts, les légendaires et les sagas sont historiques.)\nVous pouvez lancer des cartes non-terrain exilées par Rona.\n{4}, {T} : Exilez la carte du dessus de votre bibliothèque.",
+                        "type": "Créature légendaire : humain et artificier"
+                    },
+                    {
+                        "language": "German",
+                        "name": "Rona, Schülerin des Gix",
+                        "skuIds": {
+                            "foil": "0dc522f3-439c-5193-a921-aed18a40fe6b",
+                            "nonfoil": "a95a5bdd-b6ea-5845-b571-50abf6a6ef62"
+                        },
+                        "text": "Wenn Rona, Schülerin des Gix, ins Spiel kommt, kannst du eine historische Karte deiner Wahl aus deinem Friedhof ins Exil schicken. (Legenden, Artefakte und Sagen sind historisch.)\nDu kannst Karten wirken, die keine Länder sind und die mit Rona ins Exil geschickt wurden.\n{4}, {T}: Schicke die oberste Karte deiner Bibliothek ins Exil.",
+                        "type": "Legendäre Kreatur — Mensch, Handwerker"
+                    },
+                    {
+                        "language": "Italian",
+                        "name": "Rona, Discepola di Gix",
+                        "skuIds": {
+                            "foil": "7dbb35c6-dedd-562d-9303-4fab687f889a",
+                            "nonfoil": "d433eb1f-2255-5718-bc28-4e0c5b09ef52"
+                        },
+                        "text": "Quando Rona, Discepola di Gix entra nel campo di battaglia, puoi esiliare una carta storica bersaglio dal tuo cimitero. (Artefatti, carte leggendarie e Saghe sono carte storiche.)\nPuoi lanciare le carte non terra esiliate con Rona.\n{4}, {T}: Esilia la prima carta del tuo grimorio.",
+                        "type": "Creatura Leggendaria — Artefice Umano"
+                    },
+                    {
+                        "language": "Japanese",
+                        "name": "ギックスの信奉者、ローナ",
+                        "skuIds": {
+                            "foil": "2d93023a-1e1f-5024-af03-e65dce1e4ad0",
+                            "nonfoil": "34ff0937-806e-5df9-ae39-00499d8b378b"
+                        },
+                        "text": "ギックスの信奉者、ローナが戦場に出たとき、あなたはあなたの墓地から歴史的なカード１枚を対象とし、それを追放してもよい。（歴史的とは、アーティファクトと伝説と英雄譚のことである。）\nあなたはギックスの信奉者、ローナにより追放された土地でないカードを唱えてもよい。\n{4}, {T}：あなたのライブラリーの一番上のカードを追放する。",
+                        "type": "伝説のクリーチャー — 人間・工匠"
+                    },
+                    {
+                        "language": "Korean",
+                        "name": "긱스의 제자, 로나",
+                        "skuIds": {
+                            "foil": "126302e7-97da-5037-b157-db6af01a5668",
+                            "nonfoil": "3b5045bf-0025-51be-896c-fb453378771c"
+                        },
+                        "text": "긱스의 제자, 로나가 전장에 들어올 때, 당신의 무덤에 있는 역사적 카드를 목표로 정한다. 당신은 그 카드를 추방할 수 있다. (마법물체와 전설적, 서사시가 역사적이다.)\n당신은 로나로 추방한 대지가 아닌 카드를 발동할 수 있다.\n{4}, {T}: 당신의 서고 맨 위 카드를 추방한다.",
+                        "type": "전설적 생물 — 인간 기능공"
+                    },
+                    {
+                        "language": "Portuguese (Brazil)",
+                        "name": "Rona, Discípula de Gix",
+                        "skuIds": {
+                            "foil": "9d278689-f98a-5810-a8e4-2a118848e554",
+                            "nonfoil": "b8bb2679-1725-5792-a290-8a10f045759a"
+                        },
+                        "text": "Quando Rona, Discípula de Gix, entra no campo de batalha, você pode exilar o card histórico alvo de seu cemitério. (Os artefatos, os cards lendários e as Sagas são cards históricos.)\nVocê pode conjurar cards que não sejam de terreno exilados com Rona.\n{4}, {T}: Exile o card do topo de seu grimório.",
+                        "type": "Criatura Lendária — Humano Artesão"
+                    },
+                    {
+                        "language": "Russian",
+                        "name": "Рона, Ученица Гикса",
+                        "skuIds": {
+                            "foil": "0619b78c-2434-5bd6-9aa4-0a5d987a730b",
+                            "nonfoil": "0b72f974-cc17-502b-a5ee-deefc24f797d"
+                        },
+                        "text": "Когда Рона, Ученица Гикса выходит на поле битвы, вы можете изгнать из вашего кладбища целевую историческую карту. (Артефакты, легендарные карты и Саги являются историческими.)\nВы можете разыгрывать не являющиеся землями карты, изгнанные Роной.\n{4}, {T}: изгоните верхнюю карту вашей библиотеки.",
+                        "type": "Легендарное Существо — Человек Механик"
+                    },
+                    {
+                        "language": "Spanish",
+                        "name": "Rona, discípula de Gix",
+                        "skuIds": {
+                            "foil": "0457294f-516d-5d73-b608-e9a95ff1cc58",
+                            "nonfoil": "6e3f3995-b659-51c2-9b5c-b90d268e33cf"
+                        },
+                        "text": "Cuando Rona, discípula de Gix entre al campo de batalla, puedes exiliar la carta histórica objetivo de tu cementerio. (Los artefactos, las Sagas y las cartas legendarias son cartas históricas.)\nPuedes lanzar las cartas que no sean tierra exiliadas con Rona.\n{4}, {T}: Exilia la primera carta de tu biblioteca.",
+                        "type": "Criatura legendaria — Artífice humano"
+                    }
+                ],
+                "identifiers": {
+                    "scryfallOracleId": "409305b3-5373-4376-8096-c04a73184cef"
+                },
+                "layout": "normal",
+                "leadershipSkills": {
+                    "brawl": false,
+                    "commander": true,
+                    "oathbreaker": false,
+                    "pauper_commander": true,
+                    "predh": false
+                },
+                "legalities": {
+                    "brawl": "Legal",
+                    "commander": "Legal",
+                    "competitivebrawl": "Legal",
+                    "duel": "Legal",
+                    "gladiator": "Legal",
+                    "historic": "Legal",
+                    "legacy": "Legal",
+                    "modern": "Legal",
+                    "oathbreaker": "Legal",
+                    "pioneer": "Legal",
+                    "timeless": "Legal",
+                    "vintage": "Legal"
+                },
+                "manaCost": "{1}{U}{B}",
+                "manaValue": 3.0,
+                "name": "Rona, Disciple of Gix",
+                "power": "2",
+                "printings": [
+                    "DOM",
+                    "PDOM"
+                ],
+                "purchaseUrls": {
+                    "cardKingdom": "https://mtgjson.com/links/ff37a8036d7aae91",
+                    "cardKingdomFoil": "https://mtgjson.com/links/aeb055ea65c1d0a0",
+                    "cardmarket": "https://mtgjson.com/links/9e398f436bc88ea7",
+                    "cardmarketFoil": "https://mtgjson.com/links/6142c18cce13ce07",
+                    "tcgplayer": "https://mtgjson.com/links/02b7d41c01d6a8ed"
+                },
+                "rulings": [
+                    {
+                        "date": "2018-04-27",
+                        "text": "A card, spell, or permanent is historic if it has the legendary supertype, the artifact card type, or the Saga subtype. Having two of those qualities doesn't make an object more historic than another or provide an additional bonus—an object either is historic or it isn't."
+                    },
+                    {
+                        "date": "2018-04-27",
+                        "text": "After Rona's last ability resolves, you have priority if it's your turn. You can cast the exiled card before any player can take other actions if it's legal to do so."
+                    },
+                    {
+                        "date": "2018-04-27",
+                        "text": "If Rona leaves the battlefield, the exiled cards will remain exiled indefinitely. If Rona enters the battlefield again, it won't be associated with the cards the \"other\" Rona exiled. The new Rona will exile a new set of cards with its first and last abilities. Only those cards can be cast using the new Rona's middle ability."
+                    },
+                    {
+                        "date": "2018-04-27",
+                        "text": "Once you begin to cast a card, losing control of Rona won't affect the spell."
+                    },
+                    {
+                        "date": "2018-04-27",
+                        "text": "The card you'll exile from the top of your library is determined as Rona's last ability resolves. This might not be the card that was on top of your library when you activated that ability."
+                    },
+                    {
+                        "date": "2018-04-27",
+                        "text": "The cards exiled from your library are exiled face up."
+                    },
+                    {
+                        "date": "2018-04-27",
+                        "text": "The exiled cards aren't in your hand, so you can't cycle them, discard them, or activate any of their activated abilities."
+                    },
+                    {
+                        "date": "2018-04-27",
+                        "text": "You must follow the normal timing permissions and restrictions of the cards you cast from exile."
+                    },
+                    {
+                        "date": "2018-04-27",
+                        "text": "You'll still pay all costs for that spell, including additional costs. You may also pay alternative costs such as that granted by Jodah, Archmage Eternal."
+                    }
+                ],
+                "subtypes": [
+                    "Human",
+                    "Artificer"
+                ],
+                "supertypes": [
+                    "Legendary"
+                ],
+                "text": "When Rona enters, you may exile target historic card from your graveyard. (Artifacts, legendaries, and Sagas are historic.)\nYou may cast spells from among cards exiled with Rona.\n{4}, {T}: Exile the top card of your library.",
+                "toughness": "2",
+                "type": "Legendary Creature — Human Artificer",
+                "types": [
+                    "Creature"
                 ]
             }
         ]

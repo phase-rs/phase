@@ -148,6 +148,9 @@ pub enum ZoneChoiceChooser {
     /// CR 608.2c + CR 608.2d: the player announced as the target of the chain
     /// clause declaring `group` ("That player chooses …").
     DeclaredPlayer { group: ChosenGroupId },
+    /// CR 101.4: each instructed player makes a resolution-time choice.
+    /// The zone owner independently specifies the pool they may choose from.
+    Each(PerPlayerScope),
 }
 
 impl From<Chooser> for ZoneChoiceChooser {
@@ -6343,6 +6346,7 @@ mod resolution_cast_face_policy_serde_tests {
                 keyword: Keyword::Haste,
             }],
             cast_filter: None,
+            duration: None,
         };
 
         // Legacy permission: a populated bare array under the field name.
@@ -6380,7 +6384,27 @@ mod resolution_cast_face_policy_serde_tests {
             "a populated legacy effect array must restore as the unconditional rider"
         );
 
-        // The current object shapes still round-trip.
+        // CR 611.2a: an object-shape rider written before `duration` existed
+        // (no `duration` key) restores with no stated duration.
+        let pre_duration_object: PendingEntersModifications =
+            serde_json::from_value(serde_json::json!({
+                "modifications": [ { "type": "AddKeyword", "keyword": "Haste" } ]
+            }))
+            .unwrap();
+        assert_eq!(
+            pre_duration_object, legacy_rider,
+            "an object rider without a duration key must restore with `duration: None`"
+        );
+        assert!(
+            serde_json::to_value(&legacy_rider)
+                .unwrap()
+                .get("duration")
+                .is_none(),
+            "a rider with no stated duration omits the key, keeping the pre-duration wire shape"
+        );
+
+        // The current object shapes still round-trip, including a stated
+        // duration (CR 611.2a: a resolution rider's "until end of turn").
         let current_effect = Effect::AddPendingEntersModifications {
             rider: PendingEntersModifications {
                 modifications: vec![ContinuousModification::AddKeyword {
@@ -6389,6 +6413,7 @@ mod resolution_cast_face_policy_serde_tests {
                 cast_filter: Some(TargetFilter::Typed(
                     TypedFilter::default().with_type(TypeFilter::Creature),
                 )),
+                duration: Some(Box::new(Duration::UntilEndOfTurn)),
             },
         };
         let encoded = serde_json::to_value(&current_effect).unwrap();
@@ -6753,6 +6778,44 @@ pub enum DelayedTriggerCondition {
         #[serde(default, skip_serializing_if = "DelayedTriggerLifetime::is_this_turn")]
         lifetime: DelayedTriggerLifetime,
     },
+}
+
+impl DelayedTriggerCondition {
+    /// Phase-delayed triggers capture the creating event's subject because the
+    /// phase change supplies none. Event-based triggers, including `WhenNextEvent`,
+    /// resolve `TriggeringSource` from the event that fires them.
+    /// CR 603.7c: a reference to a particular object survives characteristic
+    /// changes while that object remains in its expected zone.
+    pub fn uses_creation_time_provenance(&self) -> bool {
+        match self {
+            Self::AtNextPhase { .. }
+            | Self::AtNextPhaseForPlayer { .. }
+            | Self::AtBeginningOfAddedPhase { .. }
+            | Self::AtBeginningOfGrantedTurn { .. } => true,
+            Self::WhenLeavesPlay { .. }
+            | Self::WhenDies { .. }
+            | Self::WhenLeavesPlayFiltered { .. }
+            | Self::WhenEntersBattlefield { .. }
+            | Self::WhenDiesOrExiled { .. }
+            | Self::WhenNextEvent { .. }
+            | Self::WheneverEvent { .. } => false,
+        }
+    }
+
+    /// CR 400.7j + CR 603.7c: a phase-delayed return can follow the exile
+    /// arrival of the creating event's subject when the preceding move supplied it.
+    pub fn returns_exiled_event_subject(&self, body: &Effect) -> bool {
+        self.uses_creation_time_provenance()
+            && matches!(
+                body,
+                Effect::ChangeZone {
+                    origin: None | Some(Zone::Exile),
+                    destination: Zone::Battlefield,
+                    target: TargetFilter::TriggeringSource,
+                    ..
+                }
+            )
+    }
 }
 
 /// Specifies variable-count targeting for "any number of" effects.
@@ -7731,6 +7794,12 @@ pub enum FilterProp {
     /// (land play) or cast (spell), excluding tokens put directly onto the
     /// battlefield without a prior zone.
     WasPlayed,
+    /// CR 601.2a: Matches a spell whose cast began in `zone`. Unlike
+    /// `InZone`, this reads the object's cast-origin stamp while the spell is
+    /// on the stack; a spell's current zone is `Stack` after it is proposed.
+    CastFromZone {
+        zone: Zone,
+    },
     /// CR 601.2i + CR 707.10: the candidate was cast by the scoped player
     /// in the current turn's journal; an uncast spell copy does not qualify.
     CastThisTurn {
@@ -8496,6 +8565,7 @@ impl FilterProp {
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::Blocking
@@ -8750,9 +8820,10 @@ impl TargetSelectionMode {
         matches!(self, TargetSelectionMode::Chosen)
     }
 
-    /// CR 700.2b (override) + CR 701.9b (analogous): The game selects uniformly
-    /// at random instead of the controller choosing (Cult of Skaro "choose one
-    /// at random").
+    /// CR 701.9b (analogous): The game selects uniformly at random how the
+    /// choice is made (Cult of Skaro "choose one at random"). Ruling 2025-06-06
+    /// (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode at
+    /// random", so the controller is the mode chooser.
     pub fn is_random(&self) -> bool {
         matches!(self, TargetSelectionMode::Random)
     }
@@ -9756,6 +9827,7 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -10013,6 +10085,7 @@ pub fn filter_prop_contains(prop: &FilterProp, leaf: &dyn Fn(&TargetFilter) -> b
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -10318,6 +10391,7 @@ pub fn filter_prop_grammar_any(
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::Blocking
@@ -10987,6 +11061,7 @@ pub fn rewrite_filter_prop<C>(
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -11647,14 +11722,63 @@ pub fn ledger_filter_is_evaluable(filter: &TargetFilter) -> bool {
 /// Two consumers share it so they cannot drift: the parser's clause-timing
 /// classifier (`oracle_effect::lower::target_choice_timing_for_clause`, deciding
 /// whether a printed described-host Attach chooses its host while resolving) and
-/// the runtime described-host gate
-/// (`effects::attach::prompt_described_host_choice`).
+/// the runtime described-host gates
+/// (`effects::attach::prompt_described_host_choice` and the runtime host
+/// resolver `effects::change_zone::untargeted_pick_attach_host`).
 pub fn attach_host_filter_needs_target_slot(filter: &TargetFilter) -> bool {
     !filter.is_context_ref()
         && !matches!(
             filter,
             TargetFilter::LastCreated | TargetFilter::LastRevealed | TargetFilter::LastZoneChanged
         )
+        // CR 303.4b + CR 301.5f + CR 115.10a: a host named by the source's own
+        // attachment ('enchanted creature', 'equipped creature') is defined by
+        // that relation and is not a target, so it claims no slot. Other
+        // untargeted described hosts ('a creature you control', One Last Job)
+        // still claim a slot here; that is a known gap, not covered here.
+        && !filter.contains_source_attachment_host()
+}
+
+#[cfg(test)]
+mod attach_host_slot_authority_tests {
+    use super::*;
+
+    fn creature_with(properties: Vec<FilterProp>) -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::creature().properties(properties))
+    }
+
+    /// CR 115.10a: Mantle of the Ancients' "attached to enchanted creature"
+    /// (and the "equipped creature" counterpart) names the source's own host,
+    /// which is not a target, so it claims no slot.
+    #[test]
+    fn source_attachment_host_claims_no_slot() {
+        assert!(!attach_host_filter_needs_target_slot(&creature_with(vec![
+            FilterProp::EnchantedBy
+        ])));
+        assert!(!attach_host_filter_needs_target_slot(&creature_with(vec![
+            FilterProp::EquippedBy
+        ])));
+        assert!(!attach_host_filter_needs_target_slot(&TargetFilter::And {
+            filters: vec![
+                creature_with(vec![]),
+                creature_with(vec![FilterProp::EnchantedBy]),
+            ],
+        }));
+    }
+
+    /// A described host that is not the source's attachment still claims a
+    /// slot: a plain creature host, and Kjeldoran Pride's "{2}{U}: Attach this
+    /// Aura to target creature other than enchanted creature." host
+    /// (`Not { EnchantedBy }`).
+    #[test]
+    fn other_described_hosts_still_claim_a_slot() {
+        assert!(attach_host_filter_needs_target_slot(&creature_with(vec![])));
+        assert!(attach_host_filter_needs_target_slot(&creature_with(vec![
+            FilterProp::Not {
+                prop: Box::new(FilterProp::EnchantedBy),
+            }
+        ])));
+    }
 }
 
 /// Which player relation of a `TypedFilter` a player-binding walk reads.
@@ -13548,6 +13672,7 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
@@ -15678,10 +15803,14 @@ pub enum QuantityRef {
     /// payments made for the source spell. Used by Squad so its payment count
     /// remains distinct from Kicker's CR 702.33 payment model.
     AdditionalCostPaymentCount,
-    /// CR 113.2c + CR 702.153b/702.56b/702.157b/702.175b: Number of
-    /// non-kicker additional-cost payments made for one independently
-    /// functioning keyword origin on the source spell/permanent.
+    /// Payment facts for independently tracked additional costs of the
+    /// source spell or the spell that became the source permanent.
     AdditionalCostPaymentCountFor {
+        #[serde(
+            default,
+            skip_serializing_if = "AdditionalCostPaymentMeasure::is_elections"
+        )]
+        measure: AdditionalCostPaymentMeasure,
         origin: AdditionalCostOrigin,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin_ordinal: Option<u32>,
@@ -20268,6 +20397,75 @@ pub const REMOVE_COUNTER_COST_ALL: u32 = u32::MAX - 1;
 pub const REMOVE_COUNTER_COST_ANY_NUMBER: u32 = u32::MAX - 2;
 /// Sentinel for literal `X` in exile costs that use the compact numeric count.
 pub const EXILE_COST_X: u32 = u32::MAX;
+/// Sentinel for "any number of" in exile costs that use the compact numeric
+/// count. CR 601.2b + CR 602.2b: the count is chosen while the spell is cast
+/// or the ability activated, like literal `X`, but is distinct from it for
+/// parser/data clarity (mirrors [`REMOVE_COUNTER_COST_ANY_NUMBER`]).
+pub const EXILE_COST_ANY_NUMBER: u32 = u32::MAX - 1;
+
+/// Serde adapter for `AbilityCost::Exile.count`.
+///
+/// CR 107.1c: "any number" admits zero. CR 601.2b: the count is announced
+/// while the spell is cast or the ability activated.
+///
+/// The engine is the authority on what the count means; the wire carries
+/// engine-interpreted tags so display layers never compare against the
+/// compact numeric sentinels: [`EXILE_COST_X`] serializes as `"X"`,
+/// [`EXILE_COST_ANY_NUMBER`] as `"any-number"`, every other count as its
+/// number. Deserialization accepts the two tags plus any number (legacy
+/// `card-data.json` still carries the raw sentinels), via either integer
+/// dispatch (`u64`/`i64`) — serde-wasm-bindgen routes safe JS integers
+/// through `visit_i64`; anything else is a hard error.
+pub mod exile_cost_count {
+    use serde::de::{self, Visitor};
+    use serde::{Deserializer, Serializer};
+
+    use super::{EXILE_COST_ANY_NUMBER, EXILE_COST_X};
+
+    pub fn serialize<S: Serializer>(count: &u32, serializer: S) -> Result<S::Ok, S::Error> {
+        if *count == EXILE_COST_X {
+            serializer.serialize_str("X")
+        } else if *count == EXILE_COST_ANY_NUMBER {
+            serializer.serialize_str("any-number")
+        } else {
+            serializer.serialize_u32(*count)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+        deserializer.deserialize_any(CountVisitor)
+    }
+
+    struct CountVisitor;
+
+    impl<'de> Visitor<'de> for CountVisitor {
+        type Value = u32;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("an exile-cost count: a number, \"X\", or \"any-number\"")
+        }
+
+        fn visit_u64<E: de::Error>(self, value: u64) -> Result<u32, E> {
+            u32::try_from(value).map_err(|_| {
+                de::Error::custom(format!("exile-cost count {value} exceeds u32::MAX"))
+            })
+        }
+
+        fn visit_i64<E: de::Error>(self, value: i64) -> Result<u32, E> {
+            u32::try_from(value).map_err(|_| {
+                de::Error::custom(format!("exile-cost count {value} exceeds u32 range"))
+            })
+        }
+
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<u32, E> {
+            match value {
+                "X" => Ok(EXILE_COST_X),
+                "any-number" => Ok(EXILE_COST_ANY_NUMBER),
+                _ => Err(de::Error::unknown_variant(value, &["X", "any-number"])),
+            }
+        }
+    }
+}
 
 pub fn is_chosen_remove_counter_cost_count(count: u32) -> bool {
     matches!(
@@ -20372,13 +20570,17 @@ pub enum SacrificeAggregateStat {
 /// CR 701.21: How many permanents must be sacrificed, or what aggregate
 /// constraint the chosen set must satisfy (Phyrexian Dreadnought).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "requirement", rename_all = "snake_case")]
+#[serde(
+    tag = "requirement",
+    rename_all = "snake_case",
+    from = "SacrificeRequirementWire"
+)]
 pub enum SacrificeRequirement {
-    #[serde(rename = "count")]
-    Count {
-        #[serde(default = "default_one")]
-        count: u32,
+    ObjectCount {
+        bounds: CostObjectCount,
     },
+    /// CR 107.3a + CR 701.21a: A variable selection, either any number or an announced X.
+    Variable,
     Aggregate {
         stat: SacrificeAggregateStat,
         comparator: Comparator,
@@ -20388,21 +20590,76 @@ pub enum SacrificeRequirement {
     All,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "requirement", rename_all = "snake_case")]
+enum SacrificeRequirementWire {
+    Count {
+        #[serde(default = "default_one")]
+        count: u32,
+    },
+    ObjectCount {
+        bounds: CostObjectCount,
+    },
+    Variable,
+    Aggregate {
+        stat: SacrificeAggregateStat,
+        comparator: Comparator,
+        value: i32,
+    },
+    All,
+}
+
+impl From<SacrificeRequirementWire> for SacrificeRequirement {
+    fn from(wire: SacrificeRequirementWire) -> Self {
+        match wire {
+            SacrificeRequirementWire::Count { count } => Self::from_legacy_count(count),
+            SacrificeRequirementWire::ObjectCount { bounds } => Self::ObjectCount { bounds },
+            SacrificeRequirementWire::Variable => Self::Variable,
+            SacrificeRequirementWire::Aggregate {
+                stat,
+                comparator,
+                value,
+            } => Self::Aggregate {
+                stat,
+                comparator,
+                value,
+            },
+            SacrificeRequirementWire::All => Self::All,
+        }
+    }
+}
+
 impl Default for SacrificeRequirement {
     fn default() -> Self {
-        Self::Count { count: 1 }
+        Self::count(1)
     }
 }
 
 impl SacrificeRequirement {
-    pub fn count(n: u32) -> Self {
-        Self::Count { count: n }
+    pub fn count(count: u32) -> Self {
+        Self::ObjectCount {
+            bounds: CostObjectCount::Exactly { count },
+        }
+    }
+
+    fn from_legacy_count(count: u32) -> Self {
+        match count {
+            u32::MAX => Self::Variable,
+            count => Self::count(count),
+        }
     }
 
     pub fn fixed_count(&self) -> Option<u32> {
         match self {
-            Self::Count { count } => Some(*count),
-            Self::Aggregate { .. } | Self::All => None,
+            Self::ObjectCount {
+                bounds: CostObjectCount::Exactly { count },
+            } => Some(*count),
+            Self::ObjectCount {
+                bounds: CostObjectCount::AtLeast { .. },
+            }
+            | Self::Variable
+            | Self::Aggregate { .. }
+            | Self::All => None,
         }
     }
 
@@ -20604,10 +20861,7 @@ impl SacrificeCost {
     }
 
     pub fn count(target: TargetFilter, count: u32) -> Self {
-        Self {
-            target,
-            requirement: SacrificeRequirement::count(count),
-        }
+        Self::new(target, SacrificeRequirement::count(count))
     }
 }
 
@@ -20617,12 +20871,16 @@ impl serde::Serialize for SacrificeCost {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct;
-        let field_count = 2;
-        let mut st = serializer.serialize_struct("SacrificeCost", field_count)?;
+        let mut st = serializer.serialize_struct("SacrificeCost", 2)?;
         st.serialize_field("target", &self.target)?;
         match &self.requirement {
-            SacrificeRequirement::Count { count } => st.serialize_field("count", count)?,
-            SacrificeRequirement::Aggregate { .. } | SacrificeRequirement::All => {
+            SacrificeRequirement::Variable => st.serialize_field("count", &u32::MAX)?,
+            SacrificeRequirement::ObjectCount {
+                bounds: CostObjectCount::Exactly { count },
+            } if *count != u32::MAX => st.serialize_field("count", count)?,
+            SacrificeRequirement::ObjectCount { .. }
+            | SacrificeRequirement::Aggregate { .. }
+            | SacrificeRequirement::All => {
                 st.serialize_field("requirement", &self.requirement)?;
             }
         }
@@ -20656,22 +20914,31 @@ impl<'de> serde::Deserialize<'de> for SacrificeCost {
                         "target" => target = Some(map.next_value()?),
                         "count" => count = Some(map.next_value()?),
                         "requirement" => requirement = Some(map.next_value()?),
+                        "printed_additional_cost_ordinal" => {
+                            // Earlier development data put this field on the cost leaf.
+                            // Only the declaration can provide a linked identity.
+                            map.next_value::<de::IgnoredAny>()?;
+                        }
                         other => {
                             return Err(de::Error::unknown_field(
                                 other,
-                                &["target", "count", "requirement"],
+                                &[
+                                    "target",
+                                    "count",
+                                    "requirement",
+                                    "printed_additional_cost_ordinal",
+                                ],
                             ))
                         }
                     }
                 }
                 let target = target.ok_or_else(|| de::Error::missing_field("target"))?;
-                if let Some(req) = requirement {
-                    return Ok(SacrificeCost {
-                        target,
-                        requirement: req,
-                    });
-                }
-                Ok(SacrificeCost::count(target, count.unwrap_or(1)))
+                Ok(SacrificeCost {
+                    target,
+                    requirement: requirement.unwrap_or_else(|| {
+                        SacrificeRequirement::from_legacy_count(count.unwrap_or(1))
+                    }),
+                })
             }
         }
 
@@ -20820,6 +21087,10 @@ pub enum AbilityCost {
     /// which is fully static.
     ManaDynamic {
         quantity: QuantityExpr,
+        /// Printed mana symbols when the text defines the value of each {X} (CR 107.3c).
+        /// Without a printed cost, the quantity is the entire generic payment.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        printed: Option<ManaCost>,
     },
     Tap,
     Untap,
@@ -20856,6 +21127,7 @@ pub enum AbilityCost {
         self_scope: DiscardSelfScope,
     },
     Exile {
+        #[serde(with = "exile_cost_count")]
         count: u32,
         #[serde(default)]
         zone: Option<Zone>,
@@ -21313,7 +21585,7 @@ macro_rules! define_ability_cost_quantity_walk {
     pub fn $name<'a>(&'a $($mut_)? self, f: &mut dyn FnMut(&'a $($mut_)? QuantityExpr)) {
         match self {
             // --- Direct `QuantityExpr` carriers ---
-            AbilityCost::ManaDynamic { quantity } => f(quantity),
+            AbilityCost::ManaDynamic { quantity, .. } => f(quantity),
             AbilityCost::PayLife { amount }
             | AbilityCost::PayEnergy { amount }
             | AbilityCost::PaySpeed { amount } => f(amount),
@@ -22217,6 +22489,9 @@ pub enum AdditionalCost {
     /// `SpellContext::additional_cost_payment_count`.
     Optional {
         cost: AbilityCost,
+        /// Printed slot referenced by a successfully bound dependent clause.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        printed_additional_cost_ordinal: Option<u32>,
         #[serde(
             default,
             with = "additional_cost_repeatability_bool_compat",
@@ -22273,6 +22548,8 @@ pub enum AdditionalCostOrigin {
     /// dedicated origin distinguishes a promised gift from an unrelated optional
     /// additional cost and lets the UI present Gift-specific promise copy.
     Gift,
+    /// An additional cost declared by the spell's own rules text.
+    Printed,
     #[default]
     Other,
 }
@@ -22281,6 +22558,22 @@ impl AdditionalCostOrigin {
     #[allow(clippy::trivially_copy_pass_by_ref)]
     pub fn is_other(value: &Self) -> bool {
         matches!(value, AdditionalCostOrigin::Other)
+    }
+}
+
+/// Which fact to read from an additional-cost payment record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum AdditionalCostPaymentMeasure {
+    #[default]
+    Elections,
+    /// Number of objects attributed to completed sacrifice payments.
+    ObjectsPaid,
+}
+
+impl AdditionalCostPaymentMeasure {
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    pub fn is_elections(value: &Self) -> bool {
+        matches!(value, Self::Elections)
     }
 }
 
@@ -22470,7 +22763,10 @@ impl LegacyUnlessCost {
     fn into_ability_cost(self) -> AbilityCost {
         match self {
             LegacyUnlessCost::Fixed { cost } => AbilityCost::Mana { cost },
-            LegacyUnlessCost::DynamicGeneric { quantity } => AbilityCost::ManaDynamic { quantity },
+            LegacyUnlessCost::DynamicGeneric { quantity } => AbilityCost::ManaDynamic {
+                quantity,
+                printed: None,
+            },
             LegacyUnlessCost::PayLife { amount } => AbilityCost::PayLife {
                 amount: QuantityExpr::Fixed { value: amount },
             },
@@ -22485,9 +22781,9 @@ impl LegacyUnlessCost {
                 selection: CardSelectionMode::Chosen,
                 self_scope: DiscardSelfScope::FromHand,
             },
-            LegacyUnlessCost::Sacrifice { count, filter } => {
-                AbilityCost::Sacrifice(SacrificeCost::count(filter, count))
-            }
+            LegacyUnlessCost::Sacrifice { count, filter } => AbilityCost::Sacrifice(
+                SacrificeCost::new(filter, SacrificeRequirement::from_legacy_count(count)),
+            ),
             LegacyUnlessCost::ReturnToHand {
                 count,
                 filter,
@@ -23028,6 +23324,15 @@ pub struct DamageContextSnapshot {
     pub lifelink_bonus: u32,
 }
 
+/// CR 120.4b + CR 400.7: the recipient of a split hit that has been dealt,
+/// even if its results still await a choice and the recipient leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommittedDamageRecipient {
+    pub controller: PlayerId,
+    pub incarnation: Option<u64>,
+    pub excess: u32,
+}
+
 /// CR 120.4b + CR 120.4c: a portion of a paused two-phase damage batch that has been through
 /// replacement and prevention and waits for delivery. Internal to `Effect::ResumeDamageBatch`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23037,6 +23342,10 @@ pub struct ReplacedDamagePortion {
     pub amount: u32,
     #[serde(default)]
     pub is_combat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_recipient: Option<CommittedDamageRecipient>,
 }
 
 /// CR 120.1 + CR 120.4b: a portion of a paused two-phase damage batch still to go through
@@ -24004,6 +24313,49 @@ impl DigSource {
     }
 }
 
+/// CR 701.20a + CR 701.20e + CR 608.2c: an optional SECOND keep from the same
+/// revealed (Wakanda Forever!) or privately looked-at (Choco, Seeker of
+/// Paradise) set, chosen after the first keep from the remainder and routed to its own
+/// destination ("Reveal the top six cards of your library. You may put a
+/// permanent card from among them onto the battlefield with an indestructible
+/// counter on it. You may put a permanent card from among them into your
+/// hand. Put the rest into your graveyard." — Wakanda Forever!). Instructions
+/// are followed in written order, so the second selection sees only what the
+/// first did not take, and the rest pile is whatever neither kept.
+///
+/// A struct (rather than eight more flat `Dig` fields) so the second keep
+/// stays one coherent, independently-defaulted unit. `None` on the `Dig` =
+/// the long-standing single-keep form, unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigSecondKeep {
+    /// Where the second-kept cards go. `None` keeps the reveal-only meaning
+    /// of the first keep's `destination`: no auto-route.
+    #[serde(default)]
+    pub destination: Option<Zone>,
+    /// How many cards to keep. Same `None`/default meaning as the first
+    /// keep's `keep_count`.
+    #[serde(default)]
+    pub keep_count: Option<u32>,
+    /// True = select 0..=keep_count ("up to N"), false = exactly keep_count.
+    #[serde(default)]
+    pub up_to: bool,
+    /// Filter for second-keepable cards (Any = no filter).
+    #[serde(default = "default_target_filter_any")]
+    pub filter: TargetFilter,
+    /// CR 614.1 / CR 110.5b: second-kept cards routed to the battlefield
+    /// enter tapped when true.
+    #[serde(default)]
+    pub enter_tapped: bool,
+    /// CR 508.4: second-kept cards routed to the battlefield enter attacking.
+    #[serde(default)]
+    pub enters_attacking: bool,
+    /// CR 122.6 + CR 614.1c: counters the battlefield-routed second-kept
+    /// cards enter with. Each entry is `(counter_type, count)`. Mirrors
+    /// `Effect::ChangeZone.enter_with_counters`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enter_with_counters: Vec<(CounterType, QuantityExpr)>,
+}
+
 /// CR 608.2d + CR 608.2e: what a player other than the controller is asked to
 /// guess during resolution of an `Effect::OpponentGuess`.
 ///
@@ -24293,8 +24645,10 @@ impl ChooseOneOfKind {
 /// apart across routes — the permission is the single application authority.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingEntersModifications {
-    /// The typed continuous modifications applied as a `Duration::Permanent`
-    /// transient continuous effect scoped to the cast object.
+    /// The typed continuous modifications applied as a transient continuous
+    /// effect scoped to the cast object, for the rider's stated duration
+    /// (`Duration::Permanent` when none is stated, CR 611.2a; CR 611.3d for
+    /// static permissions).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modifications: Vec<ContinuousModification>,
     /// The printed spell-quality predicate ("a creature spell", "an instant or
@@ -24303,6 +24657,11 @@ pub struct PendingEntersModifications {
     /// phrase, never source-relative).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cast_filter: Option<TargetFilter>,
+    /// CR 611.2a + CR 611.3d: the rider's stated duration. `None` = no stated
+    /// duration → the grant lasts until the end of the game (installed as
+    /// `Duration::Permanent`). `Some(d)` = "… until end of turn" (Thundermane Dragon).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<Box<Duration>>,
 }
 
 impl PendingEntersModifications {
@@ -24339,6 +24698,7 @@ where
         RiderCompat::Legacy(modifications) => PendingEntersModifications {
             modifications,
             cast_filter: None,
+            duration: None,
         },
         RiderCompat::Current(rider) => rider,
     })
@@ -25093,6 +25453,13 @@ pub enum Effect {
         /// CR 401.4's default rule. Independent of `library_position`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         random_order: bool,
+        /// CR 303.4f + CR 109.2: narrows what an Aura this instruction puts
+        /// onto the battlefield may be attached to — only permanents matching
+        /// the filter, never players or cards in other zones (Retether's
+        /// "Only creatures can be enchanted this way."). `None` = the Aura's
+        /// enchant ability alone decides.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_restriction: Option<TargetFilter>,
     },
     /// CR 701.20e + CR 608.2c: Look at top N cards (shown only to the looking player),
     /// select some to keep per the effect's instructions, rest go elsewhere.
@@ -25181,6 +25548,18 @@ pub enum Effect {
         /// Determines where the resolver reads the card set from. See [`DigSource`].
         #[serde(default, skip_serializing_if = "DigSource::is_library")]
         source: DigSource,
+        /// CR 122.6 + CR 614.1c: counters the battlefield-routed kept cards
+        /// enter with ("... onto the battlefield with an indestructible
+        /// counter on it" — Wakanda Forever!; "... with a shield counter on
+        /// it" — Elspeth Resplendent). Each entry is `(counter_type, count)`.
+        /// Mirrors `Effect::ChangeZone.enter_with_counters`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        enter_with_counters: Vec<(CounterType, QuantityExpr)>,
+        /// CR 701.20e + CR 608.2c: an optional second keep from the same
+        /// looked-at set. See [`DigSecondKeep`]. `None` = the single-keep
+        /// form every existing card uses.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        second_keep: Option<DigSecondKeep>,
     },
     GainControl {
         #[serde(default = "default_target_filter_any")]
@@ -26707,13 +27086,13 @@ pub enum Effect {
         level: u8,
     },
     /// CR 603.7: Creates a delayed triggered ability during resolution.
-    /// The delayed trigger fires once at the specified condition, then is removed.
+    /// Its condition distinguishes one-shot and repeated firings.
     CreateDelayedTrigger {
         /// When the delayed trigger fires.
         condition: DelayedTriggerCondition,
         /// The effect to execute when it fires.
         effect: Box<AbilityDefinition>,
-        /// If true, resolve the effect against the tracked object set from the parent.
+        /// Whether installation must bind the creating instruction's tracked set.
         #[serde(default)]
         uses_tracked_set: bool,
     },
@@ -30471,28 +30850,63 @@ pub fn card_type_set_source_recipient_read(source: &CardTypeSetSource) -> Recipi
 
 /// How `expr` reads the recipient binding; see [`RecipientRead`].
 pub fn quantity_expr_recipient_read(expr: &QuantityExpr) -> RecipientRead {
+    quantity_expr_recipient_read_with(expr, QuantityRecipientRead::IncludingFilters)
+}
+
+/// Whether a threshold expression itself reads the recipient. Population
+/// filters that establish their own binding are outside this walk.
+pub fn quantity_expr_reads_direct_recipient(expr: &QuantityExpr) -> bool {
+    quantity_expr_recipient_read_with(expr, QuantityRecipientRead::Direct)
+        == RecipientRead::Characteristics
+}
+
+#[derive(Clone, Copy)]
+enum QuantityRecipientRead {
+    IncludingFilters,
+    Direct,
+}
+
+impl QuantityRecipientRead {
+    fn nested(self, read: impl FnOnce() -> RecipientRead) -> RecipientRead {
+        match self {
+            Self::IncludingFilters => read(),
+            Self::Direct => RecipientRead::Unread,
+        }
+    }
+}
+
+fn quantity_expr_recipient_read_with(
+    expr: &QuantityExpr,
+    mode: QuantityRecipientRead,
+) -> RecipientRead {
     match expr {
         QuantityExpr::Fixed { .. } => RecipientRead::Unread,
-        QuantityExpr::Ref { qty } => quantity_ref_recipient_read(qty),
+        QuantityExpr::Ref { qty } => quantity_ref_recipient_read_with(qty, mode),
         QuantityExpr::DivideRounded { inner, .. }
         | QuantityExpr::Offset { inner, .. }
         | QuantityExpr::ClampMin { inner, .. }
-        | QuantityExpr::Multiply { inner, .. } => quantity_expr_recipient_read(inner),
+        | QuantityExpr::Multiply { inner, .. } => quantity_expr_recipient_read_with(inner, mode),
         QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => exprs
             .iter()
-            .map(quantity_expr_recipient_read)
+            .map(|expr| quantity_expr_recipient_read_with(expr, mode))
             .max()
             .unwrap_or(RecipientRead::Unread),
-        QuantityExpr::UpTo { max } => quantity_expr_recipient_read(max),
-        QuantityExpr::Power { exponent, .. } => quantity_expr_recipient_read(exponent),
-        QuantityExpr::Difference { left, right } => {
-            quantity_expr_recipient_read(left).max(quantity_expr_recipient_read(right))
-        }
+        QuantityExpr::UpTo { max } => quantity_expr_recipient_read_with(max, mode),
+        QuantityExpr::Power { exponent, .. } => quantity_expr_recipient_read_with(exponent, mode),
+        QuantityExpr::Difference { left, right } => quantity_expr_recipient_read_with(left, mode)
+            .max(quantity_expr_recipient_read_with(right, mode)),
     }
 }
 
 /// Classify every reference explicitly so a new variant requires a decision.
 pub fn quantity_ref_recipient_read(qty: &QuantityRef) -> RecipientRead {
+    quantity_ref_recipient_read_with(qty, QuantityRecipientRead::IncludingFilters)
+}
+
+fn quantity_ref_recipient_read_with(
+    qty: &QuantityRef,
+    mode: QuantityRecipientRead,
+) -> RecipientRead {
     match qty {
         QuantityRef::HandSize { player }
         | QuantityRef::LifeTotal { player }
@@ -30535,26 +30949,24 @@ pub fn quantity_ref_recipient_read(qty: &QuantityRef) -> RecipientRead {
         | QuantityRef::ObjectCountBySharedQuality { filter, .. }
         | QuantityRef::CountersOnObjects { filter, .. }
         | QuantityRef::EnteredThisTurn { filter }
-        | QuantityRef::DistinctCounterKindsAmong { filter } => filter_recipient_read(filter),
-        QuantityRef::FilteredTrackedSetSize { filter, .. } => filter_recipient_read(filter),
+        | QuantityRef::DistinctCounterKindsAmong { filter } => mode.nested(|| filter_recipient_read(filter)),
+        QuantityRef::FilteredTrackedSetSize { filter, .. } => mode.nested(|| filter_recipient_read(filter)),
         QuantityRef::ZoneCardCount { filter, .. }
-        | QuantityRef::AttackedThisTurn { filter, .. } => filter
-            .as_ref()
-            .map_or(RecipientRead::Unread, filter_recipient_read),
-        QuantityRef::CounterAddedThisTurn { target, .. } => filter_recipient_read(target),
+        | QuantityRef::AttackedThisTurn { filter, .. } => mode.nested(|| filter.as_ref().map_or(RecipientRead::Unread, filter_recipient_read)),
+        QuantityRef::CounterAddedThisTurn { target, .. } => mode.nested(|| filter_recipient_read(target)),
         QuantityRef::DamageDealtThisTurn { source, target, .. } => {
-            filter_recipient_read(source).max(filter_recipient_read(target))
+            mode.nested(|| filter_recipient_read(source).max(filter_recipient_read(target)))
         }
         QuantityRef::PropertyAggregate(aggregate) => {
-            card_type_set_source_recipient_read(aggregate.source())
+            mode.nested(|| card_type_set_source_recipient_read(aggregate.source()))
         }
         QuantityRef::DistinctCardTypes { source }
         | QuantityRef::SharedCardTypes { source }
         | QuantityRef::DistinctSubtypes { source, .. }
-        | QuantityRef::DistinctColorsAmong { source } => card_type_set_source_recipient_read(source),
+        | QuantityRef::DistinctColorsAmong { source } => mode.nested(|| card_type_set_source_recipient_read(source)),
         QuantityRef::PlayerCount { filter } => match filter {
             // Only this top-level player filter preserves the quantity context.
-            PlayerFilter::PlayerAttribute { value, .. } => quantity_expr_recipient_read(value),
+            PlayerFilter::PlayerAttribute { value, .. } => quantity_expr_recipient_read_with(value, mode),
             PlayerFilter::Controller
             | PlayerFilter::Opponent
             | PlayerFilter::DefendingPlayer
@@ -30831,6 +31243,7 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -31088,6 +31501,7 @@ fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -33214,6 +33628,25 @@ impl TargetFilter {
             .collect()
     }
 
+    /// Whether every alternative positively confines its candidates to the stack.
+    pub fn is_stack_exclusive(&self) -> bool {
+        use crate::types::zones::Zone;
+
+        match self {
+            Self::StackSpell | Self::StackAbility { .. } => true,
+            Self::Typed(filter) => filter.properties.iter().any(|prop| match prop {
+                FilterProp::InZone { zone } => *zone == Zone::Stack,
+                FilterProp::InAnyZone { zones } => {
+                    !zones.is_empty() && zones.iter().all(|zone| *zone == Zone::Stack)
+                }
+                _ => false,
+            }),
+            Self::Or { filters } => filters.iter().all(Self::is_stack_exclusive),
+            Self::And { filters } => filters.iter().any(Self::is_stack_exclusive),
+            _ => false,
+        }
+    }
+
     /// CR 400.1: Returns the union of explicit zone constraints in this filter.
     /// Preserves the multi-zone semantics of `FilterProp::InAnyZone` (e.g.
     /// "search ... graveyard, hand, and library") that `extract_in_zone` collapses
@@ -33343,6 +33776,243 @@ enum CreatedReferentPublisher {
     /// Every other resolver that assigns the referent: face-down entry, conjure /
     /// spellbook draft, a keyword action or copy batch that creates as one step.
     OtherProducer,
+}
+
+impl Effect {
+    /// CR 603.7a: an ambiguous object operand may name the creating instruction's set.
+    pub fn create_delayed_trigger(
+        condition: DelayedTriggerCondition,
+        effect: AbilityDefinition,
+        contextual_set: Option<TrackedSetId>,
+    ) -> Self {
+        let uses_tracked_set =
+            Self::delayed_reads_creating_set(&condition, &effect, contextual_set, None);
+        Self::CreateDelayedTrigger {
+            condition,
+            effect: Box::new(effect),
+            uses_tracked_set,
+        }
+    }
+
+    pub fn refresh_delayed_creation_demand(&mut self, contextual_set: Option<TrackedSetId>) {
+        self.refresh_delayed_creation_demand_after(contextual_set, None);
+    }
+
+    /// Recompute creation-time demand using the immediately preceding producer.
+    pub fn refresh_delayed_creation_demand_after(
+        &mut self,
+        contextual_set: Option<TrackedSetId>,
+        preceding: Option<&Effect>,
+    ) {
+        if let Self::CreateDelayedTrigger {
+            condition,
+            effect,
+            uses_tracked_set,
+        } = self
+        {
+            *uses_tracked_set =
+                Self::delayed_reads_creating_set(condition, effect, contextual_set, preceding);
+        }
+    }
+
+    fn delayed_reads_creating_set(
+        condition: &DelayedTriggerCondition,
+        body: &AbilityDefinition,
+        contextual_set: Option<TrackedSetId>,
+        preceding: Option<&Effect>,
+    ) -> bool {
+        let contextual = contextual_set == Some(TrackedSetId(0));
+        let subject = match condition {
+            // CR 603.7a: an unrecognized future event cannot identify its objects
+            // at creation. Its body's unbound set alone supplies no antecedent.
+            DelayedTriggerCondition::WheneverEvent { trigger, .. }
+                if matches!(trigger.mode, TriggerMode::Unknown(_)) && !contextual =>
+            {
+                return false;
+            }
+            DelayedTriggerCondition::WhenDies { filter }
+            | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
+            | DelayedTriggerCondition::WhenEntersBattlefield { filter }
+            | DelayedTriggerCondition::WhenDiesOrExiled { filter } => Some(filter),
+            DelayedTriggerCondition::AtNextPhase { .. }
+            | DelayedTriggerCondition::AtNextPhaseForPlayer { .. }
+            | DelayedTriggerCondition::AtBeginningOfAddedPhase { .. }
+            | DelayedTriggerCondition::AtBeginningOfGrantedTurn { .. }
+            | DelayedTriggerCondition::WhenLeavesPlay { .. }
+            | DelayedTriggerCondition::WhenNextEvent { .. }
+            | DelayedTriggerCondition::WheneverEvent { .. } => None,
+        };
+        let mut counts_creating_mill = false;
+        if matches!(preceding, Some(Self::Mill { .. })) {
+            body.effect.for_each_quantity_expr(&mut |expr| {
+                counts_creating_mill |=
+                    expr.any_ref(&mut |qty| qty.mill_graveyard_count().is_some());
+            });
+        }
+        // CR 400.7j + CR 603.7c: a timed return of the creating event's object
+        // follows the exile arrival produced by the preceding instruction.
+        let returns_exiled_event_subject = condition.returns_exiled_event_subject(&body.effect)
+            && matches!(
+                preceding,
+                Some(Self::ChangeZone {
+                    destination: Zone::Exile,
+                    target: TargetFilter::TriggeringSource,
+                    ..
+                })
+            );
+        returns_exiled_event_subject
+            || counts_creating_mill
+            || subject.is_some_and(|filter| filter.delayed_set_operand(contextual))
+            || body.delayed_body_reads_creating_set(contextual)
+    }
+
+    /// The whole population named by a movement instruction.
+    pub fn zone_move_tracked_set_id(&self) -> Option<TrackedSetId> {
+        match self {
+            Self::ChangeZone {
+                target: TargetFilter::TrackedSet { id },
+                ..
+            }
+            | Self::ChangeZoneAll {
+                target: TargetFilter::TrackedSet { id },
+                ..
+            } => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Whether this instruction supplies the affected objects for a later anaphor.
+    pub fn publishes_direct_tracked_set(&self) -> bool {
+        self.publishes_exiled_cause_at_resolution()
+        || matches!(self, Effect::ChangeZone { destination: Zone::Battlefield, .. } | Effect::ChangeZoneAll { destination: Zone::Battlefield, .. })
+        || self.is_token_creator()
+        || self.is_mass_coerce_static()
+        // CR 701.23a + CR 608.2c: a search choice publishes its selected cards
+        // when a continuation references the chain set. Classify it as a
+        // publisher so a following "those cards" move receives the tracked-set
+        // sentinel that activates that runtime publication.
+        || matches!(self, Effect::SearchLibrary { .. })
+        // Seek publishes its sought cards the same way ("Seek two cards. You may
+        // shuffle them into your library." — Choice of Fortunes).
+        || matches!(self, Effect::Seek { .. })
+        || matches!(
+            self,
+            Effect::PutCounter { .. }
+                | Effect::PutCounterAll { .. }
+                | Effect::MultiplyCounter { .. }
+                | Effect::MoveCounters { .. }
+        )
+    }
+
+    fn is_mass_coerce_static(&self) -> bool {
+        let Effect::GenericEffect {
+            static_abilities,
+            target,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        static_abilities.iter().any(|static_def| {
+            matches!(
+                static_def.mode,
+                StaticMode::MustAttack | StaticMode::MustAttackDefender { .. }
+            ) && target
+                .as_ref()
+                .or(static_def.affected.as_ref())
+                .is_some_and(TargetFilter::is_broadcast_population)
+        })
+    }
+
+    pub fn publishes_exiled_cause_at_resolution(&self) -> bool {
+        matches!(
+            self,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            } | Effect::ChangeZoneAll {
+                destination: Zone::Exile,
+                ..
+            } | Effect::ExileTop { .. }
+                | Effect::ForEachCategory {
+                    action: crate::types::ability::ForEachCategoryAction::ExileFromPool { .. },
+                    ..
+                }
+        )
+    }
+}
+
+impl QuantityRef {
+    /// The member filter and optional producer cause of a destination-named mill count.
+    pub fn mill_graveyard_count(&self) -> Option<(&TargetFilter, Option<ThisWayCause>)> {
+        match self {
+            Self::FilteredTrackedSetSize {
+                filter,
+                caused_by: cause @ (None | Some(ThisWayCause::Milled)),
+                destination: Some(Zone::Graveyard),
+            } => Some((filter, *cause)),
+            _ => None,
+        }
+    }
+}
+
+impl TargetFilter {
+    pub fn is_broadcast_population(&self) -> bool {
+        !matches!(
+            self,
+            TargetFilter::TriggeringSource
+                | TargetFilter::ParentTarget
+                | TargetFilter::CostPaidObject
+                | TargetFilter::SelfRef
+        )
+    }
+
+    fn delayed_set_operand(&self, contextual: bool) -> bool {
+        match self {
+            Self::TrackedSet { id } | Self::TrackedSetFiltered { id, .. } => *id == TrackedSetId(0),
+            Self::ParentTarget | Self::Any => contextual,
+            Self::And { filters } | Self::Or { filters } => {
+                filters.iter().any(|f| f.delayed_set_operand(contextual))
+            }
+            Self::Not { filter } => filter.delayed_set_operand(contextual),
+            _ => false,
+        }
+    }
+}
+
+impl AbilityDefinition {
+    /// CR 603.7a + CR 608.2c: the body starts a new line at each firing.
+    /// Both sub-link kinds follow their parent in instruction order.
+    fn delayed_body_reads_creating_set(&self, contextual: bool) -> bool {
+        let effect = self.effect.as_ref();
+        let reads = match effect {
+            Effect::CreateDelayedTrigger {
+                uses_tracked_set, ..
+            } => *uses_tracked_set,
+            Effect::ChangeZone { target, .. } | Effect::ChangeZoneAll { target, .. } => {
+                target.delayed_set_operand(contextual)
+                    || (contextual && matches!(target, TargetFilter::SelfRef))
+            }
+            Effect::GrantCastingPermission { target, .. } => target.delayed_set_operand(false),
+            _ => effect
+                .target_filter()
+                .or_else(|| mass_all_target_filter(effect))
+                .is_some_and(|f| f.delayed_set_operand(false)),
+        };
+        reads
+            || self
+                .else_ability
+                .as_deref()
+                .is_some_and(|branch| branch.delayed_body_reads_creating_set(false))
+            || self
+                .mode_abilities
+                .iter()
+                .any(|branch| branch.delayed_body_reads_creating_set(false))
+            || self.sub_ability.as_deref().is_some_and(|next| {
+                !effect.publishes_direct_tracked_set()
+                    && next.delayed_body_reads_creating_set(false)
+            })
+    }
 }
 
 impl Effect {
@@ -38743,9 +39413,10 @@ pub struct ModalChoice {
     /// controller (CR 700.2a) for all standard modal spells/abilities.
     #[serde(default = "default_player_filter_controller")]
     pub chooser: PlayerFilter,
-    /// CR 700.2b (override) + CR 701.9b (analogous): When `Random`, the game
-    /// selects the mode(s) uniformly at random (Cult of Skaro "choose one at
-    /// random") instead of `chooser` choosing per CR 700.2a/700.2b. Default
+    /// CR 701.9b (analogous): When `Random`, the game draws the
+    /// mode(s) uniformly at random (Cult of Skaro "choose one at random"). Ruling
+    /// 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode
+    /// at random", so the controller is the mode chooser. Default
     /// `Chosen` preserves controller-choice; omitted from card-data when default.
     #[serde(default, skip_serializing_if = "TargetSelectionMode::is_chosen")]
     pub selection: TargetSelectionMode,
@@ -39151,6 +39822,20 @@ pub struct ReturnResultReadSpec {
     pub recipient: ControllerRef,
 }
 
+/// A trigger's ordinal among the characteristic triggers of its printed face.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintedTriggerLocator {
+    pub face_name: String,
+    pub printed_index: usize,
+}
+
+/// CR 607.2a: the two ends of a proved printed exile relation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LinkedExileRole {
+    Supplier,
+    Reader { supplier: PrintedTriggerLocator },
+}
+
 /// Parsed ability definition with typed effect. Zero remaining_params.
 ///
 /// `Serialize` is hand-written (see `impl Serialize for AbilityDefinition`) so
@@ -39164,6 +39849,7 @@ pub struct ReturnResultReadSpec {
 #[derive(Clone, PartialEq, Eq)]
 pub struct AbilityDefinition {
     pub kind: AbilityKind,
+    pub linked_exile_role: Option<LinkedExileRole>,
     pub effect: Box<Effect>,
     /// Group announced by this clause, including its mutually exclusive cost branch.
     pub declares_chosen_group: Option<ChosenGroupId>,
@@ -39648,6 +40334,8 @@ struct AbilityDefinitionRepr<'a> {
     // on the original (no `skip_serializing_if`) must NOT gain one here — that
     // would silently drop a `null` key the existing JSON / snapshots expect.
     kind: &'a AbilityKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    linked_exile_role: &'a Option<LinkedExileRole>,
     effect: &'a Effect,
     #[serde(skip_serializing_if = "Option::is_none")]
     declares_chosen_group: &'a Option<ChosenGroupId>,
@@ -39751,6 +40439,7 @@ impl Serialize for AbilityDefinition {
         // also added to `AbilityDefinitionRepr` below (#506).
         let AbilityDefinition {
             kind,
+            linked_exile_role,
             effect,
             declares_chosen_group,
             reads_chosen_group,
@@ -39806,6 +40495,7 @@ impl Serialize for AbilityDefinition {
         } = self;
         let repr = AbilityDefinitionRepr {
             kind,
+            linked_exile_role,
             // `effect` is `&Box<Effect>` from the destructure; deref to `&Effect`.
             effect,
             declares_chosen_group,
@@ -39894,6 +40584,8 @@ impl Serialize for AbilityDefinition {
 #[derive(Deserialize)]
 struct AbilityDefinitionDe {
     kind: AbilityKind,
+    #[serde(default)]
+    linked_exile_role: Option<LinkedExileRole>,
     effect: Box<Effect>,
     #[serde(default)]
     declares_chosen_group: Option<ChosenGroupId>,
@@ -40026,6 +40718,7 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
         }
         Ok(AbilityDefinition {
             kind: de.kind,
+            linked_exile_role: de.linked_exile_role,
             effect: de.effect,
             declares_chosen_group: de.declares_chosen_group,
             reads_chosen_group: de.reads_chosen_group,
@@ -40466,6 +41159,7 @@ impl AbilityDefinition {
     pub fn new(kind: AbilityKind, effect: Effect) -> Self {
         Self {
             kind,
+            linked_exile_role: None,
             effect: Box::new(effect),
             declares_chosen_group: None,
             reads_chosen_group: None,
@@ -42491,24 +43185,32 @@ pub enum TriggerCondition {
     /// CR 702.30a: Echo intervening-if for a permanent that has not yet had
     /// its next-controller-upkeep echo payment handled.
     EchoDue,
-    /// CR 506.5 + CR 508.1m: "Whenever [a creature] attacks alone" /
-    /// "Whenever ~ and at least N other creatures attack". True when combat is
-    /// active and at least `minimum` other creatures controlled by the same
-    /// player are also attacking.
+    /// CR 506.5 + CR 506.6 + CR 508.1m + CR 702.149a: "Whenever [a creature]
+    /// attacks [a player] alone" / "Whenever ~ and at least N other creatures
+    /// attack". True when combat is active and at least `minimum` other
+    /// qualifying creatures are also attacking.
+    ///
+    /// `scope` controls which other attackers qualify:
+    /// - [`CoAttackerScope::Any`] (CR 506.5 + CR 702.83a + CR 702.149a): other
+    ///   attackers controlled by the trigger's controller across combat.
+    /// - [`CoAttackerScope::SameAttackTarget`] (CR 506.6 + CR 508.1b + CR 805.10b):
+    ///   other attackers attacking the exact same `AttackTarget` (player vs
+    ///   planeswalker vs battle), regardless of controller.
     ///
     /// `filter` optionally narrows which co-attackers count toward `minimum`
     /// (the matched attacking creature is excluded; source-creature triggers
     /// fall back to the source when no narrowed attack event is available).
-    /// `None` counts every same-controller co-attacker ("attacks alone" checks);
-    /// `Some(f)` counts only co-attackers matching `f`, resolved via
-    /// `target_filter_matches_object` with the trigger source as the filter's
-    /// source object. CR 702.149a (Training) uses
-    /// `Some(creature with power > source power)` so only a higher-power
-    /// co-attacker satisfies the trigger.
+    /// `None` counts every qualifying co-attacker; `Some(f)` counts only
+    /// co-attackers matching `f`, resolved via `target_filter_matches_object`
+    /// with the trigger source as the filter's source object. CR 702.149a
+    /// (Training) uses `Some(creature with power > source power)` so only a
+    /// higher-power co-attacker satisfies the trigger.
     MinCoAttackers {
         minimum: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<TargetFilter>,
+        #[serde(default, skip_serializing_if = "CoAttackerScope::is_any")]
+        scope: CoAttackerScope,
     },
     /// CR 719.2: Intervening-if for Case auto-solve.
     /// True when the source Case is unsolved AND its solve condition is met.
@@ -43041,6 +43743,30 @@ pub const DEFENDING_PLAYER_SCOPE: PlayerScope = PlayerScope::DefendingPlayer {
     reading: AttackRelationReading::Current,
 };
 
+/// CR 506.5 + CR 506.6: Which other declared attackers count as co-attackers
+/// for [`TriggerCondition::MinCoAttackers`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CoAttackerScope {
+    /// CR 506.5 + CR 702.83a + CR 702.149a: Any other declared attacker
+    /// controlled by the trigger's controller across combat ("attacks alone",
+    /// Exalted, Battalion, Training).
+    /// CR 506.5 counts every declared attacker, so in a shared team turn a
+    /// teammate's attacker (CR 805.10b) should count too; this arm does not
+    /// count it.
+    #[default]
+    Any,
+    /// CR 506.6 + CR 508.1b + CR 805.10b: Any other declared attacker
+    /// attacking the exact same `AttackTarget` (player vs planeswalker vs
+    /// battle), regardless of controller ("attacks a player alone").
+    SameAttackTarget,
+}
+
+impl CoAttackerScope {
+    pub fn is_any(&self) -> bool {
+        matches!(self, Self::Any)
+    }
+}
+
 /// CR 603.4: what must resolve before a leaf is answerable at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriggerConditionAnchor<'a> {
@@ -43056,6 +43782,12 @@ pub enum TriggerConditionAnchor<'a> {
     OwnTriggerDefinition,
     /// CR 603.4: the exact loyalty activation event and its completed payment result.
     LoyaltyActivationEvent,
+    /// CR 506.6 + CR 508.1b + CR 603.4: a same-attack-target co-attacker leaf
+    /// requires active combat AND a resolvable `AttackTarget` for the excluded
+    /// attacking creature; without both, the leaf is unanswerable (never false),
+    /// so `TriggerCondition::Not` cannot invert missing combat or target context
+    /// into a firing trigger.
+    SameAttackTargetCoAttacker,
 }
 
 impl TriggerCondition {
@@ -43195,13 +43927,15 @@ impl TriggerCondition {
     /// CR 603.4: the anchor this leaf needs resolved before it is answerable,
     /// when it needs one at all.
     ///
-    /// Four anchor kinds exist. A designation leaf (CR 109.4) tests a player's
+    /// Five anchor kinds exist. A designation leaf (CR 109.4) tests a player's
     /// designation, so it needs its [`PlayerScope`] resolved. A combat-role
     /// identity leaf (CR 508.5) compares two scopes, so it needs both resolved.
     /// A self-linked leaf (CR 607.1c) reads this triggered ability's own
     /// history, so it needs the identity of the trigger occurrence it gates.
     /// A loyalty-removal threshold leaf (CR 603.4) requires the exact loyalty
-    /// activation event and its completed payment result.
+    /// activation event and its completed payment result. A same-attack-target
+    /// co-attacker leaf (CR 506.6 + CR 508.1b) requires active combat and a
+    /// resolvable `AttackTarget` for the excluded attacking creature.
     ///
     /// Exhaustive by design — there is deliberately no wildcard arm. This is
     /// the guard that makes the polarity boundary gate in `game::triggers`
@@ -43228,6 +43962,10 @@ impl TriggerCondition {
             TriggerCondition::LoyaltyCountersRemovedAtLeast { .. } => {
                 Some(TriggerConditionAnchor::LoyaltyActivationEvent)
             }
+            TriggerCondition::MinCoAttackers {
+                scope: CoAttackerScope::SameAttackTarget,
+                ..
+            } => Some(TriggerConditionAnchor::SameAttackTargetCoAttacker),
             TriggerCondition::GainedLife { .. }
             | TriggerCondition::LostLife
             | TriggerCondition::Descended
@@ -43240,7 +43978,10 @@ impl TriggerCondition {
             | TriggerCondition::SourceEnteredThisTurn
             | TriggerCondition::SourceAttackedThisCombat
             | TriggerCondition::EchoDue
-            | TriggerCondition::MinCoAttackers { .. }
+            | TriggerCondition::MinCoAttackers {
+                scope: CoAttackerScope::Any,
+                ..
+            }
             | TriggerCondition::SolveConditionMet
             | TriggerCondition::ClassLevelGE { .. }
             | TriggerCondition::SourceIsHarnessed
@@ -43788,6 +44529,12 @@ pub enum TriggerConstraint {
     EventSourceControlledBy { controller: ControllerRef },
 }
 
+/// CR 607.2a: Qualifies the origin of a play by the ability that exiled the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayOriginQualifier {
+    ExiledWithSource,
+}
+
 /// CR 603.6c: source-zone constraint for one clause of a zone-change trigger.
 /// CR 400.1 enumerates the seven zones; a zone-change event's `from` field is
 /// `Some(zone)` for an object that moved between zones and `None` for an object
@@ -44003,7 +44750,7 @@ pub enum DieResultFilter {
     AtLeast(u8),
 }
 
-/// CR 603.2c: How a received-damage trigger counts occurrences.
+/// CR 603.2c: How a damage trigger groups recipient occurrences.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DamageReceivedGrouping {
     /// CR 603.2c: Each matching damage record is a separate occurrence.
@@ -44102,6 +44849,9 @@ pub struct TriggerDefinition {
         skip_serializing_if = "OriginConstraint::is_any"
     )]
     pub spell_cast_origin: OriginConstraint,
+    /// CR 607.2a: Additional origin qualification for both halves of PlayCard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_origin_qualifier: Option<PlayOriginQualifier>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -44140,8 +44890,10 @@ pub struct TriggerDefinition {
     /// `DamageReceived` uses `damage_received_grouping` instead.
     #[serde(default)]
     pub batched: bool,
-    /// CR 603.2c: Occurrence grouping for `DamageReceived`. Omission defaults to
-    /// `PerEvent`; deserialization first migrates any legacy `batched: true`.
+    /// CR 603.2c: Recipient grouping for passive and batched active damage triggers.
+    /// Omission defaults to `PerEvent`; deserialization first migrates legacy
+    /// passive `batched: true`. Active triggers with no explicit grouping
+    /// retain the legacy interpretation of their recipient filter.
     #[serde(
         skip_deserializing,
         skip_serializing_if = "DamageReceivedGrouping::is_per_event"
@@ -45118,6 +45870,7 @@ impl TriggerDefinition {
             valid_subject_player: None,
             valid_source: None,
             spell_cast_origin: OriginConstraint::Any,
+            play_origin_qualifier: None,
             description: None,
             constraint: None,
             limit_leader_offset: None,
@@ -47783,6 +48536,215 @@ mod tests {
     use crate::types::mana::ZoneSpendPolarity;
     use crate::types::zones::Zone;
 
+    /// F1-T4: the exile-cost count wire contract — sentinels serialize as
+    /// engine-interpreted tags, fixed counts stay numeric.
+    #[test]
+    fn exile_cost_count_serializes_sentinels_as_tags() {
+        let any_number = AbilityCost::Exile {
+            count: EXILE_COST_ANY_NUMBER,
+            zone: Some(Zone::Hand),
+            filter: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&any_number).unwrap()["count"],
+            serde_json::json!("any-number")
+        );
+        let x = AbilityCost::Exile {
+            count: EXILE_COST_X,
+            zone: Some(Zone::Graveyard),
+            filter: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&x).unwrap()["count"],
+            serde_json::json!("X")
+        );
+        let fixed = AbilityCost::Exile {
+            count: 2,
+            zone: Some(Zone::Hand),
+            filter: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&fixed).unwrap()["count"],
+            serde_json::json!(2)
+        );
+    }
+
+    /// F1-T4: deserialization accepts the two tags plus any number (legacy
+    /// `card-data.json` still carries the raw sentinels).
+    #[test]
+    fn exile_cost_count_deserializes_tags_and_legacy_numerals() {
+        for (wire, expected) in [
+            (serde_json::json!("any-number"), EXILE_COST_ANY_NUMBER),
+            (serde_json::json!("X"), EXILE_COST_X),
+            (serde_json::json!(2), 2),
+            // Legacy card-data.json carries the raw sentinels.
+            (serde_json::json!(4294967294u32), EXILE_COST_ANY_NUMBER),
+            (serde_json::json!(4294967295u32), EXILE_COST_X),
+        ] {
+            let cost: AbilityCost = serde_json::from_value(serde_json::json!({
+                "type": "Exile",
+                "count": wire,
+                "zone": "Graveyard",
+                "filter": null,
+            }))
+            .unwrap();
+            assert!(
+                matches!(cost, AbilityCost::Exile { count, .. } if count == expected),
+                "wire {wire} must decode to {expected}, got {cost:?}"
+            );
+        }
+    }
+
+    /// F1-T4: verbatim Harvest Pyre `additional_cost` fragment from
+    /// card-data.json (B2 reach-guard pairing: the client feeds this
+    /// record's post-serde projection to `formatQuantity`).
+    #[test]
+    fn exile_cost_count_round_trips_verbatim_harvest_pyre_export() {
+        let legacy: AdditionalCost = serde_json::from_value(serde_json::json!({
+            "type": "Required",
+            "data": {
+                "type": "Exile",
+                "count": 4294967295u32,
+                "zone": "Graveyard",
+                "filter": null,
+            },
+        }))
+        .unwrap();
+        assert!(
+            matches!(
+                &legacy,
+                AdditionalCost::Required(AbilityCost::Exile { count, .. })
+                    if *count == EXILE_COST_X
+            ),
+            "legacy numeral must decode to EXILE_COST_X, got {legacy:?}"
+        );
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap()["data"]["count"],
+            serde_json::json!("X")
+        );
+    }
+
+    /// F1-T4 hostile: unknown strings and non-integer JSON are hard
+    /// errors, never a silent zero or a defaulted count.
+    #[test]
+    fn exile_cost_count_rejects_unknown_strings_and_non_integers() {
+        for wire in [
+            serde_json::json!("lots"),
+            serde_json::json!(""),
+            serde_json::json!(-1),
+            serde_json::json!(2.5),
+            serde_json::json!(4294967296u64),
+            serde_json::json!(null),
+            serde_json::json!(true),
+        ] {
+            let result: Result<AbilityCost, _> = serde_json::from_value(serde_json::json!({
+                "type": "Exile",
+                "count": wire,
+                "zone": "Graveyard",
+                "filter": null,
+            }));
+            assert!(
+                result.is_err(),
+                "wire {wire} must be a hard error, got {result:?}"
+            );
+        }
+    }
+
+    /// R2-F1 (PR #11352): the locked serde-wasm-bindgen 0.6.5
+    /// `deserialize_any` dispatches safe JS integers to `visit_i64` and
+    /// strings to `visit_string` — the exact arms a fixed-count exile cost
+    /// crosses on `GameEvent::AbilityActivated` through
+    /// `get_viewer_transition_snapshot_js`. The stub below models those two
+    /// arms so the production dispatch executes natively.
+    #[test]
+    fn exile_cost_count_accepts_wasm_integer_dispatch() {
+        use serde::de::{self, Visitor};
+        use serde::Deserializer;
+
+        enum WasmValue {
+            I64(i64),
+            Str(&'static str),
+        }
+
+        struct WasmStub(WasmValue);
+
+        impl<'de> Deserializer<'de> for WasmStub {
+            type Error = de::value::Error;
+
+            fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                match self.0 {
+                    WasmValue::I64(n) => visitor.visit_i64(n),
+                    WasmValue::Str(s) => visitor.visit_string(s.to_owned()),
+                }
+            }
+
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map struct enum identifier ignored_any
+            }
+        }
+
+        // Positive reach-guards: Psychatog's fixed count 2, CR 107.1c's
+        // admitted zero, and the two tags via the WASM string arm (locks
+        // `visit_string` → `visit_str` forwarding).
+        for (wire, expected) in [
+            (WasmValue::I64(2), 2),
+            (WasmValue::I64(0), 0),
+            (WasmValue::Str("X"), EXILE_COST_X),
+            (WasmValue::Str("any-number"), EXILE_COST_ANY_NUMBER),
+        ] {
+            let decoded = exile_cost_count::deserialize(WasmStub(wire)).unwrap();
+            assert_eq!(decoded, expected);
+        }
+
+        // Hostile: negatives and overflows stay rejected.
+        for hostile in [
+            WasmValue::I64(-1),
+            WasmValue::I64(i64::from(u32::MAX) + 1),
+            WasmValue::I64(i64::MAX),
+        ] {
+            assert!(exile_cost_count::deserialize(WasmStub(hostile)).is_err());
+        }
+    }
+
+    #[test]
+    fn delayed_creation_summary_preserves_wire_defaults_and_concrete_sets() {
+        let timer = DelayedTriggerCondition::AtNextPhase { phase: Phase::End };
+        for (id, expected) in [(0, true), (9, false)] {
+            let filter = TargetFilter::And {
+                filters: vec![
+                    TargetFilter::TrackedSet {
+                        id: TrackedSetId(id),
+                    },
+                    TargetFilter::Typed(TypedFilter::creature()),
+                ],
+            };
+            let body = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::DestroyAll {
+                    target: filter,
+                    cant_regenerate: false,
+                },
+            );
+            let delayed = Effect::create_delayed_trigger(timer.clone(), body, None);
+            let mut wire = serde_json::to_value(&delayed).unwrap();
+            assert_eq!(wire["uses_tracked_set"], expected);
+            assert_eq!(
+                serde_json::from_value::<Effect>(wire.clone()).unwrap(),
+                delayed
+            );
+            wire.as_object_mut().unwrap().remove("uses_tracked_set");
+            assert!(matches!(
+                serde_json::from_value::<Effect>(wire).unwrap(),
+                Effect::CreateDelayedTrigger {
+                    uses_tracked_set: false,
+                    ..
+                }
+            ));
+        }
+    }
+
     #[test]
     fn phase_out_context_union_extracts_no_new_target() {
         let pair = TargetFilter::Or {
@@ -48772,6 +49734,51 @@ mod tests {
         );
         // Depth 0 cannot even visit a leaf.
         assert!(!CardTypeSetSource::ExiledBySource.try_for_each_member(0, &mut |_| {}));
+    }
+
+    #[test]
+    fn stack_exclusive_requires_a_positive_stack_constraint_in_every_alternative() {
+        use crate::types::zones::Zone;
+
+        let zone = |zone| {
+            TargetFilter::Typed(
+                TypedFilter::default().properties(vec![FilterProp::InZone { zone }]),
+            )
+        };
+        let zones = |zones| {
+            TargetFilter::Typed(
+                TypedFilter::default().properties(vec![FilterProp::InAnyZone { zones }]),
+            )
+        };
+        let creature = TargetFilter::Typed(TypedFilter::creature());
+        let stack_alternative = TargetFilter::Or {
+            filters: vec![
+                TargetFilter::StackSpell,
+                TargetFilter::And {
+                    filters: vec![creature.clone(), zone(Zone::Stack)],
+                },
+                TargetFilter::StackAbility {
+                    controller: None,
+                    tag: None,
+                    kind: None,
+                },
+            ],
+        };
+        assert!(stack_alternative.is_stack_exclusive());
+        assert!(zones(vec![Zone::Stack]).is_stack_exclusive());
+        let mixed = TargetFilter::Or {
+            filters: vec![TargetFilter::StackSpell, creature],
+        };
+        assert!(!mixed.is_stack_exclusive());
+        assert!(!zones(vec![Zone::Stack, Zone::Graveyard]).is_stack_exclusive());
+        assert!(!TargetFilter::Not {
+            filter: Box::new(TargetFilter::StackSpell)
+        }
+        .is_stack_exclusive());
+        assert!(TargetFilter::And {
+            filters: vec![mixed, zone(Zone::Stack)],
+        }
+        .is_stack_exclusive());
     }
 
     /// CR 400.1: the population-zone authority reports EVERY zone a population
@@ -52255,6 +53262,7 @@ mod tests {
             valid_subject_player: None,
             valid_source: None,
             spell_cast_origin: OriginConstraint::Any,
+            play_origin_qualifier: None,
             description: Some("When ~ dies, draw a card.".to_string()),
             constraint: None,
             limit_leader_offset: std::num::NonZeroUsize::new(1),
@@ -55816,6 +56824,27 @@ mod monarch_subject_axis_tests {
         // CR 725.1: vacancy is a different predicate and carries no subject.
         assert_eq!(TriggerCondition::NoMonarch.evaluation_anchor(), None);
         assert_eq!(StaticCondition::NoMonarch.designation_anchor(), None);
+        // CR 506.6 + CR 508.1b + CR 603.4: SameAttackTarget requires active
+        // combat and a resolvable attack target for the excluded attacker; Any
+        // keeps CR 506.5's unanchored behavior.
+        assert_eq!(
+            TriggerCondition::MinCoAttackers {
+                minimum: 1,
+                filter: None,
+                scope: CoAttackerScope::SameAttackTarget,
+            }
+            .evaluation_anchor(),
+            Some(TriggerConditionAnchor::SameAttackTargetCoAttacker)
+        );
+        assert_eq!(
+            TriggerCondition::MinCoAttackers {
+                minimum: 1,
+                filter: None,
+                scope: CoAttackerScope::Any,
+            }
+            .evaluation_anchor(),
+            None
+        );
         // A quantity tests a quantity, not a designation — by definition.
         assert_eq!(
             TriggerCondition::QuantityComparison {
@@ -56265,6 +57294,7 @@ mod static_condition_traversal_tests {
             library_position: None,
             library_shuffle: LibraryShuffleMode::PerObject,
             random_order: false,
+            host_restriction: None,
         })
         .expect("default mode serializes");
         assert!(
@@ -56286,6 +57316,7 @@ mod static_condition_traversal_tests {
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
             random_order: false,
+            host_restriction: None,
         };
         let terminal_json = serde_json::to_value(&terminal).expect("terminal mode serializes");
         assert_eq!(
@@ -56878,6 +57909,61 @@ mod created_referent_classification_tests {
     }
 
     #[test]
+    fn sacrifice_object_count_round_trips_without_changing_legacy_counts() {
+        let ranged = SacrificeCost::new(
+            TargetFilter::Typed(TypedFilter::creature()),
+            SacrificeRequirement::ObjectCount {
+                bounds: CostObjectCount::at_least(1),
+            },
+        );
+        assert_eq!(ranged.requirement.fixed_count(), None);
+        let json = serde_json::to_value(&ranged).expect("serialize ranged cost");
+        assert_eq!(
+            json["requirement"],
+            serde_json::json!({
+                "requirement": "object_count",
+                "bounds": { "type": "AtLeast", "count": 1 }
+            }),
+        );
+        assert_eq!(
+            serde_json::from_value::<SacrificeCost>(json).expect("read ranged cost"),
+            ranged,
+        );
+
+        for (count, expected, fixed_count) in [
+            (0, SacrificeRequirement::count(0), Some(0)),
+            (1, SacrificeRequirement::count(1), Some(1)),
+            (3, SacrificeRequirement::count(3), Some(3)),
+            (u32::MAX, SacrificeRequirement::Variable, None),
+        ] {
+            let json = serde_json::json!({"target": {"type": "Any"}, "count": count});
+            let legacy: SacrificeCost =
+                serde_json::from_value(json.clone()).expect("read legacy cost");
+            assert_eq!(legacy.requirement, expected);
+            assert_eq!(legacy.requirement.fixed_count(), fixed_count);
+            assert_eq!(
+                serde_json::to_value(legacy).expect("serialize legacy cost"),
+                json
+            );
+
+            let nested = serde_json::json!({"requirement": "count", "count": count});
+            assert_eq!(
+                serde_json::from_value::<SacrificeRequirement>(nested)
+                    .expect("read nested legacy requirement"),
+                expected,
+            );
+        }
+
+        let exact_max = SacrificeCost::count(TargetFilter::Any, u32::MAX);
+        assert_eq!(exact_max.requirement.fixed_count(), Some(u32::MAX));
+        assert_eq!(
+            serde_json::from_value::<SacrificeCost>(serde_json::to_value(&exact_max).unwrap())
+                .expect("read typed exact maximum"),
+            exact_max,
+        );
+    }
+
+    #[test]
     fn sacrifice_all_requirement_round_trips_and_legacy_count_decodes() {
         let cost = SacrificeCost::new(TargetFilter::Any, SacrificeRequirement::All);
         let json = serde_json::to_value(&cost).expect("serialize");
@@ -56893,7 +57979,12 @@ mod created_referent_classification_tests {
         let legacy: SacrificeCost =
             serde_json::from_value(serde_json::json!({"target": {"type": "Any"}, "count": 2}))
                 .expect("legacy decode");
-        assert_eq!(legacy.requirement, SacrificeRequirement::Count { count: 2 });
+        assert_eq!(
+            legacy.requirement,
+            SacrificeRequirement::ObjectCount {
+                bounds: crate::types::ability::CostObjectCount::Exactly { count: 2 }
+            }
+        );
     }
 }
 

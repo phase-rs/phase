@@ -47,7 +47,7 @@ use crate::types::player::PlayerId;
 use crate::types::proposed_event::{CoEntrants, EtbTapState, ProposedEvent, TokenSpec};
 use crate::types::resolution::CapturedDeclarationPayload;
 use crate::types::statics::StaticMode;
-use crate::types::zones::Zone;
+use crate::types::zones::{CastProvenance, Zone};
 
 /// CR 613.1: The set of layer-writable characteristic kinds that a filter,
 /// quantity expression or static condition READS — one bit per CR 613 sublayer
@@ -314,6 +314,7 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -939,6 +940,7 @@ fn filter_prop_characteristic_reads_at(prop: &FilterProp, depth: u32) -> Charact
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -1171,6 +1173,7 @@ fn entered_object_perturbs_filter_prop(
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -1558,6 +1561,17 @@ pub struct ParkedTargets<'a> {
     pub scoped_player: Option<PlayerId>,
 }
 
+/// Selects the authority for recipient-controller reads in a filter threshold.
+#[derive(Clone, Copy)]
+pub(crate) enum ThresholdBinding {
+    /// CR 109.4 + CR 601.2c: the filter is checking one candidate (a target or
+    /// a matched object), so "its controller" in a threshold is that object's.
+    Candidate,
+    /// CR 608.2c: the filter delimits a population a quantity counts; its
+    /// threshold keeps the ability's referents (first object target, source).
+    Ability,
+}
+
 /// Context bundle passed into filter evaluation.
 ///
 /// Bundles the source object, its controller, and — when available — the resolving
@@ -1571,6 +1585,7 @@ pub struct ParkedTargets<'a> {
 /// receiver; it is NOT a licence to build the literal or `..*ctx` by hand.)
 #[derive(Clone, Copy)]
 pub struct FilterContext<'a> {
+    pub(crate) threshold_binding: ThresholdBinding,
     pub source_id: ObjectId,
     pub source_controller: Option<PlayerId>,
     pub ability: Option<&'a ResolvedAbility>,
@@ -1661,6 +1676,7 @@ impl<'a> FilterContext<'a> {
             granting_object: source.granting_object,
             ability_targets: None,
             pre_entry_battlefield: None,
+            threshold_binding: source.threshold_binding,
             linked_pile: None,
         }
     }
@@ -1695,6 +1711,14 @@ impl<'a> FilterContext<'a> {
     pub fn with_granting_object(self, granting_object: Option<ObjectIncarnationRef>) -> Self {
         FilterContext {
             granting_object,
+            ..self
+        }
+    }
+
+    /// CR 608.2c: A quantity's population filter keeps the ability's referents.
+    pub(crate) fn for_quantity_population(self) -> Self {
+        Self {
+            threshold_binding: ThresholdBinding::Ability,
             ..self
         }
     }
@@ -1749,7 +1773,7 @@ impl<'a> FilterContext<'a> {
     /// Rebind the per-object recipient for one nested evaluation — the object a
     /// shared-quality reference population is relative to. Takes `&self` and
     /// returns a fresh value; the caller's context is untouched.
-    fn with_recipient(&self, recipient: ObjectId) -> FilterContext<'a> {
+    pub(crate) fn with_recipient(&self, recipient: ObjectId) -> FilterContext<'a> {
         FilterContext {
             recipient_id: Some(recipient),
             ..*self
@@ -1804,6 +1828,7 @@ impl<'a> FilterContext<'a> {
             declared_slot_view: None,
             granting_object: None,
             pre_entry_battlefield: None,
+            threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
         }
     }
@@ -1829,6 +1854,7 @@ impl<'a> FilterContext<'a> {
             declared_slot_view: None,
             granting_object: None,
             pre_entry_battlefield: None,
+            threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
         }
     }
@@ -1850,6 +1876,7 @@ impl<'a> FilterContext<'a> {
             declared_slot_view: None,
             granting_object: None,
             pre_entry_battlefield: None,
+            threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
         }
     }
@@ -1871,6 +1898,7 @@ impl<'a> FilterContext<'a> {
             declared_slot_view: None,
             granting_object: source.granting_object,
             pre_entry_battlefield: None,
+            threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
         }
     }
@@ -1895,6 +1923,7 @@ impl<'a> FilterContext<'a> {
             declared_slot_view: None,
             granting_object: source.granting_object,
             pre_entry_battlefield: None,
+            threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
         }
     }
@@ -1921,6 +1950,7 @@ impl<'a> FilterContext<'a> {
             declared_slot_view: None,
             granting_object: None,
             pre_entry_battlefield: None,
+            threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
         }
     }
@@ -1942,6 +1972,7 @@ impl<'a> FilterContext<'a> {
             declared_slot_view: None,
             granting_object: ability.context.granting_object,
             pre_entry_battlefield: None,
+            threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
         }
     }
@@ -1965,6 +1996,7 @@ impl<'a> FilterContext<'a> {
             declared_slot_view: None,
             granting_object: ability.context.granting_object,
             pre_entry_battlefield: None,
+            threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
         }
     }
@@ -1991,6 +2023,7 @@ impl<'a> FilterContext<'a> {
             declared_slot_view: None,
             granting_object: ability.context.granting_object,
             pre_entry_battlefield: None,
+            threshold_binding: ThresholdBinding::Candidate,
             linked_pile: None,
         }
     }
@@ -3198,6 +3231,7 @@ fn filter_prop_contains_input(
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::Blocking
@@ -3994,6 +4028,7 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -4592,6 +4627,7 @@ fn absent_search_property_truth(prop: &FilterProp) -> Option<bool> {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -4939,6 +4975,7 @@ pub(crate) fn matches_target_filter_on_entry_observation(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.threshold_binding,
         HeldObject::Detached,
     )
 }
@@ -5041,6 +5078,32 @@ pub(crate) fn matches_stack_target_filter(
     else {
         return false;
     };
+    matches_stack_entry_filter(state, entry, filter, ctx)
+}
+
+/// CR 608.2h + CR 608.2n: Snapshot pending entries in stack order. The engine
+/// holds the resolving entry separately through its final part. A pending firing
+/// from the same permanent is a distinct entry and remains eligible.
+pub(crate) fn matching_pending_stack_entry_ids(
+    state: &GameState,
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> Vec<ObjectId> {
+    state
+        .stack
+        .iter()
+        .filter(|entry| matches_stack_entry_filter(state, entry, filter, ctx))
+        .map(|entry| entry.id)
+        .collect()
+}
+
+fn matches_stack_entry_filter(
+    state: &GameState,
+    entry: &crate::types::game_state::StackEntry,
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> bool {
+    let stack_obj_id = entry.id;
     match filter {
         TargetFilter::Any => true,
         TargetFilter::StackSpell => matches!(&entry.kind, StackEntryKind::Spell { .. }),
@@ -5083,8 +5146,14 @@ pub(crate) fn matches_stack_target_filter(
                 return state.objects.contains_key(&stack_obj_id)
                     && matches_target_filter(state, stack_obj_id, filter, ctx);
             }
-            if !stack_entry_controller_matches(state, tf.controller.as_ref(), entry.controller, ctx)
-            {
+            // CR 112.2: A spell can change controllers after it is put on the stack.
+            let controller = match &entry.kind {
+                StackEntryKind::Spell { .. } => {
+                    crate::game::stack::stack_object_controller(state, entry)
+                }
+                _ => entry.controller,
+            };
+            if !stack_entry_controller_matches(state, tf.controller.as_ref(), controller, ctx) {
                 return false;
             }
             tf.properties.iter().all(|prop| match prop {
@@ -5104,6 +5173,8 @@ pub(crate) fn matches_stack_target_filter(
                     filter,
                     true,
                 ),
+                FilterProp::InZone { zone } => *zone == Zone::Stack,
+                FilterProp::InAnyZone { zones } => zones.contains(&Zone::Stack),
                 _ => {
                     state.objects.contains_key(&stack_obj_id)
                         && matches_target_filter(state, stack_obj_id, filter, ctx)
@@ -5112,13 +5183,11 @@ pub(crate) fn matches_stack_target_filter(
         }
         TargetFilter::Or { filters } => filters
             .iter()
-            .any(|inner| matches_stack_target_filter(state, stack_obj_id, inner, ctx)),
+            .any(|inner| matches_stack_entry_filter(state, entry, inner, ctx)),
         TargetFilter::And { filters } => filters
             .iter()
-            .all(|inner| matches_stack_target_filter(state, stack_obj_id, inner, ctx)),
-        TargetFilter::Not { filter } => {
-            !matches_stack_target_filter(state, stack_obj_id, filter, ctx)
-        }
+            .all(|inner| matches_stack_entry_filter(state, entry, inner, ctx)),
+        TargetFilter::Not { filter } => !matches_stack_entry_filter(state, entry, filter, ctx),
         _ => {
             state.objects.contains_key(&stack_obj_id)
                 && matches_target_filter(state, stack_obj_id, filter, ctx)
@@ -5234,6 +5303,7 @@ pub fn matches_target_filter_including_phased_out(
         ControllerLookup::LiveOnly,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.threshold_binding,
         HeldObject::Live,
     )
 }
@@ -5597,6 +5667,7 @@ pub fn matches_target_filter_in_owner_zone(
             ControllerLookup::OwnerZone,
             ctx.ability_targets,
             ctx.linked_pile,
+            ctx.threshold_binding,
             HeldObject::Live,
         );
     }
@@ -5621,6 +5692,7 @@ pub fn matches_target_filter_in_owner_zone(
         ControllerLookup::OwnerZone,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.threshold_binding,
         HeldObject::Live,
     )
 }
@@ -5823,6 +5895,24 @@ pub fn reset_token_entry_projection_work() {
     TOKEN_ENTRY_PROJECTION_WORK.with(|work| work.set(TokenEntryProjectionWork::default()));
 }
 
+// Test-support count of CR 614.12 battlefield-entry projections `for_battlefield_entry` starts to
+// build, each a state clone and a full layer pass. Thread-local like the token counters.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BATTLEFIELD_ENTRY_PROJECTION_BUILDS: core::cell::Cell<usize> =
+        const { core::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn battlefield_entry_projection_builds() -> usize {
+    BATTLEFIELD_ENTRY_PROJECTION_BUILDS.with(core::cell::Cell::get)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_battlefield_entry_projection_builds() {
+    BATTLEFIELD_ENTRY_PROJECTION_BUILDS.with(|builds| builds.set(0));
+}
+
 // `exile_links` is crate-private; the link-store work counter is exposed beside the token one.
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::game::exile_links::{link_store_work, reset_link_store_work, LinkStoreWork};
@@ -5867,6 +5957,32 @@ struct EntrantStaging<'a> {
     enter_as_copy: Option<&'a crate::types::proposed_event::CopyTokenSpec>,
 }
 
+impl<'a> EntrantStaging<'a> {
+    fn from_battlefield_entry(event: &'a ProposedEvent) -> Option<Self> {
+        let ProposedEvent::ZoneChange {
+            to: Zone::Battlefield,
+            controller_override,
+            enter_transformed,
+            face_down_profile,
+            chain_referent,
+            enter_as_copy,
+            enter_with_choices,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        Some(Self {
+            controller_override: *controller_override,
+            face: EntryFace::from_enter_transformed(*enter_transformed),
+            face_down_profile: face_down_profile.as_deref(),
+            chain_referent: *chain_referent,
+            enter_with_choices: enter_with_choices.as_deref(),
+            enter_as_copy: enter_as_copy.as_deref(),
+        })
+    }
+}
+
 impl BattlefieldEntrantProjection {
     /// `None` when the entrant can't be projected: it does not resolve through
     /// `GameState::entering_or_live_object`, it is a liminal entry, or the scratch
@@ -5886,8 +6002,8 @@ impl BattlefieldEntrantProjection {
         controller_override: Option<PlayerId>,
         enter_transformed: bool,
     ) -> Option<Self> {
-        let (scratch, origin) = Self::place(
-            state,
+        let (scratch, origin, _) = Self::place(
+            Cow::Borrowed(state),
             entrant,
             &EntrantStaging {
                 controller_override,
@@ -5922,16 +6038,8 @@ impl BattlefieldEntrantProjection {
     /// `None` also when such a member has no entry record (not expected).
     pub(crate) fn for_proposed_entry(state: &GameState, event: &ProposedEvent) -> Option<Self> {
         let ProposedEvent::ZoneChange {
-            object_id,
             to: Zone::Battlefield,
-            controller_override,
-            enter_transformed,
-            face_down_profile,
-            chain_referent,
-            enter_as_copy,
-            enter_with_choices,
-            with_entry_effect: Some(effect),
-            co_entrants,
+            with_entry_effect: Some(_),
             ..
         } = event
         else {
@@ -5939,26 +6047,35 @@ impl BattlefieldEntrantProjection {
         };
         #[cfg(test)]
         PROPOSED_ENTRY_PROJECTION_BUILDS.with(|builds| builds.set(builds.get() + 1));
+        Self::for_battlefield_entry(state, event)
+    }
+
+    /// CR 614.12 + CR 400.7 + CR 110.2a + CR 613.1: the entrant of a proposed battlefield entry as
+    /// it would exist on the battlefield, with any carried CR 611.2e effect; `None` as for
+    /// [`Self::for_proposed_entry`], minus the carried-effect requirement.
+    pub(crate) fn for_battlefield_entry(state: &GameState, event: &ProposedEvent) -> Option<Self> {
+        let ProposedEvent::ZoneChange {
+            object_id,
+            with_entry_effect,
+            co_entrants,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        let staging = EntrantStaging::from_battlefield_entry(event)?;
+        #[cfg(any(test, feature = "test-support"))]
+        BATTLEFIELD_ENTRY_PROJECTION_BUILDS.with(|builds| builds.set(builds.get() + 1));
         // CR 614.12 + CR 614.4: the continuous effects that "already exist" are those of the
         // board before the event; a member of this event delivered earlier is not on it.
         let pre_event = Self::pre_event_board(state, co_entrants.as_deref())?;
-        let (scratch, origin) = Self::place(
-            &pre_event,
-            *object_id,
-            &EntrantStaging {
-                controller_override: *controller_override,
-                face: EntryFace::from_enter_transformed(*enter_transformed),
-                face_down_profile: face_down_profile.as_deref(),
-                chain_referent: *chain_referent,
-                enter_with_choices: enter_with_choices.as_deref(),
-                enter_as_copy: enter_as_copy.as_deref(),
-            },
-        )?;
+        let (scratch, origin, _) =
+            Self::place(Cow::Borrowed(pre_event.as_ref()), *object_id, &staging)?;
         Some(Self::finish(
             scratch,
             Some((&*pre_event, Some(origin))),
             *object_id,
-            Some(effect),
+            with_entry_effect.as_deref(),
         ))
     }
 
@@ -5978,7 +6095,7 @@ impl BattlefieldEntrantProjection {
     /// origin zone (guarded by a `debug_assert!`); the caller then keeps the read without the
     /// carried effect. That case is not expected: every battlefield delivery records its
     /// entered incarnation, and a member is a card moved from a zone.
-    fn pre_event_board<'a>(
+    pub(crate) fn pre_event_board<'a>(
         state: &'a GameState,
         co_entrants: Option<&CoEntrants>,
     ) -> Option<Cow<'a, GameState>> {
@@ -6045,20 +6162,20 @@ impl BattlefieldEntrantProjection {
         Some(Self::finish(state.clone(), None, entrant, Some(effect)))
     }
 
-    /// Place the entrant onto a scratch copy of `state` the way delivery does: the face-down
+    /// Place the entrant onto a detached board the way delivery does: the face-down
     /// preflight, the move, the characteristics its event installs, the back face, then the
-    /// controller. Returns the scratch and the entrant's origin zone, or `None` when it can't be
-    /// placed.
+    /// controller. Returns the scratch, the entrant's origin zone and the placement events, or
+    /// `None` when it can't be placed.
     fn place(
-        state: &GameState,
+        scratch: Cow<'_, GameState>,
         entrant: ObjectId,
         staging: &EntrantStaging<'_>,
-    ) -> Option<(GameState, Zone)> {
-        let origin = state.entering_or_live_object(entrant)?.zone;
-        if state.liminal_entries.contains_key(&entrant) {
+    ) -> Option<(GameState, Zone, Vec<crate::types::events::GameEvent>)> {
+        let origin = scratch.entering_or_live_object(entrant)?.zone;
+        if scratch.liminal_entries.contains_key(&entrant) {
             return None;
         }
-        let mut scratch = state.clone();
+        let mut scratch = scratch.into_owned();
         let mut events = Vec::new();
         // CR 708.3 + CR 400.4a: a face-down entrant is turned face down before the move, by
         // delivery's own preflight, so a face-down instant or sorcery card is placed.
@@ -6111,7 +6228,36 @@ impl BattlefieldEntrantProjection {
                 controller,
             );
         }
-        Some((scratch, origin))
+        Some((scratch, origin, events))
+    }
+
+    /// CR 603.6a + CR 603.10 + CR 611.3c + CR 613.1 + CR 608.3a + CR 110.2b: the board
+    /// immediately after a settled entry, with its replacement-modified characteristics
+    /// (CR 614.12 + CR 707.5), controller, and face installed, the full layer pass run,
+    /// and the events its placement emitted.
+    /// The move removes the entrant's own stack entry from the scratch stack, so the board
+    /// is exactly the post-entry board. Unlike [`Self::new`], no pre-entry population
+    /// condition is pinned: trigger collection reads the realized battlefield. A detached
+    /// scratch: nothing reaches the live game. `None` when the entrant can't be placed (see
+    /// [`Self::new`]).
+    pub(crate) fn realized_entry_board(
+        scratch: GameState,
+        event: &ProposedEvent,
+    ) -> Option<(GameState, Vec<crate::types::events::GameEvent>)> {
+        let ProposedEvent::ZoneChange {
+            object_id,
+            with_entry_effect,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        let staging = EntrantStaging::from_battlefield_entry(event)?;
+        let (scratch, _, events) = Self::place(Cow::Owned(scratch), *object_id, &staging)?;
+        let mut board =
+            Self::finish(scratch, None, *object_id, with_entry_effect.as_deref()).scratch;
+        crate::game::zones::settle_battlefield_entry_observations(&mut board, &events);
+        Some((board, events))
     }
 
     /// CR 614.12 + CR 111.1 + CR 111.2: a not-yet-committed liminal token entrant, placed on
@@ -6718,6 +6864,7 @@ pub(crate) fn matches_target_filter_on_object(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.threshold_binding,
         HeldObject::Detached,
     )
 }
@@ -6765,6 +6912,7 @@ fn entry_filter_matches_staged(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.threshold_binding,
         held,
     )
 }
@@ -6896,6 +7044,7 @@ pub fn matches_target_filter_on_battlefield_entry(
                     ControllerLookup::LiveOrLki,
                     ctx.ability_targets,
                     ctx.linked_pile,
+                    ctx.threshold_binding,
                     HeldObject::Detached,
                 );
             }
@@ -6970,6 +7119,7 @@ pub fn matches_target_filter_on_battlefield_entry(
                     ControllerLookup::LiveOrLki,
                     ctx.ability_targets,
                     ctx.linked_pile,
+                    ctx.threshold_binding,
                     HeldObject::Detached,
                 )
             })
@@ -6999,10 +7149,215 @@ pub fn matches_target_filter_on_battlefield_entry(
                 ControllerLookup::LiveOrLki,
                 ctx.ability_targets,
                 ctx.linked_pile,
+                ctx.threshold_binding,
                 HeldObject::Detached,
             )
         }
         _ => false,
+    }
+}
+
+/// Candidate binding resolves "its controller" through the live object of the
+/// candidate's id. A record or detached copy can't supply that player as of
+/// its own moment, so under candidate binding a filter whose threshold reads
+/// the candidate directly does not match there.
+fn record_threshold_binding_is_supported(filter: &TargetFilter, ctx: &FilterContext<'_>) -> bool {
+    threshold_binding_is_supported(filter, ctx.threshold_binding)
+}
+
+fn threshold_binding_is_supported(filter: &TargetFilter, binding: ThresholdBinding) -> bool {
+    match binding {
+        // CR 608.2c: a population scan resolves its threshold through the
+        // ability's referents, as before candidate binding existed.
+        ThresholdBinding::Ability => true,
+        ThresholdBinding::Candidate => !record_threshold_reads_candidate(filter),
+    }
+}
+
+/// Record evaluators have no live candidate for a recipient-relative threshold.
+/// Check the whole filter before evaluating its boolean operators.
+fn record_threshold_reads_candidate(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(typed) => typed
+            .properties
+            .iter()
+            .any(record_property_threshold_reads_candidate),
+        TargetFilter::Not { filter } | TargetFilter::TrackedSetFiltered { filter, .. } => {
+            record_threshold_reads_candidate(filter)
+        }
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+            filters.iter().any(record_threshold_reads_candidate)
+        }
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => false,
+    }
+}
+
+fn record_property_threshold_reads_candidate(prop: &FilterProp) -> bool {
+    use crate::types::ability::quantity_expr_reads_direct_recipient;
+
+    match prop {
+        FilterProp::Cmc { value, .. }
+        | FilterProp::PtComparison { value, .. }
+        | FilterProp::Counters { count: value, .. } => quantity_expr_reads_direct_recipient(value),
+        FilterProp::AnyOf { props } => props.iter().any(record_property_threshold_reads_candidate),
+        FilterProp::Not { prop } => record_property_threshold_reads_candidate(prop),
+        FilterProp::Token
+        | FilterProp::NonToken
+        | FilterProp::RepresentedByCard
+        | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::ControllerMatches { .. }
+        | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { zone: _ }
+        | FilterProp::CastThisTurn { .. }
+        | FilterProp::Attacking { .. }
+        | FilterProp::Blocking
+        | FilterProp::BlockingSource
+        | FilterProp::CombatRelation { .. }
+        | FilterProp::BlockStatus { .. }
+        | FilterProp::AttackingAlone
+        | FilterProp::BlockingAlone
+        | FilterProp::Tapped
+        | FilterProp::Untapped
+        | FilterProp::IsSaddled
+        | FilterProp::SaddledSource
+        | FilterProp::CrewedThisTurn { .. }
+        | FilterProp::ConvokedSource
+        | FilterProp::ProtectorMatches { .. }
+        | FilterProp::HasHasteOrControlledSinceTurnBegan
+        | FilterProp::WithKeyword { .. }
+        | FilterProp::HasKeywordKind { .. }
+        | FilterProp::WithoutKeyword { .. }
+        | FilterProp::WithoutKeywordKind { .. }
+        | FilterProp::CanEnchant { .. }
+        | FilterProp::ManaValueParity { .. }
+        | FilterProp::ManaCostIn { .. }
+        | FilterProp::InZone { .. }
+        | FilterProp::Owned { .. }
+        | FilterProp::Foretold
+        | FilterProp::HasAdventure
+        | FilterProp::EnchantedBy
+        | FilterProp::EquippedBy
+        | FilterProp::AttachedTo { .. }
+        | FilterProp::HasAttachment { .. }
+        | FilterProp::HasAnyAttachmentOf { .. }
+        | FilterProp::Another
+        | FilterProp::OtherThanEarlierTargets
+        | FilterProp::Unpaired
+        | FilterProp::OtherThanTriggerObject
+        | FilterProp::HasColor { .. }
+        | FilterProp::PowerGTSource
+        | FilterProp::ColorCount { .. }
+        | FilterProp::CardTypeCount { .. }
+        | FilterProp::ManaSymbolCount { .. }
+        | FilterProp::HasSupertype { .. }
+        | FilterProp::IsChosenCreatureType
+        | FilterProp::MostPrevalentCreatureTypeIn { .. }
+        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCardType
+        | FilterProp::MatchesLastChosenCardPredicate
+        | FilterProp::HasSingleTarget
+        | FilterProp::Modal
+        | FilterProp::PrepareSpell
+        | FilterProp::NotColor { .. }
+        | FilterProp::NotSupertype { .. }
+        | FilterProp::Suspected
+        | FilterProp::Renowned
+        | FilterProp::Goaded
+        | FilterProp::Prepared
+        | FilterProp::ToughnessGTPower
+        | FilterProp::PowerExceedsBase
+        | FilterProp::InTrackedSet { .. }
+        | FilterProp::Modified
+        | FilterProp::Historic
+        | FilterProp::NotHistoric
+        | FilterProp::DifferentNameFrom { .. }
+        | FilterProp::DistinctFrom { .. }
+        | FilterProp::InAnyZone { .. }
+        | FilterProp::SharesQuality { .. }
+        | FilterProp::WasDealtDamageThisTurn
+        | FilterProp::DealtDamageThisTurn { .. }
+        | FilterProp::EnteredThisTurn
+        | FilterProp::ControlledContinuouslySinceTurnBegan
+        | FilterProp::ZoneChangedThisTurn { .. }
+        | FilterProp::AttackedThisTurn { .. }
+        | FilterProp::BlockedThisTurn
+        | FilterProp::FoughtThisTurn
+        | FilterProp::AttackedOrBlockedThisTurn
+        | FilterProp::CountersPutOnThisTurn { .. }
+        | FilterProp::FaceDown
+        | FilterProp::Transformed
+        | FilterProp::TargetsOnly { .. }
+        | FilterProp::Targets { .. }
+        | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::HasXInManaCost
+        | FilterProp::HasXInActivationCost
+        | FilterProp::WasKicked
+        | FilterProp::HasManaAbility
+        | FilterProp::HasNoAbilities
+        | FilterProp::Named { .. }
+        | FilterProp::SameName
+        | FilterProp::SameNameAsParentTarget
+        | FilterProp::SameNameAsExiledBySource
+        | FilterProp::NameMatchesAnyPermanent { .. }
+        | FilterProp::IsCommander
+        | FilterProp::SharesCreatureTypeWithCommander
+        | FilterProp::Other { .. } => false,
     }
 }
 
@@ -7019,7 +7374,13 @@ pub fn matches_target_filter_on_zone_change_record(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> bool {
-    zone_change_filter_inner(state, record, record.from_zone, filter, ctx)
+    matches_target_filter_on_zone_change_record_licensed(
+        state,
+        record,
+        record.from_zone,
+        filter,
+        ctx,
+    )
 }
 
 /// Like [`matches_target_filter_on_zone_change_record`], but the player axis reads the record as
@@ -7032,7 +7393,8 @@ pub(crate) fn matches_target_filter_on_zone_change_record_licensed(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> bool {
-    zone_change_filter_inner(state, record, licensed, filter, ctx)
+    record_threshold_binding_is_supported(filter, ctx)
+        && zone_change_filter_inner(state, record, licensed, filter, ctx)
 }
 
 /// CR 122.1 + CR 122.6: Check whether a per-turn counter-placement snapshot
@@ -7079,6 +7441,7 @@ pub fn matches_target_filter_on_counter_added_record(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.threshold_binding,
         HeldObject::Detached,
     )
 }
@@ -7131,6 +7494,7 @@ pub fn matches_target_filter_on_attack_declaration_record(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.threshold_binding,
         HeldObject::Detached,
     )
 }
@@ -7216,6 +7580,7 @@ pub fn matches_target_filter_on_damage_record_source(
         ControllerLookup::LiveOrLki,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.threshold_binding,
         HeldObject::Detached,
     )
 }
@@ -7336,6 +7701,21 @@ pub(crate) fn exit_lki_for_incarnation(
         .and_then(|history| history.get(&incarnation))
 }
 
+/// The legacy `ObjectId`-keyed LKI, consulted only for a
+/// save written before incarnation-versioned LKI existed. Once any versioned
+/// history exists for this id, fails closed instead of reading a different
+/// incarnation through the overwritten legacy slot.
+pub(crate) fn legacy_lki_for_unversioned_object(
+    state: &GameState,
+    object_id: ObjectId,
+) -> Option<&LKISnapshot> {
+    if state.lki_by_incarnation.contains_key(&object_id) {
+        None
+    } else {
+        state.lki_cache.get(&object_id)
+    }
+}
+
 /// CR 400.7 + CR 608.2h: A pinned permanent reads its own battlefield
 /// characteristics or the exit snapshot of that exact incarnation.
 pub(crate) fn read_pinned_permanent<T>(
@@ -7410,6 +7790,9 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
     entered_incarnation: Option<u64>,
     departed_from: Option<Zone>,
 ) -> bool {
+    if !record_threshold_binding_is_supported(filter, ctx) {
+        return false;
+    }
     let record = ZoneChangeRecord {
         object_id,
         name: lki.name.clone(),
@@ -7507,6 +7890,9 @@ pub fn matches_target_filter_on_cost_paid_reference(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> bool {
+    if !record_threshold_binding_is_supported(filter, ctx) {
+        return false;
+    }
     let object_id = snapshot.object_id;
     let lki = &snapshot.lki;
     let refreshed = filter
@@ -7609,6 +7995,7 @@ pub(crate) fn matches_target_filter_on_event_snapshot(
         ControllerLookup::LiveOnly,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.threshold_binding,
         HeldObject::Detached,
     )
 }
@@ -7796,6 +8183,7 @@ fn filter_inner_with_lookup(
         controller_lookup,
         ctx.ability_targets,
         ctx.linked_pile,
+        ctx.threshold_binding,
         HeldObject::Live,
     )
 }
@@ -7819,8 +8207,14 @@ fn filter_inner_for_object(
     controller_lookup: ControllerLookup,
     ability_targets: Option<ParkedTargets<'_>>,
     linked_pile: Option<&LinkedExilePile<'_>>,
+    threshold_binding: ThresholdBinding,
     held: HeldObject,
 ) -> bool {
+    if matches!(held, HeldObject::Detached)
+        && !threshold_binding_is_supported(filter, threshold_binding)
+    {
+        return false;
+    }
     match filter {
         TargetFilter::None => false,
         // CR 601.2f: the spell whose cost is being determined is a reference a
@@ -8115,6 +8509,7 @@ fn filter_inner_for_object(
             source_ctx.declared_slot_view = declared_slot_view;
             source_ctx.ability_targets = ability_targets;
             source_ctx.stack_trigger_context = stack_trigger_context;
+            source_ctx.threshold_binding = threshold_binding;
             properties.iter().all(|p| match p {
                 FilterProp::Owned { controller } => {
                     zone_axis_admits(state, licensed, obj.owner, |owner| {
@@ -8142,6 +8537,7 @@ fn filter_inner_for_object(
             controller_lookup,
             ability_targets,
             linked_pile,
+            threshold_binding,
             held,
         ),
         TargetFilter::Or { filters } => filters.iter().any(|f| {
@@ -8163,6 +8559,7 @@ fn filter_inner_for_object(
                 controller_lookup,
                 ability_targets,
                 linked_pile,
+                threshold_binding,
                 held,
             )
         }),
@@ -8185,6 +8582,7 @@ fn filter_inner_for_object(
                 controller_lookup,
                 ability_targets,
                 linked_pile,
+                threshold_binding,
                 held,
             )
         }),
@@ -8208,6 +8606,7 @@ fn filter_inner_for_object(
                     declared_slot_view,
                     granting_object,
                     pre_entry_battlefield: None,
+                    threshold_binding,
                     linked_pile: None,
                 },
             )
@@ -8436,6 +8835,7 @@ fn filter_inner_for_object(
                     controller_lookup,
                     ability_targets,
                     linked_pile,
+                    threshold_binding,
                     held,
                 )
         }
@@ -8638,6 +9038,7 @@ fn filter_inner_for_object(
                 declared_slot_view,
                 granting_object,
                 pre_entry_battlefield: None,
+                threshold_binding,
                 linked_pile: None,
             };
             state
@@ -9376,6 +9777,16 @@ pub fn spell_record_matches_filter(
     controller: PlayerId,
     all_creature_types: &[String],
 ) -> bool {
+    !record_threshold_reads_candidate(filter)
+        && spell_record_matches_filter_unchecked(record, filter, controller, all_creature_types)
+}
+
+fn spell_record_matches_filter_unchecked(
+    record: &SpellCastRecord,
+    filter: &TargetFilter,
+    controller: PlayerId,
+    all_creature_types: &[String],
+) -> bool {
     match filter {
         TargetFilter::Any => true,
         TargetFilter::Typed(TypedFilter {
@@ -9443,13 +9854,13 @@ pub fn spell_record_matches_filter(
                 .all(|prop| spell_record_matches_property(record, prop))
         }
         TargetFilter::Or { filters } => filters.iter().any(|inner| {
-            spell_record_matches_filter(record, inner, controller, all_creature_types)
+            spell_record_matches_filter_unchecked(record, inner, controller, all_creature_types)
         }),
         TargetFilter::And { filters } => filters.iter().all(|inner| {
-            spell_record_matches_filter(record, inner, controller, all_creature_types)
+            spell_record_matches_filter_unchecked(record, inner, controller, all_creature_types)
         }),
         TargetFilter::Not { filter: inner } => {
-            !spell_record_matches_filter(record, inner, controller, all_creature_types)
+            !spell_record_matches_filter_unchecked(record, inner, controller, all_creature_types)
         }
         // CR 201.2: name filter over spell history — the recorded card name (captured
         // at cast time) must equal `name`. Mirrors the object matcher (`obj.name`) and
@@ -9779,6 +10190,27 @@ fn spell_object_matches_filter_inner(
     all_creature_types: &[String],
     context: Option<SpellFilterContext<'_>>,
 ) -> bool {
+    !record_threshold_reads_candidate(filter)
+        && spell_object_matches_filter_inner_unchecked(
+            record,
+            zone,
+            caster,
+            filter,
+            source_controller,
+            all_creature_types,
+            context,
+        )
+}
+
+fn spell_object_matches_filter_inner_unchecked(
+    record: &SpellCastRecord,
+    zone: Zone,
+    caster: PlayerId,
+    filter: &TargetFilter,
+    source_controller: PlayerId,
+    all_creature_types: &[String],
+    context: Option<SpellFilterContext<'_>>,
+) -> bool {
     match filter {
         TargetFilter::Any => true,
         TargetFilter::Typed(TypedFilter {
@@ -9819,7 +10251,7 @@ fn spell_object_matches_filter_inner(
             })
         }
         TargetFilter::Or { filters } => filters.iter().any(|inner| {
-            spell_object_matches_filter_inner(
+            spell_object_matches_filter_inner_unchecked(
                 record,
                 zone,
                 caster,
@@ -9830,7 +10262,7 @@ fn spell_object_matches_filter_inner(
             )
         }),
         TargetFilter::And { filters } => filters.iter().all(|inner| {
-            spell_object_matches_filter_inner(
+            spell_object_matches_filter_inner_unchecked(
                 record,
                 zone,
                 caster,
@@ -9840,7 +10272,7 @@ fn spell_object_matches_filter_inner(
                 context,
             )
         }),
-        TargetFilter::Not { filter: inner } => !spell_object_matches_filter_inner(
+        TargetFilter::Not { filter: inner } => !spell_object_matches_filter_inner_unchecked(
             record,
             zone,
             caster,
@@ -9928,6 +10360,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::Blocking
@@ -10462,6 +10895,12 @@ fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) ->
         // SpellCastRecord does not retain the copy/representation bit. Fail
         // closed rather than treating every cast spell as card-represented.
         FilterProp::RepresentedByCard => false,
+        // CR 601.2a + CR 400.11: a spell cast from a zone carries that
+        // origin in its cast-time snapshot; an outside-the-game cast has no
+        // zone and therefore cannot satisfy this predicate.
+        FilterProp::CastFromZone { zone } => {
+            !record.from_outside_game && record.from_zone == *zone
+        }
         FilterProp::CastThisTurn { .. } => false,
         FilterProp::WasPlayed => true,
         // CR 601.2a + CR 400.11: see the live-spell arm; outside the game is no zone.
@@ -10593,6 +11032,7 @@ fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) ->
 
 /// Context about the source of an ability, used during filter property evaluation.
 pub(crate) struct SourceContext<'a> {
+    threshold_binding: ThresholdBinding,
     pub(crate) id: ObjectId,
     pub(crate) controller: Option<PlayerId>,
     /// CR 601.2c + CR 608.2b: mirror of `FilterContext::declared_slot_view`, read
@@ -10693,6 +11133,7 @@ impl<'a> SourceContext<'a> {
             recipient_id: None,
             granting_object: None,
             ability_targets: None,
+            threshold_binding: ThresholdBinding::Ability,
         }
     }
 }
@@ -10950,6 +11391,7 @@ fn source_context_from_filter<'a>(
         });
 
     SourceContext {
+        threshold_binding: ThresholdBinding::Ability,
         id: source_id,
         controller: source_controller.or(Some(lki.controller)),
         declared_slot_view: None,
@@ -11581,6 +12023,7 @@ fn aura_can_enchant_referenced_target(
                 granting_object: source.granting_object,
                 stack_trigger_context: source.stack_trigger_context,
                 pre_entry_battlefield: None,
+                threshold_binding: source.threshold_binding,
                 linked_pile: None,
             };
             filter_inner(state, *target_id, enchant_filter, &ctx)
@@ -11595,28 +12038,37 @@ fn aura_can_enchant_referenced_target(
     }
 }
 
-/// Resolve a dynamic filter threshold against the source context.
+/// CR 601.2c + CR 608.2b: Resolve the threshold for target announcement and
+/// the resolution-time legality check. A candidate-controller read names the
+/// object being compared. The source context supplies the other references.
 ///
 /// When the filter evaluation has an ability in scope (e.g. SearchLibrary resolving
-/// off the stack), delegate to `resolve_quantity_with_targets` so `chosen_x` and
+/// off the stack), retain the ability context so its `chosen_x` and
 /// targets are available. Otherwise fall back to the bare resolver (X → 0 per CR 107.2).
 fn resolve_filter_threshold(
     state: &GameState,
     expr: &QuantityExpr,
     source: &SourceContext<'_>,
+    candidate: Option<ObjectId>,
 ) -> i32 {
+    let candidate = match source.threshold_binding {
+        ThresholdBinding::Candidate => candidate,
+        ThresholdBinding::Ability => None,
+    };
     match source.ability {
         Some(ability) => crate::game::quantity::resolve_quantity_with_targets_and_trigger_context(
             state,
             expr,
             ability,
             source.stack_trigger_context,
+            candidate,
         ),
         None => resolve_quantity_with_ctx(
             state,
             expr,
             source.controller.unwrap_or(PlayerId(0)),
             QuantityContext {
+                threshold_candidate: candidate,
                 stack_trigger_context: source.stack_trigger_context,
                 granting_object: source.granting_object,
                 ..QuantityContext::new(source.id)
@@ -11882,6 +12334,10 @@ fn matches_filter_prop(
         ),
         // CR 305.1 + CR 601.2a: "played by" entry replacements (Uphill Battle).
         FilterProp::WasPlayed => obj.played_from_zone.is_some() || obj.cast_from_zone.is_some(),
+        // CR 601.2a + CR 400.11 + CR 707.10: use the single cast-provenance
+        // authority so stack ability context, object stamps, outside-game
+        // spells, and uncast copies all share one origin interpretation.
+        FilterProp::CastFromZone { zone } => obj.cast_origin_zone() == Some(*zone),
         // CR 601.2i + CR 707.10: cast provenance, not current control or origin
         // zone, identifies a cast; copies have no occurrence. The current-turn
         // journal lookup also rejects coordinates left over from earlier turns.
@@ -12036,7 +12492,10 @@ fn matches_filter_prop(
                 CounterMatch::OfType(ct) => Some(ct),
             };
             let actual = counter_count_from_map(&obj.counters, selector);
-            comparator.evaluate(actual, resolve_filter_threshold(state, count, source))
+            comparator.evaluate(
+                actual,
+                resolve_filter_threshold(state, count, source, Some(object_id)),
+            )
         }
         // CR 202.3: Mana value threshold comparisons. Dynamic thresholds
         // (`QuantityRef::Variable { "X" }`) resolve against the ability's
@@ -12047,7 +12506,10 @@ fn matches_filter_prop(
             // combined mana value; on the stack it matches the chosen half (X
             // included per CR 202.3e). `effective_mana_value` no-ops single-face.
             let cmc = obj.effective_mana_value() as i32;
-            comparator.evaluate(cmc, resolve_filter_threshold(state, value, source))
+            comparator.evaluate(
+                cmc,
+                resolve_filter_threshold(state, value, source, Some(object_id)),
+            )
         }
         FilterProp::ManaValueParity { parity } => {
             // CR 202.3d + CR 709.4b: combined mana value off the stack (a split
@@ -12436,7 +12898,7 @@ fn matches_filter_prop(
             value,
         } => comparator.evaluate(
             object_pt_value(obj, *stat, *scope),
-            resolve_filter_threshold(state, value, source),
+            resolve_filter_threshold(state, value, source, Some(object_id)),
         ),
         // Disjunctive composite: any inner prop matches.
         FilterProp::AnyOf { props } => props
@@ -13097,12 +13559,12 @@ fn zone_change_record_matches_property(
             value,
         } => comparator.evaluate(
             zone_change_pt_value(record, *stat, *scope),
-            resolve_filter_threshold(state, value, source),
+            resolve_filter_threshold(state, value, source, None),
         ),
         // CR 202.3: Mana value threshold on the event-time object.
         FilterProp::Cmc { comparator, value } => comparator.evaluate(
             record.mana_value as i32,
-            resolve_filter_threshold(state, value, source),
+            resolve_filter_threshold(state, value, source, None),
         ),
         // CR 202.3 + CR 608.2c: The event-time mana value is fixed in the
         // snapshot; the chosen odd/even quality is read from resolution state.
@@ -13158,6 +13620,18 @@ fn zone_change_record_matches_property(
         FilterProp::CastThisTurn { .. } => false,
         FilterProp::WasPlayed => {
             record.played_from_zone.is_some() || record.cast_from_zone.is_some()
+        }
+        // CR 601.2a + CR 400.11: a zone-change snapshot retains the originating
+        // zone for an object that was cast, even after it leaves the stack. An
+        // outside-game copy may carry its staging zone in `cast_from_zone`, but
+        // CR 400.11 says outside the game is not a zone, so the typed
+        // provenance must be `OutsideGame` and cannot satisfy `is_from`.
+        FilterProp::CastFromZone { zone } => {
+            let provenance = match record.trigger_source_context() {
+                Some(context) if context.created_outside_game => Some(CastProvenance::OutsideGame),
+                _ => record.cast_from_zone.map(CastProvenance::Zone),
+            };
+            provenance.is_some_and(|provenance| provenance.is_from(*zone))
         }
 
         // -------- Group 2: source/event relational --------
@@ -13391,7 +13865,7 @@ fn zone_change_record_matches_property(
                 CounterMatch::OfType(ct) => Some(ct),
             };
             let actual = counter_count_from_map(&lki.counters, selector);
-            comparator.evaluate(actual, resolve_filter_threshold(state, count, source))
+            comparator.evaluate(actual, resolve_filter_threshold(state, count, source, None))
         }),
         // CR 120.6 + CR 120.9 + CR 608.2h: "was dealt damage this turn" is a
         // turn-scoped historical fact, not a query against current marked damage.
@@ -14179,6 +14653,7 @@ fn source_context_from_spell_filter(context: SpellFilterContext<'_>) -> SourceCo
             intensity: 0,
         });
     SourceContext {
+        threshold_binding: ThresholdBinding::Ability,
         id: context.source_id,
         controller: Some(context.source_controller),
         lki: lki.clone(),
@@ -14347,22 +14822,61 @@ fn object_shares_quality_with_reference_filter(
                 TargetRef::Player(_) => None,
             })
             .any(|reference_id| {
-                let values = state
-                    .objects
-                    .get(&reference_id)
-                    .map(|reference_obj| {
-                        object_shared_quality_values(
-                            reference_obj,
-                            quality,
-                            &state.all_creature_types,
-                        )
+                // CR 608.2h + CR 400.7: gate the event-context read on the
+                // firing incarnation. The naming event is the resolving
+                // entry's own event when it names this id (per-stack-entry
+                // provenance), else the ambient trigger event naming it. A
+                // pinned reference reads live only while the live object is
+                // still the firing incarnation (every zone change bumps it,
+                // CR 400.7); a departed or
+                // blinked reference answers from its exit LKI, never from a
+                // same-id successor. Unpinned ids keep the live-first ladder.
+                let naming_event = source
+                    .stack_trigger_context
+                    .as_ref()
+                    .and_then(|context| context.event)
+                    .filter(|event| {
+                        crate::game::targeting::extract_source_from_event(event)
+                            == Some(reference_id)
                     })
                     .or_else(|| {
-                        state.lki_cache.get(&reference_id).map(|lki| {
-                            lki_shared_quality_values(lki, quality, &state.all_creature_types)
+                        state.current_trigger_events.iter().find(|event| {
+                            crate::game::targeting::extract_source_from_event(event)
+                                == Some(reference_id)
                         })
-                    })
-                    .unwrap_or_default();
+                    });
+                let pin = naming_event.and_then(|event| {
+                    crate::game::targeting::event_context_incarnation(
+                        reference_filter,
+                        event,
+                        reference_id,
+                    )
+                });
+                let values = match pin {
+                    Some(pin) => incarnation_shared_quality_values(state, pin, quality)
+                        .or_else(|| {
+                            legacy_lki_for_unversioned_object(state, reference_id).map(|lki| {
+                                lki_shared_quality_values(lki, quality, &state.all_creature_types)
+                            })
+                        })
+                        .unwrap_or_default(),
+                    None => state
+                        .objects
+                        .get(&reference_id)
+                        .map(|reference_obj| {
+                            object_shared_quality_values(
+                                reference_obj,
+                                quality,
+                                &state.all_creature_types,
+                            )
+                        })
+                        .or_else(|| {
+                            state.lki_cache.get(&reference_id).map(|lki| {
+                                lki_shared_quality_values(lki, quality, &state.all_creature_types)
+                            })
+                        })
+                        .unwrap_or_default(),
+                };
                 object_shares_quality_values(obj, quality, &values, &state.all_creature_types)
             });
     }
@@ -14384,6 +14898,7 @@ fn object_shares_quality_with_reference_filter(
         granting_object: source.granting_object,
         stack_trigger_context: source.stack_trigger_context,
         pre_entry_battlefield: None,
+        threshold_binding: source.threshold_binding,
         linked_pile: None,
     };
     // CR 109.2 + CR 205.3m: resolve a bare descriptive reference such as "a
@@ -16452,14 +16967,18 @@ mod tests {
             enter_as_copy: None,
         };
 
-        let (scratch, origin) =
-            BattlefieldEntrantProjection::place(&state, bolt, &staging(Some(&profile)))
-                .expect("a face-down instant card is placed");
+        let (scratch, origin, _) = BattlefieldEntrantProjection::place(
+            Cow::Borrowed(&state),
+            bolt,
+            &staging(Some(&profile)),
+        )
+        .expect("a face-down instant card is placed");
         assert_eq!(origin, Zone::Graveyard);
         assert_eq!(scratch.objects[&bolt].zone, Zone::Battlefield);
         assert!(scratch.objects[&bolt].face_down);
         assert!(
-            BattlefieldEntrantProjection::place(&state, bolt, &staging(None)).is_none(),
+            BattlefieldEntrantProjection::place(Cow::Borrowed(&state), bolt, &staging(None))
+                .is_none(),
             "sibling: face up, an instant card can't enter the battlefield (CR 400.4a)"
         );
 
@@ -19086,6 +19605,7 @@ mod tests {
     #[test]
     fn spell_record_matches_qualified_filter() {
         let record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![Supertype::Legendary],
@@ -19204,6 +19724,7 @@ mod tests {
     #[test]
     fn spell_record_has_x_in_cost_filter() {
         let x_record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![],
@@ -19388,6 +19909,7 @@ mod tests {
     #[test]
     fn spell_record_matches_cast_origin_zone_filter() {
         let hand_record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![],
@@ -25823,6 +26345,327 @@ mod tests {
         id
     }
 
+    fn cmc_cap(value: QuantityExpr) -> TargetFilter {
+        use crate::types::ability::Comparator;
+        TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::Cmc {
+            comparator: Comparator::LE,
+            value,
+        }]))
+    }
+
+    fn recipient_graveyard_size() -> QuantityExpr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::GraveyardSize {
+                player: crate::types::ability::PlayerScope::RecipientController,
+            },
+        }
+    }
+
+    fn negate_filter(filter: TargetFilter) -> TargetFilter {
+        TargetFilter::Not {
+            filter: Box::new(filter),
+        }
+    }
+
+    #[test]
+    fn live_threshold_binds_candidate_controller_without_rebinding_other() {
+        let mut state = setup();
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        let candidate = add_creature(&mut state, PlayerId(1), "Candidate");
+        let decoy = add_creature(&mut state, PlayerId(0), "Decoy");
+        add_creature(&mut state, PlayerId(1), "Other");
+        for id in [candidate, decoy] {
+            state.objects.get_mut(&id).unwrap().mana_cost = ManaCost::generic(3);
+        }
+        create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(1),
+            "Graveyard card".into(),
+            Zone::Graveyard,
+        );
+        let filter = cmc_cap(QuantityExpr::Sum {
+            exprs: vec![
+                recipient_graveyard_size(),
+                QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: TargetFilter::Typed(
+                            TypedFilter::creature()
+                                .controller(ControllerRef::Opponent)
+                                .properties(vec![FilterProp::Another]),
+                        ),
+                    },
+                },
+            ],
+        });
+        let mut ability = ResolvedAbility::new(
+            Effect::NoOp,
+            vec![TargetRef::Object(decoy)],
+            source,
+            PlayerId(0),
+        );
+        ability.chosen_x = Some(9);
+        for context in [
+            FilterContext::from_source_with_controller(source, PlayerId(0)),
+            FilterContext::from_ability(&ability),
+        ] {
+            assert!(super::matches_target_filter(
+                &state, candidate, &filter, &context
+            ));
+            assert!(!super::matches_target_filter(
+                &state, decoy, &filter, &context
+            ));
+        }
+    }
+
+    #[test]
+    fn live_threshold_uses_off_battlefield_candidates_owner() {
+        let mut state = setup();
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        let candidate = create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(1),
+            "Graveyard card".into(),
+            Zone::Graveyard,
+        );
+        let object = state.objects.get_mut(&candidate).unwrap();
+        object.controller = PlayerId(0);
+        object.mana_cost = ManaCost::generic(1);
+        let filter = cmc_cap(recipient_graveyard_size());
+        let ctx = FilterContext::from_source_with_controller(source, PlayerId(0));
+        assert!(super::matches_target_filter(
+            &state, candidate, &filter, &ctx
+        ));
+    }
+
+    #[test]
+    fn candidate_record_threshold_allows_nested_can_enchant_population() {
+        let mut state = setup();
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        let aura = create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(0),
+            "Aura".into(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&aura)
+            .unwrap()
+            .keywords
+            .push(Keyword::Enchant(TargetFilter::Typed(
+                TypedFilter::creature(),
+            )));
+        let filter = cmc_cap(QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(TypedFilter::card().properties(vec![
+                    FilterProp::CanEnchant {
+                        target: Box::new(TargetFilter::ParentTarget),
+                    },
+                ])),
+            },
+        });
+        let mut record = ZoneChangeRecord {
+            mana_value: 1,
+            ..ZoneChangeRecord::test_minimal(ObjectId(90), Some(Zone::Battlefield), Zone::Graveyard)
+        };
+        let ability = ResolvedAbility::new(
+            Effect::NoOp,
+            vec![TargetRef::Object(source)],
+            source,
+            PlayerId(0),
+        );
+        let ctx = FilterContext {
+            threshold_binding: ThresholdBinding::Candidate,
+            ..FilterContext::from_ability(&ability)
+        };
+        assert!(matches_target_filter_on_zone_change_record(
+            &state, &record, &filter, &ctx
+        ));
+        record.mana_value = 2;
+        assert!(!matches_target_filter_on_zone_change_record(
+            &state, &record, &filter, &ctx
+        ));
+    }
+
+    #[test]
+    fn detached_attack_record_threshold_cannot_read_current_controller() {
+        let mut state = setup();
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        let attacker = add_creature(&mut state, PlayerId(0), "Attacker");
+        state.objects.get_mut(&attacker).unwrap().mana_cost = ManaCost::generic(1);
+        let record = state.objects[&attacker].snapshot_for_attack_declaration(attacker);
+        state.objects.get_mut(&attacker).unwrap().controller = PlayerId(1);
+        create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(1),
+            "Graveyard card".into(),
+            Zone::Graveyard,
+        );
+        let ctx = FilterContext {
+            threshold_binding: ThresholdBinding::Candidate,
+            ..FilterContext::from_source_with_controller(source, PlayerId(0))
+        };
+        let candidate = cmc_cap(recipient_graveyard_size());
+        let independent = cmc_cap(QuantityExpr::Fixed { value: 1 });
+        assert!(super::matches_target_filter(
+            &state, attacker, &candidate, &ctx
+        ));
+        assert!(matches_target_filter_on_attack_declaration_record(
+            &state,
+            &record,
+            &independent,
+            &ctx,
+        ));
+        assert!(!matches_target_filter_on_attack_declaration_record(
+            &state, &record, &candidate, &ctx,
+        ));
+    }
+
+    #[test]
+    fn live_departure_lookup_keeps_the_candidate_threshold() {
+        let mut state = setup();
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        let entrant = add_creature(&mut state, PlayerId(0), "Entrant");
+        state.objects.get_mut(&entrant).unwrap().mana_cost = ManaCost::generic(1);
+        state.objects.get_mut(&entrant).unwrap().controller = PlayerId(1);
+        let ctx = FilterContext {
+            threshold_binding: ThresholdBinding::Candidate,
+            ..FilterContext::from_source_with_controller(source, PlayerId(0))
+        };
+        let candidate = cmc_cap(recipient_graveyard_size());
+        assert!(!matches_target_filter_on_departure(
+            &state,
+            entrant,
+            Zone::Graveyard,
+            &candidate,
+            &ctx,
+        ));
+        create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(1),
+            "Graveyard card".into(),
+            Zone::Graveyard,
+        );
+        assert!(matches_target_filter_on_departure(
+            &state,
+            entrant,
+            Zone::Graveyard,
+            &candidate,
+            &ctx,
+        ));
+    }
+
+    #[test]
+    fn record_threshold_guard_rejects_direct_and_negated_reads() {
+        use crate::types::ability::PlayerScope;
+        let mut state = setup();
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        let id = create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(0),
+            "Spell".into(),
+            Zone::Hand,
+        );
+        state.objects.get_mut(&id).unwrap().mana_cost = ManaCost::generic(1);
+        let spell = &state.objects[&id];
+        let spell_record = spell_cast_record_from_object(spell);
+        let zone_record = ZoneChangeRecord {
+            mana_value: 1,
+            ..ZoneChangeRecord::test_minimal(id, Some(Zone::Battlefield), Zone::Graveyard)
+        };
+        let ctx = FilterContext {
+            threshold_binding: ThresholdBinding::Candidate,
+            ..FilterContext::from_source_with_controller(source, PlayerId(0))
+        };
+        let zone_matches = |filter: &TargetFilter| {
+            matches_target_filter_on_zone_change_record(&state, &zone_record, filter, &ctx)
+        };
+        let projected_matches = |filter: &TargetFilter| {
+            spell_object_matches_filter_from_state(
+                &state,
+                spell,
+                Zone::Hand,
+                PlayerId(0),
+                filter,
+                source,
+                &[],
+            )
+        };
+        let history_matches = |filter: &TargetFilter| {
+            spell_record_matches_filter(&spell_record, filter, PlayerId(0), &[])
+        };
+        let recipient = cmc_cap(recipient_graveyard_size());
+        let negated = negate_filter(recipient.clone());
+        let disjoined = TargetFilter::Or {
+            filters: vec![recipient.clone(), TargetFilter::Any],
+        };
+        let independent = cmc_cap(QuantityExpr::Fixed { value: 1 });
+        let other_branch = TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::CanEnchant {
+                    target: Box::new(TargetFilter::ParentTarget),
+                }])),
+                independent.clone(),
+            ],
+        };
+        for filter in [&recipient, &negated, &disjoined] {
+            assert!(!zone_matches(filter));
+            assert!(!projected_matches(filter));
+            assert!(!history_matches(filter));
+        }
+        for filter in [&independent, &other_branch] {
+            assert!(zone_matches(filter));
+            assert!(projected_matches(filter));
+            assert!(history_matches(filter));
+        }
+        let source_hand = cmc_cap(QuantityExpr::Ref {
+            qty: QuantityRef::HandSize {
+                player: PlayerScope::Controller,
+            },
+        });
+        assert!(projected_matches(&source_hand));
+        assert!(!history_matches(&cmc_cap(QuantityExpr::Fixed { value: 0 })));
+    }
+
+    #[test]
+    fn zone_record_threshold_guard_reaches_tracked_set_members() {
+        use crate::types::identifiers::TrackedSetId;
+        let mut state = setup();
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        let member = add_creature(&mut state, PlayerId(1), "Member");
+        let set = TrackedSetId(1);
+        state.tracked_object_sets.insert(set, vec![member]);
+        let record = ZoneChangeRecord {
+            mana_value: 1,
+            ..ZoneChangeRecord::test_minimal(member, Some(Zone::Battlefield), Zone::Graveyard)
+        };
+        let ctx = FilterContext {
+            threshold_binding: ThresholdBinding::Candidate,
+            ..FilterContext::from_source_with_controller(source, PlayerId(0))
+        };
+        let tracked = |filter: TargetFilter| TargetFilter::TrackedSetFiltered {
+            id: set,
+            filter: Box::new(filter),
+            caused_by: None,
+        };
+        let matches = |filter: &TargetFilter| {
+            matches_target_filter_on_zone_change_record(&state, &record, filter, &ctx)
+        };
+        assert!(matches(&tracked(TargetFilter::Any)));
+        assert!(matches(&negate_filter(tracked(cmc_cap(
+            QuantityExpr::Fixed { value: 0 }
+        )))));
+        assert!(!matches(&negate_filter(tracked(cmc_cap(
+            recipient_graveyard_size()
+        )))));
+    }
+
     /// CR 107.3a + CR 601.2b: `CmcLE { Variable("X") }` with `chosen_x = Some(4)`
     /// matches only objects with CMC ≤ 4.
     #[test]
@@ -27757,6 +28600,7 @@ mod tests {
                            subtypes: Vec<String>|
          -> SpellCastRecord {
             SpellCastRecord {
+                linked_exile: Vec::new(),
                 name: String::new(),
                 core_types,
                 supertypes,
@@ -28413,6 +29257,7 @@ mod tests {
     fn changeling_spell_record_matches_subtype_filter() {
         let all_creature_types = vec!["Dragon".to_string(), "Goblin".to_string()];
         let record = SpellCastRecord {
+            linked_exile: Vec::new(),
             name: String::new(),
             core_types: vec![CoreType::Creature],
             supertypes: vec![],
@@ -29976,6 +30821,7 @@ mod characteristic_read_classification_tests {
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
             | FilterProp::Blocking
             | FilterProp::BlockingSource
             | FilterProp::CombatRelation { .. }
@@ -31788,6 +32634,7 @@ mod entry_projection_tests {
             proposed,
             token_substitute: None,
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: Vec::new(),
             search_found_candidates: Vec::new(),
             ordering_peers: Vec::new(),

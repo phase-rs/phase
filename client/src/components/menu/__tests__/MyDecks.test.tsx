@@ -1156,6 +1156,7 @@ describe("MyDecks", () => {
     expect(await screen.findByText("Basics Only (BAS)")).toBeInTheDocument();
     expect(useCardImage).toHaveBeenCalledWith("", {
       size: "art_crop",
+      scryfallId: undefined,
       sourcePrinting: undefined,
     });
     expect(useCardImage).not.toHaveBeenCalledWith("Saved Fallback", expect.anything());
@@ -1837,6 +1838,7 @@ describe("MyDecks", () => {
     expect(await screen.findByText("Printed Deck")).toBeInTheDocument();
     expect(useCardImage).toHaveBeenCalledWith("Opt", {
       size: "art_crop",
+      scryfallId: undefined,
       sourcePrinting: { setCode: "DAR", collectorNumber: "60" },
     });
     const image = container.querySelector('img[src="visual-pack://installed/deck-art"]');

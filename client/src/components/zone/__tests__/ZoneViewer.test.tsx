@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameAction, GameObject } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import {
   buildGameObjectWithCoreTypes,
@@ -74,7 +75,61 @@ function makeCastAction(objectId: number): GameAction {
   };
 }
 
-function makeState(object: GameObject) {
+const SOL_RING_ABILITIES: GameObject["abilities"] = [{
+  kind: "Activated", is_mana_ability: true, cost: { type: "Tap" },
+  description: "{T}: Add {C}{C}.",
+  effect: { type: "Mana", produced: { type: "Fixed", colors: ["Colorless", "Colorless"] } },
+}];
+
+function makeSolRing(): GameObject {
+  return buildGameObjectWithCoreTypes(["Artifact"], {
+    id: 30, card_id: 300, zone: "Library", name: "Sol Ring",
+    mana_cost: { type: "Cost", shards: [], generic: 1 },
+    color: [], base_color: [], abilities: SOL_RING_ABILITIES,
+    display_visible_to_viewer: true, entered_battlefield_turn: null,
+  });
+}
+
+function plotEnablers(): GameObject[] {
+  return [
+    buildGameObjectWithCoreTypes(["Creature"], {
+      id: 80, zone: "Battlefield", name: "Fblthp, Lost on the Range",
+      card_types: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Homunculus"] },
+      mana_cost: { type: "Cost", shards: ["Blue", "Blue"], generic: 1 },
+      power: 1, toughness: 1, base_power: 1, base_toughness: 1,
+      color: ["Blue"], base_color: ["Blue"],
+      keywords: [{ Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } }],
+      base_keywords: [{ Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } }],
+      static_definitions: [
+        {
+          mode: "MayLookAtTopOfLibrary",
+          affected: { type: "Typed", type_filters: [], controller: "You", properties: [] },
+          modifications: [], description: "You may look at the top card of your library any time.",
+        },
+        {
+          mode: "TopOfLibraryHasPlot", affected: { type: "Any" }, modifications: [],
+          description: "The top card of your library has plot. The plot cost is equal to its mana cost.",
+        },
+        {
+          mode: "TopOfLibraryPlotPermission",
+          affected: { type: "Typed", type_filters: [{ Non: "Land" }], controller: null, properties: [] },
+          modifications: [], description: "You may plot nonland cards from the top of your library.",
+        },
+      ],
+    }),
+    buildGameObjectWithCoreTypes(["Land"], {
+      id: 81, zone: "Battlefield", name: "Plains",
+      card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Plains"] },
+      mana_cost: { type: "NoCost" }, color: [], base_color: [],
+      abilities: [{
+        kind: "Activated", cost: { type: "Tap" }, is_mana_ability: true,
+        description: "{T}: Add {W}.", effect: { type: "Mana", produced: { type: "Fixed", colors: ["White"] } },
+      }],
+    }),
+  ];
+}
+
+function makeState(object: GameObject, battlefieldObjects: GameObject[] = []) {
   return buildGameState({
     active_player: 0,
     priority_player: 0,
@@ -82,8 +137,8 @@ function makeState(object: GameObject) {
       { id: 0, graveyard: [object.id] },
       { id: 1 },
     ]),
-    objects: buildObjectMap(object),
-    battlefield: [],
+    objects: buildObjectMap(object, ...battlefieldObjects),
+    battlefield: battlefieldObjects.map((object) => object.id),
     exile: [],
     stack: [],
     waiting_for: buildPriorityWaitingFor(),
@@ -387,24 +442,14 @@ describe("ZoneViewer", () => {
     );
   });
 
-  it("dispatches the engine-surfaced plot activation for a revealed library top (Fblthp)", () => {
-    // CR 702.170f: Fblthp, Lost on the Range lets its controller plot the top
-    // card. The engine surfaces it as an ActivateAbility on the top card whose
-    // runtime-granted index is past the serialized `abilities`.
-    const top = makeObject({
-      id: 30,
-      zone: "Library",
-      name: "Mystic Sanctuary",
-      display_visible_to_viewer: true,
-      keywords: [],
-      base_keywords: [],
-      abilities: [],
-    });
+  it("dispatches the engine-surfaced plot activation for a revealed library top (Fblthp, Lost on the Range)", () => {
+    const top = makeSolRing();
+    // Runtime plot is appended after Sol Ring's printed mana ability.
     const plot: GameAction = {
       type: "ActivateAbility",
-      data: { source_id: top.id, ability_index: 0 },
+      data: { source_id: top.id, ability_index: 1 },
     };
-    const base = makeState(top);
+    const base = makeState(top, plotEnablers());
     const gameState = {
       ...base,
       players: [{ ...base.players[0], graveyard: [], library: [top.id] }, base.players[1]],
@@ -421,12 +466,41 @@ describe("ZoneViewer", () => {
     });
 
     render(<ZoneViewer zone="library" playerId={0} onClose={vi.fn()} />);
-    fireEvent.click(screen.getByTitle("Activate from Library: Mystic Sanctuary"));
+    fireEvent.click(screen.getByTitle("Activate from Library: Sol Ring"));
 
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(dispatch).toHaveBeenCalledWith(plot);
   });
 
+
+  describe("activation confirmation runtime-granted exception", () => {
+    afterEach(() => {
+      usePreferencesStore.setState({ confirmActivations: false });
+      useUiStore.setState({ pendingAbilityChoice: null });
+    });
+
+    it.each([false, true])("dispatches entry-less plot with confirmation %s", (confirmActivations) => {
+      const top = makeSolRing();
+      const action: GameAction = {
+        type: "ActivateAbility", data: { source_id: top.id, ability_index: 1 },
+      };
+      const base = makeState(top, plotEnablers());
+      const gameState = {
+        ...base,
+        players: [{ ...base.players[0], graveyard: [], library: [top.id] }, base.players[1]],
+      };
+      useGameStore.setState({
+        gameState, waitingFor: gameState.waiting_for,
+        legalActions: [action], legalActionsByObject: { [top.id]: [action] },
+        spellCosts: {}, dispatch, gameMode: "ai",
+      });
+      usePreferencesStore.setState({ confirmActivations });
+      render(<ZoneViewer zone="library" playerId={0} onClose={vi.fn()} />);
+      fireEvent.click(screen.getByTitle("Activate from Library: Sol Ring"));
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(action);
+      expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+    });
+  });
   it("offers a graveyard activated ability (Unearth) alongside casts", () => {
     const object = makeObject({ abilities: [] });
     const unearth: GameAction = {
@@ -744,6 +818,20 @@ describe("ZoneViewer", () => {
       fireEvent.click(screen.getByTestId("card-image"));
 
       expect(targetDispatch).toHaveBeenCalledWith(delveTap);
+    });
+
+    it("rings the graveyard card while its delve chooser is open (Flame Jab)", () => {
+      seatOneDelving({ withAction: true });
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      const ring = () => document.querySelector('[data-ability-choice-ring="true"]');
+      expect(ring()).toBeNull();
+
+      act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: 7, actions: [delveTap] }));
+      expect(ring()).toHaveClass("shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]");
+      expect(document.querySelector('[data-object-id="7"]')).toContainElement(ring() as HTMLElement);
+
+      act(() => useUiStore.getState().setPendingAbilityChoice(null));
+      expect(ring()).toBeNull();
     });
 
     it("offers nothing for a card the engine reports no delve action for", () => {

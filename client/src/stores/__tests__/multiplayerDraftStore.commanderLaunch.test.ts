@@ -681,7 +681,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     await Promise.all([import("../../network/connection"), import("../../adapter/p2p-adapter")]);
     vi.clearAllMocks();
     usePreferencesStore.setState({ artChain: [], artOverrides: {}, defaultSleeve: null });
-    artIo.face.mockImplementation(async (name: string) => ({ scryfall_oracle_id: name }));
+    artIo.face.mockImplementation(async (name: string) => ({ name, round_trip_name: name, scryfall_oracle_id: name }));
     artIo.printings.mockResolvedValue(artCatalog);
     artIo.bounds.mockResolvedValue(undefined);
     capturedHostEventHandler = null;

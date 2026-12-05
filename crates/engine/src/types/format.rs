@@ -1591,6 +1591,13 @@ impl DeckSizeOrigin {
     }
 }
 
+/// CR 103.4 + CR 810.4: a seat's setup allocation, distinct from Horde dummy storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeatStartingLife {
+    Life(i32),
+    NoLifeTotal,
+}
+
 /// Configuration for a game format, describing player counts, starting life, deck rules, etc.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
@@ -1781,14 +1788,12 @@ pub const MAX_STARTING_LIFE: i32 = 1_000_000;
 /// can start.
 ///
 /// Checked through `starting_life_for_seat` rather than the raw field, and
-/// rather than `starting_life_for_player` (what `GameState::new` actually
-/// calls) — see `built_in_axes_no_looser_than_rules`'s history for the full
-/// rationale, which still applies unchanged: the two agree on
-/// `IndividualSeats`/`FixedTeams` (the only topologies where this field is
-/// live), and `starting_life_for_seat` is strictly more conservative on
-/// `OneVsMany` for default Archenemy. For Archenemy Commander it reads the
-/// shared 60 while hero seats split it per session — still above 0 for
-/// every legal hero count (1-5 split 60 into 12..60), so the floor holds.
+/// rather than `starting_life_for_player` (consumed by `starting_life_seeds`).
+/// On `IndividualSeats` the two agree; on `FixedTeams` the per-seat deal may
+/// carry the configured remainder (31 → 16/15) while `starting_life_for_seat`
+/// reads the floor (15), so this check is the more conservative of the two;
+/// on `OneVsMany` it is strictly more conservative for default Archenemy.
+/// Archenemy Commander heroes split 60, above zero for every legal roster.
 ///
 /// The ceiling is a sibling engineering invariant, not a rules row — see
 /// `MAX_STARTING_LIFE`'s own doc comment. It is checked against the raw
@@ -2421,7 +2426,7 @@ impl FormatTopology {
 ///     externally-tagged `{"Tag":…}` / `{"Resolved":…}` envelope.
 ///
 /// (2) The complete, exhaustive list of places `SelectedFormat::Resolved` is
-///     CONSTRUCTED is exactly one: `validate_name_deck_for_format_full` in
+///     CONSTRUCTED is exactly one: `validate_player_deck_for_format` in
 ///     `game::deck_validation`, trusted Rust that already holds a
 ///     `&FormatConfig` supplied by its caller. After any change touching
 ///     this type, run `grep -rn "SelectedFormat::Resolved" --include=*.rs
@@ -2504,6 +2509,11 @@ impl<'de> Deserialize<'de> for SelectedFormat {
 pub const INDIVIDUAL_POISON_LOSS_THRESHOLD: u8 = 10;
 
 impl GameFormat {
+    /// CR 717.2b and CR 123.2b apply to both Limited construction formats.
+    pub fn uses_limited_construction(self) -> bool {
+        matches!(self, Self::Limited | Self::CommanderDraft)
+    }
+
     /// Which authority decides this format's deck-construction card pool —
     /// the single authority: [`Self::legality_format`] is a projection of
     /// this, not a second list.
@@ -3996,6 +4006,27 @@ struct LegacyFormatFields {
     uses_commander: Option<bool>,
 }
 
+/// Horde Magic pregame seating, resolved by [`FormatConfig::horde_seating`].
+/// Stateless (it needs no `GameState`), so a lobby can ask before any game
+/// exists; the start paths enforce the same rule through
+/// [`FormatConfig::horde_anchor`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HordeSeating {
+    /// Seats the Horde occupies: one per Horde library.
+    pub roster_size: u8,
+    /// Smallest table that seats the whole roster plus one survivor.
+    pub min_players: u8,
+    /// Seats a hosted lobby reserves as AI for the Horde: the run right
+    /// after the hosting human (seat 0).
+    pub reserved_seats: Vec<PlayerId>,
+    /// Where the Horde anchors under the given AI layout; `None` when no
+    /// contiguous AI run covers the roster, which the start paths refuse.
+    pub anchor: Option<PlayerId>,
+    /// The seats designated as the Horde under `anchor`; empty when `anchor`
+    /// is `None`.
+    pub designated_seats: Vec<PlayerId>,
+}
+
 impl FormatConfig {
     /// CR 702.139a: where this format keeps a designated companion. Derived
     /// from the resolved fields, so a `Custom` format answers from its own
@@ -4160,15 +4191,19 @@ impl FormatConfig {
         }
     }
 
-    /// Per-seat starting life for a session being built with `player_count`
-    /// seats. The count only matters for Archenemy Commander heroes (see
-    /// below); every other format ignores it, and `GameState::new` — the
-    /// sole production caller — always passes the session's seat count.
+    /// Ordinary seat share; classic Horde retains its historical placeholder.
+    /// `starting_life_seeds` consumes this with the original session roster.
     pub fn starting_life_for_player(&self, player: PlayerId, player_count: usize) -> i32 {
         match self.topology() {
             FormatTopology::IndividualSeats => self.starting_life,
             FormatTopology::FixedTeams { team_size, .. } => {
                 self.starting_life / i32::from(team_size)
+                    + if player.0.is_multiple_of(team_size) {
+                        self.fixed_team_seed_remainder()
+                            .map_or(0, |n| i32::from(n.get()))
+                    } else {
+                        0
+                    }
             }
             // Horde and Archenemy both map to OneVsMany, so the format must be
             // distinguished here.
@@ -4178,8 +4213,8 @@ impl FormatConfig {
                     // by life), so its own seat's life value is never consulted.
                     // Every seat is seeded here with the survivors' single-
                     // survivor combined base life, and that combined total is
-                    // distributed across the survivor seats in `GameState::new`
-                    // once the seat count is known (CR 810.9a reads each seat
+                    // distributed by `starting_life_seeds` once the roster is
+                    // known (CR 810.9a reads each seat
                     // through the shared team total). The base lives on the
                     // ruleset (per-deck: community 100, Theros 20); fall back to
                     // the format-wide `starting_life` only if a Horde config was
@@ -4210,14 +4245,120 @@ impl FormatConfig {
         }
     }
 
-    /// CR 103.4 + CR 810.4 + CR 904.5 + CR 904.13b: Starting-life quantities
-    /// read the format's rules baseline for the referenced player. Individual
-    /// formats use the configured total; FixedTeams use the configured shared
-    /// team total; OneVsMany uses the selected seat's individual total (40 for
-    /// the archenemy, 20 for each hero in default Archenemy) or, in Archenemy
-    /// Commander, 60 for the archenemy and the heroes' shared 60 for each
-    /// hero — the team total, not the per-seat split.
+    /// The setup allocation in seat order.
+    ///
+    /// SINGLE AUTHORITY: `GameState::new` seeds every `Player::life` from this.
+    /// The viewer projection publishes `GameState::starting_life_total`: a seat
+    /// whose life is its own reads the share it was dealt (config/roster plus the
+    /// optional dealt-remainder receipt), so a bar is drawn against the dealt
+    /// number even when a restored save's fresh seeds would differ; a pooled side
+    /// reads the team's whole configured total.
+    pub fn starting_life_seeds(&self, player_count: usize) -> Vec<SeatStartingLife> {
+        debug_assert!(player_count <= usize::from(u8::MAX));
+        if self.format != GameFormat::Horde {
+            return (0..player_count)
+                .map(|seat| {
+                    SeatStartingLife::Life(
+                        self.starting_life_for_player(PlayerId(seat as u8), player_count),
+                    )
+                })
+                .collect();
+        }
+        let horde = self.horde_seat_range(player_count);
+        let survivors = player_count - horde.len();
+        if survivors == 0 {
+            return vec![SeatStartingLife::NoLifeTotal; player_count];
+        }
+        let (total, boss) = self
+            .horde_life_totals(survivors)
+            .expect("Horde roster must be admitted before game construction");
+        let share = total / survivors as i32;
+        let mut remainder = total % survivors as i32;
+        (0..player_count)
+            .map(|seat| {
+                if horde.contains(&seat) {
+                    boss.map_or(SeatStartingLife::NoLifeTotal, SeatStartingLife::Life)
+                } else {
+                    SeatStartingLife::Life(share + std::mem::take(&mut remainder))
+                }
+            })
+            .collect()
+    }
+
+    // Product rules: survivor scaling and Boss stage life are not CR rules.
+    fn horde_life_totals(&self, survivors: usize) -> Result<(i32, Option<i32>), String> {
+        let (base, delta) = self
+            .horde_ruleset
+            .as_ref()
+            .map_or((self.starting_life, 0), |r| {
+                (r.combined_base_life, r.per_extra_survivor_life_delta)
+            });
+        let pool = i64::from(base) + i64::from(delta) * (survivors as i64 - 1);
+        let boss = self
+            .horde_ruleset
+            .as_ref()
+            .and_then(|r| r.boss_stages.as_ref())
+            .map(|stages| stages.life_for_survivor_count(survivors));
+        if !(1..=i64::from(MAX_STARTING_LIFE)).contains(&pool)
+            || boss.is_some_and(|life| !(1..=MAX_STARTING_LIFE).contains(&life))
+        {
+            return Err(format!("invalid Horde starting totals for {survivors} survivors: pool {pool}, boss {boss:?}"));
+        }
+        Ok((pool as i32, boss))
+    }
+
+    pub(crate) fn fixed_team_seed_remainder(&self) -> Option<std::num::NonZeroU8> {
+        let FormatTopology::FixedTeams { team_size, .. } = self.topology() else {
+            return None;
+        };
+        std::num::NonZeroU8::new((self.starting_life % i32::from(team_size)) as u8)
+    }
+
+    /// CR 103.4 + CR 810.9a + CR 904.5 + CR 904.13b: fresh-game starting
+    /// baseline. Pooled sides read their full total; nonpooling custom teams
+    /// read their dealt seat share. Played games use `GameState::starting_life_total`
+    /// to preserve historical floor deals. Classic Horde retains its ruleset
+    /// dummy for compatibility, not as a public life total.
     pub fn starting_life_total_for_player(&self, player: PlayerId, player_count: usize) -> i32 {
+        if self.format == GameFormat::Horde {
+            let seats = self.horde_seat_range(player_count);
+            let (pool, boss) = self
+                .horde_life_totals(player_count - seats.len())
+                .expect("validated Horde starting totals");
+            return if seats.contains(&usize::from(player.0)) {
+                boss.unwrap_or_else(|| self.starting_life_for_player(player, player_count))
+            } else {
+                pool
+            };
+        }
+        match self.topology() {
+            FormatTopology::IndividualSeats => self.starting_life,
+            FormatTopology::FixedTeams { .. } if self.format.is_two_headed_giant_family() => {
+                self.starting_life
+            }
+            FormatTopology::FixedTeams { .. } => {
+                self.starting_life_for_player(player, player_count)
+            }
+            FormatTopology::OneVsMany { .. } => {
+                if self.format == GameFormat::ArchenemyCommander {
+                    60
+                } else {
+                    self.starting_life_for_player(player, player_count)
+                }
+            }
+        }
+    }
+
+    /// Replay compatibility: the "starting life total" a game recorded before
+    /// `EXACT_TEAM_DEAL_VERSION` read for `player`. It uses the old
+    /// topology-based baseline, with no per-survivor Horde pool, Boss stage or
+    /// nonpooling team share. Replay compares it with the reading the current
+    /// engine would make and refuses a recording that would diverge.
+    pub(crate) fn legacy_starting_life_total_for_player(
+        &self,
+        player: PlayerId,
+        player_count: usize,
+    ) -> i32 {
         match self.topology() {
             FormatTopology::IndividualSeats | FormatTopology::FixedTeams { .. } => {
                 self.starting_life
@@ -4248,19 +4389,87 @@ impl FormatConfig {
     /// designation rule in `GameState::new`. Single authority for the
     /// primary+offsets rule so validation and allocation cannot drift.
     pub fn horde_designated_seats(&self) -> Vec<PlayerId> {
+        self.horde_seat_range(usize::MAX)
+            .map(|seat| PlayerId(u8::try_from(seat).unwrap_or(u8::MAX)))
+            .collect()
+    }
+
+    fn horde_seat_range(&self, roster_len: usize) -> std::ops::Range<usize> {
         if self.format != GameFormat::Horde {
-            return Vec::new();
+            return 0..0;
         }
         let Some(primary) = self.archenemy_player() else {
-            return Vec::new();
+            return 0..0;
         };
-        let deck_count = self
-            .horde_ruleset
+        let first = usize::from(primary.0);
+        let end = first + self.horde_roster_size();
+        first.min(roster_len)..end.min(roster_len)
+    }
+
+    /// Number of seats the Horde occupies: one per Horde library (the
+    /// primary plus each co-Horde deck — two for the LOTR "Two Towers"
+    /// pairing). A Horde config without a ruleset fields a single Horde.
+    fn horde_roster_size(&self) -> usize {
+        self.horde_ruleset
             .as_ref()
-            .map_or(1, |r| r.horde_decks().len());
-        (0..deck_count)
+            .map_or(1, |r| r.horde_decks().len())
+            .max(1)
+    }
+
+    /// The roster's seats when the Horde is anchored at `primary`.
+    fn horde_seats_from(&self, primary: PlayerId) -> Vec<PlayerId> {
+        (0..self.horde_roster_size())
             .map(|offset| PlayerId(primary.0.saturating_add(offset as u8)))
             .collect()
+    }
+
+    /// Horde Magic: the seat to anchor the Horde at for a table whose seat
+    /// `i` is AI-piloted iff `is_ai[i]` — the lowest seat starting one
+    /// contiguous run of AI seats that covers the whole roster, or `None`
+    /// when no such run exists (always `None` for non-Horde formats).
+    ///
+    /// The Horde self-pilots, so every designated seat must be AI; the
+    /// humans are the survivors. There is deliberately no partial-run
+    /// fallback: anchoring a short run would load a challenge library onto a
+    /// human seat, so callers reject a `None` layout instead. Single
+    /// authority for the anchor rule — the server session, the P2P host, and
+    /// the lobby seat display all resolve through here.
+    pub fn horde_anchor(&self, is_ai: &[bool]) -> Option<PlayerId> {
+        if self.format != GameFormat::Horde {
+            return None;
+        }
+        is_ai
+            .windows(self.horde_roster_size())
+            .position(|run| run.iter().all(|&ai| ai))
+            .map(|seat| PlayerId(seat as u8))
+    }
+
+    /// Horde Magic: everything a pregame lobby needs to seat a Horde table,
+    /// resolved from this config and the current AI-seat layout (`is_ai`, as
+    /// in [`Self::horde_anchor`]). `None` for non-Horde formats.
+    pub fn horde_seating(&self, is_ai: &[bool]) -> Option<HordeSeating> {
+        if self.format != GameFormat::Horde {
+            return None;
+        }
+        let roster_size = self.horde_roster_size();
+        let anchor = self.horde_anchor(is_ai);
+        Some(HordeSeating {
+            roster_size: roster_size as u8,
+            // One survivor beyond the roster: a table no larger than the
+            // roster leaves nobody for the Horde to fight, and
+            // `validate_for_player_count` refuses it.
+            min_players: self.min_players.max(roster_size as u8 + 1),
+            // Seat 0 is always the hosting human, a survivor. Reserving the
+            // seats immediately after it puts the roster on the LOWEST
+            // possible AI run, so `horde_anchor` designates exactly these
+            // seats — a host-toggled AI survivor further down can never
+            // steal the designation.
+            reserved_seats: (1..=roster_size).map(|s| PlayerId(s as u8)).collect(),
+            anchor,
+            designated_seats: anchor
+                .map(|primary| self.horde_seats_from(primary))
+                .unwrap_or_default(),
+        })
     }
 
     /// Bounds a runtime seat count against this format's registry range. Owns
@@ -4438,6 +4647,7 @@ impl FormatConfig {
                     designated.len(),
                 ));
             }
+            self.horde_life_totals(usize::from(player_count) - designated.len())?;
         }
         if let Some(range) = &self.range_of_influence {
             let max_radius = player_count / 2;
@@ -5229,9 +5439,10 @@ impl FormatConfig {
             // ruleset and only fall back to this if a Horde config were built
             // without one. Kept at the community base so that fallback is sane.
             starting_life: 100,
-            // 1 survivor + the Horde seat, up to 4 survivors + the Horde.
+            // 1 survivor + the Horde seat, up to 5 survivors + the Horde
+            // (4 survivors for a two-Horde deck like LOTR Two Towers).
             min_players: 2,
-            max_players: 5,
+            max_players: 6,
             deck_size,
             singleton,
             command_zone: true,
@@ -5998,6 +6209,53 @@ mod tests {
     }
 
     #[test]
+    fn starting_life_seeds_preserve_fixed_team_remainders() {
+        let mut config = FormatConfig::two_headed_giant();
+        config.starting_life = 31;
+        assert_eq!(
+            config.starting_life_seeds(4),
+            [
+                SeatStartingLife::Life(16),
+                SeatStartingLife::Life(15),
+                SeatStartingLife::Life(16),
+                SeatStartingLife::Life(15),
+            ]
+        );
+        assert_eq!(config.starting_life_for_seat(), 15);
+        assert_eq!(config.fixed_team_seed_remainder().unwrap().get(), 1);
+        config.starting_life = 30;
+        assert_eq!(config.fixed_team_seed_remainder(), None);
+        assert_eq!(
+            config.starting_life_seeds(4),
+            [SeatStartingLife::Life(15); 4]
+        );
+    }
+
+    #[test]
+    fn starting_life_horde_effective_bounds_and_boss_thresholds() {
+        let mut rules = ChallengeDeck::CybermanHorde.default_ruleset();
+        for (base, delta, valid) in [
+            (1, 0, true),
+            (MAX_STARTING_LIFE, 0, true),
+            (100, -50, false),
+            (100, i32::MAX, false),
+        ] {
+            rules.combined_base_life = base;
+            rules.per_extra_survivor_life_delta = delta;
+            let config = FormatConfig::horde(rules.clone());
+            assert_eq!(config.validate_for_player_count(4).is_ok(), valid);
+        }
+        let config = FormatConfig::horde(ChallengeDeck::TurtleTeamUpHorde.default_ruleset());
+        assert_eq!(config.starting_life_seeds(4)[0], SeatStartingLife::Life(20));
+        assert_eq!(config.starting_life_seeds(5)[0], SeatStartingLife::Life(30));
+        let mut rules = ChallengeDeck::TurtleTeamUpHorde.default_ruleset();
+        rules.boss_stages.as_mut().unwrap().life_base = 0;
+        assert!(FormatConfig::horde(rules)
+            .validate_for_player_count(4)
+            .is_err());
+    }
+
+    #[test]
     fn starting_life_for_seat_preserves_non_team_formats() {
         assert_eq!(FormatConfig::standard().starting_life_for_seat(), 20);
         assert_eq!(FormatConfig::commander().starting_life_for_seat(), 40);
@@ -6257,6 +6515,100 @@ mod tests {
         assert!(cyberman.validate_for_player_count(2).is_ok());
         cyberman.archenemy_player = Some(PlayerId(0));
         assert!(cyberman.validate_for_player_count(2).is_ok());
+    }
+
+    /// The anchor is the lowest seat starting a contiguous AI run covering
+    /// the whole roster — never a partial run, and never a non-Horde table.
+    #[test]
+    fn horde_anchor_takes_the_lowest_full_ai_run() {
+        let single = FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset());
+        assert_eq!(
+            single.horde_anchor(&[false, true, false]),
+            Some(PlayerId(1))
+        );
+        assert_eq!(
+            single.horde_anchor(&[false, false, true]),
+            Some(PlayerId(2))
+        );
+        assert_eq!(single.horde_anchor(&[false, false]), None);
+        // Two eligible runs: the lower seat wins, not the later run.
+        assert_eq!(
+            single.horde_anchor(&[false, true, false, true]),
+            Some(PlayerId(1))
+        );
+
+        let two_towers = FormatConfig::horde(ChallengeDeck::LotrTwoTowersHorde.default_ruleset());
+        assert_eq!(
+            two_towers.horde_anchor(&[false, true, true]),
+            Some(PlayerId(1))
+        );
+        assert_eq!(
+            two_towers.horde_anchor(&[false, false, true, true]),
+            Some(PlayerId(2))
+        );
+        // Two disjoint full runs (seats 1-2 and 4-5): the lower one anchors.
+        assert_eq!(
+            two_towers.horde_anchor(&[false, true, true, false, true, true]),
+            Some(PlayerId(1))
+        );
+        // A split run is no run: anchoring at seat 1 would put Saruman's
+        // library on the human at seat 2.
+        assert_eq!(two_towers.horde_anchor(&[false, true, false, true]), None);
+        // A run cut off by the table edge is no run either.
+        assert_eq!(two_towers.horde_anchor(&[false, false, true]), None);
+
+        assert_eq!(FormatConfig::commander().horde_anchor(&[false, true]), None);
+    }
+
+    /// Lobby seating: the roster, its survivor floor, the reserved seats
+    /// right after the host, and the designated seats under the live layout.
+    #[test]
+    fn horde_seating_resolves_roster_reservation_and_designation() {
+        let two_towers = FormatConfig::horde(ChallengeDeck::LotrTwoTowersHorde.default_ruleset());
+        let seating = two_towers
+            .horde_seating(&[false, true, true, false])
+            .expect("Horde config");
+        assert_eq!(seating.roster_size, 2);
+        assert_eq!(seating.min_players, 3);
+        assert_eq!(seating.reserved_seats, vec![PlayerId(1), PlayerId(2)]);
+        assert_eq!(seating.anchor, Some(PlayerId(1)));
+        assert_eq!(seating.designated_seats, vec![PlayerId(1), PlayerId(2)]);
+
+        let no_run = two_towers
+            .horde_seating(&[false, true, false])
+            .expect("Horde config");
+        assert_eq!(no_run.anchor, None);
+        assert!(no_run.designated_seats.is_empty());
+        assert_eq!(no_run.reserved_seats, vec![PlayerId(1), PlayerId(2)]);
+
+        let single = FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset())
+            .horde_seating(&[false, true])
+            .expect("Horde config");
+        assert_eq!(single.roster_size, 1);
+        assert_eq!(single.min_players, 2);
+        assert_eq!(single.reserved_seats, vec![PlayerId(1)]);
+
+        assert_eq!(
+            FormatConfig::commander().horde_seating(&[false, true]),
+            None
+        );
+    }
+
+    /// The seats `horde_seating` reports are exactly the seats the engine
+    /// designates once the start path writes the anchor into the config —
+    /// the lobby display and game creation cannot disagree.
+    #[test]
+    fn horde_seating_designation_matches_engine_designation() {
+        for deck in [
+            ChallengeDeck::CybermanHorde,
+            ChallengeDeck::LotrTwoTowersHorde,
+        ] {
+            let mut config = FormatConfig::horde(deck.default_ruleset());
+            let layout = [false, false, true, true, false];
+            let seating = config.horde_seating(&layout).expect("Horde config");
+            config.archenemy_player = seating.anchor;
+            assert_eq!(seating.designated_seats, config.horde_designated_seats());
+        }
     }
 
     /// Horde survivors act first: for EVERY challenge deck, under both the
@@ -7135,7 +7487,7 @@ mod tests {
             100
         );
         assert_eq!(config.min_players, 2);
-        assert_eq!(config.max_players, 5);
+        assert_eq!(config.max_players, 6);
         assert!(config.command_zone);
         assert!(!config.team_based);
         assert!(!config.uses_commander);

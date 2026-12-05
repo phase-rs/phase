@@ -2291,6 +2291,7 @@ mod tests {
                         .map(|id| Some(TargetRef::Object(*id)))
                         .collect(),
                     current_legal_targets: Vec::new(),
+                    repair: None,
                 },
                 source_id: Some(source),
                 description: None,

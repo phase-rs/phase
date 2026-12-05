@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "先前的选择",
+    "declined": "未选择",
+    "object": "物件 #{{id}}"
+  },
   "abilityBlock": {
     "badge": "已阻止",
     "cantActivateDuring": "现在无法起动",
@@ -891,6 +896,7 @@
       "title": "将其余的按顺序置于牌库底"
     },
     "sacrifice": {
+      "subtitleRange": "选择{{min}}至{{max}}个要牺牲的永久物",
       "subtitle_one": "选择{{count}}个要牺牲的永久物",
       "subtitle_other": "选择{{count}}个要牺牲的永久物",
       "title": "牺牲"
@@ -940,8 +946,9 @@
       }
     },
     "spellCopyOrder": {
-      "subtitle": "选择其复制品将下一个进入堆叠的咒语",
-      "title": "排列复制品顺序"
+      "subtitle": "选择接下来要将其复制品放上堆叠的咒语或异能",
+      "title": "排列复制品顺序",
+      "unknownEntry": "咒语或异能"
     },
     "memberOrder": {
       "title": "排列牌张顺序",
@@ -1413,6 +1420,7 @@
     "simulate": "模拟（进入战场效应、触发式异能 + 状态动作）"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "此检查点不属于当前对局。",
     "aiDecisionUnavailable": "本局游戏无法使用 AI 决策诊断。",
     "aiDecisionVisibility": "显示 AI 决策"
   },
@@ -1629,10 +1637,14 @@
       "defeat": "失败",
       "draw": "平局",
       "duration": "时长：{{time}}",
+      "finalBoardUnavailable": "最终战场不可用",
       "lifeSummary": "你：<player>{{playerLife}}</player> <sep>/</sep> 对手：<opponent>{{opponentLife}}</opponent>",
       "rematch": "再战一局",
+      "reviewBanner": "游戏结束：正在查看战场",
+      "showResults": "查看结果",
       "turns": "回合数：{{count}}",
-      "victory": "胜利"
+      "victory": "胜利",
+      "viewBoard": "查看战场"
     },
     "manaRestrictions": {
       "anySpell": "任意",
@@ -1785,7 +1797,8 @@
     "toasts": {
       "connectionFailed": "连接失败。请在设置中重试或更改服务器。",
       "eliminatedSpectating": "你已被淘汰。现在进入观战。",
-      "retainedTerminalUnreadable": "无法读取已保留的终局投递"
+      "retainedTerminalUnreadable": "无法读取已保留的终局投递",
+      "localSaveFailed": "无法保存当前对局。"
     }
   },
   "gameSetup": {
@@ -1906,6 +1919,7 @@
   },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
+    "sharedTeam": "共享团队生命",
     "libraryLabel": "CARDS",
     "libraryTooltip": "Horde没有生命总值——伤害改为磨其牌库。当Horde牌库为空且未操控生物时落败（此套牌：{{library}}张牌，{{creatures}}个生物）。",
     "creaturesLeft_one": "剩余{{count}}个生物",
@@ -2427,6 +2441,7 @@
     "landsAbbr": "地",
     "manaAvailable": "{{untapped}}/{{total}}块地未横置",
     "opponent": "对手{{seat}}",
+    "seat": "座位 {{seat}}",
     "otherAbbr": "其他",
     "out": "出局",
     "phasedOut": "已跃离",
@@ -2569,6 +2584,7 @@
     "cost": {
       "card": "牌",
       "cards": "牌",
+      "countAnyNumber": "任意",
       "discard": "弃{{count}}张{{cards}}",
       "exile": "从{{zone}}放逐{{count}}张{{cards}}",
       "filteredCard": "{{types}}牌",
@@ -2950,7 +2966,7 @@
     "zoneTitle": "{{zone}}（{{count}}）"
   },
   "zoneOpponentChooser": {
-    "orderSubtitle": "选择接下来由谁进行选择。",
+    "orderSubtitle": "请选择接下来处理哪位玩家的选择。",
     "orderTitle": "选择下一位牌手",
     "substituteSubtitle": "选择由谁做出此选择。",
     "substituteTitle": "选择牌手",

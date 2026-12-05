@@ -1,6 +1,35 @@
 {
   "entries": [
     {
+      "id": 230,
+      "date": "2026-12-03",
+      "title": "Bring your Attractions, Contraptions, and stickers",
+      "tags": [
+        "new-cards",
+        "card-fixes",
+        "gameplay",
+        "interface",
+        "multiplayer"
+      ],
+      "body": "✨ New Cards & Mechanics\n• Bring an Attraction deck, a Contraption deck, or sticker sheets to a match. The deck builder keeps them with your deck when you import a list.\n• Star Trek cards now recognize when you face a dilemma. Seven of Nine can trigger when you choose modes, and Sisko remembers how many dilemmas you’ve faced this turn.\n• Ulalek copies all your spells, then all your other activated and triggered abilities. Plumb the Forbidden makes one copy for each creature you sacrifice to cast it.\n\n🛠️ Cards That Now Work Right\n• Afterlife from the Loam lets you choose up to one creature card per player. The creatures enter as Zombies in addition to their other types.\n• Unfinished Business returns Auras and Equipment attached to the creature it brought back. Liberated Livestock lets you put an Aura from your hand or graveyard onto each token it makes.\n• Harm’s Way redirects just its share of the damage. Flames of the Blood Hand deals damage again, and Coat of Arms updates existing creatures as soon as another creature of a shared type enters.\n• The Aetherspark can’t be attacked while attached. Colfenor’s Urn returns its exiled cards once it has three or more, and Mosswood Dreadknight can cast its Adventure from the graveyard after it dies.\n\n⚔️ Combat & Gameplay\n• When an attacker can deal damage as though it weren’t blocked, you can choose that option or assign damage normally.\n\n🖥️ Interface\n• Pick from seven sleeve patterns in any color, set a default, or choose sleeves per deck. You can also use a custom image locally.\n• Imported decks show standard, etched, and surge foils. Commanders keep their chosen printing and finish all the way into the match.\n• Cards and stack previews scale up on 1440p and 4K screens. You can inspect extra targets by touch or keyboard, and pressing Enter on an overlay button activates it without passing priority.\n\n🌐 Multiplayer\n• Two-Headed Giant games can advance past a priority loop, and split view labels your teammate.",
+      "discordUrl": "https://discord.com/channels/1485498006781427802/1486432040332296424/1578215960584790168"
+    },
+    {
+      "id": 229,
+      "date": "2026-12-01",
+      "title": "Choose your archenemy in Commander",
+      "tags": [
+        "new-cards",
+        "card-fixes",
+        "gameplay",
+        "interface",
+        "ai",
+        "multiplayer"
+      ],
+      "body": "✨ New Cards & Mechanics\n• The Borg Queen can assimilate the creature she finds in an opponent’s library. Borg Cube and Assimilation Assessor can assimilate a creature card they’ve already exiled.\n• Portal Mage and Misleading Signpost let you choose who or what an attacking creature is attacking. Reflector Mage now keeps the bounced creature’s owner from casting spells with its name until your next turn.\n• You can suspend a card from your hand by paying its suspend cost. Replicate also works with non-mana costs, including on Psionic Ritual and Reiterating Bolt.\n\n🛠️ Cards That Now Work Right\n• Each player chosen for Scheming Symmetry searches their own library, shuffles, then puts their card on top. Ransack lets you order the cards you leave on top and the ones you send to the bottom.\n• Frenetic Sliver flips one coin per activation. Polukranos, Unchained enters with six counters normally and twelve when it escapes. Nazahn puts Hammer of Nazahn onto the battlefield and other Equipment into your hand.\n• Amped Raptor lets you spend energy to cast the card while its trigger resolves. Beseech the Mirror also gives you its free cast during resolution.\n• Benthic Anomaly copies one of the chosen creatures and uses their combined power and toughness. Queen Allenal adds one Soldier when you create a batch of tokens, and Brimaz’s Cat Soldier token enters blocking.\n• Firebender Ascension can copy a triggered ability. Camellia triggers once when you sacrifice several Foods together, and Tinybones sees both separate discards from Drastic Revelation.\n• Expressive Iteration follows its instructions even with fewer than three cards left. You can decline the optional Role target on cards like Cut In and still resolve the rest of the spell.\n\n⚔️ Combat & Gameplay\n• Scute Swarm loops can now be shortcut when Chatterfang adds Squirrels or Altar of the Brood mills alongside them. The shortcut tells you how many repetitions the game can carry out.\n• Spend restricted mana on the spells it was meant for, including commander spells and spells you don’t own. A commander’s pregame color choice now counts toward deck color identity.\n• Drakuseth lets you skip its optional damage targets. Frontier Warmonger and Gahiji recognize attacks on an opponent’s planeswalker.\n\n🖥️ Interface\n• Assign lethal damage to a blocker in one click, clear a row, or fill the whole combat damage assignment at once. Attackers now swing with their power, and a name tag shows which card just triggered.\n• The stack groups entries by controller and highlights the next group’s target. Use arrow keys or buttons to reorder library cards. Enter and Space now stay with the prompt you’re answering.\n• The deck editor shows why a card is unsupported. Aftermath cards appear upright in previews, and white and blue cards get separate columns when you sort your draft sideboard by color.\n\n🤖 AI\n• Quick Draft runs locally and supports AI drafters that make picks using your configured language model.\n\n🌐 Multiplayer\n• Pick who plays the archenemy in solo or peer-hosted setup. Archenemy Commander starts with three or more seats, a scheme deck, and 60 life on each side. Hover over the active scheme to read it.\n• In Two-Headed Giant and on the Archenemy heroes’ team, each teammate can act when the team has priority. Passing gives your teammates a chance to respond before the team passes.",
+      "discordUrl": "https://discord.com/channels/1485498006781427802/1486432040332296424/1577372337165172883"
+    },
+    {
       "id": 228,
       "date": "2026-11-23",
       "title": "Basic lands get varied artwork",

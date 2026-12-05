@@ -1,10 +1,12 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameObject } from "../../../adapter/types.ts";
+import type { GameAction, GameObject } from "../../../adapter/types.ts";
+import { dispatchAction } from "../../../game/dispatch.ts";
 import { useCardBackImage, useCardImage } from "../../../hooks/useCardImage.ts";
 import { useCardHover } from "../../../hooks/useCardHover.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
@@ -13,6 +15,10 @@ import { CompanionFanCard } from "../CompanionFanCard.tsx";
 import { MobileHandDrawer } from "../MobileHandDrawer.tsx";
 import { OpponentHand } from "../OpponentHand.tsx";
 
+vi.mock("../../../game/dispatch.ts", () => ({
+  dispatchAction: vi.fn(),
+  dispatchInteraction: vi.fn(),
+}));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: vi.fn(() => ({ src: "installed-back.png", isLoading: false })),
   useCardImage: vi.fn(),
@@ -334,4 +340,131 @@ it("gates the drawer face before pickup and the companion face while admitted", 
   rerender(companion(false));
   expect(screen.getByRole("img", { name })).toHaveAttribute("src", src);
   expect(container.querySelector("[data-card-foil]")).toBeNull();
+});
+
+describe("mobile hand drawer activation confirmation", () => {
+  beforeEach(() => {
+    vi.mocked(dispatchAction).mockReset();
+    usePreferencesStore.setState({ confirmActivations: false });
+  });
+  afterEach(() => {
+    cleanup();
+    usePreferencesStore.setState({ confirmActivations: false });
+    useUiStore.setState({ mobileHandOpen: false, pendingAbilityChoice: null });
+  });
+
+  it.each([false, true])("routes Pride of the Clouds Forecast with confirmation %s", (confirmActivations) => {
+    const flyingCount = {
+      type: "Ref", qty: {
+        type: "ObjectCount", filter: {
+          type: "Typed", type_filters: ["Creature"], controller: null,
+          properties: [{ type: "Another" }, { type: "WithKeyword", value: "Flying" }],
+        },
+      },
+    };
+    const card = buildGameObject({
+      id: 33, owner: 0, controller: 0, zone: "Hand", name: "Pride of the Clouds",
+      card_types: { core_types: ["Creature"], supertypes: [], subtypes: ["Elemental", "Cat"] },
+      mana_cost: { type: "Cost", shards: ["White", "Blue"], generic: 0 },
+      power: 1, toughness: 1, base_power: 1, base_toughness: 1,
+      color: ["White", "Blue"], base_color: ["White", "Blue"],
+      keywords: ["Flying"], base_keywords: ["Flying"],
+      abilities: [{
+        kind: "Activated",
+        effect: {
+          type: "Token", name: "Bird",
+          power: { type: "Fixed", value: 1 }, toughness: { type: "Fixed", value: 1 },
+          types: ["Creature", "Bird"], colors: ["White", "Blue"], keywords: ["Flying"],
+          tapped: false, count: { type: "Fixed", value: 1 },
+          owner: { type: "Controller" }, enters_attacking: false,
+        },
+        cost: { type: "Composite", costs: [
+          { type: "Mana", cost: { type: "Cost", shards: ["White", "Blue"], generic: 2 } },
+          { type: "Reveal", count: { type: "Fixed", value: 1 } },
+        ] },
+        description: "Forecast — {2}{W}{U}, Reveal Pride of the Clouds from your hand: Create a 1/1 white and blue Bird creature token with flying.",
+        activation_restrictions: [{ type: "DuringYourUpkeep" }, { type: "OnlyOnceEachTurn" }],
+        activation_zone: "Hand",
+      }],
+      static_definitions: [{
+        mode: "Continuous", affected: { type: "SelfRef" },
+        modifications: [
+          { type: "AddDynamicPower", value: flyingCount },
+          { type: "AddDynamicToughness", value: flyingCount },
+        ],
+        description: "Pride of the Clouds gets +1/+1 for each other creature on the battlefield with flying.",
+      }],
+    });
+    const action: GameAction = {
+      type: "ActivateAbility", data: { source_id: card.id, ability_index: 0 },
+    };
+    const gameState = buildGameState({
+      players: buildPlayers([{
+        id: 0, hand: [card.id],
+        mana_pool: { mana: [
+          { color: "White", source_id: 1, pip_id: 1, snow: false, restrictions: [] },
+          { color: "Blue", source_id: 2, pip_id: 2, snow: false, restrictions: [] },
+          { color: "Colorless", source_id: 3, pip_id: 3, snow: false, restrictions: [] },
+          { color: "Colorless", source_id: 4, pip_id: 4, snow: false, restrictions: [] },
+        ] },
+      }, 1]),
+      objects: buildObjectMap(card), seat_order: [0, 1],
+      phase: "Upkeep", active_player: 0, priority_player: 0,
+      waiting_for: { type: "Priority", data: { player: 0 } },
+    });
+    useGameStore.setState({
+      gameMode: "local", gameState, waitingFor: gameState.waiting_for,
+      legalActions: [action], legalActionsByObject: { [card.id]: [action] }, spellCosts: {},
+    });
+    useUiStore.setState({ mobileHandOpen: true, pendingAbilityChoice: null });
+    usePreferencesStore.setState({ confirmActivations });
+    mockUseCardImage.mockReturnValue({
+      src: "drawer-card.png", isLoading: false, isRotated: false, isFlip: false,
+    });
+
+    const { container } = render(<MobileHandDrawer />);
+    fireEvent.click(container.querySelector(`[data-object-id="${card.id}"]`) as HTMLElement);
+
+    expect(useUiStore.getState().mobileHandOpen).toBe(false);
+    if (confirmActivations) {
+      expect(dispatchAction).not.toHaveBeenCalled();
+      expect(useUiStore.getState().pendingAbilityChoice).toEqual({ objectId: card.id, actions: [action] });
+    } else {
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
+      expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+    }
+  });
+
+  it("swaps the drawer card's glow for the approved ring while its chooser is open", () => {
+    const card = buildGameObject({
+      id: 34, owner: 0, controller: 0, zone: "Hand", name: "Lightning Bolt",
+      card_types: { core_types: ["Instant"], supertypes: [], subtypes: [] },
+      mana_cost: { type: "Cost", shards: ["Red"], generic: 0 },
+    });
+    const gameState = buildGameState({
+      players: buildPlayers([{ id: 0, hand: [card.id] }, 1]),
+      objects: buildObjectMap(card), seat_order: [0, 1],
+      waiting_for: { type: "Priority", data: { player: 0 } },
+    });
+    useGameStore.setState({
+      gameMode: "local", gameState, waitingFor: gameState.waiting_for,
+      legalActions: [], legalActionsByObject: {}, spellCosts: {},
+    });
+    useUiStore.setState({ mobileHandOpen: true, pendingAbilityChoice: null });
+    mockUseCardImage.mockReturnValue({
+      src: "drawer-card.png", isLoading: false, isRotated: false, isFlip: false,
+    });
+
+    const { container } = render(<MobileHandDrawer />);
+    const button = container.querySelector(`[data-object-id="${card.id}"]`) as HTMLElement;
+    const RING = "shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]";
+    expect(button).not.toHaveClass(RING);
+
+    act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: card.id, actions: [] }));
+    expect(button).toHaveClass(RING);
+    expect(button).not.toHaveClass("ring-1");
+
+    act(() => useUiStore.getState().setPendingAbilityChoice(null));
+    expect(button).not.toHaveClass(RING);
+  });
 });

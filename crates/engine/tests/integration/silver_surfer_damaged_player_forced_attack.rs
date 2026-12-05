@@ -17,12 +17,15 @@
 use super::rules::{run_combat, GameScenario, Phase, P0, P1};
 use engine::game::combat::{AttackTarget, CombatRequirement};
 use engine::game::scenario::GameRunner;
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ContinuousModification, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaCost;
 use engine::types::player::PlayerId;
 use engine::types::statics::{RequiredDefender, StaticMode};
+use engine::types::zones::Zone;
 
 /// Silver Surfer, Galactus's Herald — verbatim Oracle text (Scryfall).
 const SURFER_ORACLE: &str = concat!(
@@ -36,12 +39,15 @@ const SURFER_ORACLE: &str = concat!(
 fn setup() -> (GameRunner, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let surfer = {
-        let mut b = scenario.add_creature(P0, "Silver Surfer, Galactus's Herald", 4, 5);
-        b.from_oracle_text_with_keywords(&["Flying"], SURFER_ORACLE);
-        b.id()
-    };
-    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let surfer = scenario
+        .add_creature(P0, "Silver Surfer, Galactus's Herald", 4, 5)
+        .as_legendary()
+        .with_subtypes(vec!["Alien", "Hero"])
+        .with_mana_cost(ManaCost::generic(5))
+        .from_oracle_text_with_keywords(&["Flying"], SURFER_ORACLE)
+        .id();
+    let db = crate::support::shared_card_db().expect("printed Grizzly Bears fixture");
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     // Stock both libraries: the live-flow tests play through P1's turn and
     // into P0's next turn, and an empty library loses the game at the draw
     // step (CR 104.3c).

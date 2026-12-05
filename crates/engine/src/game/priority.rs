@@ -104,7 +104,9 @@ pub(crate) fn handle_priority_pass_with_limit(
         // CR 117.4: All living players have passed consecutively.
         clear_priority_passes(state);
 
-        if state.stack.is_empty() {
+        // CR 608.2n + CR 117.4: a popped spell can still owe its final part
+        // with no lower stack entry. Complete it instead of ending the phase.
+        if state.stack.is_empty() && !super::stack::resolving_spell_owes_completion(state) {
             // Cleanup -> Untap is owned by the phase interpreter, but only
             // after the resolution pipeline has retired every popped carrier
             // and typed continuation.  Returning the current Priority window
@@ -151,9 +153,8 @@ pub(crate) fn handle_priority_pass_with_limit(
                 // returns `None` and advances normally (the until-EOT control
                 // TCE is already pruned, so no new loss event re-fires — the
                 // one-shot trigger is gone, guaranteeing termination).
-                // CR 514.3a: "another cleanup step begins", re-running the cleanup arm
-                // directly rather than through the turn machine's step entry.
-                turns::record_step_begin(state, crate::types::phase::Phase::Cleanup);
+                // CR 514.3a + CR 500.5: begin a new step, including mana settlement.
+                turns::begin_repeated_cleanup(state, events);
                 let (waiting_for, transition_deferred) =
                     turns::auto_advance_reporting_deferral(state, events);
                 PriorityPassOutcome {
@@ -182,9 +183,9 @@ pub(crate) fn handle_priority_pass_with_limit(
                 }
             }
         } else {
-            // CR 117.4: Non-empty stack — resolve the next object. A batch-safe
-            // run of identical token triggers collapses into one step that
-            // consumes K entries (Tier 3); otherwise exactly one entry resolves.
+            // CR 117.4 + CR 608.2n: finish an installed completion before
+            // resolving another object. Otherwise a batch-safe run of identical
+            // triggers may consume K entries; an ordinary resolution consumes one.
             let traced = super::play_trace::stack_before_resolution(state);
             let consumed =
                 super::stack::resolve_next_with_limit(state, events, stack_resolution_limit);
@@ -2063,6 +2064,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: crate::types::ability::LibraryShuffleMode::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
             );

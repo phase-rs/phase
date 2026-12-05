@@ -90,7 +90,7 @@ use super::{
     demote_unbindable_batch_aggregate, draw_object_count_filter, fold_cast_copy_of_card_defs,
     has_explicit_player_target, inject_chosen_color_choice_grant,
     inject_printed_color_choice_filter, instead_override_body_mut, intrinsic_continuation_effect,
-    mark_uses_tracked_set, nearest_self_move_destination, parse_spell_graveyard_replacement_rider,
+    nearest_self_move_destination, parse_spell_graveyard_replacement_rider,
     parse_spells_cast_this_way_graveyard_replacement_rider, plural_library_shuffle_recall,
     publishes_aggregate_set_from_resolution, publishes_exiled_cause_at_resolution,
     publishes_tracked_set_from_resolution, rebind_plural_recall_delayed_payload_to_tracked_set,
@@ -1947,9 +1947,11 @@ fn subject_anchored_optional_actor(
             // OPPONENT IN SEAT ORDER, which is not a seat a "may" may land on.
             TargetFilter::Opponent => None,
 
-            // The announcer is NOT in this slot: "target opponent may have YOU
-            // draw a card" puts the DRAWER here (Bane, Shakedown Heavy). Known
-            // no-change; see the plan's Deferral 6. 5 corpus nodes.
+            // The announcer is NOT in this slot: an untargeted "<actor> may have
+            // YOU draw a card" puts the DRAWER here (Shakedown Heavy's defending
+            // player; "any opponent may have you" through `optional_for`). The
+            // targeted causative ("target opponent may have you …") never reaches
+            // this refusal: it declares its decider through its `TargetOnly` head.
             TargetFilter::OriginalController => None,
 
             // Populations and sets, never one announcer (CR 608.2d names ONE
@@ -2304,6 +2306,8 @@ fn bind_those_cards_bottom_to_prior_look(
         enter_tapped: false,
         enters_attacking: false,
         source: DigSource::PriorLook,
+        enter_with_counters: vec![],
+        second_keep: None,
     };
     if current.description.is_none() {
         current.description =
@@ -2760,7 +2764,23 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // subject anaphor binds against the previous clause's defs only.
     let mut previous_clause_start = 0usize;
     let mut this_clause_start = 0usize;
-    for clause_ir in &ir.clauses {
+    // Keep the grammatical binding by clause identity while its emitted
+    // definitions are relocated and their token operands are refined.
+    let mut contextual_delayed_clauses = std::collections::HashSet::new();
+    for (clause_index, clause_ir) in ir.clauses.iter().enumerate() {
+        if matches!(
+            &clause_ir.parsed.effect,
+            Effect::CreateDelayedTrigger {
+                condition: DelayedTriggerCondition::WhenDies { .. }
+                    | DelayedTriggerCondition::WhenLeavesPlayFiltered { .. }
+                    | DelayedTriggerCondition::WhenEntersBattlefield { .. },
+                uses_tracked_set: true,
+                ..
+            }
+        ) {
+            contextual_delayed_clauses.insert(clause_ir.id);
+        }
+
         let _clause = tracing::debug_span!(target: "engine::parser::binding", "clause", clause_id = ?clause_ir.id, fragment = ?clause_ir.source.fragment(), source_span = ?clause_ir.source.span()).entered();
         if defs.len() > this_clause_start {
             previous_clause_start = this_clause_start;
@@ -2797,7 +2817,15 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 // Apply the Continue clause's continuation to the defs built so far
                 // (formerly the absorbed `followup_continuation` path).
                 if let Some(continuation) = clause_ir.disposition.followup() {
-                    apply_clause_continuation(&mut defs, continuation.clone(), kind, &env);
+                    // CR 608.2c: thread the clause's own condition as the
+                    // continuation gate (the conditional-second-keep fence).
+                    apply_clause_continuation(
+                        &mut defs,
+                        continuation.clone(),
+                        clause_ir.condition.as_ref(),
+                        kind,
+                        &env,
+                    );
                     env.observe(&defs, None, NodeRole::ContinuationProduct);
                     apply_where_x_to_latest_def(&mut defs, clause_ir.where_x_binding());
                 }
@@ -3388,7 +3416,15 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 }
                 // Apply intrinsic continuation for THIS SearchLibrary (e.g., reveal flag, ChangeZone).
                 if let Some(continuation) = intrinsic {
-                    apply_clause_continuation(&mut defs, continuation.clone(), kind, &env);
+                    // Uniform gate thread; inert — intrinsic continuations are
+                    // never DigFromAmong.
+                    apply_clause_continuation(
+                        &mut defs,
+                        continuation.clone(),
+                        clause_ir.condition.as_ref(),
+                        kind,
+                        &env,
+                    );
                     env.observe(&defs, None, NodeRole::ContinuationProduct);
                 }
                 true
@@ -3537,7 +3573,15 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // Non-absorbed, non-special followup continuation — apply it to the
         // previous defs before building this clause's def (`Emit.followup`).
         if let Some(continuation) = clause_ir.disposition.followup() {
-            apply_clause_continuation(&mut defs, continuation.clone(), kind, &env);
+            // Uniform gate thread; inert — DigFromAmong always absorbs, so
+            // `Emit.followup` never carries it.
+            apply_clause_continuation(
+                &mut defs,
+                continuation.clone(),
+                clause_ir.condition.as_ref(),
+                kind,
+                &env,
+            );
             env.observe(&defs, None, NodeRole::ContinuationProduct);
             apply_where_x_to_latest_def(&mut defs, clause_ir.where_x_binding());
         }
@@ -3909,8 +3953,9 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             // `peel_clause`'s own opponent-may peel DROPS its scope, so that path
             // arrives here with `optional_for: None` — it is covered instead by the
             // admitted set, which refuses `OriginalController` (the slot that path
-            // leaves the DRAWER in: "target opponent may have you draw a card" — Bane,
-            // Shakedown Heavy).
+            // leaves the DRAWER in: "defending player may have you draw a card" —
+            // Shakedown Heavy; the targeted causative declares its decider through
+            // its `TargetOnly` head instead).
             //
             // The `optional_player.is_none()` conjunct is the PRECEDENCE guard:
             // never overwrite an announcer another producer already recorded.
@@ -3945,10 +3990,13 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 .fragment()
                 .unwrap_or_default()
                 .to_lowercase();
-            if super::subject::targeted_opponent_may_player_action(&fragment_lower) {
-                // The clause always carries an explicit player target (the Draw's
-                // `Typed { controller: Opponent }`), so `tag_player_declarations`
-                // stamps the group. `TargetFilter::Opponent` is the fail-soft
+            if super::subject::classify_targeted_opponent_may(&fragment_lower).is_some() {
+                // The clause always carries an explicit player target: the
+                // announced-actor Draw's `Typed { controller: Opponent }`, or, in
+                // the causative form ("target opponent may have you …"), the
+                // `TargetOnly` root that declares the subject's group through
+                // `declared_player_group`. Either way `def.declares_chosen_group`
+                // is the group. `TargetFilter::Opponent` is the fail-soft
                 // spelling if that stamp is ever absent (its resolver also prefers
                 // the announced player).
                 def.optional_player = Some(match def.declares_chosen_group {
@@ -3975,9 +4023,9 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                     if cleanup.prefix_delayed_condition.is_some()
                         && cleanup.source.fragment().is_some_and(|fragment| {
                             let lower = fragment.to_lowercase();
-                            super::imperative::starts_with_countless_plural_sacrifice(
+                            super::imperative::countless_plural_sacrifice_referent(
                                 super::lower::strip_temporal_prefix(&lower).0,
-                            )
+                            ).is_ok()
                         }));
             if matches!(*def.effect, Effect::TargetOnly { .. }) {
                 if let Some(sub) = def.sub_ability.as_mut() {
@@ -4432,11 +4480,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 let delayed_return_reader = inner.reads_return_result.take();
                 *current = AbilityDefinition::new(
                     kind,
-                    Effect::CreateDelayedTrigger {
-                        condition: delayed_cond.clone(),
-                        effect: Box::new(inner),
-                        uses_tracked_set: false,
-                    },
+                    Effect::create_delayed_trigger(delayed_cond.clone(), inner, None),
                 );
                 current.reads_return_result = delayed_return_reader;
                 current.condition = (!keep_source_zone_condition_on_payload)
@@ -4539,7 +4583,20 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                         .flatten();
                     let plural_library_recall = plural_library_shuffle_recall(&source_text_lower);
                     for current in &mut current_defs {
-                        mark_uses_tracked_set(current);
+                        // CR 608.2c: a mover already bound to the chosen
+                        // declaration keeps that referent even when an older
+                        // instruction published a tracked set.
+                        if current.reads_chosen_group.is_some()
+                            && matches!(
+                                current.effect.as_ref(),
+                                Effect::ChangeZoneAll {
+                                    target: TargetFilter::ParentTarget,
+                                    ..
+                                }
+                            )
+                        {
+                            continue;
+                        }
                         // Per-def branch: only a battlefield-recall-shaped leg
                         // enters the carve-out; sibling defs of the same clause
                         // keep today's tracked-set rewrite.
@@ -4566,6 +4623,17 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                                 &mut current.effect,
                                 cast_anaphor_is_exiled,
                             );
+                        }
+                        if current.reads_return_result.is_none()
+                            && matches!(
+                                current.effect.as_ref(),
+                                Effect::CreateDelayedTrigger { .. }
+                            )
+                        {
+                            contextual_delayed_clauses.insert(clause_ir.id);
+                            current.effect.refresh_delayed_creation_demand(Some(
+                                crate::types::identifiers::TrackedSetId(0),
+                            ));
                         }
                     }
                 } else if starts_with_plural_subject_anaphor(&source_text_lower)
@@ -4802,9 +4870,20 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             } else {
                 &source_text_lower
             };
-            if super::imperative::starts_with_countless_plural_sacrifice(sacrifice_body) {
+            if let Ok((_, referent)) =
+                super::imperative::countless_plural_sacrifice_referent(sacrifice_body)
+            {
+                let terminal = clause_index + 1 == ir.clauses.len()
+                    && current_defs.len() == 1
+                    && ir.repeat_until.is_none()
+                    && clause_ir.disposition.intrinsic().is_none();
                 for current in &mut current_defs {
-                    super::lower::bind_plural_token_sacrifice(current, &defs);
+                    super::lower::bind_plural_sacrifice(
+                        current,
+                        &defs,
+                        referent.as_ref(),
+                        terminal,
+                    );
                 }
             }
         }
@@ -4818,7 +4897,15 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // Apply intrinsic continuation after extending defs with current clause's
         // defs (`Emit.intrinsic`).
         if let Some(continuation) = clause_ir.disposition.intrinsic() {
-            apply_clause_continuation(&mut defs, continuation.clone(), kind, &env);
+            // Uniform gate thread; inert — intrinsic continuations are
+            // never DigFromAmong.
+            apply_clause_continuation(
+                &mut defs,
+                continuation.clone(),
+                clause_ir.condition.as_ref(),
+                kind,
+                &env,
+            );
             env.observe(&defs, None, NodeRole::ContinuationProduct);
             apply_where_x_to_latest_def(&mut defs, clause_ir.where_x_binding());
         }
@@ -5031,6 +5118,28 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // `state.last_created_token_ids` (snapshotted at delayed-trigger
     // creation for the Sacrifice case — CR 603.7c).
     resolve_populated_token_anaphors(&mut defs);
+
+    // The arena still mirrors these slots here. A later fold can consume a
+    // slot, so bind its finished operands before folding the instruction line.
+    for index in 0..defs.len() {
+        let (earlier, current) = defs.split_at_mut(index);
+        let def = &mut current[0];
+        if matches!(def.effect.as_ref(), Effect::CreateDelayedTrigger { .. }) {
+            let contextual_set = env
+                .arena
+                .prov_at(index)
+                .and_then(|node| node.origin)
+                .filter(|id| {
+                    def.reads_return_result.is_none() && contextual_delayed_clauses.contains(id)
+                })
+                .map(|_| crate::types::identifiers::TrackedSetId(0));
+            let preceding = earlier.last().filter(|_| def.reads_return_result.is_none());
+            def.effect.refresh_delayed_creation_demand_after(
+                contextual_set,
+                preceding.map(|def| def.effect.as_ref()),
+            );
+        }
+    }
 
     // CR 603.12 + CR 609.3: A clause whose subject is the token published by a
     // clause under an affirmative reflexive gate ("When you do, create a token.

@@ -1845,8 +1845,7 @@ fn a_nonactive_composite_draw_cost_activation_resumes_its_retained_suffix() {
 
 /// A three-player board at P0's main phase with `stack` on the stack, P0 at
 /// `energy`, and P0 and P1 auto-passing until the stack is empty.
-fn auto_pass_board(energy: u32, stack: Vec<StackEntry>) -> GameRunner {
-    let mut scenario = GameScenario::new_n_player(3, 42);
+fn auto_pass_board(mut scenario: GameScenario, energy: u32, stack: Vec<StackEntry>) -> GameRunner {
     scenario.at_phase(Phase::PreCombatMain);
     let mut runner = scenario.build();
     let state = runner.state_mut();
@@ -1895,16 +1894,34 @@ fn ability_on_stack(id: u64, controller: PlayerId, effect: Effect) -> StackEntry
 /// it exactly.
 #[test]
 fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    // Elesh Norn, Grand Cenobite: "Vigilance\nOther creatures you control get +2/+2.\nCreatures your opponents control get -2/-2."
+    // Rumbling Baloth is a textless 4/4. The existing energy-overflow stack below is fault
+    // injection, not a printed ability. Nearest Fabrication Module:
+    // "Whenever you get one or more {E} (energy counters), put a +1/+1 counter on target creature you control.\n{4}, {T}: You get {E}."
+    let db = crate::support::shared_card_db().expect("required Norn/Baloth fixtures");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    let norn = scenario.add_real_card(
+        PlayerId(2),
+        "Elesh Norn, Grand Cenobite",
+        Zone::Battlefield,
+        db,
+    );
+    let baloth = scenario.add_real_card(P1, "Rumbling Baloth", Zone::Battlefield, db);
     let gain = Effect::GainEnergy {
         amount: QuantityExpr::Fixed { value: 2 },
     };
     let mut runner = auto_pass_board(
+        scenario,
         u32::MAX - 1,
         vec![
             ability_on_stack(101, P0, gain),
             ability_on_stack(102, P0, Effect::NoOp),
         ],
     );
+    engine::game::layers::flush_layers(runner.state_mut());
+    assert_eq!(runner.state().objects[&baloth].power, Some(2));
+    let incarnation = runner.state().objects[&baloth].incarnation;
     let stack_before = runner.state().stack.clone();
 
     let published = apply(
@@ -1931,6 +1948,28 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
     assert_eq!(state.players[P0.0 as usize].energy, u32::MAX - 1);
     assert!(matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0));
 
+    let glows = |events: &[GameEvent]| {
+        events
+            .iter()
+            .map(|e| serde_json::to_value(e).unwrap())
+            .filter(|e| e["data"]["kind"] == "BoundaryPresentation")
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        glows(&published.events),
+        vec![serde_json::json!({"type":"PowerToughnessChanged","data":{
+            "object_id":baloth,"incarnation":incarnation,"kind":"BoundaryPresentation",
+            "power":4,"toughness":4,"power_delta":2,"toughness_delta":2
+        }})]
+    );
+    assert!(!runner.state().battlefield.contains(&norn));
+    assert_eq!(runner.state().objects[&baloth].power, Some(4));
+    let wire = serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
+        runner.state(),
+        Some(P1),
+    ))
+    .unwrap();
+    assert_eq!(wire["state"]["objects"][baloth.0.to_string()]["power"], 4);
     // The next ordinary action carries no concession: its own failing tail
     // rejects it and restores the state exactly.
     let committed = runner.state().clone();
@@ -1943,6 +1982,33 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
     assert_eq!(runner.state().stack, committed.stack);
     assert_eq!(runner.state().players, committed.players);
     assert_eq!(runner.state().waiting_for, committed.waiting_for);
+    // Each seat owns its own request; cancelling P0 cannot revoke P1's pass.
+    for (player, other) in [(P0, P1), (P1, P0)] {
+        assert!(
+            runner.state().auto_pass.contains_key(&player),
+            "{player:?} still holds its own request before cancelling"
+        );
+        let cancelled = apply(runner.state_mut(), player, GameAction::CancelAutoPass).unwrap();
+        assert!(glows(&cancelled.events).is_empty());
+        assert!(!runner.state().auto_pass.contains_key(&player));
+        // The first cancel must leave the other seat's request in place; the second leaves none.
+        assert_eq!(
+            runner.state().auto_pass.contains_key(&other),
+            player == P0,
+            "cancelling {player:?} must not touch {other:?}'s request"
+        );
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P0
+    ));
+    let successful = apply(runner.state_mut(), P0, GameAction::PassPriority).unwrap();
+    assert!(glows(&successful.events).is_empty());
+    // The pass moved priority on to P1 rather than leaving it with P0.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
 }
 
 /// The concession board, P0 paying `Composite[draw, discard]`: leg 1's Dredge
@@ -2547,7 +2613,8 @@ fn checked_restore_refuses_a_checkpoint_whose_parked_payment_names_no_seat() {
                 vec![],
                 source,
                 P0,
-            )),
+            ))
+            .into(),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),
@@ -2593,7 +2660,9 @@ fn checked_restore_refuses_merge_authority_in_a_recovery_checkpoint() {
         unreachable!()
     };
     *merged_departure = Some(ObjectIncarnationRef::of(source, 0));
-    pending.delivery_boundary = Some(Box::new(boundary));
+    pending.delivery_boundary = Some(Box::new(
+        engine::types::game_state::ReplacementBoundary::Event(boundary),
+    ));
     let refusal = checked_round_trip(&state);
     assert!(
         matches!(

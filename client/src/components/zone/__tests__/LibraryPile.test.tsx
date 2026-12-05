@@ -11,6 +11,7 @@ import {
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers, buildPriorityWaitingFor } from "../../../test/factories/gameStateFactory.ts";
@@ -298,6 +299,34 @@ describe("LibraryPile play/cast surfacing (#297)", () => {
     expect(dispatchMock).toHaveBeenCalledWith(plotAction(42));
   });
 
+  it.each([false, true])(
+    "dispatches a runtime plot past the printed ability list with confirmation %s",
+    (confirmActivations) => {
+      // Sol Ring's one printed ability is a mana ability at index 0; the plot
+      // special action granted by Fblthp is appended at index 1, so the engine
+      // publishes no ability entry for it and the client keeps auto-dispatch.
+      const plot: GameAction = {
+        type: "ActivateAbility",
+        data: { source_id: 42, ability_index: 1 },
+      };
+      setStore({ canPeek: true, actions: [plot] });
+      useGameStore.getState().gameState!.objects[42].abilities = [{
+        kind: "Activated", is_mana_ability: true, cost: { type: "Tap" },
+        description: "{T}: Add {C}{C}.",
+        effect: { type: "Mana", produced: { type: "Fixed", colors: ["Colorless", "Colorless"] } },
+      }] as unknown as GameObject["abilities"];
+      usePreferencesStore.setState({ confirmActivations });
+      try {
+        render(<LibraryPile playerId={0} />);
+        fireEvent.click(screen.getByRole("button", { name: /activate sol ring from top of library/i }));
+        expect(dispatchMock).toHaveBeenCalledExactlyOnceWith(plot);
+        expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+      } finally {
+        usePreferencesStore.setState({ confirmActivations: false });
+      }
+    },
+  );
+
   it("routes multi-action top cards to the ability-choice modal", () => {
     // E.g. Bolas's Citadel: cast normally + cast via PayLife alt-cost would
     // both appear when both options are legal at once.
@@ -312,6 +341,20 @@ describe("LibraryPile play/cast surfacing (#297)", () => {
       objectId: 42,
       actions,
     });
+  });
+
+  it("rings the top card while its chooser is open (Bolas's Citadel)", () => {
+    const actions = [castAction(42), castAction(42)];
+    setStore({ canPeek: true, actions });
+    const { container } = render(<LibraryPile playerId={0} />);
+    const ring = () => container.querySelector('[data-ability-choice-ring="true"]');
+    expect(ring()).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /play sol ring from top of library/i }));
+    expect(ring()).toHaveClass("shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]");
+
+    act(() => useUiStore.getState().setPendingAbilityChoice(null));
+    expect(ring()).toBeNull();
   });
 
   it("shows an opponent library top when Rust projects it as visible", () => {

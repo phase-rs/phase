@@ -260,9 +260,11 @@ fn an_ineligible_fighter_records_nothing() {
 
     r.cast(kogla).commit();
     for _ in 0..10 {
-        if r.state().objects[&kogla].zone == Zone::Battlefield && !r.state().stack.is_empty() {
-            break;
-        }
+        // CR 115.6 + CR 601.2c: "fights up to one target creature" is a min-0
+        // declaration. With exactly one legal opposing creature the controller
+        // must still be offered the zero-or-one choice, so the trigger pauses
+        // on `TriggerTargetSelection` while its half-built entry is already on
+        // the stack. Answer the prompt BEFORE testing for that entry.
         if matches!(
             r.state().waiting_for,
             WaitingFor::TriggerTargetSelection { .. }
@@ -272,6 +274,9 @@ fn an_ineligible_fighter_records_nothing() {
             })
             .expect("Kogla's trigger targets their creature");
             continue;
+        }
+        if r.state().objects[&kogla].zone == Zone::Battlefield && !r.state().stack.is_empty() {
+            break;
         }
         r.act(GameAction::PassPriority).expect("priority passes");
     }

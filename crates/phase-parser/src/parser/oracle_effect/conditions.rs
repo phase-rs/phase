@@ -1590,6 +1590,41 @@ fn parse_negated_spell_cast_origin_condition(input: &str) -> OracleResult<'_, Ab
     ))
 }
 
+/// CR 601.2a + CR 707.10 (resolved in BB-FU4): "was cast from anywhere other
+/// than X" is a positive-cast presupposition — it asserts (∃cast ∧ origin≠X),
+/// NOT merely origin≠X. The single shared constructor for that And-wrap
+/// encoding, called by both producers (`strip_cast_from_zone_conditional`'s
+/// passive arm and `parse_cast_origin_instead_condition_fragment`) so the two
+/// cannot drift apart. A spell COPY (`cast_from_zone == None` — a copy isn't
+/// cast) short-circuits the `WasCast{None}` conjunct to false instead of
+/// over-firing via `Not(false)=true`.
+pub(super) fn and_wrapped_cast_origin(zone: Zone) -> AbilityCondition {
+    AbilityCondition::And {
+        conditions: vec![
+            AbilityCondition::WasCast { zone: None },
+            AbilityCondition::Not {
+                condition: Box::new(AbilityCondition::WasCast { zone: Some(zone) }),
+            },
+        ],
+    }
+}
+
+/// The single cast-origin zone alternation — `your hand` / `your graveyard` /
+/// `exile` — shared by the zone-literal `strip_cast_from_zone_conditional` arms (didn't-cast, cast-it-from, this-spell-was-cast-from) and
+/// `parse_cast_origin_instead_condition_fragment`. `parse_zone_word`'s word
+/// set lacks `your hand`/`your graveyard` and `parse_enters_origin_zone`'s
+/// bundled `from `-prefix does not fit the `cast it from` / `was cast from
+/// [anywhere other than]` lead-ins, so this bespoke alternation stands per
+/// that docstring's rule.
+fn cast_origin_zone(input: &str) -> OracleResult<'_, Zone> {
+    alt((
+        value(Zone::Hand, tag("your hand")),
+        value(Zone::Graveyard, tag("your graveyard")),
+        value(Zone::Exile, tag("exile")),
+    ))
+    .parse(input)
+}
+
 pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCondition>, String) {
     let lower = text.to_lowercase();
     if let Some((condition, rest)) = nom_on_lower(text, &lower, |input| {
@@ -1627,12 +1662,7 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
             tag("if you didn’t cast it from "),
         ))
         .parse(input)?;
-        alt((
-            value(Zone::Hand, tag("your hand")),
-            value(Zone::Graveyard, tag("your graveyard")),
-            value(Zone::Exile, tag("exile")),
-        ))
-        .parse(input)
+        cast_origin_zone(input)
     }) {
         let rest = remainder_after_optional_comma(rest);
         return (
@@ -1644,12 +1674,7 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
     }
     // CR 603.4 + CR 601.2: Positive form — "if you cast it from your hand/exile/graveyard".
     if let Some((zone, rest)) = nom_on_lower(text, &lower, |input| {
-        alt((
-            value(Zone::Hand, tag("if you cast it from your hand")),
-            value(Zone::Exile, tag("if you cast it from exile")),
-            value(Zone::Graveyard, tag("if you cast it from your graveyard")),
-        ))
-        .parse(input)
+        preceded(tag("if you cast it from "), cast_origin_zone).parse(input)
     }) {
         let rest = remainder_after_optional_comma(rest);
         return (
@@ -1669,13 +1694,6 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
     if let Some((condition, rest)) = nom_on_lower(text, &lower, |input| {
         let (input, _) = opt(tag("then ")).parse(input)?;
         let (input, _) = tag("if this spell was cast from ").parse(input)?;
-        let zone = || {
-            alt((
-                value(Zone::Hand, tag("your hand")),
-                value(Zone::Graveyard, tag("your graveyard")),
-                value(Zone::Exile, tag("exile")),
-            ))
-        };
         alt((
             // CR 601.2a + CR 707.10 (resolved in BB-FU4): "was cast from anywhere
             // other than X" is a positive-cast presupposition — it asserts
@@ -1687,17 +1705,13 @@ pub(super) fn strip_cast_from_zone_conditional(text: &str) -> (Option<AbilityCon
             // The `∃cast` conjunct is applied ONLY to this "anywhere other than"
             // producer; the "you didn't cast it from X" arm (:1049) is the opposite
             // presupposition and deliberately stays a bare `Not` (see its comment).
-            map(preceded(tag("anywhere other than "), zone()), |z| {
-                AbilityCondition::And {
-                    conditions: vec![
-                        AbilityCondition::WasCast { zone: None },
-                        AbilityCondition::Not {
-                            condition: Box::new(AbilityCondition::WasCast { zone: Some(z) }),
-                        },
-                    ],
-                }
+            map(
+                preceded(tag("anywhere other than "), cast_origin_zone),
+                and_wrapped_cast_origin,
+            ),
+            map(cast_origin_zone, |z| AbilityCondition::WasCast {
+                zone: Some(z),
             }),
-            map(zone(), |z| AbilityCondition::WasCast { zone: Some(z) }),
         ))
         .parse(input)
     }) {
@@ -2925,6 +2939,32 @@ fn parse_target_type_membership_condition_text(
     .ok()
     .map(|(_, condition)| condition);
     parsed
+}
+
+/// CR 109.2 + CR 205.2b + CR 608.2c: A disjunctive antecedent is
+/// admitted only for the present-tense bare object pronoun in this predicate.
+pub(super) fn parse_disjunctive_target_type_guard(
+    text: &str,
+    slot: &TargetFilter,
+) -> Option<(AbilityCondition, String)> {
+    let (fragment, body) = split_leading_conditional(text)?;
+    let lower = fragment.to_ascii_lowercase();
+    let predicate = parse_leading_conditional_prefix(&lower)?;
+    peek(terminated(
+        tag::<_, _, OracleError<'_>>("it"),
+        parse_target_anaphoric_tense_polarity,
+    ))
+    .parse(predicate)
+    .ok()?;
+    let condition = parse_target_type_membership_condition_text(predicate, Some(slot))?;
+    Some((condition, body))
+}
+
+pub(super) fn is_battlefield_object_type_filter(filter: &TargetFilter) -> bool {
+    matches!(filter, TargetFilter::Typed(typed)
+        if !typed.type_filters.is_empty()
+            && typed.type_filters.iter().all(type_filter_can_occur_on_permanent)
+            && crate::parser::oracle_static::properties_allow_only_battlefield(&typed.properties))
 }
 
 /// CR 608.2c + CR 701.20a: In a top-card predicate guessing sequence, "they
@@ -4363,10 +4403,8 @@ pub(super) fn strip_target_keyword_instead(text: &str) -> KeywordConditionStrip 
         // instead. Fixed-N power/toughness thresholds never reach here in the
         // chunk loop: they are claimed upstream by
         // `parse_target_pt_threshold_condition`.
-        let keyword = match Keyword::from_str(keyword_str).unwrap() {
-            Keyword::Unknown(_) => None,
-            keyword => Some(keyword),
-        };
+        let keyword = super::super::oracle_keyword::parse_oracle_keyword_from_str(keyword_str)
+            .filter(|keyword| !matches!(keyword, Keyword::Unknown(_)));
         // Optional " and ~ doesn't" lack conjunct (Super-Adaptoid class). `~` is
         // the normalized card name; the bare anaphora forms cover un-normalized
         // text.
@@ -4542,6 +4580,30 @@ fn build_counter_condition(
         comparator,
         rhs: QuantityExpr::Fixed { value: threshold },
     }
+}
+
+/// CR 113.7a + CR 608.2h: Read the exiled source's last-known counters
+/// once the activated body has established the source as the antecedent.
+pub(super) fn parse_exiled_source_counter_guard(text: &str) -> Option<(AbilityCondition, String)> {
+    let (fragment, body) = split_leading_conditional(text)?;
+    let lower = fragment.to_ascii_lowercase();
+    let predicate = parse_leading_conditional_prefix(&lower)?;
+    let (threshold, _) = tag::<_, _, OracleError<'_>>("it had ")
+        .parse(predicate)
+        .ok()?;
+    let (comparator, count, counter_type, consumed) = parse_counter_threshold(threshold)?;
+    if comparator != Comparator::GE || counter_type.is_none() || consumed != threshold.len() {
+        return None;
+    }
+    // The general threshold grammar also admits "on this"; a bare source
+    // anaphor here repeats "it".
+    nom_primitives::scan_last_at_word_boundaries(threshold, |input| {
+        all_consuming(tag("on it")).parse(input)
+    })?;
+    Some((
+        build_counter_condition(comparator, count, counter_type, ObjectScope::Source),
+        body,
+    ))
 }
 
 /// CR 608.2h: expose the `QuantityRef` a leading counter-threshold gate
@@ -7269,7 +7331,11 @@ pub(crate) fn lower_instead_condition(
     cond_text: &str,
     ctx: &mut ParseContext,
 ) -> Option<AbilityCondition> {
-    parse_target_color_condition_text(cond_text)
+    // CR 608.2c + CR 614.1a: the negated cast-origin fragment rides pole
+    // position — its anywhere-phrase vocabulary is disjoint from every other
+    // rung, so first is behaviorally equivalent to any position.
+    parse_cast_origin_instead_condition_fragment(cond_text)
+        .or_else(|| parse_target_color_condition_text(cond_text))
         .or_else(|| parse_search_library_this_way_condition_text(cond_text))
         .or_else(|| try_nom_condition_as_ability_condition(cond_text, ctx))
         .or_else(|| parse_condition_text_in(cond_text, ctx))
@@ -7419,6 +7485,8 @@ pub(crate) fn try_parse_dig_instead_alternative(
         rest_split_top_count: prev_rest_split_top_count,
         rest_order: prev_rest_order,
         reveal: prev_reveal,
+        enter_with_counters: prev_enter_with_counters,
+        second_keep: prev_second_keep,
         ..
     } = &*prev.effect
     else {
@@ -7515,7 +7583,11 @@ pub(crate) fn try_parse_dig_instead_alternative(
     // selection runs from else_ability when Teamwork wasn't paid. Appended
     // last — the teamwork phrase is disjoint from all four arms above, so the
     // ordering is purely defensive.
-    let condition = parse_additional_cost_instead_condition_fragment(&cond_text)
+    // CR 608.2c + CR 614.1a: the negated cast-origin fragment rides pole
+    // position, mirroring the additional-cost fragment below — its
+    // anywhere-phrase vocabulary is disjoint from every other rung.
+    let condition = parse_cast_origin_instead_condition_fragment(&cond_text)
+        .or_else(|| parse_additional_cost_instead_condition_fragment(&cond_text))
         .or_else(|| try_nom_condition_as_ability_condition(&cond_text, ctx))
         .or_else(|| parse_condition_text_in(&cond_text, ctx))
         .or_else(|| parse_control_count_as_ability_condition(&cond_text))
@@ -7615,6 +7687,11 @@ pub(crate) fn try_parse_dig_instead_alternative(
         enter_tapped: alt_enter_tapped,
         enters_attacking: alt_enters_attacking,
         source: DigSource::Library,
+        // CR 701.20e + CR 608.2c: the alternative is the same selection with
+        // different keep params — entry counters and a second keep ride along
+        // from the base branch it replaces.
+        enter_with_counters: prev_enter_with_counters.clone(),
+        second_keep: prev_second_keep.clone(),
     };
 
     Some(AbilityIr {
@@ -7631,6 +7708,30 @@ pub(crate) fn try_parse_dig_instead_alternative(
         die_results: vec![],
         root_transforms: vec![AbilityRootTransform::AppendCondition(condition)],
         modal: None,
+    })
+}
+
+/// CR 601.2a + CR 707.10 + CR 400.7: negated-only cast-origin fragment for the
+/// instead-condition ladders — "this spell was cast from anywhere other than
+/// {your hand|your graveyard|exile}", mapping through the shared
+/// [`and_wrapped_cast_origin`] encoding. Negated-only by construction: bare
+/// cond_texts ("this spell was cast from exile" — Delayed Blast Fireball)
+/// return `None` here and fall through to `parse_condition_text`'s bare arm,
+/// the single bare-form authority. All-consuming; partial matches cannot leak.
+pub(super) fn parse_cast_origin_instead_condition_fragment(text: &str) -> Option<AbilityCondition> {
+    let lower = text.trim().to_lowercase();
+    nom_parse_lower(&lower, |input| {
+        all_consuming(map(
+            preceded(
+                (
+                    tag("this spell was cast from "),
+                    tag("anywhere other than "),
+                ),
+                cast_origin_zone,
+            ),
+            and_wrapped_cast_origin,
+        ))
+        .parse(input)
     })
 }
 
@@ -10861,7 +10962,7 @@ fn parse_entered_or_cast_from_zone_ability_condition(lower: &str) -> Option<Abil
 enum ZoneChangeObjectPredicate<'a> {
     /// Remaining text is a type phrase (parsed via `parse_type_phrase_folding`).
     Type(&'a str),
-    /// Remaining text is a keyword name (parsed via `Keyword::from_str`).
+    /// Remaining text is a keyword name (parsed via `parse_oracle_keyword_from_str`).
     Keyword(&'a str),
 }
 
@@ -10880,13 +10981,9 @@ fn zone_change_object_predicate_filter(
             Some(filter)
         }
         ZoneChangeObjectPredicate::Keyword(keyword_text) => {
-            let keyword: Keyword = keyword_text
-                .trim()
-                .parse()
-                .unwrap_or(Keyword::Unknown(String::new()));
-            if matches!(keyword, Keyword::Unknown(_)) {
-                return None;
-            }
+            let keyword =
+                super::super::oracle_keyword::parse_oracle_keyword_from_str(keyword_text.trim())
+                    .filter(|keyword| !matches!(keyword, Keyword::Unknown(_)))?;
             Some(TargetFilter::Typed(TypedFilter {
                 properties: vec![FilterProp::WithKeyword { value: keyword }],
                 ..Default::default()
@@ -11444,6 +11541,26 @@ mod tests {
     };
     use crate::types::counter::{CounterMatch, CounterType};
     use crate::types::player::PlayerCounterKind;
+
+    /// SHAPE (CR 702.41a): an unmodeled Affinity qualifier declines here instead of
+    /// becoming a subtype. No printed card uses Affinity in a zone-change object
+    /// predicate: Miles "Tails" Prower checks flying on the entering Vehicle, and
+    /// Memnarchitect's spell grant supplies the unsupported payload.
+    #[test]
+    fn zone_change_keyword_predicate_reads_affinity_strictly() {
+        let declined = zone_change_object_predicate_filter(ZoneChangeObjectPredicate::Keyword(
+            "affinity for artifact creatures that weren't originally artifact creatures",
+        ));
+        assert_eq!(declined, None);
+        let accepted = zone_change_object_predicate_filter(ZoneChangeObjectPredicate::Keyword(
+            "affinity for artifacts",
+        ));
+        assert!(matches!(
+            accepted,
+            Some(TargetFilter::Typed(TypedFilter { ref properties, .. }))
+                if matches!(properties.as_slice(), [FilterProp::WithKeyword { value: Keyword::Affinity(_) }])
+        ));
+    }
 
     /// CR 608.2c + CR 118.12a: the unless-payer seeding gate admits exactly the
     /// bare affirmative/negated outcome pair — every other reflexive-strip
@@ -17687,6 +17804,300 @@ mod tests {
         assert!(tf.type_filters.contains(&TypeFilter::Creature));
     }
 
+    fn printed_condition_card(
+        name: &str,
+        card_type: &str,
+        text: &str,
+    ) -> crate::parser::oracle::ParsedAbilities {
+        crate::parser::oracle::parse_oracle_text(text, name, &[], &[card_type.to_owned()], &[])
+    }
+
+    #[test]
+    fn mid_ability_tezzeret_reuses_one_disjunctive_target_for_the_type_predicate() {
+        let parsed = printed_condition_card(
+            "Tezzeret, Cruel Captain",
+            "Planeswalker",
+            "[0]: Untap target artifact or creature. If it's an artifact creature, put a +1/+1 counter on it.",
+        );
+        let root = &parsed.abilities[0];
+        assert!(
+            matches!(root.effect.target_filter(), Some(TargetFilter::Or { filters }) if filters.len() == 2)
+        );
+        let payoff = root.sub_ability.as_ref().expect("counter rider");
+        assert!(matches!(
+            payoff.effect.as_ref(),
+            Effect::PutCounter {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ));
+        assert!(
+            matches!(
+                &payoff.condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    subject: ObjectScope::Target, subject_slot: None, use_lki: false,
+                    filter: TargetFilter::Typed(typed),
+                }) if typed.type_filters == [TypeFilter::Artifact, TypeFilter::Creature]
+            ),
+            "{payoff:?}"
+        );
+    }
+
+    #[test]
+    fn mid_ability_battlefield_object_filter_checks_zone_predicates() {
+        let battlefield = FilterProp::InZone {
+            zone: Zone::Battlefield,
+        };
+        for (properties, expected) in [
+            (vec![FilterProp::Tapped], true),
+            (vec![battlefield.clone()], true),
+            (
+                vec![FilterProp::Not {
+                    prop: Box::new(battlefield.clone()),
+                }],
+                false,
+            ),
+            (
+                vec![FilterProp::AnyOf {
+                    props: vec![FilterProp::Not {
+                        prop: Box::new(battlefield.clone()),
+                    }],
+                }],
+                false,
+            ),
+            (
+                vec![FilterProp::AnyOf {
+                    props: vec![
+                        battlefield,
+                        FilterProp::InZone {
+                            zone: Zone::Graveyard,
+                        },
+                    ],
+                }],
+                false,
+            ),
+            (
+                vec![FilterProp::InAnyZone {
+                    zones: vec![Zone::Battlefield, Zone::Graveyard],
+                }],
+                false,
+            ),
+        ] {
+            let filter = TargetFilter::Typed(TypedFilter::creature().properties(properties));
+            assert_eq!(
+                is_battlefield_object_type_filter(&filter),
+                expected,
+                "{filter:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mid_ability_disjunctive_type_guard_declines_when_the_payoff_has_its_own_target() {
+        // Tezzeret, Cruel Captain with a second target to test the slot-sharing guard.
+        let parsed = printed_condition_card(
+            "Tezzeret, Cruel Captain",
+            "Planeswalker",
+            "[0]: Untap target artifact or creature. If it's an artifact creature, put a +1/+1 counter on target creature.",
+        );
+        let root = &parsed.abilities[0];
+        assert!(
+            matches!(root.effect.target_filter(), Some(TargetFilter::Or { filters }) if filters.len() == 2)
+        );
+        let payoff = root.sub_ability.as_ref().expect("counter rider");
+        assert!(matches!(
+            payoff.effect.as_ref(),
+            Effect::PutCounter {
+                target: TargetFilter::Typed(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            payoff.condition,
+            Some(AbilityCondition::RevealedHasCardType { .. })
+        ));
+    }
+
+    #[test]
+    fn mid_ability_existing_spell_type_predicates_keep_their_filters() {
+        for (name, oracle, types, lki) in [
+            ("Blacksmith's Skill", "Target permanent gains hexproof and indestructible until end of turn. If it's an artifact creature, it gets +2/+2 until end of turn.", &[TypeFilter::Artifact, TypeFilter::Creature][..], false),
+            ("Shields Up!", "Target artifact or creature you control gains hexproof and indestructible until end of turn. If it's a creature, put a +1/+1 counter on it.", &[TypeFilter::Creature][..], true),
+        ] {
+            let parsed = printed_condition_card(name, "Instant", oracle);
+            let payoff = parsed.abilities[0].sub_ability.as_ref().expect("rider");
+            assert!(matches!(
+                &payoff.condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    subject: ObjectScope::Target, subject_slot: None, use_lki,
+                    filter: TargetFilter::Typed(typed),
+                }) if *use_lki == lki && typed.type_filters == types
+            ), "{name}: {payoff:?}");
+        }
+    }
+
+    #[test]
+    fn mid_ability_reveal_predicate_preserves_gathering_stone() {
+        let parsed = printed_condition_card(
+            "Gathering Stone",
+            "Artifact",
+            "As this artifact enters, choose a creature type.\nSpells you cast of the chosen type cost {1} less to cast.\nWhen this artifact enters and at the beginning of your upkeep, look at the top card of your library. If it's a card of the chosen type, you may reveal it and put it into your hand. If you don't put the card into your hand, you may put it into your graveyard.",
+        );
+        assert_eq!(parsed.triggers.len(), 2);
+        for trigger in parsed.triggers {
+            let root = trigger.execute.expect("top-card instruction");
+            let reveal = root.sub_ability.expect("conditional reveal");
+            assert!(matches!(reveal.effect.as_ref(), Effect::RevealTop { .. }));
+            assert_eq!(
+                reveal.condition,
+                Some(AbilityCondition::RevealedHasCardType {
+                    card_types: vec![],
+                    additional_filter: Some(FilterProp::IsChosenCreatureType),
+                    subtype_filter: None,
+                }),
+            );
+        }
+    }
+
+    #[test]
+    fn mid_ability_triggered_disjunction_preserves_flood_of_mars() {
+        let parsed = printed_condition_card(
+            "The Flood of Mars",
+            "Creature",
+            "Water Always Wins — Whenever this creature attacks, put a flood counter on another target creature or land. If it's a creature, it becomes a copy of this creature. If it's a land, it becomes an Island in addition to its other types.",
+        );
+        let root = parsed.triggers[0].execute.as_ref().expect("attack trigger");
+        let copy = root.sub_ability.as_ref().expect("copy rider");
+        assert!(matches!(
+            copy.condition,
+            Some(AbilityCondition::RevealedHasCardType { ref card_types, .. }) if card_types == &[CoreType::Creature]
+        ));
+        assert!(matches!(
+            copy.sub_ability.as_ref().expect("Island rider").condition,
+            Some(AbilityCondition::TargetMatchesFilter { use_lki: true, .. })
+        ));
+        assert!(
+            crate::types::confirmed_misparse::ConfirmedMisparses::committed()
+                .get("the flood of mars")
+                .is_some()
+        );
+    }
+
+    const EXILED_SOURCE_COUNTER_RIDER: &str =
+        "If it had seven or more verse counters on it, take an extra turn after this one.";
+
+    #[test]
+    fn mid_ability_lost_isle_calling_checks_only_source_verse_counters() {
+        for cost in [
+            "{4}{U}{U}, Exile this enchantment",
+            // Lost Isle Calling with the origin stated explicitly to test both cost representations.
+            "{4}{U}{U}, Exile this enchantment from the battlefield",
+        ] {
+            let oracle = format!("{cost}: Draw a card for each verse counter on this enchantment. {EXILED_SOURCE_COUNTER_RIDER} Activate only as a sorcery.");
+            let parsed = printed_condition_card("Lost Isle Calling", "Enchantment", &oracle);
+            let root = &parsed.abilities[0];
+            assert!(
+                matches!(
+                    root.effect.as_ref(),
+                    Effect::Draw {
+                        count: QuantityExpr::Ref {
+                            qty: QuantityRef::CountersOn {
+                                scope: ObjectScope::Source,
+                                ..
+                            }
+                        },
+                        target: TargetFilter::Controller,
+                    }
+                ),
+                "{root:?}"
+            );
+            let payoff = root.sub_ability.as_ref().expect("extra-turn rider");
+            assert!(matches!(payoff.effect.as_ref(), Effect::ExtraTurn { .. }));
+            assert_eq!(
+                payoff.condition,
+                Some(build_counter_condition(
+                    Comparator::GE,
+                    7,
+                    Some(crate::types::counter::parse_counter_type("verse")),
+                    ObjectScope::Source
+                )),
+                "{cost}",
+            );
+        }
+    }
+
+    #[test]
+    fn mid_ability_source_counter_guard_declines_without_its_antecedent() {
+        const SELF_EXILE: &str = "{4}{U}{U}, Exile this enchantment";
+        const SOURCE_DRAW: &str = "Draw a card for each verse counter on this enchantment.";
+        for (cost, earlier, draw) in [
+            // Cadaverous Bloom's hand-exile payment tests a cost that leaves Lost Isle Calling in play.
+            ("{4}{U}{U}, Exile a card from your hand", "", SOURCE_DRAW),
+            // Icy Manipulator's tap instruction tests an earlier announced object on Lost Isle Calling.
+            (SELF_EXILE, "Tap target creature. ", SOURCE_DRAW),
+            // Concentrate's fixed draw tests Lost Isle Calling without a source-counter antecedent.
+            (SELF_EXILE, "", "Draw three cards."),
+            // Brutal Deceiver's reveal tests an earlier revealed-card antecedent on Lost Isle Calling.
+            (
+                SELF_EXILE,
+                "Reveal the top card of your library. ",
+                SOURCE_DRAW,
+            ),
+            // Kianne, Dean of Substance's exile tests an earlier exiled-card antecedent on Lost Isle Calling.
+            (
+                SELF_EXILE,
+                "Exile the top card of your library. ",
+                SOURCE_DRAW,
+            ),
+            // Final Showdown's choice tests an earlier resolution-bound object on Lost Isle Calling.
+            (SELF_EXILE, "Choose a creature you control. ", SOURCE_DRAW),
+        ] {
+            let text = format!("{cost}: {earlier}{draw} {EXILED_SOURCE_COUNTER_RIDER}");
+            let parsed = printed_condition_card("Lost Isle Calling", "Enchantment", &text);
+            let nodes: Vec<_> =
+                std::iter::successors(parsed.abilities.first(), |def| def.sub_ability.as_deref())
+                    .collect();
+            if !earlier.is_empty() {
+                let first = nodes.first().expect("earlier instruction");
+                assert!(
+                    matches!(
+                        first.effect.as_ref(),
+                        Effect::SetTapState { .. }
+                            | Effect::RevealTop { .. }
+                            | Effect::ExileTop { .. }
+                            | Effect::TargetOnly { .. }
+                    ),
+                    "{text}: earlier instruction must parse before the draw: {first:?}"
+                );
+            }
+            assert!(nodes.iter().any(|def| matches!(def.effect.as_ref(), Effect::Draw { count, .. }
+                if if draw == SOURCE_DRAW {
+                    matches!(count, QuantityExpr::Ref { qty: QuantityRef::CountersOn { scope: ObjectScope::Source, .. } })
+                } else {
+                    *count == QuantityExpr::Fixed { value: 3 }
+                })), "{text}: {nodes:?}");
+            let payoff = nodes
+                .iter()
+                .find(|def| matches!(def.effect.as_ref(), Effect::ExtraTurn { .. }))
+                .expect("the existing fallback still emits the extra turn instruction");
+            assert!(
+                !matches!(
+                    payoff.condition,
+                    Some(AbilityCondition::QuantityCheck {
+                        lhs: QuantityExpr::Ref {
+                            qty: QuantityRef::CountersOn {
+                                scope: ObjectScope::Source,
+                                ..
+                            }
+                        },
+                        ..
+                    })
+                ),
+                "{text}: {payoff:?}"
+            );
+        }
+    }
+
     #[test]
     fn they_control_fewer_count_instead_condition_parses() {
         // CR 608.2c + CR 107.1: My Wealth Will Bury You's floor gate — "they"
@@ -18794,6 +19205,144 @@ mod tests {
                 }),
             }),
             "the 'didn't cast it from X' arm must stay a bare Not (no ∃cast conjunct)"
+        );
+    }
+
+    /// CR 601.2a + CR 707.10 + CR 400.7: the negated-only cast-origin
+    /// instead-condition fragment — 3 positive vectors (each asserting the
+    /// literal And-wrap, so a constructor regression flips them red) + 6
+    /// negative vectors (each naming its owner).
+    #[test]
+    fn cast_origin_instead_fragment_vectors() {
+        for (text, zone) in [
+            (
+                "this spell was cast from anywhere other than your hand",
+                Zone::Hand,
+            ),
+            (
+                "this spell was cast from anywhere other than your graveyard",
+                Zone::Graveyard,
+            ),
+            (
+                "this spell was cast from anywhere other than exile",
+                Zone::Exile,
+            ),
+        ] {
+            assert_eq!(
+                parse_cast_origin_instead_condition_fragment(text),
+                Some(AbilityCondition::And {
+                    conditions: vec![
+                        AbilityCondition::WasCast { zone: None },
+                        AbilityCondition::Not {
+                            condition: Box::new(AbilityCondition::WasCast { zone: Some(zone) }),
+                        },
+                    ],
+                }),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            parse_cast_origin_instead_condition_fragment("this spell was cast from your hand"),
+            None,
+            "bare hand: owned by parse_condition_text's bare arm"
+        );
+        assert_eq!(
+            parse_cast_origin_instead_condition_fragment("this spell was cast from exile"),
+            None,
+            "bare exile (Fireball's cond): owned by parse_condition_text's bare arm"
+        );
+        assert_eq!(
+            parse_cast_origin_instead_condition_fragment("you gained life"),
+            None,
+            "disjoint: no cast-origin phrase at all"
+        );
+        assert_eq!(
+            parse_cast_origin_instead_condition_fragment(
+                "this spell was cast from anywhere other than your hand, draw a card"
+            ),
+            None,
+            "partial-trailing: all_consuming refuses the tail"
+        );
+        assert_eq!(
+            parse_cast_origin_instead_condition_fragment(
+                "this spell was cast from anywhere other than a graveyard"
+            ),
+            None,
+            "article mismatch: only your hand / your graveyard / exile"
+        );
+        assert_eq!(
+            parse_cast_origin_instead_condition_fragment(
+                "it was cast from anywhere other than your hand"
+            ),
+            None,
+            "subject mismatch: only this spell"
+        );
+    }
+
+    /// `cast_origin_zone` is the single cast-origin zone alternation: the zone-literal
+    /// `strip_cast_from_zone_conditional` arms and the instead fragment accept
+    /// the same three zone phrases and map each to the same `Zone`, with the
+    /// stripper arms keeping the original-case remainder after ", ".
+    #[test]
+    fn cast_origin_zone_shared_by_stripper_arms_and_instead_fragment() {
+        for (phrase, zone) in [
+            ("your hand", Zone::Hand),
+            ("your graveyard", Zone::Graveyard),
+            ("exile", Zone::Exile),
+        ] {
+            assert_eq!(cast_origin_zone(phrase).ok(), Some(("", zone)), "{phrase}");
+
+            let not_cast_from = AbilityCondition::Not {
+                condition: Box::new(AbilityCondition::WasCast { zone: Some(zone) }),
+            };
+            for prefix in ["if you didn't cast it from ", "if you didn’t cast it from "] {
+                assert_eq!(
+                    strip_cast_from_zone_conditional(&format!("{prefix}{phrase}, Draw a card")),
+                    (Some(not_cast_from.clone()), "Draw a card".to_string()),
+                    "{prefix}{phrase}"
+                );
+            }
+            assert_eq!(
+                strip_cast_from_zone_conditional(&format!(
+                    "if you cast it from {phrase}, Draw a card"
+                )),
+                (
+                    Some(AbilityCondition::WasCast { zone: Some(zone) }),
+                    "Draw a card".to_string()
+                ),
+                "cast it from {phrase}"
+            );
+            assert_eq!(
+                strip_cast_from_zone_conditional(&format!(
+                    "then if this spell was cast from {phrase}, Draw a card"
+                )),
+                (
+                    Some(AbilityCondition::WasCast { zone: Some(zone) }),
+                    "Draw a card".to_string()
+                ),
+                "this spell was cast from {phrase}"
+            );
+            assert_eq!(
+                strip_cast_from_zone_conditional(&format!(
+                    "if this spell was cast from anywhere other than {phrase}, Draw a card"
+                )),
+                (
+                    Some(and_wrapped_cast_origin(zone)),
+                    "Draw a card".to_string()
+                ),
+                "this spell was cast from anywhere other than {phrase}"
+            );
+            assert_eq!(
+                parse_cast_origin_instead_condition_fragment(&format!(
+                    "this spell was cast from anywhere other than {phrase}"
+                )),
+                Some(and_wrapped_cast_origin(zone)),
+                "instead fragment: {phrase}"
+            );
+        }
+        assert!(
+            cast_origin_zone("a graveyard").is_err(),
+            "only your hand / your graveyard / exile"
         );
     }
 

@@ -293,6 +293,28 @@ describe("CommandZone emblem chip activation gate", () => {
     });
     expect(dispatchAction).not.toHaveBeenCalled();
   });
+
+  it("rings the emblem chip exactly while its chooser is open", () => {
+    seed({
+      abilities: [
+        { description: "{X}: Create a token.", effect: { type: "CreateToken" } },
+        { description: "{2}: Draw a card.", effect: { type: "Draw" } },
+      ],
+      legalActionsByObject: { [String(EMBLEM_ID)]: [EMBLEM_ABILITY_0, EMBLEM_ABILITY_1] },
+    });
+    const chip = screen.getByTestId("emblem-card");
+    const ring = () => chip.querySelector('[data-ability-choice-ring="true"]');
+    expect(ring()).toBeNull();
+
+    fireEvent.click(chip);
+    expect(ring()).toHaveClass(
+      "shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]",
+      "pointer-events-none",
+    );
+
+    act(() => useUiStore.getState().setPendingAbilityChoice(null));
+    expect(ring()).toBeNull();
+  });
 });
 
 /**
@@ -693,4 +715,67 @@ it("partitions identical Garruk emblems by finish and waits for the finished sou
     cleanup();
     vi.mocked(HTMLImageElement.prototype.decode).mockRestore();
   }
+});
+
+describe("CommandZone activation confirmation", () => {
+  beforeEach(() => {
+    vi.mocked(dispatchAction).mockReset();
+    vi.mocked(dispatchAction).mockResolvedValue(undefined);
+    usePreferencesStore.setState({ confirmActivations: false });
+  });
+  afterEach(() => {
+    cleanup();
+    usePreferencesStore.setState({ confirmActivations: false });
+    useUiStore.setState({ pendingAbilityChoice: null });
+  });
+
+  it.each([false, true])("routes the real Momir format emblem with confirmation %s", (confirmActivations) => {
+    // Matches deck_loading::momir_emblem_ability, not an invented planeswalker emblem.
+    const emblem = makeEmblem({ abilities: [{
+      kind: "Activated", activation_zone: "Command",
+      activation_restrictions: [{ type: "AsSorcery" }, { type: "OnlyOnceEachTurn" }],
+      cost: { type: "Composite", costs: [
+        { type: "Mana", cost: { type: "Cost", shards: ["X"], generic: 0 } },
+        {
+          type: "Discard", count: { type: "Fixed", value: 1 }, filter: null,
+          selection: "Chosen", self_scope: "FromHand",
+        },
+      ] },
+      effect: {
+        type: "CreateTokenCopyFromPool", owner: { type: "Controller" }, type_filter: { type: "Any" },
+        mv: "EQ", mv_bound: { type: "Ref", qty: { type: "Variable", name: "X" } },
+        selection: "Random", count: { type: "Fixed", value: 1 }, tapped: false, enters_attacking: false,
+      },
+      description: "{X}, Discard a card: Create a token that's a copy of a creature card with mana value X chosen at random. Activate only as a sorcery and only once each turn.",
+    }] });
+    emblem.emblem_source = { name: "Momir Vig, Simic Visionary" };
+    const card = buildGameObject({
+      id: 702, zone: "Hand", name: "Grizzly Bears",
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
+      mana_cost: { type: "Cost", shards: ["Green"], generic: 1 },
+      power: 2, toughness: 2, base_power: 2, base_toughness: 2,
+      color: ["Green"], base_color: ["Green"],
+    });
+    const gameState = makeState(emblem, buildPriorityWaitingFor());
+    gameState.objects[card.id] = card;
+    gameState.players[0].hand = [card.id];
+    useGameStore.setState({
+      gameMode: "local", gameState, waitingFor: gameState.waiting_for,
+      legalActions: [EMBLEM_ABILITY_0], legalActionsByObject: { [emblem.id]: [EMBLEM_ABILITY_0] },
+    });
+    useUiStore.setState({ pendingAbilityChoice: null });
+    usePreferencesStore.setState({ confirmActivations });
+    render(<CommandZone playerId={0} />);
+    fireEvent.click(screen.getByTestId("emblem-card"));
+
+    if (confirmActivations) {
+      expect(dispatchAction).not.toHaveBeenCalled();
+      expect(useUiStore.getState().pendingAbilityChoice).toEqual({
+        objectId: emblem.id, actions: [EMBLEM_ABILITY_0],
+      });
+    } else {
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(EMBLEM_ABILITY_0);
+      expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+    }
+  });
 });

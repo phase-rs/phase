@@ -59,6 +59,7 @@ fn dig_rest_pile_not_stranded_when_kept_aura_pauses_on_attachment_choice() {
         library_owner: P1,
         cards: vec![kept, rest0, rest1],
         keep_count: 1,
+        public_keep_count: Some(1),
         up_to: false,
         // No effect filter: every looked-at card is selectable.
         selectable_cards: vec![kept, rest0, rest1],
@@ -70,6 +71,9 @@ fn dig_rest_pile_not_stranded_when_kept_aura_pauses_on_attachment_choice() {
         source_id: None,
         enter_tapped: false,
         enters_attacking: false,
+        enter_with_counters: vec![],
+        second_keep: None,
+        prior_kept: vec![],
     };
 
     runner

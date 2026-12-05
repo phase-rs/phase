@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "これまでの選択",
+    "declined": "選択しなかった",
+    "object": "オブジェクト #{{id}}"
+  },
   "playerLatency": {
     "host": "ホスト",
     "waiting": "待機中",
@@ -428,6 +433,7 @@
   },
   "player": {
     "opponent": "対戦相手{{seat}}",
+    "seat": "席 {{seat}}",
     "cardsInHand": "手札",
     "hand": "手札",
     "creaturesAbbr": "クリーチャー",
@@ -499,6 +505,7 @@
   },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
+    "sharedTeam": "共有チームライフ",
     "libraryLabel": "CARDS",
     "libraryTooltip": "Hordeにライフ総量はなく、ダメージは代わりにライブラリーを切削する。Hordeはライブラリーが空でクリーチャーをコントロールしていないときに敗北する（このデッキ：残り{{library}}枚、クリーチャー{{creatures}}体）。",
     "creaturesLeft_one": "残り{{count}}体のクリーチャー",
@@ -1304,7 +1311,11 @@
       "backToDraft": "ドラフトに戻る",
       "continueRun": "連戦を続ける",
       "backToLobby": "ロビーに戻る",
-      "rematch": "再戦"
+      "rematch": "再戦",
+      "viewBoard": "盤面を表示",
+      "showResults": "結果を表示",
+      "reviewBanner": "ゲーム終了：盤面を確認中",
+      "finalBoardUnavailable": "最終盤面は表示できません"
     },
     "abilityChoice": {
       "subtitleSneak": "戻す攻撃クリーチャーを選択（Sneakコスト）",
@@ -1451,7 +1462,8 @@
     "toasts": {
       "connectionFailed": "接続に失敗しました。再試行するか、設定でサーバーを変更してください。",
       "eliminatedSpectating": "あなたは敗北しました。観戦に移行します。",
-      "retainedTerminalUnreadable": "保存された最終結果の配信を読み取れませんでした"
+      "retainedTerminalUnreadable": "保存された最終結果の配信を読み取れませんでした",
+      "localSaveFailed": "現在のゲームを保存できませんでした。"
     },
     "resumeReset": {
       "appUpdated": "アプリが更新され、保存したゲームは新しいバージョンと互換性がありません。",
@@ -1779,6 +1791,7 @@
       "labelConfirm": "確認 ({{selected}}/{{count}})"
     },
     "sacrifice": {
+      "subtitleRange": "{{min}}～{{max}}個のパーマネントを生け贄に捧げる",
       "title": "生け贄に捧げる",
       "subtitle_one": "{{count}}個のパーマネントを生け贄に捧げるものを選択",
       "subtitle_other": "{{count}}個のパーマネントを生け贄に捧げるものを選択"
@@ -1890,7 +1903,8 @@
     },
     "spellCopyOrder": {
       "title": "コピーの順番",
-      "subtitle": "次にコピーをスタックに置く呪文を選ぶ"
+      "subtitle": "次にコピーをスタックに置く呪文や能力を選ぶ",
+      "unknownEntry": "呪文や能力"
     },
     "memberOrder": {
       "title": "カードの順序",
@@ -2282,7 +2296,7 @@
     "title": "対戦相手を選択",
     "subtitle": "選択を行う対戦相手を選択",
     "orderTitle": "次のプレイヤーを選択",
-    "orderSubtitle": "次に選択を行う対象のプレイヤーを選択",
+    "orderSubtitle": "次に誰の選択を処理するか選んでください。",
     "substituteTitle": "プレイヤーを選択",
     "substituteSubtitle": "この選択を行うプレイヤーを選択"
   },
@@ -2623,6 +2637,7 @@
     "cost": {
       "card": "カード",
       "cards": "カード",
+      "countAnyNumber": "任意の数の",
       "filteredCard": "{{types}}のカード",
       "filteredCards": "{{types}}のカード",
       "nonType": "非{{type}}",
@@ -2874,6 +2889,7 @@
     "heroCount": "英雄{{count}}人"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "この保存地点は現在のゲームのものではありません。",
     "aiDecisionVisibility": "AIの判断を表示",
     "aiDecisionUnavailable": "このゲームではAI判断の診断情報を利用できません。"
   },
