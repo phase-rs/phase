@@ -8,7 +8,7 @@ import type {
   GameLogEntry,
   GameState,
   InteractionSubmission,
-  PersistedGameState,
+  LocalCheckpoint,
   SubmitResult,
   UndoOutcome,
 } from "../../adapter/types";
@@ -123,7 +123,7 @@ async function startGame() {
     ),
     // One request that reads the game it would replace, as the engine's
     // `undo_to_checkpoint` does: an ended game is kept.
-    undoToCheckpoint: vi.fn((restored: PersistedGameState) =>
+    undoToCheckpoint: vi.fn(({ state: restored }: LocalCheckpoint) =>
       inOrder((): UndoOutcome => {
         if (live.waiting_for.type === "GameOver") return { status: "gameEnded" };
         live = persistedGameStateView(restored);
@@ -175,7 +175,7 @@ async function startGame() {
   /** The next restore is still running until the test finishes it, or fails it. */
   const restoresSlowly = () => {
     let settle!: { finish: () => void; fail: (error: Error) => void };
-    adapter.undoToCheckpoint.mockImplementationOnce((restored: PersistedGameState) =>
+    adapter.undoToCheckpoint.mockImplementationOnce(({ state: restored }: LocalCheckpoint) =>
       inOrder(
         () =>
           new Promise<UndoOutcome>((resolve, reject) => {
@@ -459,7 +459,7 @@ describe("work in flight when Undo is pressed", () => {
       "Player 1 passes for the first time",
       "Player 1 passes for the second time",
     ]);
-    expect(useGameStore.getState().stateHistory).toHaveLength(2);
+    expect(useGameStore.getState().stateHistory).toHaveLength(0);
     expect(useGameStore.getState().pendingUndoId).toBeNull();
   });
 
