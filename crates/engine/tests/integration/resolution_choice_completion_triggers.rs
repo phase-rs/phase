@@ -402,3 +402,93 @@ fn syphon_flesh_completion_after_a_concession_observes_its_zombies_and_not_the_l
     assert_eq!(tokens_named(state, "Zombie"), 2);
     assert_eq!(libraries(state, &[P1, P2]), [10, 10]);
 }
+
+/// Open the Vaults returns Mox Diamond and Arcbound Worker together; Mox Diamond's discard and the
+/// Worker's counter, settled inside the replacement's continuation, are each observed once.
+#[test]
+fn open_the_vaults_staged_entry_observes_the_discard_and_the_counter_once() {
+    let mut scenario = board();
+    let ascendancy = scenario.add_real_card(P0, "Simic Ascendancy", Zone::Battlefield, db());
+    let haven = scenario.add_real_card(P0, "Drake Haven", Zone::Battlefield, db());
+    let mox = scenario.add_real_card(P0, "Mox Diamond", Zone::Graveyard, db());
+    let worker = scenario.add_real_card(P0, "Arcbound Worker", Zone::Graveyard, db());
+    let swamp = scenario.add_real_card(P0, "Swamp", Zone::Hand, db());
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db());
+    let vaults = scenario.add_real_card(P0, "Open the Vaults", Zone::Hand, db());
+    pool(&mut scenario, &[ManaType::White; 6]);
+    let mut runner = scenario.build();
+    runner.cast(vaults).commit();
+    advance(&mut runner);
+
+    // CR 614.1a: Mox Diamond's "instead" is offered to its controller.
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "the \"instead\" replacement; got {}",
+            runner.state().waiting_for.variant_name()
+        );
+    };
+    assert_eq!(*player, P0);
+    let offered: Vec<&str> = candidates.iter().map(|c| c.description.as_str()).collect();
+    assert_eq!(offered, ["Discard a card", "Decline"]);
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("the replacement is accepted");
+
+    let WaitingFor::DiscardChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!(
+            "the discard choice; got {}",
+            runner.state().waiting_for.variant_name()
+        );
+    };
+    assert_eq!(*player, P0);
+    assert!(
+        cards.contains(&swamp) && cards.contains(&forest),
+        "both lands are offered"
+    );
+    runner
+        .act(GameAction::SelectCards { cards: vec![swamp] })
+        .expect("the discard is accepted");
+    // CR 603.2 + CR 603.2c: one discard triggers Drake Haven once; one entry with a Modular counter
+    // (CR 702.43a + CR 122.6) triggers Simic Ascendancy once.
+    assert_eq!(
+        sorted_trigger_sources(&runner.state().waiting_for),
+        ["Drake Haven", "Simic Ascendancy"]
+    );
+
+    advance(&mut runner);
+    let WaitingFor::OptionalEffectChoice {
+        player, source_id, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "Drake Haven's payment; got {}",
+            runner.state().waiting_for.variant_name()
+        );
+    };
+    assert_eq!((*player, *source_id), (P0, haven));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("declining the payment is accepted");
+    advance(&mut runner);
+
+    let state = runner.state();
+    assert_settled(state);
+    assert_eq!(state.objects[&mox].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&swamp].zone, Zone::Graveyard);
+    assert_eq!(
+        state.objects[&worker]
+            .counters
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
+    assert_eq!(
+        state.objects[&ascendancy]
+            .counters
+            .get(&CounterType::Generic("growth".to_string())),
+        Some(&1)
+    );
+    assert_eq!(tokens_named(state, "Drake"), 0);
+}
