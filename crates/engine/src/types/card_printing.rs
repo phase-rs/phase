@@ -829,11 +829,18 @@ pub(crate) struct PositionedDeckFacePrintings {
     pub(crate) rows: Vec<Option<usize>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ReleasedCompanionPrinting {
+    pub(crate) face: DeckFaceLookupName,
+    pub(crate) count: u32,
+    pub(crate) printing: Option<CardPrinting>,
+}
+
 /// CR 203.1 + CR 206.1: a seat's owner-chosen printings, retained beside its deck pool so
 /// an object created from a pool entry after load (a companion put into hand, a sideboard
 /// card brought in from outside the game) can carry the owner's printing. Display-only:
-/// no rules or AI path reads it. Never written after load: fields are private, the pool
-/// holds it behind an `Arc`, and only visibility redaction replaces it (in filtered copies).
+/// no rules or AI path reads it. The registration is immutable. A first-game
+/// companion release updates only the private outside-game allocation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckPrintingRecord {
     /// The match's first-loaded payload's normalized rows, unchanged (round-trip names,
@@ -844,6 +851,8 @@ pub struct DeckPrintingRecord {
     /// Private first-game ordinals for copies registered outside the game.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     outside_positions: Vec<PositionedDeckFacePrintings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    released_companion: Option<ReleasedCompanionPrinting>,
 }
 
 impl DeckPrintingRecord {
@@ -852,6 +861,7 @@ impl DeckPrintingRecord {
             rows,
             lookup_names,
             outside_positions: Vec::new(),
+            released_companion: None,
         }
     }
 
@@ -865,10 +875,32 @@ impl DeckPrintingRecord {
 
     pub(crate) fn clear_private_positions(&mut self) {
         self.outside_positions.clear();
+        self.released_companion = None;
     }
 
     pub(crate) fn has_private_positions(&self) -> bool {
-        !self.outside_positions.is_empty()
+        !self.outside_positions.is_empty() || self.released_companion.is_some()
+    }
+
+    pub(crate) fn positioned_face(
+        &self,
+        section: DeckSection,
+        face: &CardFace,
+    ) -> Option<&DeckFaceLookupName> {
+        self.outside_positions
+            .iter()
+            .find(|placement| placement.face.names(section, face))
+            .map(|placement| &placement.face)
+    }
+
+    pub(crate) fn register_companion_release(&mut self, release: ReleasedCompanionPrinting) {
+        self.released_companion = Some(release);
+    }
+
+    pub(crate) fn companion_release(&self, face: &CardFace) -> Option<&ReleasedCompanionPrinting> {
+        self.released_companion
+            .as_ref()
+            .filter(|release| release.face.names(DeckSection::Sideboard, face))
     }
 
     pub fn rows(&self) -> &[DeckPrinting] {

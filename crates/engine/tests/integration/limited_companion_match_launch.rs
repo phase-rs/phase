@@ -4,21 +4,22 @@ use engine::ai_support::legal_actions;
 use engine::database::CardDatabase;
 use engine::game::companion::can_activate_companion;
 use engine::game::deck_loading::{
-    load_deck_into_state, resolve_deck_list, DeckEntry, DeckList, DeckPayload, PlayerDeckList,
-    PlayerDeckPayload,
+    bind_trusted_deck_printings, load_deck_into_state, resolve_deck_list, DeckEntry, DeckList,
+    DeckPayload, PlayerDeckList, PlayerDeckPayload, TrustedPrintingPosition,
 };
 use engine::game::deck_validation::{evaluate_deck_compatibility, DeckCompatibilityRequest};
 use engine::game::match_flow::{handle_choose_play_draw, handle_submit_sideboard};
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::{apply, start_game_with_starting_player};
-use engine::types::actions::GameAction;
+use engine::types::actions::{GameAction, MulliganChoice, OutsideGameSelection};
 use engine::types::card::CardFace;
+use engine::types::card_printing::{CardPrinting, DeckPrinting, DeckSection};
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastPaymentMode, CompanionChoiceSource, CompanionDeclaration, CompanionRevealChoice, GameState,
-    WaitingFor,
+    OutsideGameChoiceSource, WaitingFor,
 };
 use engine::types::keywords::{CompanionCondition, Keyword};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -1435,6 +1436,276 @@ fn limited_game_two_offers_an_eligible_sideboard_companion_when_the_designation_
 
 /// Living Wish's printed Oracle text (verified against Scryfall).
 const LIVING_WISH: &str = "You may reveal a creature or land card you own from outside the game and put it into your hand. Exile Living Wish.";
+
+const GYRUDA_NAME: &str = "Gyruda, Doom of Depths";
+const LURRUS_NAME: &str = "Lurrus of the Dream-Den";
+fn gyruda_printing(finish: &str) -> CardPrinting {
+    let mut printing = CardPrinting::owner("IKO", "221");
+    printing.finish = Some(serde_json::json!(finish));
+    printing
+}
+
+fn exact_companion_fixture(
+    designated: Option<CardPrinting>,
+    residual: &[Option<CardPrinting>],
+    alternate: bool,
+) -> GameRunner {
+    static CARDS: std::sync::OnceLock<CardDatabase> = std::sync::OnceLock::new();
+    let db = CARDS
+        .get_or_init(|| CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap());
+    let entry =
+        |name, count| DeckEntry::from_resolved_face(db, db.get_face_by_name(name).unwrap(), count);
+    let mut player = PlayerDeckPayload {
+        // Five Forests guarantee two Wishes in every seven-card opener.
+        main_deck: vec![entry("Forest", 5), entry("Living Wish", 35)],
+        sideboard: vec![entry(GYRUDA_NAME, 1 + residual.len() as u32)],
+        companion: vec![entry(GYRUDA_NAME, 1)],
+        ..Default::default()
+    };
+    if alternate {
+        player.sideboard.push(entry(LURRUS_NAME, 1));
+    }
+    let positions = [(DeckSection::Companion, 0, designated)]
+        .into_iter()
+        .chain(
+            residual
+                .iter()
+                .cloned()
+                .enumerate()
+                .map(|(ordinal, printing)| (DeckSection::Sideboard, ordinal, printing)),
+        )
+        .filter_map(|(section, ordinal, printing)| {
+            Some(TrustedPrintingPosition {
+                entry_index: 0,
+                ordinal,
+                row: DeckPrinting {
+                    section,
+                    name: GYRUDA_NAME.into(),
+                    count: 1,
+                    printing: printing?,
+                },
+            })
+        });
+    let format = FormatConfig::limited();
+    bind_trusted_deck_printings(db, &mut player, format.companion_slot(), positions).unwrap();
+
+    let mut state = GameState::new(format, 2, 42);
+    load_deck_into_state(
+        &mut state,
+        &DeckPayload {
+            player,
+            opponent: PlayerDeckPayload {
+                main_deck: vec![entry("Forest", 40)],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    state.waiting_for = start_game_with_starting_player(&mut state, P0).waiting_for;
+    GameRunner::from_state(state)
+}
+
+fn finish_exact_companion_pregame(runner: &mut GameRunner, reveal: Option<&str>) {
+    let WaitingFor::CompanionReveal {
+        player,
+        eligible_companions,
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected the Limited companion offer");
+    };
+    assert_eq!(*player, P0);
+    let dedicated = CompanionRevealChoice {
+        name: GYRUDA_NAME.into(),
+        source: CompanionChoiceSource::Dedicated,
+    };
+    // CR 702.139a: the eligible dedicated card is offered before the opening hand.
+    assert!(eligible_companions.contains(&dedicated));
+    assert_eq!(
+        eligible_companions
+            .iter()
+            .filter(|choice| choice.name == GYRUDA_NAME)
+            .count(),
+        1
+    );
+    let choice = match reveal {
+        Some(GYRUDA_NAME) => CompanionDeclaration::Reveal(dedicated),
+        Some(name) => {
+            let offered = eligible_companions
+                .iter()
+                .find(|choice| choice.name == name)
+                .unwrap();
+            assert!(matches!(
+                offered.source,
+                CompanionChoiceSource::Sideboard { .. }
+            ));
+            CompanionDeclaration::Reveal(offered.clone())
+        }
+        None => CompanionDeclaration::Decline,
+    };
+    runner.act(GameAction::DeclareCompanion { choice }).unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::MulliganDecision { .. }
+    ));
+    for player in [P0, P1] {
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::MulliganDecision {
+                choice: MulliganChoice::Keep,
+            },
+        )
+        .unwrap();
+    }
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_main_priority(runner);
+}
+
+fn assert_main_priority(runner: &GameRunner) {
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(runner.state().stack.is_empty());
+}
+
+fn gyruda_in_hand(runner: &GameRunner) -> Vec<ObjectId> {
+    runner
+        .state()
+        .objects
+        .iter()
+        .filter_map(|(id, obj)| {
+            (obj.owner == P0 && obj.zone == Zone::Hand && obj.name == GYRUDA_NAME).then_some(*id)
+        })
+        .collect()
+}
+
+fn wish_for_gyruda(runner: &mut GameRunner, expected_count: u32) -> ObjectId {
+    let before = gyruda_in_hand(runner);
+    let wish = runner
+        .state()
+        .objects
+        .iter()
+        .find_map(|(id, obj)| {
+            (obj.owner == P0 && obj.zone == Zone::Hand && obj.name == "Living Wish").then_some(*id)
+        })
+        .expect("Living Wish in the opener");
+    let pool = &mut runner.state_mut().players[P0.0 as usize].mana_pool;
+    for color in [ManaType::White, ManaType::Green] {
+        pool.add(ManaUnit::new(color, ObjectId(999), false, vec![]));
+    }
+    let choices = cast_living_wish_to_choice(runner, wish);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::OutsideGameChoice {
+        player: P0, source_id, destination: Zone::Hand, ..
+    } if source_id == wish)
+    );
+    let offered = choices
+        .iter()
+        .find(|choice| choice.name == GYRUDA_NAME)
+        .unwrap();
+    // CR 400.11a + CR 400.11b: Wish can bring an available sideboard copy into hand.
+    assert_eq!(offered.count, expected_count);
+    let OutsideGameChoiceSource::Sideboard {
+        sideboard_index, ..
+    } = offered.source
+    else {
+        panic!(
+            "Gyruda must come from the sideboard, got {:?}",
+            offered.source
+        );
+    };
+    runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![OutsideGameSelection::Sideboard { sideboard_index }],
+        })
+        .unwrap();
+    assert_main_priority(runner);
+    assert_eq!(runner.state().objects[&wish].zone, Zone::Exile);
+    let after = gyruda_in_hand(runner);
+    assert_eq!(after.len(), before.len() + 1);
+    *after.iter().find(|id| !before.contains(id)).unwrap()
+}
+
+#[test]
+fn exact_limited_companion_materializes_the_bound_gyruda_finish() {
+    let foil = gyruda_printing("foil");
+    let nonfoil = gyruda_printing("nonfoil");
+    let mut runner = exact_companion_fixture(Some(foil.clone()), &[Some(nonfoil.clone())], false);
+    finish_exact_companion_pregame(&mut runner, Some(GYRUDA_NAME));
+    assert!(gyruda_in_hand(&runner).is_empty());
+    assert!(runner.state().players[0]
+        .companion
+        .as_ref()
+        .is_some_and(|companion| !companion.used));
+    add_white_mana(&mut runner, 3);
+    assert!(can_activate_companion(runner.state(), P0));
+    let result = runner.act(GameAction::CompanionToHand).unwrap();
+    assert_main_priority(&runner);
+    assert!(result
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::CompanionMovedToHand {
+        player: P0, card_name
+    } if card_name == GYRUDA_NAME)));
+    let ids = gyruda_in_hand(&runner);
+    assert_eq!(ids.len(), 1);
+    assert_eq!(
+        runner.state().objects[&ids[0]].printing.get().as_deref(),
+        Some(&foil)
+    );
+    let residual = wish_for_gyruda(&mut runner, 1);
+    assert_eq!(
+        runner.state().objects[&residual].printing.get().as_deref(),
+        Some(&nonfoil)
+    );
+}
+
+#[test]
+fn declined_exact_companion_returns_both_gyruda_printings_to_wishes() {
+    let foil = gyruda_printing("foil");
+    let nonfoil = gyruda_printing("nonfoil");
+    for (residual, designated) in [
+        (Some(&nonfoil), Some(&foil)),
+        (None, Some(&foil)),
+        (Some(&nonfoil), None),
+    ] {
+        let mut runner = exact_companion_fixture(designated.cloned(), &[residual.cloned()], false);
+        finish_exact_companion_pregame(&mut runner, None);
+        assert!(runner.state().players[0].companion.is_none());
+        let first = wish_for_gyruda(&mut runner, 2);
+        assert_eq!(
+            runner.state().objects[&first].printing.get().as_deref(),
+            residual
+        );
+        let second = wish_for_gyruda(&mut runner, 1);
+        assert_eq!(
+            runner.state().objects[&second].printing.get().as_deref(),
+            designated
+        );
+    }
+}
+
+#[test]
+fn sideboard_reveal_then_dedicated_release_keeps_next_copy_ordinal() {
+    let foil = gyruda_printing("foil");
+    let mut runner = exact_companion_fixture(Some(foil.clone()), &[], true);
+    finish_exact_companion_pregame(&mut runner, Some(LURRUS_NAME));
+    assert!(runner.state().players[0]
+        .companion
+        .as_ref()
+        .is_some_and(|companion| { !companion.used && companion.card.card.name == LURRUS_NAME }));
+    assert!(!runner.state().deck_pools[0]
+        .current_sideboard
+        .iter()
+        .any(|entry| entry.card.name == LURRUS_NAME));
+    let released = wish_for_gyruda(&mut runner, 1);
+    assert_eq!(
+        runner.state().objects[&released].printing.get().as_deref(),
+        Some(&foil)
+    );
+}
 
 /// Casts Living Wish for P0 against `pools` and returns the names it offers from outside
 /// the game.

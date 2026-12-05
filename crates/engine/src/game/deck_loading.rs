@@ -13,7 +13,7 @@ use crate::starter_decks::DeckData;
 use crate::types::card::{CardFace, Rarity, TokenImageRef};
 use crate::types::card_printing::{
     deck_face_identity, CardPrinting, DeckFaceLookupName, DeckPrinting, DeckPrintingRecord,
-    DeckSection, PositionedDeckFacePrintings, SharedPrinting,
+    DeckSection, PositionedDeckFacePrintings, ReleasedCompanionPrinting, SharedPrinting,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::display_only::DisplayOnly;
@@ -616,6 +616,7 @@ pub struct TrustedPrintingPosition {
 pub fn bind_trusted_deck_printings(
     db: &CardDatabase,
     payload: &mut PlayerDeckPayload,
+    companion_slot: CompanionSlot,
     positions: impl IntoIterator<Item = TrustedPrintingPosition>,
 ) -> Result<(), String> {
     const EXACT_SECTIONS: [DeckSection; 3] = [
@@ -623,6 +624,19 @@ pub fn bind_trusted_deck_printings(
         DeckSection::Sideboard,
         DeckSection::Companion,
     ];
+
+    match payload.companion.as_slice() {
+        [] => {}
+        [entry]
+            if companion_slot == CompanionSlot::LimitedPool
+                && entry.count == 1
+                && face_capacity(&payload.sideboard, &entry.card) > 0 => {}
+        _ => {
+            return Err(
+                "Trusted Limited companion must be one copy from the inclusive sideboard".into(),
+            )
+        }
+    }
 
     let mut bindings = Vec::new();
     let mut entry_bindings = HashMap::new();
@@ -2124,18 +2138,23 @@ pub fn load_deck_into_state(state: &mut GameState, payload: &DeckPayload) {
 /// rebound rows stamp the new objects.
 /// Adds `copies` of `card` to a deck partition, merging into an existing entry
 /// of the same name.
-pub(crate) fn add_deck_copies(partition: &mut Vec<DeckEntry>, card: &DeckEntry, copies: u32) {
-    if let Some(entry) = partition
-        .iter_mut()
-        .find(|entry| entry.card.name == card.card.name)
-    {
-        entry.count += copies;
-    } else {
+pub(crate) fn add_deck_copies<'a>(
+    partition: &'a mut Vec<DeckEntry>,
+    card: &DeckEntry,
+    copies: u32,
+) -> &'a CardFace {
+    let index = partition
+        .iter()
+        .position(|entry| entry.card.name == card.card.name);
+    let index = index.unwrap_or_else(|| {
         partition.push(DeckEntry {
             card: card.card.clone(),
-            count: copies,
+            count: 0,
         });
-    }
+        partition.len() - 1
+    });
+    partition[index].count += copies;
+    &partition[index].card
 }
 
 pub(crate) fn load_next_game_decks(
@@ -2899,7 +2918,11 @@ fn assign_basic_land_art(copies: &mut [DeckCardCopy<'_>]) {
 fn retained_printing_record(
     deck: &PlayerDeckPayload,
 ) -> DisplayOnly<Option<Arc<DeckPrintingRecord>>> {
-    if deck.printings.is_empty() {
+    if deck.printings.is_empty()
+        && !deck.printing_entry_names.iter().any(|binding| {
+            binding.section == DeckSection::Companion && binding.row_positions.is_some()
+        })
+    {
         return DisplayOnly::new(None);
     }
     let mut lookup_names: Vec<DeckFaceLookupName> = Vec::new();
@@ -2953,12 +2976,45 @@ fn retained_printing_record(
     )))
 }
 
+/// CR 100.4b + CR 702.139a: an unrevealed Limited designation rejoins the sideboard.
+/// Its printing appends to the receiving face's first-game allocation.
+pub(crate) fn release_companion_to_sideboard(
+    pool: &mut PlayerDeckPool,
+    entry: &DeckEntry,
+    game: u8,
+) {
+    let receiving_face = add_deck_copies(
+        Arc::make_mut(&mut pool.current_sideboard),
+        entry,
+        entry.count,
+    );
+    if game != 1 {
+        return;
+    }
+    let Some(record) = pool.printings.get().as_deref() else {
+        return;
+    };
+    let Some(source) = record.positioned_face(DeckSection::Companion, &entry.card) else {
+        return;
+    };
+    let release = ReleasedCompanionPrinting {
+        face: DeckFaceLookupName::of(DeckSection::Sideboard, receiving_face, source.name.clone()),
+        count: entry.count,
+        printing: record
+            .printing_of(DeckSection::Companion, &entry.card, 0)
+            .cloned(),
+    };
+    if let Some(mut record) = std::mem::take(&mut pool.printings).into_inner() {
+        Arc::make_mut(&mut record).register_companion_release(release);
+        pool.printings = DisplayOnly::new(Some(record));
+    }
+}
+
 /// CR 400.11a + CR 400.11b + CR 702.139a: the owner's printing for the copy of `face`
 /// that is about to leave `section` (outside the game) as a new object. Copies leave
 /// in registration order. The ordinal counts copies of this face already taken from the
-/// section this game: those a companion reveal removed from the current list (registered
-/// minus current), plus those an outside-the-game effect brought in
-/// (`outside_game_cards_brought_in`). Stateless: the record is never written after load.
+/// section this game: registered capacity and first-game releases minus current capacity,
+/// plus copies brought in by outside-the-game effects (`outside_game_cards_brought_in`).
 /// CR 203.1 + CR 206.1: display-only; no rules path reads the result.
 ///
 /// `section` reuses `DeckSection` rather than a new two-variant source enum, because the
@@ -3005,7 +3061,14 @@ pub(crate) fn outside_game_copy_printing(
         .map(|used| u64::from(used.count))
         .sum();
     let capacity = face_capacity(registered, face);
-    let mut taken = capacity.saturating_sub(face_capacity(current, face)) + brought;
+    let release = (section == DeckSection::Sideboard && game == 1)
+        .then(|| record.companion_release(face))
+        .flatten();
+    let released = release.map_or(0, |release| u64::from(release.count));
+    let mut taken = (capacity + released).saturating_sub(face_capacity(current, face)) + brought;
+    if let Some(release) = release.filter(|_| (capacity..capacity + released).contains(&taken)) {
+        return release.printing.clone().map(SharedPrinting::new);
+    }
     if section == DeckSection::Sideboard && game > 1 {
         // Restore uses the saved game-start lists and ordinal. Existing objects keep
         // their stamps. A released Limited designation can use the unabsorbed tail.
@@ -3447,6 +3510,7 @@ mod tests {
         bind_trusted_deck_printings(
             &db,
             &mut payload.player,
+            FormatConfig::freeform().companion_slot(),
             [TrustedPrintingPosition {
                 entry_index: 0,
                 ordinal: 1,

@@ -9,6 +9,7 @@ use engine::game::deck_loading::{
 };
 use engine::game::ComboDeclaration;
 use engine::types::card_printing::{deck_face_identity, DeckPrinting, DeckSection};
+use engine::types::format::CompanionSlot;
 use tracing::warn;
 
 use crate::protocol::DeckData;
@@ -125,14 +126,15 @@ fn resolve_deck_entries(
     })
 }
 
-/// Resolve trusted main and sideboard slots in submitted order. Main slots may
-/// be virtual. The caller supplies the sideboard that matches the resolved list.
+/// Resolve trusted Limited slots in submitted order. The inclusive sideboard
+/// still backs the designation at load, but printing ordinals describe its residual copies.
 pub fn resolve_deck_with_trusted_printings(
     db: &CardDatabase,
     combos: &ComboTable,
     deck: &DeckData,
     main_slots: &[Option<AcceptedPhysicalCopy>],
     sideboard_slots: &[AcceptedPhysicalCopy],
+    companion_index: Option<usize>,
 ) -> Result<PlayerDeckPayload, String> {
     let mut payload = resolve_deck_entries(db, combos, deck)?;
     let mut positions = Vec::new();
@@ -141,6 +143,25 @@ pub fn resolve_deck_with_trusted_printings(
         DeckSection::MainDeck,
         &deck.main_deck,
         main_slots.iter().map(Option::as_ref),
+        None,
+        &mut positions,
+    )?;
+    if sideboard_slots.len() != deck.sideboard.len() {
+        return Err("Trusted copy count does not match submitted sideboard".into());
+    }
+    let companion = companion_index
+        .map(|index| {
+            sideboard_slots
+                .get(index)
+                .ok_or("Invalid trusted companion index")
+        })
+        .transpose()?;
+    append_trusted_positions(
+        db,
+        DeckSection::Companion,
+        &deck.companion,
+        companion.into_iter().map(Some),
+        None,
         &mut positions,
     )?;
     append_trusted_positions(
@@ -148,9 +169,10 @@ pub fn resolve_deck_with_trusted_printings(
         DeckSection::Sideboard,
         &deck.sideboard,
         sideboard_slots.iter().map(Some),
+        companion_index,
         &mut positions,
     )?;
-    bind_trusted_deck_printings(db, &mut payload, positions)?;
+    bind_trusted_deck_printings(db, &mut payload, CompanionSlot::LimitedPool, positions)?;
     Ok(payload)
 }
 
@@ -159,10 +181,11 @@ fn append_trusted_positions<'a>(
     section: DeckSection,
     names: &[String],
     mut slots: impl Iterator<Item = Option<&'a AcceptedPhysicalCopy>>,
+    excluded_index: Option<usize>,
     positions: &mut Vec<TrustedPrintingPosition>,
 ) -> Result<(), String> {
     let mut entries = HashMap::new();
-    for name in names {
+    for (index, name) in names.iter().enumerate() {
         let copy = slots
             .next()
             .ok_or("Trusted copy count does not match submitted section")?;
@@ -175,6 +198,9 @@ fn append_trusted_positions<'a>(
                 .ok_or("Missing trusted card")?;
             if deck_face_identity(face) != deck_face_identity(copy_face) {
                 return Err("Trusted copy does not match submitted card".into());
+            }
+            if Some(index) == excluded_index {
+                continue;
             }
             if let Some(printing) = &copy.printing {
                 positions.push(TrustedPrintingPosition {
@@ -264,6 +290,75 @@ mod tests {
             commander: v(commander),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn trusted_companion_position_uses_the_designated_physical_occurrence() {
+        use engine::game::deck_loading::{load_deck_into_state, DeckPayload};
+        use engine::types::format::FormatConfig;
+        use engine::types::game_state::GameState;
+
+        const GYRUDA: &str = "Gyruda, Doom of Depths";
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap();
+        let combos = ComboTable::default();
+        let source = DeckData {
+            sideboard: vec![GYRUDA.into(); 2],
+            companion: vec![GYRUDA.into()],
+            ..Default::default()
+        };
+        let prints = ["foil", "nonfoil"].map(|finish| {
+            let mut printing = CardPrinting::owner("IKO", "221");
+            printing.finish = Some(json!(finish));
+            printing
+        });
+        let copies = std::array::from_fn::<_, 2, _>(|index| AcceptedPhysicalCopy {
+            instance_id: format!("gyruda-{index}"),
+            name: GYRUDA.into(),
+            printing: Some(prints[index].clone()),
+        });
+        for designated in [0, 1] {
+            let player = resolve_deck_with_trusted_printings(
+                &db,
+                &combos,
+                &source,
+                &[],
+                &copies,
+                Some(designated),
+            )
+            .unwrap();
+            let mut state = GameState::new(FormatConfig::limited(), 2, 42);
+            load_deck_into_state(
+                &mut state,
+                &DeckPayload {
+                    player,
+                    ..Default::default()
+                },
+            );
+            let pool = &state.deck_pools[0];
+            let record = pool.printings.get().as_deref().unwrap();
+            for (section, entries, expected) in [
+                (
+                    DeckSection::Companion,
+                    &pool.current_companion,
+                    &prints[designated],
+                ),
+                (
+                    DeckSection::Sideboard,
+                    &pool.current_sideboard,
+                    &prints[1 - designated],
+                ),
+            ] {
+                assert_eq!(entries[0].count, 1);
+                assert_eq!(
+                    record.printing_of(section, &entries[0].card, 0),
+                    Some(expected)
+                );
+            }
+        }
+        assert!(
+            resolve_deck_with_trusted_printings(&db, &combos, &source, &[], &copies, Some(2),)
+                .is_err()
+        );
     }
 
     #[test]
@@ -367,7 +462,8 @@ mod tests {
             slots[foil_slot] = Some(physical.clone());
 
             let resolve = |source: &DeckData| {
-                resolve_deck_with_trusted_printings(&db, &combos, source, &slots, &[]).unwrap()
+                resolve_deck_with_trusted_printings(&db, &combos, source, &slots, &[], None)
+                    .unwrap()
             };
             let mut expected = [
                 Some(art.clone()),
@@ -424,7 +520,13 @@ mod tests {
                     position(0, 0, main, "Forest"),
                 ],
             ] {
-                assert!(bind_trusted_deck_printings(&db, &mut resolved, invalid).is_err());
+                assert!(bind_trusted_deck_printings(
+                    &db,
+                    &mut resolved,
+                    CompanionSlot::LimitedPool,
+                    invalid
+                )
+                .is_err());
             }
         }
 
@@ -446,6 +548,7 @@ mod tests {
             &sideboard_source,
             &[None, None, None],
             &sideboard_slots,
+            None,
         )
         .unwrap();
         let mut state = GameState::new(FormatConfig::limited(), 2, 4910);
@@ -464,9 +567,15 @@ mod tests {
         assert_eq!(record.printing_of(side, face, 1), Some(&foil));
         assert_eq!(record.printing_of(side, face, 0), None);
 
-        let virtual_payload =
-            resolve_deck_with_trusted_printings(&db, &combos, &source, &[None, None, None], &[])
-                .unwrap();
+        let virtual_payload = resolve_deck_with_trusted_printings(
+            &db,
+            &combos,
+            &source,
+            &[None, None, None],
+            &[],
+            None,
+        )
+        .unwrap();
         assert_eq!(
             stamps(virtual_payload),
             [
