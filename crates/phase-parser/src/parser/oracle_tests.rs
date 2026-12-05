@@ -37892,6 +37892,7 @@ fn choice_of_fortunes_shuffles_the_sought_set_into_the_library() {
             library_position: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::TerminalShuffle,
             random_order: false,
+            host_restriction: None,
         }
     );
     let shuffle = optional.sub_ability.as_deref().expect("terminal shuffle");

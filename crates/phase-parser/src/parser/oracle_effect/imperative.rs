@@ -3610,6 +3610,7 @@ pub(crate) fn return_all_to_zone_effect(
         library_position: None,
         library_shuffle: Default::default(),
         random_order: false,
+        host_restriction: None,
     }
 }
 
@@ -5362,6 +5363,7 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         },
         // CR 107.1c + CR 701.23a + CR 701.23b: "any number" / "up to N" →
         // interactive `Effect::SearchLibrary`. The searcher (caster, CR 701.23a
@@ -7596,6 +7598,7 @@ pub(super) fn parse_for_each_player_exile_controlled(
         library_position: None,
         library_shuffle: Default::default(),
         random_order: false,
+        host_restriction: None,
     };
     let sub = AbilityDefinition::new(AbilityKind::Spell, exile_all);
 
@@ -7735,6 +7738,7 @@ pub(super) fn parse_exile_one_card_from_each_graveyard(
         library_position: None,
         library_shuffle: Default::default(),
         random_order: false,
+        host_restriction: None,
     };
     let mut clause = parsed_clause(choose);
     clause.sub_ability = Some(Box::new(AbilityDefinition::new(
@@ -11485,6 +11489,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
                 library_position,
                 library_shuffle: Default::default(),
                 random_order,
+                host_restriction: None,
             }
         }
         PutImperativeAst::ZoneChange {
@@ -11569,6 +11574,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 }
             } else {
                 Effect::ChangeZone {
@@ -11670,6 +11676,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
             library_position: Some(position),
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         },
     }
 }
@@ -12505,6 +12512,7 @@ pub(super) fn lower_shuffle_ast(ast: ShuffleImperativeAst) -> ParsedEffectClause
                     library_position: None,
                     library_shuffle: LibraryShuffleMode::TerminalShuffle,
                     random_order: false,
+                    host_restriction: None,
                 });
             }
             // CR 701.24c + CR 400.3: `target` and `owner_library` are
@@ -12603,6 +12611,7 @@ pub(super) fn lower_shuffle_ast(ast: ShuffleImperativeAst) -> ParsedEffectClause
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 };
                 with_shuffle_sub_ability(effect)
             } else {
@@ -13067,6 +13076,7 @@ fn change_zone_all_to_library_effect(origin: Zone, target: TargetFilter) -> Effe
         library_position: None,
         library_shuffle: LibraryShuffleMode::TerminalShuffle,
         random_order: false,
+        host_restriction: None,
     }
 }
 
@@ -19490,6 +19500,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 library_position,
                 library_shuffle: Default::default(),
                 random_order: primary_random,
+                host_restriction: None,
             };
             let complement = Effect::ChangeZoneAll {
                 actor: crate::types::ability::LibraryInstructionActor::Controller,
@@ -19506,6 +19517,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 library_position: rest_library_position,
                 library_shuffle: Default::default(),
                 random_order: complement_random,
+                host_restriction: None,
             };
             let mut clause = parsed_clause(primary);
             clause.sub_ability = Some(Box::new(AbilityDefinition::new(
@@ -21160,6 +21172,7 @@ pub(super) fn lower_zone_counter_ast(ast: ZoneCounterImperativeAst) -> Effect {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 }
             } else {
                 Effect::ChangeZone {
@@ -25450,6 +25463,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: _,
                 random_order: false,
+                host_restriction: None,
             } => {
                 assert_eq!(origin, None);
                 assert_eq!(destination, Zone::Battlefield);
