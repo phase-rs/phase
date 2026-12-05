@@ -30994,6 +30994,45 @@ fn resolve_chain_body(
             } else {
                 None
             };
+            // CR 608.2c + CR 406.2 + CR 400.7j + CR 122.1: A detached
+            // "put a counter on each of them" rider finds the cards this
+            // completed exile instruction moved across all seats. Per-seat
+            // referents stayed in their seat legs (the splitter keeps them);
+            // a trigger's own player binding doesn't make a tail per-seat.
+            // Only this synchronous completion binds: no exile redirect in the
+            // card pool pauses `ExileTop` (see `exile_top.rs`), so the resumed
+            // route never reaches this rider.
+            if let Some(tail) = after_scope.as_deref_mut() {
+                if matches!(scoped_template.effect, Effect::ExileTop { .. })
+                    && matches!(
+                        tail.effect,
+                        Effect::PutCounter {
+                            target: TargetFilter::ParentTarget,
+                            ..
+                        }
+                    )
+                    && tail.player_scope.is_none()
+                    && !bound_to_a_player_by_an_instruction(tail)
+                    && tail.targets.is_empty()
+                    && tail.target_incarnations.is_empty()
+                {
+                    let exiled = affected_objects_from_events(
+                        state,
+                        ability,
+                        &scoped_template.effect,
+                        &events[scoped_events_before..],
+                    );
+                    // CR 609.3: With no cards exiled, skip the counter rider
+                    // and continue with the next instruction.
+                    if exiled.is_empty() {
+                        after_scope = tail.sub_ability.take();
+                    } else {
+                        tail.set_unpinned_targets(
+                            exiled.into_iter().map(TargetRef::Object).collect(),
+                        );
+                    }
+                }
+            }
             if let Some(mut after_scope) = after_scope {
                 bind_resolution_exile_batch_paths(&mut after_scope, &batches.linked_exile);
                 progress = resolve_after_scope_with_created_seats(

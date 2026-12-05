@@ -11,11 +11,14 @@ import {
   draftViewPrompt,
   withDraftEngineOperation,
   type DraftPlayerView,
+  type LocalDraftRuntime,
   type PoolInput,
   type SetPackSequence,
 } from "../draft-adapter";
 import { P2PDraftHost } from "../p2p-draft-host";
 import type { DraftMatchLaunch } from "../../network/draftProtocol";
+import { createDraftWorkspaceState } from "../../components/draft/workspace/workspacePlacement";
+import { addVirtualBasic, projectWorkspaceSubmission } from "../../components/draft/workspace/workspaceProjection";
 import { formatMetadata } from "../../data/formatRegistry";
 
 const wasmDir = resolve(__dirname, "../../wasm");
@@ -48,7 +51,20 @@ function cardData(): string {
       },
     },
   ]));
-  return JSON.stringify(cards);
+  return JSON.stringify({
+    ...cards,
+    forest: {
+      ...cards.forest,
+      card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },
+    },
+    "walking corpse": {
+      ...cards[fixture.spells[0].toLowerCase()],
+      name: "Walking Corpse",
+      mana_cost: { type: "Cost", shards: ["Black"], generic: 1 },
+      card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Zombie"] },
+      power: "2", toughness: "2",
+    },
+  });
 }
 
 function setSequence(): SetPackSequence {
@@ -255,4 +271,148 @@ describe("Set draft to real bot match", () => {
     expect(view.status).toBe("Deckbuilding");
     expect(view.pool).toHaveLength(12);
   }, 300_000);
+
+  it.each([
+    { foil: true, sealed: false, proveBot: false },
+    { foil: false, sealed: true, proveBot: false },
+    { foil: true, sealed: false, proveBot: true },
+    { foil: false, sealed: false, proveBot: true },
+  ])(
+    "binds ISD 126 through workspace submission and bot selection (foil=$foil, sealed=$sealed, bot=$proveBot)",
+    async ({ foil, sealed, proveBot }) => {
+      const code = "ISD";
+      const corpse = {
+        name: "Walking Corpse", set_code: code, collector_number: "126", rarity: "common",
+        weight: 1, colors: ["B"], cmc: 2, type_line: "Creature — Zombie",
+      };
+      const forest = {
+        name: "Forest", set_code: "OTJ", collector_number: "276", rarity: "common",
+        weight: 1, colors: [], cmc: 0, type_line: "Basic Land — Forest",
+      };
+      const sheets = {
+        ordinary: { cards: [corpse], total_weight: 1, foil: false, balance_colors: false },
+        foil: { cards: [{ ...corpse, foil_finish: { foil: "standard" } }], total_weight: 1, foil: true, balance_colors: false },
+        land: { cards: [{ ...forest, foil_finish: { foil: "standard" } }], total_weight: 1, foil: true, balance_colors: false },
+      };
+      const sequence: SetPackSequence = {
+        sequence: [code],
+        pools: [{
+          code, name: "Innistrad", release_date: null, prints: [], basic_lands: [],
+          sheets, pack_variants_total_weight: 1,
+          pack_variants: [{
+            weight: 1, contents: Object.keys(sheets)
+              .filter((sheet) => !proveBot || sheet === "land" || sheet === (foil ? "foil" : "ordinary"))
+              .map((sheet) => ({
+                slot: sheet, count: 1, choices: [{ sheet, weight: 1 }],
+              })),
+          }],
+        }],
+      };
+      const adapter = new DraftAdapter();
+      const started = sealed ? null : await adapter.initialize(sequence, 0, 117, "EngineBots", PROOF_NOW_MS);
+      const runtime: LocalDraftRuntime = started ? { kind: "local-fifo", owner: started.owner } : { kind: "legacy" };
+      let view = started?.view ?? await adapter.initializeSealed(sequence, 0, 117);
+      const twin = (started ? view.current_pack! : view.pool).find((card) =>
+        card.name === corpse.name && (card.printing?.finish !== undefined) === foil);
+      expect(twin?.printing).toMatchObject({ set_code: code, collector_number: "126" });
+      if (started) {
+        for (let step = 0; step < 20 && view.status === "Drafting"; step++) {
+          const selected = step === 0 ? twin : view.current_pack?.find((card) => card.name === "Forest") ?? view.current_pack?.[0];
+          if (!selected) throw new Error("Missing pending draft card");
+          view = await withDraftEngineOperation((lease) => lease.localFifoSelect(started.owner, {
+            prompt_id: draftViewPrompt(view)!,
+            picked_card_instance_ids: [selected.instance_id],
+            burned_card_instance_ids: [],
+            effect_card_instance_ids: [],
+          }, PROOF_NOW_MS));
+        }
+      }
+      expect(view.status).toBe("Deckbuilding");
+      const openedForest = view.pool.find((card) => card.name === "Forest");
+      expect(openedForest?.printing?.finish).toEqual({ foil: "standard" });
+
+      let workspace = createDraftWorkspaceState();
+      for (const id of [twin!.instance_id, openedForest!.instance_id]) {
+        workspace.placements[id] = { zone: "deck", row: 0, column: 0, order: 0 };
+      }
+      for (let copy = 0; copy < 38; copy++) {
+        workspace = addVirtualBasic(workspace, view.pool, { instanceId: `workspace-basic:${copy}`, name: "Forest" });
+      }
+      const { mainDeck, mainCopySelection } = projectWorkspaceSubmission(workspace, view.pool);
+      const accepted = await withDraftEngineOperation((lease) =>
+        lease.quickSession(runtime).submitDeck(mainDeck, [], PROOF_NOW_MS, null, mainCopySelection));
+      const submittedStatus = sealed ? "Pairing" : "Complete";
+      expect(accepted.status).toBe(submittedStatus);
+      expect(accepted.deck_submission_open).toBe(false);
+      expect(accepted.submitted_main_deck).toEqual(mainDeck);
+      const rows = accepted.submitted_main_printings!;
+      expect(rows).toHaveLength(2);
+      expect(rows.find((row) => row.name === corpse.name)?.printing).toEqual({
+        set_code: code, collector_number: "126", ...(foil ? { finish: { foil: "standard" } } : {}),
+      });
+      await expect(withDraftEngineOperation((lease) =>
+        lease.quickSession(runtime).submitDeck(mainDeck, [], PROOF_NOW_MS, null, mainCopySelection)))
+        .rejects.toThrow(`invalid transition from ${submittedStatus}: SubmitDeck`);
+      expect(await withDraftEngineOperation((lease) => started ? lease.localFifoView(started.owner) : lease.getView()))
+        .toMatchObject({ status: submittedStatus, submitted_main_printings: rows });
+
+      let opponent = { main_deck: Array<string>(40).fill("Forest"), sideboard: [], commander: [] };
+      const bot = proveBot
+        ? await withDraftEngineOperation((lease) => lease.quickSession(runtime).botDeck(1))
+        : undefined;
+      if (bot) {
+        expect(view.seats[1]).toMatchObject({ seat_index: 1, is_bot: true });
+        expect(bot.main_deck.length).toBeGreaterThan(0);
+        expect(bot.main_printings).toEqual([{
+          section: "main_deck", name: corpse.name, count: bot.main_deck.length,
+          printing: { set_code: code, collector_number: "126", ...(foil ? { finish: { foil: "standard" } } : {}) },
+        }]);
+        opponent = {
+          ...opponent,
+          main_deck: [...bot.main_deck, ...Object.entries(bot.lands).flatMap(([name, count]) =>
+            Array<string>(count).fill(name))],
+        };
+        expect(opponent.main_deck).toHaveLength(40);
+      }
+
+      const fallback = { section: "main_deck", name: "Forest", count: 39,
+        printing: { set_code: "isd", collector_number: "262" } };
+      const game = initialize_game({
+        player: { main_deck: mainDeck, sideboard: [], commander: [], printings: [...rows, fallback] },
+        opponent: { ...opponent, printings: bot?.main_printings },
+        ai_decks: [],
+      }, 117, formatMetadata("Limited")!.default_config, { match_type: "Bo1" }, 2, 0) as { error?: boolean };
+      expect(game.error).not.toBe(true);
+      expect(installedDecks()[0]).toHaveLength(40);
+      const { state } = JSON.parse(export_game_state_json()) as {
+        state: { objects: Record<string, {
+          owner: number;
+          name: string;
+          printing?: { set_code: string; collector_number: string; finish?: unknown };
+        }> };
+      };
+      if (bot) {
+        expect(installedDecks()[1]).toHaveLength(40);
+        const botCopies = Object.values(state.objects).filter(({ owner, name }) => owner === 1 && name === corpse.name);
+        expect(botCopies).toHaveLength(bot.main_deck.length);
+        for (const copy of botCopies) {
+          expect(copy.printing).toMatchObject({ set_code: code, collector_number: "126" });
+          expect(copy.printing?.finish).toEqual(foil ? { foil: "standard" } : undefined);
+        }
+      }
+      const objects = Object.values(state.objects).filter(({ owner }) => owner === 0);
+      const object = objects.find(({ name }) => name === corpse.name);
+      expect(object?.printing).toMatchObject({ set_code: code, collector_number: "126" });
+      expect(object?.printing?.finish).toEqual(foil ? { foil: "standard" } : undefined);
+      const forests = objects.filter(({ name }) => name === "Forest");
+      expect(forests).toHaveLength(39);
+      expect(forests.filter(({ printing }) =>
+        printing?.set_code === "isd" && printing.collector_number === "262" && printing.finish === undefined,
+      )).toHaveLength(38);
+      expect(forests.filter(({ printing }) => printing?.finish !== undefined)).toEqual([
+        expect.objectContaining({ printing: expect.objectContaining({
+          set_code: "OTJ", collector_number: "276", finish: { foil: "standard" },
+        }) }),
+      ]);
+    }, 300_000);
 });

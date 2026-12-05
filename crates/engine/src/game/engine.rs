@@ -3611,9 +3611,20 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
     // the #962 emergency only if a chooser will depart. The loss of another
     // player must wait until the resolution finishes and priority can return.
     // Sandbox and priority waits do not have this restriction.
-    let choosing_players = (state.resolving_stack_entry.is_some()
-        && !matches!(state.waiting_for, WaitingFor::Priority { .. }))
-    .then(|| state.waiting_for.acting_players());
+    // CR 514.1 + CR 514.2 + CR 514.3a + CR 104.4a: a cleanup discard and the expiry of
+    // "until end of turn" effects come before the state-based actions of the
+    // cleanup step, so while one is being chosen or delivered no player's loss is
+    // applied, the chooser's included: removing the chooser here could end the game
+    // before an Angel's Grace-style effect expires and turn a draw into a win.
+    // `settle_cleanup` checks losses once the discard is done. Conceding is its own
+    // path and is unaffected.
+    let choosing_players = if turns::cleanup_discard_in_progress(state) {
+        Some(Vec::new())
+    } else {
+        (state.resolving_stack_entry.is_some()
+            && !matches!(state.waiting_for, WaitingFor::Priority { .. }))
+        .then(|| state.waiting_for.acting_players())
+    };
     let draw_step_draw_pending = state.phase == crate::types::phase::Phase::Draw
         && (state.active_draw_sequence().is_some()
             || !state.pending_team_draw_step.is_empty()
@@ -3682,6 +3693,7 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
                     if origin == super::triggers::DeferredTriggerBatchOrigin::StateBasedActionChoice
                     {
                         super::triggers::stamp_deferred_triggers_from(state, first_owned, origin);
+                        super::triggers::stamp_priority_boundary_batch(state, origin);
                     }
                 }
                 super::elimination::drain_or_clear_deferred_triggers_after_elimination(
@@ -10693,7 +10705,7 @@ fn pass_priority_once_with_pipeline_for(
             // recorded.) The priority reducer's Cleanup arm records the
             // undeferred repeat.
             if phase_before_pass == Phase::Cleanup {
-                turns::record_step_begin(state, Phase::Cleanup);
+                turns::begin_repeated_cleanup(state, events);
             }
             true
         } else {
@@ -13151,19 +13163,7 @@ fn apply_action(
         }
         let player = &mut state.players[actor.0 as usize];
 
-        if order.len() != player.hand.len() {
-            return Err(EngineError::StaleAction);
-        }
-
-        // Permutation check: same multiset. Sort copies and compare — O(n log n)
-        // is fine for hand sizes (typically <= 7, capped well under any realistic
-        // limit by CR 402.2 and our zone semantics). ObjectId is not Ord, so
-        // sort by the inner u64 key directly.
-        let mut current: Vec<ObjectId> = player.hand.iter().copied().collect();
-        let mut requested = order.clone();
-        current.sort_unstable_by_key(|id| id.0);
-        requested.sort_unstable_by_key(|id| id.0);
-        if current != requested {
+        if !player.hand_matches(order) {
             return Err(EngineError::StaleAction);
         }
 
@@ -14890,25 +14890,6 @@ fn apply_non_priority_pass_action(
                         &chosen,
                         &mut events,
                     )?,
-                    // CR 601.2h: A ChangeZone effect-as-cost carries the optional
-                    // any-number exile selection and its cast-time reduction.
-                    PayCostKind::ExileFromZone { zone }
-                        if paid_cost.as_ref().is_some_and(|payment| {
-                            casting_costs::is_exile_any_number_effect_cost(payment.cost)
-                        }) =>
-                    {
-                        casting_costs::handle_exile_any_number_for_cost(
-                            state,
-                            *player,
-                            *zone,
-                            *pending_cast.clone(),
-                            *count,
-                            choices,
-                            &chosen,
-                            paid_cost.as_ref().map(|payment| payment.cost),
-                            &mut events,
-                        )?
-                    }
                     PayCostKind::ExileFromZone { zone } => engine_casting::handle_exile_for_cost(
                         state,
                         *player,

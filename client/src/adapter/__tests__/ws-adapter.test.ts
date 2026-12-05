@@ -473,6 +473,27 @@ describe("WebSocketAdapter", () => {
     }
   });
 
+  it("refuses the pre-opened-printing full server before sending setup", async () => {
+    MockWebSocket.last = null;
+    const joining = new WebSocketAdapter(
+      "wss://localhost:9374/ws", "join", { main_deck: [], sideboard: [] },
+      "GAME01", undefined, undefined, undefined, { stateCodecSessionProvider: null },
+    );
+    try {
+      const failure = expect(joining.initialize()).rejects.toMatchObject({ recoverable: false });
+      await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
+      const socket = MockWebSocket.last!;
+      const hello = JSON.parse(SERVER_HELLO);
+      hello.data.protocol_version = PROTOCOL_VERSION - 1;
+      socket.dispatchSynthetic("message", JSON.stringify(hello));
+      await failure;
+      expect(socket.send).not.toHaveBeenCalled();
+      expect(socket.close).toHaveBeenCalledOnce();
+    } finally {
+      joining.dispose();
+    }
+  });
+
   const fullFollowUpCases = [
     {
       label: "StateUpdate",

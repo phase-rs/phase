@@ -3767,7 +3767,7 @@ fn delayed_player_damage_admission(head: &str) -> DelayedPlayerDamageAdmission {
     // CR 603.2c: “one or more players” groups the damage step into one occurrence,
     // while “a player” triggers separately for each damaged player.
     let mode = match (&head.recipient, source.properties.as_slice()) {
-        (BatchedDamageRecipient::DefendingPlayer | BatchedDamageRecipient::Other(_), _) => {
+        (BatchedDamageRecipient::DefendingPlayer | BatchedDamageRecipient::Other(..), _) => {
             return Admission::OutsideFamily;
         }
         // The whole-step matcher currently requires an unqualified creature filter.
@@ -4038,6 +4038,8 @@ fn try_parse_whenever_this_turn_from<'a>(
     // is already lowercase (`before.lower`).
     inner_ctx.relative_player_scope =
         crate::parser::oracle_trigger::relative_player_scope_for_condition(condition_text);
+    inner_ctx.relative_opponent_scope =
+        crate::parser::oracle_trigger::relative_opponent_scope_for_condition(&trigger_def);
     if strict_body {
         inner_ctx.relative_player_scope = (trigger_def.mode == TriggerMode::DamageDone)
             .then_some(ControllerRef::TriggeringPlayer);
@@ -15077,6 +15079,19 @@ fn parse_effect_clause_inner_with_damage_context(
             return clause;
         }
     }
+
+    parse_effect_clause_fallback(tp, ctx, damage_context)
+}
+
+// Target parsing can run deep under the effect-chain parser. Keep the later
+// dispatch's temporaries off the stack while the earlier specialized parsers run.
+#[inline(never)]
+fn parse_effect_clause_fallback(
+    tp: TextPair,
+    ctx: &mut ParseContext,
+    damage_context: DamageTargetContext,
+) -> ParsedEffectClause {
+    let text = tp.original;
 
     // CR 701.34a + CR 122.1: targeted proliferate — "for each kind of counter on
     // target permanent or player, give that permanent or player another counter
@@ -57119,6 +57134,7 @@ fn parse_effect_chain_ir_body(
                         .is_some()
                         .then_some(ControllerRef::ScopedPlayer)
                 }),
+            relative_opponent_scope: ctx.relative_opponent_scope,
             // CR 603.7a + CR 109.4 (Matt R7-F5): a chunk parsed as part of a
             // stamped delayed-trigger body inherits the stamp index, so a
             // leading "if" inside the body resolves against the same stamp
