@@ -3534,10 +3534,10 @@ pub(crate) fn return_departed_payer_to_optional_offer(state: &mut GameState) {
     if super::players::is_alive(state, player) {
         return;
     }
-    // The departed payer's unfinished activation is dropped with them: its
-    // sources left the game with their owner (CR 800.4a) and no mana it would
-    // have produced is ever spent, because the offer it was paying for is
-    // answered as a decline (CR 800.4f).
+    // CR 800.4f: retire the departed payer's unfinished activation and return
+    // the offer to its frame, so the departure handler answers it as a decline.
+    // What happens to the mana source itself is the departure sweep's call
+    // (CR 800.4a), since a source the payer controlled may have another owner.
     state.waiting_for = mana_abilities::restore_optional_effect_offer(state, player, root);
 }
 
