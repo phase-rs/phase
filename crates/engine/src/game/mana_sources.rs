@@ -1061,17 +1061,13 @@ fn resolved_mana_ability_for_live_output(
     player: PlayerId,
     ability_def: &AbilityDefinition,
 ) -> ResolvedAbility {
-    let ability = match &*ability_def.effect {
-        Effect::Mana { produced, .. } => {
-            largest_sizing_resolution(state, produced, ability_def, source_id, player, None)
-                .map(|(resolved, _)| resolved)
-        }
-        _ => None,
-    }
-    .unwrap_or_else(|| {
-        super::ability_utils::build_resolved_from_def(ability_def, source_id, player)
-    });
-    mana_abilities::apply_condition_instead_mana_swap(state, &ability)
+    largest_sizing_resolution(state, ability_def, source_id, player, None)
+        .map(|(resolved, _)| resolved)
+        .unwrap_or_else(|| {
+            let ability =
+                super::ability_utils::build_resolved_from_def(ability_def, source_id, player);
+            mana_abilities::apply_condition_instead_mana_swap(state, &ability)
+        })
 }
 
 /// CR 608.2h + CR 118.3: The resolutions a mana ability is sized by before it
@@ -1113,7 +1109,6 @@ fn sizing_resolutions(
 /// is sized at that X rather than at an unannounced X of 0.
 fn largest_sizing_resolution(
     state: &GameState,
-    produced: &ManaProduction,
     ability: &AbilityDefinition,
     object_id: ObjectId,
     controller: PlayerId,
@@ -1121,12 +1116,19 @@ fn largest_sizing_resolution(
 ) -> Option<(ResolvedAbility, u32)> {
     sizing_resolutions(state, ability, object_id, controller)
         .into_iter()
-        .map(|mut resolved| {
+        .filter_map(|mut resolved| {
             if let Some(x) = announced_x {
                 resolved.set_chosen_x_recursive(x);
             }
+            // CR 614.15: a mana ability's own "instead" self-replacement (Urza's
+            // Tower with Tron) is applied before the resolution is sized, so the
+            // production sized is the one that resolution adds.
+            let resolved = mana_abilities::apply_condition_instead_mana_swap(state, &resolved);
+            let Effect::Mana { produced, .. } = &resolved.effect else {
+                return None;
+            };
             let gross = planned_gross_mana(produced, state, &resolved);
-            (resolved, gross)
+            Some((resolved, gross))
         })
         .max_by_key(|(_, gross)| *gross)
 }
@@ -2659,11 +2661,9 @@ pub fn max_mana_yield(state: &GameState, object_id: ObjectId, controller: Player
             )
         })
         .filter_map(|(_, ability)| match &*ability.effect {
-            Effect::Mana { produced, .. } => {
-                let gross = largest_sizing_resolution(
-                    state, produced, ability, object_id, controller, None,
-                )
-                .map_or(0, |(_, gross)| gross);
+            Effect::Mana { .. } => {
+                let gross = largest_sizing_resolution(state, ability, object_id, controller, None)
+                    .map_or(0, |(_, gross)| gross);
                 // CR 605.3b: Net the mana paid to activate this ability —
                 // gross output overstates what a filter land actually adds.
                 let activation_cost = mana_abilities::mana_sub_cost_of(&ability.cost)
@@ -3521,8 +3521,7 @@ fn usable_mana_ability_net(
         let announced_x = (capacity_use == CapacityUse::ActivationWindow)
             .then(|| mana_abilities::largest_announceable_x(state, controller, object_id, ability))
             .flatten();
-        let sizing =
-            largest_sizing_resolution(state, produced, ability, object_id, controller, announced_x);
+        let sizing = largest_sizing_resolution(state, ability, object_id, controller, announced_x);
         if capacity_use == CapacityUse::XCeiling
             && sizing.as_ref().is_some_and(|(resolved, _)| {
                 activation_amount_depends_on_color(state, produced, resolved)
@@ -3645,12 +3644,24 @@ pub(crate) fn player_choice_mana_abilities_for_payment<'a>(
 fn player_choice_mana_ability_shape(ability: &AbilityDefinition) -> bool {
     ability.kind == AbilityKind::Activated
         && mana_abilities::is_mana_ability(ability)
-        && !has_unambiguous_self_sacrifice_component(&ability.cost)
-        && !(has_tap_component(&ability.cost)
-            && !ability
-                .cost
-                .as_ref()
-                .is_some_and(mana_abilities::cost_may_require_object_choice))
+        && (payer_chooses_at_resolution(ability)
+            || (!has_unambiguous_self_sacrifice_component(&ability.cost)
+                && !(has_tap_component(&ability.cost)
+                    && !ability
+                        .cost
+                        .as_ref()
+                        .is_some_and(mana_abilities::cost_may_require_object_choice))))
+}
+
+/// CR 107.1c + CR 605.3a: a mana ability whose payer makes a choice when it
+/// resolves, so the automatic payer never activates it even when its cost is a
+/// plain {T}: a reveal-then-mana ability (Metalworker's "Reveal any number of
+/// artifact cards in your hand") or mana that follows an inline preamble
+/// (Empowered Autogenerator's counter and colour). It is always a player-choice
+/// payment candidate.
+fn payer_chooses_at_resolution(ability: &AbilityDefinition) -> bool {
+    reveal_then_mana_shape(ability).is_some()
+        || crate::types::ability::inline_mana_preamble(ability).is_some()
 }
 
 /// CR 605.3a + CR 117.1d: whether one candidate mana ability of
@@ -3670,7 +3681,7 @@ pub(crate) fn player_choice_mana_ability_ready_for_payment(
     payment_context: Option<&PaymentContext<'_>>,
     gates: &mana_abilities::ManaActivationGates,
 ) -> bool {
-    let Effect::Mana { restrictions, .. } = &*ability.effect else {
+    let Some(restrictions) = payment_production_restrictions(ability) else {
         return false;
     };
     mana_ability_allowed_for_payment(ability, restrictions, state, object_id, payment_context)
@@ -3712,8 +3723,10 @@ pub(crate) fn player_choice_mana_ability_passes_screen(
     }
     // A tap cost that chooses an object (CR 605.3a) belongs here with the
     // ambiguous non-tap costs (KCI's "Sacrifice an artifact", discard,
-    // pay-life); a choice-free tap ability pays through the tap path.
-    if has_tap_component(&ability.cost)
+    // pay-life); a choice-free tap ability pays through the tap path, unless
+    // its payer chooses at resolution (Metalworker's reveal, CR 107.1c).
+    if !payer_chooses_at_resolution(ability)
+        && has_tap_component(&ability.cost)
         && !mana_abilities::cost_requires_object_choice(state, controller, object_id, ability)
     {
         return false;
@@ -3759,7 +3772,7 @@ pub(crate) fn window_mana_ability_passes_screen(
     if !activation_condition_satisfied(state, controller, object_id, idx, ability) {
         return false;
     }
-    matches!(&*ability.effect, Effect::Mana { .. })
+    payment_production_restrictions(ability).is_some()
 }
 
 /// CR 601.2g + CR 605.3a + CR 118.10: the choice-free mana abilities — those
