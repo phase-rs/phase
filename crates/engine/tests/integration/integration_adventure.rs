@@ -1023,8 +1023,8 @@ fn exiled_land_front_adventure_waits_for_an_empty_stack() {
     assert_eq!(committed.state().objects[&lindblum].zone, Zone::Exile);
 }
 
-/// CR 305.3 + CR 715.3d: only the card's owner may play it, and only on their
-/// own turn; the permission lasts for as long as the card remains exiled, so
+/// CR 305.3 + CR 715.3d: only that player (who cast Mage Siege, here also its
+/// owner) may play it, and only on their own turn; the permission lasts for as long as the card remains exiled, so
 /// it is still usable on the owner's next turn.
 #[test]
 fn exiled_land_front_adventure_is_played_only_on_its_owners_turn() {

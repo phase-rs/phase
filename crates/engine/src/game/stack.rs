@@ -1422,8 +1422,9 @@ fn finish_spell_stack_exit(
     }
 
     // CR 715.3d: When an Adventure spell resolves to exile, grant the
-    // AdventureCreature permission: its owner may play the card from exile —
-    // cast its permanent face, or play a land face as a land (CR 116.2a).
+    // AdventureCreature permission: the player who exiled it may play the card
+    // from exile (the engine grants the owner; see the variant doc) — cast its
+    // permanent face, or play a land face as a land (CR 116.2a).
     if casting_variant == CastingVariant::Adventure {
         if let Some(obj) = state.objects.get_mut(&spell_id) {
             obj.casting_permissions

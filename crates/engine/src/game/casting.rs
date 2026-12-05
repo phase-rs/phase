@@ -8602,7 +8602,10 @@ pub(super) fn exile_land_play_authorization(
     // own source, the `PlayFromExile` `source_id.unwrap_or(obj.id)` convention.
     // Elected before the impulse grants below so a coexisting once-per-turn or
     // single-use grant is never spent on a play this permission already covers.
-    // Grantee is the owner, as on the cast side (`has_exile_cast_permission`).
+    // Grantee is the owner, as on the cast side (`has_exile_cast_permission`);
+    // CR 715.3d's "that player" is the spell's controller, which differs only
+    // when a player casts another player's adventurer card as an Adventure. The
+    // unit variant records no controller (tracked follow-up).
     if obj.zone == Zone::Exile && obj.owner == player {
         if let Some(index) = obj
             .casting_permissions

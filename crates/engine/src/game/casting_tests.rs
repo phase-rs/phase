@@ -50657,6 +50657,11 @@ fn bounded_object_exile_land_permissions_share_the_exile_play_ledger() {
 /// permission is elected before a coexisting once-per-turn impulse grant, so
 /// playing it spends none of that grant's slot and the sibling land sharing
 /// the grant's source stays playable.
+/// No printed card stamps an object-attached `PlayFromExile` on an adventurer
+/// card already in exile: an impulse grant covers only cards its own
+/// instruction exiles, and the self-exiled Adventure is a new object
+/// (CR 400.7). Nearest printed card: Glimpse the Impossible. The test pins only
+/// the election order.
 #[test]
 fn adventure_authority_is_elected_before_a_coexisting_once_per_turn_exile_grant() {
     let mut state = setup_game_at_main_phase();

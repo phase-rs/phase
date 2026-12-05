@@ -5391,8 +5391,10 @@ impl<'de> Deserialize<'de> for CastCostModifier {
 #[serde(tag = "type")]
 pub enum CastingPermission {
     /// CR 715.3d: An Adventure that resolved to exile; for as long as the card
-    /// remains exiled its owner may play it — cast its permanent face, or play
-    /// a land face as a land (CR 116.2a). The name predates land-front
+    /// remains exiled the spell's controller may play it (CR 715.3d "that
+    /// player"; the engine grants its owner, since this unit variant records no
+    /// controller) — cast its permanent face, or play a land face as a land
+    /// (CR 116.2a). The name predates land-front
     /// Adventures and is serialized, so it is kept.
     AdventureCreature,
     /// Card may be cast from exile for the specified cost by its owner.
