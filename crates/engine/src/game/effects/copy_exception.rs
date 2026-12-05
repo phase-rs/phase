@@ -231,9 +231,13 @@ mod tests {
         ] {
             let pruned =
                 prune_copy_exception_overridden_cdas(&definitions, &keywords, &[exception]);
-            assert_eq!(pruned.keywords.contains(&Keyword::Changeling), copied);
+            let expected_keywords = if copied {
+                vec![Keyword::Changeling, Keyword::Flying]
+            } else {
+                vec![Keyword::Flying]
+            };
+            assert_eq!(pruned.keywords, expected_keywords);
             assert_eq!(!pruned.definitions.is_empty(), copied);
-            assert!(pruned.keywords.contains(&Keyword::Flying));
         }
     }
 }
