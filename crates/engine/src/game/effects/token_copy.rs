@@ -614,8 +614,11 @@ pub(crate) fn fold_copy_exceptions_into_face(
     crate::game::printed_cards::apply_back_face_to_object(&mut scratch, face.clone());
     let pruned = super::copy_exception::prune_copy_exception_overridden_cdas(
         &scratch.base_static_definitions,
+        &scratch.base_keywords,
         cda_overriding,
     );
+    scratch.base_keywords = pruned.keywords.clone();
+    scratch.keywords = pruned.keywords;
     scratch.base_static_definitions = Arc::new(pruned.definitions.clone());
     scratch.static_definitions = Arc::new(pruned.definitions).into();
     super::token::grant_copy_extra_keywords(&mut scratch, extra_keywords);

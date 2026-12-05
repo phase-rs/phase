@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::types::ability::{ContinuousModification, StaticDefinition};
+use crate::types::keywords::Keyword;
 
 /// The copiable characteristic axes an "except" clause supplies while copying.
 ///
@@ -50,6 +51,7 @@ impl CopyExceptionOverrides {
 /// any source CDA could define an unknown characteristic.
 pub(crate) struct CopyExceptionCdaPruning {
     pub(crate) definitions: Vec<StaticDefinition>,
+    pub(crate) keywords: Vec<Keyword>,
     pub(crate) all_definitions_classified: bool,
 }
 
@@ -61,14 +63,21 @@ pub(crate) struct CopyExceptionCdaPruning {
 /// materialization, because both paths establish the copied object's copiable
 /// values. An unclassified CDA cannot justify its own deletion, but must not
 /// stop a separate, classified CDA from being pruned.
+///
+/// CR 702.73a: the Changeling keyword is itself the card-type CDA, so it is not
+/// copied when its characteristic is overridden (The Scarab God copying a
+/// changeling). A changeling the same exception grants is applied after this
+/// pruning and brings its own CDA (CR 707.9a).
 pub(crate) fn prune_copy_exception_overridden_cdas(
     definitions: &Arc<Vec<StaticDefinition>>,
+    keywords: &[Keyword],
     modifications: &[ContinuousModification],
 ) -> CopyExceptionCdaPruning {
     let overrides = CopyExceptionOverrides::from_modifications(modifications);
     if overrides.is_empty() {
         return CopyExceptionCdaPruning {
             definitions: definitions.as_ref().clone(),
+            keywords: keywords.to_vec(),
             all_definitions_classified: true,
         };
     }
@@ -94,8 +103,13 @@ pub(crate) fn prune_copy_exception_overridden_cdas(
             retained.push(definition.clone());
         }
     }
+    let mut keywords = keywords.to_vec();
+    if overrides.card_types {
+        keywords.retain(|keyword| !matches!(keyword, Keyword::Changeling));
+    }
     CopyExceptionCdaPruning {
         definitions: retained,
+        keywords,
         all_definitions_classified,
     }
 }
@@ -144,6 +158,7 @@ mod tests {
 
         let pruned = prune_copy_exception_overridden_cdas(
             &definitions,
+            &[],
             &[
                 ContinuousModification::SetPowerDynamic {
                     value: QuantityExpr::Fixed { value: 1 },
@@ -156,5 +171,39 @@ mod tests {
 
         assert!(pruned.all_definitions_classified);
         assert!(pruned.definitions.is_empty());
+    }
+
+    /// CR 707.9d + CR 702.73a: an exception that supplies the card types drops
+    /// the changeling keyword with its CDA; any other exception keeps both.
+    #[test]
+    fn changeling_keyword_follows_its_card_type_cda() {
+        let definitions = Arc::new(vec![crate::database::synthesis::changeling_cda_definition()]);
+        let keywords = [Keyword::Changeling, Keyword::Flying];
+        for (exception, copied) in [
+            (
+                ContinuousModification::RemoveAllSubtypes {
+                    set: crate::types::card_type::SubtypeSet::Creature,
+                },
+                false,
+            ),
+            (
+                ContinuousModification::SetCardTypes {
+                    core_types: vec![crate::types::card_type::CoreType::Artifact],
+                },
+                false,
+            ),
+            (
+                ContinuousModification::AddSubtype {
+                    subtype: "Zombie".to_string(),
+                },
+                true,
+            ),
+        ] {
+            let pruned =
+                prune_copy_exception_overridden_cdas(&definitions, &keywords, &[exception]);
+            assert_eq!(pruned.keywords.contains(&Keyword::Changeling), copied);
+            assert_eq!(!pruned.definitions.is_empty(), copied);
+            assert!(pruned.keywords.contains(&Keyword::Flying));
+        }
     }
 }

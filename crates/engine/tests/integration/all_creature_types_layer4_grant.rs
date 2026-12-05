@@ -562,3 +562,136 @@ fn token_copy_with_changeling_exception_keeps_changeling_after_type_loss() {
         runner.state().objects[&token].card_types.subtypes
     );
 }
+
+/// CR 613.8a: the grant depends only on an effect that gives *its own
+/// recipient* a card type owning creature types. Amoeboid Changeling is already
+/// a creature, so Mutavault's animation doesn't move its older grant after the
+/// newer "loses all creature types" (CR 613.7).
+#[test]
+fn animating_an_unrelated_land_keeps_a_resolved_type_loss() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let target = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db());
+    let other = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db());
+    let vault = scenario.add_real_card(P0, "Mutavault", Zone::Battlefield, db());
+    scenario.with_mana_pool(P0, mana(&[ManaType::Colorless], false));
+    let mut runner = build(scenario);
+
+    runner.activate(target, 0).target_object(target).resolve();
+    runner.advance_until_stack_empty();
+    runner.activate(other, 1).target_object(target).resolve();
+    runner.advance_until_stack_empty();
+    assert!(runner.state().objects[&target]
+        .card_types
+        .subtypes
+        .is_empty());
+
+    runner.activate(vault, 1).resolve();
+    runner.advance_until_stack_empty();
+
+    assert!(has_subtype(&runner, vault, "Goblin"), "reach: animated");
+    let subtypes = &runner.state().objects[&target].card_types.subtypes;
+    assert!(subtypes.is_empty(), "{subtypes:?}");
+}
+
+/// CR 613.8a + CR 613.8c: the dependency ends once one animation has applied.
+/// With an older Ensoul Artifact on the Ring, a grant and then a loss keep
+/// their timestamp order when a second Ensoul Artifact arrives.
+#[test]
+fn second_animation_keeps_a_type_loss_newer_than_the_grant() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ring = scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db());
+    let granter = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db());
+    let remover = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db());
+    let ensoul1 = scenario.add_real_card(P0, "Ensoul Artifact", Zone::Hand, db());
+    let ensoul2 = scenario.add_real_card(P0, "Ensoul Artifact", Zone::Hand, db());
+    scenario.with_mana_pool(P0, mana(&[ManaType::Blue; 4], false));
+    let mut runner = build(scenario);
+
+    runner.cast(ensoul1).target_object(ring).resolve();
+    runner.advance_until_stack_empty();
+    runner.activate(granter, 0).target_object(ring).resolve();
+    runner.advance_until_stack_empty();
+    assert!(has_subtype(&runner, ring, "Goblin"), "premise: granted");
+    runner.activate(remover, 1).target_object(ring).resolve();
+    runner.advance_until_stack_empty();
+    runner.cast(ensoul2).target_object(ring).resolve();
+    runner.advance_until_stack_empty();
+
+    let subtypes = &runner.state().objects[&ring].card_types.subtypes;
+    assert!(subtypes.is_empty(), "{subtypes:?}");
+}
+
+/// CR 707.9d + CR 702.73a: The Scarab God's "except it's a 4/4 black Zombie"
+/// supplies the creature types, so Universal Automaton's changeling (their
+/// characteristic-defining ability) isn't copied: the token is no Merfolk and
+/// an earlier Lord of Atlantis ignores it.
+#[test]
+fn token_copy_that_sets_creature_types_does_not_copy_changeling() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Lord of Atlantis", Zone::Battlefield, db());
+    let scarab_god = scenario.add_real_card(P0, "The Scarab God", Zone::Battlefield, db());
+    let donor = scenario.add_real_card(P0, "Universal Automaton", Zone::Graveyard, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(
+            &[
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Blue,
+                ManaType::Black,
+            ],
+            false,
+        ),
+    );
+    let mut runner = build(scenario);
+
+    runner
+        .activate(scarab_god, 0)
+        .target_object(donor)
+        .resolve();
+    runner.advance_until_stack_empty();
+
+    let token = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.is_token && object.name == "Universal Automaton")
+        .expect("The Scarab God creates the token");
+    assert_eq!(token.card_types.subtypes, vec!["Zombie"]);
+    let id = token.id;
+    assert!(!has_keyword(&runner, id, &Keyword::Changeling));
+    assert_eq!(pt(&runner, id), (Some(4), Some(4)));
+    assert!(!has_keyword(
+        &runner,
+        id,
+        &Keyword::Landwalk("Island".to_string())
+    ));
+}
+
+/// CR 707.9d: the permanent-copy sibling. Machine God's Effigy ("except it's an
+/// artifact ... (It's not a creature.)") sets the card types, so it copies
+/// neither Universal Automaton's creature types nor its changeling.
+#[test]
+fn permanent_copy_that_sets_card_types_does_not_copy_changeling() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let automaton = scenario.add_real_card(P0, "Universal Automaton", Zone::Battlefield, db());
+    let effigy = scenario.add_real_card(P0, "Machine God's Effigy", Zone::Hand, db());
+    scenario.with_mana_pool(P0, mana(&[ManaType::Colorless; 4], false));
+    let mut runner = build(scenario);
+
+    runner
+        .cast(effigy)
+        .replacement_choice(0)
+        .copy_target(automaton)
+        .resolve();
+    runner.advance_until_stack_empty();
+
+    let copy = &runner.state().objects[&effigy];
+    assert_eq!(copy.name, "Universal Automaton", "reach: it copied");
+    assert!(copy.card_types.subtypes.is_empty());
+    assert!(!has_keyword(&runner, effigy, &Keyword::Changeling));
+}

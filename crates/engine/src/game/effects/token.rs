@@ -2663,9 +2663,11 @@ pub(crate) fn materialize_token_copy_body(
     let mut values = copy.values.clone();
     let cda_pruning = super::copy_exception::prune_copy_exception_overridden_cdas(
         &values.static_definitions,
+        &values.keywords,
         &copy.additional_modifications,
     );
     values.static_definitions = Arc::new(cda_pruning.definitions);
+    values.keywords = cda_pruning.keywords;
     apply_copiable_values_to_liminal_object(object, &values, &copy.display);
 
     grant_copy_extra_keywords(object, &copy.extra_keywords);

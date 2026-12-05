@@ -10744,6 +10744,11 @@ fn order_with_dependencies(
             }
         }
     }
+    for (grant, provider) in creature_type_grant_dependencies(&sorted, state) {
+        if node_of[grant] != node_of[provider] {
+            edges.insert((node_of[provider], node_of[grant]));
+        }
+    }
     let mut dependencies: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
     let mut in_degree = vec![0usize; members.len()];
     for (provider, dependent) in edges {
@@ -10751,14 +10756,70 @@ fn order_with_dependencies(
         in_degree[dependent] += 1;
     }
 
-    // CR 613.8c: This fixed graph serves buckets without a referenced-provider grant;
-    // its predicate is state-blind, so computing it once equals re-evaluating after each
-    // application. Buckets with a live provider read use the one-at-a-time selector below.
+    // CR 613.8c: This fixed graph serves buckets without a referenced-provider grant.
+    // `depends_on` is state-blind, so computing it once equals re-evaluating after each
+    // application; the one state read, `creature_type_grant_dependencies`, names the
+    // single provider whose application ends that dependency. Buckets with a live provider read use the one-at-a-time selector below.
     // CR 613.7a: an effect's modifications apply contiguously in written order.
     dependency_application_order(dependencies, in_degree)
         .into_iter()
         .flat_map(|node| members[node].iter().map(|&entry| sorted[entry].clone()))
         .collect()
+}
+
+/// CR 613.8a + CR 205.3d: `(grant, provider)` index pairs into `sorted` where a
+/// grant of every creature type depends on `provider`. A grant adds nothing to a
+/// recipient without a card type that owns the creature types, so applying the
+/// effect that gives *that recipient* one changes what the grant does. A
+/// recipient that already has such a type, and an effect that animates some
+/// other object, create no dependency. Only the first provider in application
+/// order counts for each recipient: once it has applied the recipient has the
+/// type, so no later provider changes anything (CR 613.8c). A first provider
+/// older than the grant leaves the timestamp order as it is.
+fn creature_type_grant_dependencies(
+    sorted: &[&ActiveContinuousEffect],
+    state: &GameState,
+) -> Vec<(usize, usize)> {
+    let grants: Vec<usize> = (0..sorted.len())
+        .filter(|&i| {
+            matches!(
+                sorted[i].modification,
+                ContinuousModification::AddAllCreatureTypes
+            )
+        })
+        .collect();
+    let providers: Vec<usize> = (0..sorted.len())
+        .filter(|&i| adds_creature_type_owner(&sorted[i].modification))
+        .collect();
+    if grants.is_empty() || providers.is_empty() {
+        return Vec::new();
+    }
+
+    let mut zone_cache = LayerZoneObjectCache::default();
+    let provided: Vec<Vec<ObjectId>> = providers
+        .iter()
+        .map(|&i| scan_affected_ids(state, sorted[i], None, &mut zone_cache))
+        .collect();
+    let mut dependencies = Vec::new();
+    for grant in grants {
+        for id in scan_affected_ids(state, sorted[grant], None, &mut zone_cache) {
+            let owns_creature_types = state.objects.get(&id).is_some_and(|object| {
+                core_types_own_subtype_set(&object.card_types.core_types, SubtypeSet::Creature)
+            });
+            if owns_creature_types {
+                continue;
+            }
+            let first = providers.iter().zip(&provided).find(|&(&provider, ids)| {
+                // CR 613.8a(c): only effects of the same CDA class can depend.
+                sorted[provider].characteristic_defining == sorted[grant].characteristic_defining
+                    && ids.contains(&id)
+            });
+            if let Some((&provider, _)) = first {
+                dependencies.push((grant, provider));
+            }
+        }
+    }
+    dependencies
 }
 
 /// Groups timestamp-sorted entries into the effects that produced them (CR 613.8a), each
@@ -11571,17 +11632,6 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, _state: &G
     );
 
     if b_changes_types && filter_references_type(&a.affected_filter) {
-        return true;
-    }
-
-    // CR 613.8a + CR 205.3d: a grant of every creature type adds nothing to an
-    // object without a card type that owns the creature types, so an effect that
-    // adds such a type changes what the grant does. Its filter needn't test a
-    // type: a targeted grant is bound to its recipient (`SpecificObject`), and a
-    // newer "is a creature" effect on that recipient must still apply first.
-    if matches!(a.modification, ContinuousModification::AddAllCreatureTypes)
-        && adds_creature_type_owner(&b.modification)
-    {
         return true;
     }
 
@@ -12826,6 +12876,79 @@ fn grant_ability_is_duplicate(
     obj.abilities[base_end..].iter().any(|a| a == granted)
 }
 
+/// CR 611.3a + CR 611.2c: the objects `effect`'s affected filter and condition
+/// select in the current state. The one recipient scan, shared by the apply path
+/// and by dependency ordering.
+fn scan_affected_ids(
+    state: &GameState,
+    effect: &ActiveContinuousEffect,
+    restrict_to: Option<&BTreeSet<ObjectId>>,
+    zone_cache: &mut LayerZoneObjectCache,
+) -> Vec<ObjectId> {
+    let scan_ids =
+        declared_zone_self_static_candidates(state, effect, zone_cache).unwrap_or_else(|| {
+            effect_candidate_ids(state, &effect.affected_filter, effect.source_id, zone_cache)
+        });
+    // CR 109.5 + CR 611.2c: a continuous effect created by a RESOLVED spell
+    // or ability reads "you"/"your" as that spell or ability's controller,
+    // not as whoever controls the source object at the moment of some later
+    // layer pass. CR 109.5 fixes this for EVERY resolution-created case:
+    // "The words 'you' and 'your' on an object refer to the object's
+    // controller" (so, for a spell, the spell's controller); "For an
+    // activated ability, this is the player who activated the ability";
+    // "For a triggered ability, this is the controller of the object when
+    // the ability triggered". `effect.controller` is that player in all
+    // three cases. CR 611.2c makes only "the set of objects" dynamic for a
+    // rules-modifying continuous effect; the PLAYER reference stays fixed,
+    // so a controller-relative `affected` filter ("creatures your opponents
+    // control") must be evaluated against the snapshot the TCE already
+    // carries. A PRINTED static keeps the live reading (CR 109.5: "For a
+    // static ability, this is the current controller of the object it's
+    // on"), which is exactly what `transient_id` discriminates: `Some(..)`
+    // for resolution-created transients (`gather_transient_continuous_effects`),
+    // `None` for printed static-definition entries.
+    //
+    // Second half of the CR 611.2c migration that keeps the
+    // `MustAttackAwayFromSource` affected filter intact
+    // (`effects/effect.rs`) — see the T13 regression
+    // (`affected_population_does_not_follow_a_stolen_source`).
+    let condition_controller = active_effect_condition_controller(state, effect);
+    let ctx = FilterContext::from_source_with_controller(effect.source_id, condition_controller);
+    let condition_uses_recipient = effect
+        .condition
+        .as_ref()
+        .is_some_and(condition_uses_recipient_context);
+    let non_recipient_condition_passes = effect.condition.as_ref().is_none_or(|condition| {
+        condition_uses_recipient
+            || evaluate_condition(state, condition, condition_controller, effect.source_id)
+    });
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = super::filter::scan_linked_pile(state, &effect.affected_filter, &ctx);
+    let scan_ctx = ctx.scoped_to(&pile);
+    scan_ids
+        .iter()
+        // Incremental fast path: re-apply only to the freshly-entered objects.
+        // The rest of the battlefield was not reset and keeps its prior derived
+        // values, so re-applying to it would double-apply.
+        .filter(|&&id| restrict_to.is_none_or(|ids| ids.contains(&id)))
+        .filter(|&&id| matches_target_filter(state, id, &effect.affected_filter, &scan_ctx))
+        .filter(|&&id| {
+            non_recipient_condition_passes
+                && effect.condition.as_ref().is_none_or(|condition| {
+                    !condition_uses_recipient
+                        || evaluate_condition_with_recipient(
+                            state,
+                            condition,
+                            condition_controller,
+                            effect.source_id,
+                            id,
+                        )
+                })
+        })
+        .copied()
+        .collect()
+}
+
 fn apply_continuous_effect_filtered(
     state: &mut GameState,
     effect: &ActiveContinuousEffect,
@@ -12870,69 +12993,7 @@ fn apply_continuous_effect_filtered(
     let affected_ids: &[ObjectId] = if let Some(retained) = retained_affected_ids {
         retained
     } else {
-        let scan_ids = declared_zone_self_static_candidates(state, effect, zone_cache)
-            .unwrap_or_else(|| {
-                effect_candidate_ids(state, &effect.affected_filter, effect.source_id, zone_cache)
-            });
-        // CR 109.5 + CR 611.2c: a continuous effect created by a RESOLVED spell
-        // or ability reads "you"/"your" as that spell or ability's controller,
-        // not as whoever controls the source object at the moment of some later
-        // layer pass. CR 109.5 fixes this for EVERY resolution-created case:
-        // "The words 'you' and 'your' on an object refer to the object's
-        // controller" (so, for a spell, the spell's controller); "For an
-        // activated ability, this is the player who activated the ability";
-        // "For a triggered ability, this is the controller of the object when
-        // the ability triggered". `effect.controller` is that player in all
-        // three cases. CR 611.2c makes only "the set of objects" dynamic for a
-        // rules-modifying continuous effect; the PLAYER reference stays fixed,
-        // so a controller-relative `affected` filter ("creatures your opponents
-        // control") must be evaluated against the snapshot the TCE already
-        // carries. A PRINTED static keeps the live reading (CR 109.5: "For a
-        // static ability, this is the current controller of the object it's
-        // on"), which is exactly what `transient_id` discriminates: `Some(..)`
-        // for resolution-created transients (`gather_transient_continuous_effects`),
-        // `None` for printed static-definition entries.
-        //
-        // Second half of the CR 611.2c migration that keeps the
-        // `MustAttackAwayFromSource` affected filter intact
-        // (`effects/effect.rs`) — see the T13 regression
-        // (`affected_population_does_not_follow_a_stolen_source`).
-        let condition_controller = active_effect_condition_controller(state, effect);
-        let ctx =
-            FilterContext::from_source_with_controller(effect.source_id, condition_controller);
-        let condition_uses_recipient = effect
-            .condition
-            .as_ref()
-            .is_some_and(condition_uses_recipient_context);
-        let non_recipient_condition_passes = effect.condition.as_ref().is_none_or(|condition| {
-            condition_uses_recipient
-                || evaluate_condition(state, condition, condition_controller, effect.source_id)
-        });
-        // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
-        let pile = super::filter::scan_linked_pile(state, &effect.affected_filter, &ctx);
-        let scan_ctx = ctx.scoped_to(&pile);
-        newly_affected_ids = scan_ids
-            .iter()
-            // Incremental fast path: re-apply only to the freshly-entered objects.
-            // The rest of the battlefield was not reset and keeps its prior derived
-            // values, so re-applying to it would double-apply.
-            .filter(|&&id| restrict_to.is_none_or(|ids| ids.contains(&id)))
-            .filter(|&&id| matches_target_filter(state, id, &effect.affected_filter, &scan_ctx))
-            .filter(|&&id| {
-                non_recipient_condition_passes
-                    && effect.condition.as_ref().is_none_or(|condition| {
-                        !condition_uses_recipient
-                            || evaluate_condition_with_recipient(
-                                state,
-                                condition,
-                                condition_controller,
-                                effect.source_id,
-                                id,
-                            )
-                    })
-            })
-            .copied()
-            .collect();
+        newly_affected_ids = scan_affected_ids(state, effect, restrict_to, zone_cache);
         if let Some(key) = group_key {
             started_effect_sets
                 .entry(key)
