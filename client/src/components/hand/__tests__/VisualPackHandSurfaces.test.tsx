@@ -8,8 +8,16 @@ import { useCardHover } from "../../../hooks/useCardHover.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
-import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
+import {
+  buildGameObject,
+  buildObjectMap,
+  gameObjectFactory,
+} from "../../../test/factories/gameObjectFactory.ts";
+import {
+  buildGameState,
+  buildPlayers,
+  gameStateFactory,
+} from "../../../test/factories/gameStateFactory.ts";
 import { ZONE_THEME } from "../../../viewmodel/zoneAffordance.ts";
 import { CompanionFanCard } from "../CompanionFanCard.tsx";
 import { MobileHandDrawer } from "../MobileHandDrawer.tsx";
@@ -437,20 +445,23 @@ describe("mobile hand drawer activation confirmation", () => {
 
   // Saw It Coming — {1}{U}{U} Instant, "Counter target spell. Foretell {1}{U}".
   function seedSawItComing(actions: GameAction[]): GameObject {
-    const card = buildGameObject({
-      id: 35, card_id: 35, owner: 0, controller: 0, zone: "Hand", name: "Saw It Coming",
-      card_types: { core_types: ["Instant"], supertypes: [], subtypes: [] },
-      mana_cost: { type: "Cost", shards: ["Blue", "Blue"], generic: 1 },
-      color: ["Blue"], base_color: ["Blue"],
-      keywords: [{ Foretell: { type: "Cost", shards: ["Blue"], generic: 1 } }],
-      base_keywords: [{ Foretell: { type: "Cost", shards: ["Blue"], generic: 1 } }],
-    });
-    const gameState = buildGameState({
-      players: buildPlayers([{ id: 0, hand: [card.id] }, 1]),
-      objects: buildObjectMap(card), seat_order: [0, 1],
-      phase: "PreCombatMain", active_player: 0, priority_player: 0,
-      waiting_for: { type: "Priority", data: { player: 0 } },
-    });
+    const card = gameObjectFactory
+      .instant()
+      .inHand()
+      .withId(35)
+      .ownedBy(0)
+      .named("Saw It Coming")
+      .withCost(["Blue", "Blue"], 1)
+      .colored("Blue")
+      .foretell(["Blue"], 1)
+      .build();
+    const gameState = gameStateFactory
+      .withPlayers({ id: 0, hand: [card.id] }, 1)
+      .withObjects(card)
+      .activePlayer(0)
+      .inPhase("PreCombatMain")
+      .priority(0)
+      .build();
     useGameStore.setState({
       gameMode: "local", gameState, waitingFor: gameState.waiting_for,
       legalActions: actions, legalActionsByObject: { [card.id]: actions }, spellCosts: {},

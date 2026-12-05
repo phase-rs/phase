@@ -98,7 +98,8 @@ describe("PlayerHand foretell confirmation (#11675)", () => {
       .named("Saw It Coming")
       .withCost(["Blue", "Blue"], 1)
       .colored("Blue")
-      .build({ keywords: [{ Foretell: { type: "Cost", shards: ["Blue"], generic: 1 } }] });
+      .foretell(["Blue"], 1)
+      .build();
     const gameState = gameStateFactory
       .withPlayers({ id: 0, hand: [HAND_CARD] }, 1)
       .withObjects(sawItComing)
