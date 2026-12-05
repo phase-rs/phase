@@ -33245,6 +33245,19 @@ fn chain_nearest_mass_population(clauses: &[ClauseIr]) -> Option<TargetFilter> {
     clause_ir_continuous_grant_population(prev)
 }
 
+/// CR 608.2c: the recorded set a following distributive "each of them" names:
+/// the chain's set (`TrackedSetId(0)`, the sentinel the bare "they" route
+/// emits) when the nearest ungated clause records a broadcast population
+/// that is not already a tracked set. A tracked-set population keeps its own
+/// tracked identity, so it is not re-bound here.
+fn chain_nearest_recorded_set(clauses: &[ClauseIr]) -> Option<TrackedSetId> {
+    chain_nearest_mass_population(clauses)
+        .filter(|population| {
+            !population.is_tracked_set_population() && is_broadcast_population_filter(population)
+        })
+        .map(|_| TrackedSetId(0))
+}
+
 /// CR 608.2c + CR 611.2c: does this mass effect record, as the chain's tracked
 /// set, every object it applied to? A following "each of them" reads that set,
 /// so only these producers can be its antecedent. A P/T change records the
@@ -57098,9 +57111,10 @@ fn parse_effect_chain_ir_body(
             chain_prior_mass_population: builder.clauses().iter().rev().find_map(|d| {
                 clause_ir_mass_population(d).or_else(|| clause_ir_continuous_grant_population(d))
             }),
-            // CR 608.2c: the nearest ungated clause's population only, the
-            // antecedent of a distributive "each of them" counter recipient.
-            chain_nearest_mass_population: chain_nearest_mass_population(builder.clauses()),
+            // CR 608.2c: the recorded set the nearest ungated clause's
+            // population names, for a distributive "each of them" counter
+            // recipient.
+            chain_nearest_recorded_set: chain_nearest_recorded_set(builder.clauses()),
             // CR 608.2c: bind a bare "it" in this chunk's counter/anaphor to the
             // token created by an earlier clause when that token is the chain's
             // most-recent object referent (Esper Terra's "put up to three lore

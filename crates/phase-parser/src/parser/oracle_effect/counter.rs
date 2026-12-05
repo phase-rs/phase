@@ -467,30 +467,18 @@ fn resolve_counter_placement_target<'a>(
     // selected population (CR 608.2c + CR 701.26a/b). The recipient is the
     // chain's recorded set (`TrackedSet(0)`, the sentinel the bare "they"
     // route in `subject.rs` emits), never the clause's filter searched again.
-    // `chain_nearest_mass_population` admits only the producers whose
-    // resolution records that whole set (see
+    // `chain_nearest_recorded_set` names it only when the nearest clause is a
+    // producer whose resolution records that whole set (see
     // `mass_effect_records_its_population`); an empty recorded set places no
     // counters.
-    if anaphor_is_distributive_them(on_rest)
-        && !ctx.parent_target_available
-        && ctx.declared_target_slots.is_empty()
-        && ctx.chain_prior_chosen_target.is_none()
-        && !ctx.token_created_in_chain
-        && ctx
-            .chain_nearest_mass_population
-            .as_ref()
-            .is_some_and(|population| {
-                !population.is_tracked_set_population()
-                    && super::is_broadcast_population_filter(population)
-            })
-    {
-        return (
-            TargetFilter::TrackedSet {
-                id: crate::types::identifiers::TrackedSetId(0),
-            },
-            parsed_remainder,
-            None,
-        );
+    if let Some(id) = ctx.chain_nearest_recorded_set.filter(|_| {
+        anaphor_is_distributive_them(on_rest)
+            && !ctx.parent_target_available
+            && ctx.declared_target_slots.is_empty()
+            && ctx.chain_prior_chosen_target.is_none()
+            && !ctx.token_created_in_chain
+    }) {
+        return (TargetFilter::TrackedSet { id }, parsed_remainder, None);
     }
     // CR 107.1c + CR 115.1 + CR 115.6: a recipient quantifier ("[each of ]up
     // to N target …", "each of N target …", "[each of ]one or two target …",
