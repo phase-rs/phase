@@ -62,10 +62,11 @@ const resumePresentation: RestoredStackAutomationPresentation = {
 function installBackend(backend: { resumeLocalGame: ReturnType<typeof vi.fn> }) {
   const adapter = new WasmAdapter();
   const resetGame = vi.fn().mockResolvedValue(undefined);
+  const dispose = vi.fn();
   Object.assign(adapter, {
     initialized: true,
     cardDbLoaded: true,
-    engine: { ...backend, resetGame },
+    engine: { ...backend, resetGame, dispose },
   });
   io.shared.mockReturnValue(adapter);
   return { adapter, resetGame };

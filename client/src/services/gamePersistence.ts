@@ -10,8 +10,6 @@ import type {
 } from "../adapter/types";
 import { isCustomGameFormat } from "../adapter/types";
 import { formatMetadata } from "../data/formatRegistry";
-import i18n from "../i18n";
-import { useAppNotificationStore } from "../stores/appToastStore";
 import type { SeatState } from "../multiplayer/seatTypes";
 import {
   clearWsSession,
@@ -382,14 +380,6 @@ export async function saveOwnedLocalGame(
       ], store);
     }
     return true;
-  });
-}
-
-export function reportLocalSaveFailure(error: unknown): void {
-  console.warn("[local game save] Could not retain the current game", error);
-  useAppNotificationStore.getState().showNotification({
-    title: i18n.t("game:gameProvider.toasts.localSaveFailed"),
-    description: "",
   });
 }
 

@@ -1041,7 +1041,9 @@ describe("GameProvider native AI routing", () => {
     sessionStorage.setItem(key, oldRaw);
     loadGameStrict.mockResolvedValueOnce({ players: [{}, {}] } as never);
     let finishRestore!: () => void;
-    gameStoreState.resumeGame.mockImplementationOnce(() => new Promise<void>((resolve) => { finishRestore = resolve; }));
+    gameStoreState.resumeGame.mockImplementationOnce(() => new Promise<"installed">((resolve) => {
+      finishRestore = () => resolve("installed");
+    }));
     render(<GameProvider gameId="saved-replaced" mode="ai" source="draft" draftId="run"><div /></GameProvider>);
     await waitFor(() => expect(gameStoreState.resumeGame).toHaveBeenCalledOnce());
     expect(sessionStorage.getItem(key)).toBe(oldRaw);

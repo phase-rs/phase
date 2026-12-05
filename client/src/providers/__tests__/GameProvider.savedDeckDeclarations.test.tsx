@@ -145,6 +145,8 @@ vi.mock("../../stores/gameStore", () => ({
   clearP2PHostSession: vi.fn(),
   loadActiveGame: vi.fn(() => null),
   loadGame: vi.fn(async () => null),
+  hasLocalInstallation: vi.fn(() => false),
+  retireLocalInstallation: vi.fn(),
   loadP2PHostSession: vi.fn(async () => null),
   nextGameSessionGeneration: vi.fn(() => 1),
   saveActiveGame: vi.fn(),

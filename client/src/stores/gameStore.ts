@@ -33,8 +33,10 @@ import { applySpellPaymentPreference } from "../game/castPaymentMode";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineRecovery";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { getPlayerId } from "../hooks/usePlayerId";
-import { loadCheckpoints, reportLocalSaveFailure, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints, saveOwnedLocalGame } from "../services/gamePersistence";
+import i18n from "../i18n";
+import { loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints, saveOwnedLocalGame } from "../services/gamePersistence";
 import { resetStackThroughput } from "../utils/stackThroughput";
+import { useAppNotificationStore } from "./appToastStore";
 
 /** Map a LegalActionsResult to the store fields it owns — single source of truth. */
 export function legalResultState(result: LegalActionsResult): Pick<GameStoreState, "legalActions" | "autoPassRecommended" | "endContinuousEffectOffers" | "manaPaymentShortcutActions" | "spellCosts" | "legalActionsByObject" | "activationBlockReasons" | "stuckDiagnostic" | "viewerInteraction"> {
@@ -753,6 +755,14 @@ async function recoverLocalForward(binding: LocalGameBinding): Promise<void> {
     binding.readingForward = false;
     if (binding.forward && binding.position !== knownBeforeRead) releaseLocalAttempt(binding);
   }
+}
+
+function reportLocalSaveFailure(error: unknown): void {
+  console.warn("[local game save] Could not retain the current game", error);
+  useAppNotificationStore.getState().showNotification({
+    title: i18n.t("game:gameProvider.toasts.localSaveFailed"),
+    description: "",
+  });
 }
 
 export async function captureOwnedLocalPosition(
