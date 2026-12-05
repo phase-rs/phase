@@ -135,6 +135,8 @@ pub struct OptionalEffectFrame {
     pub trigger_events: Vec<GameEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_match_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_total: Option<u32>,
     /// CR 608.2c: the resolving instruction-result frame survives a choice
     /// prompt, including save/reload before its named result is published.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -181,6 +183,7 @@ impl OptionalEffectFrame {
             // sub-effect) resumes with the same `EventContextAmount` the pre-pause resolution
             // observed.
             trigger_match_count: state.current_trigger_match_count,
+            damage_total: state.current_trigger_damage_total,
             return_result_occurrence: state.active_return_result_occurrence,
             // CR 614.6 + CR 615.5: the replacement action this offer is made in, if it owns an
             // amount.
@@ -8975,6 +8978,7 @@ impl LegacyOptionalEffectWire {
             // (no in-flight reproduction on a legacy-serialized optional frame).
             trigger_events: Vec::new(),
             trigger_match_count: self.pending_optional_trigger_match_count,
+            damage_total: None,
             return_result_occurrence: None,
             // v1 wire predates the replacement-action carrier.
             replacement_action: None,
@@ -10906,6 +10910,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
             parked_poll: None,
@@ -11760,6 +11765,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
         }));
@@ -11851,6 +11857,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
         }));
@@ -11939,6 +11946,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
         })
@@ -12295,6 +12303,7 @@ mod tests {
             event: None,
             events: Vec::new(),
             match_count: Some(2),
+            damage_total: None,
             die_result: None,
         };
         let restored = restore_v1_ability_fixture(
@@ -12509,6 +12518,7 @@ mod tests {
                 trigger_event: None,
                 trigger_events: Vec::new(),
                 trigger_match_count: None,
+                damage_total: None,
                 return_result_occurrence: None,
                 replacement_action: None,
             })
@@ -12642,6 +12652,7 @@ mod tests {
                 trigger_event: None,
                 trigger_events: Vec::new(),
                 trigger_match_count: None,
+                damage_total: None,
                 return_result_occurrence: None,
                 replacement_action: None,
             },
@@ -14086,6 +14097,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
         }));
@@ -14102,6 +14114,7 @@ mod tests {
             event: None,
             events: Vec::new(),
             match_count: None,
+            damage_total: None,
             die_result: None,
         };
         let mut orphan_choose_context =
@@ -15805,6 +15818,7 @@ mod tests {
                 event: None,
                 events: vec![],
                 match_count: None,
+                damage_total: None,
                 die_result: None,
             })
             .unwrap(),
@@ -15831,6 +15845,7 @@ mod tests {
                 event: None,
                 events: vec![],
                 match_count: None,
+                damage_total: None,
                 die_result: None,
             }),
         );
@@ -15963,12 +15978,14 @@ mod tests {
                     event: None,
                     events: vec![],
                     match_count: None,
+                    damage_total: None,
                     die_result: None,
                 }),
                 Some(ResolvingTriggerContext {
                     event: None,
                     events: vec![],
                     match_count: Some(7),
+                    damage_total: None,
                     die_result: Some(13),
                 }),
             ] {

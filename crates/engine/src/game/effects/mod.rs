@@ -5927,6 +5927,7 @@ fn build_reflexive_pending_trigger(
         description,
         may_trigger_origin: ability.may_trigger_origin.clone(),
         subject_match_count: freeze_reflexive_event_count(state, controller, source_id),
+        damage_total: None,
         die_result: state.die_result_this_resolution,
         provenance: None,
         ability: Box::new(ability),
@@ -6327,6 +6328,7 @@ fn try_materialize_reflexive_trigger_inner(
         // into the later fresh-`apply()` target-assign instead of collapsing
         // to 0.
         subject_match_count: freeze_reflexive_event_count(state, controller, source_id),
+        damage_total: None,
         // CR 706.2 + CR 603.12: capture the live die-roll result from the
         // creating ability so the reflexive entry can re-stamp it when it
         // resolves as its own stack object.
@@ -51367,6 +51369,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
         });
@@ -51415,6 +51418,7 @@ mod tests {
                 trigger_event: None,
                 trigger_events: Vec::new(),
                 trigger_match_count: None,
+                damage_total: None,
                 return_result_occurrence: None,
                 replacement_action: None,
             });
@@ -62945,6 +62949,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },

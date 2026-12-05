@@ -1900,7 +1900,7 @@ pub(crate) fn relative_opponent_scope_for_condition(
                         controller: Some(ControllerRef::Opponent),
                         ..
                     }) if filter.is_player_scope()
-                        && head.damage_received_grouping == DamageReceivedGrouping::PerPlayerRecipient
+                        && head.damage_received_grouping == DamageReceivedGrouping::PerRecipient
                 )
         });
     batched_player_recipient.then_some(RelativeOpponent::TriggeringPlayer)
@@ -16763,25 +16763,25 @@ fn parse_single_player_damage_recipient(input: &str) -> OracleResult<'_, Batched
     .parse(input)
 }
 
+fn opponent_player_filter() -> TargetFilter {
+    TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
+}
+
 fn parse_damage_to_qualifier_with_rest(
     after_verb: &str,
 ) -> OracleResult<'_, (TargetFilter, DamageReceivedGrouping)> {
     let (rest, ()) =
         value((), tag::<_, _, OracleError<'_>>("to ")).parse(after_verb.trim_start())?;
 
-    fn opponent_player_filter() -> TargetFilter {
-        TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
-    }
-
     fn parse_opponent_player_recipient(
         input: &str,
     ) -> OracleResult<'_, (TargetFilter, DamageReceivedGrouping)> {
-        use DamageReceivedGrouping::{PerPlayerRecipient, WholeBatch};
+        use DamageReceivedGrouping::{PerRecipient, WholeBatch};
 
         map(
             alt((
                 value(
-                    PerPlayerRecipient,
+                    PerRecipient,
                     alt((
                         tag("an opponent"),
                         tag("one of your opponents"),
@@ -19378,7 +19378,7 @@ fn try_parse_event(
                             Some(DamageSourceDeterminer::OneOrMore)
                                 if subject_is_player(subject) =>
                             {
-                                DamageReceivedGrouping::PerPlayerRecipient
+                                DamageReceivedGrouping::PerRecipient
                             }
                             Some(DamageSourceDeterminer::OneOrMore) => {
                                 DamageReceivedGrouping::WholeBatch
@@ -19386,7 +19386,7 @@ fn try_parse_event(
                             Some(
                                 DamageSourceDeterminer::Article | DamageSourceDeterminer::Another,
                             )
-                            | None => DamageReceivedGrouping::PerEvent,
+                            | None => DamageReceivedGrouping::PerRecipient,
                         }
                     };
                 }
@@ -24009,47 +24009,39 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         return Some((TriggerMode::Cycled, def));
     }
 
-    // CR 120.2a (combat damage) + CR 120.1 (damage): the player is dealt combat
-    // damage. Both active ("you're dealt combat damage") and passive ("combat
-    // damage is dealt to you") voice describe the same event; this arm must
-    // precede the generic "dealt damage" arm below.
-    if matches!(
-        lower,
-        "whenever you're dealt combat damage"
-            | "when you're dealt combat damage"
-            | "whenever combat damage is dealt to you"
-            | "when combat damage is dealt to you"
-    ) {
-        let mut def = make_base();
-        def.mode = TriggerMode::DamageReceived;
-        def.damage_kind = DamageKindFilter::CombatOnly;
-        def.valid_target = Some(TargetFilter::Controller);
-        return Some((TriggerMode::DamageReceived, def));
+    // CR 603.2c + CR 510.2: Contracted player subjects and damage-first
+    // passive wording name the damaged player as the recipient.
+    fn damage_kind_and_noun(input: &str) -> OracleResult<'_, DamageKindFilter> {
+        map(
+            terminated(opt(parse_damage_kind_adjective), tag("damage")),
+            |kind| kind.unwrap_or(DamageKindFilter::Any),
+        )
+        .parse(input)
     }
 
-    // CR 120.1: "whenever you're dealt damage"
-    if matches!(
-        lower,
-        "whenever you're dealt damage" | "when you're dealt damage"
-    ) {
+    if let Ok((_, (recipient, kind))) = all_consuming(preceded(
+        alt((tag::<_, _, OracleError<'_>>("whenever "), tag("when "))),
+        alt((
+            map(
+                alt((
+                    preceded(tag("you're dealt "), damage_kind_and_noun),
+                    terminated(damage_kind_and_noun, tag(" is dealt to you")),
+                )),
+                |kind| (TargetFilter::Controller, kind),
+            ),
+            map(
+                preceded(tag("an opponent is dealt "), damage_kind_and_noun),
+                |kind| (opponent_player_filter(), kind),
+            ),
+        )),
+    ))
+    .parse(lower)
+    {
         let mut def = make_base();
         def.mode = TriggerMode::DamageReceived;
-        def.valid_target = Some(TargetFilter::Controller);
-        return Some((TriggerMode::DamageReceived, def));
-    }
-
-    // CR 120.2b: "whenever an opponent is dealt noncombat damage"
-    if matches!(
-        lower,
-        "whenever an opponent is dealt noncombat damage"
-            | "when an opponent is dealt noncombat damage"
-    ) {
-        let mut def = make_base();
-        def.mode = TriggerMode::DamageReceived;
-        def.damage_kind = DamageKindFilter::NoncombatOnly;
-        def.valid_target = Some(TargetFilter::Typed(
-            TypedFilter::default().controller(ControllerRef::Opponent),
-        ));
+        def.damage_kind = kind;
+        def.valid_target = Some(recipient);
+        def.damage_received_grouping = DamageReceivedGrouping::PerRecipient;
         return Some((TriggerMode::DamageReceived, def));
     }
 
