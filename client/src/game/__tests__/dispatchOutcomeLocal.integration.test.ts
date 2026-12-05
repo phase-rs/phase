@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import init, { clear_game_state, export_game_state_json, initialize_game, submit_action } from "@wasm/engine";
 import { WasmAdapter } from "../../adapter/wasm-adapter";
 import type { GameAction, LocalMutationResult, TrustedGameStateEnvelope } from "../../adapter/types";
-import { useGameStore } from "../../stores/gameStore";
+import { getLocalGameBinding, useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
 import { abandonPendingDispatches, dispatchActionForGameSession, dispatchActionWithOutcome, isDispatchIdle } from "../dispatch";
@@ -16,6 +16,7 @@ const pass: GameAction = { type: "PassPriority" };
 const keep: GameAction = { type: "MulliganDecision", data: { choice: { type: "Keep" } } };
 let adapter: WasmAdapter;
 let checkpoint: TrustedGameStateEnvelope;
+let mulliganCheckpoint: TrustedGameStateEnvelope;
 
 function defer<T>() {
   let resolveValue!: (value: T) => void;
@@ -35,6 +36,7 @@ beforeAll(async () => {
   await adapter.warmCardDatabase();
   const deck = { main_deck: Array<string>(60).fill("Forest"), sideboard: ["Island"], commander: [] };
   initialize_game({ player: deck, opponent: deck, ai_decks: [] }, 7, null, { match_type: "Bo3" }, 2, 0);
+  mulliganCheckpoint = JSON.parse(export_game_state_json()) as TrustedGameStateEnvelope;
   for (const actor of [0, 1]) {
     const outcome = submit_action(actor, keep);
     if (outcome.status !== "applied") throw new Error(JSON.stringify(outcome));
@@ -55,11 +57,11 @@ afterAll(() => {
   vi.unstubAllGlobals();
 });
 
-async function seed(gameId: string): Promise<void> {
+async function seed(gameId: string, from = checkpoint, prompt = "Priority"): Promise<void> {
   usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
   useGameStore.setState({ gameMode: "local" });
-  await expect(useGameStore.getState().resumeGame(gameId, adapter, checkpoint)).resolves.toBe("installed");
-  expect(useGameStore.getState().waitingFor?.type).toBe("Priority");
+  await expect(useGameStore.getState().resumeGame(gameId, adapter, from)).resolves.toBe("installed");
+  expect(useGameStore.getState().waitingFor?.type).toBe(prompt);
 }
 
 /** Hold the engine's answer after the real reducer applied the action. */
@@ -133,6 +135,77 @@ it("tells the preference sender its preference was taken when a clear lands betw
     if (state.engineCommitEpoch === epoch) return;
     unsubscribe();
     queueMicrotask(() => abandonPendingDispatches());
+  });
+  await expect(dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } }, adapter, generation, 0))
+    .resolves.toBe(true);
+  expect(useGameStore.getState().engineCommitEpoch).not.toBe(epoch);
+});
+
+it("drops a queued typed choice that was legal when chosen, once the first choice moved the prompt on", async () => {
+  await seed("outcome-local-dequeue", mulliganCheckpoint, "MulliganDecision");
+  const promptBefore = useGameStore.getState().waitingFor as { data: { player: number } };
+  const actor = promptBefore.data.player;
+  const mulligan: GameAction = { type: "MulliganDecision", data: { choice: { type: "Mulligan" } } };
+  // Both choices are offered on the prompt they were chosen from, so only the dequeue revalidation can refuse the second.
+  expect(useGameStore.getState().legalActions).toContainEqual(keep);
+  expect(useGameStore.getState().legalActions).toContainEqual(mulligan);
+  const { held, reached, release } = holdMutation();
+  const first = dispatchActionWithOutcome(keep, actor);
+  await reached.promise;
+  const queued = dispatchActionWithOutcome(mulligan, actor);
+  release.resolve();
+
+  await expect(first).resolves.toEqual({ status: "applied" });
+  await expect(queued).resolves.toEqual({ status: "superseded", cause: "queue-dropped" });
+  // It never reached the engine, and the first choice really did move the prompt on.
+  expect(held).toHaveBeenCalledOnce();
+  expect(useGameStore.getState().waitingFor).not.toEqual(promptBefore);
+});
+
+it("reports a typed publication the store refused, while the dispatch still owns its binding", async () => {
+  await seed("outcome-local-refused");
+  const binding = getLocalGameBinding()!;
+  const before = useGameStore.getState().localPosition?.position;
+  const submit = adapter.mutateLocal.bind(adapter);
+  // The engine applied the pass but its pair was reported unreadable, so nothing on screen can carry it.
+  vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admit) => {
+    const result: LocalMutationResult = await submit(request, admit);
+    return { ...result, pair: { kind: "failed", message: "pair unreadable" } } as LocalMutationResult;
+  });
+  const engineAdvanced = vi.fn();
+  const watch = useGameStore.subscribe((state) => {
+    if (state.localPosition?.position !== before) engineAdvanced();
+  });
+
+  await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "superseded", cause: "stale-commit" });
+
+  watch();
+  // The dispatch still owned its binding, and the board it ended on was never moved on by this pass.
+  expect(getLocalGameBinding()).toBe(binding);
+  expect(engineAdvanced).not.toHaveBeenCalled();
+  expect(useGameStore.getState().localPosition?.position).toBe(before);
+});
+
+it("reports applied for a typed pass when a subscriber clears the generation synchronously on the new board", async () => {
+  await seed("outcome-local-sync-clear");
+  const before = useGameStore.getState().localPosition?.position;
+  const unsubscribe = useGameStore.subscribe((state) => {
+    if (state.localPosition?.position === before) return;
+    unsubscribe();
+    abandonPendingDispatches();
+  });
+  await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "applied" });
+  expect(useGameStore.getState().localPosition?.position).not.toBe(before);
+});
+
+it("tells the preference sender true when a subscriber clears the generation synchronously on the new board", async () => {
+  await seed("outcome-local-sync-clear-preference");
+  const generation = useGameStore.getState().gameSessionGeneration;
+  const epoch = useGameStore.getState().engineCommitEpoch;
+  const unsubscribe = useGameStore.subscribe((state) => {
+    if (state.engineCommitEpoch === epoch) return;
+    unsubscribe();
+    abandonPendingDispatches();
   });
   await expect(dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } }, adapter, generation, 0))
     .resolves.toBe(true);

@@ -3707,7 +3707,7 @@ describe("WebSocketAdapter", () => {
       expect(await outcome()).toBe("never settled");
       expect(events).not.toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
       socket.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp", command_id: commandId }));
-      await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+      await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "no-op" } });
     });
 
     it("publishes only the answering revision to native P2P, resetting it for a no-op", async () => {
@@ -3773,7 +3773,7 @@ describe("WebSocketAdapter", () => {
         expect(await next()).toBe("never settled");
         expect(nextId).not.toEqual(commandId);
         socket.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp", command_id: nextId }));
-        await expect(next()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+        await expect(next()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "no-op" } });
       },
     );
 
@@ -3967,7 +3967,7 @@ describe("WebSocketAdapter", () => {
         expect(lastSubmissionCommandId(legacySocket)).toBeUndefined();
         // A completion frame with an unrelated ID is still the legacy ACK.
         legacySocket.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp", command_id: 99 }));
-        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "no-op" } });
         expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
         // With nothing pending, legacy still releases the indicator.
         events.mockClear();
@@ -4075,7 +4075,7 @@ describe("WebSocketAdapter", () => {
       expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
       const next = adapter.submitAction({ type: "PassPriority" }, 0);
       ws.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp", data: { full_key: REPLY_OWNERSHIP_FULL_KEY } }));
-      await expect(next).resolves.toEqual({ events: [], log_entries: [] });
+      await expect(next).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
     });
 
     it("reports an AI driver fault, then a terminal error so the game cannot continue", () => {
@@ -4184,7 +4184,7 @@ describe("WebSocketAdapter", () => {
 
       ws.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp" }));
 
-      await expect(pending).resolves.toEqual({ events: [], log_entries: [] });
+      await expect(pending).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
       expect(listener).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
       expect(listener).not.toHaveBeenCalledWith(
         expect.objectContaining({ type: "stateChanged" }),
@@ -5000,7 +5000,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
     expect(raw.send).not.toHaveBeenCalledWith('{"type":"ResyncState"}');
     if (!own) {
       raw.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp", command_id: id }));
-      await expect(pending).resolves.toEqual({ events: [], log_entries: [] });
+      await expect(pending).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
     }
     adapter.dispose();
   });

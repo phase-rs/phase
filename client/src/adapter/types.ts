@@ -6251,11 +6251,12 @@ export interface SubmitResult {
   takeback?: TakebackNotice;
   /**
    * `withheld`: the command was applied, but this client was handed no board for
-   * it (the state frame was too large to send). The events are empty and the
-   * adapter's snapshot is the one from before the command, so a caller must not
-   * take the command's effect as shown.
+   * it (the state frame was too large to send). `no-op`: the engine
+   * acknowledged the command as producing no state change. Either way the events
+   * are empty and the adapter's snapshot is the one from before the command, so
+   * a caller must not take it as the board this command produced.
    */
-  delivery?: "withheld";
+  delivery?: "withheld" | "no-op";
 }
 
 /** The `SubmitResult` of an applied `submit_action` outcome. */

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EngineAdapter, EngineSnapshot, GameAction, SubmitResult } from "../../adapter/types";
 import { AdapterError, AdapterErrorCode, nextSnapshotSeq } from "../../adapter/types";
+import { audioManager } from "../../audio/AudioManager";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -282,7 +283,9 @@ describe("dispatchActionWithOutcome committed-pair settlement", () => {
         if (first) await expect(first).resolves.toEqual({ status: "applied" });
         await flushDispatchContinuations();
         expect(boundaryRan).toBe(true);
-        expect(observationsAtBoundary).toBe(0);
+        // An accepted board is recorded at the commit boundary, so its caller has
+        // already been told when the boundary runs; the other two are decided later.
+        expect(observationsAtBoundary).toBe(disposition === "applied" ? 1 : 0);
         expect(settled).toHaveBeenCalledExactlyOnceWith(expected);
         if (disposition === "refused") {
           expect(settled.mock.calls[0][0].error).toBe(error);
@@ -301,19 +304,41 @@ describe("dispatchActionWithOutcome committed-pair settlement", () => {
     });
   });
 
-  it("reports queue-dropped when the next prompt no longer admits a queued response", async () => {
-    let release!: (value: SubmitResult) => void;
-    const gate = new Promise<SubmitResult>((resolve) => { release = resolve; });
-    const adapter = seed({ submitAction: vi.fn(() => gate), getSnapshot: vi.fn(async () => ({
-      state: choiceState, legalResult: buildLegalActionsResult({ actions: [] }), seq: nextSnapshotSeq(),
-    })) });
-    const first = dispatchActionWithOutcome(pass, 0);
-    const queued = dispatchActionWithOutcome({ type: "SelectCards", data: { cards: [] } }, 0);
-    release({ events: [] });
-    await expect(first).resolves.toEqual({ status: "applied" });
-    await expect(queued).resolves.toEqual({ status: "superseded", cause: "queue-dropped" });
-    expect(adapter.submitAction).toHaveBeenCalledTimes(1);
-    expect(useGameStore.getState().waitingFor).toEqual(choiceState.waiting_for);
+  describe("a queued response that is legal on the board it was chosen from", () => {
+    const second: GameAction = { type: "SelectCards", data: { cards: [] } };
+
+    /** The first action moves the prompt on to `nextOffer`; the second was offered with it from the start. */
+    function queueBehindFirst(nextOffer: GameAction[]) {
+      let release!: (value: SubmitResult) => void;
+      const gate = new Promise<SubmitResult>((resolve) => { release = resolve; });
+      const submitAction = vi.fn<EngineAdapter["submitAction"]>().mockReturnValueOnce(gate)
+        .mockResolvedValue({ events: [] });
+      const adapter = seed({ submitAction, getSnapshot: vi.fn(async () => ({
+        state: choiceState, legalResult: buildLegalActionsResult({ actions: nextOffer }), seq: nextSnapshotSeq(),
+      })) });
+      useGameStore.setState({ legalActions: [pass, second] });
+      const first = dispatchActionWithOutcome(pass, 0);
+      const queued = dispatchActionWithOutcome(second, 0);
+      return { adapter, first, queued, release: () => release({ events: [] }) };
+    }
+
+    it("is dropped when the next prompt no longer offers it, without reaching the engine", async () => {
+      const { adapter, first, queued, release } = queueBehindFirst([]);
+      release();
+      await expect(first).resolves.toEqual({ status: "applied" });
+      await expect(queued).resolves.toEqual({ status: "superseded", cause: "queue-dropped" });
+      expect(adapter.submitAction).toHaveBeenCalledTimes(1);
+      expect(useGameStore.getState().waitingFor).toEqual(choiceState.waiting_for);
+    });
+
+    it("is submitted when the next prompt still offers it, so the drop is a revalidation and not a refusal", async () => {
+      const { adapter, first, queued, release } = queueBehindFirst([second]);
+      release();
+      await expect(first).resolves.toEqual({ status: "applied" });
+      await expect(queued).resolves.toEqual({ status: "applied" });
+      expect(adapter.submitAction).toHaveBeenCalledTimes(2);
+      expect(adapter.submitAction).toHaveBeenLastCalledWith(second, 0);
+    });
   });
 
   it("settles an abandoned queue once and prevents its old continuation committing", async () => {
@@ -577,6 +602,95 @@ describe("dispatchActionForGameSession, the standing-preference sender", () => {
     await expect(dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } }, adapter, generation, 0))
       .resolves.toBe(false);
     expect(adapter.submitAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("the outcome is recorded at the store's commit boundary", () => {
+  /** A subscriber that ends the session the moment it sees the new board, inside the notification. */
+  function clearOnNewBoard() {
+    const unsubscribe = useGameStore.subscribe((current) => {
+      if (current.lastCommittedSeq === 0) return;
+      unsubscribe();
+      abandonPendingDispatches();
+    });
+  }
+
+  it("still reports applied when a subscriber clears the generation synchronously on the new board", async () => {
+    seed();
+    clearOnNewBoard();
+    await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "applied" });
+    expect(useGameStore.getState().lastCommittedSeq).toBeGreaterThan(0);
+  });
+
+  it("tells the preference sender true under the same subscriber", async () => {
+    const adapter = seed();
+    clearOnNewBoard();
+    const generation = useGameStore.getState().gameSessionGeneration;
+    await expect(dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } }, adapter, generation, 0))
+      .resolves.toBe(true);
+  });
+
+  it("lets a boundary before acceptance win", async () => {
+    let release!: (snapshot: EngineSnapshot) => void;
+    seed({ getSnapshot: vi.fn(() => new Promise<EngineSnapshot>((resolve) => { release = resolve; })) });
+    const outcome = dispatchActionWithOutcome(pass, 0);
+    await flushDispatchContinuations();
+    abandonPendingDispatches();
+    release({ state, legalResult: legal, seq: nextSnapshotSeq() });
+    await expect(outcome).resolves.toEqual({ status: "superseded", cause: "abandoned" });
+    expect(useGameStore.getState().lastCommittedSeq).toBe(0);
+  });
+});
+
+describe("a command the engine acknowledged as a no-op", () => {
+  const noOp = () => seed({ submitAction: vi.fn().mockResolvedValue({ events: [], log_entries: [], delivery: "no-op" }) });
+
+  it("is superseded, not applied: the board it reads is the previous one", async () => {
+    noOp();
+    await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "superseded", cause: "no-op" });
+  });
+
+  it("keeps the revision gate's drop from turning it into a stale commit", async () => {
+    const adapter = noOp();
+    const newer = nextSnapshotSeq();
+    useGameStore.getState().commitEngineSnapshot({ state: choiceState,
+      legalResult: buildLegalActionsResult({ actions: [] }), seq: newer });
+    adapter.getSnapshot.mockResolvedValue({ state, legalResult: legal, seq: newer - 1 });
+    await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "superseded", cause: "no-op" });
+  });
+
+  it("still resolves the void dispatch and the preference sender as before", async () => {
+    const adapter = noOp();
+    await expect(dispatchAction(pass, 0)).resolves.toBeUndefined();
+    const generation = useGameStore.getState().gameSessionGeneration;
+    await expect(dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } }, adapter, generation, 0))
+      .resolves.toBe(true);
+  });
+});
+
+describe("the legacy terminal audio follows the commit attempt, not its disposition", () => {
+  const gameOver = { type: "GameOver", data: { winner: 0 } } as const;
+
+  it("plays the stinger once for an older pair the revision gate rejected, and resolves the void dispatch", async () => {
+    const stinger = vi.spyOn(audioManager, "playStinger").mockImplementation(() => {});
+    const adapter = seed({ submitAction: vi.fn().mockResolvedValue({ events: [gameOver], log_entries: [] }) });
+    const newer = nextSnapshotSeq();
+    useGameStore.getState().commitEngineSnapshot({ state: choiceState,
+      legalResult: buildLegalActionsResult({ actions: [] }), seq: newer });
+    adapter.getSnapshot.mockResolvedValue({ state, legalResult: legal, seq: newer - 1 });
+
+    await expect(dispatchAction(pass, 0)).resolves.toBeUndefined();
+
+    expect(useGameStore.getState().lastCommittedSeq).toBe(newer);
+    expect(useGameStore.getState().gameState).toBe(choiceState);
+    expect(stinger).toHaveBeenCalledOnce();
+  });
+
+  it("plays it once for the same dispatch when the pair is accepted", async () => {
+    const stinger = vi.spyOn(audioManager, "playStinger").mockImplementation(() => {});
+    seed({ submitAction: vi.fn().mockResolvedValue({ events: [gameOver], log_entries: [] }) });
+    await expect(dispatchAction(pass, 0)).resolves.toBeUndefined();
+    expect(stinger).toHaveBeenCalledOnce();
   });
 });
 

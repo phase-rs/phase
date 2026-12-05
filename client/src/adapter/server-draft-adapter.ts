@@ -2164,6 +2164,7 @@ export class ServerDraftAdapter implements EngineAdapter {
         if (!this.matchesSubmissionMatch(sourceSocket)) break;
         const data = msg.data as {
           full_key?: FullSessionKey;
+          state_revision?: number;
           withheld: WithheldFrame;
           reason: string;
         };
@@ -2171,7 +2172,13 @@ export class ServerDraftAdapter implements EngineAdapter {
         if (data.withheld.type === "StateUpdate" && fullSessionKeysEqual(data.full_key, completionKey)) {
           const pending = this.takeSubmission(sourceSocket, msg.command_id);
           if (pending) {
-            pending.resolve({ events: [], log_entries: [], delivery: "withheld" });
+            // A notice older than the board already delivered answers its command, and
+            // that board shows the command: only a newer revision is withheld.
+            const covered = this.cachedStateRevision !== null && typeof data.state_revision === "number"
+              && data.state_revision < this.cachedStateRevision;
+            pending.resolve(covered
+              ? { events: [], log_entries: [] }
+              : { events: [], log_entries: [], delivery: "withheld" });
             this.emit({ type: "actionPendingChanged", pending: false });
           } else if (this.submission.unmatched(msg.command_id).releasesIndicator) {
             this.emit({ type: "actionPendingChanged", pending: false });
@@ -2185,7 +2192,7 @@ export class ServerDraftAdapter implements EngineAdapter {
         if (!this.matchesSubmissionMatch(sourceSocket)) break;
         const pending = this.takeSubmission(sourceSocket, msg.command_id);
         if (pending) {
-          pending.resolve({ events: [], log_entries: [] });
+          pending.resolve({ events: [], log_entries: [], delivery: "no-op" });
           this.emit({ type: "actionPendingChanged", pending: false });
         } else if (this.submission.unmatched(msg.command_id).releasesIndicator) {
           // Legacy servers always released the pending indicator here.

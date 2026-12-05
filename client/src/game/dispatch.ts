@@ -92,6 +92,8 @@ export let currentSnapshot = useAnimationStore.getState().captureSnapshot();
  *   local publication) kept this action's pair from being the one shown.
  * - `state-withheld`: an online engine applied the action but sent this client no
  *   board for it (the state frame was withheld), so its effect is not shown.
+ * - `no-op`: the engine acknowledged the command as producing no state change,
+ *   so no board was produced for it.
  */
 export type DispatchSupersededCause =
   | "duplicate"
@@ -100,7 +102,8 @@ export type DispatchSupersededCause =
   | "undo"
   | "recovery"
   | "stale-commit"
-  | "state-withheld";
+  | "state-withheld"
+  | "no-op";
 
 /**
  * The one settlement of a dispatch. `applied` means the store accepted the pair
@@ -664,7 +667,14 @@ async function runAction(
   pass: PassBinding | undefined,
   observer: OutcomeObserver | undefined,
 ): Promise<DispatchOutcome> {
-  const decide = (outcome: DispatchOutcome) => publishOutcome(outcome, observer);
+  // One terminal outcome per dispatch: the first one decided is recorded and is
+  // what every later `decide` returns, so a boundary that lands after the store
+  // accepted the pair (see `onAccepted`) cannot rewrite it.
+  let recorded: DispatchOutcome | undefined;
+  const decide = (outcome: DispatchOutcome): DispatchOutcome => {
+    recorded ??= outcome;
+    return publishOutcome(recorded, observer);
+  };
   // The work's context (generation, bound session, recovery) is gone.
   const lost = () => decide({ status: "superseded", cause: lostContextCause() });
   // Refused before anything reached the engine: the prompt had moved on.
@@ -728,16 +738,13 @@ async function runAction(
   const canPresentTyped = () => !!binding && typedOwnerRetained() && isLocalGameBindingCurrent(binding)
     && isDispatchContextCurrent(generation, session) && useGameStore.getState().pendingUndoId === null;
   let publication: ReturnType<typeof watchLocalMutationPublication> | undefined;
-  // Set the moment the store holds this action's pair (see the watcher below).
-  let acceptedByStore = false;
   const finishTyped = async (completed: Extract<LocalMutationResult, { kind: "completed" }>, events: GameEvent[]): Promise<DispatchOutcome> => {
     if (!binding || !publication) return lost();
     if (!typedOwnerRetained()) publication.cancel();
     else requestLocalMutationPublication(binding, completed);
     const accepted = await publication.promise;
     if (cancelLocalPublication === publication.cancel) cancelLocalPublication = undefined;
-    // A boundary after the store accepted the pair does not unshow it.
-    if (!typedOwnerRetained()) return acceptedByStore ? decide({ status: "applied" }) : lost();
+    if (!typedOwnerRetained()) return lost();
     if (!accepted) {
       // The engine took the action, but its pair was refused publication, so
       // nothing on screen carries its effect: not applied, whether or not the
@@ -823,7 +830,7 @@ async function runAction(
       // queues on seeing the new position runs before this function resumes
       // from the publication promise, and must not rewrite what was shown.
       publication = watchLocalMutationPublication(binding, receipt, typedOwnerRetained,
-        () => { acceptedByStore = true; decide({ status: "applied" }); });
+        () => { decide({ status: "applied" }); });
       cancelLocalPublication = publication.cancel;
     } else if (!isDispatchContextCurrent(generation, session) || !await waitForLocalPublication(binding)
       || !isDispatchContextCurrent(generation, session)) return lost();
@@ -1019,24 +1026,35 @@ async function runAction(
     // The engine applied this command, but this client was handed no board for
     // it: the snapshot read is the adapter's earlier one, so the command's effect
     // is not shown. The void caller still sees the legacy resolution below.
-    const stateWithheld = result.delivery === "withheld";
+    // A no-op acknowledgement produced no board either: the snapshot read is the
+    // adapter's previous one, whichever way the revision gate treats it.
+    const shown: DispatchOutcome = result.delivery === "withheld"
+      ? { status: "superseded", cause: "state-withheld" }
+      : result.delivery === "no-op"
+        ? { status: "superseded", cause: "no-op" }
+        : { status: "applied" };
+    // The disposition is recorded at the store's commit boundary, before any
+    // subscriber hears of the new board, so work a subscriber starts on it
+    // (even synchronously) cannot settle an accepted board as abandoned.
     const committed = useGameStore.getState().commitEngineSnapshot(snapshotResult, {
       events,
       logEntries: result.log_entries ?? [],
       undoCheckpoint: checkpoint ?? undefined,
       turnCheckpoint: turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
       extraState: { restoredStackAutomation: null },
+      onAccepted: () => { decide(shown); },
     });
-    if (stateWithheld) {
-      debugLog(`processAction: ${action.type} applied by the engine, state withheld from this client`, "warn");
-      return decide({ status: "superseded", cause: "state-withheld" });
+    if (shown.status === "superseded") {
+      debugLog(`processAction: ${action.type} answered without a board for it (${shown.cause})`, "warn");
     }
-    if (!committed) {
-      // The engine applied this action, but a newer pair won the revision gate
-      // while the presentation ran: this pair was not the one shown.
-      debugLog(`processAction: ${action.type} pair dropped by the revision gate`, "warn");
-      return decide({ status: "superseded", cause: "stale-commit" });
-    }
+    // The engine applied this action, but the revision gate kept the pair out
+    // while the presentation ran, because a newer one won: not the pair shown.
+    const outcome = committed || shown.status === "superseded"
+      ? decide(shown)
+      : decide({ status: "superseded", cause: "stale-commit" });
+    // The legacy terminal audio follows the commit attempt, not its disposition.
+    playGameOverStinger(events);
+    return outcome;
   }
 
   const applied = decide({ status: "applied" });
@@ -1527,7 +1545,7 @@ export async function dispatchActionForGameSession(
   const outcome = await dispatchActionInternal(action, actor, { adapter, generation });
   return outcome.status === "applied"
     || (outcome.status === "superseded"
-      && (outcome.cause === "stale-commit" || outcome.cause === "state-withheld"));
+      && (outcome.cause === "stale-commit" || outcome.cause === "state-withheld" || outcome.cause === "no-op"));
 }
 
 /**

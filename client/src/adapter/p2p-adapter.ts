@@ -6302,6 +6302,12 @@ export class P2PGuestAdapter implements EngineAdapter {
   /** Revision of the cached state frame. A terminal result is bound to this
    * exact final state, not merely to the room code. */
   private cachedRevision: number | null = null;
+  /**
+   * Revision of the last board this guest was actually handed. `cachedRevision`
+   * also advances on a withheld notice, which carries no board, so it cannot say
+   * whether a board covers a command.
+   */
+  private deliveredRevision: number | null = null;
   private withheldState: StateWithheldNotice | null = null;
   private readonly acceptedAiDriverFaultIds = new Set<number>();
   /**
@@ -6785,6 +6791,7 @@ export class P2PGuestAdapter implements EngineAdapter {
           });
         }
         this.cachedRevision = msg.revision ?? null;
+        this.deliveredRevision = msg.revision ?? null;
         this.cacheSnapshot(msg.state, legalActionsFromWire(msg));
         this.settleWithheld();
         this.emit({ type: "playerIdentity", playerId: msg.assignedPlayerId, playerNames: msg.playerNames });
@@ -6804,6 +6811,7 @@ export class P2PGuestAdapter implements EngineAdapter {
           });
         }
         this.cachedRevision = msg.revision ?? null;
+        this.deliveredRevision = msg.revision ?? null;
         const reconnectSnapshot = this.cacheSnapshot(msg.state, legalActionsFromWire(msg));
         this.settleWithheld();
         this.emit({ type: "bootstrapDelivered" });
@@ -6891,6 +6899,7 @@ export class P2PGuestAdapter implements EngineAdapter {
           return;
         }
         this.cachedRevision = msg.revision ?? null;
+        this.deliveredRevision = msg.revision ?? null;
         const updateSnapshot = this.cacheSnapshot(msg.state, legalActionsFromWire(msg));
         const settled = this.settlePendingSubmission({
           kind: "resolve",
@@ -6914,7 +6923,13 @@ export class P2PGuestAdapter implements EngineAdapter {
       case "state_withheld": {
         const completedRequestId = msg.completedRequestId ?? msg.requestId;
         if (this.cachedRevision !== null && msg.revision <= this.cachedRevision) {
-          this.settlePendingSubmission({ kind: "resolve", result: { events: [], log_entries: [] } }, completedRequestId);
+          // An older notice only bookkeeps. It still answers a command whose board
+          // this guest was never handed, unless a delivered board already covers it.
+          const covered = this.deliveredRevision !== null && msg.revision <= this.deliveredRevision;
+          this.settlePendingSubmission({
+            kind: "resolve",
+            result: covered ? { events: [], log_entries: [] } : { events: [], log_entries: [], delivery: "withheld" },
+          }, completedRequestId);
           this.sendStateAck(completedRequestId);
           return;
         }
@@ -6954,7 +6969,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       case "action_noop": {
         this.settlePendingSubmission({
           kind: "resolve",
-          result: { events: [], log_entries: [] },
+          result: { events: [], log_entries: [], delivery: "no-op" },
         }, msg.requestId);
         break;
       }

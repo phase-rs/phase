@@ -463,6 +463,13 @@ interface GameStoreActions {
        */
       undoCheckpoint?: LocalCheckpoint;
       localDelivery?: { binding: LocalGameBinding; batch: LocalDeliveryBatch };
+      /**
+       * Called once, synchronously, at the commit boundary: after the pair is
+       * accepted and before the store is written, so before any subscriber is
+       * notified. A caller that records its disposition here cannot be
+       * overtaken by work a subscriber starts on the new board.
+       */
+      onAccepted?: () => void;
       /** Trusted post-action envelope for the reported TurnStarted event. */
       turnCheckpoint?: Extract<LocalCaptureResult, { kind: "captured" }>;
       /**
@@ -585,6 +592,8 @@ export interface LocalGameBinding {
   delivered: WeakMap<OwnedLocalReceipt, AcceptedLocalDelivery>;
   refusedDelivery: WeakSet<OwnedLocalReceipt>;
   publicationWaiters: Map<OwnedLocalReceipt, (accepted: boolean) => void>;
+  /** Run at the commit boundary, before subscribers, when the store accepts the receipt's pair. */
+  publicationAcceptors: Map<OwnedLocalReceipt, () => void>;
   publicationWakeups: Set<() => void>;
   replacementSave?: LocalReplacementSave;
   trusted?: TrustedLocalCapture;
@@ -656,7 +665,8 @@ function createLocalGameBinding(
     claim, adapter: claim.adapter, gameId: target.gameId, generation: target.gameSessionGeneration,
     rewindCount: target.rewindCount, installation: position.installation, position,
     lastVerifiedGameNumber: position.gameNumber, delivery: [], delivered: new WeakMap(),
-    refusedDelivery: new WeakSet(), publicationWaiters: new Map(), publicationWakeups: new Set(),
+    refusedDelivery: new WeakSet(), publicationWaiters: new Map(), publicationAcceptors: new Map(),
+    publicationWakeups: new Set(),
     trusted: trusted?.context.position === position.position ? trusted : undefined,
     submitted: new Set(), owed: new Map(), readingForward: false,
   };
@@ -801,10 +811,10 @@ export function discardTimedOutLocalPublication(binding: LocalGameBinding): void
 }
 
 /**
- * `onAccepted` runs synchronously, at most once, as soon as the store holds the
- * receipt's pair, before any work a later subscriber queues can run: a caller
- * that records the acceptance there is not overtaken by a boundary that lands
- * before the awaiting continuation resumes.
+ * `onAccepted` runs synchronously, at most once, at the store's commit boundary:
+ * when the pair is accepted and before the store is written, so before any
+ * subscriber is notified. A caller that records the acceptance there is not
+ * overtaken by a boundary a subscriber starts on the new board.
  */
 export function watchLocalMutationPublication(
   binding: LocalGameBinding, receipt: OwnedLocalReceipt, owns: () => boolean, onAccepted?: () => void,
@@ -818,22 +828,19 @@ export function watchLocalMutationPublication(
     return { promise: Promise.resolve(false), cancel() {} };
   }
   let settle!: (accepted: boolean) => void;
-  let reportedAccepted = false;
   const unsubscribe = useGameStore.subscribe(() => {
     if (!owns()) settle(false);
-    else if (!reportedAccepted && binding.delivered.has(receipt)) {
-      reportedAccepted = true;
-      onAccepted?.();
-    }
   });
   const promise = new Promise<boolean>((resolve) => {
     settle = (accepted) => {
       unsubscribe();
       binding.publicationWaiters.delete(receipt);
+      binding.publicationAcceptors.delete(receipt);
       resolve(accepted);
     };
   });
   binding.publicationWaiters.set(receipt, settle);
+  if (onAccepted) binding.publicationAcceptors.set(receipt, onAccepted);
   return { promise, cancel: () => settle(false) };
 }
 
@@ -1893,6 +1900,7 @@ export const useGameStore = create<GameStore>()(
         else binding.forward = undefined;
         for (const receipt of batch.receipts) {
           binding.delivered.set(receipt, { snapshot, batch });
+          binding.publicationAcceptors.get(receipt)?.();
           binding.owed.delete(receipt);
           if (binding.pendingCapture === receipt) binding.pendingCapture = undefined;
           const sidecar = localMutationSidecars(receipt);
@@ -1931,6 +1939,7 @@ export const useGameStore = create<GameStore>()(
       if (accepted && resume && opts?.extraState?.gameId != null) {
         resume.publishedGameId = opts.extraState.gameId;
       }
+      if (accepted) opts?.onAccepted?.();
       set((prev) => {
         // Seq-stamp incoming log entries against the CURRENT counter.
         let nextLogSeq = prev.nextLogSeq;

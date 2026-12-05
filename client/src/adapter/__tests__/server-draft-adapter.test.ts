@@ -2246,7 +2246,7 @@ describe("ServerDraftAdapter game-command correlation", () => {
         expect(events).not.toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
 
         socket.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp", command_id: id }));
-        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "no-op" } });
         expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
       } finally {
         seat.dispose();
@@ -2272,6 +2272,31 @@ describe("ServerDraftAdapter game-command correlation", () => {
         await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "withheld" } });
         expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
         expect(events).toHaveBeenCalledWith({ type: "error", message: "too large to deliver" });
+      } finally {
+        seat.dispose();
+      }
+    });
+
+    it.each([
+      { board: 8, notice: 6, withheld: false },
+      { board: 5, notice: 6, withheld: true },
+    ])("answers a withheld notice at $notice as withheld=$withheld when the delivered board is at $board", async ({ board, notice, withheld }) => {
+      const { seat, socket } = await seatInMatch(CORRELATED_HELLO);
+      try {
+        socket.dispatchSynthetic("message", JSON.stringify({
+          type: "StateUpdate",
+          data: { state: matchState(`board-${board}`), events: [], state_revision: board, full_key: FULL_KEY },
+        }));
+        const outcome = trackRejection(seat.submitAction(keep, 0));
+        const id = sentCommandId(socket);
+        socket.dispatchSynthetic("message", JSON.stringify({
+          type: "StateWithheld",
+          command_id: id,
+          data: { full_key: FULL_KEY, state_revision: notice, withheld: { type: "StateUpdate" }, reason: "too large to deliver" },
+        }));
+        await expect(outcome()).resolves.toEqual({ resolvedWith: withheld
+          ? { events: [], log_entries: [], delivery: "withheld" }
+          : { events: [], log_entries: [] } });
       } finally {
         seat.dispose();
       }
