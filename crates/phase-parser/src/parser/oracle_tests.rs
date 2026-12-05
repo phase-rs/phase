@@ -41453,6 +41453,7 @@ fn damage_cant_be_prevented_rider_is_source_scoped_and_precedes_its_damage() {
 mod x_in_mana_cost_filter {
     use super::*;
     use crate::parser::oracle_nom::filter::{parse_x_in_cost_predicate, CostSlot};
+    use crate::types::ability::{DigRestOrder, DigRestRemainder};
 
     #[test]
     fn shared_cost_predicate_and_object_slot() {
@@ -41614,6 +41615,12 @@ mod x_in_mana_cost_filter {
         let card = parse(&text, "Unreadable Selection", &[], &["Creature"], &[]);
         let effects = collect_all_effects(&card);
         assert!(
+            effects
+                .iter()
+                .any(|effect| is_rejected_selection(effect, selection)),
+            "expected a marker for the rejected selection: {card:#?}"
+        );
+        assert!(
             !effects.iter().any(|effect| matches!(
                 effect,
                 Effect::Dig { .. }
@@ -41622,6 +41629,10 @@ mod x_in_mana_cost_filter {
                         keep_count_expr: None,
                         filter: TargetFilter::Any,
                         destination: None,
+                        rest_destination: None,
+                        rest_remainder: DigRestRemainder::Route,
+                        rest_split_top_count: None,
+                        rest_order: DigRestOrder::Preserve,
                         reveal: false,
                         second_keep: None,
                         ..
@@ -41637,13 +41648,7 @@ mod x_in_mana_cost_filter {
                 } | Effect::Bounce { .. }
                     | Effect::ChooseFromZone { .. }
             )),
-            "unreadable selection must not produce a Dig selection: {card:#?}"
-        );
-        assert!(
-            effects
-                .iter()
-                .any(|effect| is_rejected_selection(effect, selection)),
-            "expected a marker for the rejected selection: {card:#?}"
+            "unreadable selection must leave the look without a selection or remainder instruction: {card:#?}"
         );
     }
 
