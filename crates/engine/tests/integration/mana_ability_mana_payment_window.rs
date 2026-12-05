@@ -1668,13 +1668,13 @@ fn a_land_route_reversal_leaves_the_tap_untappable() {
     assert!(!runner.state().objects[&grotto].tapped);
 }
 
-/// Submits `opener`, which is not offered, and answers the cost prompt it raises with `choice`,
-/// its one option. The activation cannot go on, so it is reversed (CR 602.2): the player has
-/// priority, and nothing was produced or recorded.
+/// Submits `opener`, which is not offered, and answers the cost prompt it raises, whose options
+/// are exactly `offered`, with the first of them. The activation cannot go on, so it is reversed
+/// (CR 602.2): the player has priority, and nothing was produced or recorded.
 fn assert_the_cost_answer_reverses_the_activation(
     runner: &mut GameRunner,
     opener: GameAction,
-    choice: ObjectId,
+    offered: &[ObjectId],
 ) {
     let GameAction::ActivateAbility { source_id, .. } = opener else {
         panic!("an ability activation: {opener:?}");
@@ -1687,16 +1687,16 @@ fn assert_the_cost_answer_reverses_the_activation(
     assert!(
         matches!(
             &runner.state().waiting_for,
-            WaitingFor::PayCost { choices, .. } if *choices == [choice]
+            WaitingFor::PayCost { choices, .. } if choices.as_slice() == offered
         ),
-        "reach: the cost prompt offers the one choice: {:?}",
+        "reach: the cost prompt offers exactly {offered:?}: {:?}",
         runner.state().waiting_for
     );
 
     act(
         runner,
         GameAction::SelectCards {
-            cards: vec![choice],
+            cards: vec![offered[0]],
         },
     );
 
@@ -1715,21 +1715,24 @@ fn a_sacrifice_answer_that_cannot_be_carried_out_reverses_the_activation() {
     };
     let (altar, bears) = (ids[0], ids[1]);
     let opener = composite_costed(runner.state(), altar);
-    assert_the_cost_answer_reverses_the_activation(&mut runner, opener, bears);
+    assert_the_cost_answer_reverses_the_activation(&mut runner, opener, &[bears]);
     let state = runner.state();
     assert_eq!(state.objects[&bears].zone, Zone::Battlefield);
     assert!(!state.objects[&altar].tapped);
 }
 
 /// Bog Witch: "{B}, {T}, Discard a card: Add {B}{B}{B}." Nothing pays {B}; the ability is
-/// submitted directly.
+/// submitted directly. Two cards in hand keep the discard a choice the payer answers at a
+/// prompt; a one-card hand would be discarded without one (CR 701.9b).
 #[test]
 fn a_discard_answer_that_cannot_be_carried_out_reverses_the_activation() {
-    let Some((mut runner, ids)) = traced_with(&["Bog Witch"], &[("Grizzly Bears", Zone::Hand)])
-    else {
+    let Some((mut runner, ids)) = traced_with(
+        &["Bog Witch"],
+        &[("Grizzly Bears", Zone::Hand), ("Grizzly Bears", Zone::Hand)],
+    ) else {
         return;
     };
-    let (witch, card) = (ids[0], ids[1]);
+    let (witch, card, spare) = (ids[0], ids[1], ids[2]);
     runner
         .state_mut()
         .objects
@@ -1737,9 +1740,10 @@ fn a_discard_answer_that_cannot_be_carried_out_reverses_the_activation() {
         .unwrap()
         .summoning_sick = false;
     let opener = composite_costed(runner.state(), witch);
-    assert_the_cost_answer_reverses_the_activation(&mut runner, opener, card);
+    assert_the_cost_answer_reverses_the_activation(&mut runner, opener, &[card, spare]);
     let state = runner.state();
     assert_eq!(state.objects[&card].zone, Zone::Hand);
+    assert_eq!(state.objects[&spare].zone, Zone::Hand);
     assert!(!state.objects[&witch].tapped);
 }
 
@@ -1753,7 +1757,7 @@ fn a_tapped_creature_answer_that_cannot_be_carried_out_reverses_the_activation()
     let (drum, bears) = (ids[0], ids[1]);
     set_tapped(&mut runner, drum);
     let opener = composite_costed(runner.state(), drum);
-    assert_the_cost_answer_reverses_the_activation(&mut runner, opener, bears);
+    assert_the_cost_answer_reverses_the_activation(&mut runner, opener, &[bears]);
     assert!(!runner.state().objects[&bears].tapped);
 }
 
@@ -1775,7 +1779,7 @@ fn an_exile_answer_that_cannot_be_carried_out_reverses_the_activation() {
         .summoning_sick = false;
     set_tapped(&mut runner, tender);
     let opener = composite_costed(runner.state(), tender);
-    assert_the_cost_answer_reverses_the_activation(&mut runner, opener, card);
+    assert_the_cost_answer_reverses_the_activation(&mut runner, opener, &[card]);
     assert_eq!(runner.state().objects[&card].zone, Zone::Graveyard);
 }
 

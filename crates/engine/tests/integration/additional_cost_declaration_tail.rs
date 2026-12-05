@@ -4380,15 +4380,9 @@ fn asmo_after_discard_can_be_paid_with_skirge_familiar_in_the_mana_window() {
                 payment_mode: CastPaymentMode::Auto,
             })
             .unwrap();
-        let WaitingFor::PayCost { choices, .. } = &runner.state().waiting_for else {
-            panic!("missing discard selection")
-        };
-        assert_eq!(choices, &[fodder]);
-        runner
-            .act(GameAction::SelectCards {
-                cards: vec![fodder],
-            })
-            .unwrap();
+        // CR 701.9b + CR 400.2: the Swamp is the only card in hand (Asmo is the
+        // spell being cast), so the discard is forced and no PayCost surfaces.
+        assert_eq!(runner.waiting_for_kind(), "ManaPayment");
         assert_eq!(zone(&runner, fodder), Zone::Graveyard);
         assert_eq!(pool(&runner), 1);
         runner.act(GameAction::PassPriority).unwrap();
