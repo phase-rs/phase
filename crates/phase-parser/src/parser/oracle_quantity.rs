@@ -8117,7 +8117,7 @@ mod tests {
     fn grist_copy_uses_its_controllers_graveyard_population() {
         use crate::parser::oracle::parse_oracle_text;
         use crate::types::ability::{AbilityCost, ContinuousModification, Effect};
-        use crate::types::card_type::{CoreType, SubtypeSet};
+        use crate::types::card_type::SubtypeSet;
 
         let parsed = parse_oracle_text(
             "[−6]: For each creature card in your graveyard, create a token that's a copy of it, except it's a 1/1 black and green Insect.",
@@ -8173,9 +8173,6 @@ mod tests {
                 },
                 ContinuousModification::RemoveAllSubtypes {
                     set: SubtypeSet::Creature,
-                },
-                ContinuousModification::AddType {
-                    core_type: CoreType::Creature,
                 },
                 ContinuousModification::AddSubtype {
                     subtype: "Insect".into(),

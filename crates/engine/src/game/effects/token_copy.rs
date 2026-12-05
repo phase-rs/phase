@@ -3,7 +3,10 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::game_object::{
     BackFaceData, DisplayIdentity, DisplaySource, GameObject, MergeKind,
 };
-use crate::game::layers::{compute_current_copiable_values, remove_core_type, remove_subtype_set};
+use crate::game::layers::{
+    compute_current_copiable_values, remove_core_type, remove_subtype_set,
+    subtype_matches_core_types,
+};
 use crate::game::quantity::resolve_quantity;
 use crate::game::{targeting, zones};
 use crate::types::ability::{
@@ -12,6 +15,7 @@ use crate::types::ability::{
     TriggerCondition, TriggerDefinition,
 };
 use crate::types::card::{LayoutKind, PrintedLoyalty};
+use crate::types::card_type::CardType;
 #[cfg(test)]
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::GameEvent;
@@ -2808,12 +2812,9 @@ fn apply_token_modifications(
             }
             ContinuousModification::AddSubtype { subtype } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    if !token.card_types.subtypes.iter().any(|s| s == subtype) {
-                        token.card_types.subtypes.push(subtype.clone());
-                    }
-                    if !token.base_card_types.subtypes.iter().any(|s| s == subtype) {
-                        token.base_card_types.subtypes.push(subtype.clone());
-                    }
+                    let remaining = &modifications[index + 1..];
+                    add_copy_subtype(&mut token.card_types, subtype, remaining);
+                    add_copy_subtype(&mut token.base_card_types, subtype, remaining);
                 }
             }
             ContinuousModification::RemoveSubtype { subtype } => {
@@ -3127,6 +3128,36 @@ fn copy_entry_probe_spec(copy: &CopyTokenSpec, all_creature_types: &[String]) ->
     spec
 }
 
+/// CR 205.3d + CR 707.9b: a subtype needs a corresponding card type.
+/// An explicit type in the same copy exception can follow the subtype in the
+/// modifier list, as in Mishra's "Construct artifact creature" description.
+fn add_copy_subtype(
+    card_types: &mut CardType,
+    subtype: &str,
+    remaining_modifications: &[ContinuousModification],
+) {
+    let has_matching_type = subtype_matches_core_types(subtype, &card_types.core_types)
+        || remaining_modifications
+            .iter()
+            .any(|modification| match modification {
+                ContinuousModification::AddType { core_type } => {
+                    subtype_matches_core_types(subtype, std::slice::from_ref(core_type))
+                }
+                ContinuousModification::SetCardTypes { core_types } => {
+                    subtype_matches_core_types(subtype, core_types)
+                }
+                _ => false,
+            });
+    if has_matching_type
+        && !card_types
+            .subtypes
+            .iter()
+            .any(|existing| existing == subtype)
+    {
+        card_types.subtypes.push(subtype.to_owned());
+    }
+}
+
 /// CR 707.2 + CR 707.9: apply immediate copy exceptions to a liminal token's
 /// copiable values so self as-enters replacements consult the final shape.
 pub(crate) fn apply_immediate_copy_token_modifications_to_object(
@@ -3137,7 +3168,7 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
     // CR 707.2 + CR 707.9: apply immediate "except" copy modifications to the
     // not-yet-committed token's copiable characteristics so self as-enters
     // replacements consult the final copied shape.
-    for modification in modifications {
+    for (index, modification) in modifications.iter().enumerate() {
         match modification {
             ContinuousModification::RemoveSupertype { supertype } => {
                 token.card_types.supertypes.retain(|s| s != supertype);
@@ -3169,12 +3200,9 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 remove_core_type(&mut token.base_card_types, *core_type);
             }
             ContinuousModification::AddSubtype { subtype } => {
-                if !token.card_types.subtypes.iter().any(|s| s == subtype) {
-                    token.card_types.subtypes.push(subtype.clone());
-                }
-                if !token.base_card_types.subtypes.iter().any(|s| s == subtype) {
-                    token.base_card_types.subtypes.push(subtype.clone());
-                }
+                let remaining = &modifications[index + 1..];
+                add_copy_subtype(&mut token.card_types, subtype, remaining);
+                add_copy_subtype(&mut token.base_card_types, subtype, remaining);
             }
             ContinuousModification::RemoveSubtype { subtype } => {
                 token.card_types.subtypes.retain(|s| s != subtype);

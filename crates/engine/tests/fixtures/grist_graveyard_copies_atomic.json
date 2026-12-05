@@ -4,6 +4,40 @@
     "version": "5.3.0+20261123"
   },
   "data": {
+    "Grist, the Hunger Tide": [
+      {
+        "name": "Grist, the Hunger Tide",
+        "layout": "normal",
+        "type": "Legendary Planeswalker — Grist",
+        "types": [
+          "Planeswalker"
+        ],
+        "subtypes": [
+          "Grist"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "manaCost": "{1}{B}{G}",
+        "manaValue": 3.0,
+        "loyalty": "3",
+        "text": "As long as Grist isn't on the battlefield, it's a 1/1 Insect creature in addition to its other types.\n[+1]: Create a 1/1 black and green Insect creature token, then mill a card. If an Insect card was milled this way, put a loyalty counter on Grist and repeat this process.\n[−2]: You may sacrifice a creature. When you do, destroy target creature or planeswalker.\n[−5]: Each opponent loses life equal to the number of creature cards in your graveyard.",
+        "colors": [
+          "B",
+          "G"
+        ],
+        "colorIdentity": [
+          "B",
+          "G"
+        ],
+        "keywords": [
+          "Mill"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "0efb0d7e-dea0-4817-a243-15066e9ef333"
+        }
+      }
+    ],
     "Grist, Voracious Larva // Grist, the Plague Swarm": [
       {
         "name": "Grist, Voracious Larva // Grist, the Plague Swarm",

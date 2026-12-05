@@ -1101,8 +1101,9 @@ fn parse_theyre_pt_and_types(input: &str) -> Option<(&str, Vec<ContinuousModific
 /// CR 707.9b + CR 707.9d: append the color and type modifications declared by a
 /// copy exception's type list. `replace_color` selects `SetColor` (no carve-out
 /// for color) vs per-color `AddColor`; `replace_types` selects whether an exact
-/// creature subtype REPLACES the copied creature types (via `RemoveAllSubtypes`
-/// plus `AddType { Creature }`) or is merely added. Color is applied at layer 5
+/// creature subtype replaces the copied creature types (via `RemoveAllSubtypes`)
+/// or is merely added. The descriptor must name a card type to change it.
+/// Color is applied at layer 5
 /// (CR 613.1e); type/subtype changes at layer 4 (CR 613.1d). A `N/M` token
 /// inside the list (Absorbing Man: "a legendary 4/4 Human Villain creature in
 /// addition to his other types") is a CR 707.9b power/toughness override, not
@@ -1232,18 +1233,9 @@ fn append_color_and_type_modifications(
         mods.push(ContinuousModification::SetCardTypes { core_types });
     }
     if replace_types && has_exact_creature_subtype {
-        // CR 707.9d + CR 205.1a: no "in addition" carve-out means the new
-        // creature subtypes replace the copied creature types. Re-add the
-        // Creature core type so the wipe doesn't strip it, unless the named
-        // card types already set it.
-        if !sets_card_types {
-            type_mods.insert(
-                0,
-                ContinuousModification::AddType {
-                    core_type: CoreType::Creature,
-                },
-            );
-        }
+        // CR 707.9b + CR 707.9d + CR 205.3d: the specified creature subtypes
+        // replace the copied creature subtypes. Subtype replacement preserves
+        // the card types supplied by the source and any explicit type overrides.
         mods.push(ContinuousModification::RemoveAllSubtypes {
             set: SubtypeSet::Creature,
         });
@@ -3180,9 +3172,8 @@ mod tests {
 
     /// CR 707.9b + CR 707.9d: The Scarab God — "except it's a 4/4 black Zombie"
     /// (no "in addition to its other types" suffix). With no carve-out, color
-    /// and creature subtypes REPLACE the copied values: `SetColor` (not
-    /// `AddColor`) and `RemoveAllSubtypes { Creature }` + `AddType { Creature }`
-    /// + `AddSubtype("Zombie")`.
+    /// and creature subtypes replace the copied values via `SetColor`,
+    /// `RemoveAllSubtypes { Creature }`, and `AddSubtype("Zombie")`.
     #[test]
     fn scarab_god_copy_token_except_sets_pt_color_and_zombie() {
         let (_, mods) = parse_except_clause(
@@ -3224,13 +3215,13 @@ mod tests {
             "missing RemoveAllSubtypes(Creature); got {mods:?}"
         );
         assert!(
-            mods.iter().any(|m| matches!(
+            !mods.iter().any(|m| matches!(
                 m,
                 ContinuousModification::AddType {
                     core_type: CoreType::Creature
                 }
             )),
-            "missing AddType(Creature); got {mods:?}"
+            "the Zombie exception preserves copied card types; got {mods:?}"
         );
         assert!(
             mods.iter().any(|m| matches!(
