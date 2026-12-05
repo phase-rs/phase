@@ -1840,11 +1840,12 @@ fn offered_alternative_costs(
 }
 
 /// CR 118.9 + CR 118.9a + CR 601.2b: the alternative costs this cast's
-/// alternative-cost election will offer, in offer order. Empty once the cast
-/// has decided its alternative cost, or when its casting method or permission
-/// already elected one (CR 118.9a). The single authority for that offer: the
-/// reducer's offer arm (`check_additional_cost_or_pay_with_kept_cost`) and the
-/// pre-target obligation checks (`pending_alternative_cost_is_offered`) read it.
+/// alternative-cost election will offer, in offer order. Empty once the cast's
+/// election has left `Undecided` (its offer was made or decided), or when its
+/// casting method or permission already elected one (CR 118.9a). The single
+/// authority for that offer: the reducer's offer arm
+/// (`check_additional_cost_or_pay_with_kept_cost`) and the pre-target obligation
+/// checks (`pending_alternative_cost_is_offered`) read it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn alternative_costs_to_offer(
     state: &GameState,

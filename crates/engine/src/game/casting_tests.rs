@@ -58144,6 +58144,106 @@ fn pending_cast_at_target_selection(
     *pending_cast
 }
 
+/// The real Charred Foyer // Warped Space, read from the committed atomic
+/// MTGJSON fixture.
+fn warped_space_db() -> &'static crate::database::card_db::CardDatabase {
+    static DB: std::sync::OnceLock<crate::database::card_db::CardDatabase> =
+        std::sync::OnceLock::new();
+    DB.get_or_init(|| {
+        crate::database::card_db::CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/charred_foyer_warped_space_9751_atomic.json"),
+        )
+        .expect("parse both printed Room doors")
+    })
+}
+
+/// P0 unlocks Warped Space by casting that door of Charred Foyer // Warped
+/// Space, then announces an Auto cast of Firebolt from exile under a
+/// `PlayFromExile` permission whose `without_paying_mana_cost` is the argument,
+/// with P1's Grizzly Bears to target and no mana left. Returns the runner and
+/// Firebolt's pending cast parked at target selection.
+fn warped_space_free_exile_pending(
+    without_paying_mana_cost: bool,
+) -> (crate::game::scenario::GameRunner, PendingCast) {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let room = scenario.add_real_card(P0, "Charred Foyer", Zone::Hand, warped_space_db());
+    let firebolt = scenario.add_real_card(P0, "Firebolt", Zone::Exile, db);
+    scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    for color in [
+        ManaType::Red,
+        ManaType::Red,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ] {
+        runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
+            color,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+    runner.cast(room).modal_back_face(true).resolve();
+    let host = &runner.state().objects[&room];
+    assert_eq!(host.zone, Zone::Battlefield, "reach: the Room resolved");
+    assert_eq!(host.name, "Warped Space", "reach: the Warped Space door");
+    assert_eq!(
+        host.room_unlocks,
+        Some(crate::game::game_object::RoomUnlockState {
+            left_unlocked: false,
+            right_unlocked: true,
+        }),
+        "reach: only the Warped Space door is unlocked"
+    );
+    assert!(
+        runner.state().players[0].mana_pool.is_empty(),
+        "reach: the door cast spent the whole pool"
+    );
+
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&firebolt)
+        .expect("Firebolt is in exile")
+        .casting_permissions
+        .push(CastingPermission::PlayFromExile {
+            provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+            duration: Duration::UntilEndOfTurn,
+            granted_to: P0,
+            mode: crate::types::ability::CardPlayMode::Play,
+            frequency: CastFrequency::Unlimited,
+            source_id: None,
+            invalidation: None,
+            exiled_by_ability_controller: None,
+            mana_spend_permission: None,
+            card_filter: None,
+            single_use_group: None,
+            single_use: false,
+            cast_cost_modifier: None,
+            alt_ability_cost: None,
+            without_paying_mana_cost,
+            land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+        });
+    let pending = pending_cast_at_target_selection(&mut runner, firebolt);
+    assert_eq!(
+        pending.casting_variant,
+        CastingVariant::Normal,
+        "reach: the exile cast is a Normal cast"
+    );
+    assert_eq!(
+        pending.casting_permission_index,
+        Some(CastingPermissionIndex(0)),
+        "reach: the cast elected the exile permission"
+    );
+    (runner, pending)
+}
+
 /// CR 118.9 + CR 601.2b: As Foretold's {0} is offered only after targets, and
 /// it replaces the whole mana obligation, so a pending Firebolt ("Firebolt
 /// deals 2 damage to any target.\nFlashback {4}{R}") cast from hand with no
@@ -58185,29 +58285,26 @@ fn offered_alternative_cost_keeps_the_pre_target_obligation_unsettled() {
     );
 }
 
-/// CR 118.9a: only one alternative cost can be applied to a spell. Firebolt
-/// cast from the graveyard for its Flashback {4}{R} has already elected an
-/// alternative cost, so As Foretold's {0} is never offered and the obligation
-/// stays settled before targets.
+/// CR 118.9a: only one alternative cost can be applied to a spell. Warped
+/// Space: "Once each turn, you may pay {0} rather than pay the mana cost for a
+/// spell you cast from exile." Firebolt ("Firebolt deals 2 damage to any
+/// target.\nFlashback {4}{R} (You may cast this card from your graveyard for
+/// its flashback cost. Then exile it.)") is cast from exile. CR 118.9: casting
+/// it without paying its mana cost is itself an alternative cost (Mizzix's
+/// Mastery ruling: "If you cast a spell "without paying its mana cost," you
+/// can't pay any alternative costs."), so under a free exile permission Warped
+/// Space's {0} is never offered and the obligation stays settled before
+/// targets. Control: under a permission that charges the mana cost, the same
+/// grant reaches this exile cast and its offer keeps the obligation unsettled.
 #[test]
 fn elected_alternative_cost_suppresses_the_alternative_cost_axis() {
-    let db = crate::test_support::shared_card_db();
-    let (mut scenario, _) = as_foretold_scenario();
-    let firebolt = scenario.add_real_card(P0, "Firebolt", Zone::Graveyard, db);
-    scenario.with_mana_pool(
-        P0,
-        (0..5)
-            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
-            .collect(),
-    );
-    let mut runner = scenario.build();
-    let pending = pending_cast_at_target_selection(&mut runner, firebolt);
-    assert_eq!(
-        pending.casting_variant,
-        CastingVariant::Flashback,
-        "reach: the graveyard cast is a Flashback cast"
+    let (control_runner, control) = warped_space_free_exile_pending(false);
+    assert!(
+        !pending_mana_obligation_is_stable_before_targets(control_runner.state(), P0, &control),
+        "control: Warped Space's grant is offered to the paid exile cast"
     );
 
+    let (runner, pending) = warped_space_free_exile_pending(true);
     assert!(pending_mana_obligation_is_stable_before_targets(
         runner.state(),
         P0,
