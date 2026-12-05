@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { PriorityPassingMode } from "../../adapter/types.ts";
+import { PRIORITY_MODE_ICONS } from "./priorityModeIcons.tsx";
 import {
   PRIORITY_PASSING_MODES,
   usePreferencesStore,
@@ -92,17 +93,24 @@ export function PriorityControl({ className }: { className?: string } = {}) {
         onKeyDown={keepActivationKeys}
         className="grid min-w-0 flex-1 grid-cols-2 gap-0.5 @min-[14rem]:grid-cols-4 rounded-[10px] border border-white/10 bg-black/30 p-[3px]"
       >
-        {PRIORITY_PASSING_MODES.map((option, index) => (
+        {PRIORITY_PASSING_MODES.map((option, index) => {
+          const Icon = PRIORITY_MODE_ICONS[option];
+          const label = t(`priorityControl.${option}`);
+          return (
           <button
             key={option}
             type="button"
             aria-pressed={option === mode}
+            aria-label={label}
+            title={label}
             onClick={() => setMode(option)}
             className={`min-h-8 min-w-0 rounded-[7px] px-0.5 py-1 text-[10px] font-semibold leading-tight break-words transition-colors duration-150 lg:text-[11px] ${segmentHitArea(index)} ${segmentClass(option, option === mode)}`}
           >
-            {t(`priorityControl.${option}`)}
+            <span className="@max-[8.25rem]:hidden">{label}</span>
+            <Icon className="mx-auto hidden h-4 w-4 @max-[8.25rem]:block" />
           </button>
-        ))}
+          );
+        })}
       </div>
       <p id={descriptionId} aria-live="polite" className="sr-only">
         {t(`priorityControl.description.${mode}`)}

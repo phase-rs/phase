@@ -48,6 +48,25 @@ describe("PriorityControl", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("gives every segment a glyph for narrow widths without losing its name, state or tooltip", () => {
+    render(<PriorityControl />);
+
+    const labels = ["Full control", "Normal", "Fewer stops", "Auto-pass"];
+    segments().forEach((segment, index) => {
+      // The icon form is the same button: same accessible name, tooltip and pressed state.
+      expect(segment.getAttribute("aria-label")).toBe(labels[index]);
+      expect(segment.getAttribute("title")).toBe(labels[index]);
+      expect(segment.getAttribute("aria-pressed")).not.toBeNull();
+      const glyph = segment.querySelector("svg");
+      expect(glyph?.getAttribute("aria-hidden")).toBe("true");
+      // The container query on the control's own width swaps label for glyph,
+      // below the same 8.25rem for both (the real-browser sweep sets the value).
+      expect(segment.querySelector("span")?.className).toContain("@max-[8.25rem]:hidden");
+      expect(glyph?.getAttribute("class")).toContain("@max-[8.25rem]:block");
+    });
+    expect(new Set(segments().map((segment) => segment.querySelector("svg")?.innerHTML)).size).toBe(4);
+  });
+
   it.each(PRIORITY_PASSING_MODES)("selecting %s stores it and explains it", (mode) => {
     render(<PriorityControl />);
     // Start from a different mode so the click is a real change.
