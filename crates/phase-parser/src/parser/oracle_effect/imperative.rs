@@ -10996,6 +10996,39 @@ fn abbreviated_bottom_placement_tail(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+/// CR 115.10a: a destination-first put affects the entire matching graveyard
+/// population without targeting those cards.
+fn parse_destination_first_mass_put(
+    text: &str,
+    lower: &str,
+    ctx: &mut ParseContext,
+) -> Option<TargetedImperativeAst> {
+    let (destination, descriptor) = nom_on_lower(text, lower, |input| {
+        preceded(
+            tag("put "),
+            super::lower::parse_leading_mass_battlefield_destination,
+        )
+        .parse(input)
+    })?;
+    if destination.face_down || destination.transformed || destination.enters_attacking {
+        return None;
+    }
+    let target = crate::parser::oracle_target::parse_mass_graveyard_population(descriptor, ctx)?;
+    let enters_under = bind_control_clause(
+        destination.control,
+        name_entry_control_antecedent(Some(&target), ctx),
+    );
+    Some(TargetedImperativeAst::ReturnAllToZone {
+        target,
+        origin: Some(Zone::Graveyard),
+        destination: destination.zone,
+        enters_under,
+        enter_tapped: destination.enter_tapped,
+        enter_with_counters: destination.enter_with_counters,
+        linked_exile_return: None,
+    })
+}
+
 pub(super) fn parse_put_ast(
     text: &str,
     lower: &str,
@@ -16913,6 +16946,11 @@ pub(super) fn parse_imperative_family_ast(
             .map(ImperativeFamilyAst::GainKeyword)
             .or_else(|| {
                 parse_zone_counter_family_ast(text, lower, ctx)
+                    .or_else(|| {
+                        parse_destination_first_mass_put(text, lower, ctx).map(|ast| {
+                            ImperativeFamilyAst::Structured(ImperativeAst::Targeted(ast))
+                        })
+                    })
                     .or_else(|| parse_put_ast(text, lower, ctx).map(ImperativeFamilyAst::Put))
             });
     }
@@ -25439,6 +25477,109 @@ mod tests {
             matches!(lower_targeted_action_ast(ast), Effect::GainControl { .. }),
             "targeted gain control must stay GainControl"
         );
+    }
+
+    /// Thrilling Encore ("in all graveyards") and Supper for Spiders ("in your
+    /// opponents' graveyards") without their printed "that were put there from the
+    /// battlefield this turn", so that the test covers the population alone.
+    #[test]
+    fn destination_first_mass_put_uses_the_graveyard_population() {
+        use crate::types::ability::AbilityKind;
+
+        for (scope, opponent_owned) in [
+            ("in all graveyards", false),
+            ("in your opponents’ graveyards", true),
+        ] {
+            let text =
+                format!("Put onto the battlefield under your control all creature cards {scope}.");
+            let ability = super::super::parse_effect_chain(&text, AbilityKind::Spell);
+            let Effect::ChangeZoneAll {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Battlefield,
+                target: TargetFilter::Typed(target),
+                enters_under: Some(ControllerRef::You),
+                ..
+            } = ability.effect.as_ref()
+            else {
+                panic!("unexpected mass put: {ability:?}");
+            };
+            assert_eq!(target.type_filters, [TypeFilter::Creature]);
+            assert_eq!(
+                target.properties.contains(&FilterProp::Owned {
+                    controller: ControllerRef::Opponent,
+                }),
+                opponent_owned
+            );
+        }
+    }
+
+    #[test]
+    fn destination_first_mass_put_requires_an_explicit_provenance_time() {
+        use crate::types::ability::AbilityKind;
+
+        let clause = "Put onto the battlefield under your control all creature cards in all graveyards that were put there from the battlefield";
+        let rejected = super::super::parse_effect_chain(&format!("{clause}."), AbilityKind::Spell);
+        assert!(
+            matches!(rejected.effect.as_ref(), Effect::Unimplemented { .. }),
+            "{rejected:?}"
+        );
+        let accepted =
+            super::super::parse_effect_chain(&format!("{clause} this turn."), AbilityKind::Spell);
+        assert!(
+            matches!(accepted.effect.as_ref(), Effect::ChangeZoneAll { target: TargetFilter::Typed(target), .. }
+            if target.properties.contains(&FilterProp::ZoneChangedThisTurn {
+                from: Some(Zone::Battlefield),
+                to: Some(Zone::Graveyard),
+            })),
+            "{accepted:?}"
+        );
+    }
+
+    #[test]
+    fn graveyard_provenance_keeps_this_turn_inside_the_filter() {
+        use crate::types::ability::AbilityKind;
+
+        for (text, from, opponent_owned) in [
+            (
+                "Put onto the battlefield under your control all creature cards in your opponents' graveyards that were put there from the battlefield this turn.",
+                Some(Zone::Battlefield),
+                true,
+            ),
+            (
+                "Put onto the battlefield under your control all creature cards in all graveyards that were put there from the battlefield this turn.",
+                Some(Zone::Battlefield),
+                false,
+            ),
+            (
+                "Put onto the battlefield under your control all creature cards in all graveyards that were put there from anywhere this turn.",
+                None,
+                false,
+            ),
+            (
+                "Return to the battlefield all permanent cards in your graveyard that were put there from the battlefield this turn.",
+                Some(Zone::Battlefield),
+                false,
+            ),
+        ] {
+            let ability = super::super::parse_effect_chain(text, AbilityKind::Spell);
+            let Effect::ChangeZoneAll { target: TargetFilter::Typed(target), .. } =
+                ability.effect.as_ref()
+            else {
+                panic!("unexpected move: {ability:?}");
+            };
+            assert_eq!(
+                target.properties.contains(&FilterProp::Owned {
+                    controller: ControllerRef::Opponent,
+                }),
+                opponent_owned,
+                "{text}"
+            );
+            assert_eq!(ability.duration, None, "{text}");
+            assert!(target.properties.contains(&FilterProp::ZoneChangedThisTurn {
+                from,
+                to: Some(Zone::Graveyard),
+            }), "{text}: {target:?}");
+        }
     }
 
     #[test]
