@@ -2170,29 +2170,30 @@ mod test_all_creature_types_grant {
     /// `AddType Creature` it needs (CR 205.3d), and Changeling never appears.
     #[test]
     fn every_animation_list_position_lowers_the_type_grant() {
-        for (text, keyword) in [
+        // Printed grant-list shapes (verbatim from Oracle text):
+        // - Mutavault: "with all creature types" (sole member)
+        // - Faceless Haven / Soulstone Sanctuary: "with vigilance and all creature types" (last member after keyword)
+        // - Wings of Velis Vel: "has base power and toughness 4/4, gains all creature types, and gains flying" (interior member)
+        for (text, keyword, source) in [
             // Mutavault: the sole member.
-            ("a 2/2 creature with all creature types", None),
+            ("a 2/2 creature with all creature types", None, "Mutavault"),
             // Faceless Haven / Soulstone Sanctuary: the last member after a keyword.
             (
                 "a 4/3 creature with vigilance and all creature types",
                 Some(Keyword::Vigilance),
+                "Faceless Haven / Soulstone Sanctuary",
             ),
-            // The first member before a keyword.
+            // Wings of Velis Vel: interior member before trailing keyword.
             (
-                "a 3/3 creature with all creature types and flying",
+                "a creature with base power and toughness 4/4 and has all creature types and flying",
                 Some(Keyword::Flying),
-            ),
-            // The trailing list after a base power and toughness clause.
-            (
-                "a creature with base power and toughness 4/4 and has all creature types",
-                None,
+                "Wings of Velis Vel",
             ),
         ] {
             let spec = spec(text);
             assert!(
                 spec.grants.contains(&AnimationGrant::AllCreatureTypes),
-                "{text}: {:?}",
+                "{source} ({text}): {:?}",
                 spec.grants
             );
             let mods = animation_modifications(&spec);
@@ -2203,35 +2204,38 @@ mod test_all_creature_types_grant {
                         core_type: CoreType::Creature,
                     }
                 })
-                .unwrap_or_else(|| panic!("{text}: no AddType Creature in {mods:?}"));
+                .unwrap_or_else(|| panic!("{source} ({text}): no AddType Creature in {mods:?}"));
             let grant = mods
                 .iter()
                 .position(|m| *m == ContinuousModification::AddAllCreatureTypes)
-                .unwrap_or_else(|| panic!("{text}: no type grant in {mods:?}"));
-            assert!(creature < grant, "{text}: {mods:?}");
+                .unwrap_or_else(|| panic!("{source} ({text}): no type grant in {mods:?}"));
+            assert!(creature < grant, "{source} ({text}): {mods:?}");
             assert!(
                 !mods.contains(&ContinuousModification::AddKeyword {
                     keyword: Keyword::Changeling
                 }),
-                "{text}: {mods:?}"
+                "{source} ({text}): {mods:?}"
             );
             if let Some(keyword) = keyword {
                 assert!(
                     mods.contains(&ContinuousModification::AddKeyword { keyword }),
-                    "{text}: {mods:?}"
+                    "{source} ({text}): {mods:?}"
                 );
             }
         }
     }
 
     /// The "and it gains …" conjunct tail classifies with the same helper.
+    /// Printed form: Wings of Velis Vel's trailing "and gains flying" after the
+    /// interior "gains all creature types" (the conjunct tail here is the part
+    /// after the animation body: "and gains flying and all creature types").
     #[test]
     fn conjunct_tail_classifies_the_type_grant() {
         assert_eq!(
-            parse_animation_conjunct_keywords("vigilance and all creature types"),
+            parse_animation_conjunct_keywords("flying and all creature types"),
             Some(vec![
                 ContinuousModification::AddKeyword {
-                    keyword: Keyword::Vigilance
+                    keyword: Keyword::Flying
                 },
                 ContinuousModification::AddAllCreatureTypes,
             ])

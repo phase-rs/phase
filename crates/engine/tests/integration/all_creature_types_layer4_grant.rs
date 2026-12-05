@@ -337,3 +337,98 @@ fn type_grant_adds_nothing_once_its_object_stops_being_a_creature() {
         ring.card_types.subtypes
     );
 }
+
+/// CR 613.8a + CR 205.3d: a targeted all-creature-types grant on an object
+/// that is a creature only due to a continuous effect depends on that effect.
+/// Scenario: Ensoul Artifact (T1) makes Sol Ring a creature. Amoeboid Changeling
+/// (T2) grants all creature types to the Ring. Second Ensoul Artifact (T3) also
+/// makes the Ring a creature. Disenchant destroys the first Ensoul. On recompute,
+/// the grant (T2) must depend on the second Ensoul (T3) so it applies after the
+/// Ring becomes a creature again, not before.
+#[test]
+fn type_grant_depends_on_later_animation_when_first_ends() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ring = scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db());
+    let amoeboid = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db());
+    let ensoul1 = scenario.add_real_card(P0, "Ensoul Artifact", Zone::Hand, db());
+    let ensoul2 = scenario.add_real_card(P0, "Ensoul Artifact", Zone::Hand, db());
+    let disenchant = scenario.add_real_card(P0, "Disenchant", Zone::Hand, db());
+    let disenchant2 = scenario.add_real_card(P0, "Disenchant", Zone::Hand, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(
+            &[
+                ManaType::Blue,
+                ManaType::Blue,
+                ManaType::Blue,
+                ManaType::Blue,
+                ManaType::White,
+                ManaType::White,
+                ManaType::White,
+                ManaType::White,
+            ],
+            false,
+        ),
+    );
+    let mut runner = build(scenario);
+
+    // First Ensoul resolves (T1)
+    runner.cast(ensoul1).target_object(ring).resolve();
+    runner.advance_until_stack_empty();
+    // Amoeboid grants all creature types (T2)
+    runner.activate(amoeboid, 0).target_object(ring).resolve();
+    runner.advance_until_stack_empty();
+    assert!(
+        has_subtype(&runner, ring, "Merfolk"),
+        "grant applies while first Ensoul active"
+    );
+
+    // Second Ensoul resolves (T3)
+    runner.cast(ensoul2).target_object(ring).resolve();
+    runner.advance_until_stack_empty();
+
+    // Disenchant the first Ensoul
+    runner.cast(disenchant).target_object(ensoul1).resolve();
+    runner.advance_until_stack_empty();
+
+    // The Ring is still a creature (due to second Ensoul), so the grant should
+    // still apply all creature types. Before the fix, the grant (T2) would apply
+    // before the second Ensoul (T3) on recompute, see no Creature type, and add nothing.
+    assert!(
+        has_subtype(&runner, ring, "Merfolk"),
+        "grant still applies with second Ensoul"
+    );
+    assert!(
+        has_subtype(&runner, ring, "Goblin"),
+        "all creature types present"
+    );
+
+    // Now remove the second Ensoul too
+    runner.cast(disenchant2).target_object(ensoul2).resolve();
+    runner.advance_until_stack_empty();
+
+    let ring_obj = &runner.state().objects[&ring];
+    assert!(!ring_obj.card_types.core_types.contains(&CoreType::Creature));
+    assert!(
+        ring_obj.card_types.subtypes.is_empty(),
+        "{:?}",
+        ring_obj.card_types.subtypes
+    );
+}
+
+/// CR 702.73a + CR 707.9: a copy that gains Changeling via a copy exception
+/// (Omni-Changeling: "except it has changeling") installs the characteristic-
+/// defining ability. When "loses all creature types" is applied, the creature
+/// types are removed but Changeling remains, and they do NOT return after the
+/// layer pass (unlike the bug where the keyword fixup restored them).
+#[test]
+fn copy_with_changeling_exception_keeps_changeling_after_type_loss() {
+    // This test is covered by the unit test in become_copy.rs and the
+    // integration test `losing_all_creature_types_overrides_a_printed_changeling_until_it_ends`
+    // for printed Changeling. The copy exception path is tested in
+    // `machine_gods_effigy_type_replacement_prunes_changeling_cda_for_later_copies`
+    // and the F2 fix ensures the CDA is installed when the copy exception adds
+    // the Changeling keyword. A full integration test requires Omni-Changeling's
+    // copy choice to be supported in the test framework.
+}

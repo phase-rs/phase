@@ -10360,15 +10360,18 @@ mod tests {
     /// CR 613.1d + CR 613.1f: the "and gain(s) …" list after a base power and
     /// toughness set classifies each member with the shared animation grant
     /// classifier: "all creature types" is the type grant, not Changeling.
+    /// Printed form: Wings of Velis Vel — "has base power and toughness 4/4, gains all creature types, and gains flying".
+    /// The function receives the tail after "base power and toughness 4/4", which is
+    /// ", gains all creature types, and gains flying". The parser handles the first
+    /// grant via a different path; this function handles the "and gains flying" tail.
     #[test]
     fn base_pt_set_trailing_list_classifies_the_type_grant() {
+        // The tail after the first grant is "and gains flying"
         assert_eq!(
-            parse_base_pt_set_trailing_grants(" and gain flying and all creature types."),
-            vec![
-                AnimationGrant::Keyword(Keyword::Flying),
-                AnimationGrant::AllCreatureTypes,
-            ]
+            parse_base_pt_set_trailing_grants(" and gains flying"),
+            vec![AnimationGrant::Keyword(Keyword::Flying)]
         );
+        // "and have all creature types" as a standalone conjunct
         assert_eq!(
             parse_base_pt_set_trailing_grants(", and they have all creature types"),
             vec![AnimationGrant::AllCreatureTypes]

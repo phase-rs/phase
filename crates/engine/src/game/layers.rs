@@ -11574,6 +11574,33 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, _state: &G
         return true;
     }
 
+    // CR 613.8a + CR 205.3d: an AddAllCreatureTypes grant only applies to objects
+    // that own the creature subtype set (Creature, Kindred, Tribal). If b adds such
+    // a type, it changes what the grant does to its bound recipient, so the grant
+    // depends on b. This handles targeted grants (SpecificObject filter) where the
+    // filter itself doesn't reference a type but the modification requires one.
+    if matches!(a.modification, ContinuousModification::AddAllCreatureTypes) {
+        let b_adds_creature_owning_type = match &b.modification {
+            ContinuousModification::AddType { core_type } => {
+                matches!(
+                    core_type,
+                    CoreType::Creature | CoreType::Kindred | CoreType::Tribal
+                )
+            }
+            ContinuousModification::SetCardTypes { core_types } => core_types.iter().any(|ct| {
+                matches!(
+                    ct,
+                    CoreType::Creature | CoreType::Kindred | CoreType::Tribal
+                )
+            }),
+            ContinuousModification::AddAllCreatureTypes => true, // implies creature types exist
+            _ => false,
+        };
+        if b_adds_creature_owning_type {
+            return true;
+        }
+    }
+
     // CR 613.8a + CR 205.3m: a grant of every creature type changes only
     // creature subtypes, so it changes what another effect applies to only when
     // that effect's filter tests a subtype. "Enchanted artifact is a creature"

@@ -1,3 +1,4 @@
+use crate::database::synthesis::changeling_cda_definition;
 use crate::game::effects::token_copy::{copies_own_source, copy_source, CopySourceReferent};
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::DisplayIdentity;
@@ -14,6 +15,7 @@ use crate::types::game_state::{
     GameState, PendingCounterAddition, PendingEffectResolved, TransientContinuousEffectBindings,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::CounterCause;
 
@@ -658,6 +660,19 @@ impl FoldableCopyException<'_> {
                     |keyword| keyword,
                     crate::game::keywords::RedundantGrant::KeepEarlier,
                 );
+                // CR 702.73a: Changeling is a characteristic-defining ability. When a
+                // copy exception adds the Changeling keyword (e.g., Omni-Changeling's
+                // "except it has changeling"), it must also install the CDA so that
+                // "loses all creature types" effects don't cause the fixup to restore
+                // creature types (layers.rs::apply_changeling_keyword_fixup checks for
+                // the CDA presence).
+                if matches!(keyword, Keyword::Changeling) {
+                    let cda = changeling_cda_definition();
+                    let statics = std::sync::Arc::make_mut(&mut values.static_definitions);
+                    if !statics.contains(&cda) {
+                        statics.push(cda);
+                    }
+                }
             }
             Self::GrantAbility { definition } => {
                 let abilities = std::sync::Arc::make_mut(&mut values.abilities);
