@@ -4657,10 +4657,12 @@ fn target_intent(effect_kind: EffectKind, detail: TargetEffectDetail) -> Interac
         // dynamic magnitude (X / count-based) and a genuinely opposing
         // modification ("+2/-2").
         EffectKind::Pump | EffectKind::PumpAll => match detail {
-            TargetEffectDetail::Modification(PtDirection::Increase) => InteractionIntentCode::Buff,
-            TargetEffectDetail::Modification(PtDirection::Decrease) => {
-                InteractionIntentCode::Debuff
-            }
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Increase,
+            } => InteractionIntentCode::Buff,
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Decrease,
+            } => InteractionIntentCode::Debuff,
             TargetEffectDetail::None | TargetEffectDetail::Destination(_) => {
                 InteractionIntentCode::Modify
             }
