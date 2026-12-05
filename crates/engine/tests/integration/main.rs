@@ -155,6 +155,7 @@ mod goaded_creature_under_pacifism_visible;
 mod gorbag_assault_suit_when_you_do;
 mod graveyard_permission_announcement;
 mod grim_repriser_restriction;
+mod grist_graveyard_copies;
 mod grub_storied_matriarch_769;
 mod hellkite_tyrant_steal_artifacts_2906;
 mod heroic_sacrifice_redirect;
