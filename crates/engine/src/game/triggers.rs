@@ -2309,9 +2309,11 @@ fn matching_damage_received_whole_event_events(
         .collect()
 }
 
-/// CR 603.2c + CR 120.4b: firing granularity is once per simultaneous batch for
-/// "one or more" subject batching, recipient-led damage groups, whole-event
-/// damage thresholds, and the "the last [type] counter is removed" class.
+/// CR 603.2c + CR 120.4b: these classes are collected from the simultaneous
+/// batch in one pass, and that pass yields one firing per occurrence it finds:
+/// "one or more" subject batching, recipient-led damage groups (one occurrence
+/// per recipient for each combat damage step), whole-event damage thresholds,
+/// and the "the last [type] counter is removed" class.
 ///
 /// Quantified occurrences may carry a subject count. Whole-event damage
 /// thresholds need batch deduplication to sum simultaneous damage, and
