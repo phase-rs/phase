@@ -14,13 +14,14 @@ export interface PeerSession {
   /**
    * Queue a message for the wire. Resolves `true` after the encoded bytes have
    * been handed to the underlying RTCDataChannel, or `false` if the queue entry
-   * cannot be written because the channel closed, encoding failed, or the write
-   * threw. The encode is async (CompressionStream), so production callers
+   * cannot be written because the entry was aborted, the channel closed,
+   * encoding failed, or the write threw. The encode is async (CompressionStream), so production callers
    * awaiting this promise get a real "bytes are out" outcome — useful for
    * reconnect handshakes that must not promote a dead channel. Callers that
    * don't care about timing can ignore the promise.
    */
-  send(msg: P2PMessage): Promise<boolean>;
+  send(msg: P2PMessage, signal?: AbortSignal): Promise<boolean>;
+  bufferedBytes(): number;
   onMessage(handler: (msg: P2PMessage) => void | Promise<void>): () => void;
   onDisconnect(handler: (reason: string) => void): () => void;
   close(reason?: string): void;
@@ -176,8 +177,8 @@ export function createPeerSession(
   // means `conn.send` accepted the encoded bytes; `false` means this entry
   // could not reach the channel. Channel-level send failures still trigger
   // `handleDisconnect` from inside the queue.
-  const trySend = (msg: P2PMessage): Promise<boolean> => {
-    if (closed || transportEnding || !conn.open) return Promise.resolve(false);
+  const trySend = (msg: P2PMessage, signal?: AbortSignal): Promise<boolean> => {
+    if (signal?.aborted || closed || transportEnding || !conn.open) return Promise.resolve(false);
     pendingSends += 1;
     sampleTransport();
     const entry = sendQueue.then(async () => {
@@ -186,7 +187,7 @@ export function createPeerSession(
       // outer guard above), but already-queued entries — including the
       // `disconnect` farewell `close()` itself enqueues — still need to
       // flush before the channel is disposed.
-      if (!conn.open) return false;
+      if (signal?.aborted || !conn.open) return false;
       let bytes: Uint8Array;
       try {
         bytes = await encodeWireMessage(msg);
@@ -196,6 +197,7 @@ export function createPeerSession(
         console.error("[PeerSession] encode failed:", err, msg);
         return false;
       }
+      if (signal?.aborted) return false;
       if (msg.type !== "ping" && msg.type !== "pong") {
         console.log(
           `[PeerSession] sending "${msg.type}" (${(bytes.length / 1024).toFixed(1)} KB wire)`,
@@ -440,8 +442,9 @@ export function createPeerSession(
   startKeepAlive();
 
   return {
-    send(msg) {
-      return trySend(msg);
+    bufferedBytes: () => dataChannel?.bufferedAmount ?? 0,
+    send(msg, signal) {
+      return trySend(msg, signal);
     },
     onMessage(handler) {
       messageHandlers.add(handler);

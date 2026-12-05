@@ -257,6 +257,8 @@ export function PreferencesModal({
   const setDefaultSleeve = usePreferencesStore((s) => s.setDefaultSleeve);
   const showOpponentsSleeves = usePreferencesStore((s) => s.showOpponentsSleeves);
   const setShowOpponentsSleeves = usePreferencesStore((s) => s.setShowOpponentsSleeves);
+  const receiveSharedSleeves = usePreferencesStore((s) => s.receiveSharedSleeves);
+  const setReceiveSharedSleeves = usePreferencesStore((s) => s.setReceiveSharedSleeves);
   const foilEffectsHintId = useId();
   const showFoilEffects = usePreferencesStore((s) => s.showFoilEffects);
   const setShowFoilEffects = usePreferencesStore((s) => s.setShowFoilEffects);
@@ -763,6 +765,15 @@ export function PreferencesModal({
                         className="accent-cyan-500"
                       />
                       {t("sleeves.showOpponents", { ns: "common" })}
+                    </label>
+                    <label className="flex min-h-11 items-center gap-2 text-sm text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={receiveSharedSleeves}
+                        onChange={(event) => setReceiveSharedSleeves(event.target.checked)}
+                        className="accent-cyan-500"
+                      />
+                      {t("sleeves.receiveShared", { ns: "common" })}
                     </label>
                   </SettingGroup>
 

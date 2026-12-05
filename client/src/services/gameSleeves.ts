@@ -2,6 +2,8 @@ import { create } from "zustand";
 
 import type { PlayerId } from "../adapter/types";
 import { CUSTOM_SLEEVES_CHANGED_EVENT, resolveCustomSleeve } from "./customSleeves";
+import { usePreferencesStore } from "../stores/preferencesStore";
+import { createSharedSleeveDecoder, projectSleeveImage, type SleeveImageWire } from "./sharedSleeveImage";
 import { isCustomSleeve } from "./sleeves";
 
 const BINDINGS_KEY = "phase-local-game-sleeves";
@@ -14,16 +16,141 @@ type StoredBinding = GameSleeveBindings | string[];
 type GameSleeveImages = {
   gameId: string | null;
   urls: GameSleeveUrls;
+  shared: GameSleeveUrls;
   legacyViewerUrl?: string;
 };
 
-export const useGameSleeveImage = create<GameSleeveImages>(() => ({ gameId: null, urls: {} }));
+export type GameSleeveImage = { url: string; source: "local" | "shared" };
 
-export function gameSleeveUrlForSeat(
+export const useGameSleeveImage = create<GameSleeveImages>(() => ({ gameId: null, urls: {}, shared: {} }));
+
+export function gameSleeveImageForSeat(
   images: GameSleeveImages, gameId: string | null, seat: PlayerId | undefined, viewer: PlayerId | null,
-): string | undefined {
+): GameSleeveImage | undefined {
   if (viewer === null || seat === undefined || images.gameId !== gameId) return;
-  return images.urls[seat] ?? (seat === viewer ? images.legacyViewerUrl : undefined);
+  const local = images.urls[seat] ?? (seat === viewer ? images.legacyViewerUrl : undefined);
+  if (local) return { url: local, source: "local" };
+  const shared = images.shared[seat];
+  if (seat !== viewer && shared) return { url: shared, source: "shared" };
+}
+
+/** Owner consent is shared by the host and guest adapters. */
+export const gameSleeveSharing = {
+  sharing: () => usePreferencesStore.getState().shareOwnSleeves,
+  onSharingChange(listener: (sharing: boolean) => void): () => void {
+    return usePreferencesStore.subscribe((current, previous) => {
+      if (current.shareOwnSleeves !== previous.shareOwnSleeves) listener(current.shareOwnSleeves);
+    });
+  },
+};
+
+let gameGeneration = 0;
+
+/** Owns the asynchronous display work and URLs for one adapter. */
+export function createGameSleeveReceiver() {
+  const decoder = createSharedSleeveDecoder();
+  const revisions = new Map<PlayerId, number>();
+  const published = new Map<PlayerId, string>();
+  let sessionGen = 0;
+
+  function remove(seat: PlayerId) {
+    const url = published.get(seat);
+    published.delete(seat);
+    if (url === undefined || useGameSleeveImage.getState().shared[seat] !== url) return;
+    useGameSleeveImage.setState(({ shared }) => {
+      const next = { ...shared };
+      delete next[seat];
+      return { shared: next };
+    });
+    URL.revokeObjectURL(url);
+  }
+
+  function update(gameId: string, seat: PlayerId, image: SleeveImageWire | null) {
+    const generation = sessionGen;
+    const game = gameGeneration;
+    const revision = (revisions.get(seat) ?? 0) + 1;
+    revisions.set(seat, revision);
+    decoder.drop(seat);
+    if (!image) {
+      remove(seat);
+      return;
+    }
+    if (!usePreferencesStore.getState().receiveSharedSleeves || useGameSleeveImage.getState().gameId !== gameId) return;
+    void decoder.decode(seat, projectSleeveImage(image)).then((blob) => {
+      if (generation !== sessionGen || revision !== revisions.get(seat) || game !== gameGeneration
+        || !usePreferencesStore.getState().receiveSharedSleeves || useGameSleeveImage.getState().gameId !== gameId) return;
+      if (!blob) {
+        remove(seat);
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const { shared } = useGameSleeveImage.getState();
+      const previous = shared[seat];
+      published.set(seat, url);
+      useGameSleeveImage.setState({ shared: { ...shared, [seat]: url } });
+      if (previous) URL.revokeObjectURL(previous);
+    }).catch(() => {});
+  }
+
+  return {
+    update,
+    /** The viewer's opt-in, read here so adapters stay free of store imports. */
+    receiving: () => usePreferencesStore.getState().receiveSharedSleeves,
+    onReceivingChange(listener: (receiving: boolean) => void): () => void {
+      return usePreferencesStore.subscribe((current, previous) => {
+        if (current.receiveSharedSleeves !== previous.receiveSharedSleeves) listener(current.receiveSharedSleeves);
+      });
+    },
+    replace(gameId: string, images: readonly { seat: PlayerId; image: SleeveImageWire }[]) {
+      const present = new Set(images.map(({ seat }) => seat));
+      for (const seat of revisions.keys()) {
+        if (!present.has(seat)) update(gameId, seat, null);
+      }
+      for (const { seat, image } of images) update(gameId, seat, image);
+    },
+    clear() {
+      sessionGen++;
+      decoder.clear();
+      revisions.clear();
+      for (const seat of published.keys()) remove(seat);
+    },
+  };
+}
+
+/** Host display can replay received relay entries when the host opts in. */
+export function createHostedSleeveDisplay(gameId: string) {
+  const receiver = createGameSleeveReceiver();
+  const images = new Map<PlayerId, SleeveImageWire>();
+  let stopPreferenceWatch: (() => void) | undefined;
+  let stopGameWatch: (() => void) | undefined;
+  const replay = () => {
+    for (const [seat, wire] of images) receiver.update(gameId, seat, wire);
+  };
+  return {
+    onSharedSleeveImage(seat: PlayerId, image: SleeveImageWire | null) {
+      stopPreferenceWatch ??= usePreferencesStore.subscribe((current, previous) => {
+        if (current.receiveSharedSleeves === previous.receiveSharedSleeves) return;
+        if (!current.receiveSharedSleeves) receiver.clear();
+        else replay();
+      });
+      stopGameWatch ??= useGameSleeveImage.subscribe((current, previous) => {
+        if (current.gameId === previous.gameId) return;
+        if (current.gameId === gameId) replay();
+        else receiver.clear();
+      });
+      if (image) images.set(seat, projectSleeveImage(image));
+      else images.delete(seat);
+      receiver.update(gameId, seat, image);
+    },
+    clearSharedSleeveDisplay() {
+      stopPreferenceWatch?.();
+      stopGameWatch?.();
+      stopPreferenceWatch = undefined;
+      stopGameWatch = undefined;
+      images.clear();
+      receiver.clear();
+    },
+  };
 }
 
 let activeRequest: object | undefined;
@@ -78,8 +205,26 @@ export function activateGameSleeve(gameId: string, selection?: GameSleeveBinding
     if (url) URL.revokeObjectURL(url);
   }
   activeImages.clear();
-  useGameSleeveImage.setState({ gameId, urls: {}, legacyViewerUrl: undefined });
+  const gameChanged = previous.gameId !== gameId;
+  if (gameChanged) gameGeneration++;
+  useGameSleeveImage.setState({ gameId, urls: {}, legacyViewerUrl: undefined, ...(gameChanged && { shared: {} }) });
+  if (gameChanged) {
+    for (const url of Object.values(previous.shared)) {
+      if (url) URL.revokeObjectURL(url);
+    }
+  }
   refreshGameSleeve();
+}
+
+/** Return the binding used by the active host board, including legacy owner bindings. */
+export function activeHostedSleeveBindings(gameId: string): GameSleeveBindings | undefined {
+  if (useGameSleeveImage.getState().gameId !== gameId) return undefined;
+  return Array.isArray(activeBindings) ? { 0: activeBindings } : activeBindings;
+}
+
+export function activeOwnSleeveBinding(gameId: string, seat: PlayerId): readonly string[] | undefined {
+  if (useGameSleeveImage.getState().gameId !== gameId) return undefined;
+  return Array.isArray(activeBindings) ? activeBindings : activeBindings?.[seat];
 }
 
 function refreshGameSleeve(): void {

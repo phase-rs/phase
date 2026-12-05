@@ -451,3 +451,26 @@ it("uses per-seat private images while respecting the opponent sleeve preference
     });
   }
 });
+
+it("renders shared backs only for opted-in viewers showing opponents' sleeves", () => {
+  const gallery = { type: "Pattern", pattern: "Panel", color: "#171e2a" } as const;
+  const { gameId } = useGameStore.getState();
+  const { receiveSharedSleeves, showOpponentsSleeves } = usePreferencesStore.getState();
+  useGameStore.setState({ gameId: "shared-back" });
+  useGameSleeveImage.setState({ gameId: "shared-back", shared: { 1: "blob:received" } });
+  usePreferencesStore.setState({ receiveSharedSleeves: false, showOpponentsSleeves: true });
+  try {
+    render(<CardImage cardName="Forest" faceDown sleeve={{ seat: 1, sleeve: gallery }} />);
+    expect(screen.getByRole("img")).toHaveAttribute("src", sleeveAsset("Panel", "#171e2a"));
+    act(() => usePreferencesStore.setState({ receiveSharedSleeves: true }));
+    expect(screen.getByRole("img")).toHaveAttribute("src", "blob:received");
+    act(() => usePreferencesStore.setState({ showOpponentsSleeves: false }));
+    expect(screen.getByRole("img")).toHaveAttribute("src", "card-back.png");
+  } finally {
+    act(() => {
+      useGameStore.setState({ gameId });
+      useGameSleeveImage.setState({ gameId: null, shared: {} });
+      usePreferencesStore.setState({ receiveSharedSleeves, showOpponentsSleeves });
+    });
+  }
+});

@@ -105,6 +105,7 @@ export interface PersistedP2PHostSession {
   sessionKey: P2PSessionKey;
   brokerGameCode?: string;
   useBroker: boolean;
+  listing?: "unlisted" | "public";
   /** PlayerId.0 → token. PlayerId 0 is the host's own slot. */
   playerTokens: Record<number, string>;
   /** PlayerId.0 → deck submitted by that guest (pre-game data). */

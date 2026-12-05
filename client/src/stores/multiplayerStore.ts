@@ -3,7 +3,7 @@ import { persist } from "zustand/middleware";
 import i18n from "i18next";
 
 import { deckListIdentityKey } from "../multiplayer/deckListData";
-import { activateGameSleeve, type GameSleeveBindings } from "../services/gameSleeves";
+import { activateGameSleeve, activeHostedSleeveBindings, createHostedSleeveDisplay, type GameSleeveBindings } from "../services/gameSleeves";
 
 import type { PlayerAvatarIdentity } from "../services/playerAvatars.ts";
 
@@ -2247,6 +2247,7 @@ async function startActiveP2PHostGame(
   await adapter.startPregameGame();
   const gameId = activeP2PHostGameId ?? crypto.randomUUID();
   bindHostedGameSleeves(gameId, useMultiplayerStore.getState().hostSession, adapter.getPlayerSlots());
+  adapter.setSleeveShareSources(activeHostedSleeveBindings(gameId));
   saveActiveGame({ id: gameId, mode: "p2p-host", difficulty: "" });
   useGameStore.setState({ gameId });
   setState({
@@ -3799,6 +3800,8 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
             {
               gameId,
               roomCode: host.roomCode,
+              listing: opts.brokerUrl !== null && settings.public ? "public" : "unlisted",
+              ...createHostedSleeveDisplay(gameId),
               hostDisplayName: get().displayName || undefined,
             },
             nativeP2P,

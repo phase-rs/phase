@@ -1,11 +1,13 @@
+import "fake-indexeddb/auto";
 import { File as NodeFile } from "node:buffer";
 import { webcrypto } from "node:crypto";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { openDB } from "idb";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { DECK_METADATA_KEY } from "../../../constants/storage";
-import { deleteCustomSleeve, listCustomSleeves, readCustomSleeve } from "../../../services/customSleeves";
+import { DECK_METADATA_KEY, PREFERENCES_KEY } from "../../../constants/storage";
+import { deleteCustomSleeve, listCustomSleeves, readCustomSleeve, renameCustomSleeve, uploadCustomSleeve } from "../../../services/customSleeves";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
 import { installFifoWebLocks, uninstallWebLocks } from "../../../test/helpers/webLocks";
 import { SleevePicker } from "../../card/SleevePicker";
@@ -17,11 +19,12 @@ const png = new NodeFile([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], "s
 
 beforeEach(async () => {
   localStorage.clear();
-  usePreferencesStore.setState({ defaultSleeve: null });
+  usePreferencesStore.setState({ defaultSleeve: null, showOpponentsSleeves: true, receiveSharedSleeves: false, shareOwnSleeves: false });
   vi.stubGlobal("isSecureContext", true);
   vi.stubGlobal("crypto", webcrypto);
   installFifoWebLocks();
   for (const { hash } of await listCustomSleeves()) await deleteCustomSleeve(hash);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue({ width: 488, height: 680, close: vi.fn() }));
 });
 
@@ -143,4 +146,81 @@ it("renames on Enter or blur, cancels on Escape, and restores the default when c
   await user.tab();
   await within(picker).findByRole("radio", { name: "sleeve" });
   expect(within(section).getByRole("textbox", { name: "Rename sleeve" })).toHaveValue("sleeve");
+});
+
+it("offers a separate, persisted opt-in below the opponent sleeves checkbox", async () => {
+  const user = userEvent.setup();
+  render(<PreferencesModal onClose={vi.fn()} initialTab="visual" />);
+  const opponents = screen.getByRole("checkbox", { name: "Show opponents' sleeves" });
+  const shared = screen.getByRole("checkbox", { name: "Show other players' custom sleeve images in private P2P games from the multiplayer lobby" });
+  expect(opponents.compareDocumentPosition(shared) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(shared).not.toBeChecked();
+  await user.click(shared);
+  expect(shared).toBeChecked();
+  expect(opponents).toBeChecked();
+  expect(JSON.parse(localStorage.getItem(PREFERENCES_KEY)!).state.receiveSharedSleeves).toBe(true);
+});
+
+it("explains who sees shared copies and flags a legacy image when mount backfill fails", async () => {
+  const db = await openDB("phase-custom-sleeves", 3);
+  try {
+    const txn = db.transaction(["images", "names", "shares"], "readwrite");
+    await Promise.all([
+      txn.objectStore("images").add(png, "ready"),
+      txn.objectStore("names").add({ defaultName: "Ready sleeve" }, "ready"),
+      txn.objectStore("shares").add({ type: "ready", image: png }, "ready"),
+      txn.objectStore("images").add(png, "legacy"),
+      txn.objectStore("names").add({ defaultName: "Legacy sleeve" }, "legacy"),
+      txn.done,
+    ]);
+  } finally {
+    db.close();
+  }
+
+  render(<PreferencesModal onClose={vi.fn()} initialTab="data" />);
+  const section = within(screen.getByRole("region", { name: "Custom sleeves" }));
+  expect(section.getByText(
+    "When you share, the game host receives and relays your sleeve images. Other players see them only if they enable receiving. This applies to private P2P games started from the multiplayer lobby, excluding draft matches.",
+  )).toBeInTheDocument();
+  const note = "This image can't be shared with other players from this browser. They'll see your pattern and color.";
+  const legacy = (await section.findByRole("textbox", { name: "Rename Legacy sleeve" })).closest("li")!;
+  const ready = section.getByRole("textbox", { name: "Rename Ready sleeve" }).closest("li")!;
+  expect(await within(legacy).findByText(note)).toBeInTheDocument();
+  expect(within(ready).queryByText(note)).toBeNull();
+});
+
+it("keeps a focused rename and its draft across a list refresh", async () => {
+  await uploadCustomSleeve(png as unknown as File);
+  const [{ hash }] = await listCustomSleeves();
+  const user = userEvent.setup();
+  render(<PreferencesModal onClose={vi.fn()} initialTab="data" />);
+  const input = await screen.findByRole("textbox", { name: "Rename sleeve" });
+  await user.clear(input);
+  await user.type(input, "My draft");
+
+  await act(async () => { await renameCustomSleeve(hash, "Refreshed"); });
+  expect(await screen.findByRole("textbox", { name: "Rename Refreshed" })).toBe(input);
+  expect(input).toHaveFocus();
+  expect(input).toHaveValue("My draft");
+  await user.type(input, " name{Enter}");
+  expect(await screen.findByRole("textbox", { name: "Rename My draft name" })).toHaveValue("My draft name");
+});
+
+it("offers and persists owner consent beside the custom sleeve upload", async () => {
+  const user = userEvent.setup();
+  render(<PreferencesModal onClose={vi.fn()} initialTab="data" />);
+  const section = within(screen.getByRole("region", { name: "Custom sleeves" }));
+  expect(section.getByLabelText(uploadLabel)).toBeInTheDocument();
+  const sharing = section.getByRole("checkbox", {
+    name: "Share my custom sleeve images in private P2P games",
+  });
+  expect(section.getByText("When you share, the game host receives and relays your sleeve images. Other players see them only if they enable receiving. This applies to private P2P games started from the multiplayer lobby, excluding draft matches.")).toBeInTheDocument();
+  expect(sharing).not.toBeChecked();
+  await user.click(sharing);
+  expect(sharing).toBeChecked();
+  expect(JSON.parse(localStorage.getItem(PREFERENCES_KEY)!).state.shareOwnSleeves).toBe(true);
+  expect(usePreferencesStore.getState().receiveSharedSleeves).toBe(false);
+  await user.click(sharing);
+  expect(sharing).not.toBeChecked();
+  expect(JSON.parse(localStorage.getItem(PREFERENCES_KEY)!).state.shareOwnSleeves).toBe(false);
 });

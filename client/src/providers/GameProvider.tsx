@@ -1,4 +1,4 @@
-import { activateGameSleeve, activateOwnGameSleeve, type GameSleeveBindings } from "../services/gameSleeves";
+import { activateGameSleeve, activeHostedSleeveBindings, activateOwnGameSleeve, activeOwnSleeveBinding, createHostedSleeveDisplay, type GameSleeveBindings } from "../services/gameSleeves";
 import { createContext, useEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -1076,8 +1076,10 @@ export function GameProvider({
       const playerBracket = suppliedFormat ? null : launchDeck ? launchDeck.bracket : loadActiveDeckBracket();
       const playerComboDeclaration = suppliedFormat ? undefined : launchDeck ? launchDeck.combo : loadActiveDeckComboDeclaration();
 
-      let freshGuestSleeve: readonly string[] | undefined;
-      const wireP2PEvents = (adapter: P2PHostAdapter | P2PGuestAdapter) => {
+      const wireP2PEvents = (
+        adapter: P2PHostAdapter | P2PGuestAdapter,
+        bindGuestSleeve?: (seat: PlayerId) => void,
+      ) => {
         // Host-only: proactively request notification permission while the
         // user is at the "waiting for opponent" screen so the later
         // `guestConnected` event can fire a notification (Bug 2).
@@ -1094,8 +1096,7 @@ export function GameProvider({
           }
           if (event.type === "playerIdentity") {
             useMultiplayerStore.getState().setActivePlayerId(event.playerId);
-            if (!signal.aborted) activateOwnGameSleeve(gameId, event.playerId, freshGuestSleeve);
-            freshGuestSleeve = undefined;
+            if (!signal.aborted) bindGuestSleeve?.(event.playerId);
             if (event.playerNames) {
               useMultiplayerStore.setState({
                 playerNames: playerNamesRecordToMap(event.playerNames),
@@ -1379,6 +1380,8 @@ export function GameProvider({
               {
                 gameId,
                 roomCode: host.roomCode,
+                listing: isResume ? savedSession?.listing : useBroker ? "public" : "unlisted",
+                ...createHostedSleeveDisplay(gameId),
                 hostDisplayName: useMultiplayerStore.getState().displayName || undefined,
                 resumeData: isResume && savedSession
                   ? isNativeResume
@@ -1413,6 +1416,7 @@ export function GameProvider({
               saveActiveGame({ id: gameId, mode: "p2p-host", difficulty: "" });
             }
             signal.throwIfAborted();
+            adapter.setSleeveShareSources(activeHostedSleeveBindings(gameId));
             }
           } else {
             // p2p-join
@@ -1426,7 +1430,7 @@ export function GameProvider({
             const sessionKey = `phase-${code}`;
             const existing = await loadP2PSession(sessionKey);
             signal.throwIfAborted();
-            if (!existing) freshGuestSleeve = selection.localSleeve;
+            let freshGuestSleeve = existing ? undefined : selection.localSleeve;
             if (existing) {
               const terminal = await loadP2PTerminalResult(existing.authority.sessionKey);
               signal.throwIfAborted();
@@ -1469,7 +1473,11 @@ export function GameProvider({
             p2pAdapter = adapter;
             hostPeerHandle = null;
 
-            wireP2PEvents(adapter);
+            wireP2PEvents(adapter, (seat) => {
+              activateOwnGameSleeve(gameId, seat, freshGuestSleeve);
+              freshGuestSleeve = undefined;
+              adapter.setOwnSleeveShareSource(gameId, seat, activeOwnSleeveBinding(gameId, seat));
+            });
 
             await initGame(gameId, adapter, undefined, undefined, undefined, matchConfig);
             signal.throwIfAborted();
