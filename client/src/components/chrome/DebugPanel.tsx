@@ -3,10 +3,10 @@ import type { ChangeEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { LocalCheckpoint } from "../../adapter/types";
+import type { LocalCheckpoint, PersistedGameState } from "../../adapter/types";
 import { persistedGameStateView, supportsTurnRewind } from "../../adapter/types";
 import { audioManager } from "../../audio/AudioManager";
-import { restoreGameState } from "../../game/dispatch";
+import { deliverDebugRestoreResult, restoreDebugGameState, restoreGameState } from "../../game/dispatch";
 import { usePlayerId } from "../../hooks/usePlayerId";
 import { getSeatColor } from "../../hooks/useSeatColor";
 import {
@@ -83,6 +83,7 @@ export function DebugPanel({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const importFileInputRef = useRef<HTMLInputElement>(null);
   const latestImport = useRef(0);
+  useEffect(() => () => { latestImport.current++; }, []);
   const [consoleSnapshot, setConsoleSnapshot] = useState<ConsoleEntry[]>([]);
   const [enabledLevels, setEnabledLevels] = useState<Set<ConsoleLevel>>(
     // `debug` starts off — it's the noisiest level and most viewers want it
@@ -121,6 +122,18 @@ export function DebugPanel({
     }
   }, []);
 
+  const finishImport = useCallback(async (state: PersistedGameState, intent: number, message: string) => {
+    const result = await restoreDebugGameState(state, "external");
+    await deliverDebugRestoreResult(result, () => intent === latestImport.current, (current) => {
+      if (current.kind === "failed") {
+        setStatus({ type: "error", message: current.message });
+      } else {
+        setStatus({ type: "success", message });
+        setImportText("");
+      }
+    });
+  }, []);
+
   const handleImport = useCallback(async () => {
     const intent = ++latestImport.current;
     setStatus(null);
@@ -130,15 +143,8 @@ export function DebugPanel({
       return;
     }
 
-    const err = await restoreGameState(state, { source: "external" });
-    if (intent !== latestImport.current) return;
-    if (err) {
-      setStatus({ type: "error", message: err });
-    } else {
-      setStatus({ type: "success", message: "State restored from import" });
-      setImportText("");
-    }
-  }, [importText]);
+    await finishImport(state, intent, "State restored from import");
+  }, [finishImport, importText]);
 
   const handleImportFile = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -164,15 +170,8 @@ export function DebugPanel({
       return;
     }
 
-    const err = await restoreGameState(state, { source: "external" });
-    if (intent !== latestImport.current) return;
-    if (err) {
-      setStatus({ type: "error", message: err });
-    } else {
-      setStatus({ type: "success", message: `State restored from ${file.name}` });
-      setImportText("");
-    }
-  }, []);
+    await finishImport(state, intent, `State restored from ${file.name}`);
+  }, [finishImport]);
 
   const handleCopyState = useCallback(() => {
     if (!gameState) return;

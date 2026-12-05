@@ -33,8 +33,10 @@ import {
   isLocalGameBindingCurrent,
   localMutationRejection,
   localMutationWasPublished,
+  localReplacementSaveDelivery,
   nextGameSessionGeneration,
   publishLocalMutation,
+  releaseLocalReplacementSave,
   releaseLocalUndoFence,
   requestLocalForwardRecovery,
   requestLocalMutationPublication,
@@ -47,6 +49,7 @@ import {
   watchLocalMutationPublication,
   type LocalGameBinding,
   type LocalMutationWitness,
+  type LocalReplacementSave,
   saveAuthoritativeGame,
 } from "../stores/gameStore";
 import { getOpponentDisplayName } from "../stores/multiplayerStore";
@@ -1410,15 +1413,78 @@ export async function restoreGameState(
   state: PersistedGameState | LocalCheckpoint,
   options: { preserveCheckpoints?: boolean; source?: "external" } = {},
 ): Promise<string | null> {
+  const result = await restoreGameStateInternal(state, options);
+  return result.kind === "failed" ? result.message : null;
+}
+
+type PublishedDebugRestore =
+  | { kind: "applied"; replacement?: LocalReplacementSave }
+  | { kind: "failed"; message: string; replacement?: LocalReplacementSave };
+
+type DebugRestoreResult = PublishedDebugRestore | { kind: "superseded" };
+
+const restoreApplied = { kind: "applied" } as const;
+const restoreSuperseded = { kind: "superseded" } as const;
+const restoreFailed = (message: string) => ({ kind: "failed" as const, message });
+
+export async function restoreDebugGameState(
+  state: PersistedGameState, source?: "external",
+): Promise<DebugRestoreResult> {
+  const installed = await restoreGameStateInternal(state, { source, durable: true });
+  if (installed.kind !== "applied" || !installed.replacement) return installed;
+  const { replacement } = installed;
+  const saved = await replacement.outcome;
+  if (saved === "superseded") return restoreSuperseded;
+  while (localReplacementSaveDelivery(replacement) === "retained") {
+    if (!await waitForLocalPublication(replacement.binding)) return restoreSuperseded;
+  }
+  if (localReplacementSaveDelivery(replacement) === "displaced") return restoreSuperseded;
+  return saved === "applied" ? installed : {
+    ...restoreFailed(i18n.t("game:gameProvider.toasts.localSaveFailed")), replacement,
+  };
+}
+
+/** Check delivery again at the synchronous status update, after dispatch has returned. */
+export async function deliverDebugRestoreResult(
+  result: DebugRestoreResult,
+  eligible: () => boolean,
+  publish: (result: PublishedDebugRestore) => void,
+): Promise<void> {
+  if (result.kind === "superseded") return;
+  const { replacement } = result;
+  if (!replacement) {
+    if (eligible()) publish(result);
+    return;
+  }
+  try {
+    while (eligible()) {
+      const delivery = localReplacementSaveDelivery(replacement);
+      if (delivery === "displaced") return;
+      if (delivery === "current") {
+        publish(result);
+        return;
+      }
+      if (!await waitForLocalPublication(replacement.binding)) return;
+    }
+  } finally {
+    releaseLocalReplacementSave(replacement);
+  }
+}
+
+async function restoreGameStateInternal(
+  state: PersistedGameState | LocalCheckpoint,
+  options: { preserveCheckpoints?: boolean; source?: "external"; durable?: boolean },
+): Promise<DebugRestoreResult> {
   const store = useGameStore.getState();
   const { adapter, gameId, localPosition } = store;
-  if (!adapter) return "No adapter available";
+  if (!adapter) return restoreFailed("No adapter available");
   const checkpoint = options.preserveCheckpoints && "scope" in state ? state : undefined;
+  const durableLocal = options.durable && adapter.mutateLocal && !isAuthorityRemote(store.gameMode);
   if (options.preserveCheckpoints && (adapter.mutateLocal || checkpoint)
     && (!checkpoint?.scope || checkpoint.scope !== localPosition?.scope)) {
-    return i18n.t("game:debugPanel.checkpointOutsideActiveGame");
+    return restoreFailed(i18n.t("game:debugPanel.checkpointOutsideActiveGame"));
   }
-  const restoreFailure = (error: string) => i18n.t("game:gameProvider.resumeReset.restoreFailed", { error });
+  const restoreFailure = (error: string) => restoreFailed(i18n.t("game:gameProvider.resumeReset.restoreFailed", { error }));
   if (!checkpoint && !isAuthorityRemote(store.gameMode) && store.pendingUndoId !== null) {
     return restoreFailure(i18n.t("common:help.prompt.starting"));
   }
@@ -1433,32 +1499,38 @@ export async function restoreGameState(
     return current.adapter === adapter && current.gameSessionGeneration === session.generation
       && current.gameId === gameId && current.rewindCount === store.rewindCount && !!admit?.();
   };
-  const refusal = () => i18n.t("game:debugPanel.checkpointOutsideActiveGame");
+  const refusal = () => restoreFailed(i18n.t("game:debugPanel.checkpointOutsideActiveGame"));
   if (checkpoint && (!adapter.undoToCheckpoint || store.pendingUndoId !== null)) return refusal();
-  if (checkpoint && adapter.mutateLocal && !binding) return null;
+  if (checkpoint && adapter.mutateLocal && !binding) return restoreSuperseded;
   const restoreClaim = claimEngine();
   const undoId = checkpoint ? ++latestUndoId : null;
   if (undoId !== null) useGameStore.setState({ pendingUndoId: undoId });
 
-  const publishRestore = (snapshot: EngineSnapshot) => {
-    if (!stillOwnsRestore()) return;
+  const publishRestore = (snapshot: EngineSnapshot, saveReplacement = false): DebugRestoreResult => {
+    if (!stillOwnsRestore()) return restoreSuperseded;
     const position = snapshot.localPosition;
-    if (checkpoint && binding && position?.installation !== binding.installation) return;
+    if (checkpoint && binding && position?.installation !== binding.installation) return restoreSuperseded;
     const preservedCheckpoints = options.preserveCheckpoints
       ? useGameStore.getState().turnCheckpoints.filter(({ scope }) => !checkpoint || scope === position?.scope)
       : [];
     const generation = options.preserveCheckpoints ? session.generation : nextGameSessionGeneration();
-    const { binding: successor } = commitLocalGameSnapshot(adapter, snapshot, {
+    const replacementCheckpoints = preservedCheckpoints.map(({ state }) => state);
+    const { binding: successor, replacementSave } = commitLocalGameSnapshot(adapter, snapshot, {
       extraState: {
         gameSessionGeneration: generation,
         rewindCount: store.rewindCount + 1,
         events: [], eventHistory: [], logHistory: [], nextLogSeq: 0, stateHistory: [],
         turnCheckpoints: preservedCheckpoints, restoredStackAutomation: null,
       },
-    }, stillOwnsRestore);
-    if (successor && position) {
-      void captureOwnedLocalPosition(successor, position, !!gameId, preservedCheckpoints.map(({ state }) => state));
+    }, stillOwnsRestore, undefined, saveReplacement ? replacementCheckpoints : undefined);
+    if (saveReplacement) {
+      return replacementSave ? { kind: "applied", replacement: replacementSave }
+        : restoreFailure("Installed game snapshot could not be published");
     }
+    if (successor && position) {
+      void captureOwnedLocalPosition(successor, position, !!gameId, replacementCheckpoints);
+    }
+    return restoreApplied;
   };
   const notifyReadFailure = (error: unknown) => {
     if (isEnginePanic(error)) notifyEngineLost("restore-getSnapshot-panic", error.panic);
@@ -1473,36 +1545,36 @@ export async function restoreGameState(
     try {
       if (checkpoint) {
         const outcome = await adapter.undoToCheckpoint!(checkpoint);
-        if (!stillOwnsRestore()) return null;
+        if (!stillOwnsRestore()) return restoreSuperseded;
         if (outcome.status === "gameEnded") return refusal();
         restoredCheckpoint = true;
       } else {
         if ("scope" in state) throw new Error("Expected saved game state");
         if (provisional?.observePredecessor) {
           predecessor = await provisional.observePredecessor();
-          if (!stillOwnsRestore()) return null;
+          if (!stillOwnsRestore()) return restoreSuperseded;
         }
         if (adapter.mutateLocal) await adapter.restoreState(state, options.source, stillOwnsRestore);
         else if (options.source) await adapter.restoreState(state, options.source);
         else await adapter.restoreState(state);
       }
     } catch (error) {
-      if (error instanceof LocalInstallationSuperseded) return null;
+      if (error instanceof LocalInstallationSuperseded) return restoreSuperseded;
       if (!stillOwnsRestore()) {
         // The old importer can receive its own decoder error, but never read,
         // publish or restore over the new engine owner.
-        if (!adapter.mutateLocal) return error instanceof Error ? error.message
-          : typeof error === "string" ? error : "Failed to restore state";
-        return null;
+        if (!adapter.mutateLocal) return restoreFailed(error instanceof Error ? error.message
+          : typeof error === "string" ? error : "Failed to restore state");
+        return restoreSuperseded;
       }
-      let readFailure: string | undefined;
+      let readFailure: ReturnType<typeof restoreFailure> | undefined;
       if (provisional) {
         const disposition = await provisional.reject(predecessor);
-        if (disposition.kind === "superseded") return null;
+        if (disposition.kind === "superseded") return restoreSuperseded;
         if (disposition.kind === "released") {
-          if (!isLocalGameBindingCurrent(disposition.binding)) return null;
+          if (!isLocalGameBindingCurrent(disposition.binding)) return restoreSuperseded;
         } else {
-          if (!stillOwnsRestore()) return null;
+          if (!stillOwnsRestore()) return restoreSuperseded;
           if (disposition.kind === "surviving") {
             abandonPendingDispatches();
             publishRestore(disposition.snapshot);
@@ -1516,35 +1588,34 @@ export async function restoreGameState(
         return refusal();
       }
       if (!checkpoint && !adapter.mutateLocal) await recoverIfStillLost(adapter, restoreClaim);
-      if (!checkpoint && typeof error === "string") return error;
-      return error instanceof Error ? error.message : readFailure ?? "Failed to restore state";
+      if (!checkpoint && typeof error === "string") return restoreFailed(error);
+      return error instanceof Error ? restoreFailed(error.message) : readFailure ?? restoreFailed("Failed to restore state");
     }
-    if (!stillOwnsRestore()) return null;
+    if (!stillOwnsRestore()) return restoreSuperseded;
     abandonPendingDispatches();
     provisional?.accept();
     const previousInstallation = localPosition?.installation ?? binding?.installation;
     let snapshot: EngineSnapshot;
     for (let read = 0; ; read++) {
-      if (!stillOwnsRestore()) return null;
+      if (!stillOwnsRestore()) return restoreSuperseded;
       try {
         snapshot = await adapter.getSnapshot();
-        if (!stillOwnsRestore()) return null;
+        if (!stillOwnsRestore()) return restoreSuperseded;
         const position = snapshot.localPosition;
-        if (provisional && (!position?.position || !position.installation || position.installation === previousInstallation
+        if ((provisional || durableLocal) && (!position?.position || !position.installation || position.installation === previousInstallation
           || position.installation === predecessor?.installation)) {
           throw new Error("Installed game snapshot has no replacement local position");
         }
         break;
       } catch (error) {
-        if (!stillOwnsRestore()) return null;
-        if (!provisional) throw error;
+        if (!stillOwnsRestore()) return restoreSuperseded;
+        if (!provisional && !durableLocal) throw error;
         // The old binding is retired. Retry only the coherent read of the installed game.
         if (read === 0) continue;
         return notifyReadFailure(error);
       }
     }
-    publishRestore(snapshot);
-    return null;
+    return publishRestore(snapshot, !!durableLocal);
   } finally {
     if (restoredCheckpoint && binding) retireLocalGameBinding(binding);
     if (undoId !== null && useGameStore.getState().pendingUndoId === undoId) {

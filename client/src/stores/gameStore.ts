@@ -523,6 +523,21 @@ let currentLocalInstall: LocalInstallAttempt | null = null;
 type OwnedLocalReceipt = Extract<LocalMutationResult, { kind: "completed" }>;
 type TrustedLocalCapture = Extract<LocalCaptureResult, { kind: "captured" }>;
 type AcceptedLocalDelivery = { snapshot: EngineSnapshot; batch: LocalDeliveryBatch };
+type LocalReplacementSaveOutcome = "applied" | "failed" | "superseded";
+type LocalReplacementSaveEvidence =
+  | { position: string; kind: "applied" }
+  | { position: string; kind: "failed"; error: unknown };
+
+export interface LocalReplacementSave {
+  binding: LocalGameBinding;
+  position: string;
+  checkpoints: PersistedGameState[];
+  evidence?: LocalReplacementSaveEvidence;
+  outcome: Promise<LocalReplacementSaveOutcome>;
+  settle: (outcome: LocalReplacementSaveOutcome) => void;
+  ready?: LocalReplacementSaveOutcome;
+}
+
 type LocalDelivery = {
   outcome?: LocalMutationResult | "canceled" | "uncertain";
   observed?: boolean;
@@ -544,6 +559,8 @@ export interface LocalGameBinding {
   delivered: WeakMap<OwnedLocalReceipt, AcceptedLocalDelivery>;
   refusedDelivery: WeakSet<OwnedLocalReceipt>;
   publicationWaiters: Map<OwnedLocalReceipt, (accepted: boolean) => void>;
+  publicationWakeups: Set<() => void>;
+  replacementSave?: LocalReplacementSave;
   trusted?: TrustedLocalCapture;
   producer?: OwnedLocalReceipt;
   pendingCapture?: OwnedLocalReceipt;
@@ -613,7 +630,7 @@ function createLocalGameBinding(
     claim, adapter: claim.adapter, gameId: target.gameId, generation: target.gameSessionGeneration,
     rewindCount: target.rewindCount, installation: position.installation, position,
     lastVerifiedGameNumber: position.gameNumber, delivery: [], delivered: new WeakMap(),
-    refusedDelivery: new WeakSet(), publicationWaiters: new Map(),
+    refusedDelivery: new WeakSet(), publicationWaiters: new Map(), publicationWakeups: new Set(),
     trusted: trusted?.context.position === position.position ? trusted : undefined,
     submitted: new Set(), owed: new Map(), readingForward: false,
   };
@@ -625,7 +642,8 @@ export function commitLocalGameSnapshot(
   opts: NonNullable<Parameters<GameStoreActions["commitEngineSnapshot"]>[1]>,
   admit?: () => boolean,
   trusted?: TrustedLocalCapture,
-): { accepted: boolean; binding?: LocalGameBinding } {
+  replacementCheckpoints?: PersistedGameState[],
+): { accepted: boolean; binding?: LocalGameBinding; replacementSave?: LocalReplacementSave } {
   const current = useGameStore.getState();
   if (admit && !admit()) return { accepted: false };
   const claim = currentLocalInstall;
@@ -634,8 +652,55 @@ export function commitLocalGameSnapshot(
     && adapter.mutateLocal && !isAuthorityRemote(target.gameMode)
     ? createLocalGameBinding(claim, snapshot.localPosition, target, trusted)
     : undefined;
+  const position = snapshot.localPosition;
+  if (replacementCheckpoints && (!binding || !position?.installation || !position.position)) {
+    return { accepted: false };
+  }
+  const replacementSave = replacementCheckpoints && binding && position
+    ? prepareLocalReplacementSave(binding, position, replacementCheckpoints)
+    : undefined;
   const accepted = current.commitEngineSnapshot(snapshot, binding ? { ...opts, localInstall: binding } : opts);
-  return { accepted, binding: accepted && binding && isLocalGameBindingCurrent(binding) ? binding : undefined };
+  if (replacementSave) {
+    if (!accepted) settleLocalReplacementSave(replacementSave, "superseded");
+    else wakeLocalReplacementSave(replacementSave.binding);
+  }
+  return {
+    accepted,
+    binding: accepted && binding && isLocalGameBindingCurrent(binding) ? binding : undefined,
+    replacementSave: accepted ? replacementSave : undefined,
+  };
+}
+
+function prepareLocalReplacementSave(
+  binding: LocalGameBinding, position: LocalGamePosition, checkpoints: PersistedGameState[],
+): LocalReplacementSave {
+  const { promise, resolve } = Promise.withResolvers<LocalReplacementSaveOutcome>();
+  const intent = {
+    binding, position: position.position, checkpoints, outcome: promise, settle: resolve,
+  };
+  binding.replacementSave = intent;
+  if (!binding.gameId || !position.resumable) settleLocalReplacementSave(intent, "applied");
+  return intent;
+}
+
+function settleLocalReplacementSave(intent: LocalReplacementSave, outcome: LocalReplacementSaveOutcome): void {
+  if (intent.ready) return;
+  intent.ready = outcome;
+  intent.settle(outcome);
+}
+
+export function releaseLocalReplacementSave(intent: LocalReplacementSave): void {
+  if (intent.binding.replacementSave !== intent) return;
+  intent.binding.replacementSave = undefined;
+  settleLocalReplacementSave(intent, "superseded");
+}
+
+export function localReplacementSaveDelivery(intent: LocalReplacementSave): "current" | "retained" | "displaced" {
+  const { binding } = intent;
+  const position = useGameStore.getState().localPosition;
+  if (binding.replacementSave !== intent || !retainsLocalGameBinding(binding)
+    || position?.installation !== binding.installation) return "displaced";
+  return localPublicationAllowed(binding) ? "current" : "retained";
 }
 
 export function retireLocalGameBinding(binding = localBinding): void {
@@ -647,8 +712,10 @@ export function retireLocalGameBinding(binding = localBinding): void {
   binding.delivery.length = 0;
   binding.submitted.clear();
   binding.owed.clear();
+  if (binding.replacementSave) releaseLocalReplacementSave(binding.replacementSave);
   for (const settle of binding.publicationWaiters.values()) settle(false);
   localBinding = undefined;
+  for (const wake of binding.publicationWakeups) wake();
 }
 
 function observeLocalPosition(binding: LocalGameBinding, position: LocalGamePosition | null): void {
@@ -681,6 +748,7 @@ function releaseLocalAttempt(binding: LocalGameBinding): void {
   }
   if (useGameStore.getState().pendingUndoId === null) binding.writing?.resume();
   if (binding.forward) void recoverLocalForward(binding);
+  wakeLocalReplacementSave(binding);
 }
 
 export function releaseLocalUndoFence(binding: LocalGameBinding | undefined): void {
@@ -739,15 +807,18 @@ function localPublicationAllowed(binding: LocalGameBinding): boolean {
 }
 
 export async function waitForLocalPublication(binding: LocalGameBinding): Promise<boolean> {
-  if (!retainsLocalGameBinding(binding)) return false;
-  if (localPublicationAllowed(binding)) return true;
-  await new Promise<void>((resolve) => {
-    const unsubscribe = useGameStore.subscribe(() => {
-      if (retainsLocalGameBinding(binding) && !localPublicationAllowed(binding)) return;
-      unsubscribe();
-      resolve();
+  while (retainsLocalGameBinding(binding) && !localPublicationAllowed(binding)) {
+    await new Promise<void>((resolve) => {
+      const wake = () => {
+        if (retainsLocalGameBinding(binding) && !localPublicationAllowed(binding)) return;
+        unsubscribe();
+        binding.publicationWakeups.delete(wake);
+        resolve();
+      };
+      const unsubscribe = useGameStore.subscribe(wake);
+      binding.publicationWakeups.add(wake);
     });
-  });
+  }
   return localPublicationAllowed(binding);
 }
 
@@ -876,6 +947,7 @@ function refuseLocalDelivery(binding: LocalGameBinding): void {
     binding.refusedDelivery.add(outcome);
     binding.publicationWaiters.get(outcome)?.(false);
   }
+  wakeLocalReplacementSave(binding);
 }
 
 async function recoverLocalForward(binding: LocalGameBinding): Promise<void> {
@@ -946,6 +1018,7 @@ async function recoverLocalForward(binding: LocalGameBinding): Promise<void> {
     if (binding.forward && (binding.position !== knownBeforeRead || binding.delivery.at(-1) !== lastObserved)) {
       releaseLocalAttempt(binding);
     }
+    wakeLocalReplacementSave(binding);
   }
 }
 
@@ -957,6 +1030,33 @@ function reportLocalSaveFailure(error: unknown): void {
   });
 }
 
+function pendingLocalReplacementSave(binding: LocalGameBinding): LocalReplacementSave | undefined {
+  const intent = binding.replacementSave;
+  return intent && !intent.ready ? intent : undefined;
+}
+
+function wakeLocalReplacementSave(binding: LocalGameBinding): void {
+  const intent = pendingLocalReplacementSave(binding);
+  if (!intent || localReplacementSaveDelivery(intent) !== "current" || binding.submitted.size || binding.forward) return;
+  const position = binding.position;
+  const published = useGameStore.getState().localPosition;
+  if (binding.delivery.some(({ outcome }) => typeof outcome === "object" && outcome.kind === "completed"
+    && outcome.before.position !== outcome.after?.position && !binding.refusedDelivery.has(outcome))) return;
+  const finish = (outcome: "applied" | "failed", error?: unknown) => {
+    settleLocalReplacementSave(intent, outcome);
+    if (outcome === "failed") reportLocalSaveFailure(error);
+  };
+  if (!position?.resumable || position.position !== published?.position || position.position !== intent.position) {
+    finish("failed", new Error("Local replacement save has no eligible published position"));
+  } else if (intent.evidence?.position === position.position) {
+    const { evidence } = intent;
+    finish(evidence.kind, evidence.kind === "failed" ? evidence.error : undefined);
+  } else if (binding.capture?.position !== position.position) {
+    const promise = captureOwnedLocalPosition(binding, position, true);
+    binding.capture = { position: position.position, promise };
+  }
+}
+
 export async function captureOwnedLocalPosition(
   binding: LocalGameBinding,
   position: LocalGamePosition,
@@ -966,15 +1066,24 @@ export async function captureOwnedLocalPosition(
   awaitWrite = false,
   canPersist: () => boolean = () => true,
 ): Promise<TrustedLocalCapture | undefined> {
+  const replacement = save ? pendingLocalReplacementSave(binding) : undefined;
   const ownsPosition = () => retainsLocalGameBinding(binding)
     && binding.position?.position === position.position;
+  const recordReplacement = (evidence: LocalReplacementSaveEvidence) => {
+    if (replacement && binding.replacementSave === replacement && ownsPosition()) {
+      replacement.evidence = evidence;
+      wakeLocalReplacementSave(binding);
+    }
+  };
   if (!ownsPosition() || !position.resumable) return undefined;
   let captured: LocalCaptureResult | undefined;
   try {
     captured = existing ?? await binding.adapter.captureLocalCheckpoint?.(position.position);
     if (!ownsPosition()) return undefined;
     if (captured?.kind === "stale") {
-      observeLocalPosition(binding, null);
+      if (replacement) {
+        recordReplacement({ position: position.position, kind: "failed", error: new Error("Local replacement capture is stale") });
+      } else observeLocalPosition(binding, null);
       return undefined;
     }
     if (captured?.kind !== "captured" || captured.context.position !== position.position
@@ -985,9 +1094,12 @@ export async function captureOwnedLocalPosition(
     if (save && binding.gameId) {
       const gameId = binding.gameId;
       const state = captured.state;
-      const checkpoints = typeof pruned === "function" ? pruned(captured) : pruned;
+      const checkpoints = (typeof pruned === "function" ? pruned(captured) : pruned) ?? replacement?.checkpoints;
       const writer = { position: position.position, waiting: false, resume };
       const canWrite = () => ownsPosition() && binding.writing === writer
+        && (!replacement || (replacement === pendingLocalReplacementSave(binding)
+          && replacement.position === position.position
+          && useGameStore.getState().localPosition?.position === position.position))
         && !binding.submitted.size && canPersist() && (localPublicationAllowed(binding)
           || (binding.recoverySavePosition === position.position && isLocalGameBindingCurrent(binding)));
       function resume() {
@@ -1001,9 +1113,17 @@ export async function captureOwnedLocalPosition(
           return canWrite();
         };
         try {
-          if (ownsWrite()) await saveOwnedLocalGame(gameId, state, ownsWrite, checkpoints);
+          if (!ownsWrite()) return;
+          const saved = await saveOwnedLocalGame(gameId, state, ownsWrite, checkpoints);
+          if (binding.writing === writer && !writer.waiting) {
+            recordReplacement(saved
+              ? { position: position.position, kind: "applied" }
+              : { position: position.position, kind: "failed", error: new Error("Local replacement write was refused") });
+          }
         } catch (error) {
-          if (canWrite()) reportLocalSaveFailure(error);
+          if (replacement && binding.writing === writer) {
+            recordReplacement({ position: position.position, kind: "failed", error });
+          } else if (canWrite()) reportLocalSaveFailure(error);
         } finally {
           if (!writer.waiting && binding.writing === writer) binding.writing = undefined;
           else if (writer.waiting) resume();
@@ -1015,7 +1135,9 @@ export async function captureOwnedLocalPosition(
     }
     return captured;
   } catch (error) {
-    if (save && ownsPosition()) {
+    if (replacement) {
+      recordReplacement({ position: position.position, kind: "failed", error });
+    } else if (save && ownsPosition()) {
       void waitForLocalPublication(binding).then((allowed) => {
         if (allowed && ownsPosition()) reportLocalSaveFailure(error);
       });
@@ -1078,9 +1200,9 @@ function captureLocalDelivery(
     && localMutationSidecars(receipt)?.events.some(
       (event) => event.type === "TurnStarted" && event.data.turn_number === after.turnNumber,
     ));
-  const save = !!binding.gameId && batch.receipts.some((receipt) =>
+  const save = !!binding.gameId && (!!pendingLocalReplacementSave(binding) || batch.receipts.some((receipt) =>
     receipt.after && localMutationSidecars(receipt) && receipt.before.position !== receipt.after.position
-    && (receipt.outcome.status !== "contest" || isForwardPosition(receipt.before, receipt.after)));
+    && (receipt.outcome.status !== "contest" || isForwardPosition(receipt.before, receipt.after))));
   if (!turn && !save) return;
   if (binding.capture?.position === after.position) return turn ? binding.capture.promise : undefined;
   const checkpoints = turn
@@ -1688,6 +1810,11 @@ export const useGameStore = create<GameStore>()(
       const ownsCapture = !!opts?.localDelivery || !!binding?.forward
         || batch?.receipts.at(-1)?.pair?.kind !== "read";
       if (batch?.count && binding) {
+        const replacement = pendingLocalReplacementSave(binding);
+        if (replacement && position && batch.receipts.some((receipt) =>
+          receipt.before.position !== receipt.after?.position && localMutationSidecars(receipt))) {
+          replacement.position = position.position;
+        }
         binding.delivery.splice(0, batch.count);
         if (pendingRead) pendingRead.published = { snapshot, batch };
         else binding.forward = undefined;
@@ -1780,6 +1907,7 @@ export const useGameStore = create<GameStore>()(
         for (const receipt of batch.receipts) binding.publicationWaiters.get(receipt)?.(true);
         if (!opts?.localRecovery && !pendingRead && ownsCapture) void finishLocalDeliveryCapture(binding, snapshot, batch, turnCheckpoint);
       }
+      if (accepted && binding && !installation && pendingLocalReplacementSave(binding)) releaseLocalAttempt(binding);
       const current = get();
       if (!binding && !installation && !recovering && (addTurn || retired)
         && !(accepted && opts?.extraState?.turnCheckpoints !== undefined)

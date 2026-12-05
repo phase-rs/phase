@@ -13,7 +13,7 @@ import { formatMetadata } from "../../data/formatRegistry";
 import { WasmAdapter } from "../../adapter/wasm-adapter";
 import { audioManager } from "../../audio/AudioManager";
 import { AdapterError, AdapterErrorCode, persistedGameStateView } from "../../adapter/types";
-import type { ActionResult, EngineSnapshot, GameAction, GameState, LocalMutationResult, LocalResumeInstall, PersistedGameState, TrustedGameStateEnvelope } from "../../adapter/types";
+import type { ActionResult, EngineSnapshot, GameAction, GameState, LocalCaptureResult, LocalMutationResult, LocalResumeInstall, PersistedGameState, TrustedGameStateEnvelope } from "../../adapter/types";
 import { DebugPanel } from "../../components/chrome/DebugPanel";
 import { ContestOverlay } from "../../components/contest/ContestOverlay";
 import { BetweenGamesSideboardModal } from "../../components/multiplayer/BetweenGamesSideboardModal";
@@ -27,7 +27,7 @@ import i18n from "../../i18n";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
 import { useContestStore } from "../../stores/contestStore";
-import { getLocalGameBinding, submitLocalMutation, useGameStore } from "../../stores/gameStore";
+import { getLocalGameBinding, retainsLocalGameBinding, submitLocalMutation, useGameStore } from "../../stores/gameStore";
 import { isEngineRecovering } from "../../stores/engineRecoveryGate";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
@@ -234,11 +234,41 @@ function mountDebugImport() {
       fireEvent.change(field, { target: { value: text } });
       fireEvent.click(screen.getByRole("button", { name: "Restore" }));
     },
+    upload(text: string, name: string) {
+      const input = panel.container.querySelector<HTMLInputElement>('input[type="file"]');
+      if (!input) throw new Error("Expected the mounted Debug Panel import file control");
+      fireEvent.change(input, { target: { files: [new File([text], name, { type: "application/json" })] } });
+    },
     close() {
       panel.unmount();
       useUiStore.setState({ debugPanelOpen, debugPanelTab });
     },
   };
+}
+
+async function readDebugSavePair(gameId: string) {
+  return idb.getMany([GAME_KEY_PREFIX + gameId, GAME_CHECKPOINTS_PREFIX + gameId], rawGameStore);
+}
+
+function holdDebugCapture() {
+  const capture = adapter.captureLocalCheckpoint.bind(adapter);
+  const incumbent = getLocalGameBinding();
+  const reached = defer<{
+    binding: NonNullable<ReturnType<typeof getLocalGameBinding>>;
+    position: string;
+  }>();
+  const release = defer<void>();
+  const calls = vi.spyOn(adapter, "captureLocalCheckpoint").mockImplementationOnce(async (position) => {
+    const binding = getLocalGameBinding();
+    expect(binding).toBeDefined();
+    expect(binding).not.toBe(incumbent);
+    expect(position).toBe(binding?.position?.position);
+    expect(position).toBe(useGameStore.getState().localPosition?.position);
+    reached.resolve({ binding: binding!, position: position! });
+    await release.promise;
+    return capture(position);
+  });
+  return { reached, release, calls, capture };
 }
 
 function forwardReceipt(receipt: LocalMutationResult): CompletedMutation {
@@ -1890,6 +1920,303 @@ it("ignores a mounted Debug Panel file that finishes reading after a newer text 
     panel.close();
   }
 }, 30_000);
+
+it("keeps the Debug ring replacement when mounted preferences advance the held import", async () => {
+  const gameId = "bo3-debug-save-preference-handoff";
+  startMatch();
+  const replacement = trusted();
+  apply(0, pass);
+  const prior = await seedGameOneSave(gameId, trusted());
+  const held = holdDebugCapture();
+  const releaseSuccessors = defer<void>();
+  const captures = new Map<string, LocalCaptureResult>();
+  const priorPreferences = usePreferencesStore.getState();
+  const priorFullControl = useUiStore.getState().fullControl;
+  const panel = mountDebugImport();
+  const success = "State restored from import";
+  const put = IDBObjectStore.prototype.put;
+  const writes: { key: IDBValidKey | undefined; transaction: IDBTransaction }[] = [];
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value, key) {
+    if (key === GAME_KEY_PREFIX + gameId || key === GAME_CHECKPOINTS_PREFIX + gameId) {
+      writes.push({ key, transaction: this.transaction });
+    }
+    return put.call(this, value, key);
+  });
+  held.calls.mockImplementation(async (position) => {
+    const captured = await held.capture(position);
+    if (position) captures.set(position, captured);
+    await releaseSuccessors.promise;
+    return captured;
+  });
+  let unmountPreferences: (() => void) | undefined;
+  try {
+    panel.submit(JSON.stringify(replacement));
+    const { binding, position } = await held.reached.promise;
+    expect(useGameStore.getState().waitingFor).toEqual(replacement.state.waiting_for);
+    expect(await readDebugSavePair(gameId)).toEqual([prior.game, prior.ring]);
+    expect(screen.queryByText(success)).not.toBeInTheDocument();
+
+    usePreferencesStore.setState({ phaseStops: [endStop], priorityPassingMode: "Standard" });
+    useUiStore.setState({ fullControl: false });
+    const mutation = vi.spyOn(adapter, "mutateLocal");
+    unmountPreferences = renderHook(() => useGameplayPreferencesSync()).unmount;
+    await waitFor(() => expect(useGameStore.getState().gameState?.phase_stops?.[0]).toEqual([endStop]));
+    await waitFor(() => expect(isDispatchIdle()).toBe(true));
+    const latest = useGameStore.getState().localPosition;
+    expect(latest?.installation).toBe(binding.installation);
+    expect(latest?.position).not.toBe(position);
+    const preference = mutation.mock.calls.findIndex(([{ command }]) =>
+      command.kind === "action" && command.action.type === "SetPhaseStops");
+    expect(preference).toBeGreaterThanOrEqual(0);
+    await expect(mutation.mock.results[preference].value).resolves.toMatchObject({
+      kind: "completed", outcome: { status: "applied" }, before: { position }, after: { installation: binding.installation },
+    });
+    await waitFor(() => expect(captures.get(latest!.position)).toMatchObject({ kind: "captured", context: latest }));
+    expect(await readDebugSavePair(gameId)).toEqual([prior.game, prior.ring]);
+    expect(writes).toEqual([]);
+    expect(screen.queryByText(success)).not.toBeInTheDocument();
+
+    held.release.resolve();
+    await expect(held.calls.mock.results[0].value).resolves.toEqual({ kind: "stale" });
+    releaseSuccessors.resolve();
+    expect(await screen.findByText(success)).toBeInTheDocument();
+    const saved = captures.get(latest!.position);
+    if (saved?.kind !== "captured") throw new Error("Expected exact successor bytes");
+    expect(await readDebugSavePair(gameId)).toEqual([saved.state, []]);
+    expect(writes.map(({ key }) => key)).toEqual([GAME_KEY_PREFIX + gameId, GAME_CHECKPOINTS_PREFIX + gameId]);
+    expect(writes[0].transaction).toBe(writes[1].transaction);
+  } finally {
+    held.release.resolve();
+    releaseSuccessors.resolve();
+    unmountPreferences?.();
+    usePreferencesStore.setState({
+      phaseStops: priorPreferences.phaseStops, priorityPassingMode: priorPreferences.priorityPassingMode,
+    });
+    useUiStore.setState({ fullControl: priorFullControl });
+    panel.close();
+  }
+}, 30_000);
+
+it("wakes the parked Debug writer after a real ordered no-effect refusal", async () => {
+  const gameId = "bo3-debug-save-refused-tail";
+  startMatch();
+  const replacement = trusted();
+  apply(0, pass);
+  const prior = await seedGameOneSave(gameId, trusted());
+  const held = holdDebugCapture();
+  const tailReady = defer<LocalMutationResult>();
+  const releaseTail = defer<void>();
+  const panel = mountDebugImport();
+  let tail: Promise<LocalMutationResult> | undefined;
+  try {
+    panel.submit(JSON.stringify(replacement));
+    const { binding, position } = await held.reached.promise;
+    const mutate = adapter.mutateLocal.bind(adapter);
+    vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
+      const receipt = await mutate(request, { ...admission, settled: tailReady.resolve });
+      await releaseTail.promise;
+      admission.settled(receipt);
+      return receipt;
+    });
+    tail = submitLocalMutation(binding, {
+      kind: "action", actor: 0, action: { type: "SetPhaseStops", data: { stops: [endStop] } },
+    }, false, "stale test tail position");
+    expect(await tailReady.promise).toMatchObject({
+      kind: "notApplied", disposition: "stale", before: { position },
+    });
+    held.release.resolve();
+    await waitFor(() => expect(binding.writing).toMatchObject({ position, waiting: true }));
+    expect(await readDebugSavePair(gameId)).toEqual([prior.game, prior.ring]);
+    expect(screen.queryByText("State restored from import")).not.toBeInTheDocument();
+
+    releaseTail.resolve();
+    await tail;
+    expect(await screen.findByText("State restored from import")).toBeInTheDocument();
+    const saved = await held.calls.mock.results[0].value;
+    if (saved.kind !== "captured") throw new Error("Expected exact import bytes");
+    expect(await readDebugSavePair(gameId)).toEqual([saved.state, []]);
+    expect(held.calls).toHaveBeenCalledExactlyOnceWith(position);
+  } finally {
+    held.release.resolve();
+    releaseTail.resolve();
+    await tail;
+    panel.close();
+  }
+}, 30_000);
+
+it.each([
+  { input: "paste", continuation: "resume", failure: false },
+  { input: "file", continuation: "resume", failure: false },
+  { input: "paste", continuation: "resume", failure: true },
+  { input: "paste", continuation: "takeover", failure: false },
+  { input: "file", continuation: "unmount", failure: false },
+  { input: "paste", continuation: "newer file", failure: false },
+  { input: "file", continuation: "newer paste", failure: false },
+] as const)("delivers ready Debug $input only to an eligible consumer ($continuation, failure $failure)", async ({
+  input, continuation, failure,
+}) => {
+  const gameId = `bo3-debug-result-${input}-${continuation}-${failure}`;
+  startMatch();
+  const replacement = trusted();
+  apply(0, pass);
+  const later = trusted();
+  const prior = await seedGameOneSave(gameId, later);
+  const held = holdDebugCapture();
+  const panel = mountDebugImport();
+  const success = input === "paste" ? "State restored from import" : "State restored from original.json";
+  const message = i18n.t("game:gameProvider.toasts.localSaveFailed");
+  const payload = JSON.stringify(replacement);
+  const originalText = input === "paste" ? payload : "Keep this textarea";
+  const put = IDBObjectStore.prototype.put;
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value, key) {
+    if (failure && key === GAME_KEY_PREFIX + gameId) throw new Error("Targeted Debug save refusal");
+    return put.call(this, value, key);
+  });
+  const notices = vi.spyOn(useAppNotificationStore.getState(), "showNotification");
+  const request = adapter.restoreState.bind(adapter);
+  let contender: Promise<string | null> | undefined;
+  let parked: ReturnType<typeof holdDecoderRejection> | undefined;
+  const takeoverReached = defer<void>();
+  const releaseTakeover = defer<void>();
+  const suspended = defer<void>();
+  const unsubscribe = useGameStore.subscribe((current, previous) => {
+    if (current.gameSessionGeneration === previous.gameSessionGeneration) return;
+    const intent = getLocalGameBinding()?.replacementSave;
+    if (!intent) return;
+    unsubscribe();
+    // Yield past dispatch's ready-result check but start the contender before
+    // the mounted handler's own continuation.
+    void intent.outcome.then(() => queueMicrotask(() => {
+      if (continuation === "takeover") {
+        vi.spyOn(adapter, "restoreState").mockImplementationOnce(async (...args) => {
+          takeoverReached.resolve();
+          await releaseTakeover.promise;
+          return request(...args);
+        });
+        contender = restoreGameState(later, { source: "external" });
+      } else {
+        parked = holdDecoderRejection(request);
+        contender = restoreGameState(invalidImport(later), { source: "external" });
+      }
+      suspended.resolve();
+    }));
+  });
+  let closed = false;
+  try {
+    if (input === "paste") panel.submit(payload);
+    else {
+      fireEvent.change(panel.field, { target: { value: originalText } });
+      panel.upload(payload, "original.json");
+    }
+    const { binding, position } = await held.reached.promise;
+    const intent = binding.replacementSave!;
+    expect(useGameStore.getState().waitingFor).toEqual(replacement.state.waiting_for);
+    expect(await readDebugSavePair(gameId)).toEqual([prior.game, prior.ring]);
+    expect(screen.queryByText(success)).not.toBeInTheDocument();
+    held.release.resolve();
+    await suspended.promise;
+    if (continuation === "takeover") await takeoverReached.promise;
+    else expect(await parked!.reached.promise).toMatch(decoderMessage);
+    const captured = await held.calls.mock.results[0].value;
+    if (captured.kind !== "captured") throw new Error("Expected the real import capture");
+    expect(captured.context.position).toBe(position);
+    expect(intent.ready).toBe(failure ? "failed" : "applied");
+    expect(retainsLocalGameBinding(binding)).toBe(true);
+    expect(getLocalGameBinding()).toBeUndefined();
+    expect(await readDebugSavePair(gameId)).toEqual(failure ? [prior.game, prior.ring] : [captured.state, []]);
+    expect(screen.queryByText(success)).not.toBeInTheDocument();
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+    expect(panel.field).toHaveValue(originalText);
+
+    const newerText = "{";
+    if (continuation === "newer file") panel.upload(newerText, "newer-invalid.json");
+    if (continuation === "newer paste") panel.submit(newerText);
+    if (continuation === "unmount") {
+      panel.close();
+      closed = true;
+    }
+    await act(async () => {
+      parked?.release.resolve();
+      releaseTakeover.resolve();
+      if (continuation === "takeover") await expect(contender).resolves.toBeNull();
+      else await expect(contender).resolves.toMatch(decoderMessage);
+    });
+    if (continuation === "takeover") {
+      expect(retainsLocalGameBinding(binding)).toBe(false);
+      expect(getLocalGameBinding()?.installation).not.toBe(binding.installation);
+      expect(useGameStore.getState().waitingFor).toEqual(later.state.waiting_for);
+    } else {
+      expect(getLocalGameBinding()).toBe(binding);
+    }
+    if (continuation === "resume") {
+      expect(await screen.findByText(failure ? message : success)).toBeInTheDocument();
+      expect(screen.getAllByText(failure ? message : success)).toHaveLength(1);
+      expect(panel.field).toHaveValue(failure ? originalText : "");
+    } else {
+      expect(screen.queryByText(success)).not.toBeInTheDocument();
+      if (!closed) expect(panel.field).toHaveValue(continuation === "newer paste" ? newerText : originalText);
+      if (continuation === "newer file" || continuation === "newer paste") {
+        const decoderError = gameStateFromImportText(newerText);
+        if (typeof decoderError !== "string") throw new Error("Expected the malformed newer import's error");
+        expect(await screen.findByText(decoderError)).toBeInTheDocument();
+      }
+    }
+    if (failure) expect(notices).toHaveBeenCalledExactlyOnceWith({ title: message, description: "" });
+    await waitFor(() => expect(binding.replacementSave).toBeUndefined());
+  } finally {
+    unsubscribe();
+    held.release.resolve();
+    parked?.release.resolve();
+    releaseTakeover.resolve();
+    if (!closed) panel.close();
+    await contender;
+  }
+}, 30_000);
+
+it.each(["stale capture", "missing capture", "write refusal"] as const)(
+  "reports a current installed Debug save failure after %s",
+  async (failure) => {
+    const gameId = `bo3-debug-terminal-save-${failure}`;
+    startMatch();
+    const replacement = trusted();
+    apply(0, pass);
+    const prior = await seedGameOneSave(gameId, trusted());
+    const capture = adapter.captureLocalCheckpoint.bind(adapter);
+    const published = defer<LocalCaptureResult>();
+    const release = defer<void>();
+    const panel = mountDebugImport();
+    const cleanupKey = `phase-full-terminal-cleanup:${gameId}`;
+    const notices = vi.spyOn(useAppNotificationStore.getState(), "showNotification");
+    const attempts = vi.spyOn(adapter, "captureLocalCheckpoint").mockImplementationOnce(async (position) => {
+      expect(position).toBe(useGameStore.getState().localPosition?.position);
+      const saved = await capture(position);
+      published.resolve(saved);
+      await release.promise;
+      if (failure === "stale capture") return { kind: "stale" };
+      if (failure === "missing capture") return undefined as never;
+      return saved;
+    });
+    try {
+      panel.submit(JSON.stringify(replacement));
+      expect(await published.promise).toMatchObject({ kind: "captured", context: useGameStore.getState().localPosition });
+      expect(useGameStore.getState().waitingFor).toEqual(replacement.state.waiting_for);
+      if (failure === "write refusal") await idb.set(cleanupKey, {}, rawGameStore);
+      release.resolve();
+      const message = i18n.t("game:gameProvider.toasts.localSaveFailed");
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(screen.queryByText("State restored from import")).not.toBeInTheDocument();
+      expect(panel.field).toHaveValue(JSON.stringify(replacement));
+      expect(await readDebugSavePair(gameId)).toEqual([prior.game, prior.ring]);
+      expect(attempts).toHaveBeenCalledOnce();
+      expect(notices).toHaveBeenCalledExactlyOnceWith({ title: message, description: "" });
+    } finally {
+      release.resolve();
+      if (failure === "write refusal") await idb.del(cleanupKey, rawGameStore);
+      panel.close();
+    }
+  },
+  30_000,
+);
 
 it.each([
   { delivery: "restore result", advance: false, readFailures: 0 },
