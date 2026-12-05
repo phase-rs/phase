@@ -5424,7 +5424,27 @@ export type LocalPersistenceResult<T> =
   | { kind: "skipped" }
   | { kind: "failed"; message: string };
 
-export type LocalSnapshotPair = Pick<EngineSnapshot, "state" | "legalResult" | "localPosition">;
+interface ClientGameStateEnvelope {
+  state: GameState;
+  derived?: GameState["derived"];
+}
+
+/**
+ * Flatten the WASM ClientGameState envelope for consumers of GameState.
+ * Older builds can return a plain GameState, which passes through unchanged.
+ * See crates/engine/src/game/derived_views.rs.
+ */
+export function unwrapClientGameState(raw: unknown): GameState {
+  if (raw != null && typeof raw === "object" && "state" in raw) {
+    const wrapped = raw as ClientGameStateEnvelope;
+    return { ...wrapped.state, derived: wrapped.derived ?? wrapped.state.derived };
+  }
+  return raw as GameState;
+}
+
+export type LocalSnapshotPair = Pick<EngineSnapshot, "legalResult" | "localPosition"> & {
+  state: GameState | ClientGameStateEnvelope;
+};
 
 /** One physical mutation of the browser-local engine. */
 export type LocalMutationCommand =
@@ -5596,8 +5616,9 @@ function installLocalResumePreferences(
   submit: LocalMutationEngine["action"],
 ): boolean {
   if (!snapshot.localPosition) throw new Error("Local engine did not publish its restored position");
-  const mode = snapshot.state.priority_passing_modes?.[viewerId] ?? "Standard";
-  const stops = snapshot.state.phase_stops?.[viewerId] ?? [];
+  const installed = unwrapClientGameState(snapshot.state);
+  const mode = installed.priority_passing_modes?.[viewerId] ?? "Standard";
+  const stops = installed.phase_stops?.[viewerId] ?? [];
   const modeMatches = mode === preferences.priorityPassingMode;
   const stopsMatch = stops.length === preferences.phaseStops.length
     && stops.every(({ phase, scope }, index) =>

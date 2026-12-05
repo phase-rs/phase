@@ -66,6 +66,7 @@ import {
   isActionOutcome,
   isStateLostMessage,
   nextSnapshotSeq,
+  unwrapClientGameState,
 } from "./types";
 import type {
   BracketDeckRequest,
@@ -146,22 +147,7 @@ class AiPoolScoreTimeoutError extends Error {
   }
 }
 
-/**
- * Flatten the `ClientGameState { state, derived }` wire envelope produced
- * by the engine's WASM getters into the store-side `GameState` shape with
- * `derived` attached as an optional field. When the runtime returns a
- * plain `GameState` (older WASM build, post-state-loss sentinel), the
- * wrapped shape is absent and we pass through untouched.
- *
- * See `crates/engine/src/game/derived_views.rs`.
- */
-export function unwrapClientGameState(raw: unknown): GameState {
-  if (raw != null && typeof raw === "object" && "state" in raw) {
-    const wrapped = raw as { state: GameState; derived?: GameState["derived"] };
-    return { ...wrapped.state, derived: wrapped.derived ?? wrapped.state.derived };
-  }
-  return raw as GameState;
-}
+export { unwrapClientGameState } from "./types";
 
 /**
  * Classify an unknown error thrown by the engine worker or main-thread
@@ -2115,7 +2101,7 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
   }
 
   function readLocalSnapshot(viewerId: number, position?: LocalGamePosition): LocalSnapshotPair {
-    const state = wasm.get_game_state() as GameState | null;
+    const state = wasm.get_game_state() as LocalSnapshotPair["state"] | null;
     const legalResult = wasm.get_legal_actions_for_viewer_js(viewerId) as LegalActionsResult | null;
     if (state === null || legalResult === null) {
       throw new Error("NOT_INITIALIZED: get_game_state/get_legal_actions_for_viewer_js returned null");

@@ -173,22 +173,31 @@ describe("engine worker local checkpoints", () => {
     });
   });
 
-  it.each(["changed", "already matches", "frozen", "refused"] as const)("resumes with %s saved preferences", async (scenario) => {
+  it.each(["changed", "cleared", "already matches", "frozen", "refused"] as const)("resumes with %s saved preferences", async (scenario) => {
     const scope = installWorkerScope();
     await loadWorker(scope);
     const viewerId = 1;
     const stops = [{ phase: "End", scope: "OwnTurn" }];
-    const preferences = { priorityPassingMode: "FullControl", phaseStops: stops };
+    const clearing = scenario === "cleared";
+    const preferences = clearing
+      ? { priorityPassingMode: "Standard", phaseStops: [] }
+      : { priorityPassingMode: "FullControl", phaseStops: stops };
+    const changesPreferences = scenario === "changed" || clearing;
+    const writes = changesPreferences || scenario === "refused";
     const restored = { ...context, installation: "restored" };
-    const after = scenario === "changed" ? { ...restored, position: "advanced" } : restored;
-    let mode = scenario === "already matches" ? "FullControl" : "Standard";
-    let currentStops = scenario === "already matches" ? stops.map((stop) => ({ ...stop })) : [];
+    const after = changesPreferences ? { ...restored, position: "advanced" } : restored;
+    const startsWithPreferences = scenario === "already matches" || clearing;
+    let mode = startsWithPreferences ? "FullControl" : "Standard";
+    let currentStops = startsWithPreferences ? stops.map((stop) => ({ ...stop })) : [];
     const trace: string[] = [];
     const rejection = {
       code: "action_not_allowed", disposition: "unavailable", message: "Preference unavailable", related_object_ids: [],
     };
-    const installed = () => ({ turn_number: 4, priority_passing_modes: { 0: "SkipLowUseWindows", [viewerId]: mode },
-      phase_stops: { [viewerId]: currentStops } });
+    const installed = () => ({
+      state: { turn_number: 4, priority_passing_modes: { 0: "SkipLowUseWindows", [viewerId]: mode },
+        phase_stops: { [viewerId]: currentStops } },
+      derived: {},
+    });
     const legalResult = scenario === "frozen"
       ? { actions: [], viewerInteraction: { waitingForKind: { preferencesFrozen: true } } }
       : { actions: [] };
@@ -200,7 +209,7 @@ describe("engine worker local checkpoints", () => {
       .mockImplementationOnce(() => { trace.push("pair"); return installed(); });
     wasm.legalActions.mockReturnValueOnce(legalResult).mockReturnValueOnce(legalResult);
     const apply = { status: "applied", result: { events: [], log_entries: [] } };
-    if (scenario === "changed" || scenario === "refused") {
+    if (writes) {
       wasm.submitAction.mockImplementationOnce(() => {
         trace.push("mode");
         if (scenario === "refused") return { status: "rejected", rejection };
@@ -209,15 +218,15 @@ describe("engine worker local checkpoints", () => {
       }).mockImplementationOnce(() => {
         trace.push("stops");
         if (scenario === "refused") return { status: "rejected", rejection };
-        currentStops = stops;
+        currentStops = preferences.phaseStops;
         return apply;
       });
     }
     wasm.resumeRestoredGameState.mockImplementationOnce(() => {
       trace.push("resume");
-      const wanted = scenario === "changed" || scenario === "already matches";
-      expect(mode).toBe(wanted ? "FullControl" : "Standard");
-      expect(currentStops).toEqual(wanted ? stops : []);
+      const usesCurrentPreferences = changesPreferences || scenario === "already matches";
+      expect(mode).toBe(usesCurrentPreferences ? preferences.priorityPassingMode : "Standard");
+      expect(currentStops).toEqual(usesCurrentPreferences ? preferences.phaseStops : []);
       return { outcome: "noop" };
     });
     wasm.eligibleCheckpoints.mockImplementationOnce(() => { trace.push("scope"); return [1]; });
@@ -226,11 +235,10 @@ describe("engine worker local checkpoints", () => {
     await dispatch(scope, { type: "resumeLocalGame", id: 16, viewerId, stateJson: "{}", checkpoints: ["{}", "{}"],
       recovery: { installation: context.installation }, preferences });
 
-    const writes = scenario === "changed" || scenario === "refused";
     expect(trace).toEqual(["restore", "read", ...(writes ? ["mode", "stops"] : []), "resume", "pair", "scope", "capture"]);
     expect(wasm.submitAction.mock.calls).toEqual(writes ? [
-      [viewerId, { type: "SetPriorityPassingMode", data: { mode: "FullControl" } }],
-      [viewerId, { type: "SetPhaseStops", data: { stops } }],
+      [viewerId, { type: "SetPriorityPassingMode", data: { mode: preferences.priorityPassingMode } }],
+      [viewerId, { type: "SetPhaseStops", data: { stops: preferences.phaseStops } }],
     ] : []);
     expect(wasm.legalActions.mock.calls).toEqual([[viewerId], [viewerId]]);
     expect(wasm.captureCheckpoint).toHaveBeenCalledExactlyOnceWith(after.position);
