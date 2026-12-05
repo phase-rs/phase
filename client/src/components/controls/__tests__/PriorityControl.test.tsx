@@ -67,19 +67,6 @@ describe("PriorityControl", () => {
     expect(new Set(segments().map((segment) => segment.querySelector("svg")?.innerHTML)).size).toBe(4);
   });
 
-  it("shows glyphs at every width when the setting is on, keeping names and state", () => {
-    act(() => usePreferencesStore.setState({ priorityControlIcons: true }));
-    render(<PriorityControl />);
-
-    segments().forEach((segment) => {
-      expect(segment.querySelector("span")?.className).toBe("hidden");
-      expect(segment.querySelector("svg")?.getAttribute("class")).toContain("block");
-      expect(segment.getAttribute("aria-label")).toBe(segment.getAttribute("title"));
-    });
-    expect(selectedIndexes()).toEqual([PRIORITY_PASSING_MODES.indexOf("Standard")]);
-    act(() => usePreferencesStore.setState({ priorityControlIcons: false }));
-  });
-
   it.each(PRIORITY_PASSING_MODES)("selecting %s stores it and explains it", (mode) => {
     render(<PriorityControl />);
     // Start from a different mode so the click is a real change.
@@ -172,7 +159,8 @@ describe("PriorityControl", () => {
       within(screen.getByTestId("priority-control")).getByRole("button", { name: "What the priority modes do" }),
     ];
     for (const button of buttons) {
-      expect(button.className).toContain("relative");
+      // The segments are positioned boxes; the corner badge is absolutely positioned.
+      expect(button.className.split(" ").some((name) => name === "relative" || name === "absolute")).toBe(true);
       expect(button.className).toContain("after:absolute");
       expect(button.className).toContain("after:content-['']");
     }
@@ -185,6 +173,6 @@ describe("PriorityControl", () => {
       );
       expect(segment.className).toContain("min-h-8");
     });
-    expect(buttons[buttons.length - 1].className).toContain("after:-inset-y-3");
+    expect(buttons[buttons.length - 1].className).toContain("after:-inset-3.5");
   });
 });

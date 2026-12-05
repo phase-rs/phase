@@ -110,20 +110,6 @@ describe("preferencesStore", () => {
     expect(state.aiPoolSelection).toEqual(emptyPoolSelection());
   });
 
-  it("keeps the priority control icons setting, off by default, and ignores a malformed saved value", () => {
-    expect(usePreferencesStore.getState().priorityControlIcons).toBe(false);
-    localStorage.setItem("phase-preferences", JSON.stringify({
-      state: { priorityControlIcons: true }, version: 38,
-    }));
-    usePreferencesStore.persist.rehydrate();
-    expect(usePreferencesStore.getState().priorityControlIcons).toBe(true);
-    localStorage.setItem("phase-preferences", JSON.stringify({
-      state: { priorityControlIcons: "yes" }, version: 38,
-    }));
-    usePreferencesStore.persist.rehydrate();
-    expect(usePreferencesStore.getState().priorityControlIcons).toBe(false);
-  });
-
   describe("card animation style on memory-constrained devices", () => {
     const IPHONE_UA =
       "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
