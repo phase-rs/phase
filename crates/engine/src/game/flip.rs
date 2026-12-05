@@ -384,6 +384,7 @@ pub(crate) fn apply_flipped_face_to_object(obj: &mut GameObject, face: BackFaceD
             &obj.base_replacement_definitions,
         );
     obj.static_definitions = face.static_definitions.clone();
+    obj.static_grant_timestamps.clear();
     obj.base_static_definitions = Arc::new(face.static_definitions.iter_all().cloned().collect());
     obj.install_trigger_base_definitions(Arc::new(
         face.trigger_definitions.iter_all().cloned().collect(),

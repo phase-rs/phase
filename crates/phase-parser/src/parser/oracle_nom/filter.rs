@@ -85,8 +85,9 @@ pub fn parse_enters_origin_zone(input: &str) -> OracleResult<'_, Zone> {
     .parse(input)
 }
 
-/// Parse a *bare* zone name with NO preposition lead-in: "exile",
-/// "a graveyard", "their graveyard", "a library", "their library", "the stack".
+/// Parse a bare zone name with NO preposition lead-in: "exile", "graveyard",
+/// "hand", "library", "the stack", and the corresponding battlefield,
+/// command-zone, and plural forms.
 ///
 /// Companion to [`parse_zone_filter`] (which requires an "in/on/of/from <zone>"
 /// preposition) and [`parse_enters_origin_zone`] (which requires the "from
@@ -96,15 +97,39 @@ pub fn parse_enters_origin_zone(input: &str) -> OracleResult<'_, Zone> {
 /// `tag("from exile")` does not fit because the grammatical lead-in is "being
 /// cast from ". For the plain "would enter from <zone>" suffix, prefer
 /// [`parse_enters_origin_zone`] directly. Composed in the same
-/// `value(Zone::X, tag(...))` idiom as [`parse_zone_filter`].
+/// `value(Zone::X, tag(...))` idiom as [`parse_zone_filter`]. Possessives are
+/// intentionally not part of this parser; callers that own the grammatical
+/// qualifier must parse it before calling this zone-name combinator.
 pub fn parse_zone_word(input: &str) -> OracleResult<'_, Zone> {
     alt((
-        value(Zone::Exile, tag("exile")),
-        value(Zone::Graveyard, tag("a graveyard")),
-        value(Zone::Graveyard, tag("their graveyard")),
-        value(Zone::Library, tag("a library")),
-        value(Zone::Library, tag("their library")),
-        value(Zone::Stack, tag("the stack")),
+        value(
+            Zone::Battlefield,
+            alt((
+                tag("the battlefield"),
+                tag("battlefields"),
+                tag("battlefield"),
+            )),
+        ),
+        // CR 408: the command zone is a shared zone and its printed name is
+        // commonly preceded by "the".
+        value(
+            Zone::Command,
+            alt((tag("the command zone"), tag("command zone"))),
+        ),
+        value(Zone::Graveyard, alt((tag("graveyards"), tag("graveyard")))),
+        value(
+            Zone::Exile,
+            alt((
+                tag("your exile"),
+                tag("their exile"),
+                tag("the exile"),
+                tag("exiles"),
+                tag("exile"),
+            )),
+        ),
+        value(Zone::Hand, alt((tag("hands"), tag("hand")))),
+        value(Zone::Library, alt((tag("libraries"), tag("library")))),
+        value(Zone::Stack, alt((tag("the stack"), tag("stack")))),
     ))
     .parse(input)
 }
@@ -958,6 +983,27 @@ mod tests {
     #[test]
     fn test_parse_zone_filter_failure() {
         assert!(parse_zone_filter("under the rug").is_err());
+    }
+
+    /// The zone-token vocabulary is shared by target type suffixes and
+    /// cast-origin suffixes; grammatical possessives belong to the caller's
+    /// qualifier parser rather than to this zone-name combinator.
+    #[test]
+    fn test_parse_zone_word_shared_vocabulary() {
+        for (text, expected) in [
+            ("battlefield", Zone::Battlefield),
+            ("the battlefield", Zone::Battlefield),
+            ("hands", Zone::Hand),
+            ("graveyard", Zone::Graveyard),
+            ("exiles", Zone::Exile),
+            ("libraries", Zone::Library),
+            ("the command zone", Zone::Command),
+            ("the stack", Zone::Stack),
+        ] {
+            let (rest, actual) = parse_zone_word(text).unwrap_or_else(|_| panic!("{text}"));
+            assert!(rest.is_empty(), "{text} left remainder: {rest:?}");
+            assert_eq!(actual, expected, "{text}");
+        }
     }
 
     #[test]

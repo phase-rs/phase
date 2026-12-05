@@ -109,6 +109,11 @@ export function cancel_takeback_js(actor: number): any;
 export function canonicalCardNames(names: any): any;
 
 /**
+ * Capture trusted bytes and the position they describe in one engine call.
+ */
+export function capture_local_checkpoint(expected_position?: string | null): any;
+
+/**
  * Resource bounds on one deck list's printings sidecar, for the P2P host's guest
  * admission (`handleNewGuest` in `client/src/adapter/p2p-adapter.ts`). Takes the
  * guest deck's `printings` value as received. Decodes it with the one sidecar decoder
@@ -242,6 +247,11 @@ export function decodeDeckSleeve(sleeve: any): any;
  * treatment debug actions get).
  */
 export function drive_contest_js(now_ms: number, ai_players: Uint8Array, away_players: Uint8Array, clicks: any): any;
+
+/**
+ * Classify stored checkpoints from the resumed game's own persistence key.
+ */
+export function eligible_local_checkpoints(checkpoints: any): any;
 
 /**
  * Estimates a Commander deck's bracket and reconciles an optional declared
@@ -490,6 +500,18 @@ export function get_viewer_transition_snapshot_js(player_id: number, events: any
 export function has_replay_recording(): boolean;
 
 /**
+ * Horde Magic pregame seating for a lobby: the roster size, its survivor
+ * floor, the seats a hosted lobby reserves as AI, and — given the current
+ * layout (`is_ai[i]` is true iff seat `i` is AI-piloted) — the seats the
+ * start path would designate as the Horde. `null` for non-Horde formats.
+ *
+ * Stateless: the lobby asks before any game exists. The engine is the
+ * single authority for the Horde seating rule; the frontend only renders
+ * what this reports.
+ */
+export function hordeSeatingForFormat(format_config: any, is_ai: any): any;
+
+/**
  * Restore user-provided saved state after checking retained printing finishes.
  */
 export function import_game_state(json_str: string): void;
@@ -642,6 +664,11 @@ export function load_combo_table(json_str: string): number;
  * of recorded actions; valid `replay_seek_js` targets are `0..=length`.
  */
 export function load_replay_for_playback(json_str: string): number;
+
+/**
+ * Runtime checkpoint context for the browser-local adapter only.
+ */
+export function local_game_position(): any;
 
 /**
  * CR 100.2a / CR 903.5b: How many copies of the named card a deck built under
@@ -931,6 +958,19 @@ export function submit_interaction_js(actor: number, submission: any): any;
 export function take_last_panic_message(): string | undefined;
 
 /**
+ * Undo: put a checkpoint back over the installed game, unless that game has
+ * ended. Admission is the engine's `admit_rewind`, the rule
+ * `TakebackLedger::request` shares. It reads the game this call would
+ * replace, in the same call, so an action that ends the game cannot land
+ * between the check and the restore, whatever board the client is still
+ * presenting.
+ *
+ * Import, recovery and the debug panel's deliberate import use
+ * [`restore_game_state`], which admits any game.
+ */
+export function undo_to_checkpoint(json_str: string, expected_scope: string): any;
+
+/**
  * Validate a probe response through the engine's own extraction and decoding.
  *
  * The transport deliberately returns non-2xx bodies rather than rejecting, so
@@ -954,6 +994,7 @@ export interface InitOutput {
     readonly build_ai_card_subset: () => [number, number, number, number];
     readonly cancel_takeback_js: (a: number) => [number, number, number];
     readonly canonicalCardNames: (a: any) => [number, number, number];
+    readonly capture_local_checkpoint: (a: number, b: number) => [number, number, number];
     readonly checkDeckPrintingsBounds: (a: any) => [number, number];
     readonly classify_deck_js: (a: any) => [number, number, number];
     readonly clear_game_state: () => void;
@@ -968,6 +1009,7 @@ export interface InitOutput {
     readonly deck_signals_for_deck: (a: any) => [number, number, number];
     readonly decodeDeckSleeve: (a: any) => [number, number, number];
     readonly drive_contest_js: (a: number, b: number, c: number, d: number, e: number, f: any) => any;
+    readonly eligible_local_checkpoints: (a: any) => [number, number, number];
     readonly estimate_bracket_for_deck: (a: any) => [number, number, number];
     readonly evaluateDeckFormatGate: (a: any) => [number, number, number];
     readonly evaluate_deck_compatibility_js: (a: any) => [number, number, number];
@@ -996,6 +1038,7 @@ export interface InitOutput {
     readonly get_viewer_snapshot_js: (a: number) => any;
     readonly get_viewer_transition_snapshot_js: (a: number, b: any) => any;
     readonly has_replay_recording: () => number;
+    readonly hordeSeatingForFormat: (a: any, b: any) => [number, number, number];
     readonly import_game_state: (a: number, b: number) => [number, number];
     readonly inferCommander: (a: any, b: number, c: number) => [number, number, number];
     readonly init_panic_hook: () => void;
@@ -1014,6 +1057,7 @@ export interface InitOutput {
     readonly load_card_database: (a: number, b: number) => [number, number, number];
     readonly load_combo_table: (a: number, b: number) => [number, number, number];
     readonly load_replay_for_playback: (a: number, b: number) => [number, number, number];
+    readonly local_game_position: () => [number, number, number];
     readonly maxDeckCopies: (a: number, b: number, c: any) => any;
     readonly pending_takeback_js: () => any;
     readonly ping: () => [number, number];
@@ -1050,6 +1094,7 @@ export interface InitOutput {
     readonly submit_ai_action_proposal: (a: number, b: number, c: number, d: any) => any;
     readonly submit_interaction_js: (a: number, b: any) => any;
     readonly take_last_panic_message: () => [number, number];
+    readonly undo_to_checkpoint: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly validateLlmProbeResponse: (a: number, b: number, c: number, d: number, e: number) => any;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

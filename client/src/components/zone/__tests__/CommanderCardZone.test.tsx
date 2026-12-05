@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject, PlayerId, WaitingFor } from "../../../adapter/types.ts";
@@ -178,6 +178,19 @@ describe("CommanderCardZone commander ninjutsu (issue #5239)", () => {
       objectId: COMMANDER_ID,
       actions,
     });
+  });
+
+  it("rings the commander while the ninjutsu chooser is open", () => {
+    seedStores([ninjutsuAction(9), ninjutsuAction(12)]);
+    const { container } = render(<CommanderCardZone playerId={0} />);
+    const ring = () => container.querySelector('[data-ability-choice-ring="true"]');
+    expect(ring()).toBeNull();
+
+    fireEvent.click(screen.getByRole("button"));
+    expect(ring()).toHaveClass("shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]");
+
+    act(() => useUiStore.getState().setPendingAbilityChoice(null));
+    expect(ring()).toBeNull();
   });
 
   it("inspects (does not cast) on a single click when only a cast action is legal", () => {

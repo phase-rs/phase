@@ -4424,10 +4424,10 @@ pub fn apply_resolved_entry_provenance(
     Ok(())
 }
 
-/// CR 614.1d: Check if any active CantEnterBattlefieldFrom static prevents this
+/// CR 614.17d: Check if any active CantEnterBattlefieldFrom static prevents this
 /// object from entering the battlefield from its current zone.
 /// e.g., Grafdigger's Cage: "Creature cards in graveyards and libraries can't enter the battlefield."
-fn is_blocked_from_entering_battlefield(state: &GameState, obj: &GameObject) -> bool {
+pub(crate) fn is_blocked_from_entering_battlefield(state: &GameState, obj: &GameObject) -> bool {
     let object_id = obj.id;
     // CR 702.26b + CR 604.1: `battlefield_active_statics` owns the phased-out /
     // command-zone / condition gate so Grafdigger's Cage phased out no longer

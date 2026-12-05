@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use engine::types::card::DraftEffect;
+use engine::types::card_printing::CardFinish;
 
 /// Rarity of a card printing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +40,9 @@ pub struct SheetCard {
     pub collector_number: String,
     pub rarity: Rarity,
     pub weight: u64,
+    /// Engine-resolved finish from this UUID's metadata on a foil sheet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foil_finish: Option<CardFinish>,
     /// Color identity letters, e.g. ["W", "U"]. Populated from MTGJSON at extraction.
     #[serde(default)]
     pub colors: Vec<String>,

@@ -8764,6 +8764,7 @@ pub(crate) fn strip_trailing_duration(text: &str) -> (&str, Option<Duration>) {
     let duration_text = text.trim_end_matches('.').trim();
     let lower = duration_text.to_lowercase();
     if target_relative_clause_owns_suffix(lower.as_str())
+        || zone_provenance_owns_suffix(lower.as_str())
         || bare_dealt_damage_relative_clause_owns_suffix(lower.as_str())
         || player_lookback_relative_clause_owns_suffix(lower.as_str())
         || whose_controller_lookback_relative_clause_owns_suffix(lower.as_str())
@@ -9152,6 +9153,27 @@ fn combat_history_relative_clause_owns_suffix(input: &str) -> bool {
             ),
         )
         .parse(i)
+    })
+    .is_some()
+}
+
+/// CR 608.2c + CR 610.1: a one-shot put has no duration, so "this turn" qualifies the
+/// graveyard entry named in the population clause.
+fn zone_provenance_owns_suffix(input: &str) -> bool {
+    let Ok((population, _)) = preceded(
+        alt((tag("put "), tag("return "))),
+        parse_leading_mass_battlefield_destination,
+    )
+    .parse(input) else {
+        return false;
+    };
+    nom_primitives::scan_at_word_boundaries(population, |suffix| {
+        let Some((_, consumed)) =
+            crate::parser::oracle_target::parse_graveyard_pool_provenance_suffix(suffix, None)
+        else {
+            return Err(crate::parser::oracle_nom::error::oracle_err(suffix));
+        };
+        eof.parse(&suffix[consumed..])
     })
     .is_some()
 }
@@ -11165,6 +11187,16 @@ fn parse_leading_return_destination(input: &str) -> OracleResult<'_, ReturnDesti
         parse_leading_graveyard_return_destination,
         parse_leading_command_return_destination,
     ))
+    .parse(input)
+}
+
+pub(super) fn parse_leading_mass_battlefield_destination(
+    input: &str,
+) -> OracleResult<'_, ReturnDestination> {
+    terminated(
+        parse_leading_battlefield_return_destination,
+        alt((tag("all "), tag("each "))),
+    )
     .parse(input)
 }
 
@@ -13831,12 +13863,13 @@ fn parse_where_x_quantity_with_owner(
     // antecedents captured at the lowering site must reach the CDA interpreter.
     // `parse_cda_quantity` is the no-context entry and cannot see them, which is
     // why a relative phrase used to fall through to `oracle_target`'s
-    // `interim_you_anaphor_seed` and read the caster. Seeding the three
+    // `interim_you_anaphor_seed` and read the caster. Seeding the
     // `ParseContext` fields that `ParseContext::player_antecedents` derives its
     // rungs from round-trips the set exactly: `declared_player_scope` restores
     // both declared rungs (`declared_they` is that same scope gated on
     // `prior_player_declaration`), and `relative_player_scope` restores
-    // `third_person`. An empty set leaves every rung `None`, so
+    // `third_person`. The phrase-specific opponent scope round-trips directly.
+    // An empty set leaves every rung `None`, so
     // `bind_controller_phrase` fails closed and the legacy seeds still decide —
     // the pre-existing behavior.
     let mut cda_ctx = ParseContext {
@@ -13844,6 +13877,7 @@ fn parse_where_x_quantity_with_owner(
         declared_player_scope: player_antecedents.declared_that_player.clone(),
         prior_player_declaration: player_antecedents.declared_they.is_some(),
         relative_player_scope: player_antecedents.third_person.clone(),
+        relative_opponent_scope: player_antecedents.relative_opponent,
         ..ParseContext::default()
     };
     let cda_expr = parse_cda_quantity_with_context(where_x, &mut cda_ctx);

@@ -469,6 +469,7 @@
   },
   "lifeTotal": {
     "playerLabel": "J{{seat}}",
+    "sharedTeam": "Vida compartilhada da equipe",
     "libraryLabel": "CARTAS",
     "libraryTooltip": "A Horda não tem total de vida — o dano faz com que ela moa seu grimório. A Horda perde quando seus grimórios estão vazios e ela não controla criaturas (este deck: {{library}} cartas, {{creatures}} criaturas).",
     "creaturesLeft_one": "{{count}} criatura restante",
@@ -1274,7 +1275,11 @@
       "backToDraft": "Voltar ao Draft",
       "continueRun": "Continuar Run",
       "backToLobby": "Voltar ao Lobby",
-      "rematch": "Revanche"
+      "rematch": "Revanche",
+      "viewBoard": "Ver o tabuleiro",
+      "showResults": "Ver resultados",
+      "reviewBanner": "Fim de jogo: revisando o tabuleiro",
+      "finalBoardUnavailable": "Tabuleiro final indisponível"
     },
     "abilityChoice": {
       "subtitleSneak": "Escolha qual atacante retornar (custo de Sneak)",
@@ -1416,7 +1421,8 @@
     "toasts": {
       "connectionFailed": "Falha na conexão. Tente novamente ou altere o servidor nas Configurações.",
       "eliminatedSpectating": "Você foi eliminado. Agora está assistindo.",
-      "retainedTerminalUnreadable": "Não foi possível ler a entrega retida do resultado final"
+      "retainedTerminalUnreadable": "Não foi possível ler a entrega retida do resultado final",
+      "localSaveFailed": "Não foi possível salvar a partida atual."
     },
     "resumeReset": {
       "appUpdated": "O aplicativo foi atualizado e seu jogo salvo é incompatível com a nova versão.",
@@ -2590,6 +2596,7 @@
     "cost": {
       "card": "carta",
       "cards": "cartas",
+      "countAnyNumber": "qualquer número de",
       "filteredCard": "carta {{types}}",
       "filteredCards": "cartas {{types}}",
       "nonType": "não {{type}}",
@@ -2768,7 +2775,8 @@
   "advance": {
     "resolve": "Resolver",
     "passPriority": "Passar prioridade",
-    "toPhase": "Para {{phase}}"
+    "toPhase": "Para {{phase}}",
+    "toNextTurn": "Para o próximo turno"
   },
   "outsideGame": {
     "fromExile": "Do exílio",
@@ -2902,6 +2910,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Este ponto de restauração não pertence à partida atual.",
     "aiDecisionVisibility": "Mostrar decisões da IA",
     "aiDecisionUnavailable": "Os diagnósticos de decisão da IA não estão disponíveis para este jogo."
   },

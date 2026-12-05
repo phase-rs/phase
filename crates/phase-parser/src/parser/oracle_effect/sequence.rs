@@ -6480,6 +6480,7 @@ pub(super) fn apply_clause_continuation(
                         library_position: None,
                         library_shuffle: Default::default(),
                         random_order: false,
+                        host_restriction: None,
                     },
                 ));
                 return;
@@ -6529,6 +6530,7 @@ pub(super) fn apply_clause_continuation(
                             library_position,
                             library_shuffle: Default::default(),
                             random_order: matches!(rest_order, DigRestOrder::Random),
+                            host_restriction: None,
                         },
                     ));
                     return;
@@ -6667,6 +6669,7 @@ pub(super) fn apply_clause_continuation(
                         .then_some(LibraryPosition::Bottom),
                     library_shuffle: Default::default(),
                     random_order: matches!(rest_order, DigRestOrder::Random),
+                    host_restriction: None,
                 },
             ));
         }
@@ -7092,6 +7095,7 @@ pub(super) fn apply_clause_continuation(
                                 library_position: None,
                                 library_shuffle: Default::default(),
                                 random_order: false,
+                                host_restriction: None,
                             },
                         ));
                     }
@@ -7210,6 +7214,26 @@ pub(super) fn apply_clause_continuation(
                     }
                     _ => {}
                 }
+            }
+        }
+        ContinuationAst::ChangeZoneHostRestriction { filter } => {
+            // CR 303.4f + CR 109.2: "Only <permanents> can be enchanted this way."
+            // restricts the hosts of the Auras the preceding put-onto-the-battlefield
+            // `ChangeZoneAll` moves. Recognition was gated on that effect; any other
+            // antecedent keeps the sentence honest rather than dropping it.
+            match defs.last_mut().map(|def| &mut *def.effect) {
+                Some(Effect::ChangeZoneAll {
+                    destination: Zone::Battlefield,
+                    host_restriction,
+                    ..
+                }) => *host_restriction = Some(filter),
+                _ => defs.push(AbilityDefinition::new(
+                    kind,
+                    Effect::unimplemented(
+                        "change_zone_host_restriction_without_mass_entry",
+                        "only those can be enchanted this way",
+                    ),
+                )),
             }
         }
         ContinuationAst::ChooseFromExile { count, chooser } => {
@@ -7459,6 +7483,7 @@ pub(super) fn apply_clause_continuation(
                         library_position: None,
                         library_shuffle: Default::default(),
                         random_order: false,
+                        host_restriction: None,
                     },
                 ),
             );
@@ -7867,6 +7892,7 @@ pub(super) fn apply_clause_continuation(
                                     .then_some(LibraryPosition::Bottom),
                                 library_shuffle: Default::default(),
                                 random_order: matches!(rest_order, DigRestOrder::Random),
+                                host_restriction: None,
                             },
                         );
                         // An independent following instruction, performed on every
@@ -8475,6 +8501,9 @@ pub(super) fn continuation_absorbs_current(
         ContinuationAst::TokenSourcePowerToughness { .. } => true,
         ContinuationAst::DigFromAmong { .. } => true,
         ContinuationAst::FaceDownProfileSpec { .. } => true,
+        // CR 303.4f: recognition was gated on a preceding battlefield
+        // `ChangeZoneAll`; lowering patches it or fails closed.
+        ContinuationAst::ChangeZoneHostRestriction { .. } => true,
         ContinuationAst::GrantExtraTurnAfterControlledTurn => true,
         ContinuationAst::RevealUntilKept { .. } => true,
         ContinuationAst::RevealUntilAllToZone { .. } => true,
@@ -10977,6 +11006,15 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
         } if let Some(continuation) = parse_moved_object_entry_counters_continuation(&lower) => {
             Some(continuation)
         }
+        // CR 303.4f + CR 109.2: "Only <permanents> can be enchanted this way." after a
+        // put-onto-the-battlefield mass move (Retether) restricts the hosts of the Auras
+        // it moves. A miss falls through to the later arms.
+        Effect::ChangeZoneAll {
+            destination: Zone::Battlefield,
+            ..
+        } if let Some(filter) = parse_enchanted_this_way_host_restriction(&lower) => {
+            Some(ContinuationAst::ChangeZoneHostRestriction { filter })
+        }
         // CR 708.2a + CR 205.1a: "They're N/M [types] [subtypes] creatures." (plural,
         // Cyber-Controller) or "It's a/an [types] [subtype] <core-type>." (singular,
         // Yedora's "It's a Forest land.") after a put-face-down clause (the
@@ -11139,6 +11177,56 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             .or_else(|| try_parse_token_enters_with_counters(&lower))
             .or_else(|| try_parse_put_counters_on_token_followup(&lower)),
         _ => None,
+    }
+}
+
+/// CR 303.4f + CR 109.2: "only <permanents> can be enchanted this way[.]" — the
+/// whole lowercase sentence. The type phrase must name permanents only (permanent
+/// types or subtypes, optionally with a controller); a phrase with properties, a
+/// negation, or a non-permanent type ("creature cards", "creatures with flying",
+/// "nonlegendary creatures", "players") is not recognized and stays unimplemented.
+fn parse_enchanted_this_way_host_restriction(lower: &str) -> Option<TargetFilter> {
+    let (_, filter) = all_consuming(delimited(
+        tag::<_, _, OracleError<'_>>("only "),
+        super::super::oracle_nom::target::parse_type_phrase,
+        pair(tag(" can be enchanted this way"), opt(tag("."))),
+    ))
+    .parse(lower)
+    .ok()?;
+    match &filter {
+        TargetFilter::Typed(typed)
+            if !typed.type_filters.is_empty()
+                && typed.properties.is_empty()
+                && typed.type_filters.iter().all(is_permanent_host_type) =>
+        {
+            Some(filter)
+        }
+        _ => None,
+    }
+}
+
+/// CR 109.2: a type-line constraint only a permanent can satisfy as a host —
+/// a permanent type, a subtype, or a disjunction of those.
+fn is_permanent_host_type(type_filter: &TypeFilter) -> bool {
+    match type_filter {
+        TypeFilter::Creature
+        | TypeFilter::Land
+        | TypeFilter::Artifact
+        | TypeFilter::Enchantment
+        | TypeFilter::Planeswalker
+        | TypeFilter::Battle
+        | TypeFilter::Permanent
+        | TypeFilter::Subtype(_) => true,
+        TypeFilter::AnyOf(alternatives) => {
+            !alternatives.is_empty() && alternatives.iter().all(is_permanent_host_type)
+        }
+        TypeFilter::Instant
+        | TypeFilter::Sorcery
+        | TypeFilter::Kindred
+        | TypeFilter::Scheme
+        | TypeFilter::Card
+        | TypeFilter::Any
+        | TypeFilter::Non(_) => false,
     }
 }
 

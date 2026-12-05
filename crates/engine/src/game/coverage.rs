@@ -20,7 +20,7 @@ use crate::parser::oracle_effect::imperative::try_parse_em_dash_die_result_line;
 use crate::parser::oracle_ir::diagnostic::{
     ClauseGap, ClauseGapKind, OracleDiagnostic, OracleItemId, OracleSourceSpan, SpanPrecision,
 };
-use crate::parser::oracle_util::normalize_card_name_refs;
+use crate::parser::oracle_util::{apply_bracket_mode, normalize_card_name_refs, BracketMode};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     filter_contains_filter_prop, AttackDefenderMatch, CombatDamageScope, TurnWindow,
@@ -963,6 +963,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 parts.push(format!("controlled by {}", fmt_player_filter(player)))
             }
             FilterProp::WasPlayed => parts.push("was played".into()),
+            FilterProp::CastFromZone { zone } => parts.push(format!("cast from {zone:?}")),
             FilterProp::CastThisTurn { caster } => {
                 parts.push(format!("cast this turn ({})", fmt_controller(caster)))
             }
@@ -3772,6 +3773,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             library_position,
             library_shuffle,
             random_order,
+            host_restriction,
         } => {
             // CR 608.2c: the instruction's performer, shown only when the parser
             // bound a subject (the `ExileTop` arm's convention).
@@ -3818,6 +3820,9 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             }
             if *random_order {
                 d.push(("random_order".into(), "true".into()));
+            }
+            if let Some(f) = host_restriction {
+                d.push(("host_restriction".into(), fmt_target(f)));
             }
         }
         Effect::Dig {
@@ -14438,6 +14443,15 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
         // Strip structural prefixes (bullet, saga chapter, spree mode,
         // attraction/dungeon) to get the semantic effect text for matching.
         let effective_lower = strip_structural_prefix(&lower).unwrap_or_else(|| lower.clone());
+        // CR 702.148a-b: only a face with Cleave uses square brackets as
+        // structural text-changing delimiters. Other cards use brackets for
+        // their printed semantics (notably planeswalker loyalty costs), so
+        // those faces must retain their original audit input unchanged.
+        let effective_lower = if face.cleave_variant.is_some() {
+            apply_bracket_mode(&effective_lower, BracketMode::KeepContent)
+        } else {
+            effective_lower
+        };
 
         if !pt_cost_qualifier_covered(&effective_lower, &card_name_lower, &face.static_abilities) {
             findings.push(SemanticFinding::SilentDrop {
@@ -14448,7 +14462,6 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
 
         // Normalize self-references for matching
         let norm = normalize_for_matching(&effective_lower, &card_name_lower);
-
         // --- Match this line to parsed element(s) ---
         let mut matched_via_split = false;
         let mut matched: Vec<&ParsedElement<'_>> = elements
@@ -20199,6 +20212,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         for effect in [pick(subject.clone()), mass(subject.clone())] {
             assert!(keys(effect).iter().any(|k| k == "actor"));
@@ -20231,6 +20245,7 @@ mod tests {
                 library_position: None,
                 library_shuffle,
                 random_order: false,
+                host_restriction: None,
             })
         };
 

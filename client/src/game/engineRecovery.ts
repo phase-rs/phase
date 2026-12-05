@@ -1,119 +1,245 @@
-/**
- * Transparent engine-state recovery for the STATE_LOST failure mode.
- *
- * Background: the WASM engine keeps game state in a thread-local
- * `RefCell<Option<GameState>>`. When that cell becomes `None` mid-session
- * (worker restart, PWA update activation race, panic recovery, or an
- * explicit `clear_game_state()` without a corresponding store reset), every
- * subsequent engine call fails with the Rust sentinel `NOT_INITIALIZED: ...`.
- * The React store still holds a valid `gameState` snapshot from before the
- * loss — this module uses that snapshot to transparently repopulate the
- * engine so the user never sees the error.
- *
- * Mode matrix:
- * - `ai` / `local` → `adapter.restoreState(storeState)`. Supported here.
- * - `p2p-host`     → Host recovery requires the full resume-from-persisted
- *                    session path (guest seat reservations, WebRTC grace
- *                    windows, multiplayer-flag flip via
- *                    `resumeMultiplayerHostState`). The P2PHostAdapter
- *                    doesn't expose those on the EngineAdapter interface,
- *                    and a mid-recovery hiccup could desync seats. We
- *                    punt to the Layer 3 reload path, which triggers the
- *                    host's existing `initialize()` resume flow from IDB.
- * - `p2p-join`     → Guests do not hold authoritative WASM state; their
- *                    failure mode is host-disconnect, handled by the P2P
- *                    adapter's auto-reconnect loop. Skipped here.
- * - `online` (WS)  → Server is authoritative; local rehydrate is impossible.
- *                    The WS adapter has its own reconnection logic.
- *
- * Recovery is best-effort. `false` means the caller must escalate to the
- * user-facing Layer 3 reload prompt via `notifyEngineLost`.
- */
+/** Own recovery for one installed engine and fence only its abandoned decisions. */
 import { debugLog } from "./debugLog";
-import { useGameStore } from "../stores/gameStore";
-import { loadCheckpoints } from "../services/gamePersistence";
+import { claimEngine, currentEngineClaim, isEngineRecovering } from "../stores/engineRecoveryGate";
+import {
+  discardTimedOutLocalPublication, getLocalGameBinding, isLocalGameBindingCurrent, nextGameSessionGeneration, recoverLocalGame,
+  resumeWithGameplayPreferences, retainsRecoveryBinding, useGameStore, wakeLocalRecoveryPublication,
+  type LocalGameBinding, type LocalGameRecovery,
+} from "../stores/gameStore";
+import { loadCheckpoints, loadGame } from "../services/gamePersistence";
 import { trackEvent } from "../services/telemetry";
-import { AdapterError, AdapterErrorCode, type PersistedGameState } from "../adapter/types";
+import { AdapterError, AdapterErrorCode, type EngineAdapter } from "../adapter/types";
+
+export const RECOVERY_DEADLINE_MS = 60_000;
+
+interface RecoveryOwner {
+  adapter: EngineAdapter | null;
+  gameId: string | null;
+  generation: number;
+  rewindCount: number;
+  claim: number;
+}
+
+type Panic = { reason: string; panic?: string };
+type FlightResult = LocalGameRecovery | { kind: "legacy-restored" | "timedOut" | "refused" };
+interface Flight extends RecoveryOwner {
+  binding?: LocalGameBinding;
+  fence?: () => void;
+  panic?: Panic;
+  reason?: string;
+  promise: Promise<FlightResult>;
+}
+
+let inFlightRecovery: Flight | undefined;
+
+function ownerNow(): RecoveryOwner {
+  const state = useGameStore.getState();
+  return {
+    adapter: state.adapter, gameId: state.gameId, generation: state.gameSessionGeneration,
+    rewindCount: state.rewindCount, claim: currentEngineClaim(),
+  };
+}
+
+function ownerIsCurrent(owner: RecoveryOwner): boolean {
+  const current = ownerNow();
+  return owner.claim === current.claim && owner.adapter === current.adapter && owner.gameId === current.gameId
+    && owner.generation === current.generation && owner.rewindCount === current.rewindCount;
+}
+
+function matchingFlight(owner: RecoveryOwner, binding?: LocalGameBinding): Flight | undefined {
+  const flight = inFlightRecovery;
+  if (!flight || flight.claim !== owner.claim || flight.adapter !== owner.adapter
+    || flight.gameId !== owner.gameId || flight.generation !== owner.generation
+    || flight.rewindCount !== owner.rewindCount || (binding && flight.binding !== binding)
+    || (flight.binding && !retainsRecoveryBinding(flight.binding))) return;
+  return flight;
+}
+
+function reportPanic({ reason, panic }: Panic, fatal: boolean): void {
+  const { gameMode, gameState } = useGameStore.getState();
+  trackEvent("engine_panic", { fatal, reason, panic, game_mode: gameMode, turn: gameState?.turn_number ?? null });
+  if (fatal) notifyEngineLost(reason, panic);
+  else for (const listener of nonFatalPanicListeners) listener({ reason, panic });
+}
+
+function settleFlightNotice(flight: Flight, result: FlightResult): void {
+  if (currentEngineClaim() !== flight.claim || result.kind === "superseded") return;
+  const success = result.kind === "installed" || result.kind === "current" || result.kind === "legacy-restored";
+  if (flight.panic) reportPanic(flight.panic, !success);
+  else if (result.kind === "refused") notifyEngineLost("recovery-commit-refused");
+  else if (result.kind === "failed" && flight.reason) notifyEngineLost(flight.reason);
+}
+
+function startRecovery(
+  owner: RecoveryOwner,
+  request: { binding?: LocalGameBinding; fence?: () => void; panic?: Panic; reason?: string },
+): Promise<FlightResult> {
+  if (!ownerIsCurrent(owner)) return Promise.resolve({ kind: "superseded" });
+  const { binding, fence, panic, reason } = request;
+  const existing = matchingFlight(owner, binding);
+  if (existing) {
+    existing.fence ??= fence;
+    existing.panic ??= panic;
+    existing.reason ??= reason;
+    return existing.promise;
+  }
+  const state = useGameStore.getState();
+  if (state.pendingUndoId !== null || !owner.adapter || !owner.gameId
+    || (state.gameMode !== "ai" && state.gameMode !== "local")
+    || (owner.adapter.mutateLocal && !binding)
+    || (binding && !isLocalGameBindingCurrent(binding))) {
+    if (binding && !isLocalGameBindingCurrent(binding)) return Promise.resolve({ kind: "superseded" });
+    if (panic) reportPanic(panic, true);
+    else if (reason) notifyEngineLost(reason);
+    return Promise.resolve({ kind: "failed" });
+  }
+
+  let resolveFlight!: (result: FlightResult) => void;
+  const promise = new Promise<FlightResult>((resolve) => { resolveFlight = resolve; });
+  const flight: Flight = { ...owner, binding, fence, panic, reason, promise };
+  inFlightRecovery = flight;
+  const finish = (result: FlightResult) => {
+    if (inFlightRecovery === flight) {
+      inFlightRecovery = undefined;
+      const current = useGameStore.getState();
+      if (current.engineRecoverySession === flight.generation && current.engineRecoveryClaim === flight.claim) {
+        useGameStore.setState({ engineRecoverySession: null, engineRecoveryClaim: null });
+        if (flight.binding && result.kind !== "superseded" && result.kind !== "timedOut"
+          && !inFlightRecovery && ownerIsCurrent(flight)) wakeLocalRecoveryPublication(flight.binding);
+      }
+    }
+    resolveFlight(result);
+  };
+  const admit = () => inFlightRecovery === flight && ownerIsCurrent(owner);
+  let fenced = false;
+  const beforeCommit = () => {
+    if (!fenced) {
+      fenced = true;
+      flight.fence?.();
+    }
+  };
+  const timer = setTimeout(() => {
+    if (!admit()) return finish({ kind: "superseded" });
+    debugLog("engine-recovery: gave up after the deadline", "warn");
+    const { gameMode, gameState } = useGameStore.getState();
+    const panic = flight.panic;
+    if (flight.binding) discardTimedOutLocalPublication(flight.binding);
+    claimEngine();
+    if (panic) {
+      trackEvent("engine_panic", {
+        fatal: true, ...panic, game_mode: gameMode, turn: gameState?.turn_number ?? null,
+      });
+      notifyEngineLost(panic.reason, panic.panic);
+    } else notifyEngineLost("recovery-timeout");
+    finish({ kind: "timedOut" });
+  }, RECOVERY_DEADLINE_MS);
+  useGameStore.setState({ engineRecoverySession: flight.generation, engineRecoveryClaim: flight.claim });
+  const complete = (result: FlightResult) => {
+    clearTimeout(timer);
+    if (inFlightRecovery !== flight) {
+      resolveFlight({ kind: "superseded" });
+      return;
+    }
+    if (flight.claim !== currentEngineClaim()) result = { kind: "superseded" };
+    settleFlightNotice(flight, result);
+    finish(result);
+  };
+  const work = binding
+    ? recoverLocalGame(binding, { gameNumber: binding.lastVerifiedGameNumber, admit, beforeCommit })
+    : restoreSavedGame(owner.adapter, owner.gameId, admit, beforeCommit);
+  void work.then(complete, (error: unknown) => {
+    if (admit()) debugLog(`engine-recovery: restore threw: ${error}`, "error");
+    complete({ kind: admit() ? "failed" : "superseded" });
+  });
+  return promise;
+}
+
+export function attemptStateRehydrate(binding: LocalGameBinding): Promise<LocalGameRecovery>;
+export function attemptStateRehydrate(fence?: () => void, sentClaim?: number): Promise<boolean>;
+export function attemptStateRehydrate(
+  bindingOrFence?: LocalGameBinding | (() => void), sentClaim?: number,
+): Promise<LocalGameRecovery | boolean> {
+  const owner = ownerNow();
+  if (typeof bindingOrFence === "object") return attemptOwnedStateRehydrate(bindingOrFence);
+  if (sentClaim !== undefined && owner.claim !== sentClaim) return Promise.resolve(true);
+  const binding = matchingFlight(owner)?.binding ?? getLocalGameBinding();
+  return startRecovery(owner, { binding, fence: bindingOrFence })
+    .then((result) => result.kind !== "failed" && result.kind !== "refused" && result.kind !== "timedOut");
+}
+
+export async function attemptOwnedStateRehydrate(
+  binding: LocalGameBinding, fence?: () => void, sentClaim = currentEngineClaim(), reason?: string,
+): Promise<LocalGameRecovery> {
+  const owner = ownerNow();
+  if (owner.claim !== sentClaim) return { kind: "superseded" };
+  const result = await startRecovery(owner, { binding, fence, reason });
+  if (result.kind === "legacy-restored" || result.kind === "timedOut" || result.kind === "refused") return { kind: "failed" };
+  return result as LocalGameRecovery;
+}
+
+export async function handleOwnedLocalEngineFailure(
+  error: unknown, binding: LocalGameBinding, reason: string, unreadable = false,
+  sentClaim = currentEngineClaim(), fence?: () => void,
+): Promise<boolean> {
+  const owner = ownerNow();
+  const current = owner.claim === sentClaim
+    && (isLocalGameBindingCurrent(binding) || !!matchingFlight(owner, binding));
+  if (!current) return true;
+  if (isEnginePanic(error)) {
+    await routePanic(`${reason}-panic`, error.panic, binding, sentClaim, fence);
+    return true;
+  }
+  if (error instanceof AdapterError && error.code === AdapterErrorCode.STATE_LOST) {
+    await attemptOwnedStateRehydrate(binding, fence, sentClaim, reason);
+    return true;
+  }
+  if (isLocalGameBindingCurrent(binding)) {
+    if (error instanceof AdapterError && error.code === AdapterErrorCode.ENGINE_UNRESPONSIVE) {
+      notifyEngineLost(`${reason}-timeout`);
+    } else if (unreadable) notifyEngineLost(reason);
+  }
+  return false;
+}
+
+async function restoreSavedGame(
+  adapter: EngineAdapter, gameId: string, admit: () => boolean, beforeCommit: () => void,
+): Promise<FlightResult> {
+  const saved = await loadGame(gameId) ?? (await loadCheckpoints(gameId).catch((error: unknown) => {
+    debugLog(`engine-recovery: IDB checkpoint load failed: ${error}`, "warn");
+    return [];
+  })).at(-1);
+  if (!admit()) return { kind: "superseded" };
+  if (!saved) return { kind: "failed" };
+  await adapter.restoreState(saved);
+  if (!admit()) return { kind: "superseded" };
+  const resumed = await resumeWithGameplayPreferences(adapter, admit);
+  if (!admit()) return { kind: "superseded" };
+  const pair = resumed?.snapshot ?? await adapter.getSnapshot();
+  if (!admit()) return { kind: "superseded" };
+  beforeCommit();
+  if (!admit()) return { kind: "superseded" };
+  const accepted = useGameStore.getState().commitEngineSnapshot(pair, {
+    extraState: {
+      gameSessionGeneration: nextGameSessionGeneration(), restoredStackAutomation: resumed?.presentation ?? null,
+      stateHistory: [], turnCheckpoints: [], rewindTargets: [], events: [], eventHistory: [],
+      logHistory: (resumed?.presentation.logEntries ?? []).map((entry, seq) => ({ ...entry, seq })),
+      nextLogSeq: resumed?.presentation.logEntries.length ?? 0,
+      engineRecoverySession: null, engineRecoveryClaim: null,
+    },
+  });
+  if (!accepted) return { kind: "refused" };
+  debugLog("engine-recovery: restored trusted save; discarded pre-recovery decisions", "warn");
+  return { kind: "legacy-restored" };
+}
 
 /**
- * Attempt to repopulate the engine's thread-local state from the last-known
- * store snapshot (or, if the store is also empty, the most recent IDB
- * checkpoint). Returns `true` when recovery succeeded and the caller may
- * safely retry its original engine call; `false` when recovery failed or
- * the current mode is not locally recoverable.
+ * Leaving a local game: clear the shared worker's game, and end any recovery
+ * still reading its save, which would otherwise restore the old game into the
+ * worker just cleared.
  */
-export async function attemptStateRehydrate(): Promise<boolean> {
-  const { adapter, gameState, gameMode, gameId, gameSessionGeneration } = useGameStore.getState();
-
-  if (!adapter) {
-    debugLog("engine-recovery: no adapter", "warn");
-    return false;
-  }
-
-  // Only AI/local games rehydrate locally. Other modes either can't
-  // (guest/WS) or need a full resume flow (p2p-host). See module header.
-  if (gameMode !== "ai" && gameMode !== "local") {
-    debugLog(`engine-recovery: mode=${gameMode} not locally recoverable`, "warn");
-    return false;
-  }
-
-  // Prefer the live store snapshot. Fall back to IDB only if the store
-  // has also been cleared (rare — only happens if something has nuked
-  // the in-memory state without a full reload).
-  let snapshot: PersistedGameState | null = gameState;
-  let usedIdbFallback = false;
-  if (!snapshot && gameId) {
-    try {
-      const checkpoints = await loadCheckpoints(gameId);
-      if (checkpoints.length > 0) {
-        snapshot = checkpoints[checkpoints.length - 1];
-        usedIdbFallback = true;
-      }
-    } catch (err) {
-      debugLog(`engine-recovery: IDB checkpoint load failed: ${err}`, "warn");
-    }
-  }
-
-  if (!snapshot) {
-    debugLog(
-      `engine-recovery: no usable state (store=${!!gameState} idb=${usedIdbFallback})`,
-      "warn",
-    );
-    return false;
-  }
-
-  try {
-    // `restoreState` on WasmAdapter pushes state JSON into the worker's
-    // thread-local via `restore_game_state`. Safe when the thread-local is
-    // None (our case — we got here because it WAS None). The engine refuses
-    // restore when `MULTIPLAYER_MODE` is set, but we've already short-
-    // circuited non-ai/non-local modes above.
-    await adapter.restoreState(snapshot);
-    const resumed = await adapter.resumeRestoredGameState?.();
-    if (resumed) {
-      const current = useGameStore.getState();
-      if (current.adapter !== adapter || current.gameSessionGeneration !== gameSessionGeneration) {
-        debugLog("engine-recovery: session changed before restored automation completed", "warn");
-        return true;
-      }
-      current.commitEngineSnapshot(resumed.snapshot, {
-        events: [],
-        logEntries: resumed.presentation.logEntries,
-        extraState: { restoredStackAutomation: resumed.presentation },
-      });
-    }
-    debugLog(
-      `engine-recovery: rehydrated from ${usedIdbFallback ? "IDB" : "store"}`,
-      "warn",
-    );
-    return true;
-  } catch (err) {
-    debugLog(
-      `engine-recovery: restoreState threw: ${err instanceof Error ? err.message : String(err)}`,
-      "error",
-    );
-    return false;
-  }
+export function releaseEngineOnLeave(adapter: { resetGameState(): void }): void {
+  claimEngine();
+  adapter.resetGameState();
 }
 
 /**
@@ -145,7 +271,7 @@ export function onEngineLost(listener: EngineLostListener): () => void {
 /**
  * Subscribe to non-fatal engine panics — a Rust panic happened but the
  * engine kept working (either the panic was in a side path like trace
- * instrumentation, or a rehydrate from the store snapshot succeeded).
+ * instrumentation, or the owned installation was recovered).
  * The user sees a dismissible toast, not the blocking "Engine crashed"
  * modal. Report-link + diagnostic still available so a triager can act
  * on the panic if it was load-bearing.
@@ -167,7 +293,7 @@ export function onEngineSlow(listener: EngineLostListener): () => void {
 
 /**
  * Escalate to the Layer 3 user-prompt path. Called when
- * `attemptStateRehydrate` returns false during a dispatch or AI action — or
+ * `attemptStateRehydrate` returns a current failure during a dispatch or AI action — or
  * when the AI controller hits its hard-failure cap. A single reload carries
  * the user back to a clean state: `GameProvider` resumes from IDB on mount.
  *
@@ -189,7 +315,7 @@ export function notifyEngineSlow(reason: string): void {
 
 /**
  * Route a captured panic through a rehydrate-first triage: if the engine's
- * state survived (or can be rebuilt from the store snapshot), emit a
+ * state survived (or can be rebuilt from its latest trusted capture), emit a
  * non-fatal notification so the user keeps playing. Only on rehydrate
  * failure does the blocking "Engine crashed" modal fire.
  *
@@ -199,23 +325,54 @@ export function notifyEngineSlow(reason: string): void {
  * even though nothing was actually broken. This keeps the modal reserved
  * for genuinely unrecoverable crashes.
  */
-export async function routePanic(reason: string, panic?: string): Promise<void> {
-  const rehydrated = await attemptStateRehydrate().catch(() => false);
-  // Telemetry fires on both branches regardless of the toast's session
-  // suppression — it answers "how often / which build / which mode".
-  const { gameMode, gameState } = useGameStore.getState();
-  trackEvent("engine_panic", {
-    fatal: !rehydrated,
-    reason,
-    panic,
-    game_mode: gameMode,
-    turn: gameState?.turn_number ?? null,
-  });
-  if (rehydrated) {
-    for (const fn of nonFatalPanicListeners) fn({ reason, panic });
+export async function routePanic(
+  reason: string, panic?: string,
+  bindingOrFence?: LocalGameBinding | (() => void) | null,
+  sentClaim = currentEngineClaim(),
+  typedFence?: () => void,
+): Promise<void> {
+  const owner = ownerNow();
+  if (owner.claim !== sentClaim) return;
+  const diagnostic = { reason, panic };
+  const binding = typeof bindingOrFence === "object" && bindingOrFence !== null ? bindingOrFence : undefined;
+  const fence = typeof bindingOrFence === "function" ? bindingOrFence : typedFence;
+  const flight = matchingFlight(owner, binding);
+  if (flight) {
+    void startRecovery(owner, { binding: binding ?? flight.binding, fence, panic: diagnostic });
     return;
   }
-  notifyEngineLost(reason, panic);
+  const currentBinding = binding ?? getLocalGameBinding();
+  if (currentBinding || owner.adapter?.mutateLocal) {
+    await startRecovery(owner, { binding: currentBinding, fence, panic: diagnostic });
+    return;
+  }
+  const { gameMode, pendingUndoId } = useGameStore.getState();
+  if (owner.adapter && pendingUndoId === null && (gameMode === "local" || gameMode === "ai")) {
+    try {
+      const snapshot = await owner.adapter.getSnapshot();
+      if (!ownerIsCurrent(owner)) return;
+      if (matchingFlight(owner)) {
+        void startRecovery(owner, { fence, panic: diagnostic });
+        return;
+      }
+      const current = useGameStore.getState();
+      if (current.pendingUndoId !== null || isEngineRecovering(current) || !current.commitEngineSnapshot(snapshot)) return;
+      reportPanic(diagnostic, false);
+      return;
+    } catch (error) {
+      if (!ownerIsCurrent(owner)) return;
+      const intervening = matchingFlight(owner);
+      if (intervening) {
+        void startRecovery(owner, { binding: intervening.binding, fence, panic: diagnostic });
+        return;
+      }
+      if (error instanceof AdapterError && error.code === AdapterErrorCode.STATE_LOST) {
+        await startRecovery(owner, { fence, panic: diagnostic });
+        return;
+      }
+    }
+  }
+  reportPanic(diagnostic, true);
 }
 
 /**
