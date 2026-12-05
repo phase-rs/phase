@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
+use crate::game::layers::core_type_subtype_set;
 use crate::types::ability::{ContinuousModification, StaticDefinition};
+use crate::types::card_type::SubtypeSet;
 use crate::types::keywords::Keyword;
 
 /// The copiable characteristic axes an "except" clause supplies while copying.
@@ -11,7 +13,7 @@ use crate::types::keywords::Keyword;
 /// typed copy-exception vocabulary can override.
 #[derive(Clone, Copy, Default)]
 struct CopyExceptionOverrides {
-    card_types: bool,
+    creature_types: bool,
     color: bool,
     power: bool,
     toughness: bool,
@@ -22,8 +24,20 @@ impl CopyExceptionOverrides {
         let mut overrides = Self::default();
         for modification in modifications {
             match modification {
-                ContinuousModification::SetCardTypes { .. }
-                | ContinuousModification::RemoveAllSubtypes { .. } => overrides.card_types = true,
+                // CR 205.1a + CR 205.3d: new card types that can't have
+                // creature types supply "none" (Machine God's Effigy). Ones
+                // that keep Creature or Kindred leave the creature types to be
+                // copied (Fear of Ridicule's "enchantment creature").
+                ContinuousModification::SetCardTypes { core_types }
+                    if !core_types.iter().any(|core_type| {
+                        core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature)
+                    }) =>
+                {
+                    overrides.creature_types = true
+                }
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Creature,
+                } => overrides.creature_types = true,
                 // CR 707.9d applies when an exception adds a color in addition
                 // to the copied object's other colors, too (Lazotep Convert).
                 ContinuousModification::AddColor { .. }
@@ -39,7 +53,7 @@ impl CopyExceptionOverrides {
     }
 
     fn is_empty(self) -> bool {
-        !self.card_types && !self.color && !self.power && !self.toughness
+        !self.creature_types && !self.color && !self.power && !self.toughness
     }
 }
 
@@ -64,8 +78,8 @@ pub(crate) struct CopyExceptionCdaPruning {
 /// values. An unclassified CDA cannot justify its own deletion, but must not
 /// stop a separate, classified CDA from being pruned.
 ///
-/// CR 702.73a: the Changeling keyword is itself the card-type CDA, so it is not
-/// copied when its characteristic is overridden (The Scarab God copying a
+/// CR 702.73a: the Changeling keyword is itself the creature-type CDA, so it is
+/// not copied when the creature types are overridden (The Scarab God copying a
 /// changeling). A changeling the same exception grants is applied after this
 /// pruning and brings its own CDA (CR 707.9a).
 pub(crate) fn prune_copy_exception_overridden_cdas(
@@ -95,7 +109,7 @@ pub(crate) fn prune_copy_exception_overridden_cdas(
             retained.push(definition.clone());
             continue;
         };
-        let overridden = (axes.card_types && overrides.card_types)
+        let overridden = (axes.creature_types && overrides.creature_types)
             || (axes.color && overrides.color)
             || (axes.power && overrides.power)
             || (axes.toughness && overrides.toughness);
@@ -104,7 +118,7 @@ pub(crate) fn prune_copy_exception_overridden_cdas(
         }
     }
     let mut keywords = keywords.to_vec();
-    if overrides.card_types {
+    if overrides.creature_types {
         keywords.retain(|keyword| !matches!(keyword, Keyword::Changeling));
     }
     CopyExceptionCdaPruning {
@@ -120,7 +134,7 @@ fn cda_defined_axes(definition: &StaticDefinition) -> Option<CopyExceptionOverri
     let mut axes = CopyExceptionOverrides::default();
     for modification in &definition.modifications {
         match modification {
-            ContinuousModification::AddAllCreatureTypes => axes.card_types = true,
+            ContinuousModification::AddAllCreatureTypes => axes.creature_types = true,
             ContinuousModification::SetDynamicPower { .. }
             | ContinuousModification::SetPower { .. } => axes.power = true,
             ContinuousModification::SetDynamicToughness { .. }
@@ -173,16 +187,16 @@ mod tests {
         assert!(pruned.definitions.is_empty());
     }
 
-    /// CR 707.9d + CR 702.73a: an exception that supplies the card types drops
-    /// the changeling keyword with its CDA; any other exception keeps both.
+    /// CR 707.9d + CR 702.73a: an exception that supplies the creature types
+    /// drops the changeling keyword with its CDA; any other exception keeps both.
     #[test]
-    fn changeling_keyword_follows_its_card_type_cda() {
+    fn changeling_keyword_follows_its_creature_type_cda() {
         let definitions = Arc::new(vec![crate::database::synthesis::changeling_cda_definition()]);
         let keywords = [Keyword::Changeling, Keyword::Flying];
         for (exception, copied) in [
             (
                 ContinuousModification::RemoveAllSubtypes {
-                    set: crate::types::card_type::SubtypeSet::Creature,
+                    set: SubtypeSet::Creature,
                 },
                 false,
             ),
@@ -191,6 +205,22 @@ mod tests {
                     core_types: vec![crate::types::card_type::CoreType::Artifact],
                 },
                 false,
+            ),
+            // Fear of Ridicule: "a 1/1 enchantment creature".
+            (
+                ContinuousModification::SetCardTypes {
+                    core_types: vec![
+                        crate::types::card_type::CoreType::Enchantment,
+                        crate::types::card_type::CoreType::Creature,
+                    ],
+                },
+                true,
+            ),
+            (
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Land,
+                },
+                true,
             ),
             (
                 ContinuousModification::AddSubtype {

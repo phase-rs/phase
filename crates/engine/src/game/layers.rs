@@ -303,7 +303,7 @@ type StartedContinuousEffectSets = HashMap<ContinuousEffectGroupKey, Vec<ObjectI
 /// CR 205.3: The subtype set a card type owns. Kindred (and the legacy Tribal
 /// type) share the creature types (CR 205.3m, CR 308.2, CR 308.3). Card types
 /// with no subtype list of their own correlate with no subtype set.
-fn core_type_subtype_set(core_type: CoreType) -> Option<SubtypeSet> {
+pub(crate) fn core_type_subtype_set(core_type: CoreType) -> Option<SubtypeSet> {
     match core_type {
         // CR 205.3m + CR 308.2 + CR 308.3: creatures and kindreds share creature types.
         CoreType::Creature | CoreType::Kindred | CoreType::Tribal => Some(SubtypeSet::Creature),
