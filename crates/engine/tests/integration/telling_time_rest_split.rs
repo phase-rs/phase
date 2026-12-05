@@ -1008,6 +1008,7 @@ fn a_library_bound_remainder_with_no_split_routes_uniformly() {
         library_owner: P0,
         cards: vec![a, b, c],
         keep_count: 2,
+        public_keep_count: Some(2),
         up_to: false,
         selectable_cards: vec![a, b, c],
         kept_destination: Some(Zone::Hand),
@@ -1018,6 +1019,9 @@ fn a_library_bound_remainder_with_no_split_routes_uniformly() {
         source_id: None,
         enter_tapped: false,
         enters_attacking: false,
+        enter_with_counters: vec![],
+        second_keep: None,
+        prior_kept: vec![],
     };
 
     runner
@@ -1060,6 +1064,7 @@ fn non_splitting_dig_still_auto_routes_its_whole_remainder() {
         library_owner: P0,
         cards: vec![a, b, c],
         keep_count: 1,
+        public_keep_count: Some(1),
         up_to: false,
         selectable_cards: vec![a, b, c],
         kept_destination: Some(Zone::Hand),
@@ -1070,6 +1075,9 @@ fn non_splitting_dig_still_auto_routes_its_whole_remainder() {
         source_id: None,
         enter_tapped: false,
         enters_attacking: false,
+        enter_with_counters: vec![],
+        second_keep: None,
+        prior_kept: vec![],
     };
 
     runner
@@ -1150,6 +1158,8 @@ fn cross_player_split_cast_revealing(
         enter_tapped: false,
         enters_attacking: false,
         source: DigSource::Library,
+        enter_with_counters: vec![],
+        second_keep: None,
     });
     let spell_id = builder.id();
     let mut runner = scenario.build();

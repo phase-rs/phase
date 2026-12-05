@@ -189,6 +189,7 @@ const FOUR_FORM_STEMS: ReadonlyArray<{ ns: string; stem: string }> = [
   { ns: "draft.json", stem: "limitedDeck.landCount" },
   { ns: "draft.json", stem: "seat.activePackCount" },
   { ns: "tournament.json", stem: "list.entrants" },
+  { ns: "multiplayer.json", stem: "p2pHordeNoAiRun" },
 ] as const;
 
 describe("locale parity", () => {

@@ -76,6 +76,13 @@ pub struct CompanionInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Player {
     pub id: PlayerId,
+    /// Seat presentation selected at setup. Assign through the display-only carrier.
+    #[serde(
+        default,
+        skip_serializing_if = "DisplayOnly::is_none",
+        deserialize_with = "super::sleeve::deserialize_display"
+    )]
+    pub sleeve: DisplayOnly<Option<super::sleeve::SleeveRef>>,
     pub life: i32,
     /// This seat has NO life total, so `life` is meaningless for it and must not
     /// be presented as a resource. Damage and life loss it would take are
@@ -271,6 +278,7 @@ impl Default for Player {
     fn default() -> Self {
         Player {
             id: PlayerId(0),
+            sleeve: DisplayOnly::default(),
             life: 20,
             has_no_life_total: false,
             probe_held_cards: Vec::new(),
@@ -320,6 +328,23 @@ fn default_contraption_crank_sprocket() -> u8 {
 }
 
 impl Player {
+    /// Assign a display sleeve during seat setup. Existing games carry it on the seat.
+    pub fn set_setup_sleeve(&mut self, sleeve: Option<super::sleeve::SleeveRef>) {
+        self.sleeve = DisplayOnly::new(sleeve);
+    }
+
+    /// CR 402.3: arrangement may change, but every hand occurrence must remain unique.
+    pub(crate) fn hand_matches(&self, cards: &[ObjectId]) -> bool {
+        if self.hand.len() != cards.len() {
+            return false;
+        }
+        if self.hand.iter().eq(cards) {
+            return true;
+        }
+        let mut remaining: HashSet<_> = self.hand.iter().copied().collect();
+        remaining.len() == cards.len() && cards.iter().all(|id| remaining.remove(id))
+    }
+
     /// CR 101.4 + CR 608.2d: The number this player most recently chose for a
     /// per-player `Effect::Choose { ChoiceType::NumberRange }` ("each player
     /// secretly chooses a number 0 or greater"). `None` when this player has

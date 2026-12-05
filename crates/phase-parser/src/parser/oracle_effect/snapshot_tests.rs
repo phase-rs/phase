@@ -226,6 +226,7 @@ fn inherited_battlefield_search_declines_a_finalized_put_shell() {
         &mut ParseContext::default(),
         0,
         None,
+        None,
         |chunks, ctx| {
             let mut chunks = sequence::expand_leading_duration_chunks(chunks, ctx);
             let [_, _, put, _] = chunks.as_mut_slice() else {
@@ -768,6 +769,7 @@ fn plural_hand_delivery_declines_duration_on_reveal_or_put() {
             AbilityKind::Spell,
             &mut ParseContext::default(),
             0,
+            None,
             None,
             |chunks, ctx| {
                 let mut chunks = sequence::expand_leading_duration_chunks(chunks, ctx);
@@ -2908,6 +2910,7 @@ fn return_target_and_same_name_from_your_graveyard_carries_zone_and_mass_tail() 
         library_position: None,
         library_shuffle: _,
         random_order: false,
+        host_restriction: None,
     } = &*same_name.effect
     else {
         panic!("expected ChangeZoneAll tail, got {:?}", same_name.effect);

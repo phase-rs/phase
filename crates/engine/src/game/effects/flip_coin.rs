@@ -1438,6 +1438,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         let ability = build_resolved_from_def(execute, krark_id, PlayerId(0));
@@ -1522,6 +1523,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         let ability = build_resolved_from_def(execute, krark_id, PlayerId(0));
@@ -1653,6 +1655,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         let ability =
@@ -1695,6 +1698,7 @@ mod tests {
             cast_mana_value: None,
             cast_mana_spent: None,
             cast_incarnation: None,
+            linked_exile: Vec::new(),
         });
 
         // Lose branch: "that player loses 3 life" — bound to TriggeringPlayer so

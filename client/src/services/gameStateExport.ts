@@ -1,6 +1,6 @@
 import { strToU8, zipSync } from "fflate";
 
-import type { EngineAdapter, GameState } from "../adapter/types.ts";
+import type { EngineAdapter, GameState, PersistedGameState } from "../adapter/types.ts";
 import {
   currentAiDecisionDiagnostic,
   type AiDecisionDiagnostic,
@@ -13,7 +13,7 @@ interface GameStateDebugSnapshot {
   gameState: GameState;
   waitingFor: GameState["waiting_for"];
   legalActions: ReturnType<typeof useGameStore.getState>["legalActions"];
-  turnCheckpoints: ReturnType<typeof useGameStore.getState>["turnCheckpoints"];
+  turnCheckpoints: PersistedGameState[];
   clientAiDecision: AiDecisionDiagnostic;
 }
 
@@ -35,7 +35,7 @@ export function buildGameStateDebugSnapshot(gameState: GameState): GameStateDebu
     gameState,
     waitingFor: gameState.waiting_for,
     legalActions: store.legalActions,
-    turnCheckpoints: store.turnCheckpoints,
+    turnCheckpoints: store.turnCheckpoints.map(({ state }) => state),
     clientAiDecision: currentAiDecisionDiagnostic(),
   };
 }

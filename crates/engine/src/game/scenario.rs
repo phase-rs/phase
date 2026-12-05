@@ -4944,6 +4944,7 @@ mod tests {
                 cost: AbilityCost::Mana {
                     cost: crate::types::mana::ManaCost::zero(),
                 },
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Once,
             })
             .id();
@@ -4995,6 +4996,7 @@ mod tests {
                 cost: AbilityCost::Mana {
                     cost: crate::types::mana::ManaCost::zero(),
                 },
+                printed_additional_cost_ordinal: None,
                 repeatability: AdditionalCostRepeatability::Once,
             })
             .id();

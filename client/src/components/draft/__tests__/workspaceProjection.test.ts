@@ -5,6 +5,7 @@ import {
   addVirtualBasic,
   makeVirtualBasicInstanceId,
   projectDeckNames,
+  projectWorkspaceSubmission,
   removeVirtualBasic,
 } from "../workspace/workspaceProjection";
 import type { DraftWorkspaceState } from "../workspace/types";
@@ -43,6 +44,28 @@ describe("workspace projection", () => {
     expect(makeVirtualBasicInstanceId("token")).toBe("workspace-basic:token");
     expect(projectDeckNames(state, pool)).toEqual(["First", "Island"]);
     expect(projectDeckNames(state, [...pool].reverse())).toEqual(["First", "Island"]);
+  });
+
+  it("aligns physical copies and virtual basics with the submitted names", () => {
+    const corpsePair = { set_code: "ISD", collector_number: "126" };
+    const forestPair = { set_code: "OTJ", collector_number: "276" };
+    const finish = { foil: "standard" };
+    const ordinary = { ...card("ordinary", "Walking Corpse"), ...corpsePair, printing: corpsePair };
+    const opened = { ...ordinary, instance_id: "foil", printing: { ...corpsePair, finish } };
+    const forest = { ...card("forest", "Forest"), ...forestPair, printing: { ...forestPair, finish } };
+    let state = createDraftWorkspaceState();
+    state.placements = {
+      foil: { zone: "deck", row: 1, column: 0, order: 0 },
+      ordinary: { zone: "sideboard", row: 0, column: 0, order: 0 },
+      forest: { zone: "deck", row: 0, column: 0, order: 0 },
+    };
+    const pool = [ordinary, opened, forest];
+    state = addVirtualBasic(state, pool, { instanceId: "workspace-basic:forest", name: "Forest" });
+    expect(projectWorkspaceSubmission(state, pool)).toEqual({
+      mainDeck: ["Walking Corpse", "Forest", "Forest"],
+      mainCopySelection: ["foil", "forest", null],
+      sideboard: ["Walking Corpse"],
+    });
   });
 
   it("adds virtual basics with stable identities and deterministic default order", () => {

@@ -94,24 +94,25 @@
 
 use crate::analysis::resource::{HistoryMember, HistoryReads};
 use crate::game::filter::{shared_quality_characteristic_reads, CharacteristicKinds};
-#[cfg(test)]
-use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AttachCardinality, AttachSelection,
     AttachmentReferent, AttackSubject, AttackersDeclaredCountSubject, CardTypeSetSource,
     CastManaSpentMetric, CastPermissionConstraint, CastingPermission, ChoiceType, CoinFlipRun,
     ConjureSource, ContinuousModification, ControllerRef, CopyRecipient, CountScope,
-    CounterSourceRider, DelayedTriggerCondition, DieRollModifier, Duration, EachDamageRecipient,
-    Effect, EffectScope, FilterProp, ForEachCategoryAction, GuessSubject, KeeperConstraint,
-    LibraryInstructionActor, LibraryPosition, ManaProduction, ModalChoice, ModalSelectionCondition,
-    ModalSelectionConstraint, MultiTargetSpec, NameStickerSet, ObjectScope, ParsedCondition,
-    PendingEntersModifications, PlayerFilter, PlayerScope, PtValue, QuantityExpr, QuantityRef,
-    ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementCondition, ResolvedAbility,
-    SearchSelectionConstraint, SpellStackToGraveyardReplacement, StaticCondition, TargetFilter,
-    TokenAttackDestination, TrackedAnaphorSource, TriggerCondition, TriggerConstraint,
-    TriggerDefinition, TriggerLimitSpend, TypedFilter, UnlessPayModifier, UnlessPayScaling,
-    UntilCondition, VoteSubject, ZoneChangeClause, ZoneChoiceCandidateSource, ZoneOwner,
+    CounterSourceRider, DamageSource, DelayedTriggerCondition, DieRollModifier, Duration,
+    EachDamageRecipient, Effect, EffectScope, FilterProp, ForEachCategoryAction, GuessSubject,
+    KeeperConstraint, LibraryInstructionActor, LibraryPosition, ManaProduction, ModalChoice,
+    ModalSelectionCondition, ModalSelectionConstraint, MultiTargetSpec, NameStickerSet,
+    ObjectScope, ParsedCondition, PendingEntersModifications, PlayerFilter, PlayerScope, PtValue,
+    QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementCondition,
+    ResolvedAbility, SearchSelectionConstraint, SpellStackToGraveyardReplacement, StaticCondition,
+    TargetFilter, TokenAttackDestination, TrackedAnaphorSource, TriggerCondition,
+    TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TypedFilter, UnlessPayModifier,
+    UnlessPayScaling, UntilCondition, VoteSubject, ZoneChangeClause, ZoneChoiceCandidateSource,
+    ZoneOwner,
 };
+#[cfg(test)]
+use crate::types::ability::{AttackRelationReading, CoAttackerScope};
 use crate::types::ability::{GameRestriction, ProhibitedActivity, RestrictionPlayerScope};
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::keywords::{
@@ -401,6 +402,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         targets: _,                // concrete announced target refs (already resolved)
         declares_chosen_group: _,  // definition-local target identity, no live read
         reads_chosen_group: _,     // bound targets above carry the concrete values
+        linked_exile_role: _,      // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect carries its own writes
         reads_return_result,       // instruction-local result is a dynamic read
         source_id: _,              // object id
@@ -428,6 +430,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         context: _,              // SpellContext: cast-time fact snapshot, not a live read
         optional_targeting: _,   // bool
         optional: _,             // bool
+        accepted_counter_placement: _,
         optional_player,
         optional_for: _,         // OpponentMayScope: AnyOpponent/AnyPlayer, no read
         target_choice_timing: _, // Stack/Resolution tag
@@ -793,10 +796,16 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::DealDamage {
             amount,
             target,
-            damage_source: _,
+            damage_source,
             excess: _,
         } => {
             let mut acc = Axes::NONE;
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                acc.event = true;
+            }
             acc = acc.or(scan_quantity_expr(amount, mode));
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
@@ -1152,9 +1161,15 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             amount,
             target,
             player_filter,
-            damage_source: _,
+            damage_source,
         } => {
             let mut acc = Axes::NONE;
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                acc.event = true;
+            }
             acc = acc.or(scan_quantity_expr(amount, mode));
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             if let Some(x) = player_filter {
@@ -1165,8 +1180,15 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::DamageEachPlayer {
             amount,
             player_filter,
+            damage_source,
         } => {
             let mut acc = Axes::NONE;
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                acc.event = true;
+            }
             acc = acc.or(scan_quantity_expr(amount, mode));
             acc = acc.or(scan_player_filter(player_filter, mode));
             acc
@@ -1245,10 +1267,15 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             library_position: _,
             library_shuffle: _,
             random_order: _,
+            host_restriction,
         } => match mode {
             ScanMode::Conservative => Axes::CONSERVATIVE,
             ScanMode::LoopFirewall => {
                 let mut acc = scan_target_filter(target, target_ctx, mode);
+                // CR 303.4f: the host restriction reads what its filter reads.
+                if let Some(filter) = host_restriction {
+                    acc = acc.or(scan_target_filter(filter, target_ctx, mode));
+                }
                 // CR 608.2c: the performer reads what its player filter reads.
                 acc = acc.or(scan_library_instruction_actor(actor, target_ctx, mode));
                 if let Some(controller) = enters_under {
@@ -1283,6 +1310,8 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             source: _,
             keep_count_expr,
             rest_split_top_count,
+            enter_with_counters,
+            second_keep,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(player, target_ctx, mode));
@@ -1299,6 +1328,18 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 acc = acc.or(scan_quantity_expr(split, mode));
             }
             acc = acc.or(scan_target_filter(filter, target_ctx, mode));
+            // Entry counters read what their counts read (mirrors ChangeZone).
+            for (_counter_type, qty) in enter_with_counters {
+                acc = acc.or(scan_quantity_expr(qty, mode));
+            }
+            // A second keep reads its filter and its counter counts, as the
+            // first keep does.
+            if let Some(second) = second_keep {
+                acc = acc.or(scan_target_filter(&second.filter, target_ctx, mode));
+                for (_counter_type, qty) in &second.enter_with_counters {
+                    acc = acc.or(scan_quantity_expr(qty, mode));
+                }
+            }
             acc
         }
         Effect::GainControl { target } => {
@@ -3120,10 +3161,14 @@ fn scan_pending_enters(rider: &PendingEntersModifications, mode: ScanMode) -> Ax
     let PendingEntersModifications {
         modifications,
         cast_filter,
+        duration,
     } = rider;
     let mut acc = modifications.iter().fold(Axes::NONE, |acc, m| {
         acc.or(scan_continuous_modification(m, mode))
     });
+    acc = acc.or(duration
+        .as_ref()
+        .map_or(Axes::NONE, |d| scan_duration(d, mode)));
     if let Some(filter) = cast_filter {
         acc = acc.or(scan_target_filter(
             filter,
@@ -4153,6 +4198,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
         QuantityRef::AdditionalCostPaymentCountFor {
             origin: _,
             origin_ordinal: _,
+            measure: _,
         } => Axes::NONE,
         QuantityRef::ConvokedCreatureCount => Axes::NONE,
         QuantityRef::TimesCostPaidThisResolution => Axes {
@@ -5401,6 +5447,9 @@ fn scan_trigger_definition(
         damage_kind: _,
         secondary: _,
         spell_cast_origin: _,
+        // CR 607.2a: compares the trigger occurrence with provenance already
+        // captured on the event. It does not read the live linked pile.
+        play_origin_qualifier: _,
         description: _,
         counter_filter: _,
         saga_chapter: _,
@@ -5655,7 +5704,11 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             that_player: false,
         },
         TriggerCondition::EchoDue => Axes::NONE,
-        TriggerCondition::MinCoAttackers { filter, minimum: _ } => {
+        TriggerCondition::MinCoAttackers {
+            filter,
+            minimum: _,
+            scope: _,
+        } => {
             let mut acc = Axes::NONE;
             if let Some(x) = filter {
                 acc = acc.or(scan_target_filter(
@@ -6555,6 +6608,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -7721,6 +7775,7 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
         target_prompt: _,
         declares_chosen_group: _,  // definition-local target identity
         reads_chosen_group: _,     // effect and target metadata are scanned above
+        linked_exile_role: _,      // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect carries its own writes
         reads_return_result,       // instruction-local result is a dynamic read
         activation_restrictions: _,
@@ -7987,7 +8042,7 @@ pub(crate) fn quantity_ref_references_projected_resource(qty: &QuantityRef) -> b
 
 fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
     match cost {
-        AbilityCost::ManaDynamic { quantity } => scan_quantity_expr(quantity, mode),
+        AbilityCost::ManaDynamic { quantity, .. } => scan_quantity_expr(quantity, mode),
         AbilityCost::PayLife { amount } => scan_quantity_expr(amount, mode),
         AbilityCost::PayEnergy { amount } => scan_quantity_expr(amount, mode),
         AbilityCost::PaySpeed { amount } => scan_quantity_expr(amount, mode),
@@ -9167,8 +9222,13 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         } => cost_opt(extra_cost.as_ref().map(|extra| &extra.cost), mode)
             .or(scan_pending_enters(enters_modifications, mode)),
         StaticMode::TopOfLibraryCastPermission {
-            library, alt_cost, ..
-        } => scan_controller_ref(library).or(cost_opt(alt_cost.as_ref(), mode)),
+            library,
+            alt_cost,
+            enters_modifications,
+            ..
+        } => scan_controller_ref(library)
+            .or(cost_opt(alt_cost.as_ref(), mode))
+            .or(scan_pending_enters(enters_modifications, mode)),
         StaticMode::MayLookAtTopOfLibrary { library } => scan_controller_ref(library),
         StaticMode::ExileCastPermission { extra_cost, .. } => {
             cost_opt(extra_cost.as_ref().map(|extra| &extra.cost), mode)
@@ -9207,6 +9267,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         | StaticMode::CantAttackOrBlock
         | StaticMode::AttackOnlyNeighbor
         | StaticMode::CantBecomeSuspected
+        | StaticMode::CantBeAttacked
         | StaticMode::MaxAttackersEachCombat { .. }
         | StaticMode::MaxBlockersEachCombat { .. }
         | StaticMode::CantBeTargeted { .. }
@@ -11864,6 +11925,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         let event = |actor| scan_effect(&mass(actor), ScanMode::LoopFirewall).event;
         assert!(!event(LibraryInstructionActor::Controller));
@@ -12716,7 +12778,8 @@ mod tests {
         assert!(scan_trigger_condition(
             &TriggerCondition::MinCoAttackers {
                 minimum: 1,
-                filter: Some(ct())
+                filter: Some(ct()),
+                scope: CoAttackerScope::Any,
             },
             LoopFirewall
         )
@@ -15417,6 +15480,7 @@ mod tests {
         let def = TriggerDefinition {
             unless_pay: Some(UnlessPayModifier {
                 cost: AbilityCost::ManaDynamic {
+                    printed: None,
                     quantity: object_count(),
                 },
                 // Read-free payer, so this row isolates the `cost` sub-surface.

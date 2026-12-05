@@ -674,3 +674,92 @@ fn harnfel_back_face_cast_grants_play_from_exile_this_turn() {
     // one exiled card this turn, then confirm the unplayed sibling expires.
     assert_play_from_exile_consumed_then_expires(&mut runner, top_two[0], top_two[1]);
 }
+
+/// H2 (priority-window MDFC face choice, CR 712.11b + CR 117.3c): P0 is active;
+/// P1 casts the real Birgi // Harnfel front face at P0's precombat main through
+/// Vedalken Orrery, choosing the front face. P0's Pyrostatic Pillar watches the
+/// cast. This is a regression guard: the auto-payment finalizer's drain already
+/// places the targetless Pillar before the pass, so P1's own `Priority` survives
+/// at the pre-settlement state too. The `ModalFaceChoice` branch of the
+/// start-of-announcement derivation is what keeps it green.
+#[test]
+fn h2_a_priority_window_modal_face_choice_keeps_the_non_active_casters_seat() {
+    let Some(db) = load_db() else { return };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pillar = scenario.add_real_card(P0, "Pyrostatic Pillar", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Vedalken Orrery", Zone::Battlefield, db);
+    let birgi = scenario.add_real_card(P1, "Birgi, God of Storytelling", Zone::Hand, db);
+    // {2}{R} for the front face.
+    scenario.with_mana_pool(P1, red_pool(3));
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    assert!(
+        !runner.state().objects[&pillar]
+            .trigger_definitions
+            .is_empty(),
+        "REACH: Pyrostatic Pillar's cast trigger parsed from its Oracle text"
+    );
+
+    // CR 702.8a: the Orrery lets P1 cast during P0's turn.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority in their own precombat main");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+
+    let card_id = runner.state().objects[&birgi].card_id;
+    let cast = runner
+        .act(GameAction::CastSpell {
+            object_id: birgi,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 announces Birgi through the Orrery");
+    assert!(
+        matches!(
+            &cast.waiting_for,
+            WaitingFor::ModalFaceChoice { player, object_id, .. }
+                if *player == P1 && *object_id == birgi
+        ),
+        "REACH: the modal DFC asks for its face, got {:?}",
+        cast.waiting_for
+    );
+    runner
+        .act(GameAction::ChooseModalFace { back_face: false })
+        .expect("P1 chooses the front face");
+
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::Priority { player } if *player == P1
+        ),
+        "CR 117.3c: the non-active caster keeps the seat after the face-choice cast, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().stack.iter().any(|entry| {
+            entry.source_id == birgi && matches!(&entry.kind, StackEntryKind::Spell { .. })
+        }),
+        "the completed Birgi cast is on the stack: {:?}",
+        runner.state().stack
+    );
+    assert_eq!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .filter(|entry| {
+                entry.source_id == pillar
+                    && matches!(&entry.kind, StackEntryKind::TriggeredAbility { .. })
+            })
+            .count(),
+        1,
+        "CR 603.2c: the Pillar's cast trigger is placed once: {:?}",
+        runner.state().stack
+    );
+}

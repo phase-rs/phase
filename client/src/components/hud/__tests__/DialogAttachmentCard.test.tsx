@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import {
@@ -213,6 +214,21 @@ describe("DialogAttachmentCard activation gate", () => {
     expect(benign.onDismiss).toHaveBeenCalledTimes(1);
   });
 
+  it("rings the dialog's card while the chooser it opened is pending", () => {
+    seed({
+      abilities: [{ effect: { type: "Tap" }, consumes_source: true }],
+      legalActionsByObject: { [String(CURSE_ID)]: [CURSE_TAP] },
+    });
+    const ring = () => document.querySelector('[data-ability-choice-ring="true"]');
+    expect(ring()).toBeNull();
+
+    fireEvent.click(interactiveCard() as HTMLElement);
+    expect(ring()).toHaveClass("shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]");
+
+    act(() => useUiStore.getState().setPendingAbilityChoice(null));
+    expect(ring()).toBeNull();
+  });
+
   // FU-B: this site now consumes `derived.counter_display` with NO raw-map fallback and no
   // filter. The raw map and the projection DISAGREE on every axis, so a reintroduced
   // `Object.entries(obj.counters)` read (or a join back to it) fails at least one assertion.
@@ -254,5 +270,91 @@ describe("DialogAttachmentCard activation gate", () => {
 
     expect(screen.getByText("charge ∞")).toBeTruthy();
     expect(screen.queryByText("charge x0")).toBeNull();
+  });
+});
+
+describe("DialogAttachmentCard activation confirmation", () => {
+  beforeEach(() => {
+    vi.mocked(dispatchAction).mockReset();
+    vi.mocked(dispatchAction).mockResolvedValue(undefined);
+    usePreferencesStore.setState({ confirmActivations: false });
+  });
+  afterEach(() => {
+    cleanup();
+    usePreferencesStore.setState({ confirmActivations: false });
+    useUiStore.setState({ pendingAbilityChoice: null });
+  });
+
+  it.each([false, true])("routes Ocular Halo's printed activation with confirmation %s", (confirmActivations) => {
+    const affected = {
+      type: "Typed", type_filters: ["Creature"], controller: null,
+      properties: [{ type: "EnchantedBy" }],
+    };
+    const aura = buildGameObject({
+      id: CURSE_ID, name: "Ocular Halo", zone: "Battlefield",
+      card_types: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] },
+      mana_cost: { type: "Cost", shards: ["Blue"], generic: 3 },
+      color: ["Blue"], base_color: ["Blue"],
+      attached_to: { type: "Object", data: 409 },
+      keywords: [{ Enchant: { type: "Typed", type_filters: ["Creature"], controller: null, properties: [] } }],
+      abilities: [{
+        kind: "Activated",
+        cost: { type: "Mana", cost: { type: "Cost", shards: ["White"], generic: 0 } },
+        description: "{W}: Enchanted creature gains vigilance until end of turn.",
+        effect: {
+          type: "GenericEffect", duration: "UntilEndOfTurn", target: null,
+          static_abilities: [{
+            mode: "Continuous", affected, modifications: [{ type: "AddKeyword", keyword: "Vigilance" }],
+            description: "gain vigilance",
+          }],
+        },
+      }],
+      static_definitions: [{
+        mode: "Continuous", affected,
+        modifications: [{
+          type: "GrantAbility", definition: {
+            kind: "Activated", cost: { type: "Tap" },
+            description: "{T}: Draw a card.",
+            effect: { type: "Draw", count: { type: "Fixed", value: 1 }, target: { type: "Controller" } },
+          },
+        }],
+        description: 'Enchanted creature has "{T}: Draw a card."',
+      }],
+    });
+    const bear = buildGameObject({
+      id: 409, zone: "Battlefield", name: "Grizzly Bears", attachments: [aura.id],
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
+      mana_cost: { type: "Cost", shards: ["Green"], generic: 1 },
+      power: 2, toughness: 2, base_power: 2, base_toughness: 2,
+      color: ["Green"], base_color: ["Green"],
+    });
+    const gameState = buildGameState({
+      players: buildPlayers([{
+        id: 0, mana_pool: { mana: [
+          { color: "White", source_id: 1, pip_id: 1, snow: false, restrictions: [] },
+        ] },
+      }, 1]),
+      objects: buildObjectMap(aura, bear), battlefield: [aura.id, bear.id],
+      waiting_for: buildPriorityWaitingFor(),
+    });
+    useGameStore.setState({
+      gameMode: "local", gameState, waitingFor: gameState.waiting_for,
+      legalActions: [CURSE_TAP], legalActionsByObject: { [aura.id]: [CURSE_TAP] },
+      viewerInteraction: null,
+    });
+    useUiStore.setState({ pendingAbilityChoice: null });
+    usePreferencesStore.setState({ confirmActivations });
+    const onDismiss = vi.fn();
+    render(<DialogAttachmentCard objectId={aura.id} widthPx={200} onDismiss={onDismiss} />);
+    fireEvent.click(interactiveCard() as HTMLElement);
+
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    if (confirmActivations) {
+      expect(dispatchAction).not.toHaveBeenCalled();
+      expect(useUiStore.getState().pendingAbilityChoice).toEqual({ objectId: aura.id, actions: [CURSE_TAP] });
+    } else {
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(CURSE_TAP);
+      expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+    }
   });
 });

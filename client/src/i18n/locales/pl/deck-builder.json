@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Talie dodatkowe",
+    "section": "Sekcja",
+    "attraction_deck": "Atrakcje",
+    "contraption_deck": "Machiny",
+    "sticker_sheets": "Arkusze naklejek",
+    "chooseEntry": "Wybierz pozycję",
+    "add": "Dodaj"
+  },
   "search": {
     "title": "Szukaj",
     "subtitle": "Dodaj karty do bieżącej listy.",
@@ -74,6 +83,9 @@
     "saveMine": "Zapisz moją wersję"
   },
   "card": {
+    "finishFoil": "Foliowana",
+    "finishEtched": "Foliowana z efektem trawienia",
+    "finishSurge": "Foliowana z efektem fali",
     "moveToSideboard": "Przenieś jedną kartę {{name}} do zaplecza",
     "moveToMain": "Przenieś jedną kartę {{name}} do talii głównej",
     "removeOne": "Usuń jedną kartę {{name}}",
@@ -260,6 +272,10 @@
     "banned": "Zakazana",
     "restricted": "Ograniczona",
     "notLegal": "Niedozwolona"
+  },
+  "finish": {
+    "label": "Wykończenie",
+    "normal": "Zwykłe"
   },
   "contextMenu": {
     "chooseArt": "Wybierz grafikę…",

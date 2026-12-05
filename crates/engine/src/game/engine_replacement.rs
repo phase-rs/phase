@@ -5,8 +5,8 @@ use crate::ai_support::copy_target_mana_value_ceiling;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityDefinition, AttachCardinality, AttachSelection, ChosenAttribute, CopyTargetPurpose,
-    Effect, EffectKind, PostReplacementContinuation, PtValue, QuantityExpr, ResolvedAbility,
-    TargetFilter, TargetRef, TokenAttackDestination,
+    DamagePauseObservers, Effect, EffectKind, PostReplacementContinuation, PtValue, QuantityExpr,
+    ResolvedAbility, TargetFilter, TargetRef, TokenAttackDestination,
 };
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
@@ -37,7 +37,7 @@ use super::effects;
 use super::effects::deal_damage::{
     apply_damage_after_replacement, damage_context_for_pinned_incarnation, DamageResult,
 };
-use super::effects::destroy::apply_destroy_after_replacement;
+use super::effects::destroy::destroy_approved_outer;
 use super::effects::draw::{apply_draw_after_replacement, settle_draw_instruction};
 use super::effects::life::{
     drain_pending_life_total_assignment, settle_life_gain_after_choice,
@@ -659,7 +659,12 @@ pub(super) fn handle_replacement_choice_resume(
         return Ok(waiting_for);
     }
     match resume {
-        ReplacementResume::Index(index) => validate_replacement_choice_index(state, index)?,
+        ReplacementResume::Index(index) => {
+            validate_replacement_choice_index(state, index)?;
+            if let Some(waiting) = refresh_legacy_damage_replacement_order(state, events)? {
+                return Ok(waiting);
+            }
+        }
         ReplacementResume::TokenSubstitute(answer) => {
             validate_token_substitute_answer(state, &answer)?
         }
@@ -685,6 +690,91 @@ fn validate_replacement_choice_index(state: &GameState, index: usize) -> Result<
     Ok(())
 }
 
+/// CR 616.1 + CR 101.4: a saved damage question may predate the batch that
+/// owns its outstanding choices. Accept its answer only if that batch still
+/// asks the same question first, including before a response is remembered.
+pub(super) fn refresh_legacy_damage_replacement_order(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<Option<WaitingFor>, EngineError> {
+    let WaitingFor::ReplacementChoice {
+        player,
+        kind: ReplacementChoiceKind::Order,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(None);
+    };
+    let player = *player;
+    let Some(pending) = state.pending_replacement.as_ref() else {
+        return Ok(None);
+    };
+    let Some(owner) = pending.damage_delivery_owner else {
+        return Ok(None);
+    };
+    if pending.is_optional
+        || !matches!(
+            pending.proposed,
+            ProposedEvent::Damage {
+                is_combat: false,
+                ..
+            }
+        )
+        || super::replacement::pending_replacement_chooser(state, pending) != player
+        || super::players::apnap_order(state).first() == Some(&player)
+    {
+        return Ok(None);
+    }
+    let adopted = effects::resume_damage_delivery(
+        state,
+        Some(owner),
+        effects::deal_damage::adopt_legacy_damage_batch,
+    );
+    if adopted != Some(owner) {
+        return Ok(None);
+    }
+    let original = state
+        .pending_replacement
+        .clone()
+        .expect("adoption retained the open damage question");
+    let Some(waiting) = resume_earlier_damage_choice(state, player, events)? else {
+        return Ok(None);
+    };
+    let same_order = matches!(
+        &waiting,
+        WaitingFor::ReplacementChoice {
+            player: current_player,
+            kind: ReplacementChoiceKind::Order,
+            ..
+        } if *current_player == player
+    ) && state.pending_replacement.as_ref().is_some_and(|current| {
+        super::replacement::pending_replacement_chooser(state, current) == player
+            && current.damage_delivery_owner == Some(owner)
+            && current.proposed == original.proposed
+            && current.candidates == original.candidates
+            && current.is_optional == original.is_optional
+            && current.ordering_peers == original.ordering_peers
+            && current.depth == original.depth
+            && current.settled_damage_guards == original.settled_damage_guards
+    });
+    Ok((!same_order).then_some(waiting))
+}
+
+fn resume_earlier_damage_choice(
+    state: &mut GameState,
+    player: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Result<Option<WaitingFor>, EngineError> {
+    if !effects::deal_damage::defer_choice_behind_earlier_players(state, player) {
+        return Ok(None);
+    }
+    state.waiting_for = WaitingFor::Priority {
+        player: state.active_player,
+    };
+    super::engine::resume_pending_continuation_if_priority(state, events)?;
+    Ok(Some(state.waiting_for.clone()))
+}
+
 /// CR 616.1: settle the parked replacement through `operation`: the chooser's
 /// answer, or what a departure decides for it (a reconsultation of the changed
 /// event, or an unpaid cost whose payer left).
@@ -700,6 +790,19 @@ fn resolve_pending_replacement(
     if effects::player_scope_sacrifice_consult_awaits_replacement_choice(state) {
         let action_event_start = events.len();
         let waiting_for = answer_player_scope_sacrifice_consult(state, events, operation)?;
+        return Ok(settle_replacement_choice_wait(
+            state,
+            events,
+            action_event_start,
+            waiting_for,
+        ));
+    }
+    // CR 400.6 + CR 616.1: A spell sacrifice consult also queues the
+    // approved move until the rest of its payment has been consulted.
+    if super::casting_costs::spell_sacrifice_consult_awaits_replacement_choice(state) {
+        let action_event_start = events.len();
+        let waiting_for =
+            super::casting_costs::answer_spell_sacrifice_consult(state, events, operation)?;
         return Ok(settle_replacement_choice_wait(
             state,
             events,
@@ -1024,6 +1127,24 @@ fn finish_abandoned_replacement(
     boundary: &ProposedEvent,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    // CR 608.2n: cancellation does not deliver a terminal spell move.
+    if let Some(crate::types::game_state::StackReportDebt::SpellDelivery {
+        spell,
+        destination,
+        ..
+    }) = state.resolving_stack_outcome
+    {
+        if matches!(boundary, ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
+            if *object_id == spell.object_id && *to == destination)
+            && !spell.is_current(state)
+        {
+            super::stack::finish_resolving_stack_entry(
+                state,
+                super::lifecycle::DelayedTerminalDisposition::Eliminated,
+            );
+            state.resolution_source_relatch = None;
+        }
+    }
     // This is cancellation, not replacement prevention: no paid-cost completion,
     // occurrence, or Prevented staged terminal is fabricated for the lost member.
     // CR 800.4j + CR 500.8: a continuing game's BeginPhase menu is obsolete,
@@ -1160,20 +1281,16 @@ fn answer_player_scope_sacrifice_consult(
 }
 
 /// What resuming a parked player-scope sacrifice batch produced.
-pub(crate) struct PausedPlayerScopeSacrificeResume {
-    /// The wait the caller must adopt, when the resume left a prompt open.
-    pub(crate) next_wait: Option<WaitingFor>,
-    /// CR 603.2 + CR 603.10a: the completed batch's own event span in the
-    /// buffer the helper was handed. Its observers belong to whichever
-    /// collector scans that buffer: the replacement action's post-action
-    /// pipeline, or the departure settlement.
-    pub(crate) completed_batch: Option<std::ops::Range<usize>>,
+pub(crate) enum PausedPlayerScopeSacrificeResume {
+    NoResume,
+    AwaitingChooser,
+    AwaitingReplacement(WaitingFor),
+    Completed { next_wait: Option<WaitingFor> },
 }
 
 /// CR 101.4 + CR 616.1: resume a simultaneous player-scope sacrifice batch
-/// parked on a CR 616.1 choice. Collects no triggers: it reports the wait the
-/// caller must adopt and the completed batch's own event span, and the caller's
-/// collector observes that span (CR 603.2).
+/// parked on a CR 616.1 choice. Observe its completed sacrifice before the
+/// continuation can replace the answer's output or change its observers.
 pub(crate) fn resume_paused_player_scope_sacrifice(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -1183,33 +1300,30 @@ pub(crate) fn resume_paused_player_scope_sacrifice(
         .as_ref()
         .map(|pending| pending.ability.source_id)
     else {
-        return Ok(PausedPlayerScopeSacrificeResume {
-            next_wait: None,
-            completed_batch: None,
-        });
+        return Ok(PausedPlayerScopeSacrificeResume::NoResume);
     };
     match effects::drain_pending_player_scope_sacrifice_after_replacement(state, events)
         .map_err(|error| EngineError::InvalidAction(error.to_string()))?
     {
         effects::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice => {
-            Ok(PausedPlayerScopeSacrificeResume {
-                next_wait: None,
-                completed_batch: None,
-            })
+            Ok(PausedPlayerScopeSacrificeResume::AwaitingChooser)
         }
         // The paused members' events stay in the carrier's deferred span, so
         // nothing of the batch is observable yet.
-        effects::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => {
-            Ok(PausedPlayerScopeSacrificeResume {
-                next_wait: Some(state.waiting_for.clone()),
-                completed_batch: None,
-            })
-        }
+        effects::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => Ok(
+            PausedPlayerScopeSacrificeResume::AwaitingReplacement(state.waiting_for.clone()),
+        ),
         effects::PendingPlayerScopeSacrificeOutcome::Completed {
             events_before_sacrifice,
             events_after_sacrifice,
             sacrificed_count,
         } => {
+            super::triggers::collect_sacrifice_answer_observers(
+                state,
+                events,
+                sacrifice_source_id,
+                events_before_sacrifice..events_after_sacrifice,
+            );
             effects::stamp_active_player_action_completion(
                 state,
                 sacrifice_source_id,
@@ -1219,10 +1333,9 @@ pub(crate) fn resume_paused_player_scope_sacrifice(
                 },
             );
             effects::drain_pending_continuation(state, events);
-            Ok(PausedPlayerScopeSacrificeResume {
+            Ok(PausedPlayerScopeSacrificeResume::Completed {
                 next_wait: (!matches!(state.waiting_for, WaitingFor::Priority { .. }))
                     .then(|| state.waiting_for.clone()),
-                completed_batch: Some(events_before_sacrifice..events_after_sacrifice),
             })
         }
     }
@@ -1249,6 +1362,15 @@ struct ReplacementExecuteEpilogue {
     /// CR 800.4a + CR 616.1: what settles this epilogue: an answered replacement, or the
     /// cancellation of a leaver's replacement by a departure.
     boundary: ReplacementEpilogueBoundary,
+}
+
+/// CR 608.3c: whether `object_id` is the spell whose resolution is active, so
+/// its zone change is that spell resolving (an Aura spell is attached by the
+/// resolution's epilogue) rather than an effect putting it somewhere.
+fn is_resolving_spell(state: &GameState, object_id: ObjectId) -> bool {
+    state
+        .active_spell_resolution()
+        .is_some_and(|ctx| ctx.object_id == object_id)
 }
 
 /// CR 616.1 + CR 608.2c: settle a delivered replacement or a whole staged batch
@@ -1284,11 +1406,7 @@ fn finish_replacement_execute_epilogue(
     }
 
     let mut replacement_ctx = None;
-    if zone_change_object_id.is_some_and(|object_id| {
-        state
-            .active_spell_resolution()
-            .is_some_and(|ctx| object_id == ctx.object_id)
-    }) {
+    if zone_change_object_id.is_some_and(|object_id| is_resolving_spell(state, object_id)) {
         let ctx = state
             .take_active_spell_resolution()
             .expect("matching spell-resolution context was checked above");
@@ -1532,10 +1650,15 @@ fn finish_replacement_execute_epilogue(
         // CR 101.4: a simultaneous each-player sacrifice paused by a
         // CR 616.1 replacement choice resumes the already-announced
         // remaining sacrifices before any parked continuation can run.
-        // CR 603.2: the completed batch lies inside this action's buffer,
-        // which the post-action pipeline scans; it is not collected here.
-        if let Some(next) = resume_paused_player_scope_sacrifice(state, events)?.next_wait {
-            waiting_for = next;
+        // The resume claims the batch's ordinary observers before draining its continuation.
+        match resume_paused_player_scope_sacrifice(state, events)? {
+            PausedPlayerScopeSacrificeResume::AwaitingReplacement(next)
+            | PausedPlayerScopeSacrificeResume::Completed {
+                next_wait: Some(next),
+            } => waiting_for = next,
+            PausedPlayerScopeSacrificeResume::NoResume
+            | PausedPlayerScopeSacrificeResume::AwaitingChooser
+            | PausedPlayerScopeSacrificeResume::Completed { next_wait: None } => {}
         }
     }
 
@@ -1577,6 +1700,11 @@ fn finish_replacement_execute_epilogue(
     if matches!(waiting_for, WaitingFor::Priority { .. }) && state.pending_hero_event.is_some() {
         match super::boss::drain_pending_hero_event(state, events) {
             super::boss::HeroEventDrainOutcome::Idle => {}
+            super::boss::HeroEventDrainOutcome::InvalidDamageContinuation => {
+                return Err(EngineError::InvalidAction(
+                    "invalid Hero Event damage continuation".into(),
+                ));
+            }
             super::boss::HeroEventDrainOutcome::PausedForReplacement => {
                 waiting_for = state.waiting_for.clone();
                 super::triggers::defer_observer_triggers_for_paused_choice(
@@ -1897,6 +2025,7 @@ fn credit_parked_loyalty_cost_receipt(state: &mut GameState, removed: u32) {
             | PendingCostMoveResume::ActivationMillPayment { .. }
             | PendingCostMoveResume::CounterCostRemovalPayment { pending: None, .. }
             | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
+            | PendingCostMoveResume::ChosenDiscardUnlessPayment(_)
             | PendingCostMoveResume::RandomDiscardUnlessPayment(_)
             | PendingCostMoveResume::TurnFaceUpCostMove { .. }
             | PendingCostMoveResume::PlayerScopeUnlessSettlement(_),
@@ -2020,14 +2149,25 @@ fn handle_replacement_choice_inner(
     // CR 101.4 + CR 616.1: the recipient whose life gain this answer settles.
     // The Prevented arm stages a substitute for a life-gain cost that is
     // mid-staging on this recipient, and its payload no longer names them.
-    let parked_life_gain_recipient =
+    let parked_life_gain =
         state
             .pending_replacement
             .as_ref()
             .and_then(|pending| match pending.proposed {
-                ProposedEvent::LifeGain { player_id, .. } => Some(player_id),
+                ProposedEvent::LifeGain { player_id, .. } => {
+                    Some((player_id, pending.damage_delivery_owner))
+                }
                 _ => None,
             });
+    let parked_life_gain_recipient = parked_life_gain.map(|(recipient, _)| recipient);
+    // CR 609.3 + CR 614.6: whether this answer settles a token creation. Its
+    // replacements are settled before any of its batches is delivered, so a
+    // creation the answer prevents has delivered nothing; the Prevented arm
+    // publishes that, captured before `continue_replacement` consumes the record.
+    let parked_token_creation = state
+        .pending_replacement
+        .as_ref()
+        .is_some_and(|pending| matches!(pending.proposed, ProposedEvent::CreateToken { .. }));
     // CR 701.21a + CR 614.1: An inner graveyard move can have parked after a
     // sacrifice was accepted. The resumed payload is only a ZoneChange, so
     // capture the enclosing sacrifice before `continue_replacement` consumes
@@ -2037,6 +2177,12 @@ fn handle_replacement_choice_inner(
         .pending_replacement
         .as_ref()
         .and_then(|pending| pending.sacrifice_provenance);
+    // CR 701.8a + CR 702.89a: capture the approved nested destruction before
+    // continuation consumes its pending inner move.
+    let parked_destroy_provenance = state
+        .pending_replacement
+        .as_ref()
+        .and_then(|pending| pending.destroy_provenance);
     // CR 122.1 + CR 616.1f: the object whose counter placement this resume answers.
     // Captured here, with the file's other `parked_*` reads, because
     // `continue_replacement` below consumes the pending record. The Execute arm's
@@ -2082,6 +2228,10 @@ fn handle_replacement_choice_inner(
                 inherited_arrangements: Vec::new(),
             })
     });
+    let parked_spell_report = state
+        .pending_replacement
+        .as_ref()
+        .and_then(PendingReplacement::terminal_spell_report);
     // CR 101.4 + CR 616.1: a staged member's consultation result is retained by
     // the same owner that parked it — never delivered here. The shared helper
     // matches the exact parked boundary, so a changed proposal or incarnation
@@ -2089,15 +2239,20 @@ fn handle_replacement_choice_inner(
     let staged_approval_owner = parked_zone_change_delivery
         .as_ref()
         .and_then(|parked| crate::game::zone_pipeline::staged_approval_owner(state, parked));
-    // CR 701.8a: an outer Destroy pause has no `PendingZoneChangeDelivery`; its
-    // exact boundary is the parked `Destroy` proposal itself.
-    let staged_destroy_approval_owner = state
+    // CR 616.1g: outer Destroy and cleanup Discard pauses have no
+    // `PendingZoneChangeDelivery`; their exact boundary is the outer proposal.
+    let staged_outer_approval_owner = state
         .pending_staged_approval_boundary()
-        .filter(|(_, expected)| matches!(expected, ProposedEvent::Destroy { .. }))
+        .filter(|(_, expected)| {
+            matches!(
+                expected,
+                ProposedEvent::Destroy { .. } | ProposedEvent::Discard { .. }
+            )
+        })
         .and_then(|(identity, expected)| {
             crate::game::zone_pipeline::staged_approval_owner_for(state, identity, &expected)
         });
-    let staged_consult_owner = staged_approval_owner.or(staged_destroy_approval_owner);
+    let staged_consult_owner = staged_approval_owner.or(staged_outer_approval_owner);
     // CR 701.9a + CR 614.6: the paused frameless single-card discard this
     // replacement answer owns, if any (paused by a CR 616.1 choice or by a
     // single optional replacement's apply-or-decline choice).
@@ -2128,19 +2283,31 @@ fn handle_replacement_choice_inner(
         .is_some_and(|pending| matches!(pending.proposed, ProposedEvent::RollDice { .. }))
         .then(|| super::pre_entry_view::PreEntryRulesView::of_pending_roll(state))
         .flatten();
-    let parked_damage_owner = state
-        .pending_replacement
-        .as_ref()
-        .filter(|pending| {
-            matches!(
-                pending.proposed,
+    let parked_damage =
+        state
+            .pending_replacement
+            .as_ref()
+            .and_then(|pending| match &pending.proposed {
                 ProposedEvent::Damage {
+                    source_id,
+                    source_incarnation,
                     is_combat: false,
                     ..
-                }
-            )
-        })
-        .and_then(|pending| pending.damage_delivery_owner);
+                } => Some((
+                    *source_id,
+                    *source_incarnation,
+                    pending.damage_delivery_owner,
+                )),
+                _ => None,
+            });
+    let parked_damage_owner = parked_damage.and_then(|(_, _, owner)| owner);
+    // CR 400.6: capture child admissions only for the exact owner selected
+    // above, before continuation consumes its parked boundary.
+    let outer_destructions = staged_consult_owner.map(|_| {
+        state
+            .replacement_destructions
+            .replace(crate::types::game_state::ReplacementDestructionConsult::default())
+    });
     // CR 616.1 + CR 615.5: an answer a parked damage batch awaits is one of its original
     // choices, so the chosen replacement's action or rider waits with the batch's held work.
     let (result, viewed_choice) = if impossible_parked_draw {
@@ -2165,6 +2332,7 @@ fn handle_replacement_choice_inner(
             // board's re-scan can hold riders.
             None => (
                 effects::resume_damage_delivery(state, parked_damage_owner, |state| {
+                    let _ = effects::deal_damage::adopt_legacy_damage_batch(state);
                     effects::deal_damage::hold_riders_for_awaited_portion(state, |state| {
                         operation(state, events)
                     })
@@ -2173,6 +2341,24 @@ fn handle_replacement_choice_inner(
             ),
         }
     };
+    if let Some(outer) = outer_destructions {
+        let output = std::mem::replace(&mut state.replacement_destructions, outer)
+            .expect("staged answer owns lexical admissions");
+        if !output.pending.is_empty() {
+            let (group, _) = staged_consult_owner.expect("captured owner");
+            let owner = state
+                .resolution_stack
+                .active_batch_delivery_or_post_replacement_child_mut()
+                .filter(|owner| owner.logical_zone_change_group.logical_group_id == group)
+                .expect("answer retains its exact staged owner");
+            owner
+                .staged
+                .as_mut()
+                .expect("staged answer")
+                .replacement_destructions
+                .extend(output.pending);
+        }
+    }
     // CR 614.12a: an optional `MayCost` accept whose payment surfaced an
     // interactive sub-choice (e.g. Mox Diamond's "discard a land card" with
     // multiple eligible lands) re-parked the pending replacement with
@@ -2199,6 +2385,42 @@ fn handle_replacement_choice_inner(
     }
     match result {
         super::replacement::ReplacementResult::Execute(event) => {
+            // CR 101.4 + CR 616.1: every owned approval, including the outer
+            // discard, returns to the cohort before any singleton delivery.
+            if let Some((group, fresh)) = staged_consult_owner {
+                if !fresh {
+                    return Ok(state.waiting_for.clone());
+                }
+                return match crate::game::zone_pipeline::record_staged_batch_consultation_result(
+                    state,
+                    group,
+                    StagedMemberOutcome::Approved(event),
+                    events,
+                    replacement_action_event_start,
+                ) {
+                    crate::game::zone_pipeline::StagedConsultationHandback::NotOwned => {
+                        Ok(state.waiting_for.clone())
+                    }
+                    crate::game::zone_pipeline::StagedConsultationHandback::Parked(waiting) => {
+                        Ok(*waiting)
+                    }
+                    crate::game::zone_pipeline::StagedConsultationHandback::Settled => {
+                        finish_replacement_execute_epilogue(
+                            state,
+                            ReplacementExecuteEpilogue {
+                                zone_change_object_id: None,
+                                enters_battlefield: false,
+                                parked_single_discard,
+                                parked_affected_object_id,
+                                pending_phase_drain_life_loser,
+                                action_event_start: replacement_action_event_start,
+                                boundary: ReplacementEpilogueBoundary::Answer,
+                            },
+                            events,
+                        )
+                    }
+                };
+            }
             let mut zone_change_object_id = None;
             let mut enters_battlefield = false;
             match event {
@@ -2231,41 +2453,6 @@ fn handle_replacement_choice_inner(
                 //     is restored structurally inside the shared delivery for
                 //     `Stack → Battlefield` events (`CastLinkSnapshot`).
                 event @ ProposedEvent::ZoneChange { .. } => {
-                    // CR 101.4 + CR 616.1: staged approval retains the exact
-                    // final event; delivery happens only after every member has
-                    // been consulted.
-                    if let Some((group, fresh)) = staged_consult_owner {
-                        if !fresh {
-                            return Ok(state.waiting_for.clone());
-                        }
-                        return match crate::game::zone_pipeline::record_staged_batch_consultation_result(
-                            state,
-                            group,
-                            StagedMemberOutcome::Approved(event),
-                            events,
-                            replacement_action_event_start,
-                        ) {
-                            crate::game::zone_pipeline::StagedConsultationHandback::NotOwned => {
-                                Ok(state.waiting_for.clone())
-                            }
-                            crate::game::zone_pipeline::StagedConsultationHandback::Parked(waiting) => Ok(*waiting),
-                            crate::game::zone_pipeline::StagedConsultationHandback::Settled => {
-                                finish_replacement_execute_epilogue(
-                                    state,
-                                    ReplacementExecuteEpilogue {
-                                        zone_change_object_id: None,
-                                        enters_battlefield: false,
-                                        parked_single_discard,
-                                        parked_affected_object_id,
-                                        pending_phase_drain_life_loser,
-                                        action_event_start: replacement_action_event_start,
-                                        boundary: ReplacementEpilogueBoundary::Answer,
-                                    },
-                                    events,
-                                )
-                            }
-                        };
-                    }
                     let (object_id, to, cause, discard_frame) = match &event {
                         ProposedEvent::ZoneChange {
                             object_id,
@@ -2286,14 +2473,18 @@ fn handle_replacement_choice_inner(
                     else {
                         unreachable!("arm pattern guarantees a ZoneChange payload");
                     };
+                    // CR 303.4f + CR 608.3c: read before delivery; an Aura put
+                    // onto the battlefield other than by resolving as an Aura
+                    // spell gets its host consult in the delivery.
+                    let resolving_spell = is_resolving_spell(state, object_id);
                     let delivery_start = events.len();
-                    let delivery = crate::game::zone_pipeline::deliver_batch_member(
+                    let delivery = crate::game::zone_pipeline::deliver_resumed_zone_change(
                         state,
                         approved,
                         crate::game::zone_pipeline::DeliveryCtx {
                             source_id: cause,
                             exile_links: crate::game::zone_pipeline::ExileLinkSpec {
-                                duration: parked_exile_duration,
+                                duration: parked_exile_duration.map(|duration| *duration),
                                 controller: parked_exile_controller,
                                 tracking: parked_exile_tracking,
                             },
@@ -2301,6 +2492,7 @@ fn handle_replacement_choice_inner(
                                 crate::types::game_state::PostReplacementDrainOwner::CallerEpilogue,
                         },
                         parked_member_owner,
+                        resolving_spell,
                         events,
                     );
                     // CR 616.1 + CR 614.1c + CR 400.7: the resumed segment IS the
@@ -2341,7 +2533,7 @@ fn handle_replacement_choice_inner(
                         if matched
                             && matches!(
                                 &delivery,
-                                crate::game::zone_pipeline::ZoneDeliveryResult::NeedsChoice(_)
+                                crate::game::zone_pipeline::AuraAwareZoneDelivery::NeedsChoice(_)
                             )
                         {
                             // CR 614.6: the replaced move's terminal `ZoneChanged` is
@@ -2354,8 +2546,38 @@ fn handle_replacement_choice_inner(
                             );
                         }
                     }
-                    match delivery {
-                        crate::game::zone_pipeline::ZoneDeliveryResult::Done => {}
+                    // CR 608.2n: a parked spell move reports its resolution once
+                    // its delivery settles. A delivery that stops on a later
+                    // prompt (a tail choice, or the CR 303.4f host choice, which
+                    // comes after the entry) reports only when this slice moved
+                    // the spell, as the synchronous `NeedsAuraAttachmentChoice`
+                    // bail in `stack.rs` does.
+                    if let Some(paused) = &parked_zone_change_delivery {
+                        match &delivery {
+                            crate::game::zone_pipeline::AuraAwareZoneDelivery::Completed(_) => {
+                                super::stack::complete_parked_spell_delivery(
+                                    state,
+                                    paused.member,
+                                    events,
+                                );
+                            }
+                            crate::game::zone_pipeline::AuraAwareZoneDelivery::NeedsChoice(_)
+                            | crate::game::zone_pipeline::AuraAwareZoneDelivery::NeedsAuraHostChoice => {
+                                super::stack::publish_delivered_stack_report(
+                                    state,
+                                    events,
+                                    delivery_start,
+                                );
+                            }
+                        }
+                    }
+                    let host_choice = match delivery {
+                        crate::game::zone_pipeline::AuraAwareZoneDelivery::Completed(_) => false,
+                        // CR 303.4f: the entry was delivered and its host choice
+                        // is parked; the per-member steps below still run.
+                        crate::game::zone_pipeline::AuraAwareZoneDelivery::NeedsAuraHostChoice => {
+                            true
+                        }
                         // CR 614.1c / CR 614.12a: the delivery tail parked a
                         // counter-replacement or devour prompt and stashed the
                         // remaining tail as a `ContinueZoneDeliveryTail` record
@@ -2364,7 +2586,7 @@ fn handle_replacement_choice_inner(
                         // the parked prompt; the epilogue must not run yet. A
                         // paused frameless discard delivered by this move is
                         // settled first.
-                        crate::game::zone_pipeline::ZoneDeliveryResult::NeedsChoice(_) => {
+                        crate::game::zone_pipeline::AuraAwareZoneDelivery::NeedsChoice(_) => {
                             // CR 701.9a + CR 614.6: the paused discard's move was
                             // delivered in this action (its hand departure is in
                             // `events`) before the delivery tail parked this
@@ -2395,9 +2617,19 @@ fn handle_replacement_choice_inner(
                                     pending.sacrifice_provenance = Some(provenance);
                                 }
                             }
+                            if let (Some(provenance), Some(pending)) = (
+                                parked_destroy_provenance,
+                                state.pending_replacement.as_mut(),
+                            ) {
+                                if pending.proposed.affected_object_id()
+                                    == Some(provenance.object_id)
+                                {
+                                    pending.destroy_provenance = Some(provenance);
+                                }
+                            }
                             return Ok(state.waiting_for.clone());
                         }
-                    }
+                    };
                     if let Some(paused) = parked_zone_change_delivery.as_ref() {
                         effects::settle_replaced_forwarded_zone_delivery(
                             state,
@@ -2418,6 +2650,15 @@ fn handle_replacement_choice_inner(
                             });
                         }
                     }
+                    if let Some(provenance) = parked_destroy_provenance {
+                        if provenance.object_id == object_id {
+                            // CR 701.8a: terminal delivery owns the one report.
+                            events.push(GameEvent::CreatureDestroyed {
+                                object_id,
+                                source_id: provenance.source_id,
+                            });
+                        }
+                    }
                     // CR 701.9a + CR 616.1: a discard move that paused for
                     // replacement ordering reaches terminal delivery here.
                     // Restore its exact continuation data before the common
@@ -2430,7 +2671,7 @@ fn handle_replacement_choice_inner(
                     // CR 305.1 + CR 603.2: a played land whose pre-entry
                     // shock/payment choice (`ReplacementResult::NeedsChoice`)
                     // paused this delivery parked its `LandPlayed` occurrence in
-                    // `deferred_entry_events` (`park_land_played_for_deferred_entry`).
+                    // `deferred_entry_events` (`park_pending_entry`).
                     // The land has now entered, so flush the parked events into
                     // this action's `events` for the priority-time trigger scan,
                     // so "play a land" observers (City of Traitors) fire against
@@ -2443,6 +2684,18 @@ fn handle_replacement_choice_inner(
                         flush_deferred_entry_events_into_priority_scan(state, object_id, events);
                     }
                     record_parked_land_play_completion(state, object_id);
+                    // CR 303.4f: the delivered entry waits on its host choice. Its
+                    // delivery tail drained the post-replacement continuation, and
+                    // the `ReturnAsAuraTarget` answer runs the batch tail, the
+                    // parked continuation and the entry observers, so the
+                    // epilogue does not run here. A batch owner still takes this
+                    // action's events, as the epilogue's drain would have.
+                    if host_choice {
+                        crate::game::zone_pipeline::defer_resumed_member_events_to_batch_owner(
+                            state, events,
+                        );
+                        return Ok(state.waiting_for.clone());
+                    }
                 }
                 event @ ProposedEvent::OutsideGameCardEntry { entry_ref, .. } => {
                     state.waiting_for = WaitingFor::Priority {
@@ -2656,21 +2909,13 @@ fn handle_replacement_choice_inner(
                 // does not prevent the turn-up), so there is nothing to apply on
                 // the post-replacement Execute path here.
                 ProposedEvent::TurnFaceUp { .. } => {}
-                // CR 701.3a + CR 616.1: Attach accepted after a replacement
-                // ordering choice (2+ "as it becomes attached, choose …"
-                // definitions on the same attachment). Unreachable today — the
-                // parser pool has exactly one `ReplacementEvent::Attached`
-                // producer (Psychic Paper) — but wired for correctness if a
-                // future card shares the class. `source_id` for the
-                // `EffectResolved` push is approximated as `attachment_id`:
-                // `ProposedEvent::Attach` doesn't carry the original ability's
-                // source, which only differs from the attachment for a
-                // non-Equip "attach ~ to" effect (e.g. a triggered ability on
-                // another permanent) — no such card has BOTH that shape AND a
-                // second Attached-event replacement to order against today.
+                // CR 701.3a + CR 616.1: the replay delivers the original
+                // member. Its operation owns the verdict even though the
+                // EffectResolved event uses the attachment as its source.
                 ProposedEvent::Attach {
                     attachment_id,
                     target_id,
+                    operation,
                     ..
                 } => {
                     if let Some(waiting_for) = crate::game::effects::attach::deliver_attach(
@@ -2678,6 +2923,8 @@ fn handle_replacement_choice_inner(
                         attachment_id,
                         target_id,
                         attachment_id,
+                        operation,
+                        None,
                         events,
                     ) {
                         state.waiting_for = waiting_for;
@@ -2804,7 +3051,19 @@ fn handle_replacement_choice_inner(
                     // is recorded on its parked batch, not settled: it settles
                     // with the batch's other gains once every choice is made.
                     // Only an unclaimed event settles here.
-                    if let Some(gain) = super::combat_damage::take_staged_answer(state, gain) {
+                    let staged = parked_life_gain.is_some_and(|(player, owner)| {
+                        player == player_id
+                            && super::effects::deal_damage::return_split_lifelink_answer(
+                                state,
+                                owner,
+                                player_id,
+                                Some(amount),
+                            )
+                    });
+                    if let Some(gain) = (!staged)
+                        .then_some(gain)
+                        .and_then(|gain| super::combat_damage::take_staged_answer(state, gain))
+                    {
                         // A settle that parks a prompt (the Horde loss
                         // redirect's mill choice; gain itself never pauses)
                         // early-returns the parked prompt like the Mill arm
@@ -2990,40 +3249,29 @@ fn handle_replacement_choice_inner(
                 // triggers all compose naturally through the inner event. If the
                 // inner ZoneChange itself needs a choice, the helper sets
                 // `state.waiting_for` and we propagate it back below.
-                destroy @ ProposedEvent::Destroy { .. } => {
-                    if let Some((group, fresh)) = staged_destroy_approval_owner {
-                        if !fresh {
-                            return Ok(state.waiting_for.clone());
-                        }
-                        return match crate::game::zone_pipeline::record_staged_batch_consultation_result(
+                destroy @ ProposedEvent::Destroy {
+                    object_id,
+                    source,
+                    cant_regenerate,
+                    ..
+                } => {
+                    // CR 614.5 + CR 616.1: an unowned outer answer is already
+                    // approved; admit its inner move without reconsulting outer.
+                    if super::replacement::zone_move_may_pause(state, object_id, Zone::Graveyard) {
+                        match crate::game::zone_pipeline::admit_staged_single_destroy_events_only(
                             state,
-                            group,
-                            StagedMemberOutcome::Approved(destroy),
+                            object_id,
+                            source,
+                            cant_regenerate,
+                            Some(destroy),
                             events,
-                            replacement_action_event_start,
                         ) {
-                            crate::game::zone_pipeline::StagedConsultationHandback::NotOwned => {
-                                Ok(state.waiting_for.clone())
+                            crate::game::zone_pipeline::StagedFamilyOutcome::Settled => {}
+                            crate::game::zone_pipeline::StagedFamilyOutcome::Paused => {
+                                return Ok(state.waiting_for.clone())
                             }
-                            crate::game::zone_pipeline::StagedConsultationHandback::Parked(waiting) => Ok(*waiting),
-                            crate::game::zone_pipeline::StagedConsultationHandback::Settled => {
-                                finish_replacement_execute_epilogue(
-                                    state,
-                                    ReplacementExecuteEpilogue {
-                                        zone_change_object_id: None,
-                                        enters_battlefield: false,
-                                        parked_single_discard,
-                                        parked_affected_object_id,
-                                        pending_phase_drain_life_loser,
-                                        action_event_start: replacement_action_event_start,
-                                        boundary: ReplacementEpilogueBoundary::Answer,
-                                    },
-                                    events,
-                                )
-                            }
-                        };
-                    }
-                    if !apply_destroy_after_replacement(state, destroy, events) {
+                        }
+                    } else if !destroy_approved_outer(state, destroy, events) {
                         return Ok(state.waiting_for.clone());
                     }
                 }
@@ -3182,7 +3430,7 @@ fn handle_replacement_choice_inner(
                                 (&pending.proposed, boundary),
                                 (
                                     ProposedEvent::ZoneChange { .. },
-                                    ProposedEvent::Destroy { .. }
+                                    ProposedEvent::Destroy { .. } | ProposedEvent::Discard { .. }
                                 )
                             ))
                         && (boundary.affected_object_id().is_some()
@@ -3229,21 +3477,32 @@ fn handle_replacement_choice_inner(
                         pending.sacrifice_provenance = Some(provenance);
                     }
                 }
-                // CR 616.1f + CR 614.12a: one same-event carry-forward retains
-                // the owner's original boundary, even when an outer Destroy's
-                // current proposal has become a ZoneChange.
+                if let Some(provenance) = parked_destroy_provenance {
+                    if pending.proposed.affected_object_id() == Some(provenance.object_id) {
+                        pending.destroy_provenance = Some(provenance);
+                    }
+                }
+                // CR 616.1g: one same-event carry-forward retains the owner's
+                // outer boundary when a Destroy or Discard becomes a ZoneChange.
                 if let Some(boundary) = parked_delivery_boundary {
                     pending.inherit_delivery_boundary(boundary);
+                    if let Some(outcome) = parked_spell_report {
+                        pending.bind_terminal_spell_report(outcome);
+                    }
                 }
             }
             // CR 616.1 + CR 101.4: a choice handed to a later player waits
             // behind earlier outstanding choices of the same damage batch.
-            if super::effects::deal_damage::defer_choice_behind_earlier_players(state, player) {
-                state.waiting_for = WaitingFor::Priority {
-                    player: state.active_player,
-                };
-                super::engine::resume_pending_continuation_if_priority(state, events)?;
-                return Ok(state.waiting_for.clone());
+            if let Some((recipient, Some(owner))) = parked_life_gain {
+                if let Some(pending) = state.pending_replacement.as_mut() {
+                    if matches!(pending.proposed, ProposedEvent::LifeGain { player_id, .. } if player_id == recipient)
+                    {
+                        pending.damage_delivery_owner = Some(owner);
+                    }
+                }
+            }
+            if let Some(waiting) = resume_earlier_damage_choice(state, player, events)? {
+                return Ok(waiting);
             }
             // CR 616.1 + CR 603.6d: render an as-enters roll's next prompt
             // from the same pre-entry board its re-scan used.
@@ -3290,6 +3549,22 @@ fn handle_replacement_choice_inner(
             Ok(state.waiting_for.clone())
         }
         super::replacement::ReplacementResult::Prevented => {
+            if let Some(paused) = &parked_zone_change_delivery {
+                super::stack::complete_parked_spell_delivery(state, paused.member, events);
+            }
+            if let Some((recipient, owner)) = parked_life_gain {
+                super::effects::deal_damage::return_split_lifelink_answer(
+                    state, owner, recipient, None,
+                );
+            }
+            if let Some((source, incarnation, owner)) = parked_damage {
+                super::effects::deal_damage::return_prevented_portion_to_batch(
+                    state,
+                    source,
+                    incarnation,
+                    owner,
+                );
+            }
             if let Some(entry_ref) = parked_outside_game_entry {
                 super::zone_pipeline::prevent_outside_game_card_entry(state, entry_ref, events);
             }
@@ -3301,6 +3576,13 @@ fn handle_replacement_choice_inner(
             // while the clause is actually installed.
             if state.pending_simultaneous_token_clause.is_some() {
                 super::replacement::abort_simultaneous_token_clause(state);
+            } else if parked_token_creation {
+                // CR 609.3: nothing was created, so the previous result must not read as this one's.
+                // Mirrors the synchronous Prevented arm of the token resolver
+                // (`token::resolve_with_host_override`). Reached today when Esix, Fractal Bloom's
+                // offer is accepted with no other creature to copy (an engine path; that offer
+                // itself is a known defect, #11498).
+                state.last_created_token_ids = Vec::new();
             }
             // The gain was replaced in full. A prompt from its substitute
             // can keep the combat batch parked, but the gain has no answer
@@ -3368,6 +3650,16 @@ fn handle_replacement_choice_inner(
                     crate::types::game_state::ZoneMoveCompletion::Prevented,
                 );
                 effects::settle_replaced_forwarded_zone_delivery(state, paused.member, &[]);
+            }
+            if let Some(provenance) = parked_destroy_provenance {
+                if parked_zone_change_object_id == Some(provenance.object_id) {
+                    // Compatibility: an inner prevention after outer approval
+                    // has the same report as synchronous inner prevention.
+                    events.push(GameEvent::CreatureDestroyed {
+                        object_id: provenance.object_id,
+                        source_id: provenance.source_id,
+                    });
+                }
             }
             // CR 120.3f + CR 120.4b + CR 120.4c + CR 614.6: a prevented poison
             // (or life-loss) result replaced only that result; the damage was
@@ -3778,6 +4070,11 @@ fn handle_replacement_choice_inner(
                 };
                 match super::boss::drain_pending_hero_event(state, events) {
                     super::boss::HeroEventDrainOutcome::Idle => {}
+                    super::boss::HeroEventDrainOutcome::InvalidDamageContinuation => {
+                        return Err(EngineError::InvalidAction(
+                            "invalid Hero Event damage continuation".into(),
+                        ));
+                    }
                     super::boss::HeroEventDrainOutcome::PausedForReplacement => {
                         super::triggers::defer_observer_triggers_for_paused_choice(
                             state,
@@ -3808,19 +4105,30 @@ fn handle_replacement_choice_inner(
     }
 }
 
-/// CR 120.4b + CR 603.2: is the active continuation the rest of a damage
-/// effect (the kinds `effects/deal_damage.rs` marks with
-/// `mark_pending_continuation_parent`)? Read BEFORE a drain, which takes the
-/// frame. Fight is deliberately not included (its re-pausing continuations
-/// keep their pre-existing collection).
-fn damage_parent_continuation_pending(state: &GameState) -> bool {
+/// CR 120.4b + CR 603.2: read the active damage continuation before the drain
+/// takes it. A flagged batch can finish dealing before a printed follow-up
+/// opens another choice, so the batch's own pause collector cannot see it.
+fn damage_parent_continuation_pending(state: &GameState) -> DamagePauseObservers {
     let Some(frame) = state.active_ability_continuation_frame() else {
-        return false;
+        return DamagePauseObservers::None;
     };
-    // The re-parked remainder of a damage chain (a later recipient's `DealDamage` node that
-    // paused again) no longer carries its parent kind: the drain that resumed it already
-    // re-emitted the parent event. It is still the rest of the same damage effect.
-    matches!(
+    let chain = &frame.pending.chain;
+    let pause_observers = chain
+        .context
+        .parked_damage_batch
+        .as_deref()
+        .map_or(DamagePauseObservers::None, |batch| {
+            batch.schedule.pause_observers
+        });
+    if matches!(chain.effect, Effect::ResumeDamageBatch { .. })
+        && chain.context.damage_delivery_owner.is_some()
+        && pause_observers != DamagePauseObservers::None
+    {
+        return pause_observers;
+    }
+    // A later old `DealDamage` leg can re-park after the drain that emitted
+    // its original parent kind. Retain the old ordinary collection for it.
+    if matches!(
         frame.pending.parent_kind,
         Some(
             EffectKind::DamageAll
@@ -3828,7 +4136,12 @@ fn damage_parent_continuation_pending(state: &GameState) -> bool {
                 | EffectKind::EachDealsDamageEqualToPower
                 | EffectKind::EachSourceDealsDamage
         )
-    ) || matches!(frame.pending.chain.effect, Effect::DealDamage { .. })
+    ) || matches!(chain.effect, Effect::DealDamage { .. })
+    {
+        DamagePauseObservers::Ordinary
+    } else {
+        DamagePauseObservers::None
+    }
 }
 
 /// CR 120.4b + CR 603.2 + CR 603.3b: a damage effect's continuation drained in
@@ -3839,18 +4152,24 @@ fn damage_parent_continuation_pending(state: &GameState) -> bool {
 /// start is used (the filter skips occurrences another collector claimed,
 /// CR 603.2c). Only damage-parent continuations defer here (see
 /// [`damage_parent_continuation_pending`]).
-fn defer_damage_chain_observers_at_pause(
+pub(super) fn defer_damage_chain_observers_at_pause(
     state: &mut GameState,
-    damage_chain: bool,
+    damage_chain: DamagePauseObservers,
     events: &mut Vec<GameEvent>,
     action_event_start: usize,
 ) {
-    if damage_chain {
-        super::triggers::defer_observer_triggers_for_paused_choice(
-            state,
-            events,
-            action_event_start,
-        );
+    match damage_chain {
+        DamagePauseObservers::None => {}
+        DamagePauseObservers::Ordinary => {
+            super::triggers::defer_observer_triggers_for_paused_choice(
+                state,
+                events,
+                action_event_start,
+            )
+        }
+        DamagePauseObservers::All => {
+            super::triggers::park_observer_triggers_if_paused(state, events, action_event_start)
+        }
     }
 }
 
@@ -6148,7 +6467,8 @@ pub(super) fn replay_deferred_entry_events(
     if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
         return Ok(Some(state.waiting_for.clone()));
     }
-    if let Some(waiting_for) = super::engine::begin_pending_trigger_target_selection(state)? {
+    if let Some(waiting_for) = super::engine::begin_pending_trigger_target_selection(state, events)?
+    {
         return Ok(Some(waiting_for));
     }
     Ok(None)
@@ -6219,7 +6539,7 @@ fn owner_held_delivery_events(state: &mut GameState) -> Vec<GameEvent> {
 /// choice (`ReplacementResult::NeedsChoice`) or delivery-tail counter-order
 /// choice (`ZoneDeliveryResult::NeedsChoice`) paused its entry parked its
 /// `LandPlayed` occurrence in `state.deferred_entry_events`
-/// (`park_land_played_for_deferred_entry`). Once the entry completes, that resume
+/// (`park_pending_entry`). Once the entry completes, that resume
 /// settles to `Priority`, so move the parked events into the action's `events`
 /// for the ordinary priority-time trigger scan (`run_post_action_pipeline`) to
 /// fire "play a land" observers (City of Traitors) against the realized object
@@ -6388,6 +6708,7 @@ pub(crate) fn is_entry_event_of(event: &GameEvent, source_id: ObjectId) -> bool 
         | GameEvent::Cycled { .. }
         | GameEvent::PlayerPerformedAction { .. }
         | GameEvent::CardPredicateGuessMade { .. }
+        | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::CardNamed { .. }
         | GameEvent::Regenerated { .. }
         | GameEvent::CreatureSuspected { .. }
@@ -6558,6 +6879,7 @@ fn parked_event_holds(parked: &GameEvent, event: &GameEvent) -> bool {
         | GameEvent::Cycled { .. }
         | GameEvent::PlayerPerformedAction { .. }
         | GameEvent::CardPredicateGuessMade { .. }
+        | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::CardNamed { .. }
         | GameEvent::Regenerated { .. }
         | GameEvent::CreatureSuspected { .. }
@@ -7004,6 +7326,7 @@ fn parked_entry_is_of_incarnation(event: &GameEvent, entrant: ObjectIncarnationR
             | GameEvent::Cycled { .. }
             | GameEvent::PlayerPerformedAction { .. }
             | GameEvent::CardPredicateGuessMade { .. }
+            | GameEvent::FaceDilemmaPlaced { .. }
             | GameEvent::CardNamed { .. }
             | GameEvent::Regenerated { .. }
             | GameEvent::CreatureSuspected { .. }
@@ -7488,6 +7811,7 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
             | GameEvent::Cycled { .. }
             | GameEvent::PlayerPerformedAction { .. }
             | GameEvent::CardPredicateGuessMade { .. }
+            | GameEvent::FaceDilemmaPlaced { .. }
             | GameEvent::CardNamed { .. }
             | GameEvent::Regenerated { .. }
             | GameEvent::CreatureSuspected { .. }
@@ -7652,6 +7976,7 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
         | GameEvent::Cycled { .. }
         | GameEvent::PlayerPerformedAction { .. }
         | GameEvent::CardPredicateGuessMade { .. }
+        | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::CardNamed { .. }
         | GameEvent::Regenerated { .. }
         | GameEvent::CreatureSuspected { .. }
@@ -8523,7 +8848,7 @@ pub(crate) fn is_enters_counter_choice(branches: &[AbilityDefinition]) -> bool {
 /// Soul Warden, …) sees the entry against the fully realized post-choice object.
 ///
 /// For a played land, the sibling `GameEvent::LandPlayed` (emitted by
-/// `finalize_committed_land_play` in the land-play path) is captured alongside
+/// `commit_land_play` before it dispatches the continuation) is captured alongside
 /// the entry `ZoneChanged`, so "play a land" observers (City of Traitors'
 /// "When you play another land, sacrifice this land", CR 305.1 + CR 603.2) also
 /// fire against the realized post-choice object rather than being dropped when
@@ -9834,6 +10159,7 @@ mod tests {
                 applied: HashSet::new(),
             },
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: vec![ReplacementId {
                 source: candidate,
                 index: 0,
@@ -10536,6 +10862,7 @@ mod tests {
                 applied: std::collections::HashSet::new(),
             },
             sacrifice_provenance: None,
+            destroy_provenance: None,
             candidates: vec![ReplacementId {
                 source: bear,
                 index: 0,
@@ -11110,6 +11437,7 @@ mod tests {
             applied: std::collections::HashSet::new(),
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             co_entrants: None,
             merged_departure: None,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,
@@ -12966,6 +13294,7 @@ mod tests {
             applied: std::collections::HashSet::new(),
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             co_entrants: None,
             merged_departure: None,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,
@@ -13183,6 +13512,7 @@ mod tests {
             applied: std::collections::HashSet::new(),
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             co_entrants: None,
             merged_departure: None,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,
@@ -13316,6 +13646,7 @@ mod tests {
             applied: std::collections::HashSet::new(),
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             co_entrants: None,
             merged_departure: None,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,
@@ -13792,6 +14123,7 @@ mod tests {
             applied: std::collections::HashSet::new(),
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             co_entrants: None,
             merged_departure: None,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,
@@ -14965,6 +15297,7 @@ mod entry_continuation_release_tests {
             object_id,
             player_id: P0,
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
         let attached = |source_id| GameEvent::EffectResolved {
             kind: EffectKind::Attach,
@@ -15664,6 +15997,7 @@ mod entry_continuation_release_tests {
                         object_id: entrant,
                         player_id: P0,
                         from_zone: Zone::Hand,
+                        linked_exile: Vec::new(),
                     };
                     state.deferred_entry_events = vec![
                         seeded(own.clone(), own_state),
@@ -16262,6 +16596,7 @@ mod entry_continuation_release_tests {
                     pending: Some(crate::types::game_state::PendingChangeZoneIteration {
                         library_reorder: None,
                         with_entry_effect: None,
+                        host_restriction: None,
                         performed_by: P0,
                         logical_zone_change_group,
                         pending_return_result_producer: None,
@@ -16310,6 +16645,7 @@ mod entry_continuation_release_tests {
             object_id: x,
             player_id: P0,
             from_zone: Zone::Hand,
+            linked_exile: Vec::new(),
         };
         let mut owed = seeded(stamped.clone(), PENDING);
         owed.entry_attack = Some(EntryAttackDestination::AnyDefender);

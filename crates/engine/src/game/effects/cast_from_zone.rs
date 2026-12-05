@@ -1303,7 +1303,7 @@ pub fn resolve(
     // (`ResolutionPlayRoute::LingeringFaceElection`) until a resolution-owned
     // land//land election exists (follow-up); with this gate suppressed it
     // falls past the paid branch (`!without_paying`) and the per-opponent
-    // fanout (`is_per_opponent_target_fanout`) to `grant_lingering_permissions`,
+    // fanout (`per_player_target_fanout_population`) to `grant_lingering_permissions`,
     // exactly as the lingering driver does.
     let single_card = single_resolution_card(&target_ids);
     let play_route = single_card
@@ -1494,7 +1494,9 @@ pub fn resolve(
     // existing free-cast window as an exact pool: do not rescan graveyards and
     // do not substitute another card from the same opponent. The window's
     // re-offer pipeline casts selected spells one at a time without priority.
-    let is_per_opponent_fanout = crate::game::ability_utils::is_per_opponent_target_fanout(ability);
+    let is_per_opponent_fanout =
+        crate::game::ability_utils::per_player_target_fanout_population(ability)
+            == Some(&crate::types::ability::PlayerFilter::Opponent);
     let graveyard_destination = cast_from_zone_graveyard_destination(ability);
     // CR 608.2c + CR 611.2a: snapshot the gains-modifications rider from the
     // ORIGINAL ability — the clone's `sub_ability` is cleared below when the
@@ -4091,7 +4093,7 @@ mod tests {
                 assert_eq!(measurements.baseline_clones, 1);
                 assert_eq!(measurements.baseline_flushes, 1);
                 assert_eq!(measurements.candidate_clones, candidate_count);
-                assert_eq!(measurements.face_clones, candidate_count * face_count);
+                assert_eq!(measurements.face_clones, candidate_count * (face_count - 1));
                 assert_eq!(
                     measurements.projected_target_checks,
                     candidate_count * face_count
@@ -6523,6 +6525,7 @@ mod tests {
                         },
                     ],
                     cast_filter: None,
+                    duration: None,
                 },
             },
             vec![],
@@ -6815,6 +6818,7 @@ mod tests {
                         },
                     ],
                     cast_filter: None,
+                    duration: None,
                 },
             },
             vec![],

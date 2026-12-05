@@ -13,17 +13,18 @@ use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
     ActivationRestriction, AggregateFunction, AttackSubject, BounceSelection, CardSelectionMode,
-    CardTypeSetSource, CastingPermission, ChooseOneOfKind, CoinFlipRun, CombatHistoryScope,
-    Comparator, ContinuousModification, ControllerRef, CopyChooseScope, CopyRetargetPermission,
-    CountScope, CounterTransferMode, DamageAmountScope, DamageAmountThreshold, DamageChannel,
-    DamageModification, DamageSource, DelayedTriggerCondition, DiscardSelfScope, Duration, Effect,
-    EffectScope, FilterProp, ManaContribution, ManaProduction, ManaSpendPermission, ModalChoice,
-    ObjectProperty, ObjectScope, PerPlayerScope, PerpetualGrantModification, PerpetualModification,
-    PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValue, PtValueScope,
-    QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SeatDirection, SharedQuality,
-    SiblingCondition, SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition,
-    TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter, XModification,
-    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner, ZoneRef,
+    CardTypeSetSource, CastingPermission, ChooseOneOfKind, CoAttackerScope, CoinFlipRun,
+    CombatHistoryScope, Comparator, ContinuousModification, ControllerRef, CopyChooseScope,
+    CopyRetargetPermission, CountScope, CounterTransferMode, DamageAmountScope,
+    DamageAmountThreshold, DamageChannel, DamageModification, DamageSource,
+    DelayedTriggerCondition, DiscardSelfScope, Duration, Effect, EffectScope, FilterProp,
+    ManaContribution, ManaProduction, ManaSpendPermission, ModalChoice, ObjectProperty,
+    ObjectScope, PerPlayerScope, PerpetualGrantModification, PerpetualModification, PlayerFilter,
+    PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValue, PtValueScope, QuantityExpr,
+    QuantityRef, RepeatForTiming, RoundingMode, SeatDirection, SharedQuality, SiblingCondition,
+    SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition,
+    TurnJournalKind, TypeFilter, TypedFilter, XModification, ZoneChoiceCandidateSource,
+    ZoneChoiceChooser, ZoneOwner, ZoneRef,
 };
 use crate::types::ability::{
     IllegalTargetsDisposition, NumberQuality, Parity, SpentColor, StaticCondition, StaticDefinition,
@@ -1508,11 +1509,8 @@ fn crystalline_giant_random_counter_kind_lowers_to_a_real_choice() {
 #[test]
 fn palantir_life_loss_uses_milled_chain_set_and_targeted_opponent() {
     let parsed = parse_oracle_text(
-        "At the beginning of your end step, put an influence counter on Palantir of Orthanc and \
-         scry 2. Then target opponent may have you draw a card. If that player doesn't, you mill \
-         X cards, where X is the number of influence counters on Palantir of Orthanc, and that \
-         player loses life equal to the total mana value of those cards.",
-        "Palantir of Orthanc",
+        "At the beginning of your end step, put an influence counter on Palantír of Orthanc and scry 2. Then target opponent may have you draw a card. If that player doesn't, you mill X cards, where X is the number of influence counters on Palantír of Orthanc, and that player loses life equal to the total mana value of those cards.",
+        "Palantír of Orthanc",
         &[],
         &["Legendary".to_string(), "Artifact".to_string()],
         &[],
@@ -1525,15 +1523,24 @@ fn palantir_life_loss_uses_milled_chain_set_and_targeted_opponent() {
     assert!(matches!(put.effect.as_ref(), Effect::PutCounter { .. }));
     let scry = put.sub_ability.as_deref().expect("scry continuation");
     assert!(matches!(scry.effect.as_ref(), Effect::Scry { .. }));
-    let draw = scry.sub_ability.as_deref().expect("opponent draw choice");
-    assert!(draw.optional);
-    assert_eq!(draw.player_scope, Some(PlayerFilter::Opponent));
+    // CR 115.1 + CR 608.2d: the targeted opponent is declared by a `TargetOnly`
+    // head that is optional for that declared player, with no seat fan-out.
+    let head = scry.sub_ability.as_deref().expect("opponent draw choice");
+    assert!(matches!(head.effect.as_ref(), Effect::TargetOnly { .. }));
+    assert!(head.optional);
+    assert_eq!(head.player_scope, None);
+    let group = head.declares_chosen_group.expect("the head declares G");
+    assert_eq!(
+        head.optional_player,
+        Some(TargetFilter::DeclaredPlayer { group })
+    );
+    let draw = head.sub_ability.as_deref().expect("the controller's draw");
     assert!(matches!(draw.effect.as_ref(), Effect::Draw { .. }));
     let mill = draw.sub_ability.as_deref().expect("decline mill branch");
     assert!(matches!(
         mill.effect.as_ref(),
         Effect::Mill {
-            target: TargetFilter::OriginalController,
+            target: TargetFilter::Controller,
             ..
         }
     ));
@@ -1541,7 +1548,11 @@ fn palantir_life_loss_uses_milled_chain_set_and_targeted_opponent() {
     let Effect::LoseLife { amount, target } = lose.effect.as_ref() else {
         panic!("expected LoseLife, got {:?}", lose.effect);
     };
-    assert_eq!(target.as_ref(), Some(&TargetFilter::ScopedPlayer));
+    // CR 608.2c: "that player" is the declared target opponent.
+    assert_eq!(
+        target.as_ref(),
+        Some(&TargetFilter::DeclaredPlayer { group })
+    );
     assert_eq!(
         *amount,
         QuantityExpr::Ref {
@@ -1914,7 +1925,7 @@ fn teferis_veil_delayed_trigger_keeps_non_event_target_binding() {
 #[test]
 fn combustible_gearhulk_damage_uses_milled_chain_set() {
     let parsed = parse_oracle_text(
-        "First strike\nWhen Combustible Gearhulk enters, target opponent may have you draw three cards. If the player doesn't, you mill three cards, then Combustible Gearhulk deals damage to that player equal to the total mana value of those cards.",
+        "First strike\nWhen this creature enters, target opponent may have you draw three cards. If the player doesn't, you mill three cards, then this creature deals damage to that player equal to the total mana value of those cards.",
         "Combustible Gearhulk",
         &["First strike".to_string()],
         &["Artifact".to_string(), "Creature".to_string()],
@@ -1925,7 +1936,13 @@ fn combustible_gearhulk_damage_uses_milled_chain_set() {
         .iter()
         .find(|trigger| trigger.mode == TriggerMode::ChangesZone)
         .expect("Gearhulk enters trigger");
-    let draw = trigger.execute.as_deref().expect("draw choice");
+    let head = trigger
+        .execute
+        .as_deref()
+        .expect("the target opponent's choice");
+    assert!(matches!(head.effect.as_ref(), Effect::TargetOnly { .. }));
+    let group = head.declares_chosen_group.expect("the head declares G");
+    let draw = head.sub_ability.as_deref().expect("the controller's draw");
     let mill = draw.sub_ability.as_deref().expect("decline mill");
     let damage = mill.sub_ability.as_deref().expect("damage continuation");
     let Effect::DealDamage { amount, target, .. } = damage.effect.as_ref() else {
@@ -1950,7 +1967,8 @@ fn combustible_gearhulk_damage_uses_milled_chain_set() {
             filter: None
         }
     ));
-    assert!(matches!(target, TargetFilter::ScopedPlayer));
+    // CR 608.2c + CR 120.3a: "that player" is the declared target opponent.
+    assert_eq!(*target, TargetFilter::DeclaredPlayer { group });
 }
 
 #[test]
@@ -6309,6 +6327,7 @@ fn trigger_first_combat_phase_followup_condition() {
             condition: Box::new(TriggerCondition::MinCoAttackers {
                 minimum: 1,
                 filter: None,
+                scope: CoAttackerScope::Any,
             }),
         }),
         "attacks alone gates the main trigger; first-combat-phase is on the follow-up"
@@ -6513,13 +6532,11 @@ fn renowned_creature_damage_subject_keeps_designation_filter() {
     ));
 }
 
-/// MSH Wave 2 (Molten Lavamancer): the batched "one or more of your opponents"
-/// recipient must parse as a noncombat damage trigger whose recipient is an
-/// opponent. Without the new `parse_opponent_player_recipient` arm, the
-/// recipient is unmatched, `try_parse_source_deals_damage_trigger` bails on the
-/// `valid_target.is_none()` guard, and `mode != DamageDone`.
+/// Molten Lavamancer: the batched "one or more of your opponents" recipient,
+/// the "during your turn" event window (CR 603.2) and the once-each-turn limit
+/// must all survive the source-led damage head.
 #[test]
-fn molten_lavamancer_one_or_more_opponents_recipient_parses() {
+fn molten_lavamancer_keeps_damage_window_recipient_and_limit() {
     let def = parse_trigger_line(
         "Whenever a source you control deals noncombat damage to one or more of your \
              opponents during your turn, you create a 1/1 red Elemental creature token. \
@@ -6534,6 +6551,18 @@ fn molten_lavamancer_one_or_more_opponents_recipient_parses() {
             TypedFilter::default().controller(ControllerRef::Opponent)
         )),
         "recipient must be an opponent-controlled player filter"
+    );
+    assert_eq!(
+        def.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller,
+        }))
+    );
+    assert_eq!(
+        def.constraint,
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        })
     );
 }
 
@@ -8234,9 +8263,15 @@ fn trigger_battalion() {
         );
     assert_eq!(def.mode, TriggerMode::Attacks);
     assert!(def.condition.is_some());
-    if let Some(TriggerCondition::MinCoAttackers { minimum, filter }) = &def.condition {
+    if let Some(TriggerCondition::MinCoAttackers {
+        minimum,
+        filter,
+        scope,
+    }) = &def.condition
+    {
         assert_eq!(*minimum, 2);
         assert_eq!(*filter, None);
+        assert_eq!(*scope, CoAttackerScope::Any);
     } else {
         panic!("Expected MinCoAttackers");
     }
@@ -8973,6 +9008,7 @@ fn trigger_self_or_class_subject_disjunction_not_split() {
             condition: Box::new(TriggerCondition::MinCoAttackers {
                 minimum: 1,
                 filter: None,
+                scope: CoAttackerScope::Any,
             }),
         }),
         "CR 506.5: the alone gate applies to whichever subject attacked"
@@ -18803,6 +18839,174 @@ fn trigger_you_proliferate() {
     );
 }
 
+/// "Whenever you face a dilemma" (you
+/// face a dilemma as you choose one or more modes) is the generic player-action
+/// trigger for `PlayerActionKind::FaceDilemma`.
+#[test]
+fn trigger_you_face_a_dilemma_uses_generic_player_action_path() {
+    let def = parse_trigger_line(
+        "Whenever you face a dilemma, draw a card. (You face a dilemma as you choose one or more modes for a spell or ability.)",
+        "Seven of Nine",
+    );
+    assert_eq!(def.mode, TriggerMode::PlayerPerformedAction);
+    assert_eq!(def.valid_target, Some(TargetFilter::Controller));
+    assert_eq!(
+        def.player_actions,
+        Some(vec![PlayerActionKind::FaceDilemma])
+    );
+    let execute = def.execute.as_deref().expect("REACH: the body parses");
+    assert!(matches!(execute.effect.as_ref(), Effect::Draw { .. }));
+
+    // Gabriel Lorca, Mirror Menace: the graveyard trigger keeps its zone and
+    // its optional pay-{B} body.
+    let parsed = parse_oracle_text(
+        "Menace\nWhenever you face a dilemma, you may pay {B}. If you do, return this card from your graveyard to your hand. (You face a dilemma as you choose one or more modes for a spell or ability.)",
+        "Gabriel Lorca, Mirror Menace",
+        &["Menace".to_string()],
+        &["Creature".to_string()],
+        &[],
+    );
+    let lorca = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.mode == TriggerMode::PlayerPerformedAction)
+        .expect("Lorca's dilemma trigger");
+    assert_eq!(
+        lorca.player_actions,
+        Some(vec![PlayerActionKind::FaceDilemma])
+    );
+    assert_eq!(lorca.trigger_zones, vec![Zone::Graveyard]);
+    let body = lorca.execute.as_deref().expect("REACH: the body parses");
+    assert!(
+        !format!("{body:?}").contains("Unimplemented"),
+        "Lorca's body fully parses: {body:?}"
+    );
+}
+
+/// CR 603.4: The Caretaker's "if you faced a dilemma this turn" is an
+/// intervening-if over the controller's per-turn `FaceDilemma` history.
+#[test]
+fn caretaker_intervening_if_reads_the_dilemma_history() {
+    let parsed = parse_oracle_text(
+        "Vigilance, ward {2}\nAt the beginning of each end step, if you faced a dilemma this turn, target opponent exiles cards from the top of their library until they exile a nonland card. You may cast that card without paying its mana cost. (You face a dilemma as you choose one or more modes for a spell or ability.)",
+        "The Caretaker",
+        &["Vigilance".to_string()],
+        &["Creature".to_string()],
+        &[],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.mode == TriggerMode::Phase)
+        .expect("end-step trigger");
+    let condition = format!("{:?}", trigger.condition);
+    assert!(
+        condition.contains("PlayerActionsThisTurn") && condition.contains("FaceDilemma"),
+        "{condition}"
+    );
+    let body = trigger.execute.as_deref().expect("REACH: the body parses");
+    assert!(
+        !format!("{body:?}").contains("Unimplemented"),
+        "the exile-and-cast body parses: {body:?}"
+    );
+}
+
+/// "for each dilemma you've faced this turn" (Captain Benjamin Sisko) counts
+/// the controller's `FaceDilemma` history; "this turn" is consumed by the count.
+#[test]
+fn sisko_officer_count_reads_the_dilemma_history() {
+    let parsed = parse_oracle_text(
+        "At the beginning of your end step, create a 1/1 red Officer creature token for each dilemma you've faced this turn.\n{2}{W}{U}{B}{R}{G}, {T}: Exile the top five cards of your library. You may cast any number of spells with mana value less than or equal to the number of Officers you control from among those cards without paying their mana costs.",
+        "Captain Benjamin Sisko",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let trigger = parsed.triggers.first().expect("end-step trigger");
+    let token = trigger.execute.as_deref().expect("token effect");
+    let Effect::Token { count, .. } = token.effect.as_ref() else {
+        panic!("expected Token, got {:?}", token.effect);
+    };
+    assert_eq!(
+        *count,
+        QuantityExpr::Ref {
+            qty: QuantityRef::PlayerActionsThisTurn {
+                player: crate::types::ability::PlayerScope::Controller,
+                action: PlayerActionKind::FaceDilemma,
+            }
+        }
+    );
+    assert_eq!(token.duration, None, "no stray duration from \"this turn\"");
+}
+
+/// The "face(s) a dilemma" phrase is all-consuming: a trailing qualifier is not
+/// this action.
+#[test]
+fn player_action_list_reads_face_a_dilemma_exactly() {
+    for phrase in ["face a dilemma", "faces a dilemma"] {
+        assert_eq!(
+            super::parse_player_action_list(phrase),
+            Some(vec![PlayerActionKind::FaceDilemma]),
+            "{phrase}"
+        );
+    }
+    for phrase in [
+        "face a dilemmas",
+        "face dilemma",
+        "face a dilemma this turn",
+    ] {
+        assert_eq!(super::parse_player_action_list(phrase), None, "{phrase}");
+    }
+}
+
+/// Council's dilemma (CR 207.2c ability word, a vote, CR 701.38a) is not
+/// "face a dilemma": Tivit, Seller of Secrets keeps its enters and damage
+/// triggers and gains no player-action trigger.
+#[test]
+fn councils_dilemma_is_not_a_faced_dilemma() {
+    let parsed = parse_oracle_text(
+        "Flying, ward {3}\nCouncil's dilemma — Whenever Tivit enters or deals combat damage to a player, starting with you, each player votes for evidence or bribery. For each evidence vote, investigate. For each bribery vote, create a Treasure token.\nWhile voting, you may vote an additional time. (The votes can be for different choices or for the same choice.)",
+        "Tivit, Seller of Secrets",
+        &["Flying".to_string()],
+        &["Creature".to_string()],
+        &[],
+    );
+    assert_eq!(
+        parsed.triggers.len(),
+        2,
+        "REACH: \"enters or deals combat damage\" splits into one trigger per event: {:?}",
+        parsed
+            .triggers
+            .iter()
+            .map(|trigger| format!("{:?}", trigger.mode))
+            .collect::<Vec<_>>()
+    );
+    // The compound splitter keeps printed order: enters (ChangesZone) first,
+    // then combat damage (DamageDone), as in the Aerial Extortionist row.
+    assert_eq!(parsed.triggers[0].mode, TriggerMode::ChangesZone);
+    assert_eq!(parsed.triggers[1].mode, TriggerMode::DamageDone);
+    for trigger in &parsed.triggers {
+        let body = trigger
+            .execute
+            .as_deref()
+            .expect("REACH: Tivit's vote body parses");
+        assert!(
+            matches!(body.effect.as_ref(), Effect::Vote { .. }),
+            "CR 701.38a: each trigger's body is the Council's-dilemma vote: {:?}",
+            body.effect
+        );
+        assert_ne!(trigger.mode, TriggerMode::PlayerPerformedAction);
+        assert!(trigger.player_actions.is_none());
+        // "face a dilemma" is a player-action trigger; the vote is not one and
+        // must not be gated or retriggered by the dilemma history.
+        let condition = format!("{:?}", trigger.condition);
+        assert!(
+            !condition.contains("PlayerPerformedAction") && !condition.contains("FaceDilemma"),
+            "the dilemma history never gates Tivit's vote: {condition}"
+        );
+    }
+}
+
 #[test]
 fn trigger_you_forage_uses_generic_player_action_path() {
     let def = parse_trigger_line(
@@ -18929,6 +19133,7 @@ fn trigger_esper_sentinel_unless_pay() {
     assert_eq!(
         unless_pay.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: crate::types::ability::ObjectScope::Source
@@ -21877,6 +22082,7 @@ fn trigger_unless_pay_for_each_uses_dynamic_generic_cost() {
         matches!(
             unless_pay.cost,
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref { .. }
             }
         ),
@@ -23746,12 +23952,25 @@ fn trigger_may_have_self_become_named_equipment_if_you_do() {
     assert!(execute.optional);
 
     let Effect::GenericEffect {
-        static_abilities, ..
+        static_abilities,
+        duration,
+        ..
     } = execute.effect.as_ref()
     else {
         panic!("expected GenericEffect, got {:?}", execute.effect);
     };
+    assert_eq!(*duration, Some(Duration::Permanent));
     let modifications = &static_abilities[0].modifications;
+    assert!(modifications.iter().any(|modification| matches!(
+        modification,
+        ContinuousModification::SetCardTypes { core_types } if core_types == &[CoreType::Artifact]
+    )));
+    assert!(modifications.iter().any(|modification| matches!(
+        modification,
+        ContinuousModification::AddSupertype {
+            supertype: Supertype::Legendary
+        }
+    )));
     assert!(
         modifications.iter().any(|modification| matches!(
             modification,
@@ -23874,6 +24093,7 @@ fn trigger_self_or_commander_attacks_alone() {
             condition: Box::new(TriggerCondition::MinCoAttackers {
                 minimum: 1,
                 filter: None,
+                scope: CoAttackerScope::Any,
             }),
         }),
         "CR 506.5: the alone gate must survive the disjunctive subject"
@@ -23893,6 +24113,7 @@ fn trigger_samurai_or_warrior_attacks_alone() {
             condition: Box::new(TriggerCondition::MinCoAttackers {
                 minimum: 1,
                 filter: None,
+                scope: CoAttackerScope::Any,
             }),
         }),
         "attacks alone must gate on zero co-attackers (CR 506.5)"
@@ -24269,7 +24490,10 @@ fn resolution_optional_payment_sacrifice_allowlist_fails_closed() {
         )),
         AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::Any, 1)),
         AbilityCost::Sacrifice(SacrificeCost::count(typed.clone(), 0)),
-        AbilityCost::Sacrifice(SacrificeCost::count(typed.clone(), u32::MAX)),
+        AbilityCost::Sacrifice(SacrificeCost::new(
+            typed.clone(),
+            SacrificeRequirement::Variable,
+        )),
         AbilityCost::Sacrifice(SacrificeCost::new(
             typed.clone(),
             SacrificeRequirement::Aggregate {
@@ -28381,6 +28605,7 @@ fn trigger_dreadhound_dies_or_library_to_graveyard_two_clauses() {
     assert_eq!(c2.origin, OriginConstraint::Equals(Zone::Library));
     assert_eq!(c2.destination, Some(Zone::Graveyard));
     assert!(c2.valid_card.is_some());
+    assert_eq!(battlefield_to_graveyard_pair(&def), None);
 }
 
 /// Regression for issue #311: Undead Alchemist class. "Whenever a creature
@@ -34408,10 +34633,9 @@ fn compound_or_create_or_sacrifice_token() {
 #[test]
 fn enters_or_specializes_splits_into_changeszone_and_specializes() {
     // The complete printed class of "When this creature enters or specializes,
-    // …" (corpus census: five cards). Digital-only Specialize is not in the
-    // Comprehensive Rules (absent from both the pinned 2026-09-25 edition and
-    // the 2026-11-06 latest edition); the split itself is the ordinary
-    // CR 603.1 + CR 603.2 reading — two independent trigger events sharing one
+    // …" (corpus census: five cards). Digital-only Specialize is absent from
+    // the pinned Comprehensive Rules. The split follows CR 603.1 + CR 603.2:
+    // two independent trigger events sharing one
     // effect. Every Oracle text below is verbatim from the card-data export.
     //
     // Pre-fix the `enter` arm of `try_parse_event` prefix-matched "enters",
@@ -40696,6 +40920,7 @@ fn valakut_exploration_end_step_trigger_hoists_gate_and_keeps_damage_shape() {
                         },
                 },
             player_filter: PlayerFilter::Opponent,
+            damage_source: None,
         } => {}
         other => panic!(
             "expected DamageEachPlayer(PreviousEffectAmount::Total, Opponent), got {other:?}"
@@ -41062,6 +41287,7 @@ fn shadowheart_cleric_of_war_event_fed_damage_stays_ungated() {
                     qty: QuantityRef::EventContextAmount,
                 },
             player_filter: PlayerFilter::Opponent,
+            damage_source: None,
         } => {}
         other => panic!("expected DamageEachPlayer(EventContextAmount, Opponent), got {other:?}"),
     }
@@ -41200,6 +41426,7 @@ fn synthetic_fixed_amount_damage_rider_after_mass_move_stays_ungated() {
         Effect::DamageEachPlayer {
             amount: QuantityExpr::Fixed { value: 2 },
             player_filter: PlayerFilter::Opponent,
+            damage_source: None,
         } => {}
         other => panic!("expected DamageEachPlayer(Fixed(2), Opponent), got {other:?}"),
     }
@@ -41232,6 +41459,7 @@ fn synthetic_sentence_separated_mass_move_damage_keeps_event_context_amount() {
                     qty: QuantityRef::EventContextAmount,
                 },
             player_filter: PlayerFilter::Opponent,
+            damage_source: None,
         } => {}
         other => panic!("expected DamageEachPlayer(EventContextAmount, Opponent), got {other:?}"),
     }
@@ -43712,13 +43940,23 @@ fn breaching_dragonstorm_that_card_names_the_exiled_hit() {
             &*cast.effect,
             Effect::CastFromZone {
                 target: TargetFilter::ParentTarget,
+                constraint: Some(crate::types::ability::CastPermissionConstraint::ManaValue {
+                    comparator: Comparator::LE,
+                    value: QuantityExpr::Fixed { value: 8 },
+                }),
                 ..
             }
         ),
-        "the cast link names the hit, got {:?}",
+        "the cast link names the hit and caps the proposed spell at eight, got {:?}",
         cast.effect
     );
+    assert_eq!(cast.condition, None);
     let to_hand = cast.sub_ability.as_deref().expect("decline link");
+    assert_eq!(to_hand.sub_link, SubAbilityLink::SequentialSibling);
+    assert!(to_hand
+        .condition
+        .as_ref()
+        .is_some_and(AbilityCondition::is_not_optional_effect_performed));
     assert!(
         matches!(
             &*to_hand.effect,
@@ -44976,6 +45214,7 @@ fn champions_may_pay_decline_routes_to_unless_pay() {
     assert_eq!(
         cost,
         &AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::HandSize {
                     player: PlayerScope::ScopedPlayer,
@@ -45137,6 +45376,7 @@ fn may_pay_decline_accepts_non_hand_quantity() {
         matches!(
             modifier.cost,
             AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::Power { .. },
                 },
@@ -45163,6 +45403,7 @@ fn may_pay_decline_rebinds_that_player_hand() {
     assert_eq!(
         modifier.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::HandSize {
                     player: PlayerScope::ScopedPlayer,
@@ -45189,6 +45430,7 @@ fn may_pay_decline_rebinds_discarded_this_turn() {
     assert_eq!(
         modifier.cost,
         AbilityCost::ManaDynamic {
+            printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::CardsDiscardedThisTurn {
                     player: PlayerScope::ScopedPlayer,
@@ -46733,7 +46975,7 @@ fn self_subject_intransitive_block_condition_pins_it_to_source() {
     for condition in ["When ~ blocks", "Whenever ~ attacks or blocks"] {
         assert_eq!(
             trigger_object_pronoun_ref_for_condition(condition, &TargetFilter::SelfRef),
-            Some(TargetFilter::SelfRef),
+            Some((TargetFilter::SelfRef, ObjectPronounRole::SubjectAndObject)),
             "{condition}"
         );
     }
@@ -46920,6 +47162,133 @@ fn peel_trailing_event_window_splits_only_a_trailing_window() {
             })
         )
     );
+}
+
+#[test]
+fn aetherspark_granted_damage_trigger_keeps_attached_source_and_turn_window() {
+    let def = parse_trigger_line(
+        "Whenever equipped creature deals combat damage during your turn, put that many loyalty counters on The Aetherspark.",
+        "The Aetherspark",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDone);
+    assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(def.valid_source, Some(TargetFilter::AttachedTo));
+    assert_eq!(
+        def.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller,
+        }))
+    );
+}
+
+#[test]
+fn quilled_greatwurm_keeps_controlled_creature_source_and_turn_window() {
+    let def = parse_trigger_line(
+        "Whenever a creature you control deals combat damage during your turn, put that many +1/+1 counters on it. (It must survive to get the counters.)",
+        "Quilled Greatwurm",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDone);
+    assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(
+        def.valid_source,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You)
+        ))
+    );
+    assert_eq!(
+        def.condition,
+        Some(event_time(TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::Controller,
+        }))
+    );
+}
+
+/// Synthetic heads: no printed card has an untyped window on a damage trigger
+/// head, or any window on a "this creature deals damage" head. The nearest
+/// printed cards are Quilled Greatwurm ("Whenever a creature you control deals
+/// combat damage during your turn") for the source-led route and Kashi-Tribe
+/// Elite ("Whenever this creature deals combat damage to a creature") for the
+/// subject-led route. The test pins that both routes decline a window they
+/// can't type instead of firing ungated.
+#[test]
+fn damage_event_heads_reject_untyped_windows_in_both_routes() {
+    for subject in ["a creature you control", "this creature"] {
+        let supported =
+            format!("Whenever {subject} deals damage to a player during your turn, draw a card.");
+        let def = parse_trigger_line(&supported, "Damage Window Test");
+        assert_eq!(def.mode, TriggerMode::DamageDone, "{supported}");
+        assert_eq!(def.valid_target, Some(TargetFilter::Player), "{supported}");
+        assert_eq!(
+            def.condition,
+            Some(event_time(TriggerCondition::DuringPlayersTurn {
+                player: PlayerFilter::Controller,
+            })),
+            "{supported}"
+        );
+
+        let unsupported =
+            format!("Whenever {subject} deals damage to a player during your upkeep, draw a card.");
+        let def = parse_trigger_line(&unsupported, "Damage Window Test");
+        assert!(matches!(def.mode, TriggerMode::Unknown(_)), "{def:?}");
+    }
+}
+
+#[test]
+fn o_kagachi_retains_unsupported_intervening_if_on_damage_trigger() {
+    let def = parse_trigger_line(
+        "Whenever O-Kagachi deals combat damage to a player, if that player attacked you during their last turn, exile target nonland permanent that player controls.",
+        "O-Kagachi, Vengeful Kami",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDone);
+    assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(def.valid_source, Some(TargetFilter::SelfRef));
+    assert_eq!(def.valid_target, Some(TargetFilter::Player));
+    assert_eq!(def.condition, None);
+    let body = def.execute.expect("O-Kagachi trigger body");
+    assert!(
+        matches!(body.effect.as_ref(), Effect::Unimplemented { name, .. } if name == "unparsed_condition"),
+        "{body:?}"
+    );
+}
+
+#[test]
+fn kashi_tribe_elite_keeps_untap_duration_in_damage_trigger_body() {
+    let def = parse_trigger_line(
+        "Whenever this creature deals combat damage to a creature, tap that creature and it doesn't untap during its controller's next untap step.",
+        "Kashi-Tribe Elite",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDone);
+    assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(def.valid_source, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        def.valid_target,
+        Some(TargetFilter::Typed(TypedFilter::creature()))
+    );
+    assert_eq!(def.condition, None);
+    let body = def.execute.expect("Kashi-Tribe Elite trigger body");
+    assert!(matches!(
+        body.effect.as_ref(),
+        Effect::SetTapState {
+            target: TargetFilter::EventTarget,
+            state: TapStateChange::Tap,
+            ..
+        }
+    ));
+    let freeze = body
+        .sub_ability
+        .expect("Kashi-Tribe Elite untap restriction");
+    assert_eq!(
+        freeze.duration,
+        Some(Duration::UntilNextStepOf {
+            step: Phase::Untap,
+            player: PlayerScope::Controller,
+        })
+    );
+    assert!(matches!(
+        freeze.effect.as_ref(),
+        Effect::GenericEffect { static_abilities, .. }
+            if matches!(static_abilities.as_slice(), [restriction] if restriction.mode == StaticMode::CantUntap)
+    ));
 }
 
 /// CR 603.2 + CR 603.4 (#9179 A): verbatim dies/enters heads carry the window
@@ -49712,7 +50081,7 @@ fn delayed_player_damage_head_preserves_recipient_and_remainder() {
     assert_eq!(rest, "");
     assert!(matches!(
         mixed.recipient,
-        Recipient::Other(TargetFilter::Or { .. })
+        Recipient::Other(TargetFilter::Or { .. }, _)
     ));
     let with_flying = "one or more creatures you control with flying and an unknown ability deal combat damage to a player";
     let (_, parsed) = parse_batched_damage_head(with_flying).unwrap();
@@ -49882,4 +50251,1689 @@ fn source_owner_shuffle_requires_the_proven_trigger_antecedent() {
             }
         ));
     }
+}
+
+/// Shared-quality reference reader for the issue #11519 pins: the `reference`
+/// of the first `SharesQuality` property on a typed filter, if any.
+fn shares_quality_reference(filter: &TargetFilter) -> Option<TargetFilter> {
+    let TargetFilter::Typed(tf) = filter else {
+        return None;
+    };
+    tf.properties.iter().find_map(|p| match p {
+        FilterProp::SharesQuality { reference, .. } => reference.as_deref().cloned(),
+        _ => None,
+    })
+}
+
+/// Issue #11519 — Titan of Littjara's self-trigger shares-"it" binds the
+/// trigger event's subject (CR 608.2k: the source's own firing incarnation),
+/// not the parent target: the body declares no target, so `ParentTarget`
+/// resolved to nothing and the count was always zero.
+#[test]
+fn titan_of_littjara_self_trigger_shares_it_binds_triggering_source() {
+    use crate::types::ability::EffectOutcomeSignal;
+
+    let def = parse_trigger_line(
+        "Whenever this creature enters or attacks, you may draw a card for each other creature you control that shares a creature type with it. If you do, discard a card.",
+        "Titan of Littjara",
+    );
+    assert_eq!(def.mode, TriggerMode::EntersOrAttacks);
+    assert_eq!(def.valid_card, Some(TargetFilter::SelfRef));
+    let execute = def.execute.as_deref().expect("Titan trigger execute");
+    assert!(execute.optional, "`you may draw` must stay optional");
+    let Effect::Draw { count, .. } = execute.effect.as_ref() else {
+        panic!("expected a Draw effect, got {:?}", execute.effect);
+    };
+    let QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter },
+    } = count
+    else {
+        panic!("expected an ObjectCount draw, got {count:?}");
+    };
+    let TargetFilter::Typed(tf) = filter else {
+        panic!("expected a typed creature filter, got {filter:?}");
+    };
+    assert!(
+        tf.properties.contains(&FilterProp::Another),
+        "`other creature` must exclude the source, got {:?}",
+        tf.properties
+    );
+    assert_eq!(
+        shares_quality_reference(filter),
+        Some(TargetFilter::TriggeringSource),
+        "self-trigger shares-`it` with no declared target must bind the firing source"
+    );
+    // Reach-guard: the if-you-do discard survives with its outcome gate.
+    let discard = execute
+        .sub_ability
+        .as_deref()
+        .expect("if-you-do discard sub-ability");
+    assert!(
+        matches!(discard.effect.as_ref(), Effect::Discard { .. }),
+        "expected a Discard sub-ability, got {:?}",
+        discard.effect
+    );
+    assert_eq!(
+        discard.condition,
+        Some(AbilityCondition::EffectOutcome {
+            signal: EffectOutcomeSignal::OptionalEffectPerformed,
+        })
+    );
+    assert_no_unimplemented(execute);
+
+    // Full-Oracle reach-guard: the whole card (as-enters choice, chosen-type
+    // static, trigger) parses with zero `Unimplemented`, and the full-card
+    // trigger carries the same binding as the isolated line.
+    let full = parse_oracle_text(
+        "As this creature enters, choose a creature type.\nThis creature is the chosen type in addition to its other types.\nWhenever this creature enters or attacks, you may draw a card for each other creature you control that shares a creature type with it. If you do, discard a card.",
+        "Titan of Littjara",
+        &[],
+        &["Creature".to_string()],
+        &["Illusion".to_string()],
+    );
+    assert_eq!(full.triggers.len(), 1);
+    assert_eq!(full.statics.len(), 1);
+    assert_eq!(full.replacements.len(), 1);
+    let trigger = &full.triggers[0];
+    assert_eq!(trigger.mode, TriggerMode::EntersOrAttacks);
+    let execute = trigger.execute.as_deref().expect("full-card execute");
+    assert!(!has_unimplemented(execute));
+    for replacement in &full.replacements {
+        if let Some(execute) = replacement.execute.as_deref() {
+            assert!(!has_unimplemented(execute));
+        }
+    }
+    let Effect::Draw { count, .. } = execute.effect.as_ref() else {
+        panic!("expected a Draw effect, got {:?}", execute.effect);
+    };
+    let QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter },
+    } = count
+    else {
+        panic!("expected an ObjectCount draw, got {count:?}");
+    };
+    assert_eq!(
+        shares_quality_reference(filter),
+        Some(TargetFilter::TriggeringSource)
+    );
+}
+
+/// Issue #11519 — Tajuru Paragon is the second flip: its self-ETB
+/// shares-"it" (no declared target) binds `TriggeringSource`, so the kicked
+/// search can match the entering creature's types.
+#[test]
+fn tajuru_paragon_self_trigger_shares_it_binds_triggering_source() {
+    use crate::types::ability::AdditionalCostPaymentSource;
+
+    let def = parse_trigger_line(
+        "When this creature enters, if it was kicked, reveal the top six cards of your library. You may put a card that shares a creature type with it from among them into your hand. Put the rest on the bottom of your library in a random order.",
+        "Tajuru Paragon",
+    );
+    assert_eq!(def.mode, TriggerMode::ChangesZone);
+    assert_eq!(def.valid_card, Some(TargetFilter::SelfRef));
+    let execute = def.execute.as_deref().expect("Tajuru trigger execute");
+    let Effect::Dig { filter, .. } = execute.effect.as_ref() else {
+        panic!("expected a Dig effect, got {:?}", execute.effect);
+    };
+    assert_eq!(
+        shares_quality_reference(filter),
+        Some(TargetFilter::TriggeringSource),
+        "self-trigger shares-`it` with no declared target must bind the firing source"
+    );
+
+    // Full-Oracle reach-guard: the kicked gate is intact, zero
+    // `Unimplemented`, and the full-card trigger carries the same binding.
+    let full = parse_oracle_text(
+        "Tajuru Paragon is also a Cleric, Rogue, Warrior, and Wizard.\nKicker {3}\nWhen this creature enters, if it was kicked, reveal the top six cards of your library. You may put a card that shares a creature type with it from among them into your hand. Put the rest on the bottom of your library in a random order.",
+        "Tajuru Paragon",
+        &["Kicker".to_string()],
+        &["Creature".to_string()],
+        &["Elf".to_string()],
+    );
+    assert_eq!(full.triggers.len(), 1);
+    assert_eq!(full.statics.len(), 1);
+    let trigger = &full.triggers[0];
+    assert!(
+        matches!(
+            trigger.condition,
+            Some(TriggerCondition::AdditionalCostPaid {
+                source: AdditionalCostPaymentSource::Kicker,
+                ..
+            })
+        ),
+        "`if it was kicked` must gate the trigger, got {:?}",
+        trigger.condition
+    );
+    let execute = trigger.execute.as_deref().expect("full-card execute");
+    assert!(!has_unimplemented(execute));
+    let Effect::Dig { filter, .. } = execute.effect.as_ref() else {
+        panic!("expected a Dig effect, got {:?}", execute.effect);
+    };
+    assert_eq!(
+        shares_quality_reference(filter),
+        Some(TargetFilter::TriggeringSource)
+    );
+}
+
+/// Issue #11519 hold — Daring Thief's exchange slots parse through the
+/// context-free `try_parse_exchange_control_targets` (default context, no
+/// subject), so its shares-"it" stays `ParentTarget` (slot A's chosen target).
+///
+/// Known boundary: an intra-choose-head first-target shares-anaphor ("choose
+/// target A and target B that shares ... with it" under a self-trigger) would
+/// need slot A recorded before slot B parses — but zero printed cards take
+/// that path (corpus census; Daring Thief uses the context-free exchange
+/// path), so the gate does not model it. If one prints, record slot A first.
+#[test]
+fn daring_thief_exchange_shares_it_stays_parent_target() {
+    let def = parse_trigger_line(
+        "Whenever this creature becomes untapped, you may exchange control of target nonland permanent you control and target permanent an opponent controls that shares a card type with it.",
+        "Daring Thief",
+    );
+    assert_eq!(def.mode, TriggerMode::Untaps);
+    let execute = def.execute.as_deref().expect("Daring Thief execute");
+    let Effect::ExchangeControl { target_a, target_b } = execute.effect.as_ref() else {
+        panic!("expected ExchangeControl, got {:?}", execute.effect);
+    };
+    // Reach-guard: slot A intact (nonland permanent you control).
+    assert!(
+        matches!(
+            target_a,
+            TargetFilter::Typed(tf) if tf.controller == Some(ControllerRef::You)
+        ),
+        "slot A must stay your nonland permanent, got {target_a:?}"
+    );
+    assert_eq!(
+        shares_quality_reference(target_b),
+        Some(TargetFilter::ParentTarget),
+        "exchange-slot shares-`it` must stay the chosen-target anaphor"
+    );
+    assert_no_unimplemented(execute);
+
+    // Full-Oracle reach-guard: same binding, zero `Unimplemented`.
+    let full = parse_oracle_text(
+        "Inspired — Whenever this creature becomes untapped, you may exchange control of target nonland permanent you control and target permanent an opponent controls that shares a card type with it.",
+        "Daring Thief",
+        &["Inspired".to_string()],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Rogue".to_string()],
+    );
+    assert_eq!(full.triggers.len(), 1);
+    let execute = full.triggers[0]
+        .execute
+        .as_deref()
+        .expect("full-card execute");
+    assert!(!has_unimplemented(execute));
+    let Effect::ExchangeControl { target_b, .. } = execute.effect.as_ref() else {
+        panic!("expected ExchangeControl, got {:?}", execute.effect);
+    };
+    assert_eq!(
+        shares_quality_reference(target_b),
+        Some(TargetFilter::ParentTarget)
+    );
+}
+
+/// Issue #11519 hold — Cleansing Beam's Radiance fan-out still shares a color
+/// with the chosen target (`ParentTarget`): the spell declares a target, so
+/// the self-trigger gate does not fire.
+#[test]
+fn cleansing_beam_radiance_fanout_shares_it_stays_parent_target() {
+    let full = parse_oracle_text(
+        "Radiance — Cleansing Beam deals 2 damage to target creature and each other creature that shares a color with it.",
+        "Cleansing Beam",
+        &["Radiance".to_string()],
+        &["Instant".to_string()],
+        &[],
+    );
+    assert_eq!(full.abilities.len(), 1);
+    let ability = &full.abilities[0];
+    assert!(!has_unimplemented(ability));
+    let Effect::DealDamage {
+        amount,
+        target: TargetFilter::Typed(_),
+        ..
+    } = ability.effect.as_ref()
+    else {
+        panic!("expected a DealDamage primary, got {:?}", ability.effect);
+    };
+    assert_eq!(*amount, QuantityExpr::Fixed { value: 2 });
+    let sub = ability
+        .sub_ability
+        .as_ref()
+        .expect("Radiance fan-out sub-ability");
+    let Effect::DamageAll {
+        amount: fan_amount,
+        target,
+        ..
+    } = sub.effect.as_ref()
+    else {
+        panic!("expected a DamageAll fan-out, got {:?}", sub.effect);
+    };
+    assert_eq!(*fan_amount, QuantityExpr::Fixed { value: 2 });
+    assert_eq!(
+        shares_quality_reference(target),
+        Some(TargetFilter::ParentTarget),
+        "Radiance fan-out must share a color with the chosen target"
+    );
+    let TargetFilter::Typed(fan_tf) = target else {
+        panic!("expected a typed fan-out filter, got {target:?}");
+    };
+    assert!(
+        fan_tf.properties.iter().any(|p| matches!(
+            p,
+            FilterProp::DistinctFrom { reference }
+                if matches!(**reference, TargetFilter::ParentTarget)
+        )),
+        "fan-out must exclude the chosen target, got {:?}",
+        fan_tf.properties
+    );
+}
+
+/// Issue #11519 hold — Coat of Arms' static shares-anaphor keeps `ParentTarget`
+/// (the `None`-subject arm is untouched); mirrors the existing
+/// `coat_of_arms_velis_vel_static_shared_type_no_dynamic_qty_warning` shape.
+#[test]
+fn coat_of_arms_static_shares_it_stays_parent_target() {
+    let full = parse_oracle_text(
+        "Each creature gets +1/+1 for each other creature on the battlefield that shares at least one creature type with it. (For example, if two Goblin Warriors and a Goblin Shaman are on the battlefield, each gets +2/+2.)",
+        "Coat of Arms",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    assert_eq!(full.statics.len(), 1);
+    let static_def = &full.statics[0];
+    assert_eq!(
+        static_def.affected,
+        Some(TargetFilter::Typed(TypedFilter::creature()))
+    );
+    assert_eq!(static_def.modifications.len(), 2);
+    for modification in &static_def.modifications {
+        let value = match modification {
+            ContinuousModification::AddDynamicPower { value }
+            | ContinuousModification::AddDynamicToughness { value } => value,
+            other => panic!("expected dynamic P/T mods, got {other:?}"),
+        };
+        let QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { filter },
+        } = value
+        else {
+            panic!("expected an ObjectCount quantity, got {value:?}");
+        };
+        assert_eq!(
+            shares_quality_reference(filter),
+            Some(TargetFilter::ParentTarget),
+            "static shares-`it` must stay the recipient anaphor"
+        );
+    }
+}
+
+/// Issue #11519 hold — Braids' end-step shares-anaphor (`Any`-subject phase
+/// trigger) keeps `ParentTarget`.
+#[test]
+fn braids_arisen_nightmare_shares_it_stays_parent_target() {
+    let def = parse_trigger_line(
+        "At the beginning of your end step, you may sacrifice an artifact, creature, enchantment, land, or planeswalker. If you do, each opponent may sacrifice a permanent of their choice that shares a card type with it. For each opponent who doesn't, that player loses 2 life and you draw a card.",
+        "Braids, Arisen Nightmare",
+    );
+    assert_eq!(def.mode, TriggerMode::Phase);
+    let execute = def.execute.as_deref().expect("Braids execute");
+    assert!(
+        matches!(execute.effect.as_ref(), Effect::Sacrifice { .. }),
+        "sacrifice head must stay intact, got {:?}",
+        execute.effect
+    );
+    let mut found = None;
+    let mut node = Some(execute);
+    while let Some(current) = node {
+        if let Effect::Sacrifice { target, .. } = current.effect.as_ref() {
+            if let Some(reference) = shares_quality_reference(target) {
+                found = Some(reference);
+            }
+        }
+        node = current.sub_ability.as_deref();
+    }
+    assert_eq!(
+        found,
+        Some(TargetFilter::ParentTarget),
+        "phase-trigger shares-`it` must stay the chosen-target anaphor"
+    );
+    assert_no_unimplemented(execute);
+}
+
+#[test]
+fn colfenors_urn_parses_its_linked_end_step_return() {
+    let parsed = parse_oracle_text(
+        "Whenever a creature with toughness 4 or greater is put into your graveyard from the battlefield, you may exile it.\nAt the beginning of the end step, if three or more cards have been exiled with this artifact, sacrifice it. If you do, return those cards to the battlefield under their owner's control.",
+        "Colfenor's Urn",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    assert_eq!(parsed.triggers.len(), 2);
+    for trigger in &parsed.triggers {
+        let execute = trigger.execute.as_deref().expect("printed trigger body");
+        assert!(!has_unimplemented(execute), "{execute:#?}");
+    }
+    let end = &parsed.triggers[1];
+    assert_eq!(end.mode, TriggerMode::Phase);
+    assert_eq!(end.phase, Some(Phase::End));
+    assert!(matches!(
+        &end.condition,
+        Some(TriggerCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::CardsExiledBySource { card_types },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 3 },
+        }) if card_types.is_empty()
+    ));
+    let sacrifice = end.execute.as_deref().expect("mandatory sacrifice");
+    assert!(!end.optional && !sacrifice.optional);
+    assert!(matches!(
+        sacrifice.effect.as_ref(),
+        Effect::Sacrifice {
+            target: TargetFilter::SelfRef,
+            ..
+        }
+    ));
+    let sweep = sacrifice.sub_ability.as_deref().expect("If you do rider");
+    assert!(sweep
+        .condition
+        .as_ref()
+        .is_some_and(AbilityCondition::is_optional_effect_performed));
+    assert!(matches!(
+        sweep.effect.as_ref(),
+        Effect::ChangeZoneAll {
+            origin: Some(Zone::Exile),
+            destination: Zone::Battlefield,
+            target: TargetFilter::ExiledBySource,
+            enters_under: None,
+            ..
+        }
+    ));
+}
+
+/// CR 120.1 + CR 120.2b + CR 608.2k: All 7 trigger-sourced cards in the non-self
+/// `DamageEachPlayer` class bind `damage_source: Some(DamageSource::TriggeringSource)`
+/// with zero `Effect::Unimplemented` on their damage trigger chains.
+#[test]
+fn damage_each_player_non_self_triggering_source_class_cards() {
+    // 1. Ingris Stingerquill (FRA)
+    let ingris = parse_oracle_text(
+        "Flying\nWhenever a creature you control attacks, that creature deals 1 damage to each opponent.\n{4}: Create a 2/2 colorless Wizard Soldier creature token named Cadet. Then creatures you control gain haste until end of turn.",
+        "Ingris Stingerquill",
+        &["Flying".to_string()],
+        &["Creature".to_string()],
+        &["Elder".to_string(), "Sphinx".to_string()],
+    );
+    let ingris_trig = ingris
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::Attacks)
+        .expect("Ingris Stingerquill attack trigger");
+    let ingris_body = ingris_trig.execute.as_deref().expect("Ingris body");
+    assert_no_unimplemented(ingris_body);
+    assert!(
+        matches!(
+            ingris_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: Some(DamageSource::TriggeringSource),
+            }
+        ),
+        "Ingris Stingerquill must bind TriggeringSource, got {:?}",
+        ingris_body.effect
+    );
+    assert_no_unimplemented(&ingris.abilities[0]);
+
+    // 2. Hawkeye's Bow (MSH)
+    let bow = parse_oracle_text(
+        "Equipped creature gets +1/+0 and has reach.\nWhenever equipped creature becomes tapped, it deals 1 damage to each opponent.\nEquip {1} ({1}: Attach to target creature you control. Equip only as a sorcery.)",
+        "Hawkeye's Bow",
+        &["Equip".to_string()],
+        &["Artifact".to_string()],
+        &["Equipment".to_string()],
+    );
+    let bow_trig = bow
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::Taps)
+        .expect("Hawkeye's Bow tap trigger");
+    let bow_body = bow_trig.execute.as_deref().expect("Hawkeye's Bow body");
+    assert_no_unimplemented(bow_body);
+    assert!(
+        matches!(
+            bow_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: Some(DamageSource::TriggeringSource),
+            }
+        ),
+        "Hawkeye's Bow must bind TriggeringSource, got {:?}",
+        bow_body.effect
+    );
+
+    // 3. Champion of the Path (ECL)
+    let champion = parse_oracle_text(
+        "As an additional cost to cast this spell, behold an Elemental and exile it. (Exile an Elemental you control or an Elemental card from your hand.)\nWhenever another Elemental you control enters, it deals damage equal to its power to each opponent.\nWhen this creature leaves the battlefield, return the exiled card to its owner's hand.",
+        "Champion of the Path",
+        &["Behold".to_string()],
+        &["Creature".to_string()],
+        &["Elemental".to_string(), "Sorcerer".to_string()],
+    );
+    let champ_trig = champion
+        .triggers
+        .iter()
+        .find(|t| {
+            t.mode == TriggerMode::ChangesZone
+                && t.execute
+                    .as_deref()
+                    .is_some_and(|e| matches!(e.effect.as_ref(), Effect::DamageEachPlayer { .. }))
+        })
+        .expect("Champion of the Path ETB damage trigger");
+    let champ_body = champ_trig.execute.as_deref().expect("Champion body");
+    assert_no_unimplemented(champ_body);
+    assert!(
+        matches!(
+            champ_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::EventSource,
+                    },
+                },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: Some(DamageSource::TriggeringSource),
+            }
+        ),
+        "Champion of the Path must bind TriggeringSource + EventSource power, got {:?}",
+        champ_body.effect
+    );
+
+    // 4. Pyrotechnic Performer (MKM)
+    let performer = parse_oracle_text(
+        "Disguise {R} (You may cast this card face down for {3} as a 2/2 creature with ward {2}. Turn it face up any time for its disguise cost.)\nWhenever this creature or another creature you control is turned face up, that creature deals damage equal to its power to each opponent.",
+        "Pyrotechnic Performer",
+        &["Disguise".to_string()],
+        &["Creature".to_string()],
+        &["Lizard".to_string(), "Assassin".to_string()],
+    );
+    let perf_trig = performer
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::TurnFaceUp)
+        .expect("Pyrotechnic Performer TurnFaceUp trigger");
+    let perf_body = perf_trig.execute.as_deref().expect("Performer body");
+    assert_no_unimplemented(perf_body);
+    assert!(
+        matches!(
+            perf_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::EventSource,
+                    },
+                },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: Some(DamageSource::TriggeringSource),
+            }
+        ),
+        "Pyrotechnic Performer must bind TriggeringSource + EventSource power, got {:?}",
+        perf_body.effect
+    );
+
+    // 5. Sorcerer Class (AFR) Level 3
+    let sorcerer = parse_oracle_text(
+        "(Gain the next level as a sorcery to add its ability.)\nWhen this Class enters, draw two cards, then discard two cards.\n{U}{R}: Level 2\nCreatures you control have \"{T}: Add {U} or {R}. Spend this mana only to cast an instant or sorcery spell or to gain a Class level.\"\n{3}{U}{R}: Level 3\nWhenever you cast an instant or sorcery spell, that spell deals damage to each opponent equal to the number of instant and sorcery spells you've cast this turn.",
+        "Sorcerer Class",
+        &[],
+        &["Enchantment".to_string()],
+        &["Class".to_string()],
+    );
+    let sorc_trig = sorcerer
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SpellCast)
+        .expect("Sorcerer Class Level 3 SpellCast trigger");
+    let sorc_body = sorc_trig.execute.as_deref().expect("Sorcerer Class body");
+    assert_no_unimplemented(sorc_body);
+    assert!(
+        matches!(
+            sorc_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                player_filter: PlayerFilter::Opponent,
+                damage_source: Some(DamageSource::TriggeringSource),
+                ..
+            }
+        ),
+        "Sorcerer Class Level 3 must bind TriggeringSource, got {:?}",
+        sorc_body.effect
+    );
+
+    // 6. Kediss, Emberclaw Familiar (CMR)
+    let kediss = parse_oracle_text(
+        "Whenever a commander you control deals combat damage to an opponent, it deals that much damage to each other opponent.\nPartner (You can have two commanders if both have partner.)",
+        "Kediss, Emberclaw Familiar",
+        &["Partner".to_string()],
+        &["Creature".to_string()],
+        &["Elemental".to_string(), "Lizard".to_string()],
+    );
+    let kediss_trig = kediss
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::DamageDone)
+        .expect("Kediss DamageDone trigger");
+    let kediss_body = kediss_trig.execute.as_deref().expect("Kediss body");
+    assert_no_unimplemented(kediss_body);
+    assert!(
+        matches!(
+            kediss_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount,
+                },
+                player_filter: PlayerFilter::OpponentOtherThanTriggering,
+                damage_source: Some(DamageSource::TriggeringSource),
+            }
+        ),
+        "Kediss must bind TriggeringSource + OpponentOtherThanTriggering, got {:?}",
+        kediss_body.effect
+    );
+
+    // 7. Super State (SLD)
+    let super_state = parse_oracle_text(
+        "Enchant creature you control\nEnchanted creature has base power and toughness 9/9 and has flying, first strike, trample, and haste.\nWhenever enchanted creature deals combat damage to an opponent, it deals that much damage to each other opponent.",
+        "Super State",
+        &[
+            "Enchant".to_string(),
+            "First strike".to_string(),
+            "Trample".to_string(),
+        ],
+        &["Enchantment".to_string()],
+        &["Aura".to_string()],
+    );
+    let ss_trig = super_state
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::DamageDone)
+        .expect("Super State DamageDone trigger");
+    let ss_body = ss_trig.execute.as_deref().expect("Super State body");
+    assert_no_unimplemented(ss_body);
+    assert!(
+        matches!(
+            ss_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount,
+                },
+                player_filter: PlayerFilter::OpponentOtherThanTriggering,
+                damage_source: Some(DamageSource::TriggeringSource),
+            }
+        ),
+        "Super State must bind TriggeringSource + OpponentOtherThanTriggering, got {:?}",
+        ss_body.effect
+    );
+}
+
+/// CR 201.5 + CR 608.2c + CR 120.1: Negative guards with paired positive reach-guards for
+/// `DamageEachPlayer` non-self binding and `instead` override-body pronoun scoping:
+/// - Pain for All (passive-voice recipient "is dealt damage" binds `EventTarget` — the
+///   damaged enchanted creature — never `TriggeringSource` and never `None`)
+/// - Vivi Ornitier (multi-clause SpellCast self-source "it" must NOT bind TriggeringSource)
+/// - The Destined Black Mage (SpellCast self-source + ConditionInstead "it deals 3 ... instead"
+///   must keep `damage_source: None` on both base and override branches)
+/// - Purifying Dragon (targeted attack trigger + ConditionInstead `"to it"` must preserve
+///   `TargetFilter::ParentTarget`, never `TargetFilter::SelfRef`)
+#[test]
+fn damage_each_player_non_self_negative_guards_with_reach_guards() {
+    // (a) Pain for All (EOE) — passive-voice recipient, NOT incoming dealer and NOT the Aura.
+    let pain = parse_oracle_text(
+        "Enchant creature you control\nWhen this Aura enters, enchanted creature deals damage equal to its power to any other target.\nWhenever enchanted creature is dealt damage, it deals that much damage to each opponent.",
+        "Pain for All",
+        &["Enchant".to_string()],
+        &["Enchantment".to_string()],
+        &["Aura".to_string()],
+    );
+    let pain_trig = pain
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::DamageReceived)
+        .expect("Pain for All DamageReceived trigger");
+    let pain_body = pain_trig.execute.as_deref().expect("Pain for All body");
+    assert_no_unimplemented(pain_body);
+    let Effect::DamageEachPlayer {
+        amount,
+        player_filter,
+        damage_source,
+    } = pain_body.effect.as_ref()
+    else {
+        panic!("expected DamageEachPlayer, got {:?}", pain_body.effect);
+    };
+    assert_eq!(
+        *amount,
+        QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        }
+    );
+    assert_eq!(*player_filter, PlayerFilter::Opponent);
+    assert_ne!(
+        *damage_source,
+        Some(DamageSource::TriggeringSource),
+        "Pain for All must NOT blame the incoming damage dealer"
+    );
+    assert_ne!(
+        *damage_source, None,
+        "Pain for All must NOT blame the Aura itself"
+    );
+    assert_eq!(
+        *damage_source,
+        Some(DamageSource::EventTarget),
+        "Pain for All must attribute outgoing damage to the damaged enchanted creature (EventTarget)"
+    );
+
+    // (b) Vivi Ornitier (FIN) — multi-clause SpellCast trigger where "it" refers back to Vivi.
+    let vivi = parse_oracle_text(
+        "{0}: Add X mana in any combination of {U} and/or {R}, where X is Vivi Ornitier's power. Activate only during your turn and only once each turn.\nWhenever you cast a noncreature spell, put a +1/+1 counter on Vivi Ornitier and it deals 1 damage to each opponent.",
+        "Vivi Ornitier",
+        &[],
+        &["Creature".to_string()],
+        &["Wizard".to_string()],
+    );
+    let vivi_trig = vivi
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SpellCast)
+        .expect("Vivi Ornitier SpellCast trigger");
+    let vivi_body = vivi_trig.execute.as_deref().expect("Vivi Ornitier body");
+    assert_no_unimplemented(vivi_body);
+    assert!(
+        matches!(vivi_body.effect.as_ref(), Effect::PutCounter { .. }),
+        "Vivi Ornitier head must be PutCounter, got {:?}",
+        vivi_body.effect
+    );
+    let vivi_damage = vivi_body
+        .sub_ability
+        .as_deref()
+        .expect("Vivi Ornitier chained DamageEachPlayer");
+    assert!(
+        matches!(
+            vivi_damage.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            }
+        ),
+        "Vivi Ornitier 'it' refers to Vivi itself (damage_source: None), got {:?}",
+        vivi_damage.effect
+    );
+
+    // (c) The Destined Black Mage (FIC) — self-sourced SpellCast trigger + full-party instead override.
+    let black_mage = parse_oracle_text(
+        "Deathtouch\n{B}, {T}: Another target creature you control gains deathtouch until end of turn.\nWhenever you cast a noncreature spell, The Destined Black Mage deals 1 damage to each opponent. If you have a full party, it deals 3 damage to each opponent instead.",
+        "The Destined Black Mage",
+        &["Deathtouch".to_string()],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Wizard".to_string()],
+    );
+    let bm_trig = black_mage
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SpellCast)
+        .expect("The Destined Black Mage SpellCast trigger");
+    let bm_body = bm_trig.execute.as_deref().expect("Black Mage body");
+    assert_no_unimplemented(bm_body);
+    assert!(
+        matches!(
+            bm_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            }
+        ),
+        "The Destined Black Mage base branch must have damage_source: None, got {:?}",
+        bm_body.effect
+    );
+    let bm_instead = bm_body
+        .sub_ability
+        .as_deref()
+        .expect("The Destined Black Mage ConditionInstead override");
+    assert!(
+        matches!(
+            bm_instead.condition.as_ref(),
+            Some(AbilityCondition::ConditionInstead { .. })
+        ),
+        "Black Mage override must carry ConditionInstead, got {:?}",
+        bm_instead.condition
+    );
+    assert!(
+        matches!(
+            bm_instead.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 3 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            }
+        ),
+        "The Destined Black Mage 'it deals 3 ... instead' must keep damage_source: None (NOT TriggeringSource), got {:?}",
+        bm_instead.effect
+    );
+
+    // (d) Purifying Dragon (MID) — targeted attack trigger + ConditionInstead `"to it"`.
+    let dragon = parse_oracle_text(
+        "Flying\nWhenever this creature attacks, it deals 1 damage to target creature defending player controls. If that creature is a Zombie, this creature deals 2 damage to it instead.",
+        "Purifying Dragon",
+        &["Flying".to_string()],
+        &["Creature".to_string()],
+        &["Dragon".to_string()],
+    );
+    let dragon_trig = dragon
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::Attacks)
+        .expect("Purifying Dragon Attacks trigger");
+    let dragon_body = dragon_trig
+        .execute
+        .as_deref()
+        .expect("Purifying Dragon body");
+    assert_no_unimplemented(dragon_body);
+    assert!(
+        matches!(
+            dragon_body.effect.as_ref(),
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 1 },
+                damage_source: None,
+                ..
+            }
+        ),
+        "Purifying Dragon base branch must be DealDamage(1), got {:?}",
+        dragon_body.effect
+    );
+    let dragon_instead = dragon_body
+        .sub_ability
+        .as_deref()
+        .expect("Purifying Dragon ConditionInstead override");
+    assert!(
+        matches!(
+            dragon_instead.condition.as_ref(),
+            Some(AbilityCondition::ConditionInstead { .. })
+        ),
+        "Purifying Dragon override must carry ConditionInstead, got {:?}",
+        dragon_instead.condition
+    );
+    assert!(
+        matches!(
+            dragon_instead.effect.as_ref(),
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 2 },
+                target: TargetFilter::ParentTarget,
+                damage_source: None,
+                ..
+            }
+        ),
+        "Purifying Dragon override must preserve target: ParentTarget, got {:?}",
+        dragon_instead.effect
+    );
+
+    // (e) Zhur-Taa Druid (DGM) — self-object player-actor tap-for-mana trigger:
+    // "it" refers to Zhur-Taa Druid itself (damage_source: None, NOT TriggeringSource).
+    let druid = parse_oracle_text(
+        "{T}: Add {G}.\nWhenever you tap this creature for mana, it deals 1 damage to each opponent.",
+        "Zhur-Taa Druid",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Druid".to_string()],
+    );
+    let druid_trig = druid
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::TapsForMana)
+        .expect("reach-guard: Zhur-Taa Druid TapsForMana trigger");
+    let druid_body = druid_trig
+        .execute
+        .as_deref()
+        .expect("Zhur-Taa Druid trigger body");
+    assert_no_unimplemented(druid_body);
+    assert!(
+        matches!(
+            druid_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                amount: QuantityExpr::Fixed { value: 1 },
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+            }
+        ),
+        "CR 608.2k: Zhur-Taa Druid 'it' refers to self (damage_source: None), got {:?}",
+        druid_body.effect
+    );
+
+    // (f) Know Naught but Fire (ARC) — self-object player-actor scheme set-in-motion trigger:
+    // "it" refers to the scheme itself (damage_source: None, NOT TriggeringSource).
+    let scheme = parse_oracle_text(
+        "When you set this scheme in motion, it deals damage to each opponent equal to the number of cards in that player's hand.",
+        "Know Naught but Fire",
+        &[],
+        &["Scheme".to_string()],
+        &[],
+    );
+    let scheme_trig = scheme
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SetInMotion)
+        .expect("reach-guard: Know Naught but Fire SetInMotion trigger");
+    let scheme_body = scheme_trig
+        .execute
+        .as_deref()
+        .expect("Know Naught but Fire trigger body");
+    assert_no_unimplemented(scheme_body);
+    assert!(
+        matches!(
+            scheme_body.effect.as_ref(),
+            Effect::DamageEachPlayer {
+                player_filter: PlayerFilter::Opponent,
+                damage_source: None,
+                ..
+            }
+        ),
+        "CR 608.2k + CR 701.32b: Know Naught but Fire 'it' refers to self (damage_source: None), got {:?}",
+        scheme_body.effect
+    );
+
+    // (g) Dance, Pathetic Marionette (ARC) — paired Scheme object-position regression guard:
+    // "When you set this scheme in motion" sets `ctx.subject = SelfRef` (not `object_pronoun_ref`),
+    // so object-position "put it onto the battlefield under your control" keeps `ParentTarget`
+    // (never `SelfRef`).
+    let marionette = parse_oracle_text(
+        "When you set this scheme in motion, each opponent reveals cards from the top of their library until they reveal a creature card. Choose one of the revealed creature cards and put it onto the battlefield under your control. Put all other cards revealed this way into their owners' graveyards.",
+        "Dance, Pathetic Marionette",
+        &[],
+        &["Scheme".to_string()],
+        &[],
+    );
+    let marionette_trig = marionette
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SetInMotion)
+        .expect("reach-guard: Dance, Pathetic Marionette SetInMotion trigger");
+    let marionette_body = marionette_trig
+        .execute
+        .as_deref()
+        .expect("Dance, Pathetic Marionette trigger body");
+    assert_no_unimplemented(marionette_body);
+    let marionette_choose = marionette_body
+        .sub_ability
+        .as_deref()
+        .expect("Dance, Pathetic Marionette choose node");
+    let marionette_put = marionette_choose
+        .sub_ability
+        .as_deref()
+        .expect("Dance, Pathetic Marionette 'put it' node");
+    assert!(
+        matches!(
+            marionette_put.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                target: TargetFilter::ParentTarget,
+                enters_under: Some(ControllerRef::You),
+                ..
+            }
+        ),
+        "CR 608.2k + CR 701.32b: Dance, Pathetic Marionette object-position 'put it' must keep TargetFilter::ParentTarget (never SelfRef), got {:?}",
+        marionette_put.effect
+    );
+
+    // (h) A Premonition of Your Demise (DSC) — paired Scheme object-position regression guard:
+    // object-position "put them into your hand" must keep `ParentTarget` (never `SelfRef`).
+    let premonition = parse_oracle_text(
+        "When you set this scheme in motion, reveal the top two cards of your library and put them into your hand. When you reveal one or more nonland cards this way, this scheme deals damage equal to their total mana value to any target.",
+        "A Premonition of Your Demise",
+        &[],
+        &["Scheme".to_string()],
+        &[],
+    );
+    let premonition_trig = premonition
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::SetInMotion)
+        .expect("reach-guard: A Premonition of Your Demise SetInMotion trigger");
+    let premonition_body = premonition_trig
+        .execute
+        .as_deref()
+        .expect("A Premonition of Your Demise trigger body");
+    assert_no_unimplemented(premonition_body);
+    let premonition_put = premonition_body
+        .sub_ability
+        .as_deref()
+        .expect("A Premonition of Your Demise 'put them' node");
+    assert!(
+        matches!(
+            premonition_put.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "CR 608.2k + CR 701.32b: A Premonition of Your Demise object-position 'put them' must keep TargetFilter::ParentTarget (never SelfRef), got {:?}",
+        premonition_put.effect
+    );
+}
+
+/// CR 506.6 + CR 508.3a: Verbatim printed CR 506.6 cards ("attacks a player
+/// alone") lower to `TriggerMode::Attacks`, `AttackTargetFilter::Player`, and
+/// `Not(MinCoAttackers { minimum: 1, filter: None, scope: SameAttackTarget })`,
+/// distinct from CR 506.5's global `CoAttackerScope::Any`.
+#[test]
+fn attacks_a_player_alone_printed_cards_cr_506_6() {
+    let expected_cr_506_6 = Some(TriggerCondition::Not {
+        condition: Box::new(TriggerCondition::MinCoAttackers {
+            minimum: 1,
+            filter: None,
+            scope: CoAttackerScope::SameAttackTarget,
+        }),
+    });
+
+    // Yuriko, Blade of the Mighty (verbatim Oracle text)
+    let yuriko = parse_oracle_text(
+        "During combat, players can't cast spells or activate abilities that aren't mana abilities.\n\
+         Whenever a creature you control attacks a player alone, it gains double strike until end of turn.",
+        "Yuriko, Blade of the Mighty",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Samurai".to_string()],
+    );
+    assert_eq!(yuriko.triggers.len(), 1);
+    let yuriko_trigger = &yuriko.triggers[0];
+    assert_eq!(yuriko_trigger.mode, TriggerMode::Attacks);
+    assert_eq!(
+        yuriko_trigger.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    assert_eq!(yuriko_trigger.condition, expected_cr_506_6);
+    let yuriko_body = yuriko_trigger
+        .execute
+        .as_deref()
+        .expect("Yuriko attack trigger must have an execute body");
+    assert_no_unimplemented(yuriko_body);
+
+    // Jiang Yanggu, Alone (verbatim Oracle text; trigger head pinned in Phase 1)
+    let jiang = parse_oracle_text(
+        "Menace (This creature can't be blocked except by two or more creatures.)\n\
+         Whenever a creature you control attacks a player alone, discard a card, then draw a card. Then put a +1/+1 counter on that creature for each card you've discarded this turn.",
+        "Jiang Yanggu, Alone",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Berserker".to_string()],
+    );
+    assert_eq!(jiang.triggers.len(), 1);
+    let jiang_trigger = &jiang.triggers[0];
+    assert_eq!(jiang_trigger.mode, TriggerMode::Attacks);
+    assert_eq!(
+        jiang_trigger.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    assert_eq!(jiang_trigger.condition, expected_cr_506_6);
+
+    // CR 506.5 contrast: Agent 13, Sharon Carter ("attacks alone") must keep
+    // `attack_target_filter: None` and `CoAttackerScope::Any`.
+    let agent_13 = parse_oracle_text(
+        "Whenever a creature you control attacks alone, investigate. (Create a Clue token. It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")",
+        "Agent 13, Sharon Carter",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Spy".to_string(), "Hero".to_string()],
+    );
+    assert_eq!(agent_13.triggers.len(), 1);
+    let agent_trigger = &agent_13.triggers[0];
+    assert_eq!(agent_trigger.mode, TriggerMode::Attacks);
+    assert_eq!(agent_trigger.attack_target_filter, None);
+    assert_eq!(
+        agent_trigger.condition,
+        Some(TriggerCondition::Not {
+            condition: Box::new(TriggerCondition::MinCoAttackers {
+                minimum: 1,
+                filter: None,
+                scope: CoAttackerScope::Any,
+            }),
+        })
+    );
+}
+
+// SHAPE: no printed card currently combines post-target " alone" with these
+// player-destination forms; nearest printed cards are Yuriko, Blade of the
+// Mighty / Jiang Yanggu, Alone (CR 506.6 "attacks a player alone"), The Spear
+// of Bashenga (CR 725.1 "attacks the monarch"), and Curse of Predation
+// (CR 303.4e "attacks enchanted player"). Needed because `try_parse_event`
+// composes post-target " alone" directly with `parse_attack_target`'s
+// player-destination outputs rather than special-casing "a player".
+#[test]
+fn attacks_a_player_alone_composes_with_player_destinations_cr_506_6() {
+    let expected_condition = Some(TriggerCondition::Not {
+        condition: Box::new(TriggerCondition::MinCoAttackers {
+            minimum: 1,
+            filter: None,
+            scope: CoAttackerScope::SameAttackTarget,
+        }),
+    });
+
+    let opp = parse_trigger_line(
+        "Whenever a creature you control attacks one of your opponents alone, draw a card.",
+        "Opponent Probe",
+    );
+    assert_eq!(opp.mode, TriggerMode::Attacks);
+    assert_eq!(opp.attack_target_filter, Some(AttackTargetFilter::Player));
+    assert_eq!(
+        opp.valid_target,
+        Some(TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::Opponent)
+        ))
+    );
+    assert_eq!(opp.condition, expected_condition);
+
+    let monarch = parse_trigger_line(
+        "Whenever a creature you control attacks the monarch alone, draw a card.",
+        "Monarch Probe",
+    );
+    assert_eq!(monarch.mode, TriggerMode::Attacks);
+    assert_eq!(
+        monarch.attack_target_filter,
+        Some(AttackTargetFilter::Monarch)
+    );
+    assert_eq!(monarch.condition, expected_condition);
+
+    let enchanted = parse_trigger_line(
+        "Whenever a creature attacks enchanted player alone, draw a card.",
+        "Curse Probe",
+    );
+    assert_eq!(enchanted.mode, TriggerMode::Attacks);
+    assert_eq!(
+        enchanted.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    assert_eq!(enchanted.valid_target, Some(TargetFilter::AttachedTo));
+    assert_eq!(enchanted.condition, expected_condition);
+}
+
+// SHAPE: no printed card exhibits these unsupported post-target " alone..."
+// shapes; nearest printed cards are Yuriko, Blade of the Mighty / Jiang Yanggu,
+// Alone (CR 506.6) and Cunning Rhetoric (CR 508.3d "Whenever an opponent
+// attacks you..."). Needed solely to pin fail-closed rejection so unmodelled
+// post-target " alone" tails can never be silently dropped.
+#[test]
+fn attacks_a_player_alone_fails_closed_on_unsupported_shapes_cr_506_6() {
+    // Positive reach-guard: valid CR 506.6 shape parses cleanly to Attacks.
+    let positive = parse_trigger_line(
+        "Whenever a creature you control attacks a player alone, draw a card.",
+        "Reach Guard",
+    );
+    assert_eq!(positive.mode, TriggerMode::Attacks);
+    assert_eq!(
+        positive.condition,
+        Some(TriggerCondition::Not {
+            condition: Box::new(TriggerCondition::MinCoAttackers {
+                minimum: 1,
+                filter: None,
+                scope: CoAttackerScope::SameAttackTarget,
+            }),
+        })
+    );
+
+    for (label, text) in [
+        (
+            "planeswalker destination",
+            "Whenever a creature you control attacks a planeswalker alone, draw a card.",
+        ),
+        (
+            "battle destination",
+            "Whenever a creature you control attacks a battle alone, draw a card.",
+        ),
+        (
+            "trailing unmodelled qualifier",
+            "Whenever a creature you control attacks a player alone with flying, draw a card.",
+        ),
+        (
+            "trailing while clause",
+            "Whenever a creature you control attacks a player alone while tapped, draw a card.",
+        ),
+        (
+            "player-subject opponent attacks you",
+            "Whenever an opponent attacks you alone, draw a card.",
+        ),
+    ] {
+        let def = parse_trigger_line(text, "Fail Closed Probe");
+        assert!(
+            matches!(def.mode, TriggerMode::Unknown(_)),
+            "{label}: unsupported post-target 'alone' must fail closed to Unknown, got {:?}",
+            def.mode
+        );
+    }
+}
+
+#[test]
+fn batched_damage_opponent_scope_requires_an_admitted_player_recipient() {
+    use DamageReceivedGrouping::{PerEvent, PerPlayerRecipient, WholeBatch};
+
+    let opponent = TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent));
+    let cases = [
+        (
+            "whenever one or more artifact creatures you control deal combat damage to an opponent",
+            opponent.clone(),
+            PerPlayerRecipient,
+            Some(RelativeOpponent::TriggeringPlayer),
+        ),
+        (
+            "whenever one or more pirates you control deal damage to a player",
+            TargetFilter::Player,
+            PerEvent,
+            Some(RelativeOpponent::TriggeringPlayer),
+        ),
+        (
+            "whenever one or more pirates you control deal damage to your opponents",
+            opponent.clone(),
+            WholeBatch,
+            None,
+        ),
+        (
+            "whenever one or more zombies you control deal combat damage to one or more of your opponents",
+            opponent,
+            WholeBatch,
+            None,
+        ),
+        (
+            "whenever one or more creatures an opponent controls deal combat damage to you",
+            TargetFilter::Controller,
+            PerEvent,
+            None,
+        ),
+        (
+            "whenever one or more dragons you control deal combat damage to a player or battle",
+            TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::Player,
+                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Battle)),
+                ],
+            },
+            PerEvent,
+            None,
+        ),
+    ];
+    for (head, recipient, grouping, expected_scope) in cases {
+        let (_, parsed) = parse_trigger_condition(head, &mut ParseContext::default());
+        assert_eq!(
+            parsed.mode,
+            TriggerMode::DamageDoneOnceByController,
+            "{head}"
+        );
+        assert_eq!(parsed.valid_target, Some(recipient), "{head}");
+        assert_eq!(parsed.damage_received_grouping, grouping, "{head}");
+        assert_eq!(
+            relative_opponent_scope_for_condition(&parsed),
+            expected_scope,
+            "{head}"
+        );
+    }
+}
+
+#[test]
+fn covenant_threshold_binds_the_departure_and_preserves_its_graveyard_suffix() {
+    let trigger = parse_trigger_line(
+        "Whenever a creature you control with a counter on it dies, you may return another target permanent card with mana value less than or equal to the number of counters on that creature from your graveyard to your hand. Do this only once each turn.",
+        "Puca's Covenant",
+    );
+    let ability = trigger.execute.expect("Covenant trigger body");
+    let Effect::ChangeZone {
+        target,
+        origin,
+        destination,
+        ..
+    } = ability.effect.as_ref()
+    else {
+        panic!("expected a graveyard return, got {ability:?}");
+    };
+    assert_eq!(*origin, Some(Zone::Graveyard));
+    assert_eq!(*destination, Zone::Hand);
+    assert!(filter_contains_filter_prop(target, &|prop| matches!(
+        prop,
+        FilterProp::OtherThanTriggerObject
+    )));
+    assert!(filter_contains_filter_prop(target, &|prop| matches!(
+        prop,
+        FilterProp::Cmc {
+            comparator: Comparator::LE,
+            value: QuantityExpr::Ref {
+                qty: QuantityRef::CountersOn {
+                    scope: ObjectScope::EventSource,
+                    counter_type: None
+                },
+            },
+        },
+    )));
+}
+
+#[test]
+fn sporogenesis_token_count_binds_the_departure_and_fungus_kind() {
+    let trigger = parse_trigger_line(
+        "Whenever a creature with a fungus counter on it dies, create a 1/1 green Saproling creature token for each fungus counter on that creature.",
+        "Sporogenesis",
+    );
+    let ability = trigger.execute.expect("Sporogenesis trigger body");
+    let Effect::Token { count, .. } = ability.effect.as_ref() else {
+        panic!("expected a token creation, got {ability:?}");
+    };
+    assert_eq!(
+        *count,
+        QuantityExpr::Ref {
+            qty: QuantityRef::CountersOn {
+                scope: ObjectScope::EventSource,
+                counter_type: Some(crate::types::counter::CounterType::Generic("fungus".into())),
+            },
+        }
+    );
+}
+
+/// Synthetic parser shape: no printed card declares a target between a death
+/// and a count of "counters on that creature". The nearest printed card is
+/// Puca's Covenant, whose threshold this extends with "tap target creature.
+/// Draw a card." It isolates the guard that keeps the earlier target as the
+/// referent when another clause comes in between.
+#[test]
+fn covenant_threshold_does_not_bind_departure_after_an_intervening_draw() {
+    let trigger = parse_trigger_line(
+        "Whenever a creature you control with a counter on it dies, tap target creature. Draw a card. You may return another target permanent card with mana value less than or equal to the number of +1/+1 counters on that creature from your graveyard to your hand.",
+        "Test",
+    );
+    let ability = trigger.execute.expect("trigger body");
+    let mut effects = std::iter::successors(Some(&ability), |node| node.sub_ability.as_ref())
+        .map(|node| node.effect.as_ref());
+    assert!(matches!(effects.next(), Some(Effect::SetTapState { .. })));
+    assert!(matches!(effects.next(), Some(Effect::Draw { .. })));
+    let Some(Effect::ChangeZone { target, .. }) = effects.next() else {
+        panic!("expected a graveyard return after the draw, got {ability:?}");
+    };
+    assert!(filter_contains_filter_prop(target, &|prop| matches!(
+        prop,
+        FilterProp::Another
+    )));
+    assert!(!filter_contains_filter_prop(target, &|prop| matches!(
+        prop,
+        FilterProp::OtherThanTriggerObject
+    )));
+    assert!(filter_contains_filter_prop(target, &|prop| matches!(
+        prop,
+        FilterProp::Cmc {
+            comparator: Comparator::LE,
+            value: QuantityExpr::Ref {
+                qty: QuantityRef::CountersOn {
+                    scope: ObjectScope::Target,
+                    counter_type: Some(crate::types::counter::CounterType::Plus1Plus1),
+                },
+            },
+        }
+    )));
+}
+
+/// Synthetic parser shape, as in the threshold test above: the nearest printed
+/// card is Sporogenesis, whose "for each fungus counter on that creature" this
+/// extends with the same earlier target and draw. It isolates the same guard on
+/// the for-each route.
+#[test]
+fn sporogenesis_count_does_not_bind_departure_after_an_intervening_draw() {
+    let trigger = parse_trigger_line(
+        "Whenever a creature with a fungus counter on it dies, tap target creature. Draw a card. Create a 1/1 green Saproling creature token for each fungus counter on that creature.",
+        "Test",
+    );
+    let ability = trigger.execute.expect("trigger body");
+    let mut effects = std::iter::successors(Some(&ability), |node| node.sub_ability.as_ref())
+        .map(|node| node.effect.as_ref());
+    assert!(matches!(effects.next(), Some(Effect::SetTapState { .. })));
+    assert!(matches!(effects.next(), Some(Effect::Draw { .. })));
+    let Some(Effect::Token { count, .. }) = effects.next() else {
+        panic!("expected a token creation after the draw, got {ability:?}");
+    };
+    assert_eq!(
+        *count,
+        QuantityExpr::Ref {
+            qty: QuantityRef::CountersOn {
+                scope: ObjectScope::Target,
+                counter_type: Some(crate::types::counter::CounterType::Generic("fungus".into())),
+            },
+        }
+    );
+}
+
+#[test]
+fn departure_counter_binding_preserves_counter_multiplication_referents() {
+    fn multiplies_counters_on(ability: &AbilityDefinition, expected: &TargetFilter) -> bool {
+        matches!(ability.effect.as_ref(), Effect::MultiplyCounter { target, .. } if target == expected)
+            || ability
+                .sub_ability
+                .as_deref()
+                .is_some_and(|child| multiplies_counters_on(child, expected))
+            || ability
+                .else_ability
+                .as_deref()
+                .is_some_and(|child| multiplies_counters_on(child, expected))
+    }
+
+    for (name, oracle, target) in [
+        (
+            "Sazh Katzroy",
+            "Whenever Sazh Katzroy attacks, put a +1/+1 counter on target creature, then double the number of +1/+1 counters on that creature.",
+            TargetFilter::ParentTarget,
+        ),
+        (
+            "Sword of Hours",
+            "Whenever equipped creature deals combat damage, roll a d12. If the result is greater than the damage dealt or the result is 12, double the number of +1/+1 counters on that creature.",
+            TargetFilter::TriggeringSource,
+        ),
+    ] {
+        let trigger = parse_trigger_line(oracle, name);
+        let ability = trigger.execute.expect("counter multiplication trigger body");
+        assert!(multiplies_counters_on(&ability, &target), "{name}: {ability:?}");
+    }
+}
+
+#[test]
+fn cz309_brainstealer_binds_owner_and_entrant_separately() {
+    let parsed = parse_oracle_text(
+        "Flying\nAt the beginning of your end step, exile the top card of each opponent's library. You may play those cards for as long as they remain exiled. If you cast a spell this way, you may spend mana as though it were mana of any color to cast it.\nWhenever a nonland permanent an opponent owns enters the battlefield under your control, they lose life equal to its mana value.",
+        "Brainstealer Dragon",
+        &[],
+        &["Creature".to_owned()],
+        &["Dragon".to_owned(), "Horror".to_owned()],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.mode == TriggerMode::ChangesZone)
+        .expect("the permanent entry trigger");
+    assert!(trigger.valid_target.is_none());
+    assert!(
+        matches!(
+            trigger_chain_effects(trigger).as_slice(),
+            [Effect::LoseLife {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectManaValue {
+                        scope: ObjectScope::EventSource
+                    }
+                },
+                target: Some(TargetFilter::ParentTargetOwner),
+            }]
+        ),
+        "{trigger:?}"
+    );
+}
+
+#[test]
+fn cz309_death_returns_compare_against_the_event_object() {
+    // Jackdaw stays in the census because “another” must exclude the departed object’s graveyard card (CR 400.7).
+    for (name, types, oracle) in [
+        ("Scrap Trawler", &["Artifact", "Creature"][..], "Whenever this creature dies or another artifact you control is put into a graveyard from the battlefield, return to your hand target artifact card in your graveyard with lesser mana value."),
+        ("Havi, the All-Father", &["Creature"][..], "Havi has indestructible as long as there are four or more historic cards in your graveyard. (Artifacts, legendaries, and Sagas are historic.)\nSage Project — Whenever Havi or another legendary creature you control dies, return target legendary creature card with lesser mana value from your graveyard to the battlefield tapped."),
+        ("Jackdaw Savior", &["Creature"][..], "Flying\nWhenever this creature or another creature you control with flying dies, return another target creature card with lesser mana value from your graveyard to the battlefield."),
+        ("Orah, Skyclave Hierophant", &["Creature"][..], "Lifelink\nWhenever Orah or another Cleric you control dies, return target Cleric card with lesser mana value from your graveyard to the battlefield."),
+    ] {
+        let types = types.iter().map(|kind| (*kind).to_owned()).collect::<Vec<_>>();
+        let parsed = parse_oracle_text(oracle, name, &[], &types, &[]);
+        let [trigger] = parsed.triggers.as_slice() else {
+            panic!("{name}: expected one trigger, got {:?}", parsed.triggers);
+        };
+        assert_no_unimplemented(trigger.execute.as_deref().expect("return instruction"));
+        let target = trigger_chain_effects(trigger)
+            .into_iter()
+            .find_map(|effect| effect.target_filter().filter(|filter| {
+                filter_contains_filter_prop(filter, &|prop| matches!(prop, FilterProp::Cmc {
+                    comparator: Comparator::LT,
+                    value: QuantityExpr::Ref { qty: QuantityRef::ObjectManaValue { scope: ObjectScope::EventSource } },
+                }))
+            }));
+        assert!(target.is_some(), "{name}: {trigger:?}");
+    }
+}
+
+#[test]
+fn departure_counter_binding_leaves_jackdaws_return_filter_alone() {
+    let trigger = parse_trigger_line(
+        "Whenever this creature or another creature you control with flying dies, return another target creature card with lesser mana value from your graveyard to the battlefield.",
+        "Jackdaw Savior",
+    );
+    let ability = trigger.execute.expect("Jackdaw Savior trigger body");
+    let Effect::ChangeZone { target, .. } = ability.effect.as_ref() else {
+        panic!("expected a graveyard return, got {ability:?}");
+    };
+    assert!(filter_contains_filter_prop(target, &|prop| matches!(
+        prop,
+        FilterProp::Another
+    )));
+    assert!(filter_contains_filter_prop(target, &|prop| matches!(
+        prop,
+        FilterProp::Cmc {
+            comparator: Comparator::LT,
+            value: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectManaValue {
+                    scope: ObjectScope::EventSource
+                },
+            },
+        },
+    )));
+}
+
+#[test]
+fn cz309_aura_end_step_compares_the_attached_creature() {
+    for (name, text) in [
+        ("Arachnus Web", "Enchant creature\nEnchanted creature can't attack or block, and its activated abilities can't be activated.\nAt the beginning of the end step, if enchanted creature's power is 4 or greater, destroy this Aura."),
+        ("Domestication", "Enchant creature\nYou control enchanted creature.\nAt the beginning of your end step, if enchanted creature's power is 4 or greater, sacrifice this Aura."),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &["Enchantment".to_owned()], &["Aura".to_owned()]);
+        let [trigger] = parsed.triggers.as_slice() else {
+            panic!("{name}: expected one trigger, got {:?}", parsed.triggers);
+        };
+        assert!(matches!(
+            &trigger.condition,
+            Some(TriggerCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref { qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::And { filters },
+                } },
+                comparator: Comparator::GT,
+                rhs: QuantityExpr::Fixed { value: 0 },
+            }) if matches!(filters.as_slice(), [TargetFilter::AttachedTo, TargetFilter::Typed(creature)]
+                if matches!(creature.properties.as_slice(), [FilterProp::PtComparison {
+                    stat: PtStat::Power, scope: PtValueScope::Current, comparator: Comparator::GE,
+                    value: QuantityExpr::Fixed { value: 4 },
+                }]))
+        ), "{name}: {trigger:?}");
+    }
+}
+
+#[test]
+fn cz309_entrant_owner_draw_uses_entrant_mana_value() {
+    // Brainstealer Dragon is the nearest printed analogue. Substituting “draw”
+    // for “lose life” verifies that the rebind is independent of the effect.
+    let trigger = parse_trigger_line(
+        "Whenever a nonland permanent an opponent owns enters the battlefield under your control, they draw cards equal to its mana value.",
+        "Owner Draw Probe",
+    );
+    assert!(
+        matches!(
+            trigger_chain_effects(&trigger).as_slice(),
+            [Effect::Draw {
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectManaValue {
+                        scope: ObjectScope::EventSource
+                    },
+                },
+                target: TargetFilter::ParentTargetOwner,
+            }]
+        ),
+        "{trigger:?}"
+    );
+}
+
+#[test]
+fn cz309_death_phrase_and_parsed_departure_agree_on_pure_death_heads() {
+    for head in [
+        "whenever ~ dies",
+        "whenever creatures you control die",
+        "whenever ~ is put into a graveyard from the battlefield",
+        "whenever artifacts you control are put into a graveyard from the battlefield",
+    ] {
+        let (_, definition) = parse_trigger_condition(head, &mut ParseContext::default());
+        let phrase = trigger_head_dies_zone_change(head);
+        assert_eq!(phrase, Some((Zone::Battlefield, Zone::Graveyard)), "{head}");
+        assert_eq!(battlefield_to_graveyard_pair(&definition), phrase, "{head}");
+    }
+}
+
+#[test]
+fn wrathful_triggers_parse_subtype_exclusion_and_damage_source() {
+    for (name, subtype, oracle) in [
+        (
+            "Wrathful Red Dragon",
+            "Dragon",
+            "Flying\nWhenever a Dragon you control is dealt damage, it deals that much damage to any target that isn't a Dragon.",
+        ),
+        (
+            "Wrathful Raptors",
+            "Dinosaur",
+            "Trample\nWhenever a Dinosaur you control is dealt damage, it deals that much damage to any target that isn't a Dinosaur.",
+        ),
+    ] {
+        let parsed = parse_oracle_text(oracle, name, &[], &["Creature".into()], &[subtype.into()]);
+        let [trigger] = parsed.triggers.as_slice() else {
+            panic!("{name}: expected one trigger, got {:?}", parsed.triggers);
+        };
+        assert_eq!(trigger.mode, TriggerMode::DamageReceived);
+        assert_eq!(
+            trigger.valid_card,
+            Some(TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Subtype(subtype.into())).controller(ControllerRef::You)
+            )),
+            "{name}"
+        );
+        let body = trigger.execute.as_deref().expect("damage trigger body");
+        assert_no_unimplemented(body);
+        let Effect::DealDamage { amount, target, damage_source, .. } = body.effect.as_ref() else {
+            panic!("{name}: expected DealDamage, got {:?}", body.effect);
+        };
+        assert_eq!(*amount, QuantityExpr::Ref { qty: QuantityRef::EventContextAmount });
+        assert_eq!(*damage_source, Some(DamageSource::EventTarget));
+        assert_eq!(
+            *target,
+            TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::Player,
+                    TargetFilter::Typed(TypedFilter::any_target_permanent().with_type(
+                        TypeFilter::Non(Box::new(TypeFilter::Subtype(subtype.into())))
+                    )),
+                ],
+            },
+            "{name}"
+        );
+        assert!(
+            parsed.parse_warnings.iter().all(|warning| warning.category_name() != "ignored-remainder"),
+            "{name}: {:?}",
+            parsed.parse_warnings
+        );
+    }
+}
+
+#[test]
+fn intervening_kicker_etb_payment_grammar() {
+    let blue = ManaCost::Cost {
+        generic: 2,
+        shards: vec![ManaCostShard::Blue],
+    };
+    // Each input is the printed Oracle text following the ETB delimiter.
+    for (text, clause, source, minimum, cost) in [
+        (
+            "if he was kicked, create eight 2/2 black Zombie Knight creature tokens with menace.",
+            "if he was kicked",
+            AdditionalCostPaymentSource::Kicker,
+            1,
+            None,
+        ),
+        (
+            "if it was kicked, return target creature card with mana value 3 or less from your graveyard to the battlefield. It gains haste. Sacrifice it at the beginning of the next end step.",
+            "if it was kicked",
+            AdditionalCostPaymentSource::Kicker,
+            1,
+            None,
+        ),
+        (
+            "if it was kicked twice, it deals 2 damage to any target.",
+            "if it was kicked twice",
+            AdditionalCostPaymentSource::Kicker,
+            2,
+            None,
+        ),
+        (
+            "if it was kicked with its {2}{U} kicker, target player discards three cards.",
+            "if it was kicked with its {2}{U} kicker",
+            AdditionalCostPaymentSource::Kicker,
+            1,
+            Some(blue),
+        ),
+        (
+            "if it was bargained, it fights up to one target creature you don't control. (Each deals damage equal to its power to the other.)",
+            "if it was bargained",
+            AdditionalCostPaymentSource::NonKicker,
+            1,
+            None,
+        ),
+    ] {
+        let expected_remainder = text.strip_prefix(clause).unwrap();
+        let (remainder, _) = parse_additional_cost_intervening_if(text, true).unwrap();
+        assert_eq!(remainder, expected_remainder);
+        let parsed = extract_if_condition_with_card_name(
+            text,
+            "Test",
+            Some(&TargetFilter::SelfRef),
+            None,
+            true,
+            None,
+        );
+        let body = expected_remainder.strip_prefix(", ").unwrap();
+        assert_eq!(parsed.text, body.trim_end_matches('.'));
+        assert_eq!(
+            parsed.condition,
+            Some(TriggerCondition::AdditionalCostPaid {
+                source,
+                origin: (source == AdditionalCostPaymentSource::NonKicker)
+                    .then_some(AdditionalCostOrigin::Bargain),
+                origin_ordinal: None,
+                variant: None,
+                kicker_cost: cost,
+                min_count: minimum,
+            })
+        );
+    }
+    // Josu is the only printed personal-pronoun kicker ETB in the corpus.
+    // Substitute just its subject and verb to exercise the other agreements.
+    let (_, josu_condition) =
+        parse_additional_cost_intervening_if("if he was kicked,", true).unwrap();
+    for clause in ["if she was kicked,", "if they were kicked,"] {
+        assert_eq!(
+            parse_additional_cost_intervening_if(clause, true).unwrap(),
+            (",", josu_condition.clone())
+        );
+    }
+    for clause in [
+        "if they was kicked,",
+        "if another creature was kicked,",
+        "if it was kicked twice more,",
+        "if it was kicked twice",
+        "if it was kicked with its {2}{XX} kicker,",
+        "draw a card, then if it was kicked,",
+        "draw a card. If it was kicked,",
+    ] {
+        assert!(
+            parse_additional_cost_intervening_if(clause, true).is_err(),
+            "{clause}"
+        );
+    }
+    assert!(parse_additional_cost_intervening_if("if he was kicked,", false).is_err());
 }

@@ -19,6 +19,7 @@ use engine::game::scenario::GameRunner;
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaCost;
 use engine::types::zones::Zone;
 
 /// Creeping Inn — verbatim Oracle text (Scryfall).
@@ -32,11 +33,13 @@ const INN_ORACLE: &str = concat!(
 fn setup() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let inn = {
-        let mut b = scenario.add_creature(P0, "Creeping Inn", 3, 7);
-        b.from_oracle_text(INN_ORACLE);
-        b.id()
-    };
+    let inn = scenario
+        .add_creature(P0, "Creeping Inn", 3, 7)
+        .as_artifact_creature()
+        .with_subtypes(vec!["Horror", "Construct"])
+        .with_mana_cost(ManaCost::NoCost)
+        .from_oracle_text(INN_ORACLE)
+        .id();
     let first = scenario
         .add_creature_to_graveyard(P0, "Grizzly Bears A", 2, 2)
         .id();

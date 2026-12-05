@@ -608,7 +608,7 @@ fn state_update_reference(session: &GameSession, viewer: Option<PlayerId>) -> se
             let source = super::StateUpdateSource {
                 revision: session.state_revision,
                 state: &session.state,
-                events: &[],
+                events: std::borrow::Cow::Borrowed(&[]),
                 log_entries: &[],
                 decision: decision.as_ref().map(Into::into),
             };
@@ -3528,7 +3528,7 @@ async fn lifecycle_publication_before_flush(
             let source = super::StateUpdateSource {
                 revision: session.state_revision,
                 state: &session.state,
-                events: &[],
+                events: std::borrow::Cow::Borrowed(&[]),
                 log_entries: &[],
                 decision: Some((&decision).into()),
             };
@@ -4044,7 +4044,7 @@ fn codec_lifecycle_ai_burst_preserves_every_revision() {
             let source = super::StateUpdateSource {
                 revision: session.state_revision,
                 state: &session.state,
-                events: &events,
+                events: std::borrow::Cow::Borrowed(&events),
                 log_entries: &logs,
                 decision: Some((&decision).into()),
             };
@@ -4298,7 +4298,7 @@ async fn lifecycle_action(
             let source = super::StateUpdateSource {
                 revision: session.state_revision,
                 state: &session.state,
-                events: &events,
+                events: std::borrow::Cow::Borrowed(&events),
                 log_entries: &logs,
                 decision: Some((&decision).into()),
             };
@@ -4597,7 +4597,7 @@ fn codec_lifecycle_spectator_switch_discards_captured_publication() {
                     let source = super::StateUpdateSource {
                         revision: session.state_revision,
                         state: &session.state,
-                        events: &[],
+                        events: std::borrow::Cow::Borrowed(&[]),
                         log_entries: &[],
                         decision: Some((&decision).into()),
                     };
@@ -5185,7 +5185,7 @@ async fn run_complete_socket_game(
             let source = super::StateUpdateSource {
                 revision: session.state_revision,
                 state: &session.state,
-                events: &result.events,
+                events: std::borrow::Cow::Borrowed(&result.events),
                 log_entries: &result.log_entries,
                 decision: Some((&decision).into()),
             };
@@ -5765,8 +5765,10 @@ mod oversized_publication {
                 let mut accepter = table.connect(P1).await;
                 declare(&mut declarer).await;
                 send_command_frame(&mut accepter, &ACCEPT, 7).await;
-                assert_whole_take(&completion(&mut accepter, 7).await, before);
-                let decision = next_decision(&mut declarer).await;
+                // Poll both peers while the take runs so neither misses native heartbeats.
+                let (accepted, decision) =
+                    tokio::join!(completion(&mut accepter, 7), next_decision(&mut declarer));
+                assert_whole_take(&accepted, before);
                 assert_eq!(smaug_damage(&decision), before + u64::from(TAKE));
             })
             .await;
@@ -5815,7 +5817,11 @@ mod oversized_publication {
                     .await;
                 drop(lease);
                 send_command_frame(&mut accepter, &ACCEPT, 7).await;
-                let accepted = completion(&mut accepter, 7).await;
+                let (accepted, seen) = tokio::join!(
+                    completion(&mut accepter, 7),
+                    until_type(&mut declarer, "StateUpdate")
+                );
+                assert_whole_take(&seen, before);
                 assert_whole_take(&accepted, before);
                 assert_eq!(accepted["data"]["legal_actions"], serde_json::json!([]));
                 let revision = accepted["data"]["state_revision"].as_u64().unwrap();
@@ -5837,23 +5843,24 @@ mod oversized_publication {
     fn oversized_exile_reaches_both_humans_trimmed() {
         run_async_test(|| async {
             capture_server_log();
+            let state = trap_on_the_stack();
             let table = NativeTable::duel().await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
                 let mut caster = table.connect(P0).await;
                 let mut passer = table.connect(P1).await;
-                install(&table, trap_on_the_stack(), &[]).await;
+                install(&table, state, &[]).await;
                 send_command_frame(&mut passer, &GameAction::PassPriority, 7).await;
-                let resolved = completion(&mut passer, 7).await;
+                // The observer must also read during the held game call, not
+                // only after the command socket receives its completion.
+                let (resolved, seen) = tokio::join!(
+                    completion(&mut passer, 7),
+                    until_type(&mut caster, "StateUpdate")
+                );
                 assert_trap_resolved(&resolved);
-                let revision = &resolved["data"]["state_revision"];
-                let seen = loop {
-                    let frame = receive_command_frame(&mut caster).await;
-                    if frame["type"] == "StateUpdate"
-                        && frame["data"]["state_revision"] == *revision
-                    {
-                        break frame;
-                    }
-                };
+                assert_eq!(
+                    seen["data"]["state_revision"],
+                    resolved["data"]["state_revision"]
+                );
                 assert_trap_resolved(&seen);
             })
             .await;
@@ -5867,10 +5874,11 @@ mod oversized_publication {
     fn oversized_exile_with_an_ai_followup_is_published_trimmed() {
         run_async_test(|| async {
             capture_server_log();
+            let state = trap_on_the_stack();
             let table = NativeTable::duel().await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
                 let mut passer = table.connect(P1).await;
-                install(&table, trap_on_the_stack(), &[P0]).await;
+                install(&table, state, &[P0]).await;
                 send_command_frame(&mut passer, &GameAction::PassPriority, 7).await;
                 let resolved = completion(&mut passer, 7).await;
                 assert_trap_resolved(&resolved);
@@ -5898,6 +5906,7 @@ mod oversized_publication {
     fn oversized_concession_reaches_the_opponent_trimmed() {
         run_async_test(|| async {
             capture_server_log();
+            let state = trap_held_by(GameScenario::new_n_player(3, 42), P1);
             let table = NativeTable::seated(
                 GameExecutor::new(NonZeroUsize::MIN),
                 3,
@@ -5907,12 +5916,7 @@ mod oversized_publication {
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
                 let mut opponent = table.connect(P0).await;
                 let mut conceder = table.connect(P1).await;
-                install(
-                    &table,
-                    trap_held_by(GameScenario::new_n_player(3, 42), P1),
-                    &[],
-                )
-                .await;
+                install(&table, state, &[]).await;
                 send_test_message(&mut conceder, &ClientMessage::Concede, false).await;
                 let update = loop {
                     let frame = receive_command_frame(&mut opponent).await;
@@ -5945,6 +5949,7 @@ mod oversized_publication {
         run_async_test(|| async {
             capture_server_log();
             const AI: PlayerId = PlayerId(2);
+            let state = trap_held_by(GameScenario::new_n_player(3, 42), AI);
             let table = NativeTable::seated(
                 GameExecutor::new(NonZeroUsize::MIN),
                 3,
@@ -5953,26 +5958,16 @@ mod oversized_publication {
             .await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
                 let mut observer = table.connect(P0).await;
-                install(
-                    &table,
-                    trap_held_by(GameScenario::new_n_player(3, 42), AI),
-                    &[AI],
-                )
-                .await;
-                // P1's reconnect runs the AI seat, whose pass resolves the Trap; this handshake
-                // skips the keep-alive Ping (sent after 10 s) that `connect` panics on.
-                let _returning = table
-                    .connect_with_format(
+                install(&table, state, &[AI]).await;
+                // Poll the observer while P1's reconnect runs the AI pass.
+                // The formatted handshake and observer both service native heartbeats.
+                let (_returning, update) = tokio::join!(
+                    table.connect_with_format(
                         P1,
                         Some(server_core::protocol::WireFormat::GzipEnvelopeV1),
-                    )
-                    .await;
-                let update = loop {
-                    let frame = receive_command_frame(&mut observer).await;
-                    if frame["type"] == "StateUpdate" {
-                        break frame;
-                    }
-                };
+                    ),
+                    until_type(&mut observer, "StateUpdate")
+                );
                 assert_trap_resolved(&update);
             })
             .await;
@@ -7480,4 +7475,158 @@ mod oversized_publication {
             });
         }
     }
+}
+
+#[test]
+fn pt_publication_keeps_rules_through_native_frames() {
+    run_async_test(|| async {
+        // Giant Growth: "Target creature gets +3/+3 until end of turn."
+        // Grizzly Bears is textless; these controlled frames stress publication, not casting.
+        let table = NativeTable::new().await;
+        let mut peers = Vec::new();
+        for seat in 0..4 {
+            peers.push(codec_seat(&table, PlayerId(seat), seat % 2 == 1).await);
+        }
+        peers.push(codec_spectator(&table, true).await);
+        for peer in &mut peers {
+            peer.fence(true).await;
+        }
+        let session = crate::lock_session(&table.app.sessions, &table.key.game_code)
+            .await
+            .unwrap();
+        let mut publisher = super::StateUpdatePublisher::capture(
+            &table.app.connections,
+            Some(&table.app.game_spectators),
+            table.key.clone(),
+            session.player_count,
+            session.state.eliminated_players.clone(),
+            session.rewind_options(),
+        )
+        .await;
+        let (lease, publisher) = table.app.context.game_executor.with_session(session, move |session| {
+            let cap = server_core::game_state_snapshot_wire_guard::MAX_SNAPSHOT_EVENTS;
+            let mut events: Vec<_> = (1..cap).map(|n| engine::types::events::GameEvent::TurnStarted {
+                player_id: PlayerId(0), turn_number: n as u32,
+            }).collect();
+            events.extend((1..=8).map(|id| serde_json::from_value::<engine::types::events::GameEvent>(serde_json::json!({
+                "type":"PowerToughnessChanged","data":{"object_id":id,"incarnation":0,
+                "kind":"BoundaryPresentation","power":5,"toughness":5,"power_delta":3,"toughness_delta":3}
+            })).unwrap()));
+            let source = super::StateUpdateSource {
+                revision: session.state_revision, state: &session.state, events: events.as_slice().into(),
+                log_entries: &[], decision: None,
+            }.guarded("PTNATIVE").unwrap();
+            publisher.publish(&source);
+            publisher
+        }).await;
+        publisher.finish(&table.app.context.game_executor).await;
+        drop(lease);
+        for (index, peer) in peers.iter_mut().enumerate() {
+            let delivered = peer.state().await;
+            assert_projection(
+                &delivered.value,
+                &table.key,
+                if index < 4 {
+                    PlayerId(index as u8)
+                } else {
+                    crate::SPECTATOR_PLAYER_ID
+                },
+            );
+            let events = delivered.value["data"]["events"].as_array().unwrap();
+            let cap = server_core::game_state_snapshot_wire_guard::MAX_SNAPSHOT_EVENTS;
+            let turns: Vec<_> = events
+                .iter()
+                .filter(|e| e["type"] == "TurnStarted")
+                .map(|e| e["data"]["turn_number"].as_u64().unwrap())
+                .collect();
+            assert_eq!(turns, (1..cap as u64).collect::<Vec<_>>());
+            assert_eq!(events.len(), cap);
+            assert_eq!(events.last().unwrap()["data"]["object_id"], 8);
+            assert_eq!(
+                events.last().unwrap()["data"]["kind"],
+                "BoundaryPresentation"
+            );
+            assert_eq!(events.last().unwrap()["data"]["incarnation"], 0);
+        }
+        // The same captured native publication also carries a real public Growth resolution.
+        let session = crate::lock_session(&table.app.sessions, &table.key.game_code)
+            .await
+            .unwrap();
+        let mut publisher = super::StateUpdatePublisher::capture(
+            &table.app.connections,
+            Some(&table.app.game_spectators),
+            table.key.clone(),
+            session.player_count,
+            session.state.eliminated_players.clone(),
+            session.rewind_options(),
+        )
+        .await;
+        let (lease, (publisher, bear, revision)) = table
+            .app
+            .context
+            .game_executor
+            .with_session(session, move |session| {
+                use engine::game::scenario::{GameScenario, P0};
+                use engine::game::scenario_db::GameScenarioDbExt;
+                use engine::types::{mana::ManaColor, phase::Phase, zones::Zone};
+                let db =
+                    engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+                let mut scenario = GameScenario::new_n_player(4, 42);
+                scenario.at_phase(Phase::PreCombatMain);
+                let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+                let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, &db);
+                scenario.add_basic_land(P0, ManaColor::Green);
+                let mut runner = scenario.build();
+                runner.cast(growth).target_object(bear).commit();
+                let mut events = Vec::new();
+                let mut logs = Vec::new();
+                for seat in 0..4 {
+                    let result = engine::game::engine::apply(
+                        runner.state_mut(),
+                        PlayerId(seat),
+                        GameAction::PassPriority,
+                    )
+                    .unwrap();
+                    events.extend(result.events);
+                    logs.extend(result.log_entries);
+                }
+                assert_eq!(runner.state().objects[&bear].power, Some(5));
+                session.state = runner.state().clone();
+                session.state_revision += 1;
+                let source = super::StateUpdateSource {
+                    revision: session.state_revision,
+                    state: &session.state,
+                    events: events.as_slice().into(),
+                    log_entries: &logs,
+                    decision: None,
+                }
+                .guarded("PTGROWTH")
+                .unwrap();
+                publisher.publish(&source);
+                (publisher, bear, session.state_revision)
+            })
+            .await;
+        publisher.finish(&table.app.context.game_executor).await;
+        drop(lease);
+        for peer in &mut peers {
+            let reply = peer.state().await;
+            assert_eq!(reply.value["data"]["state_revision"], revision);
+            let events = reply.value["data"]["events"].as_array().unwrap();
+            let glows: Vec<_> = events
+                .iter()
+                .filter(|e| e["data"]["kind"] == "BoundaryPresentation")
+                .collect();
+            assert_eq!(glows.len(), 1);
+            assert_eq!(
+                glows[0]["data"]["object_id"],
+                serde_json::to_value(bear).unwrap()
+            );
+            assert_eq!(glows[0]["data"]["power_delta"], 3);
+            assert_eq!(
+                reply.value["data"]["state"]["objects"][bear.0.to_string()]["power"],
+                5
+            );
+        }
+        table.server.abort();
+    });
 }

@@ -4,6 +4,7 @@ import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as WasmAdapter from "../../adapter/wasm-adapter";
 import type * as Scryfall from "../../services/scryfall";
+import { evaluateDeckCompatibility } from "../../services/deckCompatibility";
 import { detectAndParseDeck } from "../../services/deckParser";
 import { UNDECLARED_COMBO } from "../../types/bracketEstimate";
 import type * as PhaseSocket from "../../services/openPhaseSocket";
@@ -127,23 +128,32 @@ vi.mock("../../stores/gameStore", () => ({
   saveActiveGame: vi.fn(),
 }));
 
-vi.mock("../../constants/storage", async (importOriginal) => ({
-  ...await importOriginal<typeof Storage>(),
-  ACTIVE_DECK_KEY: "active-deck",
-  loadActiveDeck: () => ({ ...detectAndParseDeck(harness.deckText), ...harness.deckExtras }),
-  loadActiveDeckBracket: () => null,
-  loadActiveDeckComboDeclaration: () => ({ kind: "none_intended" }),
-  touchDeckPlayed: vi.fn(),
-}));
+vi.mock("../../constants/storage", async (importOriginal) => {
+  const actual = await importOriginal<typeof Storage>();
+  const realLoadSavedDeck = actual.loadSavedDeck;
+  const readTestDeck = () => realLoadSavedDeck("Test Deck") ?? ({ ...detectAndParseDeck(harness.deckText), ...harness.deckExtras });
+  return {
+    ...actual,
+    ACTIVE_DECK_KEY: "active-deck",
+    loadActiveDeck: readTestDeck,
+    loadSavedDeck: (name: string) => name === "Test Deck" || name === "New Deck"
+      ? readTestDeck()
+      : realLoadSavedDeck(name),
+    loadSavedDeckBracket: () => null,
+    loadSavedDeckComboDeclaration: () => ({ kind: "none_intended" }),
+    touchDeckPlayed: vi.fn(),
+  };
+});
 
-const art = vi.hoisted(() => ({ face: vi.fn(), printings: vi.fn(), bounds: vi.fn() }));
+const art = vi.hoisted(() => ({ face: vi.fn(), printings: vi.fn(), bounds: vi.fn(), finishes: vi.fn() }));
 vi.mock("../../adapter/wasm-adapter", async (importOriginal) => ({
   ...await importOriginal<typeof WasmAdapter>(),
-  getSharedAdapter: () => ({ getCardFaceData: art.face, checkDeckPrintingsBounds: art.bounds }),
+  getSharedAdapter: () => ({ getCardFaceData: art.face, checkDeckPrintingsBounds: art.bounds, resolveDeckPrintingFinishes: art.finishes }),
 }));
 vi.mock("../../services/scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof Scryfall>(),
   getCardPrintings: art.printings,
+  getCanonicalFinishPrinting: async () => undefined,
 }));
 
 const transport = vi.hoisted(() => ({ send: vi.fn(), apply: vi.fn(), register: vi.fn() }));
@@ -303,7 +313,7 @@ describe("MultiplayerPage host server", () => {
     harness.deckExtras = {};
     harness.realHostSetup = false;
     harness.candidates = [];
-    usePreferencesStore.setState({ artChain: [], artOverrides: {} });
+    usePreferencesStore.setState({ artChain: [], artOverrides: {}, defaultSleeve: null });
     art.face.mockResolvedValue({ scryfall_oracle_id: "island" });
     art.printings.mockResolvedValue([
       { id: "a", set: "aaa", collector_number: "001", released_at: "2000-01-01", frame_effects: [], faces: [] },
@@ -938,13 +948,76 @@ describe("MultiplayerPage host server", () => {
     expect(showToast).toHaveBeenCalledWith("Couldn't connect to the dedicated multiplayer server.");
   });
 
+  it.each([true, false])("preflights and hosts an active saved commander (imported printing %s)", async (imported) => {
+    const name = "The Wandering Minstrel";
+    const original = detectAndParseDeck(`Commander\n1 ${name}${imported ? " (FIN) 403 *F*" : ""}\nDeck\n50 Forest\n49 Island`);
+    const { STORAGE_KEY_PREFIX } = await import("../../constants/storage");
+    const key = STORAGE_KEY_PREFIX + "Test Deck";
+    localStorage.setItem(key, JSON.stringify({ ...original, format: "Commander" }));
+    art.face.mockImplementation(async (card: string) => card === name
+      ? { name, round_trip_name: name, scryfall_oracle_id: "e6e6e3d2-f2fb-46a1-8798-13a2f2efe8cc" }
+      : null);
+    art.printings.mockResolvedValue([{
+      id: "f39b9892-9b82-4dea-bae0-e1735618341e", set: "fin", collector_number: "403", games: ["paper"], finishes: ["nonfoil", "foil"],
+    }]);
+    art.finishes.mockResolvedValue([{ foil: "standard" }]);
+    try {
+      renderPage("/multiplayer?view=host-setup");
+      await submitHostSetup(URL_B);
+      await waitFor(() => expect(startHosting).toHaveBeenCalledOnce());
+      const payload = startHosting.mock.calls[0][1];
+      expect(payload.commander).toEqual([name]);
+      expect(payload.main_deck).toHaveLength(99);
+      expect(payload.printings).toEqual(imported ? [{
+        section: "commander", name, count: 1,
+        printing: { set_code: "fin", collector_number: "403", finish: { foil: "standard" } },
+      }] : undefined);
+    } finally {
+      localStorage.removeItem(key);
+      art.face.mockReset();
+      art.finishes.mockReset();
+    }
+  });
+
   describe("owner submission handovers (V6)", () => {
     const expected = [{ section: "main_deck", name: "Island", count: 2, printing: { set_code: "aaa", collector_number: "001" } }];
+
+    it("submits the same saved list and sleeve it began validating", async () => {
+      usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#171e2a" } });
+      type Verdict = Awaited<ReturnType<typeof evaluateDeckCompatibility>>;
+      let release!: (verdict: Verdict) => void;
+      vi.mocked(evaluateDeckCompatibility).mockReturnValueOnce(
+        new Promise((resolve) => { release = resolve; }),
+      );
+      renderPage("/multiplayer?view=host-setup");
+      const pending = submitHostSetup(URL_B, {}, true);
+      await waitFor(() => expect(evaluateDeckCompatibility).toHaveBeenCalled());
+      localStorage.setItem("active-deck", "Other Deck");
+      harness.deckText = "Deck\n1 Mountain";
+      usePreferencesStore.setState({ defaultSleeve: { pattern: "Slash", color: "#763137" } });
+      await act(async () => {
+        release({
+          standard: { compatible: true, reasons: [] },
+          commander: { compatible: true, reasons: [] },
+          bo3_ready: false,
+          unknown_cards: [],
+          selected_format_compatible: true,
+          selected_format_reasons: [],
+          color_identity: [],
+          color_distribution: [],
+        });
+        await pending;
+      });
+      expect(startHosting).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        main_deck: ["Island"], sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" },
+      }), URL_B);
+    });
 
     it("carries every deck section and freezes the deck across a later broker probe", async () => {
       harness.deckText = "Deck\n2 Island (AAA) 001\nSideboard\n1 Forest";
       harness.deckExtras = {
         commander: ["Commander"], planar_deck: ["Plane"], scheme_deck: ["Scheme"],
+        attraction_deck: ["Clown Extruder", "Clown Extruder"], contraption_deck: ["Arms Depot"],
         companion: "Companion", signature_spell: ["Spell"], sticker_sheets: ["Stickers"],
       };
       useMultiplayerStore.setState(realHosting);
@@ -956,7 +1029,9 @@ describe("MultiplayerPage host server", () => {
       await waitFor(() => expect(ensureSubscriptionSocket).toHaveBeenCalledWith(URL_B));
       expect(art.bounds).toHaveBeenCalledOnce();
       expect(transport.send).not.toHaveBeenCalled();
-      act(() => usePreferencesStore.setState({ artOverrides: { island: { scryfallId: "b", setCode: "bbb", collectorNumber: "002" } } }));
+      localStorage.setItem("active-deck", "Other Deck");
+      harness.deckText = "Deck\n1 Mountain";
+      act(() => usePreferencesStore.setState({ defaultSleeve: { pattern: "Slash", color: "#763137" }, artOverrides: { island: { scryfallId: "b", setCode: "bbb", collectorNumber: "002" } } }));
       await act(async () => { release({ serverInfo: { mode: "Full" } }); await pending; });
       await waitFor(() => expect(transport.send).toHaveBeenCalledOnce());
       const frame = JSON.parse(transport.send.mock.calls[0][0]);
@@ -965,6 +1040,7 @@ describe("MultiplayerPage host server", () => {
       expect(frame.data.deck).toEqual({
         main_deck: ["Island", "Island"], sideboard: ["Forest"], commander: ["Commander"],
         planar_deck: ["Plane"], scheme_deck: ["Scheme"], combo_declaration: { kind: "none_intended" }, printings: expected,
+        attraction_deck: ["Clown Extruder", "Clown Extruder"], contraption_deck: ["Arms Depot"],
         companion: ["Companion"], signature_spell: ["Spell"], sticker_sheets: ["Stickers"],
       });
     });
@@ -975,7 +1051,10 @@ describe("MultiplayerPage host server", () => {
       await submitHostSetup(URL_B, {
         aiSeats: [{ seatIndex: 1, difficulty: "Hard", deckName: "Chosen", deckId: "saved:Chosen" }],
       });
-      expect(harness.navigate).toHaveBeenCalledWith(expect.stringContaining("mode=ai"));
+      expect(harness.navigate).toHaveBeenCalledWith(
+        expect.stringContaining("mode=ai"),
+        { state: { launchDeck: expect.objectContaining({ name: "Test Deck" }) } },
+      );
       expect(art.face).not.toHaveBeenCalled();
       expect(startHosting).not.toHaveBeenCalled();
       expect(startP2PHostingSession).not.toHaveBeenCalled();
@@ -983,6 +1062,7 @@ describe("MultiplayerPage host server", () => {
 
     it.each(["server", "p2p", "offline"] as const)("carries the real prepared owner and AI choices through %s hosting", async (route) => {
       harness.deckText = "Deck\n2 Island (AAA) 001";
+      usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#171e2a" } });
       const ai = await submitParsedDeck(detectAndParseDeck("Deck\n1 Island (BBB) 002"));
       useMultiplayerStore.setState(realHosting);
       if (route === "offline") ensureSubscriptionSocket.mockResolvedValue(null);
@@ -993,6 +1073,9 @@ describe("MultiplayerPage host server", () => {
       });
       if (route === "offline") {
         expect(P2PHostAdapter).not.toHaveBeenCalled();
+        localStorage.setItem("active-deck", "Other Deck");
+        harness.deckText = "Deck\n1 Mountain";
+        usePreferencesStore.setState({ defaultSleeve: { pattern: "Slash", color: "#763137" } });
         await userEvent.click(screen.getByRole("button", { name: "Continue without lobby" }));
       }
       if (route === "server") {
@@ -1001,13 +1084,17 @@ describe("MultiplayerPage host server", () => {
         expect(frame.data.deck).toEqual({
           main_deck: ["Island", "Island"], sideboard: [], commander: [], planar_deck: [], scheme_deck: [],
           combo_declaration: { kind: "none_intended" }, printings: expected,
+          sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" },
         });
+        expect(frame.data.ai_seats[0].deck.data).not.toHaveProperty("sleeve");
         expect(frame.data.ai_seats[0].deck.data.printings).toEqual([
           { section: "main_deck", name: "Island", count: 1, printing: { set_code: "bbb", collector_number: "002" } },
         ]);
       } else {
         await waitFor(() => expect(P2PHostAdapter).toHaveBeenCalledOnce());
-        expect(vi.mocked(P2PHostAdapter).mock.calls[0][0]).toMatchObject({ player: { printings: expected } });
+        expect(vi.mocked(P2PHostAdapter).mock.calls[0][0]).toMatchObject({
+          player: { printings: expected, sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } },
+        });
         expect(transport.apply).toHaveBeenCalledWith({
           type: "SetKind", data: { seatIndex: 1, expectedKind: { type: "WaitingHuman" }, kind: { type: "Ai", data: { difficulty: "Hard", deck: { type: "DeckList", data: ai } } } },
         });

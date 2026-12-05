@@ -83,10 +83,10 @@ use super::super::oracle_target::{
     fold_article_led_type_union, is_object_host_filter, linked_exile_return_mark,
     match_mass_union_separator, parse_anaphoric_target_ref, parse_declared_damage_source_target,
     parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
-    parse_fight_target, parse_mass_type_union, parse_target, parse_target_with_ctx,
-    parse_target_with_syntax, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
-    parse_word_bounded, resolve_pronoun_target, resolve_singular_exiled_card_target,
-    starts_with_type_word, TargetSyntax,
+    parse_fight_target, parse_mass_type_union, parse_return_target_with_syntax, parse_target,
+    parse_target_with_ctx, parse_target_with_syntax, parse_type_phrase_folding,
+    parse_type_phrase_folding_with_ctx, parse_word_bounded, resolve_pronoun_target,
+    resolve_singular_exiled_card_target, starts_with_type_word, TargetSyntax,
 };
 use super::super::oracle_util::{
     contains_possessive, contains_self_or_object_pronoun, merge_or_filters,
@@ -2343,20 +2343,34 @@ fn tap_remainder_mentions_total_power(rem_lower: &str) -> bool {
 
 /// CR 608.2c: Distinguish a bare set anaphor from a counted partitive
 /// before their target filters lose that grammatical distinction.
-pub(super) fn starts_with_countless_plural_sacrifice(lower: &str) -> bool {
-    (
-        tag::<_, _, OracleError<'_>>("sacrifice "),
-        alt((
-            tag("them"),
-            preceded(
-                tag("those "),
-                alt((tag("tokens"), tag("creatures"), tag("permanents"))),
-            ),
-        )),
-        peek(alt((tag(" "), tag("."), nom::combinator::eof))),
+pub(super) fn countless_plural_sacrifice_referent(
+    lower: &str,
+) -> OracleResult<'_, Option<crate::parser::oracle_target::AnaphorNoun>> {
+    use crate::parser::oracle_target::AnaphorNoun;
+    preceded(
+        tag("sacrifice "),
+        terminated(
+            alt((
+                value(None, tag("them")),
+                preceded(
+                    tag("those "),
+                    alt((
+                        value(Some(AnaphorNoun::Token), tag("tokens")),
+                        value(
+                            Some(AnaphorNoun::Type(TypeFilter::Creature)),
+                            tag("creatures"),
+                        ),
+                        value(
+                            Some(AnaphorNoun::Type(TypeFilter::Permanent)),
+                            tag("permanents"),
+                        ),
+                    )),
+                ),
+            )),
+            peek(alt((tag(" "), tag("."), eof))),
+        ),
     )
-        .parse(lower.trim_start())
-        .is_ok()
+    .parse(lower.trim_start())
 }
 
 pub(super) fn discard_is_random(after_discard: &str) -> bool {
@@ -3006,9 +3020,16 @@ pub(super) fn parse_targeted_action_ast(
         // CR 115.1 + Whitemane Lion ruling: Use `parse_target_with_syntax` so
         // the "target"-keyword vs descriptor discriminator flows back from
         // this parse alone, with no cross-clause residue to clear.
-        let (mut target, target_syntax, _count_for_shape) = match counted_return {
-            Some((target, c)) => (target, TargetSyntax::TargetKeyword, c),
-            None => {
+        let condition_pool = super::intervening_if_return_pool(target_text, ctx);
+        let returns_condition_pool = condition_pool.is_some();
+        let (mut target, target_syntax, _count_for_shape) = match (counted_return, condition_pool) {
+            (Some((target, c)), _) => (target, TargetSyntax::TargetKeyword, c),
+            (None, Some(pool)) => (
+                pool,
+                TargetSyntax::Descriptor,
+                QuantityExpr::Fixed { value: 0 },
+            ),
+            (None, None) => {
                 // CR 400.7j + CR 608.2c + CR 608.2d: "return the other to the
                 // battlefield tapped" immediately after this ability's OWN
                 // cost-paid exile choice (Coin of Fate). "The other" is the
@@ -3043,7 +3064,7 @@ pub(super) fn parse_targeted_action_ast(
                         QuantityExpr::Fixed { value: 0 },
                     )
                 } else {
-                    let (target, _rem, syntax) = parse_target_with_syntax(target_text, ctx);
+                    let (target, _rem, syntax) = parse_return_target_with_syntax(target_text, ctx);
                     #[cfg(debug_assertions)]
                     assert_no_compound_remainder(_rem, text);
                     (target, syntax, QuantityExpr::Fixed { value: 0 })
@@ -3063,7 +3084,7 @@ pub(super) fn parse_targeted_action_ast(
                 .map(|(_, constraint)| constraint.clone())
         } else {
             if aggregate_return.is_some() {
-                target = parse_target_with_syntax(original_target_text, ctx).0;
+                target = parse_return_target_with_syntax(original_target_text, ctx).0;
             }
             None
         };
@@ -3108,6 +3129,7 @@ pub(super) fn parse_targeted_action_ast(
         // when the printed phrase is singular. Lower it through the existing
         // set-wide ChangeZoneAll path so copied ETB abilities return every card.
         let is_mass = is_mass
+            || returns_condition_pool
             || count.is_some()
             || (returns_to_hand && matches!(&target, TargetFilter::ExiledBySource));
         let origin = super::infer_origin_zone(rest_lower)
@@ -3138,7 +3160,7 @@ pub(super) fn parse_targeted_action_ast(
         // stamp when `parse_type_phrase_folding` did not already capture the origin zone
         // itself ("... creature card from your graveyard" parses the zone + owner
         // inline) — re-stamping an already-zoned filter would double-scope it.
-        let target = if target.extract_in_zone().is_none() {
+        let target = if !returns_condition_pool && target.extract_in_zone().is_none() {
             super::add_inferred_origin_constraints_to_target(target, origin, rest_lower)
         } else {
             target
@@ -3588,6 +3610,7 @@ pub(crate) fn return_all_to_zone_effect(
         library_position: None,
         library_shuffle: Default::default(),
         random_order: false,
+        host_restriction: None,
     }
 }
 
@@ -5241,6 +5264,8 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             enter_tapped: false,
             enters_attacking: false,
             source: DigSource::Library,
+            enter_with_counters: vec![],
+            second_keep: None,
         },
         SearchCreationImperativeAst::ExileTopLookedAt {
             player,
@@ -5338,6 +5363,7 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         },
         // CR 107.1c + CR 701.23a + CR 701.23b: "any number" / "up to N" →
         // interactive `Effect::SearchLibrary`. The searcher (caster, CR 701.23a
@@ -7572,6 +7598,7 @@ pub(super) fn parse_for_each_player_exile_controlled(
         library_position: None,
         library_shuffle: Default::default(),
         random_order: false,
+        host_restriction: None,
     };
     let sub = AbilityDefinition::new(AbilityKind::Spell, exile_all);
 
@@ -7711,6 +7738,7 @@ pub(super) fn parse_exile_one_card_from_each_graveyard(
         library_position: None,
         library_shuffle: Default::default(),
         random_order: false,
+        host_restriction: None,
     };
     let mut clause = parsed_clause(choose);
     clause.sub_ability = Some(Box::new(AbilityDefinition::new(
@@ -7861,6 +7889,149 @@ pub(super) fn parse_subject_exile_object_list<'a>(
         |(first, rest)| SubjectExileObjectsAst { first, rest },
     )
     .parse(input)
+}
+
+/// A printed chooser-local instruction. The caller must also establish what
+/// the next sentence does with those choices before publishing the producer.
+fn local_choice_subject(input: &str) -> OracleResult<'_, PerPlayerScope> {
+    preceded(
+        tag("each "),
+        terminated(
+            alt((
+                value(PerPlayerScope::AllPlayers, tag("player")),
+                value(PerPlayerScope::Opponents, tag("opponent")),
+            )),
+            tag(" chooses "),
+        ),
+    )
+    .parse(input)
+}
+
+/// Only a recognized producer can own a dependent reader as a strict failure.
+pub(super) enum LocalChoiceError {
+    Foreign,
+    Unsupported,
+}
+
+/// CR 608.2d: all choosers see the same permanent population. The printed
+/// controller restriction is relative to the ability's controller.
+fn shared_battlefield_choice_filter(
+    body: &str,
+    ctx: &ParseContext,
+) -> Result<TargetFilter, LocalChoiceError> {
+    if all_consuming(terminated(
+        verify(nom_primitives::parse_core_type, |ty| {
+            *ty == CoreType::Creature
+        }),
+        opt(tag(".")),
+    ))
+    .parse(body)
+    .is_ok()
+    {
+        return Ok(TargetFilter::Typed(TypedFilter::creature()));
+    }
+    let (suffix, _) = tag::<_, _, OracleError<'_>>("permanent ")
+        .parse(body)
+        .map_err(|_| LocalChoiceError::Foreign)?;
+    let (property, consumed) =
+        crate::parser::oracle_target::parse_mana_value_suffix(suffix, &mut ctx.clone())
+            .ok_or(LocalChoiceError::Foreign)?;
+    let (_, phrase) = all_consuming(preceded(
+        tag(" from among permanents "),
+        terminated(nom_target::parse_controller_phrase, opt(tag("."))),
+    ))
+    .parse(&suffix[consumed..])
+    .map_err(|_| LocalChoiceError::Foreign)?;
+    if phrase.subject != ControllerSubject::Direct(ControllerRef::Opponent)
+        || phrase.form != ControllerForm::Plural
+        || phrase.tense != ControllerTense::Present
+    {
+        return Err(LocalChoiceError::Unsupported);
+    }
+    Ok(TargetFilter::Typed(
+        TypedFilter::permanent()
+            .properties(vec![property])
+            .controller(ControllerRef::Opponent),
+    ))
+}
+
+pub(super) fn parse_local_choice(
+    input: &str,
+    ctx: &ParseContext,
+) -> Result<Effect, LocalChoiceError> {
+    let (body, (scope, up_to, targeted)) = (
+        local_choice_subject,
+        alt((
+            value(true, tag("up to one ")),
+            value(false, alt((tag("a "), tag("an ")))),
+        )),
+        opt(tag("target ")),
+    )
+        .parse(input)
+        .map_err(|_| LocalChoiceError::Foreign)?;
+    let shared_filter = if scope == PerPlayerScope::AllPlayers {
+        match shared_battlefield_choice_filter(body, ctx) {
+            Ok(filter) => Some(filter),
+            Err(LocalChoiceError::Unsupported) => return Err(LocalChoiceError::Unsupported),
+            Err(LocalChoiceError::Foreign) => None,
+        }
+    } else {
+        None
+    };
+    let (zone_owner, zone, filter) = if !up_to
+        && all_consuming(terminated(
+            (
+                verify(nom_primitives::parse_core_type, |ty| {
+                    *ty == CoreType::Creature
+                }),
+                tag(" card in their graveyard"),
+            ),
+            opt(tag(".")),
+        ))
+        .parse(body)
+        .is_ok()
+    {
+        (
+            ZoneOwner::Each(scope),
+            Zone::Graveyard,
+            TargetFilter::Typed(TypedFilter::creature()),
+        )
+    } else if let Some(filter) = shared_filter {
+        (ZoneOwner::AllOwners, Zone::Battlefield, filter)
+    } else if !up_to {
+        let (nominal, (), end) = nom_primitives::scan_preceded(body, |i| {
+            controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]).parse(i)
+        })
+        .ok_or(LocalChoiceError::Foreign)?;
+        if !terminal_punctuation_only(end) {
+            return Err(LocalChoiceError::Foreign);
+        }
+        (
+            ZoneOwner::Each(scope),
+            Zone::Battlefield,
+            super::parse_choose_object_selection_filter(nominal, &mut ctx.clone())
+                .ok_or(LocalChoiceError::Foreign)?,
+        )
+    } else {
+        return Err(LocalChoiceError::Foreign);
+    };
+    if targeted.is_some() {
+        return Err(LocalChoiceError::Unsupported);
+    }
+    Ok(Effect::ChooseFromZone {
+        count: 1,
+        zone,
+        additional_zones: Vec::new(),
+        zone_owner,
+        filter: Some(filter),
+        chooser: crate::types::ability::ZoneChoiceChooser::Each(scope),
+        candidate_source: ZoneChoiceCandidateSource::Direct,
+        reciprocal_role: None,
+        gather_role: None,
+        up_to,
+        selection: CardSelectionMode::Chosen,
+        constraint: None,
+    })
 }
 
 /// CR 102.2 + CR 102.3 + CR 608.2c + CR 608.2d: "For each opponent, choose [up
@@ -8711,6 +8882,32 @@ fn parse_flip_permanent_subject(input: &str) -> OracleResult<'_, FlipSubjectAnap
     Ok((input, anaphor))
 }
 
+fn parse_copy_all_controlled_stack_entries(input: &str) -> OracleResult<'_, TargetFilter> {
+    let (input, _) = tag("all ").parse(input)?;
+    let (input, filter) = alt((
+        value(
+            TargetFilter::And {
+                filters: vec![
+                    TargetFilter::StackSpell,
+                    TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
+                ],
+            },
+            tag("spells"),
+        ),
+        value(
+            TargetFilter::StackAbility {
+                controller: Some(ControllerRef::You),
+                tag: None,
+                kind: None,
+            },
+            preceded(opt(tag("other ")), tag("activated and triggered abilities")),
+        ),
+    ))
+    .parse(input)?;
+    let (input, _) = tag(" you control").parse(input)?;
+    Ok((input, filter))
+}
+
 pub(super) fn parse_utility_imperative_ast(
     text: &str,
     lower: &str,
@@ -8825,6 +9022,28 @@ pub(super) fn parse_utility_imperative_ast(
                                 ctx.chain_prior_publishers,
                                 TargetFilter::ExiledBySource,
                             ),
+                            multi_target: None,
+                            retarget,
+                            additional_modifications,
+                        });
+                    }
+                }
+                // CR 608.2h + CR 707.10: enumerate the controlled stack entries
+                // at resolution and bind each member as the copy's parent target.
+                if let Ok((rem, filter)) = parse_copy_all_controlled_stack_entries(rest_lower) {
+                    let retarget = if rem.trim().is_empty() {
+                        Some(CopyRetargetPermission::KeepOriginalTargets)
+                    } else if super::sequence::recognize_copy_retarget_clause(rem.trim()) {
+                        Some(CopyRetargetPermission::MayChooseNewTargets)
+                    } else {
+                        None
+                    };
+                    if let Some(retarget) = retarget {
+                        ctx.pending_repeat_for = Some(QuantityExpr::Ref {
+                            qty: QuantityRef::ObjectCount { filter },
+                        });
+                        return Some(UtilityImperativeAst::Copy {
+                            target: TargetFilter::ParentTarget,
                             multi_target: None,
                             retarget,
                             additional_modifications,
@@ -9535,6 +9754,16 @@ fn parse_attach_recipient<'a>(text: &'a str, ctx: &mut ParseContext) -> (TargetF
         {
             return (bound, &trimmed[lower.len()..]);
         }
+        // CR 608.2c + CR 702.5d + CR 508.3e: a "that player" host names the
+        // player the trigger is about — an Aura that can enchant a player is
+        // attached to that player ("Whenever a player attacks you, you may
+        // attach this Aura to that player", Archnemesis). Without a player
+        // referent the phrase keeps its established recipient parse.
+        if parse_that_player_attach_recipient(lower.trim()).is_ok() {
+            if let Some(player) = super::subject::attach_player_anaphor(ctx) {
+                return (player, &trimmed[lower.len()..]);
+            }
+        }
     }
     (target, rest)
 }
@@ -9557,6 +9786,16 @@ fn parse_gendered_attach_self_recipient(input: &str) -> OracleResult<'_, ()> {
 
 fn parse_neuter_attach_self_recipient(input: &str) -> OracleResult<'_, ()> {
     all_consuming(|i| parse_word_bounded(i, "it")).parse(input)
+}
+
+/// The whole-phrase "that player" attach recipient (an optional sentence-final
+/// period is tolerated, as the recipient text may carry it).
+fn parse_that_player_attach_recipient(input: &str) -> OracleResult<'_, ()> {
+    all_consuming(terminated(
+        |i| parse_word_bounded(i, "that player"),
+        opt(tag(".")),
+    ))
+    .parse(input)
 }
 
 /// CR 608.2c + CR 301.5: Resolve an Attach effect's `attachment` argument.
@@ -10757,6 +10996,39 @@ fn abbreviated_bottom_placement_tail(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+/// CR 115.10a: a destination-first put affects the entire matching graveyard
+/// population without targeting those cards.
+fn parse_destination_first_mass_put(
+    text: &str,
+    lower: &str,
+    ctx: &mut ParseContext,
+) -> Option<TargetedImperativeAst> {
+    let (destination, descriptor) = nom_on_lower(text, lower, |input| {
+        preceded(
+            tag("put "),
+            super::lower::parse_leading_mass_battlefield_destination,
+        )
+        .parse(input)
+    })?;
+    if destination.face_down || destination.transformed || destination.enters_attacking {
+        return None;
+    }
+    let target = crate::parser::oracle_target::parse_mass_graveyard_population(descriptor, ctx)?;
+    let enters_under = bind_control_clause(
+        destination.control,
+        name_entry_control_antecedent(Some(&target), ctx),
+    );
+    Some(TargetedImperativeAst::ReturnAllToZone {
+        target,
+        origin: Some(Zone::Graveyard),
+        destination: destination.zone,
+        enters_under,
+        enter_tapped: destination.enter_tapped,
+        enter_with_counters: destination.enter_with_counters,
+        linked_exile_return: None,
+    })
+}
+
 pub(super) fn parse_put_ast(
     text: &str,
     lower: &str,
@@ -11049,8 +11321,12 @@ pub(super) fn parse_put_ast(
         }
     }
 
-    if let Some((effect, choice_count, enters_under)) =
-        super::try_parse_put_zone_change_parts(lower, text, ctx)
+    if let Some(super::PutZoneChangeParts {
+        effect,
+        choice_count,
+        enters_under,
+        attach_host,
+    }) = super::try_parse_put_zone_change_parts(lower, text, ctx)
     {
         // CR 110.2a: the control clause is bound by the seam that owns the
         // destination text and returned alongside the `Effect`, so the AST
@@ -11146,6 +11422,7 @@ pub(super) fn parse_put_ast(
                     up_to,
                     choice_count: choice_count.map(Box::new),
                     enter_with_counters,
+                    attach_host,
                 })
             }
             _ => None,
@@ -11245,6 +11522,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
                 library_position,
                 library_shuffle: Default::default(),
                 random_order,
+                host_restriction: None,
             }
         }
         PutImperativeAst::ZoneChange {
@@ -11258,7 +11536,15 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
             up_to,
             choice_count: _,
             enter_with_counters,
+            attach_host,
         } => {
+            // CR 303.4i: a host is installed as an `Attach` sub by
+            // `lower_imperative_family_ast`, the only producer of this AST's
+            // lowering, which intercepts every `attach_host: Some(_)` first.
+            debug_assert!(
+                attach_host.is_none(),
+                "put attach host must be lowered by lower_imperative_family_ast"
+            );
             // CR 110.2a: fail closed. This lowering receives NO text, which
             // is exactly why `EntersUnderSpec::UnboundAnaphor` carries the
             // possessor — the printed clause is recoverable here without a
@@ -11321,6 +11607,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 }
             } else {
                 Effect::ChangeZone {
@@ -11422,6 +11709,7 @@ pub(super) fn lower_put_ast(ast: PutImperativeAst) -> Effect {
             library_position: Some(position),
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         },
     }
 }
@@ -12257,6 +12545,7 @@ pub(super) fn lower_shuffle_ast(ast: ShuffleImperativeAst) -> ParsedEffectClause
                     library_position: None,
                     library_shuffle: LibraryShuffleMode::TerminalShuffle,
                     random_order: false,
+                    host_restriction: None,
                 });
             }
             // CR 701.24c + CR 400.3: `target` and `owner_library` are
@@ -12355,6 +12644,7 @@ pub(super) fn lower_shuffle_ast(ast: ShuffleImperativeAst) -> ParsedEffectClause
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 };
                 with_shuffle_sub_ability(effect)
             } else {
@@ -12819,6 +13109,7 @@ fn change_zone_all_to_library_effect(origin: Zone, target: TargetFilter) -> Effe
         library_position: None,
         library_shuffle: LibraryShuffleMode::TerminalShuffle,
         random_order: false,
+        host_restriction: None,
     }
 }
 
@@ -14244,12 +14535,10 @@ pub(super) fn that_player_library_filter(ctx: &ParseContext) -> TargetFilter {
         return TargetFilter::TriggeringPlayer;
     }
 
-    match &ctx.subject {
-        Some(TargetFilter::Typed(tf)) if tf.type_filters.is_empty() && tf.controller.is_some() => {
-            TargetFilter::TriggeringPlayer
-        }
-        Some(TargetFilter::Player) => TargetFilter::TriggeringPlayer,
-        _ => TargetFilter::ParentTarget,
+    if super::subject::trigger_subject_is_player(ctx) {
+        TargetFilter::TriggeringPlayer
+    } else {
+        TargetFilter::ParentTarget
     }
 }
 
@@ -16657,6 +16946,11 @@ pub(super) fn parse_imperative_family_ast(
             .map(ImperativeFamilyAst::GainKeyword)
             .or_else(|| {
                 parse_zone_counter_family_ast(text, lower, ctx)
+                    .or_else(|| {
+                        parse_destination_first_mass_put(text, lower, ctx).map(|ast| {
+                            ImperativeFamilyAst::Structured(ImperativeAst::Targeted(ast))
+                        })
+                    })
                     .or_else(|| parse_put_ast(text, lower, ctx).map(ImperativeFamilyAst::Put))
             });
     }
@@ -19244,6 +19538,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 library_position,
                 library_shuffle: Default::default(),
                 random_order: primary_random,
+                host_restriction: None,
             };
             let complement = Effect::ChangeZoneAll {
                 actor: crate::types::ability::LibraryInstructionActor::Controller,
@@ -19260,6 +19555,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 library_position: rest_library_position,
                 library_shuffle: Default::default(),
                 random_order: complement_random,
+                host_restriction: None,
             };
             let mut clause = parsed_clause(primary);
             clause.sub_ability = Some(Box::new(AbilityDefinition::new(
@@ -19272,6 +19568,63 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
         // Intercepted here (rather than in lower_zone_counter_ast which returns
         // a bare Effect) because the chain requires a sub_ability linkage that
         // only ParsedEffectClause can express.
+        // CR 303.4i + CR 608.2c: "put <Aura card> onto the battlefield attached
+        // to it" inside a per-member iteration (Liberated Livestock). The bare
+        // `Effect` lowering cannot carry the Attach sub — nest it here exactly
+        // as the `ReturnToBattlefield { attach_host: Some(_) }` arm does, so
+        // assembly forwards the moved object into the `Attach`.
+        ImperativeFamilyAst::Put(PutImperativeAst::ZoneChange {
+            origin,
+            destination,
+            target,
+            enters_under,
+            enter_tapped,
+            enter_transformed,
+            enters_attacking,
+            up_to,
+            choice_count,
+            enter_with_counters,
+            attach_host: Some(host),
+        }) => {
+            // CR 110.2a: fail closed before the attachment is installed; an
+            // executable Attach beneath an honest gap would attach a permanent
+            // that never entered the battlefield.
+            if let Some(p) = enters_under.unbound_possessor() {
+                return parsed_clause(Effect::unimplemented(
+                    "change_zone_enters_under_anaphor",
+                    p.printed_clause(),
+                ));
+            }
+            let multi_target = choice_count.as_deref().cloned();
+            let mut clause = parsed_clause(lower_put_ast(PutImperativeAst::ZoneChange {
+                origin,
+                destination,
+                target,
+                enters_under,
+                enter_tapped,
+                enter_transformed,
+                enters_attacking,
+                up_to,
+                choice_count,
+                enter_with_counters,
+                attach_host: None,
+            }));
+            clause.multi_target = multi_target;
+            // CR 701.3a: the moved object is SelfRef; the host is the iterated
+            // member captured on the IR.
+            clause.sub_ability = Some(Box::new(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Attach {
+                    attachment: TargetFilter::SelfRef,
+                    target: host,
+                    // The attachment is the moved object; only the host is chosen.
+                    selection: AttachSelection::AtResolution {
+                        count: AttachCardinality::One,
+                    },
+                },
+            )));
+            clause
+        }
         ImperativeFamilyAst::Put(PutImperativeAst::ZoneChange {
             origin,
             destination,
@@ -19283,6 +19636,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             up_to,
             choice_count: Some(choice_count),
             enter_with_counters,
+            attach_host: None,
         }) => {
             let effect = lower_put_ast(PutImperativeAst::ZoneChange {
                 origin,
@@ -19295,6 +19649,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 up_to,
                 choice_count: Some(choice_count.clone()),
                 enter_with_counters,
+                attach_host: None,
             });
             let mut clause = parsed_clause(effect);
             clause.multi_target = Some(*choice_count);
@@ -20855,6 +21210,7 @@ pub(super) fn lower_zone_counter_ast(ast: ZoneCounterImperativeAst) -> Effect {
                     library_position: None,
                     library_shuffle: Default::default(),
                     random_order: false,
+                    host_restriction: None,
                 }
             } else {
                 Effect::ChangeZone {
@@ -23612,6 +23968,59 @@ mod tests {
         );
     }
 
+    /// CR 608.2c + CR 702.5d: "that player" in a player-subject attack trigger
+    /// is the attacking player, so the Aura's host is `TriggeringPlayer` — not
+    /// the object-only `ParentTarget` it used to fall through to.
+    #[test]
+    fn archnemesis_attaches_to_the_attacking_player() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Enchant opponent\nWhenever you attack enchanted player, that player loses 2 life. You draw a card and gain 2 life.\nWhenever a player attacks you, you may attach this Aura to that player.",
+            "Archnemesis",
+            &[],
+            &["Enchantment".to_string()],
+            &["Aura".to_string()],
+        );
+        let drain = parsed.triggers[0]
+            .execute
+            .as_deref()
+            .expect("Archnemesis attack-enchanted-player execute");
+        assert!(
+            matches!(
+                &*drain.effect,
+                Effect::LoseLife {
+                    target: Some(TargetFilter::DefendingPlayer {
+                        reading: AttackRelationReading::AsDeclared
+                    }),
+                    ..
+                }
+            ),
+            "first trigger unchanged, got {:?}",
+            drain.effect
+        );
+
+        let attach_trigger = &parsed.triggers[1];
+        assert!(
+            attach_trigger.optional,
+            "\"you may\" makes the attach optional"
+        );
+        let attach = attach_trigger
+            .execute
+            .as_deref()
+            .expect("Archnemesis attacks-you execute");
+        assert!(
+            matches!(
+                &*attach.effect,
+                Effect::Attach {
+                    attachment: TargetFilter::SelfRef,
+                    target: TargetFilter::TriggeringPlayer,
+                    ..
+                }
+            ),
+            "got {:?}",
+            attach.effect
+        );
+    }
+
     #[test]
     fn armory_automaton_bare_it_host_stays_self_without_a_producer() {
         let parsed = crate::parser::oracle::parse_oracle_text(
@@ -25070,6 +25479,109 @@ mod tests {
         );
     }
 
+    /// Thrilling Encore ("in all graveyards") and Supper for Spiders ("in your
+    /// opponents' graveyards") without their printed "that were put there from the
+    /// battlefield this turn", so that the test covers the population alone.
+    #[test]
+    fn destination_first_mass_put_uses_the_graveyard_population() {
+        use crate::types::ability::AbilityKind;
+
+        for (scope, opponent_owned) in [
+            ("in all graveyards", false),
+            ("in your opponents’ graveyards", true),
+        ] {
+            let text =
+                format!("Put onto the battlefield under your control all creature cards {scope}.");
+            let ability = super::super::parse_effect_chain(&text, AbilityKind::Spell);
+            let Effect::ChangeZoneAll {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Battlefield,
+                target: TargetFilter::Typed(target),
+                enters_under: Some(ControllerRef::You),
+                ..
+            } = ability.effect.as_ref()
+            else {
+                panic!("unexpected mass put: {ability:?}");
+            };
+            assert_eq!(target.type_filters, [TypeFilter::Creature]);
+            assert_eq!(
+                target.properties.contains(&FilterProp::Owned {
+                    controller: ControllerRef::Opponent,
+                }),
+                opponent_owned
+            );
+        }
+    }
+
+    #[test]
+    fn destination_first_mass_put_requires_an_explicit_provenance_time() {
+        use crate::types::ability::AbilityKind;
+
+        let clause = "Put onto the battlefield under your control all creature cards in all graveyards that were put there from the battlefield";
+        let rejected = super::super::parse_effect_chain(&format!("{clause}."), AbilityKind::Spell);
+        assert!(
+            matches!(rejected.effect.as_ref(), Effect::Unimplemented { .. }),
+            "{rejected:?}"
+        );
+        let accepted =
+            super::super::parse_effect_chain(&format!("{clause} this turn."), AbilityKind::Spell);
+        assert!(
+            matches!(accepted.effect.as_ref(), Effect::ChangeZoneAll { target: TargetFilter::Typed(target), .. }
+            if target.properties.contains(&FilterProp::ZoneChangedThisTurn {
+                from: Some(Zone::Battlefield),
+                to: Some(Zone::Graveyard),
+            })),
+            "{accepted:?}"
+        );
+    }
+
+    #[test]
+    fn graveyard_provenance_keeps_this_turn_inside_the_filter() {
+        use crate::types::ability::AbilityKind;
+
+        for (text, from, opponent_owned) in [
+            (
+                "Put onto the battlefield under your control all creature cards in your opponents' graveyards that were put there from the battlefield this turn.",
+                Some(Zone::Battlefield),
+                true,
+            ),
+            (
+                "Put onto the battlefield under your control all creature cards in all graveyards that were put there from the battlefield this turn.",
+                Some(Zone::Battlefield),
+                false,
+            ),
+            (
+                "Put onto the battlefield under your control all creature cards in all graveyards that were put there from anywhere this turn.",
+                None,
+                false,
+            ),
+            (
+                "Return to the battlefield all permanent cards in your graveyard that were put there from the battlefield this turn.",
+                Some(Zone::Battlefield),
+                false,
+            ),
+        ] {
+            let ability = super::super::parse_effect_chain(text, AbilityKind::Spell);
+            let Effect::ChangeZoneAll { target: TargetFilter::Typed(target), .. } =
+                ability.effect.as_ref()
+            else {
+                panic!("unexpected move: {ability:?}");
+            };
+            assert_eq!(
+                target.properties.contains(&FilterProp::Owned {
+                    controller: ControllerRef::Opponent,
+                }),
+                opponent_owned,
+                "{text}"
+            );
+            assert_eq!(ability.duration, None, "{text}");
+            assert!(target.properties.contains(&FilterProp::ZoneChangedThisTurn {
+                from,
+                to: Some(Zone::Graveyard),
+            }), "{text}: {target:?}");
+        }
+    }
+
     #[test]
     fn parse_mass_return_to_battlefield_after_leading_destination() {
         let text = "Return to the battlefield all artifact and creature cards in your graveyard that were put there from the battlefield this turn";
@@ -25092,6 +25604,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: _,
                 random_order: false,
+                host_restriction: None,
             } => {
                 assert_eq!(origin, None);
                 assert_eq!(destination, Zone::Battlefield);
@@ -36206,5 +36719,60 @@ mod loyalty_symbol_effect_tests {
             !is_object_host_filter(&opponent_scope),
             "a controller-only Typed is a player read"
         );
+    }
+}
+
+#[cfg(test)]
+mod put_attach_host_lowering_tests {
+    use super::*;
+    use crate::types::ability::{AttachCardinality, AttachSelection};
+
+    fn counted_put(attach_host: Option<TargetFilter>) -> ImperativeFamilyAst {
+        ImperativeFamilyAst::Put(PutImperativeAst::ZoneChange {
+            origin: None,
+            destination: Zone::Battlefield,
+            target: TargetFilter::Typed(TypedFilter::default()),
+            enters_under: EntersUnderSpec::Default,
+            enter_tapped: false,
+            enter_transformed: false,
+            enters_attacking: false,
+            up_to: true,
+            choice_count: Some(Box::new(MultiTargetSpec::fixed(0, 2))),
+            enter_with_counters: Vec::new(),
+            attach_host,
+        })
+    }
+
+    /// CR 303.4i + CR 608.2c: a counted put with the member host keeps
+    /// its resolution-choice cardinality AND gains the `Attach` sub. The host
+    /// arm intercepts every `attach_host: Some(_)` whatever its
+    /// `choice_count`, so dropping `multi_target` would lower a counted put as
+    /// a single pick. Synthetic: no printed card has a counted put onto an
+    /// iteration member; the nearest printed card is Stormkeld Curator ("you
+    /// may put any number of Aura cards from your graveyard and/or hand onto
+    /// the battlefield attached to it"), a counted put with a self host.
+    #[test]
+    fn counted_put_with_member_host_keeps_multi_target_and_attach() {
+        let hosted = lower_imperative_family_clause(counted_put(Some(TargetFilter::ParentTarget)));
+        assert_eq!(hosted.multi_target, Some(MultiTargetSpec::fixed(0, 2)));
+        let attach = hosted.sub_ability.as_deref().expect("the Attach sub");
+        assert_eq!(
+            *attach.effect,
+            Effect::Attach {
+                attachment: TargetFilter::SelfRef,
+                target: TargetFilter::ParentTarget,
+                selection: AttachSelection::AtResolution {
+                    count: AttachCardinality::One,
+                },
+            }
+        );
+        assert!(matches!(hosted.effect, Effect::ChangeZone { .. }));
+
+        // Reach guard: the same AST without a host takes the counted arm,
+        // keeping `multi_target` with no sub.
+        let bare = lower_imperative_family_clause(counted_put(None));
+        assert_eq!(bare.multi_target, Some(MultiTargetSpec::fixed(0, 2)));
+        assert!(bare.sub_ability.is_none());
+        assert!(matches!(bare.effect, Effect::ChangeZone { .. }));
     }
 }

@@ -282,6 +282,154 @@ const END_BLAZE_EPIPHANY_WATCH: &str = concat!(
     "card exiled this way. Until the end of your next turn, you may play that card.",
 );
 
+#[test]
+fn pure_intentions_does_not_capture_a_set_for_a_future_discard() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    stock_libraries(&mut scenario);
+    let spell = scenario.add_spell_to_hand_from_oracle(P0, "Pure Intentions", true, concat!(
+        "Whenever a spell or ability an opponent controls causes you to discard cards this turn, return those cards from your graveyard to your hand.\n",
+        "When a spell or ability an opponent controls causes you to discard this card, return this card from your graveyard to your hand at the beginning of the next end step."
+    )).id();
+    let mut runner = scenario.build();
+    runner.cast(spell).commit();
+    let announced = runner.state().stack.last().unwrap().ability().unwrap();
+    let Effect::CreateDelayedTrigger {
+        condition: DelayedTriggerCondition::WheneverEvent { trigger, .. },
+        effect,
+        uses_tracked_set,
+    } = &announced.effect
+    else {
+        panic!("expected the future discard watcher")
+    };
+    assert!(matches!(trigger.mode, TriggerMode::Unknown(_)));
+    assert!(matches!(effect.effect.as_ref(), Effect::ChangeZone {
+        origin: Some(Zone::Graveyard), destination: Zone::Hand, target: TargetFilter::And { filters }, ..
+    } if filters.iter().any(|filter| matches!(filter, TargetFilter::TrackedSet { id } if id.0 == 0))));
+    assert!(!uses_tracked_set);
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    assert_eq!(runner.state().delayed_triggers.len(), 1);
+}
+
+#[test]
+fn waltz_of_rage_plays_the_card_exiled_by_each_firing() {
+    use engine::types::ability::{CastingPermission, Duration, PlayerScope};
+    use engine::types::identifiers::TrackedSetId;
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    stock_libraries(&mut scenario);
+    scenario.with_mana_pool(P0, mana_of(ManaType::Red, 16));
+    let dancer = scenario.add_creature(P0, "Dancer", 1, 5).id();
+    let first = scenario.add_creature(P0, "First creature", 2, 5).id();
+    let second = scenario.add_creature(P0, "Second creature", 2, 5).id();
+    let opponent = scenario.add_creature(P1, "Opponent's creature", 2, 5).id();
+    let second_land = scenario.add_land_to_library_top(P0, "Second land").id();
+    let first_land = scenario.add_land_to_library_top(P0, "First land").id();
+    let unrelated = scenario
+        .add_land_to_exile(P0, "Previously exiled land")
+        .id();
+    let spell = scenario.add_spell_to_hand_from_oracle(P0, "Waltz of Rage", false,
+        "Target creature you control deals damage equal to its power to each other creature. Until end of turn, whenever a creature you control dies, exile the top card of your library. You may play it until the end of your next turn.").id();
+    let removals = [first, opponent, second].map(|victim| {
+        (
+            victim,
+            scenario
+                .add_spell_to_hand_from_oracle(P0, "Murder", true, DESTROY_TARGET_CREATURE)
+                .id(),
+        )
+    });
+    let mut runner = scenario.build();
+    runner.cast(spell).target_object(dancer).commit();
+    let announced = runner.state().stack.last().unwrap().ability().unwrap();
+    let installation =
+        std::iter::successors(Some(announced), |ability| ability.sub_ability.as_deref())
+            .find(|ability| matches!(ability.effect, Effect::CreateDelayedTrigger { .. }))
+            .expect("the damage spell installs its repeated death trigger");
+    assert!(matches!(
+        installation.effect,
+        Effect::CreateDelayedTrigger {
+            uses_tracked_set: false,
+            ..
+        }
+    ));
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    let [watcher] = runner.state().delayed_triggers.as_slice() else {
+        panic!("expected the death watcher")
+    };
+    assert!(matches!(watcher.ability.effect, Effect::ExileTop { .. }));
+    assert!(matches!(
+        watcher
+            .ability
+            .sub_ability
+            .as_deref()
+            .map(|sub| &sub.effect),
+        Some(Effect::GrantCastingPermission {
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            },
+            ..
+        })
+    ));
+    for (victim, removal) in removals {
+        runner.cast(removal).target_object(victim).commit();
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to removal");
+        runner
+            .act(GameAction::PassPriority)
+            .expect("resolve removal");
+        assert_eq!(runner.state().objects[&victim].zone, Zone::Graveyard);
+        if victim == opponent {
+            assert!(runner.state().stack.is_empty());
+            assert_eq!(runner.state().objects[&second_land].zone, Zone::Library);
+            continue;
+        }
+        assert_eq!(runner.state().stack.len(), 1, "one friendly death trigger");
+        let trigger = &runner.state().stack[0];
+        assert_eq!(trigger.source_id, spell);
+        let firing = trigger.id;
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to watcher");
+        let fired = runner
+            .act(GameAction::PassPriority)
+            .expect("resolve watcher");
+        assert_eq!(fired.events.iter().filter(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == firing)).count(), 1);
+        let land = if victim == first {
+            first_land
+        } else {
+            second_land
+        };
+        assert_eq!(runner.state().objects[&land].zone, Zone::Exile);
+        assert!(matches!(
+            runner.state().objects[&land].casting_permissions.as_slice(),
+            [CastingPermission::PlayFromExile {
+                granted_to: P0,
+                duration: Duration::UntilEndOfNextTurnOf {
+                    player: PlayerScope::Controller
+                },
+                ..
+            }]
+        ));
+        assert_eq!(runner.state().objects[&unrelated].zone, Zone::Exile);
+        assert!(runner.state().objects[&unrelated]
+            .casting_permissions
+            .is_empty());
+        assert!(runner.state().stack.is_empty());
+    }
+    runner
+        .act(GameAction::PlayLand {
+            object_id: first_land,
+            card_id: runner.state().objects[&first_land].card_id,
+        })
+        .expect("play the first firing's land after the second firing");
+    assert_eq!(runner.state().objects[&first_land].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&second_land].zone, Zone::Exile);
+}
+
 fn exercise_watchers_with_existing_payload_gaps(live_card: Option<&str>) {
     use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::ability::CastingPermission;
@@ -452,7 +600,7 @@ fn exercise_watchers_with_existing_payload_gaps(live_card: Option<&str>) {
                     .iter()
                     .filter(|event| {
                         matches!(
-                            event, GameEvent::StackResolved { object_id } if *object_id == firing
+                            event, GameEvent::StackResolved { object_id, .. } if *object_id == firing
                         )
                     })
                     .count();
@@ -591,7 +739,7 @@ fn resolve_single_death_watcher(runner: &mut engine::game::scenario::GameRunner,
             .events
             .iter()
             .filter(|event| matches!(
-                event, GameEvent::StackResolved { object_id } if *object_id == firing
+                event, GameEvent::StackResolved { object_id, .. } if *object_id == firing
             ))
             .count(),
         1
@@ -2848,4 +2996,288 @@ fn gilraen_declined_return_ignores_departed_and_successor_incarnations() {
         assert_eq!(runner.state().objects[&creature].zone, expected_zone);
         assert_eq!(runner.state().objects[&unrelated].zone, Zone::Exile);
     }
+}
+
+const MATH_IS_FOR_BLOCKERS: &str = "Whenever a nontoken creature attacks, exile it. Return it to the battlefield under its owner's control tapped and attacking at the beginning of that player's next declare attackers step.\nWhenever chaos ensues, goad target creature.";
+
+/// CR 400.7j + CR 603.7c + CR 508.4: follow the exiled attacker to its owner's
+/// next declare attackers step. The plane's Oracle abilities are staged on a
+/// battlefield enchantment so ordinary attack declaration supplies the event.
+#[test]
+fn math_is_for_blockers_returns_only_the_exile_arrival_tapped_and_attacking() {
+    use engine::game::combat::AttackTarget;
+    use engine::types::identifiers::TrackedSetId;
+    #[derive(PartialEq)]
+    enum AttackerMove {
+        Exile,
+        Borrowed,
+        Reexile,
+        UnsummonInResponse,
+    }
+    use AttackerMove::*;
+    for movement in [Exile, Borrowed, Reexile, UnsummonInResponse] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        stock_libraries(&mut scenario);
+        let owner = if movement == Borrowed { P1 } else { P0 };
+        let defender = if owner == P1 { P0 } else { P1 };
+        let body = scenario
+            .add_creature(owner, "Attacker", 2, 3)
+            .controlled_by(P0)
+            .id();
+        scenario.add_creature(P1, "Opponent with a legal attacker", 1, 1);
+        let other = scenario.add_creature(P0, "Nonattacker", 2, 3).id();
+        let stale = scenario
+            .add_creature_to_exile(P0, "Earlier exile", 2, 3)
+            .id();
+        let plane = scenario
+            .add_enchantment_from_oracle(P0, "Math is for Blockers (Plane)", MATH_IS_FOR_BLOCKERS)
+            .id();
+        let pull = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Pull from Eternity",
+                true,
+                "Put target face-up exiled card into its owner's graveyard.",
+            )
+            .id();
+        let cremate = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Cremate",
+                true,
+                "Exile target card from a graveyard.\nDraw a card.",
+            )
+            .id();
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Unsummon",
+                true,
+                "Return target creature to its owner's hand.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        let earlier = TrackedSetId(state.next_tracked_set_id);
+        state.next_tracked_set_id += 1;
+        state.tracked_object_sets.insert(earlier, vec![stale]);
+        runner.advance_to_combat();
+        assert_eq!(runner.state().objects[&body].owner, owner);
+        assert_eq!(runner.state().objects[&body].controller, P0);
+        runner
+            .declare_attackers(&[(body, AttackTarget::Player(P1))])
+            .unwrap();
+        assert_eq!(runner.state().stack.last().unwrap().source_id, plane);
+        if movement == Exile {
+            let root = runner.state().stack.last().unwrap().ability().unwrap();
+            let installer = &root.sub_ability.as_ref().unwrap().effect;
+            let mut unrelated_exile = root.effect.clone();
+            *unrelated_exile.target_filter_mut().unwrap() = TargetFilter::SelfRef;
+            for prior in [&unrelated_exile, &Effect::NoOp] {
+                let mut candidate = installer.clone();
+                candidate.refresh_delayed_creation_demand_after(None, Some(prior));
+                assert!(matches!(
+                    candidate,
+                    Effect::CreateDelayedTrigger {
+                        uses_tracked_set: false,
+                        ..
+                    }
+                ));
+            }
+            let mut future_event = installer.clone();
+            let Effect::CreateDelayedTrigger { condition, .. } = &mut future_event else {
+                panic!("expected timed return")
+            };
+            *condition = DelayedTriggerCondition::WhenNextEvent {
+                trigger: Box::new(engine::types::ability::TriggerDefinition::new(
+                    TriggerMode::Attacks,
+                )),
+                or_trigger: None,
+                lifetime: Default::default(),
+            };
+            future_event.refresh_delayed_creation_demand_after(None, Some(&root.effect));
+            assert!(matches!(
+                future_event,
+                Effect::CreateDelayedTrigger {
+                    uses_tracked_set: false,
+                    ..
+                }
+            ));
+        }
+        let expected_zone = if movement == UnsummonInResponse {
+            let response = runner.cast(unsummon).target_object(body).resolve();
+            assert_eq!(response.zone_of(body), Zone::Hand);
+            runner.advance_until_stack_empty();
+            Zone::Hand
+        } else {
+            runner.resolve_top();
+            Zone::Exile
+        };
+        assert_eq!(runner.state().objects[&body].zone, expected_zone);
+        let arrival = runner.state().objects[&body].incarnation;
+        let [watcher] = runner.state().delayed_triggers.as_slice() else {
+            panic!("expected the attack to install one delayed return")
+        };
+        assert!(matches!(
+            watcher.condition,
+            DelayedTriggerCondition::AtNextPhaseForPlayer {
+                phase: Phase::DeclareAttackers,
+                player,
+                ..
+            } if player == owner
+        ));
+        if movement == UnsummonInResponse {
+            let id = watcher
+                .ability
+                .effect
+                .zone_move_tracked_set_id()
+                .expect("bound empty exile");
+            assert_ne!(id, earlier);
+            assert!(runner.state().tracked_object_sets[&id].is_empty());
+            assert_eq!(runner.state().tracked_object_sets[&earlier], [stale]);
+        }
+        if movement == Reexile {
+            assert_eq!(
+                runner
+                    .cast(pull)
+                    .target_object(body)
+                    .resolve()
+                    .zone_of(body),
+                Zone::Graveyard
+            );
+            assert_eq!(
+                runner
+                    .cast(cremate)
+                    .target_object(body)
+                    .resolve()
+                    .zone_of(body),
+                Zone::Exile
+            );
+            assert_ne!(runner.state().objects[&body].incarnation, arrival);
+        }
+        let mut saw_nonowner_step = false;
+        for _ in 0..180 {
+            let state = runner.state();
+            if state.active_player != owner && state.phase == Phase::DeclareAttackers {
+                saw_nonowner_step = true;
+                assert_eq!(state.objects[&body].zone, expected_zone);
+                assert_eq!(state.delayed_triggers.len(), 1);
+            }
+            if state.delayed_triggers.is_empty() && state.stack.is_empty() {
+                break;
+            }
+            match state.waiting_for {
+                WaitingFor::Priority { .. } => {
+                    runner.pass_holding_team().unwrap();
+                }
+                WaitingFor::DeclareAttackers { .. } => {
+                    runner.declare_attackers(&[]).unwrap();
+                }
+                WaitingFor::DeclareBlockers { .. } => {
+                    runner.declare_blockers(&[]).unwrap();
+                }
+                ref other => panic!("unexpected decision before the return: {other:?}"),
+            }
+        }
+        let state = runner.state();
+        assert!(saw_nonowner_step);
+        assert_eq!(state.active_player, owner);
+        assert_eq!(state.phase, Phase::DeclareAttackers);
+        assert!(state.delayed_triggers.is_empty() && state.stack.is_empty());
+        let attackers = &state.combat.as_ref().unwrap().attackers;
+        if matches!(movement, Reexile | UnsummonInResponse) {
+            assert_eq!(state.objects[&body].zone, expected_zone);
+            assert!(attackers.is_empty());
+        } else {
+            let returned = &state.objects[&body];
+            assert_eq!(returned.zone, Zone::Battlefield);
+            assert_eq!(returned.owner, owner);
+            assert_eq!(returned.controller, owner);
+            assert!(returned.tapped);
+            let [attacker] = attackers.as_slice() else {
+                panic!("expected one returned attacker")
+            };
+            assert_eq!(attacker.object_id, body);
+            assert_eq!(attacker.attack_target, AttackTarget::Player(defender));
+        }
+        assert_eq!(state.objects[&stale].zone, Zone::Exile);
+        assert_eq!(state.objects[&other].zone, Zone::Battlefield);
+        assert!(!state.objects[&other].tapped);
+    }
+}
+
+/// CR 400.7j + CR 609.3: even a live creation-event subject cannot stand in
+/// for the missing publication of the preceding exile.
+#[test]
+fn math_installer_without_a_publication_returns_neither_exiled_creature() {
+    use engine::types::ability::ResolvedAbility;
+    use engine::types::identifiers::TrackedSetId;
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    stock_libraries(&mut scenario);
+    let plane = scenario
+        .add_enchantment_from_oracle(P0, "Math is for Blockers (Plane)", MATH_IS_FOR_BLOCKERS)
+        .id();
+    let subject = scenario
+        .add_creature_to_exile(P0, "Event subject", 2, 2)
+        .id();
+    let foreign = scenario.add_creature_to_exile(P0, "Prior exile", 2, 2).id();
+    scenario.add_creature(P0, "Available attacker", 1, 1);
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    let old = TrackedSetId(state.next_tracked_set_id);
+    state.next_tracked_set_id += 1;
+    state.tracked_object_sets.insert(old, vec![foreign]);
+    assert_eq!(state.chain_tracked_set_id, None);
+    state.current_trigger_event = Some(GameEvent::AttackersDeclared {
+        attacker_ids: vec![subject],
+        defending_player: P1,
+        attacks: vec![],
+        declaration_records: vec![],
+    });
+    assert_eq!(
+        engine::game::targeting::resolve_event_context_target(
+            state,
+            &TargetFilter::TriggeringSource,
+            plane
+        ),
+        Some(TargetRef::Object(subject))
+    );
+    assert_eq!(state.objects[&subject].zone, Zone::Exile);
+    assert_eq!(state.objects[&foreign].zone, Zone::Exile);
+    let parsed = engine::parser::oracle::parse_oracle_text(
+        MATH_IS_FOR_BLOCKERS,
+        "Math is for Blockers (Plane)",
+        &[],
+        &["Plane".into()],
+        &[],
+    );
+    let installer = parsed.triggers[0]
+        .execute
+        .as_ref()
+        .unwrap()
+        .sub_ability
+        .as_ref()
+        .unwrap();
+    assert!(matches!(
+        *installer.effect,
+        Effect::CreateDelayedTrigger {
+            uses_tracked_set: true,
+            ..
+        }
+    ));
+    let ability = ResolvedAbility::new((*installer.effect).clone(), vec![], plane, P0);
+    engine::game::effects::delayed_trigger::resolve(state, &ability, &mut Vec::new()).unwrap();
+    assert_eq!(state.delayed_triggers.len(), 1);
+    state.current_trigger_event = None;
+    advance_until_delayed_triggers_resolve(&mut runner);
+    let state = runner.state();
+    assert_eq!(state.active_player, P0);
+    assert_eq!(state.phase, Phase::DeclareAttackers);
+    assert!(state.stack.is_empty() && state.delayed_triggers.is_empty());
+    assert_eq!(state.objects[&subject].zone, Zone::Exile);
+    assert_eq!(state.objects[&foreign].zone, Zone::Exile);
+    assert!(state.combat.as_ref().unwrap().attackers.is_empty());
 }

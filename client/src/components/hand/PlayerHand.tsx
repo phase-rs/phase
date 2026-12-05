@@ -1,4 +1,5 @@
 import { memo, useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { AbilityChoiceRing, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { AnimatePresence, motion, useMotionValue, useSpring, useTransform, useReducedMotion } from "framer-motion";
 import type { MotionValue, PanInfo } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -937,6 +938,14 @@ const HandCard = memo(function HandCard({
   // current after a reorder. A gentle spring keeps cards from oscillating;
   // prefers-reduced-motion binds the raw target so the gap snaps open/closed.
   const shouldReduceMotion = useReducedMotion();
+  const foilDragX = useMotionValue(0);
+  const foilDragY = useMotionValue(0);
+  useEffect(() => {
+    if (!isDragging || shouldReduceMotion) {
+      foilDragX.set(0);
+      foilDragY.set(0);
+    }
+  }, [isDragging, shouldReduceMotion, foilDragX, foilDragY]);
   const displaceTarget = useTransform(
     [insertionSlotMV, draggingIndexMV, gapPxMV],
     ([slot, draggingIndex, gapPx]: number[]) =>
@@ -979,10 +988,11 @@ const HandCard = memo(function HandCard({
     setPreviewSticky(true);
   });
 
-  const glowClass = hasPriority
-    ? isPlayable
-      ? "shadow-[0_0_16px_4px_rgba(34,211,238,0.6)] ring-2 ring-cyan-400"
-      : ""
+  // The open chooser's ring replaces the playable glow and selection ring: all
+  // three are cyan, and the ring is the one that says "this card is asking".
+  const choosing = useAbilityChoiceRing(objectId);
+  const glowClass = !choosing && hasPriority && isPlayable
+    ? "shadow-[0_0_16px_4px_rgba(34,211,238,0.6)] ring-2 ring-cyan-400"
     : "";
 
   // `rotation`, `arcOffset` and `marginLeft` come from the parent's whole-row
@@ -1020,8 +1030,16 @@ const HandCard = memo(function HandCard({
         inspectObject(null);
         onDragStartProp(objectId);
       }}
-      onDrag={(_event, info) => onDrag(objectId, info)}
+      onDrag={(_event, info) => {
+        if (!shouldReduceMotion && ownerPrinting) {
+          foilDragX.set(Math.max(-5, Math.min(5, info.offset.x / 24)));
+          foilDragY.set(Math.max(-5, Math.min(5, info.offset.y / 24)));
+        }
+        onDrag(objectId, info);
+      }}
       onDragEnd={(event, info) => {
+        foilDragX.set(0);
+        foilDragY.set(0);
         setDragging(false);
         onDragStop();
         const didPlay = onDragEnd(objectId, event, info);
@@ -1058,15 +1076,19 @@ const HandCard = memo(function HandCard({
       {...longPressHandlers}
     >
       <motion.div
-        className={`relative rounded-lg ${glowClass} ${isSelected ? "ring-2 ring-cyan-400" : ""}`}
+        className={`relative rounded-lg ${glowClass} ${isSelected && !choosing ? "ring-2 ring-cyan-400" : ""}`}
         style={{ x: displaceX }}
       >
+        <AbilityChoiceRing objectId={objectId} />
         <CardImage
           cardName={cardName}
           size="normal"
           oracleId={oracleId}
           faceName={faceName}
           ownerPrinting={ownerPrinting}
+          foilObjectId={objectId}
+          foilHidden={flightHidden || isMobileDragged}
+          foilTilt={isDragging && !shouldReduceMotion ? { x: foilDragX, y: foilDragY } : undefined}
           unimplementedMechanics={unimplementedMechanics}
           className="!w-[var(--hand-card-w)] !h-[var(--hand-card-h)]"
         />
@@ -1168,6 +1190,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     setPreviewSticky(true);
   });
   const flightHidden = useFlightVeil(objectId);
+  const choosing = useAbilityChoiceRing(objectId);
 
   const effectiveCost = useGameStore((s) => s.spellCosts[String(objectId)]);
   const { displayCost, isReduced } = spellCostDisplay(effectiveCost, manaCost);
@@ -1238,6 +1261,8 @@ const ZoneFanCard = memo(function ZoneFanCard({
         <CardImage
           cardName={cardName}
           ownerPrinting={ownerPrinting}
+          foilObjectId={objectId}
+          foilHidden={flightHidden}
           ownerPrintedRef={ownerPrintedRef}
           size="normal"
           unimplementedMechanics={unimplementedMechanics}
@@ -1247,7 +1272,8 @@ const ZoneFanCard = memo(function ZoneFanCard({
         <div className={`pointer-events-none absolute inset-0 transition-colors ${theme.overlayCard}`} />
       </div>
       {/* Per-zone castable glow ring (sibling of the clipped image so it isn't cropped). */}
-      <div className={`pointer-events-none absolute inset-0 rounded-lg ${theme.ring}`} />
+      <div className={`pointer-events-none absolute inset-0 rounded-lg ${choosing ? "" : theme.ring}`} />
+      <AbilityChoiceRing objectId={objectId} />
       {/* @container overlay sized to the card so the pips scale in cqi with
           --hand-card-w (see the hand-card render above). */}
       <div className="pointer-events-none absolute inset-0 @container">

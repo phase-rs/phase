@@ -106,13 +106,13 @@ use crate::types::ability::FilterProp;
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AttachCardinality, AttachSelection, AttachmentReferent,
     AttackSubject, AttackedYouScope, CardTypeSetSource, CombatRelationSubject,
-    ContinuousModification, ControllerRef, CountScope, Duration, Effect, EffectScope, GuessSubject,
-    KeeperConstraint, LibraryInstructionActor, ModalChoice, MultiTargetSpec, NameStickerSet,
-    ObjectProperty, ObjectScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr, QuantityRef,
-    ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementDefinition, ResolvedAbility,
-    StaticCondition, StaticDefinition, TargetFilter, TokenAttackDestination, TriggerCondition,
-    TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter, ZoneChoiceCandidateSource,
-    ZoneRef,
+    ContinuousModification, ControllerRef, CountScope, DamageSource, Duration, Effect, EffectScope,
+    GuessSubject, KeeperConstraint, LibraryInstructionActor, ModalChoice, MultiTargetSpec,
+    NameStickerSet, ObjectProperty, ObjectScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr,
+    QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementDefinition,
+    ResolvedAbility, StaticCondition, StaticDefinition, TargetFilter, TokenAttackDestination,
+    TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter,
+    ZoneChoiceCandidateSource, ZoneRef,
 };
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::zones::Zone;
@@ -765,6 +765,16 @@ pub(crate) struct RwProfile {
     /// members' per-player fixed points compose symmetrically, Canopy Gargantuan
     /// RwProfile doc), unioned back into `reads_player` when ungated (byte-identical).
     reads_player_fused: KindSet,
+    /// CR 603.3b + CR 704.5a + CR 120.3f: the ability deals player-directed
+    /// damage attributed to a per-event object (`DamageSource::TriggeringSource`
+    /// or `DamageSource::EventTarget`). Across distinct firing events
+    /// (`!s.same_event`), different dealers can carry different source
+    /// characteristics (lifelink, infect, color, damage replacements), so
+    /// ordering decides whether an opponent drops to 0 before or after a
+    /// lifelink/infect/replacement dealer resolves. Narrower than
+    /// `reads_event_live && player_life`, so event-reading life-gain effects
+    /// like Fruit of the First Tree or Bounty Board stay order-invariant.
+    writes_event_sourced_player_damage: bool,
 }
 
 impl RwProfile {
@@ -797,6 +807,7 @@ impl RwProfile {
             reads_membership_ctrl: PlayerSpan::None,
             writes_membership_external_ctrl: PlayerSpan::None,
             reads_player_fused: KindSet::EMPTY,
+            writes_event_sourced_player_damage: false,
         }
     }
 
@@ -863,6 +874,7 @@ impl RwProfile {
             .writes_membership_external_ctrl
             .merge(o.writes_membership_external_ctrl);
         self.reads_player_fused = self.reads_player_fused.union(o.reads_player_fused);
+        self.writes_event_sourced_player_damage |= o.writes_event_sourced_player_damage;
     }
 
     /// CR 405: whether the resolution reads the stack's shape, or anything it cannot classify.
@@ -944,6 +956,7 @@ impl RwProfile {
         self.writes_pool = false;
         self.writes_player_span = PlayerSpan::None;
         self.writes_membership_external_ctrl = PlayerSpan::None;
+        self.writes_event_sourced_player_damage = false;
     }
 }
 
@@ -1272,6 +1285,19 @@ pub(crate) fn profiles_conflict(p: &RwProfile, s: &GroupStructure) -> bool {
         && !freeze_valid
         && (p.reads_frozen.any() || p.reads_src.any() || p.reads_event_live)
     {
+        return true;
+    }
+
+    // CR 603.3b + CR 704.5a + CR 120.3f: distinct firing events whose resolution
+    // deals player-directed damage attributed to an event-bound damage source
+    // (`DamageSource::TriggeringSource | EventTarget`, e.g. Ingris Stingerquill
+    // with Healer's Hawk + Grizzly Bears) do not commute — ordering decides
+    // whether an opponent drops to 0 before or after a lifelink/infect/replacement
+    // dealer resolves. Narrowed specifically to event-sourced player damage so
+    // event-reading life-gain triggers (Fruit of the First Tree, Bounty Board),
+    // same-event triggers (`s.same_event`), self-sourced `DamageEachPlayer`, and
+    // non-player damage effects remain unaffected.
+    if !s.same_event && p.writes_event_sourced_player_damage {
         return true;
     }
 
@@ -2704,6 +2730,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -3052,6 +3079,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
@@ -3446,8 +3474,20 @@ fn legacy_effect(x: &Effect) -> bool {
                 || otf(object_source)
                 || ocr(enters_under)
         }
-        Effect::SetLifeTotal { target, amount } | Effect::DealDamage { amount, target, .. } => {
+        Effect::SetLifeTotal { target, amount } => {
             legacy_quantity_expr(amount) || legacy_target_filter(target)
+        }
+        Effect::DealDamage {
+            amount,
+            target,
+            damage_source,
+            ..
+        } => {
+            matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) || legacy_quantity_expr(amount)
+                || legacy_target_filter(target)
         }
         // The second contestant is the only filter the contest reads.
         Effect::PhysicalContest {
@@ -3619,16 +3659,26 @@ fn legacy_effect(x: &Effect) -> bool {
             amount,
             target,
             player_filter,
-            ..
+            damage_source,
         } => {
-            legacy_quantity_expr(amount)
+            matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) || legacy_quantity_expr(amount)
                 || legacy_target_filter(target)
                 || player_filter.as_ref().is_some_and(legacy_player_filter)
         }
         Effect::DamageEachPlayer {
             amount,
             player_filter,
-        } => legacy_quantity_expr(amount) || legacy_player_filter(player_filter),
+            damage_source,
+        } => {
+            matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) || legacy_quantity_expr(amount)
+                || legacy_player_filter(player_filter)
+        }
         Effect::Discard {
             count,
             target,
@@ -3898,6 +3948,7 @@ fn legacy_effect(x: &Effect) -> bool {
             enters_under,
             enter_with_counters,
             conditional_enter_with_counters,
+            host_restriction,
             ..
         } => {
             legacy_library_instruction_actor(actor)
@@ -3909,6 +3960,7 @@ fn legacy_effect(x: &Effect) -> bool {
                 || conditional_enter_with_counters
                     .iter()
                     .any(|(filter, _, q)| legacy_target_filter(filter) || legacy_quantity_expr(q))
+                || otf(host_restriction)
         }
         Effect::MoveCounters {
             source,
@@ -4522,6 +4574,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -4768,6 +4821,7 @@ fn walk_ability(
         targets: _,
         declares_chosen_group: _, // target identity, no additional state read/write
         reads_chosen_group: _,    // selected objects are already in `targets`
+        linked_exile_role: _,     // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect accounts for publication
         reads_return_result,      // instruction-local result is member-bound
         source_id: _,
@@ -4794,6 +4848,7 @@ fn walk_ability(
         context: _,
         optional_targeting: _,
         optional: _,
+        accepted_counter_placement: _,
         optional_player,
         optional_for: _,
         target_choice_timing: _,
@@ -4957,6 +5012,7 @@ fn walk_definition(
         target_prompt: _,
         declares_chosen_group: _,  // definition-local target identity
         reads_chosen_group: _,     // effect and target metadata are walked above
+        linked_exile_role: _,      // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect accounts for publication
         reads_return_result,       // instruction-local result is member-bound
         activation_restrictions: _,
@@ -5238,7 +5294,7 @@ fn rw_effect(
         Effect::DealDamage {
             amount,
             target,
-            damage_source: _,
+            damage_source,
             excess,
         } => {
             let mut p = damage_writes(target);
@@ -5249,13 +5305,25 @@ fn rw_effect(
             if excess.is_some() {
                 p.merge(life_writes());
             }
+            // CR 608.2h + CR 603.3b: an event-bound damage source reads the
+            // event object's live characteristics (lifelink, infect, color,
+            // damage replacements) at resolution.
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                p.reads_event_live = true;
+                if p.writes_external.player_life {
+                    p.writes_event_sourced_player_damage = true;
+                }
+            }
             (p, None)
         }
         Effect::DamageAll {
             amount,
             target,
             player_filter,
-            damage_source: _,
+            damage_source,
         } => {
             let mut p = RwProfile::empty();
             p.writes_external.set(StateKind::SetMembership);
@@ -5268,8 +5336,18 @@ fn rw_effect(
             // (Cathedral Membrane's "each creature it blocked this combat") is
             // per member.
             flag_source_combat_pairing(&mut p, target);
+            let event_bound_dealer = matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            );
+            if event_bound_dealer {
+                p.reads_event_live = true;
+            }
             if player_filter.is_some() {
                 p.merge(life_writes());
+                if event_bound_dealer {
+                    p.writes_event_sourced_player_damage = true;
+                }
             }
             p.merge(rw_quantity_expr(amount));
             (p, None)
@@ -5277,8 +5355,16 @@ fn rw_effect(
         Effect::DamageEachPlayer {
             amount,
             player_filter: _,
+            damage_source,
         } => {
             let mut p = life_writes();
+            if matches!(
+                damage_source,
+                Some(DamageSource::TriggeringSource | DamageSource::EventTarget)
+            ) {
+                p.reads_event_live = true;
+                p.writes_event_sourced_player_damage = true;
+            }
             p.merge(rw_quantity_expr(amount));
             (p, None)
         }
@@ -5817,6 +5903,7 @@ fn rw_effect(
             library_position: _,
             library_shuffle: _,
             random_order: _,
+            host_restriction,
         } => {
             let (mut p, sc) = mem(target, *origin, *destination);
             for (_ct, q) in enter_with_counters {
@@ -5825,6 +5912,10 @@ fn rw_effect(
             for (filter, _ct, q) in conditional_enter_with_counters {
                 p.merge(rw_target_filter(filter));
                 p.merge(rw_quantity_expr(q));
+            }
+            // CR 303.4f: the host restriction reads what its filter reads.
+            if let Some(filter) = host_restriction {
+                p.merge(rw_target_filter(filter));
             }
             p.merge(rw_library_instruction_actor(actor));
             (p, sc)
@@ -5918,6 +6009,8 @@ fn rw_effect(
             enter_tapped: _,
             enters_attacking: _,
             source: _,
+            enter_with_counters,
+            second_keep,
         } => {
             let mut p = ext_write(StateKind::SetMembership);
             p.writes_external.set(StateKind::HandLibrary);
@@ -5929,6 +6022,15 @@ fn rw_effect(
             }
             if let Some(split) = rest_split_top_count {
                 p.merge(rw_quantity_expr(split));
+            }
+            // Entry-counter counts resolve against game state like `count`.
+            for (_counter_type, qty) in enter_with_counters {
+                p.merge(rw_quantity_expr(qty));
+            }
+            if let Some(second) = second_keep {
+                for (_counter_type, qty) in &second.enter_with_counters {
+                    p.merge(rw_quantity_expr(qty));
+                }
             }
             (p, None)
         }
@@ -9316,6 +9418,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         [pick, mass]
     }
@@ -10351,6 +10454,7 @@ mod tests {
             legacy(&ra(Effect::DamageEachPlayer {
                 amount: qfix(1),
                 player_filter: PlayerFilter::TriggeringPlayer,
+                damage_source: None,
             })),
             "DamageEachPlayer player_filter TriggeringPlayer"
         );

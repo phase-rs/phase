@@ -300,6 +300,7 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.addInitScript(({ language, dock, dx, dy, logPanelLastChoice, scale }) => {
+    // Seed schema 41 so the board also exercises the 41 -> 42 preferences migration.
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 41, state: {
       language, stackDockSide: dock, logPanelLastChoice: logPanelLastChoice ?? "open", cardSize: "small", multiplayerBoardLayout: "focused",
       multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: 0,
@@ -315,35 +316,73 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
     observed.stackReviewMessages = [];
     observed.stackReviewCompletedMessages = [];
     observed.stackReviewPendingRequests = 0;
-    // Observe and forward real RPC, including restoreState (the undo path).
-    // Track replies so setup completes before the keyboard observation starts.
-    const workers = new WeakMap<Worker, Map<number, string>>();
-    const send = Worker.prototype.postMessage as (message: unknown, options?: Transferable[] | StructuredSerializeOptions) => void;
-    Worker.prototype.postMessage = function (message: unknown, options?: Transferable[] | StructuredSerializeOptions) {
-      const request = message as { id?: number; type?: string; action?: { type?: string } } | null;
-      if (request && typeof request.id === "number") {
-        let pending = workers.get(this);
-        if (!pending) {
-          pending = new Map();
-          workers.set(this, pending);
-          const requests = pending;
-          this.addEventListener("message", (event: MessageEvent) => {
-            const reply = event.data as { id?: number; type?: string } | null;
-            if (!reply || typeof reply.id !== "number" || !requests.has(reply.id)) return;
-            if (reply.type !== "result" && reply.type !== "error") return;
-            const action = requests.get(reply.id)!;
-            requests.delete(reply.id);
-            observed.stackReviewPendingRequests--;
-            if (reply.type === "result" && action) observed.stackReviewCompletedMessages.push(action);
-          });
-        }
-        const mutation = ["submitAction", "submitInteraction", "submitAiActionProposal", "restoreState"].includes(request.type ?? "");
-        const action = mutation ? request.action?.type ?? request.type! : "";
-        pending.set(request.id, action);
-        observed.stackReviewPendingRequests++;
-        if (mutation) observed.stackReviewMessages.push(action);
+    type ActionLabel = { type?: string };
+    type Request = {
+      id?: number;
+      type?: string;
+      action?: ActionLabel;
+      request?: { command?: { kind: string; action?: ActionLabel } };
+    };
+    type Position = { position?: string };
+    type Reply = {
+      id?: number;
+      type?: string;
+      data?: {
+        kind?: string;
+        outcome?: { status?: string };
+        after?: Position | null;
+        pair?: { kind?: string; snapshot?: { localPosition?: Position } };
+      };
+    };
+    const directMutations = new Set([
+      "submitAction", "submitInteraction", "submitAiActionProposal", "driveContest",
+      "restoreState", "undoToCheckpoint", "resumeLocalGame",
+    ]);
+    // Each Worker has its own request IDs. Reads and captures also drain through this map.
+    const workers = new WeakMap<Worker, Map<number, string | null>>();
+    type PostArguments = [message: unknown, options?: Transferable[] | StructuredSerializeOptions];
+    const send = Worker.prototype.postMessage as (...args: PostArguments) => void;
+    Worker.prototype.postMessage = function (this: Worker, ...args: PostArguments) {
+      // The reply is asynchronous. A synchronous post failure never enters the observer.
+      send.apply(this, args);
+      const request = args[0] as Request | null;
+      if (typeof request?.id !== "number") return;
+
+      let pending = workers.get(this);
+      if (!pending) {
+        const requests = new Map<number, string | null>();
+        pending = requests;
+        workers.set(this, requests);
+        this.addEventListener("message", (event: MessageEvent) => {
+          const reply = event.data as Reply | null;
+          if (typeof reply?.id !== "number" || (reply.type !== "result" && reply.type !== "error")) return;
+          const typedAction = requests.get(reply.id);
+          if (typedAction === undefined) return;
+          requests.delete(reply.id);
+          observed.stackReviewPendingRequests--;
+
+          const data = reply.data;
+          const afterPosition = data?.after?.position;
+          if (reply.type === "result" && typedAction && data?.kind === "completed"
+            && data.outcome?.status === "applied" && data.pair?.kind === "read"
+            && typeof afterPosition === "string" && data.pair.snapshot?.localPosition?.position === afterPosition) {
+            observed.stackReviewCompletedMessages.push(typedAction);
+          }
+        });
       }
-      send.call(this, message, options);
+
+      const command = request.type === "mutateLocal" ? request.request?.command : undefined;
+      const typedAction = command?.kind === "action" ? command.action?.type : undefined;
+      if (!pending.has(request.id)) {
+        pending.set(request.id, typedAction ?? null);
+        observed.stackReviewPendingRequests++;
+      }
+      // The no-send checks include all real mutation requests, even refused ones.
+      if (request.type === "mutateLocal") {
+        observed.stackReviewMessages.push(typedAction ?? `mutateLocal:${command?.kind ?? "unknown"}`);
+      } else if (request.type && directMutations.has(request.type)) {
+        observed.stackReviewMessages.push(request.action?.type ?? request.type);
+      }
     };
   }, { language, dock, dx, dy, logPanelLastChoice, scale });
   await page.goto("/");
@@ -494,7 +533,7 @@ for (const dock of ["left", "right"] as const) {
     expect(await page.evaluate(() => {
       const saved = JSON.parse(localStorage.getItem("phase-preferences")!);
       return { version: saved.version, dock: saved.state.stackDockSide, offset: saved.state.flexLayout.widgets.stackPanel };
-    })).toEqual({ version: 41, dock, offset: { dx, dy: 0 } });
+    })).toEqual({ version: 42, dock, offset: { dx, dy: 0 } });
     const measureExpanded = () => panel.evaluate((element, dockSide) => {
       const widget = element.closest<HTMLElement>('[data-flex-zone="stackPanel"]');
       const board = widget?.closest<HTMLElement>(".contain-paint");
@@ -628,10 +667,13 @@ for (const key of ["Enter", "Space"]) {
     expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
     // Positive reach guard: Space outside the panel really crosses the live
     // engine RPC boundary. A fallback/no-op observer cannot satisfy this.
+    // CR 117.4: the pass answers the engine's pass offer, so it is sent as the
+    // bound interaction mutation the engine issued (`mutateLocal:interaction`), not as a
+    // bare PassPriority.
     await page.mouse.click(2, 2);
     await expect(collapse).not.toBeFocused();
     await page.keyboard.press("Space");
-    await expect.poll(() => page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toContain("PassPriority");
+    await expect.poll(() => page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toContain("mutateLocal:interaction");
   });
 }
 

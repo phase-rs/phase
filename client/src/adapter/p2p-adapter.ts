@@ -12,6 +12,7 @@ import type {
   GameEvent,
   GameLogEntry,
   GameState,
+  HordeSeating,
   LegalActionsResult,
   MatchConfig,
   ObjectId,
@@ -40,6 +41,7 @@ import {
   isActionRejection,
   nextSnapshotSeq,
 } from "./types";
+import { boundedSleeveInput } from "./sleeve-input";
 import {
   createHostSessionOwner,
   getHostAdapter,
@@ -1420,6 +1422,13 @@ function seatStateToView(state: SeatState): SeatView {
   };
 }
 
+// Match the native lobby's recipient view: AI deck choices belong to the host.
+function guestSeatKind(kind: SeatKind): SeatKind {
+  return kind.type === "Ai"
+    ? { type: "Ai", data: { difficulty: kind.data.difficulty, deck: { type: "Random" } } }
+    : kind;
+}
+
 function occupiedSeatCount(state: SeatState): number {
   return state.seats.filter((seat) => seat.type !== "WaitingHuman").length;
 }
@@ -1488,21 +1497,6 @@ export function playerSlotsFromSeatView(view: SeatView): PlayerSlot[] {
             ? ""
             : `Player ${playerId + 1}`,
   }));
-}
-
-/**
- * Horde Magic: the lowest seat anchoring one contiguous run of AI seats
- * covering the whole Horde roster (`rosterSize` = 1 + co-Horde decks), or
- * -1 when the layout has no such run. The engine designates
- * `archenemy..archenemy+N` as the Horde, and those seats must ALL be AI —
- * the survivors are the humans — so the caller rejects a -1 layout rather
- * than reassigning a human seat. Same rule as server-core's `horde_anchor`
- * on the WS path.
- */
-export function hordeAnchorSeat(seats: SeatKind[], rosterSize: number): number {
-  return seats.findIndex((_, s) =>
-    Array.from({ length: rosterSize }, (_, o) => seats[s + o]?.type === "Ai").every(Boolean),
-  );
 }
 
 /**
@@ -1845,7 +1839,7 @@ export class P2PHostAdapter implements EngineAdapter {
   private resumedAutomation: RestoredGameStateResult | null = null;
 
   constructor(
-    private readonly hostDeckData: unknown,
+    private hostDeckData: unknown,
     private readonly hostPeer: TransportPeer,
     /**
      * Subscribe to inbound guest `DataConnection`s via `hostRoom()`'s
@@ -2450,8 +2444,9 @@ export class P2PHostAdapter implements EngineAdapter {
 
   private broadcastSeatSnapshot(): void {
     if (!this.ownsAuthority()) return;
+    const view = { ...this.pregameSeatView, seats: this.pregameSeatView.seats.map(guestSeatKind) };
     for (const session of this.guestSessions.values()) {
-      void this.send(session, { type: "seat_snapshot", view: this.pregameSeatView });
+      void this.send(session, { type: "seat_snapshot", view });
     }
     this.emit({ type: "playerSlotsUpdated", slots: this.getPlayerSlots() });
   }
@@ -2551,8 +2546,18 @@ export class P2PHostAdapter implements EngineAdapter {
       }
       await this.refreshPregameSeatView();
       this.saveSession();
+      const guestMutation: SeatMutation = mutation.type === "SetKind"
+        ? {
+            type: "SetKind",
+            data: {
+              ...mutation.data,
+              kind: guestSeatKind(mutation.data.kind),
+              expectedKind: mutation.data.expectedKind && guestSeatKind(mutation.data.expectedKind),
+            },
+          }
+        : mutation;
       for (const session of this.guestSessions.values()) {
-        void this.send(session, { type: "seat_mutate", mutation });
+        void this.send(session, { type: "seat_mutate", mutation: guestMutation });
       }
       this.broadcastSeatSnapshot();
       this.syncLobbyMetadata();
@@ -3040,19 +3045,25 @@ export class P2PHostAdapter implements EngineAdapter {
         deckData !== null && typeof deckData === "object" && "player" in deckData
           ? (deckData as { player: unknown }).player
           : undefined;
-      const guestDeck: DeckListPayload["player"] = isDeckListPlayerShape(
+      let guestDeck: DeckListPayload["player"] = isDeckListPlayerShape(
         guestDeckRaw,
       )
         ? guestDeckRaw
         : { main_deck: [], sideboard: [], commander: [], planar_deck: [], scheme_deck: [] };
 
-      // Resource bounds on the guest's printings sidecar, decided by the engine (one
-      // authority with every server ingress). Fail-closed: a refusal or a failed check
-      // kicks before the deck is stored, persisted, forwarded to the native bridge or
-      // started, so a native-side refusal can never fall back to an unchecked admission.
+      // The engine shares the printing bounds and sleeve decoder with server ingress.
+      // A refusal kicks before the deck is stored, persisted, or forwarded to native
+      // authority, so native attachment cannot fall back to an unchecked admission.
       let refusal: string | null = null;
       try {
-        await this.wasm.checkDeckPrintingsBounds(guestDeck.printings);
+        const printings = await this.wasm.admitDeckPrintings(guestDeck.printings);
+        guestDeck = { ...guestDeck, printings };
+        if (guestDeck.sleeve !== undefined) {
+          const { sleeve, ...deck } = guestDeck;
+          const bounded = boundedSleeveInput(sleeve);
+          const admitted = bounded && await this.wasm.decodeDeckSleeve(bounded);
+          guestDeck = admitted ? { ...deck, sleeve: admitted } : deck;
+        }
       } catch (err) {
         refusal = err instanceof Error ? err.message : String(err);
       }
@@ -3151,6 +3162,9 @@ export class P2PHostAdapter implements EngineAdapter {
         // page, doubling host footprint past iOS Safari's per-tab memory
         // ceiling and silently OOM-reloading the host tab.
         const result = await this.wasm.evaluateDeckFormatGate({
+          attraction_deck: deck.attraction_deck ?? [],
+          contraption_deck: deck.contraption_deck ?? [],
+          sticker_sheets: deck.sticker_sheets ?? [],
           main_deck: deck.main_deck,
           sideboard: deck.sideboard,
           commander: deck.commander ?? [],
@@ -3270,7 +3284,7 @@ export class P2PHostAdapter implements EngineAdapter {
             // cleared — at game load). It needs no user-provided deck, so use the
             // host deck as a well-formed placeholder that the engine discards.
             if (this.formatConfig?.format === "Horde") {
-              deck = hostDeck.player;
+              deck = { ...hostDeck.player, sleeve: undefined };
             } else {
               throw new AdapterError("P2P_ERROR", `AI seat ${seat} is missing a resolved deck`, false);
             }
@@ -3322,18 +3336,28 @@ export class P2PHostAdapter implements EngineAdapter {
       // AI seats covering the whole Horde roster, so the engine designates
       // those seats as the Horde: it loads the challenge-deck libraries
       // there, seats the humans as the survivor team, and gives the
-      // survivors the first turn. Same rule as server-core's
-      // `horde_anchor`/`start_game` gate on the WS path: a layout with no
-      // such run (e.g. Two Towers at [human, AI, human]) is rejected here
-      // rather than reassigning a human seat.
+      // survivors the first turn. The engine resolves the anchor
+      // (`FormatConfig::horde_anchor`, the same rule server-core's
+      // `start_game` gate runs on the WS path): a layout with no such run
+      // (e.g. Two Towers at [human, AI, human]) is rejected here rather than
+      // reassigning a human seat.
       let formatConfigForInit = this.formatConfig;
       if (formatConfigForInit?.format === "Horde") {
-        const rosterSize = 1 + (formatConfigForInit.horde_ruleset?.co_horde_decks?.length ?? 0);
-        const hordeSeat = hordeAnchorSeat(this.pregameSeatState.seats, rosterSize);
-        if (hordeSeat <= 0) {
+        const seating = (await this.wasm.query(
+          "hordeSeatingForFormat",
+          formatConfigForInit,
+          this.pregameSeatState.seats.map((seat) => seat.type === "Ai"),
+        )) as HordeSeating | null;
+        const rosterSize = seating?.roster_size ?? 1;
+        const hordeSeat = seating?.anchor ?? null;
+        if (hordeSeat === null || hordeSeat <= 0) {
+          // Actionable, mirroring the WS path's `HordeSeatsNotAi`: a
+          // full-human room cannot gain seats, so the message names both
+          // outs — convert seats or re-host. Pluralized per locale via
+          // `count` (a four-form family: Polish resolves `_few`/`_many`).
           throw new AdapterError(
             "P2P_ERROR",
-            `Cannot start Horde game: no run of ${rosterSize} contiguous AI seats for the Horde roster`,
+            i18n.t("multiplayer:p2pHordeNoAiRun", { count: rosterSize }),
             false,
           );
         }

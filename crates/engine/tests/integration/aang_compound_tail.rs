@@ -641,7 +641,7 @@ fn counter_tail_failure_is_visible_in_full_activated_oracle_and_never_executes_a
         }
         assert!(
             events.iter().any(|event| matches!(event,
-                GameEvent::StackResolved { object_id } if *object_id == entry_id
+                GameEvent::StackResolved { object_id, .. } if *object_id == entry_id
             )),
             "{clause}: {events:?}"
         );
@@ -988,6 +988,7 @@ fn source_pronoun_damage_executes_after_list_counters_for_each_grammar_axis() {
                         Effect::DamageEachPlayer {
                             amount: QuantityExpr::Fixed { value: 2 },
                             player_filter: PlayerFilter::Opponent,
+                            damage_source: None,
                         }
                     ),
                     "{oracle}: {chain:?}"

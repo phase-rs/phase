@@ -680,8 +680,8 @@ describe("multiplayerDraftStore Commander launch", () => {
     // late guard — see the comment there.
     await Promise.all([import("../../network/connection"), import("../../adapter/p2p-adapter")]);
     vi.clearAllMocks();
-    usePreferencesStore.setState({ artChain: [], artOverrides: {} });
-    artIo.face.mockImplementation(async (name: string) => ({ scryfall_oracle_id: name }));
+    usePreferencesStore.setState({ artChain: [], artOverrides: {}, defaultSleeve: null });
+    artIo.face.mockImplementation(async (name: string) => ({ name, round_trip_name: name, scryfall_oracle_id: name }));
     artIo.printings.mockResolvedValue(artCatalog);
     artIo.bounds.mockResolvedValue(undefined);
     capturedHostEventHandler = null;
@@ -3112,7 +3112,9 @@ describe("multiplayerDraftStore Commander launch", () => {
       const { chain, pin } = hostArtPreferences();
       const metadata = held<PrintingEntry[]>();
       artIo.printings.mockReturnValue(metadata.promise);
+      usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#171e2a" } });
       const launching = useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
+      usePreferencesStore.setState({ defaultSleeve: { pattern: "Slash", color: "#763137" } });
       usePreferencesStore.setState({ artChain: [{ type: "set", setCode: "ccc", label: "C" }], artOverrides: {} });
       await vi.waitFor(() => expect(artIo.printings).toHaveBeenCalled());
       chain.setCode = "bbb";
@@ -3125,6 +3127,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       // The constructor accepts unknown; this is the captured real store payload.
       const payload = vi.mocked(P2PHostAdapter).mock.calls[0][0] as { player: SubmissionDeck };
       expect(payload.player.printings, "Commander host owner rows").toEqual(expectedArt(0));
+      expect(payload.player.sleeve).toEqual({ type: "Pattern", pattern: "Panel", color: "#171e2a" });
       for (const seat of [2, 3, 4]) {
         expect(transport.applySeatMutation, `Commander engine seat ${seat} owner rows`).toHaveBeenCalledWith({
           type: "SetKind",
@@ -3153,7 +3156,9 @@ describe("multiplayerDraftStore Commander launch", () => {
       usePreferencesStore.setState({ artChain: [chain], artOverrides: {} });
       const metadata = held<PrintingEntry[]>();
       artIo.printings.mockReturnValue(metadata.promise);
+      usePreferencesStore.setState({ defaultSleeve: { pattern: "Slash", color: "#763137" } });
       const joining = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
+      usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#171e2a" } });
       usePreferencesStore.setState({ artChain: [{ type: "set", setCode: "aaa", label: "A" }], artOverrides: {} });
       await vi.waitFor(() => expect(artIo.printings).toHaveBeenCalled());
       chain.setCode = "aaa";
@@ -3162,6 +3167,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       // The constructor accepts unknown; this is the captured real store payload.
       const payload = vi.mocked(P2PGuestAdapter).mock.calls[0][0] as { player: SubmissionDeck };
       expect(payload.player.printings, "Commander guest owner C rows").toEqual(expectedArt(2, "ccc", "003"));
+      expect(payload.player.sleeve).toEqual({ type: "Pattern", pattern: "Slash", color: "#763137" });
       expect(Object.keys(payload)).toEqual(["player"]);
       expect(JSON.stringify(launch), "Commander guest launch remains name-only").toBe(raw);
       expect(JSON.stringify(useMultiplayerDraftStore.getState().commanderLaunch)).toBe(raw);

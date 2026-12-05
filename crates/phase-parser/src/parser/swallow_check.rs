@@ -10896,9 +10896,6 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
     /// direction that hides a regression, and it was measured at 21 faces before units
     /// were made to partition the source by line.
     ///
-    /// Drown in the Loch's dynamic quantity ("less than or equal to the number of cards
-    /// in its controller's graveyard") lives only on the bullets. It is reported as a
-    /// swallowed DynamicQty in the shipped card data; it must stay reported.
     /// A card the parser drops ENTIRELY must still be audited — the most dangerous
     /// false green there is.
     ///
@@ -11017,17 +11014,25 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         );
     }
 
-    #[test]
-    fn modal_bullet_lines_are_audited_not_orphaned() {
-        let parsed = parse_named(
+    // Synthetic detector control: no printed modal spell uses this typed
+    // graveyard cap. Drown in the Loch is the closest printed card. Adding
+    // "creature" leaves the count unsupported, so the test can verify that
+    // modal bullets still report a dropped quantity.
+    fn parse_modal_with_dropped_graveyard_count() -> crate::parser::oracle::ParsedAbilities {
+        parse_named(
             "Choose one \u{2014}\n\
              \u{2022} Counter target spell with mana value less than or equal to the number of \
-             cards in its controller's graveyard.\n\
+             creature cards in its controller's graveyard.\n\
              \u{2022} Destroy target creature with mana value less than or equal to the number of \
-             cards in its controller's graveyard.",
-            "Drown in the Loch",
+             creature cards in its controller's graveyard.",
+            "Test Modal",
             &["Instant"],
-        );
+        )
+    }
+
+    #[test]
+    fn modal_bullet_lines_are_audited_not_orphaned() {
+        let parsed = parse_modal_with_dropped_graveyard_count();
         assert!(
             has_swallowed_detector(&parsed, "DynamicQty"),
             "the modal bullets' dynamic quantity must still be audited: text no unit \
@@ -13478,17 +13483,8 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
     fn dynamic_qty_accepts_ward_pay_life_equal_to_power() {
         // Detector-liveness control, same run: a fixture whose dynamic quantity
         // is genuinely dropped still warns, so the two greens below cannot be
-        // produced by a detector that never fires. (Drown in the Loch's modal
-        // bullets are the suite's pinned DynamicQty positive.)
-        let dropped = parse_named(
-            "Choose one \u{2014}\n\
-             \u{2022} Counter target spell with mana value less than or equal to the number of \
-             cards in its controller's graveyard.\n\
-             \u{2022} Destroy target creature with mana value less than or equal to the number of \
-             cards in its controller's graveyard.",
-            "Drown in the Loch",
-            &["Instant"],
-        );
+        // produced by a detector that never fires.
+        let dropped = parse_modal_with_dropped_graveyard_count();
         assert!(
             has_swallowed_detector(&dropped, "DynamicQty"),
             "control: the DynamicQty detector must be live in this test"
@@ -14058,15 +14054,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
     #[test]
     fn dynamic_qty_accepts_mockingbird_copy_mana_value_limit() {
         // Detector-liveness control, same run.
-        let dropped = parse_named(
-            "Choose one \u{2014}\n\
-             \u{2022} Counter target spell with mana value less than or equal to the number of \
-             cards in its controller's graveyard.\n\
-             \u{2022} Destroy target creature with mana value less than or equal to the number of \
-             cards in its controller's graveyard.",
-            "Drown in the Loch",
-            &["Instant"],
-        );
+        let dropped = parse_modal_with_dropped_graveyard_count();
         assert!(
             has_swallowed_detector(&dropped, "DynamicQty"),
             "control: the DynamicQty detector must be live in this test"
@@ -14820,15 +14808,17 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
 
     /// CR 121.3a + CR 506.2 + CR 608.2d: "<actor> may have you draw a card" —
     /// the named actor decides; the printed controller draws. Covers the
-    /// targeted-opponent actor (Palantír of Orthanc, Bane, Lord of Darkness) and
-    /// the defending-player actor (Shakedown Heavy). The build-for-the-class
-    /// invariants checked here:
+    /// defending-player actor (Shakedown Heavy); the targeted-opponent actor
+    /// (Bane, Lord of Darkness) is checked by
+    /// `target_opponent_may_have_you_draw_declares_the_targeted_decider`. The
+    /// build-for-the-class invariants checked here:
     ///   1. the grant is an `Effect::Draw`, not an Unimplemented "have" static;
     ///   2. the clause is `optional` (the actor's may-choice);
-    ///   3. the actor is captured as the may-actor `player_scope`;
-    ///   4. "you" is bound to `OriginalController`, so the controller-rebind the
-    ///      `player_scope` fan-out applies (CR 109.5) does not redirect the draw
-    ///      to the actor.
+    ///   3. the defending-player actor is captured as the may-actor
+    ///      `player_scope`, while a targeted actor declares a `TargetOnly` head
+    ///      instead (no scope);
+    ///   4. "you" is bound to `OriginalController`, so a `player_scope` fan-out's
+    ///      controller-rebind (CR 109.5) does not redirect the draw to the actor.
     fn have_you_draw_grant_trigger(text: &str, name: &str) -> AbilityDefinition {
         let parsed = parse_named(text, name, &["Creature"]);
         let trigger = parsed
@@ -14873,26 +14863,37 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
     }
 
     #[test]
-    fn target_opponent_may_have_you_draw_routes_to_original_controller() {
-        let def = have_you_draw_grant_trigger(
-            "At the beginning of your end step, target opponent may have you draw a card. \
-             If they don't, you scry 2.",
-            "Palantir of Orthanc",
+    fn target_opponent_may_have_you_draw_declares_the_targeted_decider() {
+        let parsed = parse_named(
+            "As long as your life total is less than or equal to half your starting life total, Bane has indestructible.\nWhenever another nontoken creature you control dies, target opponent may have you draw a card. If they don't, you may put a creature card with equal or lesser toughness from your hand onto the battlefield.",
+            "Bane, Lord of Darkness",
+            &["Creature"],
         );
-        assert!(matches!(*def.effect, Effect::Draw { .. }), "must be a Draw");
+        assert!(!has_swallowed_detector(&parsed, "Optional_MayHave"));
+        let def = parsed
+            .triggers
+            .iter()
+            .find_map(|trigger| trigger.execute.as_deref())
+            .expect("trigger must have an executed ability");
+        assert!(
+            !def_tree_has_unimplemented(def),
+            "the have-you-draw grant must not be Unimplemented"
+        );
+        assert!(matches!(*def.effect, Effect::TargetOnly { .. }));
         assert!(def.optional, "the opponent's may-choice is optional");
+        assert_eq!(def.player_scope, None, "no seat fan-out");
+        let group = def.declares_chosen_group.expect("declares the target");
         assert_eq!(
-            def.player_scope,
-            Some(crate::types::ability::PlayerFilter::Opponent),
-            "may-actor must be the targeted opponent",
+            def.optional_player,
+            Some(TargetFilter::DeclaredPlayer { group }),
+            "the declared target opponent decides",
         );
-        if let Effect::Draw { ref target, .. } = *def.effect {
-            assert_eq!(
-                *target,
-                TargetFilter::OriginalController,
-                "\"you draw\" must survive the may-actor controller rebind",
-            );
-        }
+        let draw = def.sub_ability.as_deref().expect("the controller's draw");
+        assert!(
+            matches!(*draw.effect, Effect::Draw { ref target, .. } if *target == TargetFilter::OriginalController),
+            "\"you draw\" is the printed controller, got {:?}",
+            draw.effect
+        );
     }
 
     #[test]
@@ -18938,6 +18939,7 @@ mod detect_condition_if_replacement_exemption_tests {
                         keyword: Keyword::Haste,
                     }],
                     cast_filter,
+                    duration: None,
                 },
             },
         );

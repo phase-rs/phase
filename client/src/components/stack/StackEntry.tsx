@@ -1,3 +1,4 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from "react";
 
 import { motion } from "framer-motion";
@@ -20,6 +21,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { getPlayerDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { getWaitingForObjectChoiceIds } from "../../viewmodel/gameStateView.ts";
+import { formatStackAbilityKind } from "../../utils/formatStackAbilityKind.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { stackEntryDescription } from "../../utils/stackEntryDescription.ts";
 import { triggerArrival } from "./triggerArrival.ts";
@@ -29,10 +31,10 @@ import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { YieldMuteIcon } from "./YieldMuteIcon.tsx";
+import { TriggerContextLabel } from "./TriggerContextLabel.tsx";
 import { RichLabel } from "../mana/RichLabel.tsx";
 import type {
   ObjectId,
-  StackAbilityKindView,
   StackEntry as StackEntryType,
   StackEntryDisplay,
   StackPaidFactView,
@@ -135,7 +137,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     sourceObj?.display_source === "Token" ? sourceObj.token_image_ref : details?.token_image_ref;
   const rowOwnerRef = details?.printed_ref ?? undefined;
 
-  const { src, isLoading, rungs, advanceFailedSource } = useCardImage(
+  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(
     imageProps?.cardName ?? sourceName,
     {
     size: "normal",
@@ -316,15 +318,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           {label}
         </span>
       ))}
-      {targetLabels.length === 0 && contextLabels.slice(0, 1).map((label) => (
-        <span
-          key={`context-${label}`}
-          className="max-w-full rounded bg-slate-950/90 px-1.5 py-0.5 text-[8px] font-semibold text-slate-100 shadow"
-          title={label}
-        >
-          {label}
-        </span>
-      ))}
+      {targetLabels.length === 0 && contextLabels.length > 0 && (
+        <TriggerContextLabel label={contextLabels[0]} />
+      )}
     </div>
   );
 
@@ -378,7 +374,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       {/* Card image with explicit inline dimensions (Tailwind can't handle dynamic values) */}
       <div
         style={{ width: cardSize.width, height: cardSize.height }}
-        className={`overflow-hidden rounded-lg shadow-lg ${ringClass}`}
+        className={`relative overflow-hidden rounded-lg shadow-lg ${ringClass}`}
       >
         {isLoading ? (
           <div
@@ -396,7 +392,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             className="h-full w-full rounded-lg border border-gray-600"
           />
         ) : (
-          <img
+          <CardFoilImage
+            ownerFace={ownerFace}
+            foilHidden={flightHidden}
+            foilObjectId={entry.source_id ?? entry.id}
             src={src}
             {...getCardImageSrcSetProps(src, rungs)}
             alt={displaySourceName}
@@ -769,17 +768,6 @@ function formatPaidFact(fact: StackPaidFactView, t: TFunction<"game">): string {
       return t("stack.paidConvoked", { count: fact.data.count });
     default:
       return "";
-  }
-}
-
-function formatStackAbilityKind(kind: StackAbilityKindView, t: TFunction<"game">): string {
-  switch (kind.type) {
-    case "Activated":
-      return kind.data.number != null
-        ? t("stack.activatedAbilityNumber", { number: kind.data.number })
-        : t("stack.activatedAbility");
-    case "Triggered":
-      return t("stack.triggeredAbility");
   }
 }
 

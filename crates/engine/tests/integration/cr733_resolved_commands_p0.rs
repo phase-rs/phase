@@ -16,8 +16,40 @@ fn gunzip(gz: &[u8]) -> String {
     json
 }
 
-fn authority_matrix_json() -> String {
-    gunzip(include_bytes!("../fixtures/cr733/authority_matrix.json.gz"))
+fn authority_matrix() -> Value {
+    let mut matrix: Value = serde_json::from_str(&gunzip(include_bytes!(
+        "../fixtures/cr733/authority_matrix.json.gz"
+    )))
+    .expect("CR733 authority matrix fixture must be valid JSON");
+    // The compressed P0 snapshot predates the dealt-life receipt. Classify the
+    // setup-only field in the expected matrix, not as a census exclusion.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "fixed_team_seed_remainder",
+            "classification": "out_of_reachable_closure",
+            "reason": "Bound by GameState::new and cleared only by historical replay reconstruction; no ability-cost, mana-ability or replacement-resolution writer."
+        }));
+    // The compressed P0 snapshot also predates the AutoPass interruption latch.
+    // A stack push journals the actors it latches (`interrupted_actors`) and replay
+    // only extends the set; the other writers are a player's own action, a mode
+    // change and elimination, none of which is a rules-resolution effect.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "priority_passing_interrupted",
+            "classification": "proposed_authority",
+            "final_authority": "crate::game::stack::apply_resolved_stack_push",
+            "command_family": "Ledgers and once-per-* facts",
+            "command_scopes": [{
+                "family": "Ledgers and once-per-* facts",
+                "scope": "exact actor insertion by a recorded stack push; removal only by that actor's own action, a changed preference or elimination."
+            }],
+            "composition_policy": "replay extends the set with the journaled actors and never recomputes it from later preferences."
+        }));
+    matrix
 }
 
 fn write_site_classifications_json() -> String {
@@ -90,8 +122,7 @@ fn non_write_site_identity(site: &Value) -> String {
 
 #[test]
 fn cr733_authority_matrix_covers_the_fresh_write_census() {
-    let matrix: Value = serde_json::from_str(&authority_matrix_json())
-        .expect("CR733 authority matrix fixture must be valid JSON");
+    let matrix = authority_matrix();
     let matrix_fields = matrix["fields"]
         .as_array()
         .expect("CR733 authority matrix must contain a fields array");

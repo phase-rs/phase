@@ -410,7 +410,7 @@ fn all_invalid_paid_targets_fizzle_before_selected_return() {
     let outcome = committed.resolve();
     assert!(outcome.events().iter().any(|event| matches!(
         event,
-        GameEvent::StackResolved { object_id } if *object_id == spell
+        GameEvent::StackResolved { object_id, .. } if *object_id == spell
     )));
     assert!(!outcome.events().iter().any(|event| matches!(
         event,

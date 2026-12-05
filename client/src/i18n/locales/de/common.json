@@ -132,6 +132,8 @@
     "waiting": "Warten…",
     "seatLabel": "Platz {{id}}",
     "addAi": "KI hinzufügen",
+    "chooseDeck": "Select a deck",
+    "seatRemovalPending": "Wait for the seat removal to finish before editing seats.",
     "remove": "Entfernen",
     "human": "Mensch",
     "kick": "Rauswerfen",
@@ -146,6 +148,8 @@
     "startGame": "Spiel starten",
     "startNow": "Jetzt starten",
     "fillWithAi": "Mit KI auffüllen",
+    "hordeNeedsAiSeat": "Es ist kein KI-Platz für die Horde übrig, daher schlägt Start fehl. Ersetze einen Spieler durch KI oder hoste erneut mit einem zusätzlichen Platz für die KI.",
+    "hordeSeat": "Horde",
     "joinLinkCopied": "Beitrittslink kopiert",
     "copyJoinLink": "Beitrittslink kopieren: {{joinShare}}"
   },
@@ -455,5 +459,66 @@
   },
   "savedDeckChanged": {
     "description": "Dieses Deck hat sich geändert, bevor deine Aktion ausgeführt wurde, daher wurde nichts geändert. Prüfe das Deck und versuche es erneut."
+  },
+  "colorPicker": {
+    "square": "Saturation and brightness",
+    "squareKeys": "Use left and right arrows for saturation and up and down arrows for brightness. Hold Shift for larger steps.",
+    "squareValue": "{{saturation}}% saturation, {{brightness}}% brightness",
+    "hue": "Hue",
+    "hex": "Hex color",
+    "invalidHex": "Enter 3 or 6 hexadecimal digits, optionally starting with #."
+  },
+  "sleeves": {
+    "button": "Sleeves",
+    "rename": "{{name}} umbenennen",
+    "custom": "Eigenes Bild {{number}}",
+    "library": "Eigene Kartenhüllen",
+    "uploadImages": "Eigene Bilder unter Einstellungen → Daten hochladen",
+    "manageImages": "Eigene Bilder unter Einstellungen → Daten verwalten",
+    "delete": "Löschen",
+    "deleteNamed": "{{name}} löschen",
+    "deleteTitle": "Eigene Kartenhülle löschen?",
+    "deleteMessage": "Dieses Bild von diesem Gerät löschen?",
+    "deleteUsed": "{{uses}} verwenden dieses Bild. Die betroffenen Auswahlen verwenden danach eine andere Kartenrückseite.",
+    "upload": "Bild für Kartenhülle hochladen",
+    "saving": "Kartenhülle wird gespeichert…",
+    "errors": {
+      "secureContext": "Eigene Kartenhüllen erfordern eine sichere Verbindung (HTTPS oder localhost).",
+      "limit": "Du kannst bis zu 3 eigene Bilder speichern. Lösche eines, bevor du ein weiteres hinzufügst.",
+      "type": "Wähle ein PNG-, JPEG- oder WebP-Bild.",
+      "size": "Wähle ein Bild mit höchstens 5 MB.",
+      "dimensions": "Wähle ein Bild mit höchstens 4096 Pixeln pro Seite.",
+      "decode": "Das Bild konnte weder gelesen noch in WebP umgewandelt werden.",
+      "storage": "Die Kartenhülle konnte auf diesem Gerät nicht gespeichert werden."
+    },
+    "title": "Kartenhüllen",
+    "deck": "Deckhülle",
+    "profile": "Profilhülle",
+    "inherit": "Profilstandard verwenden",
+    "default": "Standard-Kartenrückseite",
+    "showOpponents": "Gegnerische Kartenhüllen anzeigen",
+    "patterns": {
+      "Panel": "Panel",
+      "Slash": "Slash",
+      "Waves": "Waves",
+      "Dunes": "Dunes",
+      "Facets": "Facets",
+      "Orbit": "Orbit",
+      "Lattice": "Lattice"
+    },
+    "colors": {
+      "slate": "Schiefer",
+      "coral": "Koralle",
+      "lagoon": "Lagune",
+      "moss": "Moos",
+      "dune": "Düne",
+      "frost": "Frost",
+      "orbit": "Umlaufbahn",
+      "lattice": "Gitter"
+    },
+    "color": "Color",
+    "customColor": "Custom color",
+    "yourImage": "Your image",
+    "noImage": "None"
   }
 }

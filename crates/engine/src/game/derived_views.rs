@@ -32,7 +32,7 @@ use crate::game::stack::{
     effective_stack_ability, stack_display_controller, stack_display_groups,
     stack_display_groups_revealing, stack_revealed_card_names, StackDisplayGroup,
 };
-use crate::game::topology::Side;
+use crate::game::topology::{self, Side};
 use crate::game::turn_control::DecisionBinding;
 use crate::types::ability::{
     AbilityCost, ContinuousModification, Duration, Effect, GameRestriction, KeywordAction,
@@ -47,12 +47,12 @@ use crate::types::display_only::{CanonicalDigest, DisplayOnly};
 use crate::types::events::GameEvent;
 use crate::types::format::{GameFormat, TurnStructure};
 use crate::types::game_state::{
-    CastingVariant, CombatDamageSplit, CombatDamageSubStep, GameState, PendingManaAbility,
-    StackEntry, StackEntryKind, StackPaidSnapshot, SyntheticTriggerProvenance, TriggerSourceRead,
-    WaitingFor,
+    CastingVariant, CombatDamageSplit, CombatDamageSubStep, DepartedStackSpell, GameState,
+    MemberOrderPurpose, PendingManaAbility, StackEntry, StackEntryKind, StackPaidSnapshot,
+    SyntheticTriggerProvenance, TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
-use crate::types::interaction::InteractionId;
+use crate::types::interaction::{InteractionId, InteractionSubmission};
 use crate::types::keywords::Keyword;
 use crate::types::layers::Layer;
 use crate::types::mana::{ManaCost, ManaPipId, ManaPool, PaymentContext};
@@ -143,6 +143,14 @@ pub struct StackEntryDisplay {
     /// renders one engine-provided value and never picks between two.
     #[serde(default)]
     pub controller: PlayerId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepartedCopyOrderDisplay {
+    pub source_name: String,
+    pub kind_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ability_description: Option<String>,
 }
 
 /// Presentation-only discriminant for the ability template `kind_label` names,
@@ -722,12 +730,64 @@ pub struct UnblockedAttackPreview {
     pub life_loss: u32,
 }
 
+/// CR 117.4: what consecutive passes would do, not a promise that the
+/// viewer's individual pass resolves anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum PassDestination {
+    Resolve,
+    Step(crate::types::phase::Phase),
+    NextTurn,
+    /// Passing is legal, but a choice or cleanup settlement can intervene.
+    Unknown,
+}
+
+/// CR 810.9 + CR 810.9a: one displayed pool, retaining individual event attribution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedLifeView {
+    pub current: i32,
+    /// `GameState::starting_life_total` for a pooled side: the team's whole
+    /// configured total (CR 810.9a), also for a game dealt before the exact odd
+    /// deal. The per-seat dealt share is not what a pooled side reads.
+    pub starting: i32,
+    /// Living seats in seat order. Clients never reconstruct this membership.
+    pub members: Vec<PlayerId>,
+}
+
+/// The semantic owner of an established individual or shared-team turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum TurnOwner {
+    /// CR 102.1: the active player is the player whose turn it is.
+    Individual(PlayerId),
+    /// CR 805.4a: the active team is the team whose turn it is.
+    Team(Vec<PlayerId>),
+}
+
+/// CR 800.4j: a present turn can continue without an active player.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnView {
+    /// Required nullable field; absent pregame turn is a different state.
+    pub owner: Option<TurnOwner>,
+}
+
 /// Engine-authored projections used by the display layer. Keep this struct
 /// small — every field becomes mandatory payload on every state snapshot
 /// the client receives. Add a new field only when the frontend would
 /// otherwise have to compute game logic (a CLAUDE.md violation).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DerivedViews {
+    /// Where the viewer's next pass leads. Serialized as an explicit `null` when
+    /// the engine withholds it, so a display can tell "withheld" apart from an
+    /// older writer that never carried the field.
+    #[serde(default)]
+    pub pass_destination: Option<PassDestination>,
+    /// The same opaque pass as the exact choice, even if that list was omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_submission: Option<InteractionSubmission>,
+    /// Library pile keys for spells whose announcement starts before the card moves.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stack_library_pile_seats: BTreeMap<ObjectId, PlayerId>,
     /// Chooser-private ranking for an unrestricted creature-type prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named_choice_suggestions: Vec<String>,
@@ -918,6 +978,10 @@ pub struct DerivedViews {
     /// paid cast facts, and public trigger context. Empty when the stack is empty.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub stack_entry_details: HashMap<ObjectId, StackEntryDisplay>,
+
+    /// Display rows for offered copy-order spells that have left the stack.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub departed_copy_order_details: HashMap<ObjectId, DepartedCopyOrderDisplay>,
 
     /// CR 701.20a: the cards each stack entry keeps revealed ("If revealing a
     /// card causes a triggered ability to trigger, the card remains revealed
@@ -1164,10 +1228,29 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub counter_display: HashMap<ObjectId, ObjectCounterDisplay>,
 
-    /// CR 119.3 + CR 732.2a: per-player life-readout magnitude — `Unbounded` while some marked
-    /// `Life` axis for that seat is rising; only non-`Finite` entries are emitted.
+    /// CR 119.3 + CR 732.2a: per-player life-readout magnitude — `Unbounded`
+    /// while some marked `Life` axis for that seat is rising. CR 810.9a: a rising
+    /// shared-life side marks every living member, because every member's plate
+    /// reads the side's total. Only non-`Finite` entries are emitted.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub life_magnitude: BTreeMap<PlayerId, DisplayMagnitude>,
+
+    /// The starting total the engine publishes for each individual seat —
+    /// `GameState::starting_life_total` for a seat whose life is its own: the share
+    /// it was dealt (config/roster plus the optional dealt-remainder receipt; no
+    /// receipt means the deal carried no nonzero remainder, so the share is the
+    /// floor value the seat received). Pooled and no-life seats are omitted; a
+    /// pooled side's baseline is `shared_life[..].starting`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub starting_life: BTreeMap<PlayerId, i32>,
+    /// Current exact field sums and `GameState::starting_life_total` baselines. A
+    /// pooled side's baseline is the team's whole configured total (CR 810.9a), also
+    /// for a game dealt before the exact odd deal, which read that same total.
+    /// Members are collected once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_life: Vec<SharedLifeView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnView>,
 
     /// CR 508.1a + CR 510.1a + CR 120.3a/b: per-candidate-attacker projection of unblocked
     /// damage, published only while the attack declaration prompt is open; keyed by attacker
@@ -1246,6 +1329,9 @@ impl Serialize for ClientGameStateRef<'_> {
 fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::Value> {
     let mut projected_state = crate::game::visibility::project_paid_cast_cleanup_authority(state);
     crate::game::visibility::redact_waiting_for_iteration_members(&mut projected_state.waiting_for);
+    if let Some(pending) = projected_state.pending_replacement.as_mut() {
+        pending.redact_terminal_spell_report();
+    }
     let mut value = serde_json::to_value(&projected_state)?;
     let Some(root) = value.as_object_mut() else {
         return Ok(value);
@@ -1262,9 +1348,11 @@ fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::
     root.remove("next_delayed_trigger_instance");
     root.remove("next_resolution_cast_offer_id");
     root.remove("next_damage_delivery_owner_id");
+    root.remove("next_attach_operation_id");
     root.remove("pending_trigger_firing");
     root.remove("stack_trigger_firings");
     root.remove("resolving_trigger_firing");
+    root.remove("resolving_stack_outcome");
     root.remove("resolving_stack_metadata");
     root.remove("resolved_rules_journal");
     root.remove("stack_resolution_session");
@@ -1289,6 +1377,7 @@ fn redact_private_trigger_firing(value: &mut serde_json::Value) {
         serde_json::Value::Object(object) => {
             for key in [
                 "provenance",
+                "linked_exile",
                 "firing",
                 "firing_classification",
                 "damage_delivery_owner",
@@ -1850,6 +1939,54 @@ fn temporary_cant_be_blocked_source(
     })
 }
 
+/// CR 810.9a: collect living pool members once, sharing the exact-sum authority.
+fn life_views(state: &GameState) -> (BTreeMap<PlayerId, i32>, Vec<SharedLifeView>) {
+    let mut individual = BTreeMap::new();
+    let mut shared = Vec::<SharedLifeView>::new();
+    for player in &state.players {
+        if player.has_no_life_total {
+            continue;
+        }
+        if !topology::has_shared_life(state, player.id) {
+            individual.insert(player.id, state.starting_life_total(player.id));
+        } else if crate::game::players::is_alive(state, player.id)
+            && !shared.iter().any(|side| side.members.contains(&player.id))
+        {
+            let members = topology::shared_life_members(state, player.id);
+            let current = crate::game::arithmetic::i64_to_i32_saturating(
+                crate::game::players::life_fields_total(state, &members),
+            );
+            shared.push(SharedLifeView {
+                current,
+                starting: state.starting_life_total(player.id),
+                members,
+            });
+        }
+    }
+    (individual, shared)
+}
+
+/// CR 102.1 + CR 103.1 + CR 103.8 + CR 805.4a + CR 800.4j: absent before the first turn
+/// (including through the mulligans and opening-hand actions, CR 103.5 + CR 103.6),
+/// then individual, shared (even singleton), or explicitly ownerless.
+fn turn_view(state: &GameState) -> Option<TurnView> {
+    determined_starting_player(state)?;
+    // CR 103.5 + CR 103.6 + CR 103.8: the engine begins turn 1 when it assigns the
+    // starter, but the first turn is only taken after the mulligans and opening-hand
+    // actions, so no turn exists to own until the pregame procedure is over.
+    if crate::game::mulligan::pregame_in_progress(state) {
+        return None;
+    }
+    let owner = crate::game::players::active_player(state).map(|active| {
+        if topology::side_takes_shared_turn(state, active) {
+            TurnOwner::Team(crate::game::players::turn_players(state))
+        } else {
+            TurnOwner::Individual(active)
+        }
+    });
+    Some(TurnView { owner })
+}
+
 /// Compute all engine-authored projections over `state`. Runs in O(objects + `∞`
 /// targets + damage entries) per call; the JIT short-circuit for non-Commander
 /// formats (where `commander_damage_threshold` is `None`) still keeps the
@@ -1863,9 +2000,28 @@ fn temporary_cant_be_blocked_source(
 /// viewing. Partner commanders under the same controller each get their
 /// own `CommanderDamageView` entry, not a summed total.
 pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews {
+    derive_views_with_authority(state, state, viewer)
+}
+
+/// `authority` is the unfiltered state: viewer projections clear interaction
+/// slots, so the pass window is derived from it, not from `state`.
+fn derive_views_with_authority(
+    state: &GameState,
+    authority: &GameState,
+    viewer: Option<PlayerId>,
+) -> DerivedViews {
+    let (priority_decision_bindings, pass_destination) = priority_window_view(authority, viewer);
+    let (starting_life, shared_life) = life_views(state);
     let mut views = DerivedViews {
-        unique_authorized_submitter: unique_authorized_submitter(state),
-        priority_decision_bindings: priority_decision_bindings(state),
+        starting_life,
+        shared_life,
+        turn: turn_view(state),
+        unique_authorized_submitter: unique_authorized_submitter(authority),
+        priority_decision_bindings,
+        pass_destination,
+        pass_submission: viewer
+            .filter(|_| pass_destination.is_some())
+            .and_then(|actor| super::interaction::pass_submission(authority, actor)),
         scry_prompt_id: viewer
             .and_then(|viewer| crate::game::interaction::scry_prompt_id_for_viewer(state, viewer)),
         blocker_assignment_pairs: blocker_assignment_pairs(state),
@@ -2307,7 +2463,15 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
                     .get(&controller)
                     .is_some_and(|rising| rising.contains(&axis))
                 {
-                    views.life_magnitude.insert(p, DisplayMagnitude::Unbounded);
+                    if topology::has_shared_life(state, p) {
+                        for member in topology::shared_life_members(state, p) {
+                            views
+                                .life_magnitude
+                                .insert(member, DisplayMagnitude::Unbounded);
+                        }
+                    } else {
+                        views.life_magnitude.insert(p, DisplayMagnitude::Unbounded);
+                    }
                 }
             }
             let player = attribution_player(axis, controller);
@@ -2517,7 +2681,13 @@ pub fn derive_filtered_views(
     filtered_state: &GameState,
     viewer: Option<PlayerId>,
 ) -> DerivedViews {
-    let mut views = derive_views(filtered_state, viewer);
+    let mut views = derive_views_with_authority(filtered_state, authoritative_state, viewer);
+    // The viewer filter clears `resolving_begin_game_abilities`, the only signal
+    // of a beginning-of-game ability prompt (CR 103.6), so the turn owner is read
+    // from the pre-filter state or a viewer would see it before the first turn.
+    views.turn = turn_view(authoritative_state);
+    views.departed_copy_order_details =
+        departed_copy_order_details(authoritative_state, filtered_state, viewer);
     // CR 400.2: deck composition includes hidden library and hand information.
     // Derive only from authority, and disclose only to the prompt owner while
     // they submit their own choice. CR 723.4: under turn control, information
@@ -2547,8 +2717,6 @@ pub fn derive_filtered_views(
         }
         _ => Vec::new(),
     };
-    views.unique_authorized_submitter = unique_authorized_submitter(authoritative_state);
-    views.priority_decision_bindings = priority_decision_bindings(authoritative_state);
     // CR 702.24a: whether the prompt continues a payment already begun is read
     // from the payment's parked owner, which the viewer projection drops.
     if let Some(draw) = views.unless_draw_cost.as_mut() {
@@ -2557,6 +2725,41 @@ pub fn derive_filtered_views(
     views.scry_prompt_id = viewer.and_then(|viewer| {
         crate::game::interaction::scry_prompt_id_for_viewer(authoritative_state, viewer)
     });
+    if filtered_state
+        .players
+        .iter()
+        .any(|seat| seat.sleeve.get().is_some())
+        && filtered_state.shared_zone_holder(Zone::Library).is_none()
+    {
+        views.stack_library_pile_seats = filtered_state
+            .stack
+            .iter()
+            .filter(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }))
+            .filter_map(|entry| {
+                let object = filtered_state.objects.get(&entry.id)?;
+                let seat = if object.zone == Zone::Library && object.display_visible_to_viewer {
+                    filtered_state.zone_storage_seat(Zone::Library, object.owner)
+                } else if object.zone == Zone::Stack && object.cast_from_zone == Some(Zone::Library)
+                {
+                    // A cast can rebind ownership on arrival. Read the
+                    // actual departure pile from the move's provenance.
+                    let record = authoritative_state
+                        .zone_changes_this_turn
+                        .iter()
+                        .rev()
+                        .find(|record| {
+                            record.object_id == entry.id && record.to_zone == Zone::Stack
+                        })?;
+                    authoritative_state
+                        .library_knowledge_stamp_for_zone_change(record, true)?
+                        .library_owner
+                } else {
+                    return None;
+                };
+                Some((entry.id, seat))
+            })
+            .collect();
+    }
     views.waiting_for_identity = delivered_prompt_identity(filtered_state).ok();
     views.state_revision = Some(authoritative_state.state_revision);
     views.debug_library_cards = debug_library_cards(authoritative_state, viewer);
@@ -2908,19 +3111,35 @@ fn unique_authorized_submitter(state: &GameState) -> Option<PlayerId> {
 /// engine re-derives to the controller. The list is published only when a
 /// teammate can act on the window, which keeps individual-seat updates
 /// unchanged.
-fn priority_decision_bindings(state: &GameState) -> Vec<DecisionBinding> {
+fn priority_window_view(
+    state: &GameState,
+    viewer: Option<PlayerId>,
+) -> (Vec<DecisionBinding>, Option<PassDestination>) {
     let WaitingFor::Priority { player: holder } = state.waiting_for else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
-    let bindings = crate::game::turn_control::pending_decision_bindings(state);
-    let owners: Vec<PlayerId> = bindings
-        .iter()
-        .map(|binding| binding.semantic_owner)
-        .collect();
-    if owners == [holder] {
-        return Vec::new();
+    let mut bindings = crate::game::turn_control::pending_decision_bindings(state);
+    // CR 117.4 + CR 723.5: the destination goes only to an actor with an
+    // unpassed seat to answer for. A controller of several seats passes one
+    // seat per snapshot; `pass_submission` targets the first passable slot.
+    let destination = viewer
+        .filter(|actor| {
+            bindings.iter().any(|binding| {
+                binding.authorized_actor == *actor
+                    && super::priority::pass_offered(state, binding.semantic_owner)
+            })
+        })
+        .map(|_| {
+            if state.stack.is_empty() {
+                super::turns::projected_pass_step(state)
+            } else {
+                PassDestination::Resolve
+            }
+        });
+    if matches!(bindings.as_slice(), [only] if only.semantic_owner == holder) {
+        bindings.clear();
     }
-    bindings
+    (bindings, destination)
 }
 
 /// CR 103.1: the starting player of the game this state describes, once it has
@@ -3348,6 +3567,75 @@ fn restriction_affected_players(
         // restriction never carries an unresolved `DefendingPlayer` scope here.
         RestrictionPlayerScope::DefendingPlayer => Vec::new(),
     }
+}
+
+fn departed_copy_order_details(
+    authoritative: &GameState,
+    filtered: &GameState,
+    viewer: Option<PlayerId>,
+) -> HashMap<ObjectId, DepartedCopyOrderDisplay> {
+    use crate::game::visibility::{
+        identity_projection_for_unseated_viewer, identity_projection_for_viewer,
+        IdentityProjection, HIDDEN_CARD_NAME,
+    };
+
+    let WaitingFor::MemberOrderChoice {
+        purpose: MemberOrderPurpose::SpellCopies,
+        choices,
+        ..
+    } = &filtered.waiting_for
+    else {
+        return HashMap::new();
+    };
+    let Some(frame) = authoritative.active_repeat_for() else {
+        return HashMap::new();
+    };
+    let snapshots: Vec<_> = choices
+        .iter()
+        .filter(|id| !authoritative.stack.iter().any(|entry| entry.id == **id))
+        .filter_map(|&id| DepartedStackSpell::find_source(&frame.spell_copy_sources, id))
+        .collect();
+    if snapshots.is_empty() {
+        return HashMap::new();
+    }
+    let identity_projection = match viewer {
+        Some(viewer) => identity_projection_for_viewer(authoritative, viewer),
+        None => identity_projection_for_unseated_viewer(authoritative),
+    };
+    snapshots
+        .into_iter()
+        .map(|snapshot| {
+            let id = snapshot.entry.id;
+            // CR 400.2 + CR 708.5: apply the viewer’s identity redaction to the
+            // snapshot as well. The filtered object covers staged-view redaction.
+            let identity_hidden = snapshot.object.face_down
+                || matches!(
+                    identity_projection.get(&id),
+                    Some(IdentityProjection::Hidden | IdentityProjection::FaceDownRedacted)
+                )
+                || filtered
+                    .objects
+                    .get(&id)
+                    .is_some_and(|object| object.name == HIDDEN_CARD_NAME);
+            let row = DepartedCopyOrderDisplay {
+                source_name: if identity_hidden {
+                    HIDDEN_CARD_NAME.to_owned()
+                } else {
+                    snapshot.object.name.clone()
+                },
+                kind_label: "Spell".to_owned(),
+                ability_description: if identity_hidden {
+                    None
+                } else {
+                    snapshot
+                        .entry
+                        .ability()
+                        .and_then(|ability| ability.description.clone())
+                },
+            };
+            (id, row)
+        })
+        .collect()
 }
 
 fn stack_entry_details(state: &GameState) -> HashMap<ObjectId, StackEntryDisplay> {
@@ -7327,6 +7615,7 @@ mod tests {
                 mana_value: 0,
                 controller: PlayerId(1),
                 owner: PlayerId(1),
+                library_pile_seat: Default::default(),
                 arrival: crate::types::game_state::ArrivalIdentity {
                     owner: PlayerId(1),
                     controller: PlayerId(1),
@@ -8861,7 +9150,7 @@ mod tests {
         state.mark_unbounded_loop(
             PlayerId(0),
             &cert_axes,
-            &delta.rising_unbounded_axes_for(PlayerId(0)),
+            &delta.rising_unbounded_axes_for(PlayerId(0), &state),
         );
         let views = derive_views(&state, None);
         assert!(
@@ -10968,6 +11257,7 @@ mod tests {
                 current_slot: 1,
                 selected_slots: vec![Some(TargetRef::Object(forest))],
                 current_legal_targets: vec![TargetRef::Object(bear)],
+                repair: None,
             },
         );
 
@@ -11082,6 +11372,7 @@ mod tests {
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: vec![TargetRef::Object(bear)],
+                repair: None,
             },
         );
 
@@ -11093,6 +11384,155 @@ mod tests {
             "the declared set holds a Land and would classify Permanent; the narrowed offer the \
              client actually renders holds only the creature"
         );
+    }
+
+    #[test]
+    fn sleeves_change_recipient_payload_without_changing_rules_identity() {
+        use crate::types::display_only::rules_projection;
+        use crate::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+
+        let state = GameState::new_two_player(42);
+        let mut dressed = state.clone();
+        dressed.players[0].set_setup_sleeve(Some(SleeveRef::Pattern {
+            pattern: SleevePattern::Panel,
+            color: SleeveColor::from_rgb(0x171e2a),
+        }));
+
+        assert_eq!(
+            rules_projection(&state).unwrap(),
+            rules_projection(&dressed).unwrap()
+        );
+        for viewer in [Some(P0), Some(P1), None] {
+            let wire =
+                |state| serde_json::to_value(ClientGameStateRef::wrap(state, viewer)).unwrap();
+            let plain = wire(&state);
+            let dressed = wire(&dressed);
+            assert_ne!(plain, dressed);
+            assert_eq!(dressed["state"]["players"][0]["sleeve"]["pattern"], "Panel");
+            assert_eq!(
+                plain["derived"]["waiting_for_identity"],
+                dressed["derived"]["waiting_for_identity"]
+            );
+        }
+    }
+
+    #[test]
+    fn sleeves_follow_owner_and_library_storage() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.state.players[0].set_setup_sleeve(Some(SleeveRef::Pattern {
+            pattern: SleevePattern::Panel,
+            color: SleeveColor::from_rgb(0x171e2a),
+        }));
+        scenario.state.players[1].set_setup_sleeve(Some(SleeveRef::Pattern {
+            pattern: SleevePattern::Slash,
+            color: SleeveColor::from_rgb(0x763137),
+        }));
+        let creature = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        scenario
+            .state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .controller = P1;
+        let copy = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        let token = scenario.state.objects.get_mut(&copy).unwrap();
+        token.is_token = true;
+        token.controller = P1;
+        token.face_down = true;
+        let library_card = scenario.add_real_card(P0, "Walking Corpse", Zone::Library, db);
+
+        let wire =
+            serde_json::to_value(ClientGameStateRef::wrap(&scenario.state, Some(P1))).unwrap();
+        assert_eq!(wire["state"]["card_back_seats"][creature.0.to_string()], 0);
+        assert_eq!(wire["state"]["card_back_seats"][copy.0.to_string()], 0);
+        let opponent_wire =
+            serde_json::to_value(ClientGameStateRef::wrap(&scenario.state, Some(P0))).unwrap();
+        assert_eq!(
+            opponent_wire["state"]["card_back_seats"][copy.0.to_string()],
+            0
+        );
+        assert!(wire["state"]["card_back_seats"][library_card.0.to_string()].is_null());
+        assert_eq!(wire["state"]["players"][0]["sleeve"]["pattern"], "Panel");
+
+        let mut shared = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
+        shared.state.players[0].sleeve = scenario.state.players[0].sleeve;
+        let card = shared.add_real_card(P0, "Dandân", Zone::Library, db);
+        let wire = serde_json::to_value(ClientGameStateRef::wrap(&shared.state, Some(P1))).unwrap();
+        assert_eq!(wire["derived"]["shared_piles"]["library"], 0);
+        assert!(wire["state"]["card_back_seats"][card.0.to_string()].is_null());
+    }
+
+    #[test]
+    fn library_move_events_expose_the_endpoint_pile_only_for_individual_libraries() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        let db = crate::test_support::shared_card_db();
+        for (mut scenario, expected_key) in [
+            (GameScenario::new(), Some(1)),
+            (
+                GameScenario::new_with_format(FormatConfig::dandan(), 2, 42),
+                None,
+            ),
+        ] {
+            let card = scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
+            for destination in [Zone::Graveyard, Zone::Library] {
+                let mut events = Vec::new();
+                crate::game::zones::move_to_zone(
+                    &mut scenario.state,
+                    card,
+                    destination,
+                    &mut events,
+                );
+                let event = events
+                    .iter()
+                    .find(|event| {
+                        matches!(event,
+                            GameEvent::ZoneChanged { object_id, .. } if *object_id == card
+                        )
+                    })
+                    .expect("move emits a zone-change event");
+                let wire = serde_json::to_value(event).unwrap();
+                assert_eq!(
+                    wire["data"]["record"]["library_pile_seat"].as_u64(),
+                    expected_key
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn face_down_back_depends_on_public_owner_for_tokens_and_cards() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        let card = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        let token = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        for id in [card, token] {
+            let object = scenario.state.objects.get_mut(&id).unwrap();
+            object.face_down = true;
+            object.controller = P1;
+            object.is_token = id == token;
+        }
+        let sleeve = SleeveRef::Pattern {
+            pattern: SleevePattern::Panel,
+            color: SleeveColor::from_rgb(0x171e2a),
+        };
+        for dressed in [P0, P1] {
+            scenario.state.players[0].set_setup_sleeve((dressed == P0).then_some(sleeve));
+            scenario.state.players[1].set_setup_sleeve((dressed == P1).then_some(sleeve));
+            let wire =
+                serde_json::to_value(ClientGameStateRef::wrap(&scenario.state, Some(P0))).unwrap();
+            let backs = &wire["state"]["card_back_seats"];
+            let card_back = &backs[card.0.to_string()];
+            assert_eq!(card_back, &backs[token.0.to_string()]);
+            assert_eq!(card_back.as_u64(), (dressed == P0).then_some(0));
+        }
     }
 
     fn shared_piles_wire(state: &GameState, viewer: Option<PlayerId>) -> serde_json::Value {
@@ -11152,12 +11592,9 @@ mod tests {
         let prompt = |cost: AbilityCost, repeat: Option<u32>| WaitingFor::UnlessPayment {
             player: PlayerId(0),
             cost,
-            pending_effect: Box::new(ResolvedAbility::new(
-                Effect::NoOp,
-                vec![],
-                ObjectId(1),
-                PlayerId(0),
-            )),
+            pending_effect: Box::new(
+                ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0)).into(),
+            ),
             trigger_event: None,
             effect_description: None,
             remaining: Vec::new(),

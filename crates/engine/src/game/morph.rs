@@ -329,6 +329,7 @@ pub fn apply_face_down_creature_characteristics(
             &obj.base_replacement_definitions,
         );
     obj.static_definitions = crate::types::definitions::Definitions::default();
+    obj.static_grant_timestamps.clear();
     obj.base_static_definitions = Arc::new(Vec::new());
     obj.color = Vec::new();
     obj.base_color = Vec::new();
@@ -628,7 +629,16 @@ pub(crate) fn handle_turn_face_up(
                     "Failed to turn conspiracy face up".to_string(),
                 ));
             }
-            events.push(GameEvent::TurnedFaceUp { object_id });
+            let (incarnation, zone) = state
+                .objects
+                .get(&object_id)
+                .map(|obj| (Some(obj.incarnation), Some(obj.zone)))
+                .unwrap_or((None, None));
+            events.push(GameEvent::TurnedFaceUp {
+                object_id,
+                incarnation,
+                zone,
+            });
             return Ok(WaitingFor::Priority { player });
         }
     }
@@ -1115,6 +1125,10 @@ pub(crate) fn finish_paid_turn_face_up(
     announced_x: Option<u32>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    // CR 116.3 + CR 117.4: payment completes the special action even if
+    // paying moved its source. A replacement during the flip may pause here.
+    super::priority::clear_priority_passes(state);
+    super::triggers::preserve_trigger_construction_priority_recipient(state, player);
     // CR 400.7: A paused payment saved before turn-face-up carried an incarnation
     // deserializes with `LEGACY_INCARNATION`, which names no live object. That pause
     // was keyed by `ObjectId` alone, so bind it to the live object's current
@@ -1254,7 +1268,12 @@ pub fn turn_face_up(
     };
     let _ = crate::game::replacement::replace_event(state, proposed, events);
 
-    events.push(GameEvent::TurnedFaceUp { object_id });
+    let incarnation = state.objects.get(&object_id).map(|obj| obj.incarnation);
+    events.push(GameEvent::TurnedFaceUp {
+        object_id,
+        incarnation,
+        zone: Some(Zone::Battlefield),
+    });
 
     Ok(())
 }
@@ -2128,7 +2147,7 @@ mod tests {
 
         assert!(events
             .iter()
-            .any(|e| matches!(e, GameEvent::TurnedFaceUp { object_id } if *object_id == id)));
+            .any(|e| matches!(e, GameEvent::TurnedFaceUp { object_id, .. } if *object_id == id)));
     }
 
     #[test]

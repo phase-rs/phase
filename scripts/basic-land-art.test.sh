@@ -14,6 +14,9 @@ oracle=46a07b53-ff58-4bd6-80dd-ded2eb0e29a3
 barry=00000000-0000-0000-0000-000000000001
 alias_id=d8c0de06-7782-4d2b-93ba-ef42cd5f79b4
 alias_art=134a9ef4-e082-4518-8903-b2aaf47748f1
+singleton=003d9c17-5d5c-469f-ad87-d78faf55e025 # Seedship Agrarian, EOE 204
+singleton_id=2fc7946d-37b0-4dc8-9daa-8d2204d8e4d2
+singleton_image="https://cards.scryfall.io/normal/front/2/f/$singleton_id.jpg"
 
 # Oracle IDs from MTGJSON AtomicCards, fixed independently of the catalog under test.
 jq -n --arg barry "$barry" '
@@ -36,7 +39,8 @@ jq -n --arg barry "$barry" '
       identifiers: {scryfallOracleId: .}}])}
 ' > "$dir/atomic.json"
 
-jq --arg oracle "$oracle" --arg alias_id "$alias_id" --arg alias_art "$alias_art" '
+jq --arg oracle "$oracle" --arg alias_id "$alias_id" --arg alias_art "$alias_art" \
+  --arg singleton "$singleton" --arg singleton_id "$singleton_id" --arg singleton_image "$singleton_image" '
   def printing($oracle; $id; $art; $set; $number):
     {oracle_id: $oracle, id: $id, illustration_id: $art, set: $set, collector_number: $number,
       lang: "en", games: ["paper"], layout: "normal", released_at: "2024-01-01",
@@ -48,6 +52,10 @@ jq --arg oracle "$oracle" --arg alias_id "$alias_id" --arg alias_art "$alias_art
         | (.key | split("/")) as [$set, $number]
         | printing($key; .key; .value; $set; $number))]
   + [printing($oracle; $alias_id; $alias_art; "mh3"; "439")]
+  | map(if .oracle_id == $oracle and .collector_number == "229" then .frame = "2015" else . end)
+  | . + [(printing($singleton; $singleton_id; null; "eoe"; "204")
+      | .set_name = "Edge of Eternities" | .released_at = "2025-08-01"
+      | .image_uris = {normal: $singleton_image} | .finishes = ["nonfoil", "foil"])]
 ' "$catalog" > "$dir/bulk.json"
 
 bulk_sha=$(sha256sum < "$dir/bulk.json")
@@ -186,9 +194,75 @@ expect_failure "$oracle mh3/229: unusable faces[0].normal URL" \
 [[ -z $(compgen -G "$dir/failed-index.json.*") ]]
 
 cp "$index" "$dir/original-index.json"
+singletons="$dir/index-singletons.json"
+cp "$singletons" "$dir/original-singletons.json"
+
+check_finish_tuples() {
+  local land_id
+  land_id=$(jq -r --arg oracle "$oracle" '.lands[$oracle].choices[] | select(.set == "mh3" and .collector_number == "229") | .scryfall_id' "$catalog")
+  jq -e --arg oracle "$oracle" --arg id "$land_id" '
+    [.[$oracle][] | select(.set == "mh3" and .collector_number == "229") | [.id, .frame]]
+    == [[$id, "2015"]]
+  ' "$index" >/dev/null
+  jq -e --arg oracle "$singleton" --arg id "$singleton_id" --arg image "$singleton_image" '
+    .[$oracle] | [.set, .collector_number, .id, .faces[0].normal] == ["eoe", "204", $id, $image]
+      and has("frame") and .frame == null
+  ' "$singletons" >/dev/null
+}
+
+check_finish_tuples
 echo 'invalid JSON' > "$dir/unreadable-bulk.json"
-generate "$dir/unreadable-bulk.json" "$index"
+generate "$dir/unreadable-bulk.json" "$index" > "$dir/log"
+grep -Fq "Skipping generation" "$dir/log"
 cmp "$index" "$dir/original-index.json"
+cmp "$singletons" "$dir/original-singletons.json"
+
+# Either catalog can be stale while its sibling already has the current schema.
+jq -c 'map_values(map(del(.frame)))' "$index" > "$dir/legacy-index.json"
+"$validator" renderer "$catalog" "$dir/legacy-index.json"
+cp "$dir/legacy-index.json" "$index"
+generate "$dir/bulk.json" "$index"
+check_finish_tuples
+cmp "$index" "$dir/original-index.json"
+cmp "$singletons" "$dir/original-singletons.json"
+
+jq -c 'map_values(del(.frame))' "$singletons" > "$dir/legacy-singletons.json"
+cp "$dir/legacy-singletons.json" "$singletons"
+generate "$dir/bulk.json" "$index"
+check_finish_tuples
+cmp "$index" "$dir/original-index.json"
+cmp "$singletons" "$dir/original-singletons.json"
+
+# An empty singleton index is stale even when the multiple index is current.
+echo '{}' > "$singletons"
+generate "$dir/bulk.json" "$index" > "$dir/log"
+cmp "$singletons" "$dir/original-singletons.json"
+cmp "$index" "$dir/original-index.json"
+if grep -Fq "Generating $index..." "$dir/log"; then
+  echo "Regenerated the current multiple-printing index" >&2
+  exit 1
+fi
+
+# A current frame cannot mask a malformed singleton or finish metadata.
+for mutation in '.faces = []' '.faces[0].orientation = null' '.frame_effects = [false]' \
+  '.full_art = "false"' 'del(.collector_number)' '.frame = 2015' '.promo_types = [false]'; do
+  jq -c --arg oracle "$singleton" '.[$oracle] |= ('"$mutation"')' \
+    "$dir/original-singletons.json" > "$singletons"
+  generate "$dir/bulk.json" "$index"
+  cmp "$singletons" "$dir/original-singletons.json"
+done
+cmp "$index" "$dir/original-index.json"
+
+# A rejected singleton candidate prevents either stale output from being replaced.
+cp "$dir/legacy-index.json" "$index"
+cp "$dir/legacy-singletons.json" "$singletons"
+jq --arg oracle "$singleton" 'map(if .oracle_id == $oracle then .frame = 2015 else . end)' \
+  "$dir/bulk.json" > "$dir/bad-singleton-bulk.json"
+expect_failure "Invalid $singletons candidate" generate "$dir/bad-singleton-bulk.json" "$index"
+cmp "$index" "$dir/legacy-index.json"
+cmp "$singletons" "$dir/legacy-singletons.json"
+generate "$dir/bulk.json" "$index"
+check_finish_tuples
 
 mkdir "$dir/bin"
 export CURL_MARKER="$dir/curl-invoked"
@@ -223,5 +297,37 @@ for mutation in 'del(.set_name)' 'del(.border_color)' '.frame_effects = [false]'
   reject_cached_index "renderer unrelated: invalid printing entry at row 0"
 done
 cmp "$catalog" "$dir/original-catalog.json"
+
+if [[ $# -eq 2 ]]; then
+  # Upgrade an index generated at the base SHA using the pinned real snapshot.
+  jq -c . "$2" > "$dir/base-index.json"
+  cp "$dir/base-index.json" "$dir/finish-index.json"
+  generate "$1" "$dir/finish-index.json"
+  jq -e --arg id "$singleton" '
+    [ .[] | select(.oracle_id == $id and (.games | index("paper"))) ] |
+    length == 1 and .[0].name == "Seedship Agrarian" and (.[0].finishes | index("foil")) != null
+  ' "$1" >/dev/null
+  jq -e --arg id "$singleton" 'has($id) | not' "$dir/finish-index.json" >/dev/null
+  jq -e --arg id "$singleton" '
+    .[$id] | .set == "eoe" and .collector_number == "204"
+      and .id == "2fc7946d-37b0-4dc8-9daa-8d2204d8e4d2"
+      and (.faces[0].normal | contains("/2fc7946d-37b0-4dc8-9daa-8d2204d8e4d2.jpg"))
+      and .finishes == ["nonfoil", "foil"] and (.games | index("paper")) != null
+  ' "$dir/finish-index-singletons.json" >/dev/null
+  jq -c 'map_values(map(del(.finishes, .promo_types, .games, .frame)))' "$dir/finish-index.json" > "$dir/art-only-index.json"
+  cmp "$dir/base-index.json" "$dir/art-only-index.json"
+  jq -e '
+    [ .[][] ] as $rows
+    | any($rows[]; .id == "39704000-65d3-4d39-849e-a3b617376bbc"
+        and .set == "cmm" and .collector_number == "286"
+        and (.games | index("paper")) and (.finishes | index("foil"))
+        and (.finishes | index("nonfoil")))
+      and any($rows[]; .id == "51df7137-8bfc-4140-b436-88834bd78b73"
+        and .set == "fin" and .collector_number == "547"
+        and (.promo_types | index("surgefoil")) and .finishes == ["foil"])
+      and all($rows[]; (.set != "plst" or .collector_number != "UMA-163")
+        and (.set != "fin" or .collector_number != "72"))
+  ' "$dir/finish-index.json" >/dev/null
+fi
 
 echo "Basic-land art self-test passed."

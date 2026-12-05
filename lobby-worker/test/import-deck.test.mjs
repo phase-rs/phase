@@ -149,6 +149,79 @@ test("Moxfield: projects boards onto canonical decklist text with printings", as
   );
 });
 
+const gandalfDeckUrl = "https://moxfield.com/decks/Ek97Z_AIE0OvPL9iEQODCg";
+// Selected rows from the captured v2 response, in their original board order.
+const gandalfDeck = {
+  name: "Gandalf the Spellslinger",
+  commanders: {
+    "Gandalf the Grey": {
+      quantity: 1,
+      isFoil: true,
+      finish: "foil",
+      card: { name: "Gandalf the Grey", set: "ltr", cn: "322" },
+    },
+  },
+  mainboard: {
+    Island: {
+      quantity: 8,
+      isFoil: false,
+      finish: "nonFoil",
+      card: { name: "Island", set: "j25", cn: "86" },
+    },
+    Mountain: {
+      quantity: 6,
+      isFoil: false,
+      finish: "nonFoil",
+      card: { name: "Mountain", set: "j25", cn: "90" },
+    },
+    "Niv-Mizzet, Parun": {
+      quantity: 1,
+      isFoil: true,
+      finish: "foil",
+      card: { name: "Niv-Mizzet, Parun", set: "rvr", cn: "376" },
+    },
+    "Veyran, Voice of Duality": {
+      quantity: 1,
+      isFoil: true,
+      finish: "foil",
+      card: { name: "Veyran, Voice of Duality", set: "sld", cn: "1915" },
+    },
+  },
+};
+const gandalfDeckText = [
+  "Name: Gandalf the Spellslinger",
+  "[Commander]",
+  "1 Gandalf the Grey (LTR) 322 *F*",
+  "[Main]",
+  "8 Island (J25) 86",
+  "6 Mountain (J25) 90",
+  "1 Niv-Mizzet, Parun (RVR) 376 *F*",
+  "1 Veyran, Voice of Duality (SLD) 1915 *F*",
+  "",
+].join("\n");
+
+test("Moxfield: preserves foil printings from the captured v2 response", async () => {
+  mockUpstream(gandalfDeck);
+
+  const resp = await call(gandalfDeckUrl);
+  assert.equal(resp.status, 200);
+  assert.equal(resp.headers.get("Content-Type"), "text/plain; charset=utf-8");
+  assert.equal(await resp.text(), gandalfDeckText);
+});
+
+test("Moxfield: uses finish when isFoil flags disagree", async () => {
+  const deck = structuredClone(gandalfDeck);
+  deck.commanders["Gandalf the Grey"].isFoil = false;
+  deck.mainboard.Island.isFoil = true;
+  deck.mainboard.Mountain.isFoil = true;
+  deck.mainboard.Mountain.finish = "unrecognized";
+  mockUpstream(deck);
+
+  const resp = await call(gandalfDeckUrl);
+  assert.equal(resp.status, 200);
+  assert.equal(await resp.text(), gandalfDeckText);
+});
+
 test("Moxfield: emits companion section last so deckParser doesn't misfile", async () => {
   mockUpstream({
     name: "Lurrus Aggro",
@@ -391,4 +464,80 @@ test("Archidekt: emits separate lines for two printings of one card", async () =
   });
   const response = await call("https://archidekt.com/decks/123/forests");
   assert.equal(await response.text(), "Name: Forests\n[Main]\n4 Forest (ONE) 276\n3 Forest (DMU) 277\n");
+});
+test("Archidekt retains its captured Foil modifier in Commander, main and sideboard", async () => {
+  // The captured deck defines Sideboard without any cards in it.
+  const marked = {
+    quantity: 1, modifier: "Foil", categories: ["Ramp"],
+    card: { oracleCard: { name: "A Realm Reborn" }, edition: { editioncode: "fin" }, collectorNumber: "196" },
+  };
+  const normal = {
+    quantity: 1, modifier: "Normal", categories: ["Draw"],
+    card: {
+      oracleCard: { name: "Aesi, Tyrant of Gyre Strait" },
+      edition: { editioncode: "plst" }, collectorNumber: "CMR-365",
+    },
+  };
+  mockUpstream({
+    cards: [{
+      quantity: 1, modifier: "Foil", categories: ["Commander"],
+      card: { oracleCard: { name: "The Wandering Minstrel" }, edition: { editioncode: "fin" }, collectorNumber: "403" },
+    }, marked, normal, { ...marked, categories: ["Sideboard"] }],
+    categories: [{ name: "Sideboard", includedInDeck: true }],
+  });
+  const response = await call("https://archidekt.com/decks/123456");
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), [
+    "[Commander]", "1 The Wandering Minstrel (FIN) 403 *F*",
+    "[Main]", "1 A Realm Reborn (FIN) 196 *F*", "1 Aesi, Tyrant of Gyre Strait (PLST) CMR-365",
+    "[Sideboard]", "1 A Realm Reborn (FIN) 196 *F*", "",
+  ].join("\n"));
+});
+
+test("Archidekt marks its Etched modifier as etched and its Foil modifier as foil", async () => {
+  // Entries captured from a public Archidekt deck (15766659).
+  const entry = (name, modifier, category, set, collectorNumber) => ({
+    quantity: 1, modifier, categories: [category],
+    card: { oracleCard: { name }, edition: { editioncode: set }, collectorNumber },
+  });
+  mockUpstream({
+    cards: [
+      entry("Brainstorm", "Etched", "Draw", "sta", "76"),
+      entry("Big Score", "Foil", "Draw", "soa", "168"),
+      entry("Arcane Signet", "Normal", "Ramp", "ltc", "273"),
+    ],
+    categories: [{ name: "Draw", includedInDeck: true }, { name: "Ramp", includedInDeck: true }],
+  });
+  const response = await call("https://archidekt.com/decks/15766659/gandalf_the_spellslinger");
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), [
+    "[Main]", "1 Brainstorm (STA) 76 *E*", "1 Big Score (SOA) 168 *F*", "1 Arcane Signet (LTC) 273", "",
+  ].join("\n"));
+});
+
+test("Archidekt preserves supplementary registrations and respects ordinary reserved categories", async () => {
+  const entry = (name, quantity, categories) => ({ quantity, categories, card: { oracleCard: { name } } });
+  const categories = ["Attraction", "Contraption", "Stickers"].map((name) => ({ name, includedInDeck: false }));
+  const cards = [
+    entry("Foam Weapons Kiosk", 2, ["Attraction"]),
+    entry("Bee-Bee Gun", 1, ["Contraption"]),
+    entry("Narrow-Minded Baloney Fireworks", 1, ["Stickers"]),
+    entry("Sundering Fork", 1, ["Contraption", "Maybeboard"]),
+    entry("Arms Depot", 1, ["Contraption", "Sideboard"]),
+    entry("Command Performance", 1, ["Sticker"]),
+    entry("Island", 1, ["Attraction Synergy"]),
+  ];
+  mockUpstream({ cards, categories });
+  const mixed = await call("https://archidekt.com/decks/123");
+  assert.equal(mixed.status, 200);
+  assert.equal(await mixed.text(), [
+    "[Main]", "1 Command Performance", "1 Island", "[Sideboard]", "1 Arms Depot",
+    "[Attraction Deck]", "2 Foam Weapons Kiosk", "[Contraption Deck]", "1 Bee-Bee Gun",
+    "[Sticker Sheets]", "1 Narrow-Minded Baloney Fireworks", "",
+  ].join("\n"));
+
+  mockUpstream({ cards: [cards[2]], categories });
+  const onlySheet = await call("https://archidekt.com/decks/123");
+  assert.equal(onlySheet.status, 200);
+  assert.equal(await onlySheet.text(), "[Sticker Sheets]\n1 Narrow-Minded Baloney Fireworks\n");
 });

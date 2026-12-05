@@ -99,10 +99,10 @@ mod static_helpers;
 mod type_change;
 
 pub(crate) use anthem::PrintedSubject;
-pub(crate) use shared::add_property;
 pub(crate) use shared::parse_affected_scoped_static_condition;
 pub(crate) use shared::parse_commander_subject_filter_prefix;
 pub(crate) use shared::peel_color_quality_prefix;
+pub(crate) use shared::{add_property, properties_allow_only_battlefield};
 
 pub(crate) use dispatch::is_lethal_damage_determined_by_power_static;
 pub(crate) use dispatch::is_speed_unlock_sentence;
@@ -211,6 +211,7 @@ pub(crate) use static_helpers::peel_compound_all_quantified_conjuncts;
 pub use static_helpers::unenforceable_gate_marker;
 pub(crate) use type_change::parse_additive_type_clause_modifications;
 pub(crate) use type_change::parse_inverted_base_pt_type_grant;
+pub(crate) use type_change::parse_replacement_type_with_quoted_ability;
 
 /// Parse a static/continuous ability line into a `StaticDefinition`.
 #[tracing::instrument(level = "debug")]

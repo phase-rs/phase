@@ -6411,6 +6411,7 @@ mod tests {
             PactTerminalOutcome::Draw => Effect::DamageEachPlayer {
                 amount: QuantityExpr::Fixed { value: 20 },
                 player_filter: PlayerFilter::All,
+                damage_source: None,
             },
         };
         let mut trigger = TriggerDefinition::new(TriggerMode::Phase)
@@ -7900,7 +7901,7 @@ mod tests {
         state.waiting_for = WaitingFor::UnlessPayment {
             player: payer,
             cost,
-            pending_effect: Box::new(pending_effect),
+            pending_effect: Box::new(pending_effect.into()),
             trigger_event: None,
             effect_description: None,
             remaining,
@@ -10286,6 +10287,7 @@ mod tests {
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets: vec![TargetRef::Object(opp_creature)],
+                repair: None,
             },
             source_id: None,
             description: None,
@@ -11291,6 +11293,7 @@ mod tests {
                 current_slot: 0,
                 selected_slots: Vec::new(),
                 current_legal_targets,
+                repair: None,
             },
         };
         state
@@ -14131,6 +14134,7 @@ mod tests {
                     TargetRef::Player(PlayerId(0)),
                     TargetRef::Player(PlayerId(1)),
                 ],
+                repair: None,
             },
             source_id: None,
             description: None,
@@ -15267,6 +15271,7 @@ mod tests {
             picks: Some(Vec::new()),
             can_keep_rest: true,
             announcer_election: None,
+            announcement_repair: None,
         };
 
         let action = fallback_action_default(&state).expect("fallback returns an action");
@@ -15298,6 +15303,7 @@ mod tests {
             picks: Some(Vec::new()),
             can_keep_rest: false,
             announcer_election: None,
+            announcement_repair: None,
         };
 
         let action = fallback_action_default(&state).expect("fallback returns an action");
@@ -15331,6 +15337,7 @@ mod tests {
             picks: Some(Vec::new()),
             can_keep_rest: false,
             announcer_election: None,
+            announcement_repair: None,
         };
 
         let action = fallback_action_default(&state).expect("fallback returns an action");
@@ -18656,6 +18663,7 @@ mod tests {
             library_owner: ai,
             cards: pool.clone(),
             keep_count: 1,
+            public_keep_count: Some(1),
             up_to: true,
             selectable_cards: pool,
             kept_destination: None,
@@ -18666,6 +18674,9 @@ mod tests {
             source_id: None,
             enter_tapped: false,
             enters_attacking: false,
+            enter_with_counters: vec![],
+            second_keep: None,
+            prior_kept: vec![],
         };
 
         let config = create_config(AiDifficulty::VeryHard, Platform::Native);
@@ -18784,6 +18795,7 @@ mod tests {
                 // Filter matched one of three while `keep_count` is 2 — the
                 // shape Step 6's handler clamp makes answerable at all.
                 keep_count: 2,
+                public_keep_count: Some(2),
                 up_to: false,
                 selectable_cards: vec![pool[0]],
                 kept_destination: None,
@@ -18794,6 +18806,9 @@ mod tests {
                 source_id: None,
                 enter_tapped: false,
                 enters_attacking: false,
+                enter_with_counters: vec![],
+                second_keep: None,
+                prior_kept: vec![],
             }
         });
         push("SurveilChoice", &|state| WaitingFor::SurveilChoice {
@@ -18857,6 +18872,7 @@ mod tests {
         push("ChooseFromZoneChoice", &|state| {
             let source = vanilla_in_hand(state, PlayerId(0));
             WaitingFor::ChooseFromZoneChoice {
+                prior_choices: Default::default(),
                 player: PlayerId(0),
                 cards: hand_pool(state, PlayerId(0), 3),
                 count: 1,
@@ -18955,7 +18971,8 @@ mod tests {
             WaitingFor::WardDiscardChoice {
                 player: PlayerId(0),
                 cards: hand_pool(state, PlayerId(0), 3),
-                pending_effect: stub_pending_effect(source, PlayerId(1)),
+                pending_effect: stub_pending_effect(source, PlayerId(1)).into(),
+                trigger_event: None,
                 remaining: 1,
                 filter: None,
             }
@@ -18968,7 +18985,7 @@ mod tests {
             WaitingFor::WardSacrificeChoice {
                 player: PlayerId(0),
                 permanents,
-                pending_effect: stub_pending_effect(source, PlayerId(1)),
+                pending_effect: stub_pending_effect(source, PlayerId(1)).into(),
                 remaining: 1,
                 min_total_power: None,
                 trigger_event: None,
@@ -18982,7 +18999,7 @@ mod tests {
             WaitingFor::UnlessBounceChoice {
                 player: PlayerId(0),
                 permanents,
-                pending_effect: stub_pending_effect(source, PlayerId(1)),
+                pending_effect: stub_pending_effect(source, PlayerId(1)).into(),
                 remaining: 1,
             }
         });
@@ -19460,6 +19477,7 @@ mod tests {
         let source = vanilla_in_hand(&mut state, ai);
         let cards = hand_pool(&mut state, ai, 3);
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_choices: Default::default(),
             player: ai,
             cards,
             count: 2,
@@ -19582,7 +19600,8 @@ mod tests {
         state.waiting_for = WaitingFor::WardDiscardChoice {
             player: ai,
             cards: cards.clone(),
-            pending_effect: stub_pending_effect(source, PlayerId(1)),
+            pending_effect: stub_pending_effect(source, PlayerId(1)).into(),
+            trigger_event: None,
             remaining: 1,
             filter: None,
         };
@@ -20082,6 +20101,8 @@ mod tests {
             enter_tapped: false,
             enters_attacking: false,
             source: engine::types::ability::DigSource::Library,
+            enter_with_counters: vec![],
+            second_keep: None,
         });
         let spell_id = builder.id();
         let mut runner = scenario.build();

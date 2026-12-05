@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "補助デッキ",
+    "section": "セクション",
+    "attraction_deck": "アトラクション",
+    "contraption_deck": "からくり",
+    "sticker_sheets": "ステッカー・シート",
+    "chooseEntry": "項目を選択",
+    "add": "追加"
+  },
   "search": {
     "title": "検索",
     "subtitle": "現在のリストにカードを追加します。",
@@ -74,6 +83,9 @@
     "saveMine": "自分のバージョンを保存"
   },
   "card": {
+    "finishFoil": "フォイル",
+    "finishEtched": "エッチング・フォイル",
+    "finishSurge": "サージ・フォイル",
     "moveToSideboard": "{{name}}を1枚サイドボードへ移動",
     "moveToMain": "{{name}}を1枚メインデッキへ移動",
     "moveToTarget": "{{name}}を1枚{{target}}へ移動",
@@ -260,6 +272,10 @@
     "banned": "禁止",
     "restricted": "制限",
     "notLegal": "使用不可"
+  },
+  "finish": {
+    "label": "仕上げ",
+    "normal": "通常"
   },
   "contextMenu": {
     "chooseArt": "アートを選択…",

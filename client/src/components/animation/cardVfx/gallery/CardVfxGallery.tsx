@@ -1,3 +1,4 @@
+import { CardFoilClockProvider } from "../CardFoilOverlay.tsx";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 import type { GameState } from "../../../../adapter/types.ts";
@@ -75,46 +76,48 @@ export function CardVfxGallery({ scenario, background }: CardVfxGalleryProps) {
   }, [play]);
 
   return (
-    <div
-      ref={containerRef}
-      className="game-no-select relative h-[100dvh] w-full overflow-hidden bg-gray-950 contain-paint"
-    >
-      {background}
-      {hasBoard && (
-        <>
-          <StackDisplay effectiveMultiplayerBoardLayout="focused" />
-          <div className="relative grid h-full min-w-0" style={{ gridTemplateRows, gridTemplateColumns: "1fr" }}>
-            <div className="relative z-20 grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
-              <div aria-hidden />
-              <div className="min-w-0">
-                <OpponentHand />
+    <CardFoilClockProvider>
+      <div
+        ref={containerRef}
+        className="game-no-select relative h-[100dvh] w-full overflow-hidden bg-gray-950 contain-paint"
+      >
+        {background}
+        {hasBoard && (
+          <>
+            <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+            <div className="relative grid h-full min-w-0" style={{ gridTemplateRows, gridTemplateColumns: "1fr" }}>
+              <div className="relative z-20 grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+                <div aria-hidden />
+                <div className="min-w-0">
+                  <OpponentHand />
+                </div>
+                <div className="flex items-start justify-self-end gap-1.5 px-1 py-1">
+                  <ExilePile playerId={1} size={PILE_SIZE} onClick={noop} />
+                  <LibraryPile playerId={1} size={PILE_SIZE} />
+                  <GraveyardPile playerId={1} size={PILE_SIZE} onClick={noop} />
+                </div>
               </div>
-              <div className="flex items-start justify-self-end gap-1.5 px-1 py-1">
-                <ExilePile playerId={1} size={PILE_SIZE} onClick={noop} />
-                <LibraryPile playerId={1} size={PILE_SIZE} />
-                <GraveyardPile playerId={1} size={PILE_SIZE} onClick={noop} />
+              <div className="relative z-30 flex min-h-0 min-w-0 flex-col">
+                <GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<OpponentHud />} playerHud={<PlayerHud />} />
+              </div>
+              <div className="relative min-w-0 self-end overflow-visible" style={{ height: "var(--game-player-row-height)" }}>
+                <div className="flex items-end justify-center">
+                  <PlayerHand />
+                </div>
+                <div className="absolute bottom-0 left-0 z-10 flex items-end gap-2 p-3">
+                  <ExilePile playerId={0} size={PILE_SIZE} onClick={noop} />
+                  <LibraryPile playerId={0} size={PILE_SIZE} />
+                  <GraveyardPile playerId={0} size={PILE_SIZE} onClick={noop} />
+                </div>
               </div>
             </div>
-            <div className="relative z-30 flex min-h-0 min-w-0 flex-col">
-              <GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<OpponentHud />} playerHud={<PlayerHud />} />
-            </div>
-            <div className="relative min-w-0 self-end overflow-visible" style={{ height: "var(--game-player-row-height)" }}>
-              <div className="flex items-end justify-center">
-                <PlayerHand />
-              </div>
-              <div className="absolute bottom-0 left-0 z-10 flex items-end gap-2 p-3">
-                <ExilePile playerId={0} size={PILE_SIZE} onClick={noop} />
-                <LibraryPile playerId={0} size={PILE_SIZE} />
-                <GraveyardPile playerId={0} size={PILE_SIZE} onClick={noop} />
-              </div>
-            </div>
-          </div>
-          <AnimationOverlay containerRef={containerRef} />
-          <TriggerTagLayer />
-        </>
-      )}
-      <GalleryToolbar title={title} description={description} playing={playing} onReplay={() => void play()} />
-    </div>
+            <AnimationOverlay containerRef={containerRef} />
+            <TriggerTagLayer />
+          </>
+        )}
+        <GalleryToolbar title={title} description={description} playing={playing} onReplay={() => void play()} />
+      </div>
+    </CardFoilClockProvider>
   );
 }
 

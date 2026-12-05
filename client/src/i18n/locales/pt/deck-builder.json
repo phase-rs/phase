@@ -1,4 +1,13 @@
 {
+  "supplementary": {
+    "title": "Decks adicionais",
+    "section": "Seção",
+    "attraction_deck": "Atrações",
+    "contraption_deck": "Engenhocas",
+    "sticker_sheets": "Folhas de adesivos",
+    "chooseEntry": "Escolha uma entrada",
+    "add": "Adicionar"
+  },
   "search": {
     "title": "Buscar",
     "subtitle": "Adicione cartas à lista atual.",
@@ -74,6 +83,9 @@
     "saveMine": "Salvar minha versão"
   },
   "card": {
+    "finishFoil": "Metalizado",
+    "finishEtched": "Metalizado gravado",
+    "finishSurge": "Metalizado Surge",
     "moveToSideboard": "Mover um {{name}} para o sideboard",
     "moveToMain": "Mover um {{name}} para o deck principal",
     "removeOne": "Remover um {{name}}",
@@ -260,6 +272,10 @@
     "banned": "Banido",
     "restricted": "Restrito",
     "notLegal": "Não Válido"
+  },
+  "finish": {
+    "label": "Acabamento",
+    "normal": "Normal"
   },
   "contextMenu": {
     "chooseArt": "Escolher Arte…",

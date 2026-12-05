@@ -324,7 +324,7 @@ pub(crate) fn has_two_headed_giant_shared_resources(state: &GameState) -> bool {
 ///   (it has no life total, and the two Horde seats are not a shared-life
 ///   team). This is the case a whole-game predicate gets wrong.
 /// - Free-for-all: never.
-pub(crate) fn has_shared_life(state: &GameState, player: PlayerId) -> bool {
+pub fn has_shared_life(state: &GameState, player: PlayerId) -> bool {
     if state.format_config.format.is_two_headed_giant_family() {
         return true;
     }
