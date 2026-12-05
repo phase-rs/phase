@@ -182,13 +182,17 @@ it.each(cases)("fits the shared rectangle: $dock $scale× $width log=$log safe=$
       // The parent-produced fan exposes the visible name pill (18px up to the
       // desktop scale-1 card, growing with the card above that) and its 44px-or-larger transparent
       // hit box, and a covered spell gets no more than that.
-      const pillHeight = Math.max(18, Math.round(1.6 * Math.max(11, Math.round(height * 0.036))));
+      // Name text: 3.6% of the card's height, 11px to 15px.
+      const fontPx = Math.min(15, Math.max(11, Math.round(height * 0.036)));
+      const pillHeight = Math.max(18, Math.round(1.6 * fontPx));
       const hitHeight = Math.max(44, pillHeight);
-      const pillStep = Math.ceil(Math.max(9 + Math.ceil((Math.max(11, Math.round(height * 0.036)) + 1) * 1.25) + 1 + pillHeight + 4, hitHeight + 4));
+      // The pill starts below the title text and below the printed title bar (about 12% of the card's height).
+      const tagTop = Math.max(9 + Math.ceil((fontPx + 1) * 1.25) + 1, Math.ceil(height * 0.125) + 1);
+      const pillStep = Math.ceil(Math.max(tagTop + pillHeight + 4, hitHeight + 4));
       expect(nextTop - top).toBeGreaterThanOrEqual(pillStep);
       // A spell that follows an ability row keeps its target below that card's 12px overlap (16px minimum).
       const followsAbility = index > 0 && rows[index - 1].dataset.kind !== "Spell";
-      if (row.dataset.kind === "Spell") expect(nextTop - top).toBe(followsAbility ? Math.max(pillStep, 16 + hitHeight + 4) : pillStep);
+      if (row.dataset.kind === "Spell") expect(nextTop - top).toBe(followsAbility ? Math.max(pillStep, Math.min(26, tagTop, Math.max(16, height - 144)) + hitHeight + 4) : pillStep);
       if (row.dataset.kind !== "Spell") expect(nextTop - top).toBeGreaterThanOrEqual(144);
     }
     const last = rows[rows.length - 1];

@@ -9,11 +9,16 @@
 export const STACK_NAME_TAG_MIN_HEIGHT_PX = 18;
 export const STACK_NAME_TAG_MIN_FONT_PX = 11;
 const NAME_TAG_FONT_RATIO = 0.036;
+// Past this the pill stops growing, so it never outweighs the card at large stack scales.
+export const STACK_NAME_TAG_MAX_FONT_PX = 15;
 const NAME_TAG_HEIGHT_RATIO = 1.6;
 const NAME_TAG_PAD_X_RATIO = 7 / 18;
 const NAME_TAG_MAX_WIDTH_BASE_PX = 80;
 export const STACK_NAME_TAG_HIT_PX = 44;
 const NAME_TAG_CLEARANCE_PX = 4;
+// Where the printed title bar ends, as a share of the card's height (measured on real art at
+// 156, 335 and 570px: 0.11 to 0.12; 0.125 keeps a few pixels of margin).
+const TITLE_BAND_RATIO = 0.125;
 // A 4px gutter below the hit box, like the ability rail's, so entrance motion
 // and subpixel layout cannot make two adjacent boxes overlap (stackReview.spec
 // requires non-overlapping 44px boxes that no other card covers).
@@ -23,13 +28,19 @@ const NAME_TAG_HIT_GUTTER_PX = 4;
 // box under an ability row (an ability's own, or a spell's that follows one)
 // starts below them.
 const ABILITY_NAME_TAG_HIT_TOP_MIN_PX = 16;
+// `main` starts an ability's target 26px down, which clears every overlap up to that.
+const ABILITY_NAME_TAG_HIT_TOP_MAX_PX = 26;
 // Three independent 44px controls with 4px gutters, beside ability text.
 export const STACK_ABILITY_RAIL_WIDTH_PX = 48;
 export const STACK_ABILITY_RAIL_HEIGHT_PX = 3 * STACK_ABILITY_RAIL_WIDTH_PX;
 
 export function stackNameTagTopPx(cardHeight: number): number {
   // Under the title line: it starts 9px down and is 1.25 lines of the same text size.
-  return 9 + Math.ceil(stackNameTitleFontPx(cardHeight) * 1.25) + 1;
+  const underTitleText = 9 + Math.ceil(stackNameTitleFontPx(cardHeight) * 1.25) + 1;
+  // The printed title bar grows with the card (its bottom edge is about 11% to 12% of the card's
+  // height on a card with art), faster than the text size does. Never start the pill inside it:
+  // the card's name is never covered.
+  return Math.max(underTitleText, Math.ceil(cardHeight * TITLE_BAND_RATIO) + 1);
 }
 
 /** Card-title text size: always 1px larger than the player name's. */
@@ -42,9 +53,12 @@ export function stackNameTagPillHeightPx(cardHeight: number): number {
   return Math.max(STACK_NAME_TAG_MIN_HEIGHT_PX, Math.round(stackNameTagFontPx(cardHeight) * NAME_TAG_HEIGHT_RATIO));
 }
 
-/** Bold label size: proportional to the card like the printed title, never below 11px. */
+/** Bold label size: proportional to the card like the printed title, 11px to 15px. */
 export function stackNameTagFontPx(cardHeight: number): number {
-  return Math.max(STACK_NAME_TAG_MIN_FONT_PX, Math.round(cardHeight * NAME_TAG_FONT_RATIO));
+  return Math.min(
+    STACK_NAME_TAG_MAX_FONT_PX,
+    Math.max(STACK_NAME_TAG_MIN_FONT_PX, Math.round(cardHeight * NAME_TAG_FONT_RATIO)),
+  );
 }
 
 export function stackNameTagPadXPx(cardHeight: number): number {
@@ -58,6 +72,11 @@ export function stackNameTagMaxWidthPx(cardHeight: number): number {
   );
 }
 
+/** The spell's targets chip: a little shorter than the name pill above it, never below 18px. */
+export function stackTargetsChipHeightPx(cardHeight: number): number {
+  return Math.max(STACK_NAME_TAG_MIN_HEIGHT_PX, stackNameTagPillHeightPx(cardHeight) - 2);
+}
+
 /** Transparent button height: 44px, or the pill when it is taller. */
 export function stackNameTagHitHeightPx(cardHeight: number): number {
   return Math.max(STACK_NAME_TAG_HIT_PX, stackNameTagPillHeightPx(cardHeight));
@@ -66,12 +85,23 @@ export function stackNameTagHitHeightPx(cardHeight: number): number {
 /** Top of the hit box, which always contains the pill. A covered spell's
  *  box ends one gutter above the fan step, so the next card covers none of it;
  *  an ability's box starts below the card above's overlap. */
+/** Where a hit box under an ability row starts: the real overlap (the card's height
+ *  beyond the 144px step), at least 16px, at most the 26px `main` clears, and never
+ *  below the pill's top, so the pill stays inside the box. */
+export function abilityOverlapHitTopPx(cardHeight: number): number {
+  const overlap = Math.min(
+    ABILITY_NAME_TAG_HIT_TOP_MAX_PX,
+    Math.max(ABILITY_NAME_TAG_HIT_TOP_MIN_PX, cardHeight - STACK_ABILITY_RAIL_HEIGHT_PX),
+  );
+  return Math.min(overlap, stackNameTagTopPx(cardHeight));
+}
+
 export function stackNameTagHitTopPx(cardHeight: number, isSpell: boolean, followsAbility = false): number {
   if (isSpell) {
     return stackFanStepPx(cardHeight, followsAbility) - NAME_TAG_HIT_GUTTER_PX - stackNameTagHitHeightPx(cardHeight);
   }
   return Math.max(
-    ABILITY_NAME_TAG_HIT_TOP_MIN_PX,
+    abilityOverlapHitTopPx(cardHeight),
     stackNameTagTopPx(cardHeight) - (stackNameTagHitHeightPx(cardHeight) - stackNameTagPillHeightPx(cardHeight)),
   );
 }
@@ -90,9 +120,9 @@ export function stackFanStepPx(cardHeight: number, followsAbility = false): numb
     stackNameTagHitHeightPx(cardHeight) + NAME_TAG_HIT_GUTTER_PX,
   ));
   // A spell under an ability row starts its target below the ability card's
-  // overlap (the same 16px an ability's own target keeps), so its step grows
+  // overlap (the same start an ability's own target keeps), so its step grows
   // to hold the whole target plus the gutter.
   return followsAbility
-    ? Math.max(step, ABILITY_NAME_TAG_HIT_TOP_MIN_PX + stackNameTagHitHeightPx(cardHeight) + NAME_TAG_HIT_GUTTER_PX)
+    ? Math.max(step, abilityOverlapHitTopPx(cardHeight) + stackNameTagHitHeightPx(cardHeight) + NAME_TAG_HIT_GUTTER_PX)
     : step;
 }

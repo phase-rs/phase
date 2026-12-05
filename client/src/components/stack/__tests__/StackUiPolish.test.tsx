@@ -6,7 +6,7 @@ import { StackDisplay } from "../StackDisplay.tsx";
 import { StackEntry } from "../StackEntry.tsx";
 import {
   followsAbilityRow, stackFanStepPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
-  stackNameTagTopPx, stackNameTitleFontPx,
+  stackNameTagTopPx, stackNameTitleFontPx, abilityOverlapHitTopPx, stackTargetsChipHeightPx,
 } from "../stackLayout.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -111,31 +111,58 @@ function seedPanel() {
 }
 
 describe("stack target overflow", () => {
-  it("draws the overflow control as a 10px chip inside its 44px hit area", () => {
+  it("names the first two targets on one chip and counts the rest, inside a 44px button", () => {
     mountEntry();
     const more = screen.getByRole("button", { name: "+2 more" });
-    // The button is the transparent 44px target; the visible control is the chip.
-    expect(more).toHaveClass("h-11", "w-11", "bg-transparent");
+    // The button is the transparent 44px target; the visible control is the chip at its top.
+    expect(more).toHaveClass("min-h-11", "min-w-11", "bg-transparent", "items-start");
     expect(more.className).not.toContain("ring-");
     const chip = within(more).getByTestId("stack-targets-chip");
-    expect(chip).toHaveClass("text-[10px]", "min-h-5", "rounded");
-    expect(chip.className).not.toContain("text-[8px]");
-  });
-  it("shows a short whole mark on the chip and keeps the full label as the accessible name", () => {
-    mountEntry();
-    const more = screen.getByRole("button", { name: "+2 more" });
-    const chip = within(more).getByTestId("stack-targets-chip");
-    // The chip has 32px of text room: "+2 more" cannot fit, so the visible mark is "+2" and is never truncated.
-    expect(chip).toHaveTextContent(/^\+2$/);
-    expect(chip).toHaveClass("whitespace-nowrap");
-    expect(chip.className).not.toContain("truncate");
+    expect(chip).toHaveTextContent(/^\u2192 You, Opp 2 \+2$/);
+    expect(chip).toHaveClass("max-w-full", "rounded");
+    // Only the names truncate; the count never does, so a long name cannot hide it.
+    expect(chip.firstElementChild).toHaveClass("truncate", "min-w-0");
+    const count = within(chip).getByTestId("stack-targets-count");
+    expect(count).toHaveTextContent(/^\+2$/);
+    expect(count).toHaveClass("shrink-0");
+    expect(count.className).not.toContain("truncate");
+    expect(Number.parseFloat(chip.style.height)).toBe(stackTargetsChipHeightPx(cardSize.height));
     expect(more).toHaveAccessibleName("+2 more");
     expect(more.getAttribute("title")).toContain("Serra Angel");
   });
-  it("shows a dots mark when every target is already listed", () => {
+  it("puts the targets button in a fixed row at the name pill's left edge, above the scrolling details", () => {
+    mountEntry();
+    const column = screen.getByTestId("stack-spell-column");
+    const details = screen.getByTestId("stack-spell-details");
+    expect(column).toHaveClass("left-[7px]", "flex", "flex-col");
+    expect(column.className).not.toContain("pl-12");
+    // The button row does not scroll: scrolling the modes never slides it under the name row.
+    const buttonRow = column.firstElementChild!;
+    expect(buttonRow).toHaveClass("shrink-0");
+    expect(buttonRow.firstElementChild).toBe(screen.getByRole("button", { name: "+2 more" }));
+    expect(details.parentElement).toBe(column);
+    expect(details).toHaveClass("overflow-y-auto", "flex-1", "min-h-0");
+    expect(details).not.toContainElement(screen.getByRole("button", { name: "+2 more" }));
+    expect(within(column).getAllByText(/\u2192/)).toHaveLength(1);
+  });
+  it("lists every target on the chip, with no count, when none is hidden", () => {
     mountEntry({ ...details, targets: details.targets?.slice(0, 2) });
     const all = screen.getByRole("button", { name: "All targets" });
-    expect(within(all).getByTestId("stack-targets-chip")).toHaveTextContent("\u22EF");
+    expect(within(all).getByTestId("stack-targets-chip")).toHaveTextContent(/^\u2192 You, Opp 2$/);
+  });
+  it("names a player target like the controller pill when the engine only knows \"Player N\"", () => {
+    // The WASM engine has no lobby names, so it labels players "Player 0" and "Player 1".
+    mountEntry({
+      ...details,
+      targets: [
+        { target: { Player: 0 }, label: "Player 0" },
+        { target: { Player: 1 }, label: "Player 1" },
+        { target: { Object: 90 }, label: "Grizzly Bears" },
+      ],
+    });
+    const chip = screen.getByTestId("stack-targets-chip");
+    expect(chip).toHaveTextContent(/^\u2192 You, Opp 2 \+1$/);
+    expect(screen.getByTestId("stack-spell-details")).not.toHaveTextContent("Player");
   });
   it("draws keyboard focus as an outline, which forced-colors mode keeps, not a box-shadow ring", () => {
     mountEntry();
@@ -154,15 +181,16 @@ describe("stack target overflow", () => {
     fireEvent.click(row);
     expect(dispatchActionMock).toHaveBeenCalledWith({ type: "ChooseTarget", data: { target: { Object: 50 } } });
     dispatchActionMock.mockClear();
-    expect(screen.getByText("→ You")).toBeInTheDocument();
-    expect(screen.getByText("→ Opponent")).toBeInTheDocument();
-    expect(screen.queryByText("→ Grizzly Bears")).not.toBeInTheDocument();
+    expect(screen.getByTestId("stack-targets-chip")).toHaveTextContent("\u2192 You, Opp 2 +2");
+    expect(screen.queryByText(/Grizzly Bears/)).not.toBeInTheDocument();
     const more = screen.getByRole("button", { name: "+2 more" });
     fireEvent.pointerDown(more, { pointerType: "touch" });
     fireEvent.click(more);
     const dialog = screen.getByRole("dialog", { name: "All targets" });
     for (const target of details.targets ?? []) {
-      expect(within(dialog).getByText(`→ ${target.label}`)).toBeInTheDocument();
+      // A player target reads like the controller pill: "You" for the viewer, else "Opp N".
+      const shown = "Player" in target.target ? (target.target.Player === 0 ? "You" : "Opp 2") : target.label;
+      expect(within(dialog).getByText(`→ ${shown}`)).toBeInTheDocument();
     }
     expect(dispatchActionMock).not.toHaveBeenCalled();
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
@@ -182,29 +210,79 @@ describe("stack target overflow", () => {
 
 });
 
-describe("stack X badge", () => {
+describe("stack X chip", () => {
   const xDetails: StackEntryDisplay = {
     ...details,
     paid: [{ type: "XValue", data: { value: 4 } }],
   } as StackEntryDisplay;
-  it("sits on the name pill's row, below the cost pips and the title line, at the right edge", () => {
+  it("sits left of the name pill on the same row, the same height and text size, never on the card face", () => {
     mountEntry(xDetails);
-    const badge = screen.getByTestId("stack-x-badge");
-    expect(badge).toHaveTextContent("X=4");
-    const top = Number.parseFloat(badge.style.top);
-    expect(top).toBe(stackNameTagTopPx(cardSize.height));
-    // Mana pips end near y=16 on the smallest card; the old badge started at y=10 and covered them.
-    expect(top).toBeGreaterThanOrEqual(24);
-    expect(Number.parseFloat(badge.style.height)).toBe(
-      Number.parseFloat(within(screen.getByRole("button", { name: "Opp 2" })).getByTestId("stack-controller-name-pill").style.height),
-    );
-    expect(badge).toHaveClass("-right-1.5");
-    expect(badge.className).not.toContain("top-[10px]");
+    const chip = screen.getByTestId("stack-x-badge");
+    const pill = screen.getByTestId("stack-controller-name-pill");
+    expect(chip).toHaveTextContent("X=4");
+    // One row: the chip is the previous sibling of the name button, so it comes first (to the left).
+    const button = pill.closest<HTMLElement>('[data-testid="stack-controller-name"]')!;
+    expect(chip.nextElementSibling).toBe(button);
+    expect(chip.parentElement).toBe(button.parentElement);
+    // Lined up with the pill: same height, text size and line height; its top offset is the pill's.
+    for (const property of ["height", "fontSize", "lineHeight"] as const) expect(chip.style[property]).toBe(pill.style[property]);
+    expect(chip.style.marginTop).toBe(button.style.paddingTop);
+    expect(chip.className).not.toContain("absolute");
+    expect(chip).toHaveClass("rounded-full", "shrink-0");
+    expect(chip.parentElement).toHaveClass("pointer-events-none");
+    // The row may use the card's width less both 7px margins, so "X=4 · 8 mana" never squeezes the name.
+    expect(chip.parentElement!.style.maxWidth).toBe("calc(100% - 14px)");
+    expect(button).toHaveClass("pointer-events-auto");
+    // The name button keeps its accessible name and its whole 44px target.
+    expect(button).toHaveAccessibleName("Opp 2");
+    expect(Number.parseFloat(button.style.height)).toBeGreaterThanOrEqual(44);
   });
-  it("starts at the same height on a larger card so it still clears the cost row", () => {
+  it("shows once: not repeated in the capped paid chips", () => {
+    mountEntry({ ...xDetails, paid: [{ type: "XValue", data: { value: 4 } }, { type: "ManaSpent", data: { amount: 8 } }] } as StackEntryDisplay);
+    expect(screen.getAllByText(/X\s*=\s*4/)).toHaveLength(1);
+  });
+  it("folds the mana spent into the X chip on a card wide enough for it, and into the targets list on a narrow one", () => {
+    const paid = [{ type: "XValue", data: { value: 4 } }, { type: "ManaSpent", data: { amount: 8 } }];
+    const rowDetails = { ...xDetails, paid } as StackEntryDisplay;
+    mountEntry(rowDetails);
+    // Narrow card: two rows only, so the mana spent is in the list the targets chip opens.
+    expect(screen.getByTestId("stack-x-badge")).toHaveTextContent(/^X=4$/);
+    expect(screen.getByTestId("stack-spell-details")).not.toHaveTextContent("mana");
+    fireEvent.click(screen.getByRole("button", { name: "+2 more" }));
+    expect(within(screen.getByRole("dialog", { name: "All targets" })).getByText("8 mana")).toBeInTheDocument();
+    cleanup();
     setGameStoreForTest({ gameMode: "ai", gameState: gameStateFactory.withStack(entry).build() });
-    render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 280, height: 390 }} details={xDetails} />);
-    expect(Number.parseFloat(screen.getByTestId("stack-x-badge").style.top)).toBe(stackNameTagTopPx(390));
+    render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 160, height: 224 }} details={rowDetails} />);
+    expect(screen.getByTestId("stack-x-badge")).toHaveTextContent("X=4 \u00B7 8 mana");
+    expect(screen.getByTestId("stack-spell-details")).not.toHaveTextContent("mana");
+  });
+  it("keeps the mana-spent chip for a spell with no X", () => {
+    mountEntry({ ...details, paid: [{ type: "ManaSpent", data: { amount: 3 } }] } as StackEntryDisplay);
+    expect(screen.getByTestId("stack-spell-details")).toHaveTextContent("3 mana");
+  });
+  it("marks the name pill with a person glyph that assistive tech skips", () => {
+    mountEntry();
+    const pill = screen.getByTestId("stack-controller-name-pill");
+    const glyph = pill.querySelector("svg");
+    expect(glyph).not.toBeNull();
+    expect(glyph).toHaveAttribute("aria-hidden", "true");
+    expect(glyph!.style.width).toBe(pill.style.fontSize);
+    expect(pill).toHaveTextContent(/^Opp 2$/);
+    expect(screen.getByRole("button", { name: "Opp 2" })).toBeInTheDocument();
+  });
+  it("leaves the name button where it was when no X was chosen", () => {
+    mountEntry();
+    expect(screen.queryByTestId("stack-x-badge")).not.toBeInTheDocument();
+    expect(screen.getByTestId("stack-controller-name")).toHaveClass("absolute", "left-[7px]");
+  });
+});
+
+describe("repeat-count badge", () => {
+  it("does not take taps meant for the name button under it", () => {
+    seedPanel();
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const badge = within(screen.getByRole("group", { name: "Opt" })).getByText("×2");
+    expect(badge).toHaveClass("pointer-events-none");
   });
 });
 
@@ -220,6 +298,19 @@ describe("spell target under an ability row", () => {
       expect(stackNameTagHitTopPx(height, true, false) + stackNameTagHitHeightPx(height) + 4).toBe(plain);
     }
     expect(stackFanStepPx(156, true)).toBe(64);
+  });
+  it("uses the real overlap (card height beyond the 144px step), from 16px up to the 26px main clears", () => {
+    // A 390x844 phone at stack scale 1 draws 118x165 cards: Imago covers Shock's first 21px.
+    expect(abilityOverlapHitTopPx(156)).toBe(16);
+    expect(abilityOverlapHitTopPx(165)).toBe(21);
+    expect(abilityOverlapHitTopPx(335)).toBe(26);
+    expect(stackNameTagHitTopPx(165, true, true)).toBe(21);
+    expect(stackFanStepPx(165, true)).toBe(21 + 44 + 4);
+    // An ability's own target starts at the same place, never below its pill.
+    for (let height = 100; height <= 700; height += 7) {
+      expect(abilityOverlapHitTopPx(height)).toBeLessThanOrEqual(stackNameTagTopPx(height));
+      expect(stackNameTagHitTopPx(height, false)).toBeGreaterThanOrEqual(abilityOverlapHitTopPx(height));
+    }
   });
   it("only an ability row above triggers the larger step", () => {
     const spell = { kind: { type: "Spell" } };
@@ -457,14 +548,16 @@ describe("stack count and fan", () => {
     const pill = within(tag).getByTestId("stack-controller-name-pill");
     const cardHeight = [covered, ...covered.querySelectorAll<HTMLElement>("[style]")]
       .map((element) => Number.parseFloat(element.style.height)).find((height) => height > 100) ?? Number.NaN;
-    // A flat pill, not a 44px disc: proportional to the card (1.6 times its 3.6%-of-card text), never below 18px.
+    // A flat pill, not a 44px disc: 1.6 times its text (3.6% of the card, 11px to 15px), never below 18px.
+    const fontPx = Math.min(15, Math.max(11, Math.round(cardHeight * 0.036)));
     const pillHeight = Number.parseFloat(pill.style.height);
-    expect(pillHeight).toBe(Math.max(18, Math.round(1.6 * Math.max(11, Math.round(cardHeight * 0.036)))));
+    expect(pillHeight).toBe(Math.max(18, Math.round(1.6 * fontPx)));
     expect(pillHeight).toBeGreaterThanOrEqual(18);
     expect(pill).toHaveClass("rounded-full", "truncate");
-    // Readable text: at least 11px, 3.6% of the card's height as it grows.
+    // Readable text: at least 11px, 3.6% of the card's height as it grows, at most 15px.
     expect(Number.parseFloat(pill.style.fontSize)).toBeGreaterThanOrEqual(11);
-    expect(Number.parseFloat(pill.style.fontSize)).toBe(Math.max(11, Math.round(cardHeight * 0.036)));
+    expect(Number.parseFloat(pill.style.fontSize)).toBe(fontPx);
+    expect(Number.parseFloat(pill.style.fontSize)).toBeLessThanOrEqual(15);
     expect(Number.parseFloat(pill.style.minWidth)).toBe(pillHeight);
     expect(Number.parseFloat(pill.style.paddingInline)).toBeGreaterThanOrEqual(7);
     expect(tag.className).not.toMatch(/rounded|bg-(?!transparent)/);
@@ -484,19 +577,29 @@ describe("stack count and fan", () => {
     const step = Number.parseFloat(next.style.top) - Number.parseFloat(covered.style.top);
     expect(step).toBeGreaterThanOrEqual(pillTop + pillHeight + 3);
     expect(step).toBe(hitTop + hitHeight + 4);
-    expect(step).toBe(Math.ceil(Math.max((9 + Math.ceil((Number.parseFloat(pill.style.fontSize) + 1) * 1.25) + 1) + pillHeight + 4, hitHeight + 4)));
+    expect(step).toBe(Math.ceil(Math.max(Math.max(9 + Math.ceil((Number.parseFloat(pill.style.fontSize) + 1) * 1.25) + 1, Math.ceil(cardHeight * 0.125) + 1) + pillHeight + 4, hitHeight + 4)));
+  });
+
+  it("starts the pill below the printed title bar at every card size, so the card's name is never covered", () => {
+    // Measured on real art: the title bar ends at 0.11 to 0.12 of the card's height (156, 335, 570px).
+    for (let height = 100; height <= 700; height += 7) {
+      expect(stackNameTagTopPx(height)).toBeGreaterThanOrEqual(Math.ceil(height * 0.12));
+    }
+    expect(stackNameTagTopPx(156)).toBe(25);
+    expect(stackNameTagTopPx(335)).toBeGreaterThanOrEqual(41);
+    expect(stackNameTagTopPx(570)).toBeGreaterThanOrEqual(69);
   });
 
   it("draws the no-art card title at the size it is given, one pixel above the player name", () => {
-    // A 500px-tall card: name 18px, title 19px, so the title is not the tile's default 12px.
+    // A 500px-tall card: name 15px (the cap), title 16px, so the title is not the tile's default 12px.
     imageState.src = null;
     const tall = { width: 360, height: 500 };
     setGameStoreForTest({ gameMode: "ai", gameState: gameStateFactory.withStack(entry).build() });
     render(<StackEntry entry={entry} index={0} isTop cardSize={tall} details={details} />);
     const title = screen.getByRole("img", { name: "Fireball" });
     const pill = screen.getByTestId("stack-controller-name-pill");
-    expect(stackNameTitleFontPx(500)).toBe(19);
-    expect(title.style.fontSize).toBe("19px");
+    expect(stackNameTitleFontPx(500)).toBe(16);
+    expect(title.style.fontSize).toBe("16px");
     expect(Number.parseFloat(title.style.fontSize)).toBe(Number.parseFloat(pill.style.fontSize) + 1);
   });
 
