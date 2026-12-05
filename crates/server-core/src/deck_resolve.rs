@@ -1,11 +1,15 @@
 use std::collections::HashMap;
 
+use draft_core::types::AcceptedPhysicalCopy;
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::bracket_estimate::estimate_bracket;
 use engine::game::deck_loading::{
-    normalize_deck_printings, round_trip_name, DeckEntry, PlayerDeckPayload,
+    bind_trusted_deck_printings, normalize_deck_printings, round_trip_name, DeckEntry,
+    PlayerDeckPayload, TrustedPrintingPosition,
 };
 use engine::game::ComboDeclaration;
+use engine::types::card_printing::{deck_face_identity, DeckPrinting, DeckSection};
+use engine::types::format::CompanionSlot;
 use tracing::warn;
 
 use crate::protocol::DeckData;
@@ -61,6 +65,16 @@ pub fn resolve_deck(
     combos: &ComboTable,
     deck: &DeckData,
 ) -> Result<PlayerDeckPayload, String> {
+    let mut payload = resolve_deck_entries(db, combos, deck)?;
+    normalize_deck_printings(db, &mut payload);
+    Ok(payload)
+}
+
+fn resolve_deck_entries(
+    db: &CardDatabase,
+    combos: &ComboTable,
+    deck: &DeckData,
+) -> Result<PlayerDeckPayload, String> {
     let list = engine::game::deck_loading::PlayerDeckList::from(deck.clone());
     let estimated_bracket_tier = estimate_bracket(&list, db, combos).map(|estimate| estimate.tier);
     let (main_deck, mut missing) = resolve_entries(db, &deck.main_deck, "main");
@@ -93,7 +107,7 @@ pub fn resolve_deck(
         return Err(format!("Unresolvable card names: {}", missing.join(", ")));
     }
 
-    let mut payload = PlayerDeckPayload {
+    Ok(PlayerDeckPayload {
         main_deck,
         sideboard,
         commander,
@@ -109,9 +123,124 @@ pub fn resolve_deck(
         printings: deck.printings.clone(),
         sleeve: deck.sleeve,
         printing_entry_names: Vec::new(),
-    };
-    normalize_deck_printings(db, &mut payload);
+    })
+}
+
+/// Resolve trusted Limited slots in submitted order. The inclusive sideboard
+/// still backs the designation at load, but printing ordinals describe its residual copies.
+pub fn resolve_deck_with_trusted_printings(
+    db: &CardDatabase,
+    combos: &ComboTable,
+    deck: &DeckData,
+    main_slots: &[Option<AcceptedPhysicalCopy>],
+    sideboard_slots: &[AcceptedPhysicalCopy],
+    companion_index: Option<usize>,
+) -> Result<PlayerDeckPayload, String> {
+    let mut payload = resolve_deck_entries(db, combos, deck)?;
+    let mut positions = Vec::new();
+    append_trusted_positions(
+        db,
+        DeckSection::MainDeck,
+        &mut payload.main_deck,
+        &deck.main_deck,
+        main_slots.iter().map(Option::as_ref),
+        None,
+        &mut positions,
+    )?;
+    if sideboard_slots.len() != deck.sideboard.len() {
+        return Err("Trusted copy count does not match submitted sideboard".into());
+    }
+    let companion = companion_index
+        .map(|index| {
+            sideboard_slots
+                .get(index)
+                .ok_or("Invalid trusted companion index")
+        })
+        .transpose()?;
+    append_trusted_positions(
+        db,
+        DeckSection::Companion,
+        &mut payload.companion,
+        &deck.companion,
+        companion.into_iter().map(Some),
+        None,
+        &mut positions,
+    )?;
+    append_trusted_positions(
+        db,
+        DeckSection::Sideboard,
+        &mut payload.sideboard,
+        &deck.sideboard,
+        sideboard_slots.iter().map(Some),
+        companion_index,
+        &mut positions,
+    )?;
+    bind_trusted_deck_printings(db, &mut payload, CompanionSlot::LimitedPool, positions)?;
     Ok(payload)
+}
+
+fn append_trusted_positions<'a>(
+    db: &CardDatabase,
+    section: DeckSection,
+    resolved: &mut Vec<DeckEntry>,
+    names: &[String],
+    mut slots: impl Iterator<Item = Option<&'a AcceptedPhysicalCopy>>,
+    excluded_index: Option<usize>,
+    positions: &mut Vec<TrustedPrintingPosition>,
+) -> Result<(), String> {
+    // The engine consumes one printing stream per resolved face. Coalesce
+    // aliases before binding, retaining the first occurrence of each face.
+    let mut entries = HashMap::new();
+    let mut grouped: Vec<DeckEntry> = Vec::new();
+    for entry in resolved.iter() {
+        let next_index = grouped.len();
+        let (index, _) = *entries
+            .entry(deck_face_identity(&entry.card))
+            .or_insert((next_index, 0));
+        if index == next_index {
+            grouped.push(entry.clone());
+        } else {
+            grouped[index].count += entry.count;
+        }
+    }
+    for (index, name) in names.iter().enumerate() {
+        let copy = slots
+            .next()
+            .ok_or("Trusted copy count does not match submitted section")?;
+        let face = db.get_face_by_name(name).ok_or("Missing resolved card")?;
+        let (entry_index, ordinal) = entries
+            .get_mut(&deck_face_identity(face))
+            .ok_or("Missing trusted printing entry")?;
+        if let Some(copy) = copy {
+            let copy_face = db
+                .get_face_by_name(&copy.name)
+                .ok_or("Missing trusted card")?;
+            if deck_face_identity(face) != deck_face_identity(copy_face) {
+                return Err("Trusted copy does not match submitted card".into());
+            }
+            if Some(index) == excluded_index {
+                continue;
+            }
+            if let Some(printing) = &copy.printing {
+                positions.push(TrustedPrintingPosition {
+                    entry_index: *entry_index,
+                    ordinal: *ordinal,
+                    row: DeckPrinting {
+                        section,
+                        name: copy.name.clone(),
+                        count: 1,
+                        printing: printing.clone(),
+                    },
+                });
+            }
+        }
+        *ordinal += 1;
+    }
+    if slots.next().is_some() {
+        return Err("Trusted copy count does not match submitted section".into());
+    }
+    *resolved = grouped;
+    Ok(())
 }
 
 fn expand_entries(db: &CardDatabase, entries: &[DeckEntry]) -> Vec<String> {
@@ -181,6 +310,299 @@ mod tests {
             commander: v(commander),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn trusted_companion_position_uses_the_designated_physical_occurrence() {
+        use engine::game::deck_loading::{load_deck_into_state, DeckPayload};
+        use engine::types::format::FormatConfig;
+        use engine::types::game_state::GameState;
+
+        const GYRUDA: &str = "Gyruda, Doom of Depths";
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap();
+        let combos = ComboTable::default();
+        let source = DeckData {
+            sideboard: vec![GYRUDA.into(); 2],
+            companion: vec![GYRUDA.into()],
+            ..Default::default()
+        };
+        let prints = ["foil", "nonfoil"].map(|finish| {
+            let mut printing = CardPrinting::owner("IKO", "221");
+            printing.finish = Some(json!(finish));
+            printing
+        });
+        let copies = std::array::from_fn::<_, 2, _>(|index| AcceptedPhysicalCopy {
+            instance_id: format!("gyruda-{index}"),
+            name: GYRUDA.into(),
+            printing: Some(prints[index].clone()),
+        });
+        for designated in [0, 1] {
+            let player = resolve_deck_with_trusted_printings(
+                &db,
+                &combos,
+                &source,
+                &[],
+                &copies,
+                Some(designated),
+            )
+            .unwrap();
+            let mut state = GameState::new(FormatConfig::limited(), 2, 42);
+            load_deck_into_state(
+                &mut state,
+                &DeckPayload {
+                    player,
+                    ..Default::default()
+                },
+            );
+            let pool = &state.deck_pools[0];
+            let record = pool.printings.get().as_deref().unwrap();
+            for (section, entries, expected) in [
+                (
+                    DeckSection::Companion,
+                    &pool.current_companion,
+                    &prints[designated],
+                ),
+                (
+                    DeckSection::Sideboard,
+                    &pool.current_sideboard,
+                    &prints[1 - designated],
+                ),
+            ] {
+                assert_eq!(entries[0].count, 1);
+                assert_eq!(
+                    record.printing_of(section, &entries[0].card, 0),
+                    Some(expected)
+                );
+            }
+        }
+        assert!(
+            resolve_deck_with_trusted_printings(&db, &combos, &source, &[], &copies, Some(2),)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn trusted_slot_rows_bind_only_canonical_and_uncovered_capacity() {
+        use engine::game::deck_loading::{load_deck_into_state, DeckPayload};
+        use engine::types::{
+            format::FormatConfig,
+            game_state::{GameState, RandomDraw},
+            player::PlayerId,
+        };
+
+        let basic = |name: &str, oracle_id: &str| {
+            let mut face = card(name);
+            face["mana_cost"] = json!({"type": "NoCost"});
+            face["card_type"] = json!({
+                "supertypes": ["Basic"], "core_types": ["Land"], "subtypes": [name],
+            });
+            face["scryfall_oracle_id"] = json!(oracle_id);
+            face
+        };
+        let db = db_from_values(&[
+            (
+                "forest",
+                basic("Forest", "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6"),
+            ),
+            (
+                "island",
+                basic("Island", "b2c6aa39-2d2a-459c-a555-fb48ba993373"),
+            ),
+        ]);
+        let combos = ComboTable::default();
+        let main = DeckSection::MainDeck;
+        let mut foil = CardPrinting::owner("otj", "276");
+        foil.finish = Some(json!({"foil": "standard"}));
+        let art = CardPrinting::owner("m21", "274");
+        let physical = AcceptedPhysicalCopy {
+            instance_id: "opened-forest".into(),
+            name: "Forest".into(),
+            printing: Some(foil.clone()),
+        };
+        let mut source = deck(&["Forest", "forest", "Forest"], &[], &[]);
+        let mut forged = DeckPrinting {
+            section: main,
+            name: "Forest".into(),
+            count: 1,
+            printing: art.clone(),
+        };
+        forged.printing.finish = Some(json!("etched"));
+        source.printings = vec![
+            DeckPrinting {
+                name: "Unresolvable".into(),
+                ..forged.clone()
+            },
+            forged,
+            DeckPrinting {
+                section: main,
+                name: "Forest".into(),
+                count: 4,
+                printing: CardPrinting::owner("m21", "272"),
+            },
+        ];
+
+        use rand::seq::SliceRandom;
+
+        let stamps = |payload: PlayerDeckPayload| {
+            let mut placement = [0, 1, 2];
+            let mut placement_state = GameState::new(FormatConfig::freeform(), 2, 4910);
+            placement.shuffle(placement_state.rng.draw(RandomDraw::Placement));
+            let mut state = GameState::new(FormatConfig::freeform(), 2, 4910);
+            load_deck_into_state(
+                &mut state,
+                &DeckPayload {
+                    player: payload,
+                    ..Default::default()
+                },
+            );
+            let mut objects: Vec<_> = state
+                .objects
+                .values()
+                .filter(|object| object.owner == PlayerId(0) && object.name == "Forest")
+                .collect();
+            objects.sort_by_key(|object| object.id.0);
+            assert_eq!(objects.len(), placement.len());
+            let mut stamps = [None, None, None];
+            for (object, ordinal) in objects.into_iter().zip(placement) {
+                assert_eq!(object.printing.get(), object.base_printing.get());
+                let printing = object
+                    .printing
+                    .get()
+                    .as_deref()
+                    .expect("Forest has automatic art");
+                if printing.automatic_art_catalog_version.is_none() {
+                    stamps[ordinal] = Some(printing.clone());
+                }
+            }
+            stamps
+        };
+        let legacy_art = CardPrinting::owner("m21", "272");
+        for foil_slot in [0, 2] {
+            let mut slots = [None, None, None];
+            slots[foil_slot] = Some(physical.clone());
+
+            let resolve = |source: &DeckData| {
+                resolve_deck_with_trusted_printings(&db, &combos, source, &slots, &[], None)
+                    .unwrap()
+            };
+            let mut expected = [Some(art.clone()), Some(legacy_art.clone()), None];
+            if foil_slot == 0 {
+                expected.rotate_right(1);
+            }
+            expected[foil_slot] = Some(foil.clone());
+            assert_eq!(
+                stamps(resolve(&source)),
+                expected,
+                "canonical foil and residual owner art must follow submitted slots"
+            );
+
+            let bare = DeckData {
+                printings: vec![],
+                ..source.clone()
+            };
+            let actual = stamps(resolve(&bare));
+            let mut expected = [None, None, None];
+            expected[foil_slot] = Some(foil.clone());
+            assert_eq!(actual, expected, "holes preserve original ordinals");
+
+            let position = |entry_index, ordinal, section, name: &str| TrustedPrintingPosition {
+                entry_index,
+                ordinal,
+                row: DeckPrinting {
+                    section,
+                    name: name.into(),
+                    count: 1,
+                    printing: foil.clone(),
+                },
+            };
+            let mut resolved = resolve_deck_entries(&db, &combos, &bare).unwrap();
+            for invalid in [
+                vec![position(2, 0, main, "Forest")],
+                vec![position(0, 2, main, "Forest")],
+                vec![position(0, 0, DeckSection::Unknown, "Forest")],
+                vec![position(0, 0, main, "Island")],
+                vec![
+                    position(0, 0, main, "Forest"),
+                    position(0, 0, main, "Forest"),
+                ],
+            ] {
+                assert!(bind_trusted_deck_printings(
+                    &db,
+                    &mut resolved,
+                    CompanionSlot::LimitedPool,
+                    invalid
+                )
+                .is_err());
+            }
+        }
+
+        let sideboard_source = DeckData {
+            sideboard: vec!["Forest".into(), "Forest".into()],
+            ..source.clone()
+        };
+        let sideboard_slots = [
+            AcceptedPhysicalCopy {
+                instance_id: "bare-forest".into(),
+                printing: None,
+                ..physical.clone()
+            },
+            physical,
+        ];
+        let payload = resolve_deck_with_trusted_printings(
+            &db,
+            &combos,
+            &sideboard_source,
+            &[None, None, None],
+            &sideboard_slots,
+            None,
+        )
+        .unwrap();
+        let mut state = GameState::new(FormatConfig::limited(), 2, 4910);
+        load_deck_into_state(
+            &mut state,
+            &DeckPayload {
+                player: payload,
+                ..Default::default()
+            },
+        );
+        let pool = &state.deck_pools[0];
+        assert_eq!(pool.current_sideboard[0].count, 2);
+        let record = pool.printings.get().as_ref().unwrap();
+        let side = DeckSection::Sideboard;
+        let face = &pool.current_sideboard[0].card;
+        assert_eq!(record.printing_of(side, face, 1), Some(&foil));
+        assert_eq!(record.printing_of(side, face, 0), None);
+
+        let virtual_payload = resolve_deck_with_trusted_printings(
+            &db,
+            &combos,
+            &source,
+            &[None, None, None],
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            stamps(virtual_payload),
+            [
+                Some(art.clone()),
+                Some(legacy_art.clone()),
+                Some(legacy_art.clone())
+            ]
+        );
+
+        source.printings = vec![DeckPrinting {
+            section: main,
+            name: "Forest".into(),
+            count: 1,
+            printing: art.clone(),
+        }];
+        let dense = resolve_deck(&db, &combos, &source).unwrap();
+        assert!(dense
+            .printing_entry_names
+            .iter()
+            .all(|binding| binding.row_positions.is_none()));
+        assert_eq!(stamps(dense), [Some(art), None, None]);
     }
 
     // Pre-existing P1 measured on fb7d812da, seed 4910, before loader edits.
