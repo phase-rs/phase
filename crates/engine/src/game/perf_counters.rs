@@ -186,6 +186,9 @@ pub struct PriorTargetBindingCounters {
 pub struct WindowWitnessSearchCounters {
     pub boards: u64,
     pub probes: u64,
+    /// Pre-search capacity screens (`casting::activation_window_mana_may_suffice`),
+    /// one per manual route judged, whether it then searches or is refused.
+    pub prechecks: u64,
 }
 
 /// Test-only counter for the CR 704.5a life-crossing read in `analysis::resource::PeriodicDelta`:
@@ -694,6 +697,7 @@ thread_local! {
         Cell::new(WindowWitnessSearchCounters {
             boards: 0,
             probes: 0,
+            prechecks: 0,
         })
     };
     #[cfg(feature = "test-support")]
@@ -1281,6 +1285,16 @@ pub fn record_window_witness_probe() {
     WINDOW_WITNESS_SEARCH_COUNTERS.with(|cell| {
         let mut counters = cell.get();
         counters.probes += 1;
+        cell.set(counters);
+    });
+}
+
+/// CR 601.2g: one pre-search capacity screen of a manual activation's route.
+#[cfg(feature = "test-support")]
+pub fn record_window_witness_precheck() {
+    WINDOW_WITNESS_SEARCH_COUNTERS.with(|cell| {
+        let mut counters = cell.get();
+        counters.prechecks += 1;
         cell.set(counters);
     });
 }

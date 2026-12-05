@@ -7281,7 +7281,7 @@ fn one_legal_action_snapshot_bounds_the_window_witness_work() {
     perf_counters::reset();
     let (actions, _, _) = legal_actions_full(runner.state());
     let counters = perf_counters::window_witness_search_snapshot();
-    let spent = counters.boards + counters.probes;
+    let spent = counters.boards + counters.probes + counters.prechecks;
 
     assert!(
         spent >= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64 / 2,
@@ -7309,7 +7309,7 @@ fn one_legal_action_snapshot_bounds_the_window_witness_work() {
     perf_counters::reset();
     engine::game::engine::priority_window_is_actionless_for_tests(runner.state());
     let counters = perf_counters::window_witness_search_snapshot();
-    let preflight_spent = counters.boards + counters.probes;
+    let preflight_spent = counters.boards + counters.probes + counters.prechecks;
     assert!(
         preflight_spent >= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64 / 2,
         "reach-guard: preflight ran the witness search across the board \
@@ -7328,7 +7328,7 @@ fn one_legal_action_snapshot_bounds_the_window_witness_work() {
     perf_counters::reset();
     legal_actions_full(runner.state());
     let counters = perf_counters::window_witness_search_snapshot();
-    let refresh_spent = counters.boards + counters.probes;
+    let refresh_spent = counters.boards + counters.probes + counters.prechecks;
     assert!(
         refresh_spent >= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64 / 2,
         "reach-guard: the refresh ran its own search ({refresh_spent} units), \
@@ -7376,7 +7376,7 @@ fn one_candidate_batch_bounds_the_window_witness_work() {
     perf_counters::reset();
     let _accepted = FilterPipeline::default_pipeline().apply(runner.state(), candidates);
     let counters = perf_counters::window_witness_search_snapshot();
-    let spent = counters.boards + counters.probes;
+    let spent = counters.boards + counters.probes + counters.prechecks;
 
     assert!(
         spent >= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64 / 2,
@@ -7390,11 +7390,259 @@ fn one_candidate_batch_bounds_the_window_witness_work() {
     );
 }
 
+/// CR 601.2g (#10190 review F2): one snapshot's generation and validation share
+/// one budget, so validation reuses generation's proof for the same board and
+/// ability instead of searching again on what is left. Mindless Automaton's
+/// "{1}, Discard a card" is proved payable through Ashnod's Altar first; sixty
+/// later "{U}: Draw a card." abilities then spend the rest of the budget on
+/// searches that can never make blue. The validated list still keeps the
+/// Automaton's manual activation, and drops every idol.
+#[test]
+fn snapshot_validation_keeps_a_proven_manual_offer_after_the_budget_is_spent() {
+    let mut scenario = scenario_at_main();
+    let automaton = scenario
+        .add_creature_from_oracle(P0, "Mindless Automaton", 2, 2, MINDLESS_AUTOMATON)
+        .as_artifact_creature()
+        .with_mana_cost(ManaCost::generic(4))
+        .with_plus_counters(2)
+        .id();
+    add(&mut scenario, P0, "Ashnod's Altar", Zone::Battlefield);
+    add(&mut scenario, P0, "Grizzly Bears", Zone::Hand);
+    let idols: Vec<ObjectId> = (0..60)
+        .map(|i| {
+            scenario
+                .add_artifact_from_oracle(P0, &format!("Thirsting Idol {i}"), "{U}: Draw a card.")
+                .with_mana_cost(ManaCost::generic(2))
+                .id()
+        })
+        .collect();
+    // Distinct bodies: each idol's search branches over them, so the idols
+    // spend the whole budget.
+    for i in 0..10 {
+        scenario.add_vanilla(P0, 1 + i, 1);
+    }
+    let runner = build(scenario);
+    let index = ability_index_of(&runner, automaton, "Discard a card");
+
+    perf_counters::reset();
+    let validated = engine::ai_support::validated_candidate_actions(runner.state());
+    let counters = perf_counters::window_witness_search_snapshot();
+    let spent = counters.boards + counters.probes + counters.prechecks;
+
+    assert!(
+        spent >= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64 * 9 / 10,
+        "reach-guard: the idols spent the snapshot's budget ({spent} units), so \
+         a second search for the Automaton would have found nothing"
+    );
+    assert!(
+        validated.iter().any(|candidate| matches!(
+            candidate.action,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index,
+                payment_mode: CastPaymentMode::Manual,
+            } if source_id == automaton && ability_index == index
+        )),
+        "validation reused generation's proof of the Altar route"
+    );
+    assert!(
+        !validated.iter().any(|candidate| matches!(
+            candidate.action,
+            GameAction::ActivateAbility { source_id, .. } if idols.contains(&source_id)
+        )),
+        "no idol is offered: no window can make blue"
+    );
+}
+
+/// CR 601.2g (#10190 review F3): the capacity screen ahead of the search is
+/// work of the snapshot too. Sixty "{5}: Draw a card." abilities beside one
+/// Springleaf Drum ("{T}, Tap an untapped creature you control: Add one mana of
+/// any color.") are each refused before any board is built, since the window
+/// can add one mana at most. Each refusal is one charged unit, so the
+/// enumeration's work is still bounded by the shared budget, and nothing is
+/// offered.
+#[test]
+fn activations_refused_before_the_search_draw_on_the_snapshot_budget() {
+    let mut scenario = scenario_at_main();
+    let idols: Vec<ObjectId> = (0..60)
+        .map(|i| {
+            scenario
+                .add_artifact_from_oracle(P0, &format!("Costly Idol {i}"), "{5}: Draw a card.")
+                .with_mana_cost(ManaCost::generic(2))
+                .id()
+        })
+        .collect();
+    let drum = add(&mut scenario, P0, "Springleaf Drum", Zone::Battlefield);
+    let bears = add(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
+    let mut runner = build(scenario);
+    untap_and_settle(&mut runner, &[drum, bears]);
+
+    perf_counters::reset();
+    let (actions, _, _) = legal_actions_full(runner.state());
+    let counters = perf_counters::window_witness_search_snapshot();
+
+    assert!(
+        counters.prechecks >= idols.len() as u64,
+        "reach-guard: every idol's manual route was screened ({counters:?})"
+    );
+    assert_eq!(
+        (counters.boards, counters.probes),
+        (0, 0),
+        "each route was refused before the search built a board"
+    );
+    assert!(
+        counters.prechecks <= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64,
+        "the screens are bounded by the shared budget ({counters:?})"
+    );
+    assert!(
+        !actions.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility { source_id, .. } if idols.contains(source_id)
+        )),
+        "no idol is offered: the Drum adds one mana, not five"
+    );
+}
+
+/// CR 601.2g + CR 605.3a (#10190 review F5): the activation's own source is
+/// never interchangeable with a content-identical twin. Two Jayemdae Tome
+/// tokens ("{4}, {T}: Draw a card.") and three Squirrel tokens: Hazel of the
+/// Rootbloom's "Tap X untapped tokens you control" must tap the other Tome,
+/// leaving the activated Tome for its own {T}. The activation is offered for a
+/// manual payment and completes with the twin tapped for mana.
+#[test]
+fn hazel_taps_the_twin_tome_and_leaves_the_activated_tome_for_its_tap() {
+    let mut scenario = scenario_at_main();
+    let tomes: Vec<ObjectId> = (0..2)
+        .map(|_| {
+            scenario
+                .add_artifact_from_oracle(P0, "Jayemdae Tome", JAYEMDAE_TOME)
+                .with_mana_cost(ManaCost::generic(4))
+                .id()
+        })
+        .collect();
+    let hazel = scenario
+        .add_creature_from_oracle(P0, "Hazel of the Rootbloom", 3, 5, HAZEL_MANA_ABILITY)
+        .with_mana_cost(ManaCost::generic(4))
+        .id();
+    let squirrels: Vec<ObjectId> = (0..3)
+        .map(|_| scenario.add_creature(P0, "Squirrel", 1, 1).id())
+        .collect();
+    scenario.add_card_to_library_top(P0, "Drawn card");
+    let mut runner = build(scenario);
+    as_untapped_tokens(&mut runner, &tomes);
+    as_untapped_tokens(&mut runner, &squirrels);
+    untap_and_settle(&mut runner, &[hazel]);
+    let (activated, twin) = (tomes[0], tomes[1]);
+    let index = non_mana_ability_index(&runner, activated);
+    let hand_before = hand_size(&runner, P0);
+
+    assert_eq!(
+        offered_payment_modes(&runner, activated, index),
+        vec![CastPaymentMode::Manual],
+        "Hazel can make the {{4}} by tapping the twin and the Squirrels"
+    );
+
+    let waiting_for = activate_index(&mut runner, activated, index, CastPaymentMode::Manual);
+    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
+    let tapped_for_mana: Vec<ObjectId> = std::iter::once(twin)
+        .chain(squirrels.iter().copied())
+        .collect();
+    activate_in_window(
+        &mut runner,
+        hazel,
+        &tapped_for_mana,
+        Some(engine::types::game_state::ManaChoice::Combination(vec![
+            ManaType::Green;
+            4
+        ])),
+    );
+    assert_eq!(pool_total(&runner), 4, "Hazel made four mana");
+    assert!(
+        !tapped(&runner, activated),
+        "the activated Tome is still untapped"
+    );
+    let waiting_for = pass(&mut runner);
+    assert!(is_priority(&waiting_for), "{waiting_for:?}");
+    assert!(
+        tapped(&runner, activated),
+        "the activated Tome paid its {{T}}"
+    );
+    assert!(
+        tapped(&runner, twin),
+        "the twin was tapped for Hazel's mana"
+    );
+    assert_eq!(pool_total(&runner), 0);
+
+    resolve_stack(&mut runner);
+    assert_eq!(hand_size(&runner, P0), hand_before + 1, "the draw resolved");
+}
+
+/// CR 601.2g + CR 605.3a (#10190 review F6): no fixed count of distinct
+/// producers ends the window's search; only its budget does. Sixteen distinct
+/// converters ("{1}: Add {R}.") come before Ashnod's Altar, and none can be
+/// activated from an empty pool. The Altar, the seventeenth distinct producer,
+/// sacrifices Grizzly Bears for the {C}{C} that "{2}: Draw a card." needs. The
+/// activation is offered for a manual payment and the draw resolves.
+#[test]
+fn a_producer_after_sixteen_distinct_ones_still_funds_the_window() {
+    let mut scenario = scenario_at_main();
+    let engine_id = scenario
+        .add_artifact_from_oracle(P0, "Study Engine", "{2}: Draw a card.")
+        .with_mana_cost(ManaCost::generic(3))
+        .id();
+    for i in 0..16 {
+        scenario
+            .add_artifact_from_oracle(P0, &format!("Converter {i}"), "{1}: Add {R}.")
+            .with_mana_cost(ManaCost::generic(1));
+    }
+    let altar = scenario
+        .add_artifact_from_oracle(P0, "Ashnod's Altar", ASHNODS_ALTAR)
+        .with_mana_cost(ManaCost::generic(3))
+        .id();
+    let bears = add(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
+    scenario.add_card_to_library_top(P0, "Drawn card");
+    let mut runner = build(scenario);
+    let index = non_mana_ability_index(&runner, engine_id);
+    let hand_before = hand_size(&runner, P0);
+    let altar_position = runner
+        .state()
+        .battlefield
+        .iter()
+        .position(|id| *id == altar)
+        .expect("the Altar");
+    let converters_before = runner
+        .state()
+        .battlefield
+        .iter()
+        .take(altar_position)
+        .filter(|id| runner.state().objects[*id].name.starts_with("Converter"))
+        .count();
+    assert_eq!(
+        converters_before, 16,
+        "reach: sixteen distinct producers are listed before the Altar"
+    );
+
+    assert_eq!(
+        offered_payment_modes(&runner, engine_id, index),
+        vec![CastPaymentMode::Manual]
+    );
+
+    let waiting_for = activate_index(&mut runner, engine_id, index, CastPaymentMode::Manual);
+    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
+    activate_in_window(&mut runner, altar, &[bears], None);
+    assert_eq!(pool_total(&runner), 2, "the Altar made {{C}}{{C}}");
+    let waiting_for = pass(&mut runner);
+    assert!(is_priority(&waiting_for), "{waiting_for:?}");
+    assert!(in_zone(&runner, bears, Zone::Graveyard));
+
+    resolve_stack(&mut runner);
+    assert_eq!(hand_size(&runner, P0), hand_before + 1, "the draw resolved");
+}
+
 use engine::game::derived_views::derive_views;
 
 const DOUBLING_CUBE: &str = "{3}, {T}: Double the amount of each type of unspent mana you have.";
 
-/// P0's floating mana, counted per type.
 /// P0's floating mana, counted per type.
 fn pool(runner: &GameRunner, player: PlayerId) -> BTreeMap<ManaType, usize> {
     let mut counts = BTreeMap::new();

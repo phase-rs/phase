@@ -32248,10 +32248,20 @@ pub(crate) fn can_pay_ability_cost_now(
     if super::un_actions::cost_requires_unavailable_speech(state, player, cost) {
         return false;
     }
-    // CR 601.2g: a snapshot's generation already proved this activation payable
-    // on this board; validation reuses that proof rather than re-running the
-    // search on whatever budget is left (which could drop a payable activation).
-    if window_cost_proven(source_id, ability_index) {
+    // CR 601.2g: a snapshot's generation already proved this manual activation
+    // payable on this very board; validation reuses that proof rather than
+    // re-running the search on whatever budget is left (which could drop a
+    // payable activation). The proof is bound to the board, the cost and the
+    // manual window, so neither a probe's altered board nor an automatic
+    // verdict can reuse it.
+    let proof = WindowCostProofKey {
+        player,
+        source_id,
+        ability_index,
+        cost,
+    };
+    let manual_window = matches!(life, ActivationLifeWindow::ManaAbilityWindow { .. });
+    if manual_window && window_cost_proven(state, &proof) {
         return true;
     }
     if activation_payment_context(state, source_id, ability_index).is_suspend() {
@@ -32282,9 +32292,9 @@ pub(crate) fn can_pay_ability_cost_now(
     // authority ([`super::costs::can_pay`]) re-reads the same one.
     let locked = super::costs::lock_half_life_activation_cost(state, player, source_id, cost);
     let cost = locked.as_ref().unwrap_or(cost);
-    let payable = activation_payment_dry_run(player, source_id, cost, ability_index);
+    let dry_run = activation_payment_dry_run(player, source_id, cost, ability_index);
     let payable =
-        payable_with_mana_ability_window_life(state, player, source_id, cost, life, &payable)
+        payable_with_mana_ability_window_life(state, player, source_id, cost, life, &dry_run)
             || payable_with_mana_ability_window_mana(
                 state,
                 player,
@@ -32292,10 +32302,12 @@ pub(crate) fn can_pay_ability_cost_now(
                 cost,
                 ability_index,
                 life,
-                &payable,
+                &dry_run,
             );
-    if payable {
-        record_window_cost_proven(source_id, ability_index);
+    // Only a verdict the window's search decided is worth a proof: the dry run
+    // alone is cheap to repeat and spends no budget.
+    if payable && manual_window && !dry_run(state, cost) {
+        record_window_cost_proven(state, &proof);
     }
     payable
 }
@@ -32370,6 +32382,15 @@ fn payable_with_mana_ability_window_mana(
             let Some((mana, _)) = casting_costs::extract_mana_leg(route) else {
                 return false;
             };
+            // CR 601.2g: the capacity screen is work of the snapshot too, so it
+            // draws on the same budget as the search: a board of many manual
+            // routes refused before the search cannot outgrow the bound, and a
+            // spent budget proves nothing, so it offers nothing.
+            if !spend_window_witness_snapshot_unit() {
+                return false;
+            }
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_window_witness_precheck();
             if !activation_window_mana_may_suffice(
                 state,
                 player,
@@ -32467,9 +32488,40 @@ const MANA_ABILITY_WINDOW_WITNESS_BUDGET: usize = 256;
 /// batch) — so no surface multiplies the work per candidate.
 pub const MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET: usize = 8_192;
 
-/// CR 601.2g: the set of `(source, ability index)` activations a legal-action
-/// snapshot has proved payable, or `None` outside a snapshot.
-type WindowCostProof = Option<std::collections::HashSet<(ObjectId, Option<usize>)>>;
+/// CR 601.2g: which manual activation a window-cost proof is for: the
+/// activator, the ability, and the exact cost it was judged with.
+struct WindowCostProofKey<'a> {
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    cost: &'a AbilityCost,
+}
+
+/// CR 601.2g: one manual activation a legal-action snapshot proved payable,
+/// with the board it was proved on. A proof answers only a query for the same
+/// activation, cost and board: a probe inside the snapshot (a held card, a
+/// hypothetical sacrifice) judges a different board and must search again.
+struct WindowCostProof {
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    cost: AbilityCost,
+    board: Box<GameState>,
+}
+
+impl WindowCostProof {
+    fn answers(&self, state: &GameState, key: &WindowCostProofKey<'_>) -> bool {
+        self.player == key.player
+            && self.source_id == key.source_id
+            && self.ability_index == key.ability_index
+            && self.cost == *key.cost
+            && *self.board == *state
+    }
+}
+
+/// CR 601.2g: the manual activations a legal-action snapshot has proved
+/// payable, or `None` outside a snapshot.
+type WindowCostProofs = Option<Vec<WindowCostProof>>;
 
 thread_local! {
     /// CR 601.2g: the remaining [`MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET`] while a
@@ -32487,27 +32539,35 @@ thread_local! {
     /// same board reuses that proof instead of re-running the witness search on
     /// a possibly exhausted budget (which would drop a payable activation).
     /// `None` outside a snapshot; the outermost scope clears it on drop.
-    static WINDOW_COST_PROOF: std::cell::RefCell<WindowCostProof> =
+    static WINDOW_COST_PROOF: std::cell::RefCell<WindowCostProofs> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// CR 601.2g: whether a snapshot's generation already proved this activation's
-/// cost payable on the current board.
-fn window_cost_proven(source_id: ObjectId, ability_index: Option<usize>) -> bool {
+/// CR 601.2g: whether a snapshot already proved this manual activation's cost
+/// payable on exactly this board.
+fn window_cost_proven(state: &GameState, key: &WindowCostProofKey<'_>) -> bool {
     WINDOW_COST_PROOF.with(|cache| {
         cache
             .borrow()
             .as_ref()
-            .is_some_and(|set| set.contains(&(source_id, ability_index)))
+            .is_some_and(|proofs| proofs.iter().any(|proof| proof.answers(state, key)))
     })
 }
 
-/// CR 601.2g: record that this activation's cost is payable on the current
-/// board, for the snapshot's validation pass to reuse.
-fn record_window_cost_proven(source_id: ObjectId, ability_index: Option<usize>) {
+/// CR 601.2g: record that this manual activation's cost is payable on `state`,
+/// for the snapshot's validation pass to reuse on the same board.
+fn record_window_cost_proven(state: &GameState, key: &WindowCostProofKey<'_>) {
     WINDOW_COST_PROOF.with(|cache| {
-        if let Some(set) = cache.borrow_mut().as_mut() {
-            set.insert((source_id, ability_index));
+        if let Some(proofs) = cache.borrow_mut().as_mut() {
+            if !proofs.iter().any(|proof| proof.answers(state, key)) {
+                proofs.push(WindowCostProof {
+                    player: key.player,
+                    source_id: key.source_id,
+                    ability_index: key.ability_index,
+                    cost: key.cost.clone(),
+                    board: Box::new(state.clone()),
+                });
+            }
         }
     });
 }
@@ -32662,8 +32722,9 @@ fn mana_ability_window_mana_witness(
     // CR 601.2g + CR 605.3a: prioritize candidates that produce colors the
     // payment actually needs. This ensures The Golden Throne (three mana in any
     // combination of colors) is tried before a row of colorless Ashnod's Altars
-    // when the payment needs colored mana. The per-board distinct-producer cap
-    // ([`MAX_CANDIDATES_PER_BOARD`]) then preserves the most relevant producers.
+    // when the payment needs colored mana. The order only decides which route
+    // is found first; no fixed count of producers ends the search, only its
+    // budget does.
     let needed_colors: std::collections::HashSet<ManaType> = distinctions
         .types
         .iter()
