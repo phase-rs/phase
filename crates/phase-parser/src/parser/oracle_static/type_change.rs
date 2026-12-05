@@ -935,7 +935,17 @@ fn parse_replacement_type_line(r: &str) -> Option<Vec<ContinuousModification>> {
         TypeFilter::Enchantment => CoreType::Enchantment,
         TypeFilter::Land => CoreType::Land,
         TypeFilter::Planeswalker => CoreType::Planeswalker,
-        _ => return None,
+        TypeFilter::Instant
+        | TypeFilter::Sorcery
+        | TypeFilter::Battle
+        | TypeFilter::Kindred
+        | TypeFilter::Scheme
+        | TypeFilter::Permanent
+        | TypeFilter::Card
+        | TypeFilter::Any
+        | TypeFilter::Non(_)
+        | TypeFilter::Subtype(_)
+        | TypeFilter::AnyOf(_) => return None,
     };
 
     let mut modifications = vec![ContinuousModification::SetCardTypes {
