@@ -2269,7 +2269,7 @@ describe("ServerDraftAdapter game-command correlation", () => {
         withheld(id + 1);
         expect(await outcome()).toBe("never settled");
         withheld(id);
-        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "withheld" } });
         expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
         expect(events).toHaveBeenCalledWith({ type: "error", message: "too large to deliver" });
       } finally {

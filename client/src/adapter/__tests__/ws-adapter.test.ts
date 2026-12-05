@@ -3501,7 +3501,7 @@ describe("WebSocketAdapter", () => {
       for (const revision of [6, 7]) {
         const outcome = trackRejection(subject.submitAction({ type: "PassPriority" }, 0));
         deliverWithheld(revision, lastSubmissionCommandId(socket));
-        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "withheld" } });
       }
       expect(deliveries(events)).toEqual([
         { revision: 6, reason: WITHHELD_REASON },
@@ -3536,6 +3536,7 @@ describe("WebSocketAdapter", () => {
       subject.onEvent(events);
       const outcome = trackRejection(subject.submitAction({ type: "PassPriority" }, 0));
       deliverWithheld(4, lastSubmissionCommandId(socket));
+      // The newer board it was answered under already shows the command.
       await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
       expect(subject.lastSettledRevision).toBe(4);
       expect(deliveries(events)).toEqual([]);
@@ -3571,7 +3572,7 @@ describe("WebSocketAdapter", () => {
       socket.dispatchSynthetic("message", JSON.stringify({
         type: "TakebackResolved", data: { resolution: "approved", resolved_by: 0 },
       }));
-      await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+      await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "withheld" } });
       const sequence = events.mock.calls
         .map(([event]) => event as { type: string; withheld?: { revision: number } | null; serverRevision?: number })
         .filter((event) => ["stateDelivery", "takebackRequested", "stateChanged", "takebackResolved"].includes(event.type))

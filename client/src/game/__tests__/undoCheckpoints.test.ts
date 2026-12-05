@@ -118,6 +118,8 @@ describe("undo checkpoints", () => {
       };
       const replacementSnapshot = {
         state: choiceState, legalResult: buildLegalActionsResult({ actions: [] }), seq: nextSnapshotSeq(),
+        // The store keeps a checkpoint only when the snapshot's scope matches it.
+        localPosition: mockLocalPosition(choiceState),
       };
       const exportPersistenceState = vi.fn<NonNullable<EngineAdapter["exportPersistenceState"]>>()
         .mockReturnValueOnce(checkpointGate.promise)
@@ -200,6 +202,11 @@ describe("undo checkpoints", () => {
       expect(useGameStore.getState().legalActions).toEqual(replacementSnapshot.legalResult.actions);
       expect(useGameStore.getState().lastCommittedSeq).toBe(replacementSnapshot.seq);
       expect(useGameStore.getState().turnCheckpoints).toEqual([]);
+      // The replacement's own pre-action checkpoint is kept; the abandoned one never lands.
+      expect(useGameStore.getState().stateHistory).toEqual([
+        expect.objectContaining({ state: replacementEnvelope, scope: mockLocalPosition(choiceState).scope }),
+      ]);
+      expect(useGameStore.getState().stateHistory.map((entry) => entry.state)).not.toContainEqual(oldEnvelope);
       expect(isDispatchIdle()).toBe(true);
     });
   });

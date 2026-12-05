@@ -6921,7 +6921,10 @@ export class P2PGuestAdapter implements EngineAdapter {
         this.cachedRevision = msg.revision;
         this.withheldState = { revision: msg.revision, reason: i18n.t("multiplayer:p2pStateWithheld") };
         // Withheld means applied: settle before ACK or any subscriber emit.
-        this.settlePendingSubmission({ kind: "resolve", result: { events: [], log_entries: [] } }, completedRequestId);
+        this.settlePendingSubmission({
+          kind: "resolve",
+          result: { events: [], log_entries: [], delivery: "withheld" },
+        }, completedRequestId);
         this.sendStateAck(completedRequestId);
         this.emit({ type: "stateDelivery", withheld: this.withheldState });
         break;

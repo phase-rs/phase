@@ -800,17 +800,31 @@ export function discardTimedOutLocalPublication(binding: LocalGameBinding): void
   retireLocalGameBinding(binding);
 }
 
+/**
+ * `onAccepted` runs synchronously, at most once, as soon as the store holds the
+ * receipt's pair, before any work a later subscriber queues can run: a caller
+ * that records the acceptance there is not overtaken by a boundary that lands
+ * before the awaiting continuation resumes.
+ */
 export function watchLocalMutationPublication(
-  binding: LocalGameBinding, receipt: OwnedLocalReceipt, owns: () => boolean,
+  binding: LocalGameBinding, receipt: OwnedLocalReceipt, owns: () => boolean, onAccepted?: () => void,
 ) {
-  if (binding.delivered.has(receipt)) return { promise: Promise.resolve(true), cancel() {} };
+  if (binding.delivered.has(receipt)) {
+    onAccepted?.();
+    return { promise: Promise.resolve(true), cancel() {} };
+  }
   if (!owns() || binding.refusedDelivery.has(receipt)
     || !binding.delivery.some(({ outcome }) => outcome === receipt)) {
     return { promise: Promise.resolve(false), cancel() {} };
   }
   let settle!: (accepted: boolean) => void;
+  let reportedAccepted = false;
   const unsubscribe = useGameStore.subscribe(() => {
     if (!owns()) settle(false);
+    else if (!reportedAccepted && binding.delivered.has(receipt)) {
+      reportedAccepted = true;
+      onAccepted?.();
+    }
   });
   const promise = new Promise<boolean>((resolve) => {
     settle = (accepted) => {

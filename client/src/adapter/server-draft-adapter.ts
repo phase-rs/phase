@@ -2171,7 +2171,7 @@ export class ServerDraftAdapter implements EngineAdapter {
         if (data.withheld.type === "StateUpdate" && fullSessionKeysEqual(data.full_key, completionKey)) {
           const pending = this.takeSubmission(sourceSocket, msg.command_id);
           if (pending) {
-            pending.resolve({ events: [], log_entries: [] });
+            pending.resolve({ events: [], log_entries: [], delivery: "withheld" });
             this.emit({ type: "actionPendingChanged", pending: false });
           } else if (this.submission.unmatched(msg.command_id).releasesIndicator) {
             this.emit({ type: "actionPendingChanged", pending: false });

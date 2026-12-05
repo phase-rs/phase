@@ -6249,6 +6249,13 @@ export interface SubmitResult {
   log_entries?: GameLogEntry[];
   /** Present when the action ended a takeback vote (a browser-hosted concession). */
   takeback?: TakebackNotice;
+  /**
+   * `withheld`: the command was applied, but this client was handed no board for
+   * it (the state frame was too large to send). The events are empty and the
+   * adapter's snapshot is the one from before the command, so a caller must not
+   * take the command's effect as shown.
+   */
+  delivery?: "withheld";
 }
 
 /** The `SubmitResult` of an applied `submit_action` outcome. */

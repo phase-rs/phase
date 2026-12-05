@@ -544,14 +544,14 @@ describe("dispatchActionWithOutcome committed-pair settlement", () => {
 });
 
 describe("dispatchActionForGameSession, the standing-preference sender", () => {
-  it("resolves true only when the store accepted the preference's pair", async () => {
+  it("resolves true when the store accepted the preference's pair", async () => {
     const adapter = seed();
     const generation = useGameStore.getState().gameSessionGeneration;
     await expect(dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } }, adapter, generation, 0))
       .resolves.toBe(true);
   });
 
-  it("resolves false when the revision gate dropped the pair, so the preference is sent again", async () => {
+  it("resolves true when the revision gate dropped the pair: the engine took the preference, and nothing would notify a resend", async () => {
     const adapter = seed();
     const newer = nextSnapshotSeq();
     useGameStore.getState().commitEngineSnapshot({ state: choiceState,
@@ -559,8 +559,15 @@ describe("dispatchActionForGameSession, the standing-preference sender", () => {
     adapter.getSnapshot.mockResolvedValue({ state, legalResult: legal, seq: newer - 1 });
     const generation = useGameStore.getState().gameSessionGeneration;
     await expect(dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } }, adapter, generation, 0))
-      .resolves.toBe(false);
+      .resolves.toBe(true);
     expect(adapter.submitAction).toHaveBeenCalledOnce();
+  });
+
+  it("resolves true when the engine took the preference but its state frame was withheld", async () => {
+    const adapter = seed({ submitAction: vi.fn().mockResolvedValue({ events: [], log_entries: [], delivery: "withheld" }) });
+    const generation = useGameStore.getState().gameSessionGeneration;
+    await expect(dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } }, adapter, generation, 0))
+      .resolves.toBe(true);
   });
 
   it("resolves false for a session that has already ended, without submitting", async () => {
@@ -570,6 +577,20 @@ describe("dispatchActionForGameSession, the standing-preference sender", () => {
     await expect(dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } }, adapter, generation, 0))
       .resolves.toBe(false);
     expect(adapter.submitAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("a command whose state frame was withheld", () => {
+  it("is superseded, not applied: the board shows nothing of it", async () => {
+    seed({ submitAction: vi.fn().mockResolvedValue({ events: [], log_entries: [], delivery: "withheld" }) });
+    await expect(dispatchActionWithOutcome(pass, 0))
+      .resolves.toEqual({ status: "superseded", cause: "state-withheld" });
+  });
+
+  it("still resolves the void dispatch the way it always did", async () => {
+    seed({ submitAction: vi.fn().mockResolvedValue({ events: [], log_entries: [], delivery: "withheld" }) });
+    await expect(dispatchAction(pass, 0)).resolves.toBeUndefined();
+    expect(useAppNotificationStore.getState().notification).toBeNull();
   });
 });
 

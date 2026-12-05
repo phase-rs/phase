@@ -90,6 +90,8 @@ export let currentSnapshot = useAnimationStore.getState().captureSnapshot();
  *   refused it while the engine was being restored.
  * - `stale-commit`: the engine answered, but the revision gate (or a refused
  *   local publication) kept this action's pair from being the one shown.
+ * - `state-withheld`: an online engine applied the action but sent this client no
+ *   board for it (the state frame was withheld), so its effect is not shown.
  */
 export type DispatchSupersededCause =
   | "duplicate"
@@ -97,7 +99,8 @@ export type DispatchSupersededCause =
   | "abandoned"
   | "undo"
   | "recovery"
-  | "stale-commit";
+  | "stale-commit"
+  | "state-withheld";
 
 /**
  * The one settlement of a dispatch. `applied` means the store accepted the pair
@@ -725,13 +728,16 @@ async function runAction(
   const canPresentTyped = () => !!binding && typedOwnerRetained() && isLocalGameBindingCurrent(binding)
     && isDispatchContextCurrent(generation, session) && useGameStore.getState().pendingUndoId === null;
   let publication: ReturnType<typeof watchLocalMutationPublication> | undefined;
+  // Set the moment the store holds this action's pair (see the watcher below).
+  let acceptedByStore = false;
   const finishTyped = async (completed: Extract<LocalMutationResult, { kind: "completed" }>, events: GameEvent[]): Promise<DispatchOutcome> => {
     if (!binding || !publication) return lost();
     if (!typedOwnerRetained()) publication.cancel();
     else requestLocalMutationPublication(binding, completed);
     const accepted = await publication.promise;
     if (cancelLocalPublication === publication.cancel) cancelLocalPublication = undefined;
-    if (!typedOwnerRetained()) return lost();
+    // A boundary after the store accepted the pair does not unshow it.
+    if (!typedOwnerRetained()) return acceptedByStore ? decide({ status: "applied" }) : lost();
     if (!accepted) {
       // The engine took the action, but its pair was refused publication, so
       // nothing on screen carries its effect: not applied, whether or not the
@@ -813,7 +819,11 @@ async function runAction(
     if (localResult.kind === "completed" && localResult.outcome.status === "applied"
       && witness.sentClaim !== undefined && typedOwnerRetained()) {
       receipt = localResult;
-      publication = watchLocalMutationPublication(binding, receipt, typedOwnerRetained);
+      // The store accepting the pair is the decision: a boundary a subscriber
+      // queues on seeing the new position runs before this function resumes
+      // from the publication promise, and must not rewrite what was shown.
+      publication = watchLocalMutationPublication(binding, receipt, typedOwnerRetained,
+        () => { acceptedByStore = true; decide({ status: "applied" }); });
       cancelLocalPublication = publication.cancel;
     } else if (!isDispatchContextCurrent(generation, session) || !await waitForLocalPublication(binding)
       || !isDispatchContextCurrent(generation, session)) return lost();
@@ -1006,6 +1016,10 @@ async function runAction(
     if (!isDispatchContextCurrent(generation, session)) return lost();
     const checkpoint = checkpointPromise ? await checkpointPromise : null;
     if (!isDispatchContextCurrent(generation, session)) return lost();
+    // The engine applied this command, but this client was handed no board for
+    // it: the snapshot read is the adapter's earlier one, so the command's effect
+    // is not shown. The void caller still sees the legacy resolution below.
+    const stateWithheld = result.delivery === "withheld";
     const committed = useGameStore.getState().commitEngineSnapshot(snapshotResult, {
       events,
       logEntries: result.log_entries ?? [],
@@ -1013,6 +1027,10 @@ async function runAction(
       turnCheckpoint: turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
       extraState: { restoredStackAutomation: null },
     });
+    if (stateWithheld) {
+      debugLog(`processAction: ${action.type} applied by the engine, state withheld from this client`, "warn");
+      return decide({ status: "superseded", cause: "state-withheld" });
+    }
     if (!committed) {
       // The engine applied this action, but a newer pair won the revision gate
       // while the presentation ran: this pair was not the one shown.
@@ -1494,9 +1512,12 @@ export async function previewInteractionResponse(
 /** Dispatch a standing preference only while its captured game lifecycle is
  * still current. A late response from a disposed or resumed session is dropped
  * before snapshot fetch/commit, so it cannot overwrite the replacement game.
- * Resolves true only when the engine applied it: a send that was skipped (the
- * session ended, an undo or a recovery was running) resolves false and must
- * not be remembered as sent. */
+ * Resolves true once the engine took it, whether or not that action's board
+ * was shown (a refused or outdated pair, a withheld state frame): a standing
+ * preference is an engine setting, and a send that was only unshown would
+ * otherwise never be retried, since no later commit is guaranteed to notify the
+ * sender. A send that was skipped (the session ended, an undo or a recovery was
+ * running) resolves false and must not be remembered as sent. */
 export async function dispatchActionForGameSession(
   action: GameSessionPreferenceAction,
   adapter: EngineAdapter,
@@ -1504,7 +1525,9 @@ export async function dispatchActionForGameSession(
   actor: number = getPlayerId(),
 ): Promise<boolean> {
   const outcome = await dispatchActionInternal(action, actor, { adapter, generation });
-  return outcome.status === "applied";
+  return outcome.status === "applied"
+    || (outcome.status === "superseded"
+      && (outcome.cause === "stale-commit" || outcome.cause === "state-withheld"));
 }
 
 /**

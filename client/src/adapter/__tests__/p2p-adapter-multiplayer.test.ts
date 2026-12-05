@@ -6745,7 +6745,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(emitted.filter((e) => e.type === "stateDelivery")).toEqual([
       { type: "stateDelivery", withheld: { revision: 6, reason: P2P_WITHHELD_REASON } },
     ]);
-    expect(settled).toEqual({ events: [], log_entries: [] });
+    expect(settled).toEqual({ events: [], log_entries: [], delivery: "withheld" });
 
     await conn.simulateData({
       type: "reconnect_ack",
@@ -7352,7 +7352,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
           : { type, revision: 7, completedRequestId: requestId };
         await conn.simulateData(frame);
         await vi.waitFor(() => expect(resolved).toHaveBeenCalledOnce());
-        await expect(pending).resolves.toEqual({ events: [], log_entries: [] });
+        await expect(pending).resolves.toEqual(type === "state_withheld"
+          ? { events: [], log_entries: [], delivery: "withheld" }
+          : { events: [], log_entries: [] });
         const state = await adapter.getState();
         const successor = adapter.submitAction({ type: "PassPriority" }, 1);
         const successorId = await lastRequestId(conn, "action", requestId);
@@ -9408,7 +9410,7 @@ describe("P2PHostAdapter — native withheld delivery", () => {
         expect(frame).not.toHaveProperty("reason");
         await real.feed([frame]);
         await flushPromises();
-        expect(parked).toEqual({ settled: true, value: { events: [], log_entries: [] } });
+        expect(parked).toEqual({ settled: true, value: { events: [], log_entries: [], delivery: "withheld" } });
         expect(await real.acks()).toContain(revision);
       }
       expect((await gameFrames(conn)).map((m) => m.type)).toEqual(["game_setup", "state_withheld", "state_withheld"]);

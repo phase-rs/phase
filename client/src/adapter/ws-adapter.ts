@@ -4598,7 +4598,12 @@ export class WebSocketAdapter implements EngineAdapter {
           const pending = this.submission.take(msg.command_id);
           if (pending) {
             this.settledCommandRevision = data.state_revision;
-            pending.resolve({ events: [], log_entries: [] });
+            // A notice older than the board already held answers its command, and
+            // that board shows the command: only a newer revision is withheld.
+            const staleNotice = this.cachedStateRevision !== null && data.state_revision < this.cachedStateRevision;
+            pending.resolve(staleNotice
+              ? { events: [], log_entries: [] }
+              : { events: [], log_entries: [], delivery: "withheld" });
             this.emit({ type: "actionPendingChanged", pending: false });
           }
         }

@@ -8,7 +8,7 @@ import type { GameAction, LocalMutationResult, TrustedGameStateEnvelope } from "
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
-import { abandonPendingDispatches, dispatchActionWithOutcome, isDispatchIdle } from "../dispatch";
+import { abandonPendingDispatches, dispatchActionForGameSession, dispatchActionWithOutcome, isDispatchIdle } from "../dispatch";
 
 // The typed local path: a real engine behind `mutateLocal`, so a pass is
 // submitted as the engine's own interaction and published as a typed pair.
@@ -110,4 +110,31 @@ it("drops a queued typed dispatch whose prompt moved on, and settles a duplicate
   await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "superseded", cause: "duplicate" });
   release.resolve();
   await expect(first).resolves.toEqual({ status: "applied" });
+});
+
+it("reports applied for a pass the store accepted, even when a subscriber queues a clear as it sees the new position", async () => {
+  await seed("outcome-local-accepted-then-cleared");
+  const before = useGameStore.getState().localPosition?.position;
+  const unsubscribe = useGameStore.subscribe((state) => {
+    if (state.localPosition?.position === before) return;
+    unsubscribe();
+    // The clear runs before the dispatch resumes from its publication promise.
+    queueMicrotask(() => abandonPendingDispatches());
+  });
+  await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "applied" });
+  expect(useGameStore.getState().localPosition?.position).not.toBe(before);
+});
+
+it("tells the preference sender its preference was taken when a clear lands between the store's acceptance and the dispatch's resume", async () => {
+  await seed("outcome-local-preference-accepted");
+  const generation = useGameStore.getState().gameSessionGeneration;
+  const epoch = useGameStore.getState().engineCommitEpoch;
+  const unsubscribe = useGameStore.subscribe((state) => {
+    if (state.engineCommitEpoch === epoch) return;
+    unsubscribe();
+    queueMicrotask(() => abandonPendingDispatches());
+  });
+  await expect(dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } }, adapter, generation, 0))
+    .resolves.toBe(true);
+  expect(useGameStore.getState().engineCommitEpoch).not.toBe(epoch);
 });
