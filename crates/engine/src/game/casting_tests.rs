@@ -58107,6 +58107,159 @@ fn resolution_full_cost_graveyard_cast_uses_printed_cost_not_flashback() {
     );
 }
 
+/// As Foretold: "At the beginning of your upkeep, put a time counter on this
+/// enchantment.\nOnce each turn, you may pay {0} rather than pay the mana cost
+/// for a spell you cast with mana value X or less, where X is the number of
+/// time counters on this enchantment." Real card, two time counters (X = 2),
+/// plus a P1 Grizzly Bears to target.
+fn as_foretold_scenario() -> (GameScenario, ObjectId) {
+    let db = crate::test_support::shared_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let foretold = scenario.add_real_card(P0, "As Foretold", Zone::Battlefield, db);
+    scenario.with_counter(foretold, CounterType::Time, 2);
+    scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    (scenario, foretold)
+}
+
+/// Announce P0's Auto cast of `spell` through the production `CastSpell` and
+/// return the pending cast parked at its target-selection stop.
+fn pending_cast_at_target_selection(
+    runner: &mut crate::game::scenario::GameRunner,
+    spell: ObjectId,
+) -> PendingCast {
+    let card_id = runner.state().objects[&spell].card_id;
+    let waiting = runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast is announced")
+        .waiting_for;
+    let WaitingFor::TargetSelection { pending_cast, .. } = waiting else {
+        panic!("reach: the targeted cast stops at target selection: {waiting:?}");
+    };
+    *pending_cast
+}
+
+/// CR 118.9 + CR 601.2b: As Foretold's {0} is offered only after targets, and
+/// it replaces the whole mana obligation, so a pending Firebolt ("Firebolt
+/// deals 2 damage to any target.\nFlashback {4}{R}") cast from hand with no
+/// mana is not settled before targets. Control: once As Foretold's
+/// once-per-turn slot is spent, nothing is offered and the unpayable {R} is
+/// settled.
+#[test]
+fn offered_alternative_cost_keeps_the_pre_target_obligation_unsettled() {
+    let db = crate::test_support::shared_card_db();
+    let (mut scenario, foretold) = as_foretold_scenario();
+    let firebolt = scenario.add_real_card(P0, "Firebolt", Zone::Hand, db);
+    let mut runner = scenario.build();
+    let pending = pending_cast_at_target_selection(&mut runner, firebolt);
+
+    assert!(!pending_mana_obligation_is_stable_before_targets(
+        runner.state(),
+        P0,
+        &pending
+    ));
+    let mut probe = runner.state().clone();
+    assert_eq!(
+        crate::game::casting_costs::post_origin_auto_payment_verdict(&mut probe, &pending),
+        None
+    );
+
+    runner
+        .state_mut()
+        .alt_cost_grant_permissions_used
+        .insert(foretold);
+    assert!(pending_mana_obligation_is_stable_before_targets(
+        runner.state(),
+        P0,
+        &pending
+    ));
+    let mut probe = runner.state().clone();
+    assert_eq!(
+        crate::game::casting_costs::post_origin_auto_payment_verdict(&mut probe, &pending),
+        Some(false)
+    );
+}
+
+/// CR 118.9a: only one alternative cost can be applied to a spell. Firebolt
+/// cast from the graveyard for its Flashback {4}{R} has already elected an
+/// alternative cost, so As Foretold's {0} is never offered and the obligation
+/// stays settled before targets.
+#[test]
+fn elected_alternative_cost_suppresses_the_alternative_cost_axis() {
+    let db = crate::test_support::shared_card_db();
+    let (mut scenario, _) = as_foretold_scenario();
+    let firebolt = scenario.add_real_card(P0, "Firebolt", Zone::Graveyard, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..5)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    let pending = pending_cast_at_target_selection(&mut runner, firebolt);
+    assert_eq!(
+        pending.casting_variant,
+        CastingVariant::Flashback,
+        "reach: the graveyard cast is a Flashback cast"
+    );
+
+    assert!(pending_mana_obligation_is_stable_before_targets(
+        runner.state(),
+        P0,
+        &pending
+    ));
+}
+
+/// CR 118.9: the resolution trial's mana lower bound covers only the printed
+/// mana obligation, so an alternative cost still to be offered is outside its
+/// proof. "Test Offering" is synthetic ({2} Sorcery: "As an additional cost to
+/// cast this spell, sacrifice a creature.\nTest Offering deals 2 damage to any
+/// target."): no printed generic-cost targeted instant or sorcery has a
+/// required sacrifice; the nearest printed card is Titan's Presence ({3}
+/// Instant: "As an additional cost to cast this spell, reveal a colorless
+/// creature card from your hand.\nExile target creature if its power is less
+/// than or equal to the revealed card's power."), absent from the test cards.
+/// The required additional cost is what routes the resolution trial to this
+/// bound. Control: with As Foretold's slot spent, the bound refuses.
+#[test]
+fn resolution_trial_mana_lower_bound_defers_to_an_offered_alternative_cost() {
+    let db = crate::test_support::shared_card_db();
+    let (mut scenario, foretold) = as_foretold_scenario();
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let offering = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Test Offering",
+            false,
+            "As an additional cost to cast this spell, sacrifice a creature.\nTest Offering deals 2 damage to any target.",
+        )
+        .with_mana_cost(ManaCost::generic(2))
+        .id();
+    let mut runner = scenario.build();
+    let pending = pending_cast_at_target_selection(&mut runner, offering);
+
+    assert!(!resolution_trial_mana_lower_bound_is_unpayable(
+        runner.state(),
+        P0,
+        &pending
+    ));
+
+    runner
+        .state_mut()
+        .alt_cost_grant_permissions_used
+        .insert(foretold);
+    assert!(resolution_trial_mana_lower_bound_is_unpayable(
+        runner.state(),
+        P0,
+        &pending
+    ));
+}
+
 /// CR 712.14a: a transformed-resolution permission keeps a transforming DFC's
 /// front face on the stack and lets the established post-entry transform make
 /// it enter on its back face.  Pre-swapping here would double-transform it.

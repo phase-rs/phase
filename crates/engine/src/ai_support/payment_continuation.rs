@@ -16,9 +16,10 @@ use crate::types::actions::GameAction;
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    CollectEvidenceResume, CostResume, DeferredLifeCostResume, GameState, ManaAbilityCostCursor,
-    ManaAbilityResume, ManaChoiceContext, PendingCast, PendingCastOwner, PendingCostMoveCompletion,
-    PendingCostMoveResume, PendingManaAbility, StackEntryKind, WaitingFor,
+    CastOfferKind, CollectEvidenceResume, CostResume, DeferredLifeCostResume, GameState,
+    ManaAbilityCostCursor, ManaAbilityResume, ManaChoiceContext, PendingCast, PendingCastOwner,
+    PendingCostMoveCompletion, PendingCostMoveResume, PendingManaAbility, StackEntryKind,
+    WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -376,12 +377,14 @@ pub struct TargetedCastWitness {
     pub reducer_attempts: usize,
 }
 
-/// CR 601.2a-i: certify that announcing the targeted Auto cast `action` can be
-/// carried to completion, by driving the real reducer on scratch copies of
-/// `state`: announce it as `actor` for `semantic_owner` (the decision slot the
-/// offer names), choose targets with the engine's own target candidates, then
-/// search the payment step with the bounded payment-continuation witness. Only
-/// a real finalization of the same announced spell is `Completed`.
+/// CR 601.2a-i: certify that the targeted Auto cast `action` announces (a
+/// `CastSpell`, or a face or casting-variant election re-entering its
+/// announcement) can be carried to completion, by driving the real reducer on
+/// scratch copies of `state`: announce it as `actor` for `semantic_owner` (the
+/// decision slot the offer names), choose targets with the engine's own target
+/// candidates, then search the payment step with the bounded
+/// payment-continuation witness. Only a real finalization of the same announced
+/// spell is `Completed`.
 pub fn witness_targeted_cast_offer(
     state: &GameState,
     actor: PlayerId,
@@ -404,6 +407,29 @@ pub fn witness_targeted_cast_offer(
     }
 }
 
+/// CR 601.2a + CR 709.3 + CR 712.11b + CR 715.3a: the spell whose announcement
+/// `action` starts or resumes. A `CastSpell` names it; a face or casting-variant
+/// election names the object of the prompt it answers and re-enters that
+/// object's announcement.
+fn announced_spell_id(state: &GameState, action: &GameAction) -> Option<ObjectId> {
+    match (action, &state.waiting_for) {
+        (GameAction::CastSpell { object_id, .. }, _)
+        | (GameAction::ChooseModalFace { .. }, WaitingFor::ModalFaceChoice { object_id, .. })
+        | (
+            GameAction::ChooseAdventureFace { .. },
+            WaitingFor::CastOffer {
+                kind: CastOfferKind::Adventure { object_id, .. },
+                ..
+            },
+        )
+        | (
+            GameAction::ChooseCastingVariant { .. },
+            WaitingFor::CastingVariantChoice { object_id, .. },
+        ) => Some(*object_id),
+        _ => None,
+    }
+}
+
 fn targeted_cast_verdict(
     state: &GameState,
     actor: PlayerId,
@@ -412,7 +438,7 @@ fn targeted_cast_verdict(
     max_attempts: usize,
     attempts: &mut usize,
 ) -> TargetedCastVerdict {
-    let GameAction::CastSpell { object_id, .. } = action else {
+    let Some(object_id) = announced_spell_id(state, action) else {
         return TargetedCastVerdict::Indeterminate;
     };
     if max_attempts == 0 {
@@ -429,7 +455,7 @@ fn targeted_cast_verdict(
     let WaitingFor::TargetSelection { pending_cast, .. } = &current.waiting_for else {
         return TargetedCastVerdict::Indeterminate;
     };
-    if pending_cast.activation_ability_index.is_some() || pending_cast.object_id != *object_id {
+    if pending_cast.activation_ability_index.is_some() || pending_cast.object_id != object_id {
         return TargetedCastVerdict::Indeterminate;
     }
     let root = root_from_pending_cast(pending_cast, pending_cast.ability.controller);
