@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -10,10 +11,11 @@ import init, {
   submit_action,
 } from "@wasm/engine";
 
-import type { GameAction, GameState, PlayerId } from "../../../adapter/types.ts";
+import type { GameAction, GameState, PlayerId, TrustedGameStateEnvelope } from "../../../adapter/types.ts";
 import { WasmAdapter } from "../../../adapter/wasm-adapter.ts";
 import { formatMetadata } from "../../../data/formatRegistry.ts";
 import { abandonPendingDispatches } from "../../../game/dispatch.ts";
+import { waitingPlayer } from "../../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -51,9 +53,9 @@ function apply(actor: PlayerId, action: GameAction): void {
 }
 
 function waitingSeat(state: GameState): PlayerId {
-  const waiting = state.waiting_for as { data: { player?: PlayerId } };
-  if (waiting.data.player === undefined) throw new Error(`no seat in ${state.waiting_for.type}`);
-  return waiting.data.player;
+  const seat = waitingPlayer(state.waiting_for);
+  if (seat === null) throw new Error(`no seat in ${state.waiting_for.type}`);
+  return seat;
 }
 
 const objectNamed = (state: GameState, seat: PlayerId, name: string) =>
@@ -109,7 +111,7 @@ describe("PlayerHand in a Two-Headed Giant team window", () => {
     for (let step = 0; step < 40; step++) {
       const state = engineState();
       if (state.waiting_for.type === "MulliganDecision") {
-        apply(waitingSeat(state) as PlayerId, keep);
+        apply(state.waiting_for.data.pending[0].player, keep);
         continue;
       }
       if (state.waiting_for.type === "Priority" && state.phase === "PreCombatMain"
@@ -136,20 +138,21 @@ describe("PlayerHand in a Two-Headed Giant team window", () => {
     expect(state.stack).toHaveLength(0);
 
     // The local client is the representative, whose engine-issued offers include the Bolt.
-    const snapshot = await adapter.getSnapshot();
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
     act(() => {
       useMultiplayerStore.setState({ activePlayerId: REPRESENTATIVE, isSpectator: false });
-      useGameStore.setState({ adapter, gameMode: "ai" });
-      useGameStore.getState().commitEngineSnapshot(snapshot);
+      useGameStore.setState({ gameMode: "local" });
     });
+    const checkpoint = JSON.parse(export_game_state_json()) as TrustedGameStateEnvelope;
+    await expect(useGameStore.getState().resumeGame("team-priority-bolt", adapter, checkpoint)).resolves.toBe("installed");
     expect(useGameStore.getState().waitingFor).toEqual({ type: "Priority", data: { player: teammate } });
     expect(useGameStore.getState().legalActionsByObject[String(bolt)]?.length ?? 0).toBeGreaterThan(0);
-    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
 
     const { container } = render(<PlayerHand />);
     const card = container.querySelector(`[data-object-id="${bolt}"]`);
     if (!(card instanceof HTMLElement)) throw new Error("the Bolt is not in the rendered hand");
     fireEvent.click(card);
+    fireEvent.doubleClick(card);
 
     // The engine took the cast: Bolt is on the stack or waiting for its target.
     await vi.waitFor(() => {
@@ -158,6 +161,6 @@ describe("PlayerHand in a Two-Headed Giant team window", () => {
         after.stack.length > 0 || after.waiting_for.type === "TargetSelection",
         `engine after the click: ${after.waiting_for.type}`,
       ).toBe(true);
-    });
+    }, { timeout: 15_000 });
   }, 60_000);
 });

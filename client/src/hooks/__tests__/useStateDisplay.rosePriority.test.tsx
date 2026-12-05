@@ -8,7 +8,8 @@ import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import {
   OWN_PRIORITY_PAUSE_MS,
   PRIORITY_PAUSE_MS,
-  seatAttentionTone,
+  type LightTone,
+  type StateDisplay,
 } from "../../viewmodel/stateDisplay.ts";
 import { useStateDisplay } from "../useStateDisplay.ts";
 import {
@@ -22,6 +23,11 @@ import {
   buildPriorityWaitingFor,
   waitingForFactory,
 } from "../../test/factories/gameStateFactory.ts";
+
+/** What the table wash renders: the light's tone once the shared pause has run. */
+function shown(display: StateDisplay): LightTone | null {
+  return display.priorityPauseLit && display.act !== "none" ? display.light.tone : null;
+}
 
 function setWait(
   waitingFor: WaitingFor,
@@ -71,7 +77,7 @@ describe("the shared priority pause", () => {
         vi.advanceTimersByTime(260);
       });
       rerender();
-      expect(seatAttentionTone(result.current, seat)).toBeNull();
+      expect(shown(result.current)).toBeNull();
     }
   });
 
@@ -82,12 +88,12 @@ describe("the shared priority pause", () => {
     act(() => {
       vi.advanceTimersByTime(PRIORITY_PAUSE_MS - 1);
     });
-    expect(seatAttentionTone(result.current, 1)).toBeNull();
+    expect(shown(result.current)).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(seatAttentionTone(result.current, 1)).toBe("rose");
+    expect(shown(result.current)).toBe("rose");
   });
 
   it("restarts when the game starts waiting on another seat", () => {
@@ -97,7 +103,7 @@ describe("the shared priority pause", () => {
     act(() => {
       vi.advanceTimersByTime(1_500);
     });
-    expect(seatAttentionTone(result.current, 1)).toBeNull();
+    expect(shown(result.current)).toBeNull();
 
     act(() => {
       setWait(buildPriorityWaitingFor({ data: { player: 2 } }));
@@ -106,13 +112,12 @@ describe("the shared priority pause", () => {
       vi.advanceTimersByTime(1_500);
     });
     rerender();
-    expect(seatAttentionTone(result.current, 2)).toBeNull();
+    expect(shown(result.current)).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(seatAttentionTone(result.current, 2)).toBe("rose");
-    expect(seatAttentionTone(result.current, 1)).toBeNull();
+    expect(shown(result.current)).toBe("rose");
   });
 
   it("never lights across a chain of automatic passes and step boundaries", () => {
@@ -125,7 +130,7 @@ describe("the shared priority pause", () => {
       act(() => {
         vi.advanceTimersByTime(400);
       });
-      expect(seatAttentionTone(result.current, seat)).toBeNull();
+      expect(shown(result.current)).toBeNull();
 
       // The phase passes through automatically: nothing is waited on.
       act(() => {
@@ -155,12 +160,12 @@ describe("the shared priority pause", () => {
     act(() => {
       vi.advanceTimersByTime(PRIORITY_PAUSE_MS - 1);
     });
-    expect(seatAttentionTone(result.current, 1)).toBeNull();
+    expect(shown(result.current)).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(seatAttentionTone(result.current, 1)).toBe("rose");
+    expect(shown(result.current)).toBe("rose");
   });
 
   it("keeps your short pause when priority leaves and returns between renders", () => {
@@ -169,7 +174,7 @@ describe("the shared priority pause", () => {
     act(() => {
       vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS);
     });
-    expect(seatAttentionTone(result.current, 0)).toBe("emerald");
+    expect(shown(result.current)).toBe("emerald");
 
     act(() => {
       setWait(buildPriorityWaitingFor({ data: { player: 1 } }));
@@ -178,11 +183,11 @@ describe("the shared priority pause", () => {
     act(() => {
       vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS - 1);
     });
-    expect(seatAttentionTone(result.current, 0)).toBeNull();
+    expect(shown(result.current)).toBeNull();
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(seatAttentionTone(result.current, 0)).toBe("emerald");
+    expect(shown(result.current)).toBe("emerald");
   });
 
   it("keeps the pause through arming and cancelling auto-pass", () => {
@@ -200,7 +205,7 @@ describe("the shared priority pause", () => {
         auto_pass: { 0: { type: "UntilTurnBoundary", until: "MyNextTurnStart" } },
       });
     });
-    expect(seatAttentionTone(result.current, 1)).toBeNull();
+    expect(shown(result.current)).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(100);
@@ -213,12 +218,12 @@ describe("the shared priority pause", () => {
     act(() => {
       vi.advanceTimersByTime(PRIORITY_PAUSE_MS - 1_601);
     });
-    expect(seatAttentionTone(result.current, 1)).toBeNull();
+    expect(shown(result.current)).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(seatAttentionTone(result.current, 1)).toBe("rose");
+    expect(shown(result.current)).toBe("rose");
   });
 
   it("catches up when a hidden tab's timer is late", () => {
@@ -229,12 +234,12 @@ describe("the shared priority pause", () => {
     act(() => {
       vi.setSystemTime(PRIORITY_PAUSE_MS + 500);
     });
-    expect(seatAttentionTone(result.current, 1)).toBeNull();
+    expect(shown(result.current)).toBeNull();
 
     act(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    expect(seatAttentionTone(result.current, 1)).toBe("rose");
+    expect(shown(result.current)).toBe("rose");
   });
 
   it("does not restart on a state update that keeps the same seat on priority", () => {
@@ -252,34 +257,34 @@ describe("the shared priority pause", () => {
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(seatAttentionTone(result.current, 1)).toBe("rose");
+    expect(shown(result.current)).toBe("rose");
   });
 
   it("lights a real decision immediately", () => {
     setWait(waitingForFactory.targetSelection({ player: 1 }).build());
     const { result } = renderHook(() => useStateDisplay());
 
-    expect(seatAttentionTone(result.current, 1)).toBe("rose");
+    expect(shown(result.current)).toBe("rose");
     act(() => {
       vi.advanceTimersByTime(0);
     });
-    expect(seatAttentionTone(result.current, 1)).toBe("rose");
+    expect(shown(result.current)).toBe("rose");
   });
 
   it("keeps the local seat's own priority emerald behind the short pause", () => {
     setWait(buildPriorityWaitingFor({ data: { player: 0 } }));
     const mine = renderHook(() => useStateDisplay());
-    expect(seatAttentionTone(mine.result.current, 0)).toBeNull();
+    expect(shown(mine.result.current)).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS - 1);
     });
-    expect(seatAttentionTone(mine.result.current, 0)).toBeNull();
+    expect(shown(mine.result.current)).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(seatAttentionTone(mine.result.current, 0)).toBe("emerald");
+    expect(shown(mine.result.current)).toBe("emerald");
   });
 
   it("never flashes emerald through a short own-seat pass", () => {
@@ -291,7 +296,7 @@ describe("the shared priority pause", () => {
     act(() => {
       vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS - 100);
     });
-    expect(seatAttentionTone(result.current, 0)).toBeNull();
+    expect(shown(result.current)).toBeNull();
 
     // The automatic pass moves on before the short pause elapses.
     act(() => {
@@ -300,7 +305,7 @@ describe("the shared priority pause", () => {
     act(() => {
       vi.advanceTimersByTime(300);
     });
-    expect(seatAttentionTone(result.current, 1)).toBeNull();
+    expect(shown(result.current)).toBeNull();
   });
 
   it("keeps a shared real decision's amber immediate", () => {
@@ -320,8 +325,8 @@ describe("the shared priority pause", () => {
     act(() => {
       setWait(shared);
     });
-    expect(seatAttentionTone(mine.result.current, 1)).toBe("amber");
-    expect(seatAttentionTone(mine.result.current, 2)).toBe("amber");
+    expect(shown(mine.result.current)).toBe("amber");
+    expect(shown(mine.result.current)).toBe("amber");
   });
 
   it("keeps an auto-pass's amber behind the long pause, and its stop control immediate", () => {
@@ -330,18 +335,18 @@ describe("the shared priority pause", () => {
     });
     const { result } = renderHook(() => useStateDisplay());
 
-    expect(result.current.dock).toEqual({ kind: "autoPass", autoPass: "myNextTurn" });
-    expect(seatAttentionTone(result.current, 0)).toBeNull();
+    expect(result.current.autoPass).toBe("myNextTurn");
+    expect(shown(result.current)).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(PRIORITY_PAUSE_MS - 1);
     });
-    expect(seatAttentionTone(result.current, 0)).toBeNull();
+    expect(shown(result.current)).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(seatAttentionTone(result.current, 0)).toBe("amber");
+    expect(shown(result.current)).toBe("amber");
   });
 
   it("uses one clock when rose turns amber mid-window instead of restarting", () => {
@@ -357,17 +362,17 @@ describe("the shared priority pause", () => {
         auto_pass: { 0: { type: "UntilTurnBoundary", until: "MyNextTurnStart" } },
       });
     });
-    expect(seatAttentionTone(result.current, 0)).toBeNull();
+    expect(shown(result.current)).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(PRIORITY_PAUSE_MS - 1_201);
     });
-    expect(seatAttentionTone(result.current, 0)).toBeNull();
+    expect(shown(result.current)).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(seatAttentionTone(result.current, 0)).toBe("amber");
+    expect(shown(result.current)).toBe("amber");
   });
 
   it("gives a shared ordinary priority window 800ms only to its bottom actor", () => {
@@ -390,11 +395,11 @@ describe("the shared priority pause", () => {
       waitingFor: buildPriorityWaitingFor({ data: { player: 0 } }),
     });
     const actor = renderHook(() => useStateDisplay());
-    expect(seatAttentionTone(actor.result.current, 0)).toBeNull();
+    expect(shown(actor.result.current)).toBeNull();
     act(() => {
       vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS);
     });
-    expect(seatAttentionTone(actor.result.current, 0)).toBe("amber");
+    expect(shown(actor.result.current)).toBe("amber");
     actor.unmount();
 
     resetPriorityPauseClock();
@@ -405,15 +410,15 @@ describe("the shared priority pause", () => {
       waitingFor: buildPriorityWaitingFor({ data: { player: 0 } }),
     });
     const bystander = renderHook(() => useStateDisplay());
-    expect(seatAttentionTone(bystander.result.current, 0)).toBeNull();
+    expect(shown(bystander.result.current)).toBeNull();
     act(() => {
       vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS);
     });
-    expect(seatAttentionTone(bystander.result.current, 0)).toBeNull();
+    expect(shown(bystander.result.current)).toBeNull();
     act(() => {
       vi.advanceTimersByTime(PRIORITY_PAUSE_MS - OWN_PRIORITY_PAUSE_MS);
     });
-    expect(seatAttentionTone(bystander.result.current, 0)).toBe("amber");
+    expect(shown(bystander.result.current)).toBe("amber");
     bystander.unmount();
     useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
   });
@@ -425,12 +430,12 @@ describe("the shared priority pause", () => {
     act(() => {
       vi.advanceTimersByTime(PRIORITY_PAUSE_MS - 1);
     });
-    expect(seatAttentionTone(result.current, 1)).toBeNull();
+    expect(shown(result.current)).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(seatAttentionTone(result.current, 1)).toBe("rose");
+    expect(shown(result.current)).toBe("rose");
   });
 
   it("gives a late mount the same pause the earlier surfaces read", () => {
@@ -442,13 +447,13 @@ describe("the shared priority pause", () => {
     });
     // A tab switch or layout change mounts a second reader 1200 ms in.
     const late = renderHook(() => useStateDisplay());
-    expect(seatAttentionTone(late.result.current, 1)).toBeNull();
+    expect(shown(late.result.current)).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(800);
     });
-    expect(seatAttentionTone(early.result.current, 1)).toBe("rose");
-    expect(seatAttentionTone(late.result.current, 1)).toBe("rose");
+    expect(shown(early.result.current)).toBe("rose");
+    expect(shown(late.result.current)).toBe("rose");
   });
 
   it("drops the timer when the last surface leaves the game", () => {
@@ -473,12 +478,12 @@ describe("the shared priority pause", () => {
     act(() => {
       useGameStore.setState({ gameSessionGeneration: 99 });
     });
-    expect(seatAttentionTone(result.current, 1)).toBeNull();
+    expect(shown(result.current)).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(PRIORITY_PAUSE_MS);
     });
-    expect(seatAttentionTone(result.current, 1)).toBe("rose");
+    expect(shown(result.current)).toBe("rose");
   });
 
   it("starts a new pause when the same seat holds priority again next turn", () => {
@@ -487,7 +492,7 @@ describe("the shared priority pause", () => {
     act(() => {
       vi.advanceTimersByTime(1_500);
     });
-    expect(seatAttentionTone(result.current, 1)).toBeNull();
+    expect(shown(result.current)).toBeNull();
 
     // The turn ends with nothing waited on, then the same seat gets priority.
     act(() => {
@@ -504,11 +509,11 @@ describe("the shared priority pause", () => {
     act(() => {
       vi.advanceTimersByTime(1_500);
     });
-    expect(seatAttentionTone(result.current, 1)).toBeNull();
+    expect(shown(result.current)).toBeNull();
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(seatAttentionTone(result.current, 1)).toBe("rose");
+    expect(shown(result.current)).toBe("rose");
   });
 
   it("restarts the pause for a different window of the same seat with no null state between", () => {
@@ -573,10 +578,10 @@ describe("the shared priority pause", () => {
     useGameStore.setState({ gameMode: "spectate" });
     const { result } = renderHook(() => useStateDisplay());
 
-    expect(seatAttentionTone(result.current, 1)).toBeNull();
+    expect(shown(result.current)).toBeNull();
     act(() => {
       vi.advanceTimersByTime(PRIORITY_PAUSE_MS);
     });
-    expect(seatAttentionTone(result.current, 1)).toBe("rose");
+    expect(shown(result.current)).toBe("rose");
   });
 });

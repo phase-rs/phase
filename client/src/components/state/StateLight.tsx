@@ -29,7 +29,7 @@ const TONE_COLOR: Record<LightTone, string> = {
  * `data-state-lit="false"`, which fades out over 0.35s while the last tone and
  * geometry stay for the transition. Every tone fades in with the mock-up's
  * subtle strength; which tone appears at all, and when, is the display's
- * business (`seatAttentionTone` and the shared priority pause).
+ * business (`stateDisplayFor` and the shared priority pause).
  */
 export function StateLight({ tone, side, act = "me", className = "" }: StateLightProps) {
   const resolvedSide = side ?? (act === "them" ? "top" : act === "both" ? "both" : "bottom");

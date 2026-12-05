@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
+import type { GameState } from "../adapter/types.ts";
+import { windowKey } from "../game/priorityAttention.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import {
   PRIORITY_PAUSE_MS,
@@ -12,9 +14,10 @@ import {
  * A quick priority pass is not a decision, so the table wash, the plate pulse
  * and the seat light must not flash for it — rose on an opponent's window,
  * emerald on the bottom seat's own, amber while an auto-pass is armed. The
- * clock is keyed on the seat the game is waiting on: a new seat restarts the
- * pause, while any number of state updates that leave the same seat holding
- * the same priority window keep it running — including a presentation that
+ * clock is keyed on the seat the game is waiting on and on its priority window
+ * (turn, step, stack): a new seat or a new window restarts the pause, while
+ * any number of state updates that leave the same seat holding the same
+ * priority window keep it running — including a presentation that
  * switches between rose, emerald and amber. The key comes from the
  * authoritative store, observed outside React rendering, so two commits
  * batched into one render still reach it: priority passing to seat 2 and back
@@ -50,6 +53,7 @@ const clock: PriorityPauseClock = {
  *  observer while the display's own inputs look unchanged, so the observer must
  *  already know that wait's threshold. */
 const requestedThresholds = new Map<string, number>();
+const MAX_REMEMBERED_WAITS = 16;
 const listeners = new Set<() => void>();
 let subscribers = 0;
 
@@ -106,7 +110,17 @@ function attendPriorityPause(
   thresholdMs?: number,
   nowMs = Date.now(),
 ): void {
-  if (key !== null && thresholdMs !== undefined) requestedThresholds.set(key, thresholdMs);
+  if (key !== null && thresholdMs !== undefined) {
+    requestedThresholds.delete(key);
+    requestedThresholds.set(key, thresholdMs);
+    // Windows are keyed one by one, so only the most recent few matter: a batch
+    // that moves away and back revisits a window it has only just left.
+    while (requestedThresholds.size > MAX_REMEMBERED_WAITS) {
+      const oldest = requestedThresholds.keys().next().value;
+      if (oldest === undefined) break;
+      requestedThresholds.delete(oldest);
+    }
+  }
   if (key === clock.key) {
     if (thresholdMs === undefined || thresholdMs === clock.thresholdMs) {
       lightIfElapsed(nowMs);
@@ -209,21 +223,28 @@ export function usePriorityPause(
 }
 
 /**
- * The clock key for one wait: the engine seat plus the session that owns it.
- * Shared by the rendered display and the store observer so the two cannot name
- * the pause differently.
+ * The clock key for one wait: the session that owns it, the engine seat, and
+ * the priority window itself (`windowKey`: turn, step occurrence, seat and
+ * stack identity, all engine-published). Two successive windows of the same
+ * seat, such as an upkeep and the draw step after it, are different waits even
+ * when no snapshot between them waits on nothing; updates inside one window
+ * (a life change, a new snapshot object) keep the key and so the elapsed
+ * pause. Shared by the rendered display and the store observer so the two
+ * cannot name the pause differently.
  */
 export function priorityPauseClockKey(
   prioritySeat: number | null,
   sessionGeneration: number,
+  gameState: GameState | null,
 ): string | null {
-  return prioritySeat === null ? null : `${sessionGeneration}:priority:${prioritySeat}`;
+  if (prioritySeat === null || gameState === null) return null;
+  return `${sessionGeneration}:priority:${prioritySeat}:${windowKey(gameState, prioritySeat)}`;
 }
 
 /** The pause the authoritative store names right now. */
 function currentPauseKey(): string | null {
-  const { waitingFor, gameSessionGeneration } = useGameStore.getState();
-  return priorityPauseClockKey(priorityWaitSeat(waitingFor), gameSessionGeneration);
+  const { waitingFor, gameState, gameSessionGeneration } = useGameStore.getState();
+  return priorityPauseClockKey(priorityWaitSeat(waitingFor), gameSessionGeneration, gameState);
 }
 
 /**

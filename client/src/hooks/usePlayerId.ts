@@ -143,6 +143,22 @@ function schemaOpportunityIssued(
   );
 }
 
+/**
+ * Whether the engine issued this viewer a submission for the live ordinary
+ * priority window. CR 805.5a: a team's window is parked on one seat, yet every
+ * living teammate has priority with it, and the engine publishes who may
+ * submit in the viewer projection (`canSubmit`) however the prompt rotated.
+ * `undefined` when the projection is absent (an older wire path), leaving the
+ * published bindings and the named seat to decide.
+ */
+function priorityIssued(
+  viewerInteraction: ViewerInteraction | null,
+  waitingFor: WaitingFor | null,
+): boolean | undefined {
+  if (waitingFor?.type !== "Priority" || !viewerInteraction) return undefined;
+  return viewerInteraction.canSubmit;
+}
+
 function canActForWaitingState(
   gameMode: GameMode | null,
   isSpectator: boolean,
@@ -151,6 +167,7 @@ function canActForWaitingState(
   waitingFor: WaitingFor | null,
   answerIssued: boolean,
   arrangementIssued: boolean | undefined,
+  priorityAnswer: boolean | undefined,
 ): boolean {
   if (gameMode === "spectate" || isSpectator) return false;
   if (!gameState || playerId === SPECTATOR_PLAYER_ID) return false;
@@ -162,6 +179,9 @@ function canActForWaitingState(
   const semanticPlayer = waitingPlayer(waitingFor);
   if (semanticPlayer == null) return false;
   if (waitingFor?.type === "ResolveAllConsent") return answerIssued;
+  // The engine's own answer to "may this viewer submit": it covers a rotated
+  // team window and a controlled seat alike (CR 805.5a, CR 723.5).
+  if (priorityAnswer !== undefined) return priorityAnswer;
   // CR 723.5 + CR 805.8: when the engine projects a unique authorized
   // submitter (single-actor prompts including UntapChoice, ChooseUntapSubset,
   // ChooseDrawStepOrder, and controlled shared-team turns), defer to it rather
@@ -202,6 +222,7 @@ export function getCanActForWaitingState(): boolean {
     gameStore.waitingFor,
     consentAnswerIssued(gameStore.waitingFor, gameStore.legalActions),
     schemaOpportunityIssued(gameStore.viewerInteraction, "libraryTopArrangement"),
+    priorityIssued(gameStore.viewerInteraction, gameStore.waitingFor),
   );
 }
 
@@ -223,6 +244,8 @@ export function useCanActForWaitingState(): boolean {
     schemaOpportunityIssued(s.viewerInteraction, "libraryTopArrangement"),
   );
 
+  const priorityAnswer = useGameStore((s) => priorityIssued(s.viewerInteraction, s.waitingFor));
+
   return canActForWaitingState(
     gameMode,
     isSpectator,
@@ -231,5 +254,6 @@ export function useCanActForWaitingState(): boolean {
     waitingFor,
     answerIssued,
     arrangementIssued,
+    priorityAnswer,
   );
 }

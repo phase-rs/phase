@@ -9,6 +9,7 @@ import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStor
 import { useUiStore } from "../stores/uiStore";
 import { actionsEqual, dispatchAction, reportActionError, undoLastAction } from "../game/dispatch";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
+import { isSpectatorModeNow } from "./useSpectatorMode";
 import { useAltToggle } from "./useAltToggle";
 import { useShiftHeld } from "./useShiftHeld";
 import {
@@ -200,6 +201,9 @@ export function useKeyboardShortcuts({
 
         case "f":
         case "F":
+          // The mode is saved per player: a spectator has no priority, no
+          // control on screen, and no business rewriting the one they play with.
+          if (isSpectatorModeNow()) break;
           e.preventDefault();
           // The selected priority mode is the single source: F flips between
           // Full Control and Standard (the engine is told through the sync).

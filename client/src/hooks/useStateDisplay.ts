@@ -67,7 +67,7 @@ export function useStateDisplay(): StateDisplay {
   const pauseThreshold = priorityPauseThreshold(base);
   const clockKey = pauseThreshold === null
     ? null
-    : priorityPauseClockKey(base.prioritySeat, sessionGeneration);
+    : priorityPauseClockKey(base.prioritySeat, sessionGeneration, gameState);
   const pauseElapsed = usePriorityPause(clockKey, pauseThreshold);
   // No key means nothing to pause on: never strand the chrome unlit.
   const pauseLit = clockKey === null || pauseElapsed;
