@@ -323,20 +323,8 @@ fn printed_cast_origin_filters_reach_real_casts() {
         "Wash Away's base face must reject the hand-cast Think Twice"
     );
 
-    // Cleave removes the bracketed restriction through the production face
-    // swap, so the hand-cast sibling is legal on the same live stack.
-    let mut committed = committed
-        .cast(wash_cleave)
-        .alternative_cast(AlternativeCastDecision::Alternative)
-        .target_object(hand_think_twice)
-        .commit();
-
     // Laquatus's Disdain is a printed positive cast-origin restriction: it can
     // answer the Flashback cast, but not the hand-cast sibling.
-    let committed = committed
-        .cast(disdain_flashback)
-        .target_object(flashback_think_twice)
-        .commit();
     let disdain_target_filter = match committed.state().objects[&disdain_flashback].abilities[0]
         .effect
         .as_ref()
@@ -353,6 +341,31 @@ fn printed_cast_origin_filters_reach_real_casts() {
     assert!(
         !legal_disdain_targets.contains(&TargetRef::Object(hand_think_twice)),
         "Laquatus's Disdain must reject the hand-cast Think Twice"
+    );
+
+    let mut committed = committed
+        .cast(disdain_flashback)
+        .target_object(flashback_think_twice)
+        .commit();
+    // Cleave removes the bracketed restriction through the production face
+    // swap, so the hand-cast sibling is legal on the same live stack. Resolve
+    // the response stack so the assertion below proves the chosen target was
+    // actually countered, rather than merely accepted as cast intent.
+    let cleave_outcome = committed
+        .cast(wash_cleave)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(hand_think_twice)
+        .resolve();
+    assert!(
+        cleave_outcome.events().iter().any(|event| matches!(
+            event,
+            GameEvent::SpellCountered {
+                object_id,
+                countered_by,
+                ..
+            } if *object_id == hand_think_twice && *countered_by == wash_cleave
+        )),
+        "Wash Away's Cleave face must counter the targeted hand-cast Think Twice"
     );
 }
 
