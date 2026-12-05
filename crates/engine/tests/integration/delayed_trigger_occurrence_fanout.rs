@@ -506,8 +506,8 @@ fn batched_delayed_attack_trigger_draws_once() {
 
 /// CR 603.2c + CR 603.7b + CR 509.3a + CR 119.3: Mage Hunters' Onslaught's
 /// delayed watcher fires once for each of two distinct blockers. CR 608.2c
-/// requires the separate target of the first clause to be destroyed before the
-/// watcher is installed, and CR 514.2 removes the watcher at cleanup. The
+/// applies the destroy instruction before installing the watcher, and CR 514.2
+/// removes the watcher at cleanup. The
 /// blocking creature's controller, rather than the destroyed target's
 /// controller, loses life.
 #[test]
