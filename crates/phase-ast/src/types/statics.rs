@@ -772,7 +772,6 @@ pub enum PlayerCauseAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(from = "TriggerCauseWire")]
 pub enum TriggerCause {
     /// Unrestricted doubler — matches any trigger cause.
     Any,
@@ -847,115 +846,6 @@ pub enum TriggerCause {
 fn default_true() -> bool {
     true
 }
-
-/// Deserialize-only mirror of [`TriggerCause`] that also accepts the legacy
-/// unit `"ControlledCreatureDealtDamage"` written before the "creature you
-/// control" causes were parameterized into `ControlledCreature { event }`
-/// (persisted games and card exports). Tripwired by
-/// `_LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4`; see
-/// docs/LEGACY-COMPAT.md.
-#[derive(Deserialize)]
-#[serde(rename = "TriggerCause")]
-enum TriggerCauseWire {
-    Any,
-    EntersBattlefield {
-        #[serde(default)]
-        core_types: Vec<super::card_type::CoreType>,
-        #[serde(default)]
-        entrant: CausingObject,
-    },
-    CreatureAttacking,
-    CreatureDying,
-    ControlledCreature {
-        event: ControlledCreatureEvent,
-    },
-    ControllerCastOrCopiedSpell {
-        #[serde(default)]
-        core_types: Vec<super::card_type::CoreType>,
-    },
-    RoomEntered,
-    BattlefieldTransition {
-        #[serde(default = "default_true")]
-        enter: bool,
-        #[serde(default)]
-        leave: bool,
-        #[serde(default)]
-        qualifiers: Vec<ZoneChangeQualifier>,
-    },
-    PlayerAction {
-        player: super::ability::PlayerRelation,
-        action: PlayerCauseAction,
-    },
-    TurnedFaceUp,
-    /// LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4: the pre-2026-Q4
-    /// shape of `ControlledCreature { event: DealtDamage }`.
-    ControlledCreatureDealtDamage,
-}
-
-impl From<TriggerCauseWire> for TriggerCause {
-    fn from(wire: TriggerCauseWire) -> Self {
-        match wire {
-            TriggerCauseWire::Any => TriggerCause::Any,
-            TriggerCauseWire::EntersBattlefield {
-                core_types,
-                entrant,
-            } => TriggerCause::EntersBattlefield {
-                core_types,
-                entrant,
-            },
-            TriggerCauseWire::CreatureAttacking => TriggerCause::CreatureAttacking,
-            TriggerCauseWire::CreatureDying => TriggerCause::CreatureDying,
-            TriggerCauseWire::ControlledCreature { event } => {
-                TriggerCause::ControlledCreature { event }
-            }
-            TriggerCauseWire::ControlledCreatureDealtDamage => TriggerCause::ControlledCreature {
-                event: ControlledCreatureEvent::DealtDamage,
-            },
-            TriggerCauseWire::ControllerCastOrCopiedSpell { core_types } => {
-                TriggerCause::ControllerCastOrCopiedSpell { core_types }
-            }
-            TriggerCauseWire::RoomEntered => TriggerCause::RoomEntered,
-            TriggerCauseWire::PlayerAction { player, action } => {
-                TriggerCause::PlayerAction { player, action }
-            }
-            TriggerCauseWire::TurnedFaceUp => TriggerCause::TurnedFaceUp,
-            TriggerCauseWire::BattlefieldTransition {
-                enter,
-                leave,
-                qualifiers,
-            } => TriggerCause::BattlefieldTransition {
-                enter,
-                leave,
-                qualifiers,
-            },
-        }
-    }
-}
-
-const fn parse_legacy_version_component(text: &str) -> u32 {
-    let bytes = text.as_bytes();
-    let mut value = 0;
-    let mut index = 0;
-    while index < bytes.len() {
-        value = value * 10 + (bytes[index] - b'0') as u32;
-        index += 1;
-    }
-    value
-}
-
-/// Tripwire: fails to compile once the workspace ships past 0.140.x, the
-/// removal point for the legacy `ControlledCreatureDealtDamage` shape.
-/// Clippy sees the version comparisons as constant; that is the point of a
-/// compile-time tripwire.
-#[allow(dead_code, clippy::absurd_extreme_comparisons)]
-const _LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4: () = {
-    const MAJOR: u32 = parse_legacy_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
-    const MINOR: u32 = parse_legacy_version_component(env!("CARGO_PKG_VERSION_MINOR"));
-    assert!(
-        !(MAJOR > 0 || MINOR > 140),
-        "LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4: remove the legacy arm of TriggerCauseWire and this tripwire; see docs/LEGACY-COMPAT.md."
-    );
-};
 
 impl fmt::Display for TriggerCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -5220,18 +5110,22 @@ mod tests {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
-    /// LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4: a persisted
-    /// pre-parameterization Wayta cause still decodes, and every current shape
-    /// round-trips through the deserialize mirror.
+    /// Every current `TriggerCause` shape round-trips through the derived deserializer, and the
+    /// pre-0.131 unit `ControlledCreatureDealtDamage` is refused.
     #[test]
-    fn trigger_cause_decodes_the_legacy_controlled_creature_shape() {
-        let legacy: TriggerCause =
-            serde_json::from_str("\"ControlledCreatureDealtDamage\"").expect("legacy decodes");
+    fn trigger_cause_round_trips_every_shape_and_refuses_the_pre_parameterization_tag() {
         assert_eq!(
-            legacy,
+            serde_json::from_str::<TriggerCause>(
+                r#"{"ControlledCreature":{"event":"DealtDamage"}}"#
+            )
+            .unwrap(),
             TriggerCause::ControlledCreature {
                 event: ControlledCreatureEvent::DealtDamage
             }
+        );
+        assert!(
+            serde_json::from_str::<TriggerCause>("\"ControlledCreatureDealtDamage\"").is_err(),
+            "the pre-parameterization unit tag is no longer accepted"
         );
         for cause in [
             TriggerCause::Any,
@@ -6222,51 +6116,6 @@ mod tests {
             assert!(!canonical.contains(r#""dynamic_count":null"#));
             assert!(!canonical.contains(r#""type":"Aggregate""#));
             assert!(!canonical.contains("TrackedSetAggregate"));
-        }
-    }
-
-    /// C1 (LEGACY_SPELLS_CAST_LAST_TURN_2026Q4), the three `StaticMode` carriers: the pre-window
-    /// unit tag `SpellsCastLastTurn` in `dynamic_count` loads as the table-wide
-    /// `SpellsCast { All, None, LastTurn }` through `ModifyCost`, `ReduceAbilityCost` and the
-    /// legacy `ReduceCost` payload.
-    #[test]
-    fn legacy_spells_cast_last_turn_tag_loads_through_the_static_mode_carriers() {
-        #[derive(serde::Deserialize)]
-        struct Wrapper {
-            #[serde(deserialize_with = "deserialize_static_mode_fwd")]
-            mode: StaticMode,
-        }
-        let legacy = r#"{"type":"SpellsCastLastTurn"}"#;
-        let current_modify = format!(
-            r#"{{"ModifyCost":{{"mode":"Reduce","amount":{{"type":"Cost","shards":[],"generic":1}},"spell_filter":null,"dynamic_count":{legacy}}}}}"#
-        );
-        let current_ability = format!(
-            r#"{{"ReduceAbilityCost":{{"keyword":"activated","amount":2,"dynamic_count":{legacy}}}}}"#
-        );
-        let legacy_reduce = format!(
-            r#"{{"mode":{{"ReduceCost":{{"amount":{{"type":"Cost","shards":[],"generic":3}},"spell_filter":null,"dynamic_count":{legacy}}}}}}}"#
-        );
-        let modes = [
-            serde_json::from_str::<StaticMode>(&current_modify).unwrap(),
-            serde_json::from_str::<StaticMode>(&current_ability).unwrap(),
-            serde_json::from_str::<Wrapper>(&legacy_reduce)
-                .unwrap()
-                .mode,
-        ];
-        for mode in modes {
-            let dynamic_count = match &mode {
-                StaticMode::ModifyCost { dynamic_count, .. }
-                | StaticMode::ReduceAbilityCost { dynamic_count, .. } => dynamic_count,
-                other => panic!("expected a cost modifier, got {other:?}"),
-            };
-            assert_eq!(
-                dynamic_count,
-                &Some(QuantityRef::SpellsCast {
-                    scope: crate::types::ability::CountScope::All,
-                    filter: None,
-                    window: crate::types::ability::TurnWindow::LastTurn,
-                })
-            );
         }
     }
 
