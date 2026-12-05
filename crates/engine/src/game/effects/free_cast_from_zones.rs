@@ -508,13 +508,14 @@ mod tests {
     use super::*;
     use crate::game::zones::create_object;
     use crate::types::ability::{
-        ControllerRef, FilterProp, SpellStackToGraveyardReplacement, ThisWayCause, TypeFilter,
+        AbilityDefinition, AbilityKind, CastPermissionConstraint, Comparator, ControllerRef,
+        FilterProp, QuantityExpr, SpellStackToGraveyardReplacement, ThisWayCause, TypeFilter,
         TypedFilter,
     };
     use crate::types::card::LayoutKind;
     use crate::types::card_type::CoreType;
     use crate::types::identifiers::CardId;
-    use crate::types::mana::ManaCost;
+    use crate::types::mana::{ManaCost, ManaCostShard};
 
     fn instant_sorcery_filter() -> TargetFilter {
         TargetFilter::Or {
@@ -596,6 +597,47 @@ mod tests {
                 ..Default::default()
             });
         id
+    }
+
+    #[test]
+    fn capped_resolution_window_trials_only_when_announcement_can_matter() {
+        let mut state = GameState::new_two_player(1);
+        let player = PlayerId(0);
+        let policy = crate::types::ability::ResolutionCastFacePolicy::new(
+            instant_sorcery_filter(),
+            ObjectId(900),
+            player,
+            Some(CastPermissionConstraint::ManaValue {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 2 },
+            }),
+        );
+        let spell = add_card(&mut state, player, Zone::Exile, CoreType::Instant, 1);
+        let ability = AbilityDefinition::new(AbilityKind::Spell, Effect::Investigate);
+        std::sync::Arc::make_mut(&mut state.objects.get_mut(&spell).unwrap().abilities)
+            .push(ability);
+
+        for (cost, trials) in [
+            (ManaCost::generic(1), 0),
+            (
+                ManaCost::Cost {
+                    generic: 1,
+                    shards: vec![ManaCostShard::X],
+                },
+                1,
+            ),
+        ] {
+            state.objects.get_mut(&spell).unwrap().mana_cost = cost;
+            crate::game::casting::reset_resolution_cast_projection_measurements();
+            assert_eq!(
+                test_eligible_candidates(&state, &[Zone::Exile], None, &[spell], policy.clone()),
+                vec![spell]
+            );
+            assert_eq!(
+                crate::game::casting::resolution_cast_projection_measurements().trial_casts,
+                trials
+            );
+        }
     }
 
     fn add_targeted_aura_card(state: &mut GameState, zone: Zone) -> ObjectId {
@@ -750,7 +792,7 @@ mod tests {
                 assert_eq!(measurements.baseline_clones, 1);
                 assert_eq!(measurements.baseline_flushes, 1);
                 assert_eq!(measurements.candidate_clones, candidate_count);
-                assert_eq!(measurements.face_clones, candidate_count * face_count);
+                assert_eq!(measurements.face_clones, candidate_count * (face_count - 1));
                 assert_eq!(
                     measurements.projected_target_checks,
                     candidate_count * face_count

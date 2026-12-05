@@ -94,8 +94,10 @@ pub(crate) struct ResolutionCastProjectionMeasurements {
     pub(crate) baseline_clones: u32,
     pub(crate) baseline_flushes: u32,
     pub(crate) candidate_clones: u32,
+    /// Additional projections for back faces. Front faces reuse the candidate.
     pub(crate) face_clones: u32,
     pub(crate) projected_target_checks: u32,
+    pub(crate) trial_casts: u32,
     pub(crate) target_helper_fallback_clone_flushes: u32,
 }
 
@@ -107,6 +109,7 @@ impl ResolutionCastProjectionMeasurements {
         candidate_clones: 0,
         face_clones: 0,
         projected_target_checks: 0,
+        trial_casts: 0,
         target_helper_fallback_clone_flushes: 0,
     };
 }
@@ -17369,8 +17372,7 @@ pub(super) fn resolution_spell_face_legality(
 }
 
 /// Candidate-local portion of [`ResolutionCastProjection::spell_face_legality`].
-/// The exact request is installed only on this candidate projection; each face
-/// below then receives an independent clone of it.
+/// The exact request is installed only on this candidate projection.
 fn resolution_spell_face_legality_from_baseline(
     baseline: &GameState,
     player: PlayerId,
@@ -17402,7 +17404,7 @@ fn resolution_spell_face_legality_from_baseline(
         };
     };
     resolution_spell_face_legality_for_permission_from_flushed_state(
-        &projected,
+        &mut projected,
         player,
         object_id,
         &request.face_policy,
@@ -17426,16 +17428,14 @@ fn resolution_spell_face_legality_for_permission(
     // This entry point can be given arbitrary live state by the actual
     // resolution reducer. Establish the same clone-and-flush boundary that the
     // shared enumerator establishes once, then keep all face-local reads on it.
-    let projection = ResolutionCastProjection::new(state);
-    projection.with_flushed_baseline(|baseline| {
-        resolution_spell_face_legality_for_permission_from_flushed_state(
-            baseline,
-            player,
-            object_id,
-            policy,
-            permission_index,
-        )
-    })
+    let mut projection = ResolutionCastProjection::new(state);
+    resolution_spell_face_legality_for_permission_from_flushed_state(
+        &mut projection.baseline,
+        player,
+        object_id,
+        policy,
+        permission_index,
+    )
 }
 
 fn is_free_exile_cast_permission(permission: &CastingPermission) -> bool {
@@ -17450,11 +17450,10 @@ fn is_free_exile_cast_permission(permission: &CastingPermission) -> bool {
     )
 }
 
-/// The caller has already cloned and layer-flushed its immutable baseline.
-/// Candidate and elected-face state are still cloned below; only the generic
-/// target helper's redundant clone-and-flush fallback is bypassed.
+/// The caller provides a disposable, layer-flushed candidate projection.
+/// Reuse it for the front and clone it only if a second face needs probing.
 fn resolution_spell_face_legality_for_permission_from_flushed_state(
-    state: &GameState,
+    state: &mut GameState,
     player: PlayerId,
     object_id: ObjectId,
     policy: &crate::types::ability::ResolutionCastFacePolicy,
@@ -17488,15 +17487,17 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
         back: false,
     };
 
-    for back_face in [false, true] {
-        if back_face && !may_choose_back {
-            continue;
-        }
+    let mut back_projection = may_choose_back.then(|| {
         #[cfg(test)]
         record_resolution_cast_projection_measurement(|measurements| {
             measurements.face_clones += 1;
         });
-        let mut projected = state.clone();
+        state.clone()
+    });
+    let back_face = back_projection
+        .as_mut()
+        .map(|projection| (true, projection));
+    for (back_face, projected) in std::iter::once((false, state)).chain(back_face) {
         let zone = {
             let Some(object) = projected.objects.get_mut(&object_id) else {
                 return ResolutionSpellFaceLegality {
@@ -17515,7 +17516,7 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
         // aftermath half castable from Hand, Exile, or Library.  Ask after
         // projecting the prospective face so the effective keyword belongs to
         // that half (and so off-zone ability removal is still respected).
-        if aftermath_prohibits_cast_from_zone(&projected, object_id, zone) {
+        if aftermath_prohibits_cast_from_zone(projected, object_id, zone) {
             continue;
         }
         let object = projected
@@ -17530,7 +17531,7 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
             policy.controller,
         );
         let matches = super::filter::matches_target_filter_for_zone(
-            &projected,
+            projected,
             object_id,
             zone,
             &policy.filter,
@@ -17542,7 +17543,7 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
             .expect("projected object persists");
         let allowed = matches
             && cast_permission_constraint_allows_cast(
-                &projected,
+                projected,
                 object,
                 &policy.constraint,
                 Some(object.spell_mana_value()),
@@ -17550,24 +17551,35 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
             // CR 709.3a + CR 118.3: only this face is cast, so the alternative
             // cost it would pay is judged at this face's mana value.
             && resolution_alternative_cost_payable(
-                &projected,
+                projected,
                 player,
                 object_id,
                 permission_index,
                 object.spell_mana_value(),
             )
+            // CR 601.2h: failure of a required cost's object-eligibility
+            // gate cannot be repaired by a different spell target. Mana is
+            // still priced after targets, with the complete cost modifiers.
+            && (!capped_free_cast
+                || required_resolution_cost_passes(
+                    object.additional_cost.as_ref(),
+                    |cost| {
+                        !matches!(cost, AbilityCost::Unimplemented { .. })
+                            && cost.is_payable_for_spell(projected, player, object_id)
+                    },
+                ))
             && {
                 #[cfg(test)]
                 record_resolution_cast_projection_measurement(|measurements| {
                     measurements.projected_target_checks += 1;
                 });
-                spell_has_legal_targets_in_flushed_state(&projected, object.id, player)
+                spell_has_legal_targets_in_flushed_state(projected, object.id, player)
             }
             // Preparation owns zone admission and every live "can't cast"
             // rule.  It is intentionally run on this clone after the exact
             // indexed grant and prospective face have been installed.
             && prepare_spell_cast_with_variant_override_inner(
-                &projected,
+                projected,
                 player,
                 object_id,
                 force_normal_cost.then_some(CastingVariant::Normal),
@@ -17576,7 +17588,9 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
                 CastingMode::Actual,
             )
             .is_ok_and(|prepared| {
-                !capped_free_cast || trial_capped_resolution_cast(&mut projected, player, prepared)
+                !capped_free_cast
+                    || !needs_capped_resolution_cast_trial(projected, &prepared)
+                    || trial_capped_resolution_cast(projected, player, prepared)
             });
         if back_face {
             legality.back = allowed;
@@ -17586,6 +17600,52 @@ fn resolution_spell_face_legality_for_permission_from_flushed_state(
     }
 
     legality
+}
+
+/// CR 601.2b + CR 601.2h: the caster must be able to pay a required cost,
+/// including at least one branch when the spell requires a cost choice.
+fn required_resolution_cost_passes(
+    additional: Option<&AdditionalCost>,
+    mut payable: impl FnMut(&AbilityCost) -> bool,
+) -> bool {
+    match additional {
+        Some(AdditionalCost::Required(cost)) => payable(cost),
+        Some(AdditionalCost::Choice(costs)) => costs.iter().any(payable),
+        _ => true,
+    }
+}
+
+fn needs_capped_resolution_cast_trial(state: &GameState, prepared: &PreparedSpellCast) -> bool {
+    let object = &state.objects[&prepared.object_id];
+    // CR 601.2a-h + CR 118.9d: preparation and the face's target check
+    // already cover ordinary casts with fixed targets and zero obligation.
+    // Replay announcement only when it can change targeting or payment.
+    prepared.origin_zone != Zone::Exile
+        || prepared.casting_variant != CastingVariant::Normal
+        || !matches!(
+            prepared.cast_timing_permission,
+            None | Some(CastTimingRoute::Permission)
+        )
+        || prepared.modal.is_some()
+        || prepared
+            .ability_def
+            .as_ref()
+            .is_some_and(|ability| ability.announced_x.is_some() || ability.distribute.is_some())
+        || !prepared.base_mana_cost.is_without_paying_mana()
+        || !prepared.mana_cost.is_without_paying_mana()
+        || object.additional_cost.is_some()
+        || object.strive_cost.is_some()
+        || casting_costs::cost_has_x(&object.mana_cost)
+        || object.mutate_form.is_some()
+        || object
+            .card_types
+            .subtypes
+            .iter()
+            .any(|subtype| subtype == "Aura")
+        || object.static_definitions.iter_all().next().is_some()
+        || static_kind_present(state, StaticModeKind::ModifyCost)
+        || static_kind_present(state, StaticModeKind::ImposeAdditionalCost)
+        || transient_modify_cost_present(state)
 }
 
 /// CR 608.2d + CR 107.3b: start the ordinary cast on the projected face using
@@ -17598,6 +17658,11 @@ fn trial_capped_resolution_cast(
     player: PlayerId,
     prepared: PreparedSpellCast,
 ) -> bool {
+    #[cfg(test)]
+    record_resolution_cast_projection_measurement(|measurements| {
+        measurements.trial_casts += 1;
+    });
+
     // Stop a multi-cast window after this trial spell. Opening its next
     // offer would recursively probe other candidates while the trial is still
     // finishing.
@@ -17626,18 +17691,36 @@ fn trial_capped_resolution_cast(
         state.objects[&prepared.object_id].additional_cost,
         Some(AdditionalCost::Required(_) | AdditionalCost::Choice(_))
     );
-    // Announcing a spell can write an undo checkpoint to the action's
-    // thread-local journal. Keep the projected cast in its own boundary.
-    let _undo =
-        super::engine_casting::CastUndoBoundaryGuard::enter(std::sync::Arc::new(state.clone()));
+    let object_id = prepared.object_id;
+    // CR 733.1: this cast runs on a disposable projection, so it needs no
+    // live undo checkpoint. The confirmed-take guard suppresses recording
+    // the action boundary just as it does for an already-confirmed cast.
+    let _take = super::engine_casting::ConfirmedTakeGuard::enter();
     continue_with_prepared(state, player, prepared, &mut Vec::new()).is_ok_and(|prompt| {
-        !has_required_cost || trial_resolution_required_cost(state, player, prompt)
+        !has_required_cost || trial_resolution_required_cost(state, player, object_id, prompt)
     })
 }
 
 /// CR 700.2a + CR 601.2c + CR 601.2f: the required cost must be payable under a legal
 /// announcement, including choices still pending when the cast first pauses.
-fn trial_resolution_required_cost(state: &GameState, player: PlayerId, prompt: WaitingFor) -> bool {
+fn trial_resolution_required_cost(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    prompt: WaitingFor,
+) -> bool {
+    if state.objects[&object_id].zone == Zone::Stack {
+        return true;
+    }
+    let pending = match &prompt {
+        WaitingFor::ManaPayment { .. } => state.pending_cast.as_deref(),
+        _ => prompt.pending_cast_ref(),
+    };
+    let Some(pending) =
+        pending.filter(|cast| cast.object_id == object_id && cast.ability.controller == player)
+    else {
+        return false;
+    };
     match &prompt {
         WaitingFor::ModeChoice {
             player: chooser,
@@ -17650,38 +17733,129 @@ fn trial_resolution_required_cost(state: &GameState, player: PlayerId, prompt: W
             .any(|indices| {
                 let mut trial = state.clone();
                 trial.waiting_for = prompt.clone();
-                handle_select_modes(&mut trial, *chooser, indices, &mut Vec::new())
-                    .is_ok_and(|next| trial_resolution_required_cost(&trial, player, next))
+                handle_select_modes(&mut trial, *chooser, indices, &mut Vec::new()).is_ok_and(
+                    |next| trial_resolution_required_cost(&trial, player, object_id, next),
+                )
             }),
         WaitingFor::TargetSelection {
             pending_cast,
             target_slots,
             ..
-        } => build_target_assignments_for_ability_with_limit(
-            state,
-            &pending_cast.ability,
-            target_slots,
-            &pending_cast.target_constraints,
-            None,
-        )
-        .into_iter()
-        .any(|targets| {
-            let mut ability = (*pending_cast.ability).clone();
-            if assign_selected_slots_in_chain(state, &mut ability, &targets).is_err() {
+        } => {
+            // CR 601.2f + CR 601.2h: if targets cannot change the total, avoid
+            // enumerating announcements for an unaffordable mana component.
+            if pending_mana_obligation_is_stable_before_targets(state, player, pending_cast)
+                && !required_resolution_cost_passes(
+                    state.objects[&object_id].additional_cost.as_ref(),
+                    |cost| {
+                        casting_costs::required_declaration_offerable(
+                            state,
+                            player,
+                            pending_cast,
+                            cost,
+                            None,
+                        )
+                        .unwrap_or(false)
+                    },
+                )
+            {
                 return false;
             }
+            super::ability_utils::any_legal_target_assignment(
+                state,
+                &pending_cast.ability,
+                target_slots,
+                &pending_cast.target_constraints,
+                |targets| {
+                    let mut ability = (*pending_cast.ability).clone();
+                    if assign_selected_slots_in_chain(state, &mut ability, targets).is_err() {
+                        return false;
+                    }
+                    let mut trial = state.clone();
+                    casting_costs::finish_pending_cast_cost_or_pay(
+                        &mut trial,
+                        player,
+                        (**pending_cast).clone(),
+                        ability,
+                        pending_cast.cost.clone(),
+                        &mut Vec::new(),
+                    )
+                    .is_ok_and(|next| {
+                        trial_resolution_required_cost(&trial, player, object_id, next)
+                    })
+                },
+            )
+        }
+        // CR 702.47a: declining splice leaves the spell's printed costs due.
+        WaitingFor::SpliceOffer { pending_cast, .. } => {
             let mut trial = state.clone();
-            casting_costs::finish_pending_cast_cost_or_pay(
+            splice::resolve_offer(
                 &mut trial,
                 player,
                 (**pending_cast).clone(),
-                ability,
-                pending_cast.cost.clone(),
+                Vec::new(),
+                None,
                 &mut Vec::new(),
             )
-            .is_ok()
+            .is_ok_and(|next| trial_resolution_required_cost(&trial, player, object_id, next))
+        }
+        // These prompts carry choices already admitted by the payment authority.
+        WaitingFor::ChooseXValue { min, max, .. } => min <= max,
+        WaitingFor::PayCost {
+            choices,
+            count,
+            min_count,
+            ..
+        } => choices.len() >= if *min_count == 0 { *count } else { *min_count },
+        WaitingFor::BlightChoice { creatures, .. } => !creatures.is_empty(),
+        WaitingFor::CostTypeChoice { options, .. } => !options.is_empty(),
+        WaitingFor::OptionalCostChoice {
+            cost, pending_cast, ..
+        } => {
+            let options = casting_costs::optional_cost_options(cost);
+            (0..options.len()).rev().any(|index| {
+                let mut trial = state.clone();
+                casting_costs::handle_decide_additional_cost(
+                    &mut trial,
+                    player,
+                    (**pending_cast).clone(),
+                    cost,
+                    index,
+                    &mut Vec::new(),
+                )
+                .is_ok_and(|next| trial_resolution_required_cost(&trial, player, object_id, next))
+            })
+        }
+        WaitingFor::DefilerPayment {
+            pending_cast,
+            life_cost,
+            mana_reduction,
+            reach,
+            ..
+        } => [false, true].into_iter().any(|pay| {
+            let mut trial = state.clone();
+            casting_costs::handle_defiler_payment(
+                &mut trial,
+                player,
+                (**pending_cast).clone(),
+                *life_cost,
+                mana_reduction,
+                *reach,
+                pay,
+                &mut Vec::new(),
+            )
+            .is_ok_and(|next| trial_resolution_required_cost(&trial, player, object_id, next))
         }),
-        _ => true,
+        WaitingFor::ManaPayment { convoke_mode, .. } => {
+            let cost = &pending.cost;
+            can_feasibly_pay_mana_cost(state, player, Some(object_id), cost)
+                || convoke_mode.is_some_and(|mode| {
+                    can_feasibly_pay_mana_cost_with_tap_payment_mode(
+                        state, player, object_id, cost, mode,
+                    )
+                })
+        }
+        _ => false,
     }
 }
 

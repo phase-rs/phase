@@ -29,7 +29,7 @@
 //! * H2: a spell that can't be countered is not countered this way (CR 101.2).
 //! * R5: known-gap pin — Transcendent Dragon's free cast is not offered, in agreement with the `counter_exile_rider_tail_dropped` coverage gap; the change that makes the cast run inverts it.
 
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
@@ -206,6 +206,118 @@ fn breaching_dragonstorm_offers_cast_with_payable_required_cost() {
         "accepting the cast must reach the additional cost's X choice: {:?}",
         runner.state().waiting_for
     );
+}
+
+/// CR 601.2c + CR 601.2h: Scapegoat may target zero creatures, then
+/// sacrifice one to pay its required additional cost.
+#[test]
+fn breaching_dragonstorm_scapegoat_uses_first_payable_assignment() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let creatures: Vec<_> = (0..20)
+        .map(|index| {
+            scenario
+                .add_creature(P0, &format!("Warrior {index}"), 1, 1)
+                .id()
+        })
+        .collect();
+    let hit = scenario
+        .add_spell_to_library_top(P0, "Scapegoat", true)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 0,
+        })
+        .from_oracle_text(
+            "As an additional cost to cast this spell, sacrifice a creature.\nReturn any number of target creatures you control to their owner's hand.",
+        )
+        .id();
+    let storm = add_dragonstorm(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(storm).commit();
+    let start = std::time::Instant::now();
+    runner.advance_until_stack_empty();
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(runner.state().objects[&hit].zone, Zone::Exile);
+
+    answer_dragonstorm_cast_offer(&mut runner, true);
+    let WaitingFor::TargetSelection {
+        player: P0,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "Scapegoat must offer optional targets, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(target_slots.len(), creatures.len());
+    assert!(target_slots.iter().all(|slot| slot.optional));
+    runner
+        .act(GameAction::SelectTargets {
+            targets: Vec::new(),
+        })
+        .expect("announce zero Scapegoat targets");
+
+    let WaitingFor::PayCost {
+        player: P0,
+        choices,
+        count: 1,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "Scapegoat must ask for one sacrifice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(creatures.iter().all(|id| choices.contains(id)));
+    let sacrifice = creatures[0];
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![sacrifice],
+        })
+        .expect("sacrifice one creature to cast Scapegoat");
+    assert_eq!(runner.state().objects[&sacrifice].zone, Zone::Graveyard);
+    assert!(creatures[1..]
+        .iter()
+        .all(|id| runner.state().objects[id].zone == Zone::Battlefield));
+    assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
+    let spell = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.id == hit)
+        .unwrap();
+    assert!(spell
+        .ability()
+        .expect("Scapegoat spell ability")
+        .targets
+        .is_empty());
+}
+
+/// CR 702.47a + CR 118.9d: having a splice option cannot make the host
+/// spell's own required additional cost payable.
+#[test]
+fn breaching_dragonstorm_skips_call_for_blood_without_a_sacrifice() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature(P1, "Opposing Bear", 2, 2);
+    scenario.add_real_card(P0, "Glacial Ray", Zone::Hand, db);
+    scenario.add_basic_land(P0, ManaColor::Red);
+    scenario.add_basic_land(P0, ManaColor::Red);
+    let hit = scenario.add_real_card(P0, "Call for Blood", Zone::Library, db);
+    let storm = add_dragonstorm(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(storm).commit();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&storm].zone, Zone::Battlefield);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().objects[&hit].zone, Zone::Hand);
 }
 
 fn assert_dragonstorm_cast_target(runner: &GameRunner, hit: ObjectId, target: ObjectId) {
