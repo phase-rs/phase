@@ -4,6 +4,7 @@
 //! guard through blocking work, then retain it until the resulting messages and
 //! persistence work have been queued. No worker waits for socket delivery.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -351,7 +352,7 @@ impl<'a> From<&'a DecisionSnapshot> for DecisionInputs<'a> {
 pub(crate) struct StateUpdateSource<'a> {
     pub(crate) revision: u64,
     pub(crate) state: &'a GameState,
-    pub(crate) events: &'a [GameEvent],
+    pub(crate) events: Cow<'a, [GameEvent]>,
     pub(crate) log_entries: &'a [GameLogEntry],
     pub(crate) decision: Option<DecisionInputs<'a>>,
 }
@@ -361,7 +362,7 @@ impl<'a> StateUpdateSource<'a> {
         Self {
             revision,
             state: &result.0,
-            events: &result.1,
+            events: Cow::Borrowed(&result.1),
             log_entries: &result.3,
             decision: Some(DecisionInputs {
                 legal_actions: &result.2,
@@ -375,7 +376,7 @@ impl<'a> StateUpdateSource<'a> {
         Self {
             revision: transition.state_revision,
             state: &transition.state,
-            events: &transition.events,
+            events: Cow::Borrowed(&transition.events),
             log_entries: &transition.log_entries,
             decision: transition.decision.as_ref().map(DecisionInputs::from),
         }
@@ -384,7 +385,7 @@ impl<'a> StateUpdateSource<'a> {
     /// Checks every bound except events and log, which `guarded` trims.
     pub(crate) fn admissible(&self) -> Result<(), String> {
         Self {
-            events: &[],
+            events: Cow::Borrowed(&[]),
             log_entries: &[],
             ..*self
         }
@@ -400,7 +401,7 @@ impl<'a> StateUpdateSource<'a> {
             .log_entries
             .len()
             .saturating_sub(MAX_SNAPSHOT_LOG_ENTRIES);
-        self.events = &self.events[events_dropped..];
+        self.events = bound_snapshot_events(self.events);
         self.log_entries = &self.log_entries[log_dropped..];
         if events_dropped > 0 || log_dropped > 0 {
             warn!(
@@ -420,7 +421,7 @@ impl<'a> StateUpdateSource<'a> {
         let empty_by_object = HashMap::new();
         guard_state_snapshot_broadcast(StateSnapshotParts {
             state: self.state,
-            events: self.events,
+            events: &self.events,
             log_entries: self.log_entries,
             legal_actions: self
                 .decision
@@ -446,6 +447,70 @@ impl<'a> StateUpdateSource<'a> {
     }
 }
 
+/// Select newest rules first, then newest cosmetics, preserving source order.
+fn bound_snapshot_events(events: Cow<'_, [GameEvent]>) -> Cow<'_, [GameEvent]> {
+    let is_rule = |event: &GameEvent| {
+        !matches!(
+            event,
+            GameEvent::PowerToughnessChanged {
+                kind: engine::types::events::PowerToughnessChangeKind::BoundaryPresentation,
+                ..
+            }
+        )
+    };
+    let cap = MAX_SNAPSHOT_EVENTS;
+    if events.len() <= cap {
+        return events;
+    }
+    let tail = events.len() - cap;
+    let end = if !events[..tail].iter().any(is_rule) {
+        events.len()
+    } else {
+        events
+            .iter()
+            .rposition(is_rule)
+            .expect("prefix contains a rule")
+            + 1
+    };
+    let start = end.saturating_sub(cap);
+    if (end == events.len() && !events[..start].iter().any(is_rule))
+        || (end - start == cap && events[start..end].iter().all(is_rule))
+    {
+        return match events {
+            Cow::Borrowed(slice) => Cow::Borrowed(&slice[start..end]),
+            Cow::Owned(mut vec) => {
+                vec.truncate(end);
+                vec.drain(..start);
+                Cow::Owned(vec)
+            }
+        };
+    }
+    let rules = events.iter().filter(|event| is_rule(event)).count();
+    let mut skip_rules = rules.saturating_sub(cap);
+    let mut skip_glows = events.len() - cap - skip_rules;
+    let mut keep = |event: &GameEvent| {
+        let skip = if is_rule(event) {
+            &mut skip_rules
+        } else {
+            &mut skip_glows
+        };
+        let keep = *skip == 0;
+        *skip = skip.saturating_sub(1);
+        keep
+    };
+    match events {
+        Cow::Borrowed(slice) => {
+            let mut selected = Vec::with_capacity(cap);
+            selected.extend(slice.iter().filter(|event| keep(event)).cloned());
+            Cow::Owned(selected)
+        }
+        Cow::Owned(mut vec) => {
+            vec.retain(keep);
+            Cow::Owned(vec)
+        }
+    }
+}
+
 /// Append owned frame copies only on a blocking CPU worker, without replacing
 /// an earlier event batch. Registry locks only fence the final ownership transfer.
 pub(crate) fn prepare_spectator_frames(
@@ -465,11 +530,34 @@ pub(crate) fn prepare_spectator_frames(
     frames.push((last.clone(), message));
 }
 
+/// Whether `sender` currently holds a seat delivery route in `game_code`.
+///
+/// One channel may hold both a seat route and a spectator registration: a
+/// spectator join does not retire the seat route, and a seat attach does not
+/// retire the registration. The seat projection is authoritative while the
+/// route exists; the registration is the fallback once it is gone. Delivery
+/// consults this predicate, never the captured route maps, so a seat route
+/// installed after frames were prepared still wins.
+pub(crate) fn seat_route_owns(
+    routes: &HashMap<String, HashMap<PlayerId, crate::socket_mailbox::Sender>>,
+    game_code: &str,
+    sender: &crate::socket_mailbox::Sender,
+) -> bool {
+    routes
+        .get(game_code)
+        .is_some_and(|players| players.values().any(|seat| seat.same_channel(sender)))
+}
+
 /// A spectator may switch games while projection runs. Recheck captured
 /// channels against the live registry under the same fence as that switch;
-/// never enqueue an old-room frame after the destination bootstrap.
+/// never enqueue an old-room frame after the destination bootstrap. A channel
+/// that currently owns a seat route gets its seat projection from the same
+/// publication and keeps its registration, so only its prepared spectator copy
+/// is discarded — including when the seat route was installed after the frames
+/// were prepared.
 pub(crate) async fn publish_spectator_frames(
     executor: &GameExecutor,
+    connections: &SharedConnections,
     routes: &SharedGameSpectators,
     game_code: &str,
     frames: Vec<(crate::socket_mailbox::Sender, ServerMessage)>,
@@ -477,12 +565,16 @@ pub(crate) async fn publish_spectator_frames(
     let mut failed = Vec::new();
     let mut discarded = Vec::new();
     {
+        // `connections` -> `game_spectators` is the declared downward order.
+        // Both are held across the check and the enqueue so a seat attach
+        // cannot land between them.
+        let seats = connections.lock().await;
         let registry = routes.lock().await;
         for (sender, message) in frames {
             let current = registry.get(game_code).is_some_and(|recipients| {
                 recipients.iter().any(|active| active.same_channel(&sender))
             });
-            if !current {
+            if !current || seat_route_owns(&seats, game_code, &sender) {
                 discarded.push(message);
             } else if sender
                 .send_recovering(message, |message| discarded.push(message))
@@ -507,6 +599,7 @@ pub(crate) struct StateUpdatePublisher {
     player_count: u8,
     players: HashMap<PlayerId, crate::socket_mailbox::Sender>,
     spectators: Vec<crate::socket_mailbox::Sender>,
+    seat_routes: SharedConnections,
     spectator_routes: Option<SharedGameSpectators>,
     spectator_frames: Vec<(crate::socket_mailbox::Sender, ServerMessage)>,
     failed_spectators: Vec<crate::socket_mailbox::Sender>,
@@ -545,6 +638,7 @@ impl StateUpdatePublisher {
             player_count,
             players,
             spectators,
+            seat_routes: connections.clone(),
             spectator_routes: game_spectators.cloned(),
             spectator_frames: Vec::new(),
             failed_spectators: Vec::new(),
@@ -626,6 +720,7 @@ impl StateUpdatePublisher {
 
     /// Runs only inside a CPU job, after the caller's existing snapshot guard.
     pub(crate) fn publish(&mut self, source: &StateUpdateSource<'_>) {
+        let mut seated = Vec::new();
         for (&player, sender) in &self.players {
             // Preserve the old seat-range boundary without projecting seats
             // which have no connection to receive their snapshot.
@@ -645,21 +740,40 @@ impl StateUpdatePublisher {
                 None
             };
             let _ = sender.send_completion(message, command_id);
+            seated.push(sender);
         }
-        self.collect_closed_spectators();
-        if self.spectators.is_empty() {
+        let failed = &mut self.failed_spectators;
+        self.spectators.retain(|sender| {
+            if sender.is_closed() {
+                failed.push(sender.clone());
+                false
+            } else {
+                true
+            }
+        });
+        // A channel that just received its seat projection gets no spectator
+        // copy of this publication, even if its seat route is removed before
+        // the flush (lobby pruning does not take the session lease). The fence
+        // in `publish_spectator_frames` covers a seat route installed after.
+        let spectators: Vec<_> = self
+            .spectators
+            .iter()
+            .filter(|sender| !seated.iter().any(|seat| seat.same_channel(sender)))
+            .cloned()
+            .collect();
+        if spectators.is_empty() {
             return;
         }
         let Ok(message) = build_spectator_state_update_message(
             &self.full_key,
             source.state,
-            source.events,
+            &source.events,
             source.log_entries,
             source.revision,
         ) else {
             return;
         };
-        prepare_spectator_frames(&mut self.spectator_frames, &self.spectators, message);
+        prepare_spectator_frames(&mut self.spectator_frames, &spectators, message);
     }
 
     async fn flush_spectators(&mut self, executor: &GameExecutor) {
@@ -672,24 +786,13 @@ impl StateUpdatePublisher {
             .expect("prepared spectator frames have a captured registry");
         let failed = publish_spectator_frames(
             executor,
+            &self.seat_routes,
             routes,
             &self.full_key.game_code,
             std::mem::take(&mut self.spectator_frames),
         )
         .await;
         self.failed_spectators.extend(failed);
-    }
-
-    fn collect_closed_spectators(&mut self) {
-        let failed = &mut self.failed_spectators;
-        self.spectators.retain(|sender| {
-            if sender.is_closed() {
-                failed.push(sender.clone());
-                false
-            } else {
-                true
-            }
-        });
     }
 
     pub(crate) async fn finish(mut self, executor: &GameExecutor) {
@@ -810,7 +913,7 @@ mod tests {
                     main_deck: vec!["Network Test Land".to_string(); 60],
                     ..Default::default()
                 };
-                let deck = crate::resolve_deck(&app.db, &names).unwrap();
+                let deck = crate::resolve_deck(&app.db, &app.combos, &names).unwrap();
                 let choice = Some(DeckChoice::DeckList(Box::new(names)));
                 let mut manager = app.sessions.lock().await;
                 let (code, _) = manager
@@ -829,6 +932,7 @@ mod tests {
                     .join_with_reservation(deck, choice, "human".to_string(), None)
                     .unwrap();
                 session.start_game(&app.db).unwrap();
+                crate::socket_test_hooks::elect_contest_winner_to_play(session);
                 session.ai_seats.insert(PlayerId(0));
                 session.ai_configs.insert(
                     PlayerId(0),
@@ -947,7 +1051,8 @@ mod tests {
             main_deck: vec!["Network Test Land".to_string(); 60],
             ..Default::default()
         };
-        let deck = crate::resolve_deck(&db, &names).unwrap();
+        let deck =
+            crate::resolve_deck(&db, &engine::database::ComboTable::default(), &names).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let game_db = Arc::new(
             crate::persistence::GameDb::open(
@@ -980,6 +1085,7 @@ mod tests {
                 )
                 .unwrap();
             session.start_game(&db).unwrap();
+            crate::socket_test_hooks::elect_contest_winner_to_play(session);
             for &player in roster {
                 session.ai_seats.insert(player);
                 session.ai_configs.insert(
@@ -1105,6 +1211,10 @@ mod tests {
             let spectators: SharedGameSpectators =
                 Arc::new(tokio::sync::Mutex::new(HashMap::new()));
             let drafts = Arc::new(tokio::sync::Mutex::new(crate::DraftSessionManager::new()));
+            let lobby = Arc::new(tokio::sync::Mutex::new(lobby_broker::Broker::new()));
+            let tournament_hosting = Arc::new(tokio::sync::Mutex::new(
+                server_core::TournamentHostingManager::new(),
+            ));
             let submit = |code: String, token: String, started: oneshot::Sender<()>| {
                 let executor = executor.clone();
                 let state = state.clone();
@@ -1113,6 +1223,8 @@ mod tests {
                 let connections = connections.clone();
                 let spectators = spectators.clone();
                 let drafts = drafts.clone();
+                let lobby = lobby.clone();
+                let tournament_hosting = tournament_hosting.clone();
                 async move {
                     let (tx, mut messages) = crate::socket_mailbox::channel();
                     connections
@@ -1131,6 +1243,8 @@ mod tests {
                         &state,
                         &db,
                         &drafts,
+                        &lobby,
+                        &tournament_hosting,
                         &connections,
                         &tx,
                         &game_db,
@@ -1208,7 +1322,12 @@ mod tests {
                     .unwrap();
                 let snapshot = snapshots.swap_remove(index);
                 assert_eq!(snapshot.mutation_revision, revision);
-                let restored = GameSession::from_persisted(snapshot.persisted, &db).unwrap();
+                let restored = GameSession::from_persisted(
+                    snapshot.persisted,
+                    &db,
+                    &engine::database::ComboTable::default(),
+                )
+                .unwrap();
                 let WaitingFor::MulliganDecision { pending, .. } = restored.state.waiting_for
                 else {
                     panic!("the durable game did not retain the other human's pending decision");
@@ -1242,6 +1361,7 @@ mod tests {
                 (1..=count)
                     .map(|seq| GameLogEntry {
                         seq,
+                        game_number: 1,
                         turn: 1,
                         phase: Phase::PreCombatMain,
                         category: LogCategory::Game,
@@ -1283,7 +1403,12 @@ mod tests {
                 state_revision: 3,
                 decision: Some(DecisionSnapshot::from_state(&state)),
                 state,
-                events: events(MAX_SNAPSHOT_EVENTS as i32 + 500),
+                events: events(MAX_SNAPSHOT_EVENTS as i32 + 500).into_iter().chain(
+                    (0..8).map(|id| serde_json::from_value(serde_json::json!({
+                        "type":"PowerToughnessChanged","data":{"object_id":id,"incarnation":0,
+                        "kind":"BoundaryPresentation","power":5,"toughness":5,"power_delta":3,"toughness_delta":3}
+                    })).unwrap())
+                ).collect(),
                 log_entries: log(MAX_SNAPSHOT_LOG_ENTRIES as u32 + 500),
             };
             let full_key = FullSessionKey {
@@ -1347,6 +1472,10 @@ mod tests {
             assert_eq!(*state_revision, 3);
             assert!(!legal_actions.is_empty());
             assert_eq!(events.len(), MAX_SNAPSHOT_EVENTS);
+            assert!(matches!(
+                events.first(),
+                Some(GameEvent::LifeChanged { amount: 501, .. })
+            ));
             assert!(matches!(
                 events.last(),
                 Some(GameEvent::LifeChanged { amount, .. })
@@ -1473,6 +1602,10 @@ mod tests {
             let spectators: SharedGameSpectators =
                 Arc::new(tokio::sync::Mutex::new(HashMap::new()));
             let draft_state = Arc::new(tokio::sync::Mutex::new(crate::DraftSessionManager::new()));
+            let lobby = Arc::new(tokio::sync::Mutex::new(lobby_broker::Broker::new()));
+            let tournament_hosting = Arc::new(tokio::sync::Mutex::new(
+                server_core::TournamentHostingManager::new(),
+            ));
             let mut identity = empty_identity();
             identity.set_session(code_b, PlayerId(0), token_b);
             let (queued, waiting) = oneshot::channel();
@@ -1489,6 +1622,8 @@ mod tests {
                         &state,
                         &db,
                         &draft_state,
+                        &lobby,
+                        &tournament_hosting,
                         &connections,
                         &tx,
                         &game_db,
@@ -1562,6 +1697,136 @@ mod tests {
                 failure => panic!("the driven fixture failed for a different reason: {failure:?}"),
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod pt_cap_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_boundary_glows_use_only_free_snapshot_slots() {
+        // Giant Growth: "Target creature gets +3/+3 until end of turn."
+        // JSON readings are transport fixtures for textless Grizzly Bears, not rule execution.
+        let rule = |number| GameEvent::TurnStarted {
+            player_id: PlayerId(0),
+            turn_number: number,
+        };
+        let glow = |number, kind| {
+            serde_json::from_value::<GameEvent>(serde_json::json!({
+                "type":"PowerToughnessChanged","data":{"object_id":number,"incarnation":0,
+                "kind":kind,"power":5,"toughness":5,"power_delta":3,"toughness_delta":3}
+            }))
+            .unwrap()
+        };
+        let state = GameState::new_two_player(42);
+        let cap = MAX_SNAPSHOT_EVENTS;
+        for count in [cap - 1, cap, cap + 1] {
+            for interleaved in [false, true] {
+                let mut input = Vec::new();
+                for n in 1..=count {
+                    input.push(rule(n as u32));
+                    if interleaved {
+                        input.push(glow(n as u64, "BoundaryPresentation"));
+                    }
+                }
+                if !interleaved {
+                    input.extend((1..=8).map(|n| glow(n, "BoundaryPresentation")));
+                }
+                let selected = StateUpdateSource {
+                    revision: 1,
+                    state: &state,
+                    events: input.as_slice().into(),
+                    log_entries: &[],
+                    decision: None,
+                }
+                .guarded("PTCAP")
+                .unwrap();
+                let turns: Vec<_> = selected
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        GameEvent::TurnStarted { turn_number, .. } => Some(*turn_number),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    turns,
+                    (count.saturating_sub(cap) + 1..=count)
+                        .map(|n| n as u32)
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(selected.events.len(), cap);
+                let projected = selected
+                    .events
+                    .iter()
+                    .map(|e| serde_json::to_value(e).unwrap())
+                    .collect::<Vec<_>>();
+                // Rules retain source order; residual cosmetics are the newest, not the oldest.
+                if count < cap {
+                    let last = projected
+                        .iter()
+                        .find(|e| e["type"] == "PowerToughnessChanged")
+                        .unwrap();
+                    assert_eq!(
+                        last["data"]["object_id"],
+                        if interleaved { count as u64 } else { 8 }
+                    );
+                }
+            }
+        }
+        for count in [cap - 1, cap, cap + 1] {
+            for cosmetic in [false, true] {
+                let input: Vec<_> = (0..count)
+                    .map(|n| {
+                        if cosmetic {
+                            glow(n as u64, "BoundaryPresentation")
+                        } else {
+                            rule(n as u32)
+                        }
+                    })
+                    .collect();
+                let selected = StateUpdateSource {
+                    revision: 1,
+                    state: &state,
+                    events: input.as_slice().into(),
+                    log_entries: &[],
+                    decision: None,
+                }
+                .guarded("PTTAIL")
+                .unwrap();
+                let original_tail = &input[count.saturating_sub(cap)..];
+                assert_eq!(selected.events.as_ref(), original_tail);
+            }
+        }
+    }
+
+    #[test]
+    fn power_toughness_cap_owned_and_borrowed_storage_agree() {
+        // Giant Growth: "Target creature gets +3/+3 until end of turn."
+        let cap = MAX_SNAPSHOT_EVENTS;
+        let glow = |number, kind| {
+            serde_json::from_value::<GameEvent>(serde_json::json!({
+                "type":"PowerToughnessChanged","data":{"object_id":number,"incarnation":0,
+                "kind":kind,"power":5,"toughness":5,"power_delta":3,"toughness_delta":3}
+            }))
+            .unwrap()
+        };
+        // Candidate-only storage paths, plus protection of the nonvisual layer report.
+        let input = (0..cap + 1)
+            .map(|n| glow(n as u64, "LayerReevaluation"))
+            .chain((0..8).map(|n| glow(n, "BoundaryPresentation")))
+            .collect::<Vec<_>>();
+        let borrowed = bound_snapshot_events(Cow::Borrowed(&input));
+        let owned = bound_snapshot_events(Cow::Owned(input.clone()));
+        assert_eq!(borrowed.as_ref(), owned.as_ref());
+        assert!(borrowed
+            .iter()
+            .all(|e| serde_json::to_value(e).unwrap()["data"]["kind"] == "LayerReevaluation"));
+        assert_eq!(
+            serde_json::to_value(&borrowed[0]).unwrap()["data"]["object_id"],
+            1
+        );
     }
 }
 

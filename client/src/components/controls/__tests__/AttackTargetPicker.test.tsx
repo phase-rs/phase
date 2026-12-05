@@ -1,8 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import i18n from "i18next";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AttackTarget, ObjectId } from "../../../adapter/types.ts";
+import type { AttackTarget, GameState, ObjectId, UnblockedAttackPreview } from "../../../adapter/types.ts";
+import polish from "../../../i18n/locales/pl/game.json";
 import { AttackTargetPicker } from "../AttackTargetPicker.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -10,8 +12,9 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import {
   buildGameObjectWithCoreTypes,
   buildObjectMap,
+  gameObjectFactory,
 } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
+import { buildFormatConfig, buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
 
 const P1: AttackTarget = { type: "Player", data: 1 };
 const P2: AttackTarget = { type: "Player", data: 2 };
@@ -71,6 +74,15 @@ function renderPicker() {
 
 function enterDistribute() {
   fireEvent.click(screen.getByRole("button", { name: "Distribute" }));
+}
+
+/** The engine's per-attacker unblocked projection, the same value for each of `ATTACKERS`. */
+function previewsFor(preview: UnblockedAttackPreview): Record<string, UnblockedAttackPreview> {
+  return Object.fromEntries(ATTACKERS.map((id) => [String(id), preview]));
+}
+
+function attackTotals() {
+  return within(screen.getByRole("list", { name: "Attack totals" }));
 }
 
 describe("AttackTargetPicker", () => {
@@ -330,7 +342,12 @@ describe("AttackTargetPicker", () => {
     state.players = state.players.map((player) =>
       player.id === 1 ? { ...player, life: 2 } : player,
     );
-    useGameStore.setState({ gameState: state });
+    useGameStore.setState({
+      gameState: {
+        ...state,
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }) },
+      },
+    });
     renderPicker();
     enterDistribute();
 
@@ -346,7 +363,15 @@ describe("AttackTargetPicker", () => {
     state.players = state.players.map((player) =>
       player.id === 1 ? { ...player, life: 2 } : player,
     );
-    useGameStore.setState({ gameState: { ...state, derived: { life_magnitude: { 1: "Unbounded" } } } });
+    useGameStore.setState({
+      gameState: {
+        ...state,
+        derived: {
+          life_magnitude: { 1: "Unbounded" },
+          unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }),
+        },
+      },
+    });
     renderPicker();
     enterDistribute();
 
@@ -354,8 +379,111 @@ describe("AttackTargetPicker", () => {
     fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
 
     expect(screen.getAllByText("Opp 2 (Player — ∞ life)").length).toBeGreaterThan(0);
+    // The totals still show without a life projection.
+    expect(attackTotals().getByText("2 attackers · 2 damage")).toBeInTheDocument();
     expect(screen.queryAllByText(/Lethal/)).toHaveLength(0);
     expect(screen.getAllByText("Opp 3 (Player — 20 life)").length).toBeGreaterThan(0);
+  });
+
+  it("totals each target's assigned attackers and engine-projected damage", () => {
+    const state = makeState();
+    useGameStore.setState({
+      gameState: {
+        ...state,
+        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss: 3 }) },
+      },
+    });
+    renderPicker();
+    enterDistribute();
+
+    fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+
+    const totals = attackTotals().getAllByRole("listitem");
+    expect(totals).toHaveLength(2);
+    expect(within(totals[0]).getByText("Opp 2 (Player — 20 → 14)")).toBeInTheDocument();
+    expect(within(totals[0]).getByText("2 attackers · 6 damage")).toBeInTheDocument();
+    expect(within(totals[1]).getByText("Opp 3 (Player — 20 life)")).toBeInTheDocument();
+    expect(within(totals[1]).getByText("0 attackers · 0 damage")).toBeInTheDocument();
+  });
+
+  it("projects life from the engine's life loss, not from damage or power (CR 120.3b)", () => {
+    // Infect-shaped preview: the attacker deals damage but causes no life loss.
+    const state = makeState();
+    state.players = state.players.map((player) =>
+      player.id === 1 ? { ...player, life: 2 } : player,
+    );
+    useGameStore.setState({
+      gameState: {
+        ...state,
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 0 }) },
+      },
+    });
+    renderPicker();
+    enterDistribute();
+
+    fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+
+    // Reach guard: the attacker is counted toward Opp 2 with its damage.
+    expect(attackTotals().getByText("1 attacker · 1 damage")).toBeInTheDocument();
+    expect(attackTotals().getByText("Opp 2 (Player — 2 life)")).toBeInTheDocument();
+    expect(screen.queryAllByText(/→/)).toHaveLength(0);
+  });
+
+  it("totals planeswalker targets without a life projection", () => {
+    const planeswalker = buildGameObjectWithCoreTypes(["Planeswalker"], {
+      id: 201,
+      name: "Jace Beleren",
+      controller: 1,
+      owner: 1,
+      card_types: { supertypes: [], core_types: ["Planeswalker"], subtypes: [] },
+    });
+    const state = makeState();
+    useGameStore.setState({
+      gameState: {
+        ...state,
+        objects: { ...state.objects, 201: planeswalker },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss: 3 }) },
+      },
+    });
+    render(
+      <AttackTargetPicker
+        validTargets={[P1, { type: "Planeswalker", data: 201 }]}
+        selectedAttackers={ATTACKERS}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    enterDistribute();
+
+    fireEvent.click(screen.getByRole("button", { name: /Assign one to Jace Beleren/ }));
+
+    const jace = attackTotals().getByText("Jace Beleren (Planeswalker)").closest("li");
+    expect(jace).not.toBeNull();
+    expect(within(jace as HTMLElement).getByText("1 attacker · 3 damage")).toBeInTheDocument();
+    // The player's projection is untouched by an attack on its planeswalker.
+    expect(attackTotals().getByText("Opp 2 (Player — 20 life)")).toBeInTheDocument();
+  });
+
+  it("keeps the desktop column header unprojected and moves the projection to the totals", () => {
+    const state = makeState();
+    state.players = state.players.map((player) =>
+      player.id === 1 ? { ...player, life: 2 } : player,
+    );
+    useGameStore.setState({
+      gameState: {
+        ...state,
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }) },
+      },
+    });
+    renderPicker();
+    enterDistribute();
+
+    fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+
+    const header = screen.getByRole("columnheader", { name: /Opp 2/ });
+    expect(within(header).getByText("Opp 2 (Player — 2 life)")).toBeInTheDocument();
+    expect(attackTotals().getByText("Opp 2 (Player — 2 → 1)")).toBeInTheDocument();
   });
 
   it("'-1' releases the highest-id member back to Unassigned", () => {
@@ -413,6 +541,48 @@ describe("AttackTargetPicker", () => {
     fireEvent.click(screen.getByRole("button", { name: /Declare 3 Attackers/ }));
     expect(onConfirm).toHaveBeenCalledExactlyOnceWith([[101, P1], [102, P2], [103, P2]]);
     expect(useGameStore.getState().gameState).toBe(state);
+  });
+
+  describe("teammate labels", () => {
+    function teamPickerState(derived?: GameState["derived"]) {
+      return buildGameState({
+        players: buildPlayers([0, 1, 2, 3]),
+        seat_order: [0, 1, 2, 3],
+        objects: buildObjectMap(
+          makeCreature(101, "Goblin"),
+          makeCreature(102, "Goblin"),
+          makeCreature(103, "Goblin"),
+        ),
+        format_config: buildFormatConfig({ format: "TwoHeadedGiant", team_based: true }),
+        ...(derived === undefined ? {} : { derived }),
+      });
+    }
+
+    it("labels an engine-declared non-pair teammate as Ally", () => {
+      // Seat 2 is seat 0's teammate only per the engine projection — seat
+      // arithmetic would call it an opponent.
+      useGameStore.setState({ gameState: teamPickerState({ teammates: { 0: [2], 2: [0] } }) });
+      renderPicker();
+      expect(screen.getByRole("button", { name: /Attack Ally \(Player — 20 life\) with 3 creatures/ })).toBeInTheDocument();
+      // Reach guard: the undeclared pair seat keeps its opponent name.
+      expect(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 3 creatures/ })).toBeInTheDocument();
+    });
+
+    it("falls back to the opponent name for a derived-absent pair seat", () => {
+      // Pair seat 1 is absent from the projection: opponent name, not Ally.
+      useGameStore.setState({ gameState: teamPickerState({ teammates: { 0: [], 1: [] } }) });
+      renderPicker();
+      expect(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 3 creatures/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Ally/ })).not.toBeInTheDocument();
+    });
+
+    it("falls back to the opponent name when derived membership is missing", () => {
+      // Pair seat 1 with no projection at all: absent means no teammates.
+      useGameStore.setState({ gameState: teamPickerState() });
+      renderPicker();
+      expect(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 3 creatures/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Ally/ })).not.toBeInTheDocument();
+    });
   });
 });
 
@@ -514,5 +684,115 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
     );
     expect(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 2 creatures/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Attack Opp 3 \(Player — 20 life\) with 2 creatures/ })).toBeInTheDocument();
+  });
+
+  describe("Horde seats (no life total)", () => {
+    function makeHordeState(librarySize: number, hordeCreatures: number) {
+      const state = makeState();
+      state.players = state.players.map((player) =>
+        player.id === 1
+          ? {
+              ...player,
+              // Frozen starting value — the labels below must never show it.
+              life: 100,
+              has_no_life_total: true,
+              library: Array.from({ length: librarySize }, (_, n) => 500 + n),
+            }
+          : player,
+      );
+      if (hordeCreatures > 0) {
+        const creatures = Array.from({ length: hordeCreatures }, (_, i) =>
+          gameObjectFactory.creature().onBattlefield().controlledBy(1).withId(201 + i).build(),
+        );
+        state.objects = { ...state.objects, ...buildObjectMap(...creatures) };
+        state.battlefield = creatures.map((c) => c.id);
+      }
+      return state;
+    }
+
+    it("labels a Horde seat by deck count instead of life", () => {
+      useGameStore.setState({ gameState: makeHordeState(34, 0) });
+      renderPicker();
+
+      expect(
+        screen.getByRole("button", { name: /Attack Opp 2 \(Horde — 34 cards\) with 3 creatures/ }),
+      ).toBeInTheDocument();
+    });
+
+    it("shows the current deck count with no mill projection for a Horde seat", () => {
+      // Mill replacements (Bruvac doubles) apply in the engine pipeline after
+      // the pre-replacement preview this draft reads, so any client-side mill
+      // projection can contradict the engine result. The picker shows the
+      // deck count only — no `N → M`, no mills claim, no Lethal.
+      const state = makeHordeState(3, 2);
+      useGameStore.setState({
+        gameState: {
+          ...state,
+          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss: 2 }) },
+        },
+      });
+      renderPicker();
+      enterDistribute();
+
+      fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+      expect(screen.getAllByText("Opp 2 (Horde — 3 cards)").length).toBeGreaterThan(0);
+      expect(screen.queryAllByText(/→/).length).toBe(0);
+      expect(screen.queryAllByText(/mills/).length).toBe(0);
+      expect(screen.queryAllByText(/Lethal/)).toHaveLength(0);
+      // The engine-previewed damage totals still show beneath the label.
+      expect(attackTotals().getByText("2 attackers · 4 damage")).toBeInTheDocument();
+    });
+
+    it("shows each Horde deck count with no projection in a two-Horde game", () => {
+      // Two-Horde shape: BOTH seats 1 and 2 are Horde seats. Assigning lethal
+      // damage to seat 1's two-card deck must not produce any mill outcome —
+      // the other deck still holds cards and the side survives.
+      const state = makeHordeState(2, 0);
+      state.players = state.players.map((player) =>
+        player.id === 2
+          ? {
+              ...player,
+              life: 100,
+              has_no_life_total: true,
+              library: Array.from({ length: 30 }, (_, n) => 700 + n),
+            }
+          : player,
+      );
+      useGameStore.setState({
+        gameState: {
+          ...state,
+          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss: 2 }) },
+        },
+      });
+      renderPicker();
+      enterDistribute();
+
+      // Reach guard: the second Horde deck is really in the scenario.
+      expect(screen.getAllByText("Opp 3 (Horde — 30 cards)").length).toBeGreaterThan(0);
+
+      fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+      expect(screen.getAllByText("Opp 2 (Horde — 2 cards)").length).toBeGreaterThan(0);
+      expect(screen.queryAllByText(/→/).length).toBe(0);
+      expect(screen.queryAllByText(/mills/).length).toBe(0);
+      expect(screen.queryAllByText(/Lethal/)).toHaveLength(0);
+    });
+  });
+});
+
+describe("AttackTargetPicker — Polish target totals", () => {
+  it("resolves every Polish plural form without falling back to English", () => {
+    // i18next resolves Polish counts to `_one` (1), `_few` (2–4) and `_many` (0, 5+); a missing
+    // form falls back to `fallbackLng: "en"`, not to `_other`.
+    i18n.addResourceBundle("pl", "game", polish, true, true);
+    const t = i18n.getFixedT("pl", "game");
+    const total = (count: number) => t("attackTargetPicker.targetTotal", { count, damage: 3 });
+
+    expect([0, 1, 2, 5].map(total)).toEqual([
+      "0 atakujących · obrażenia: 3",
+      "1 atakujący · obrażenia: 3",
+      "2 atakujących · obrażenia: 3",
+      "5 atakujących · obrażenia: 3",
+    ]);
   });
 });

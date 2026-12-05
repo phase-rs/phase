@@ -41,7 +41,10 @@ pub fn grant_emblem(
 
     // CR 114.1: Create emblem in command zone owned by `owner`.
     let emblem_id = create_object(state, CardId(0), owner, "Emblem".to_string(), Zone::Command);
+    // CR 613.7d: the emblem's zone-entry timestamp orders its rule-changing statics.
+    let timestamp = state.next_timestamp();
     let obj = state.objects.get_mut(&emblem_id).unwrap();
+    obj.timestamp = timestamp;
     // CR 114.5: An emblem is neither a card nor a permanent. Setting `is_emblem`
     // BEFORE installing ability definitions is load-bearing:
     // `functioning_abilities::object_functions` uses this flag to admit
@@ -162,6 +165,7 @@ mod tests {
 
     fn ninja_pump_static() -> StaticDefinition {
         StaticDefinition {
+            origin: Default::default(),
             mode: StaticMode::Continuous,
             affected: Some(TargetFilter::Typed(TypedFilter {
                 type_filters: vec![crate::types::ability::TypeFilter::Subtype(
@@ -188,6 +192,7 @@ mod tests {
             protection_does_not_remove: None,
             room_door: None,
             granting_object: None,
+            bound_actor: None,
         }
     }
 
@@ -199,6 +204,7 @@ mod tests {
             graveyard_destination_replacement: None,
             extra_cost: None,
             enters_with_counter: None,
+            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             required_cast_keyword: None,
             pool: crate::types::statics::GraveyardPermissionPool::OwnGraveyard,
             cast_limit: crate::types::statics::PermissionCastLimit::Unlimited,
@@ -366,6 +372,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
                 library_shuffle: Default::default(),
                 origin: Some(Zone::Command),
                 destination: Zone::Exile,
@@ -421,7 +428,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::Sacrifice {
                 target: TargetFilter::Any,
-                count: crate::types::ability::QuantityExpr::Fixed { value: 1 },
+                count: crate::types::ability::QuantityExpr::Fixed { value: 1 }.into(),
                 min_count: 0,
             },
             vec![crate::types::ability::TargetRef::Object(emblem_id)],

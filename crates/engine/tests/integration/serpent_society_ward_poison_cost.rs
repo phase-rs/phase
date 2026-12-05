@@ -13,23 +13,31 @@
 //!     ten or more poison counters loses the game (a separate SBA, not
 //!     exercised by this test).
 
+use crate::support::shared_card_db;
+use engine::game::coverage::unimplemented_mechanics;
 use engine::game::effects::player_counter::preview_player_counter_addition;
 use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::create_object;
 use engine::types::ability::{
-    AbilityCost, EffectKind, QuantityModification, ReplacementDefinition, ReplacementMode,
+    AbilityCost, Effect, EffectKind, QuantityModification, ReplacementDefinition, ReplacementMode,
     ReplacementPlayerScope,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::CardId;
+use engine::types::keywords::{Keyword, WardCost};
+use engine::types::mana::parse_mtgjson_mana_cost;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerCounterKind;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 use std::sync::Arc;
 
+/// The Serpent Society — printed {1}{B}{G}, Legendary Creature — Human Snake
+/// Villain, 3/4 (integration fixture `the serpent society`). Full printed
+/// Oracle text.
 const SERPENT_SOCIETY: &str = "Deathtouch\n\
 Ward—Get five poison counters. (A player with ten or more poison counters loses the game.)\n\
 Whenever another creature you control with deathtouch dies, each opponent sacrifices a nontoken creature of their choice.";
@@ -40,6 +48,8 @@ fn serpent_society_ward_prompts_the_targeting_opponent_for_poison_counters() {
     scenario.at_phase(Phase::PreCombatMain);
     let serpent_society = scenario
         .add_creature_from_oracle(P0, "The Serpent Society", 3, 4, SERPENT_SOCIETY)
+        .with_subtypes(vec!["Human", "Snake", "Villain"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{G}"))
         .id();
     let destroy = scenario
         .add_spell_to_hand_from_oracle(P1, "Destroy Spell", true, "Destroy target creature.")
@@ -80,6 +90,8 @@ fn serpent_society_ward_declined_counters_the_spell_and_gives_no_poison() {
     scenario.at_phase(Phase::PreCombatMain);
     let serpent_society = scenario
         .add_creature_from_oracle(P0, "The Serpent Society", 3, 4, SERPENT_SOCIETY)
+        .with_subtypes(vec!["Human", "Snake", "Villain"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{G}"))
         .id();
     let destroy = scenario
         .add_spell_to_hand_from_oracle(P1, "Destroy Spell", true, "Destroy target creature.")
@@ -128,6 +140,8 @@ fn serpent_society_ward_paid_gives_five_poison_and_the_spell_resolves() {
     scenario.at_phase(Phase::PreCombatMain);
     let serpent_society = scenario
         .add_creature_from_oracle(P0, "The Serpent Society", 3, 4, SERPENT_SOCIETY)
+        .with_subtypes(vec!["Human", "Snake", "Villain"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{G}"))
         .id();
     let destroy = scenario
         .add_spell_to_hand_from_oracle(P1, "Destroy Spell", true, "Destroy target creature.")
@@ -177,6 +191,8 @@ fn serpent_society_ward_payment_that_reaches_ten_poison_loses_the_game() {
     scenario.at_phase(Phase::PreCombatMain);
     let serpent_society = scenario
         .add_creature_from_oracle(P0, "The Serpent Society", 3, 4, SERPENT_SOCIETY)
+        .with_subtypes(vec!["Human", "Snake", "Villain"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{G}"))
         .id();
     let destroy = scenario
         .add_spell_to_hand_from_oracle(P1, "Destroy Spell", true, "Destroy target creature.")
@@ -245,18 +261,19 @@ fn serpent_society_ward_payment_that_reaches_ten_poison_loses_the_game() {
 /// `WaitingFor::UnlessPayment { player: P1, cost: GetPlayerCounters }`, which
 /// fails the `Priority { player: P1 }` assertion.
 ///
-/// Solemnity's real Oracle text is "Players can't get counters." /
-/// "Counters can't be put on artifacts, creatures, enchantments, or lands." —
-/// only the first (relevant) sentence is used in this fixture.
+/// Solemnity — printed Enchantment, {2}{W} (MTGJSON HOU). Full printed Oracle
+/// text: "Players can't get counters.\nCounters can't be put on artifacts,
+/// creatures, enchantments, or lands." Both printed sentences are loaded.
 #[test]
 fn serpent_society_ward_solemnity_makes_the_payment_unchoosable_and_counters_the_spell() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario
-        .add_creature_from_oracle(P0, "Solemnity", 0, 0, "Players can't get counters.")
-        .as_enchantment();
+    let db = shared_card_db().expect("integration card fixture must load");
+    scenario.add_real_card(P0, "Solemnity", Zone::Battlefield, db);
     let serpent_society = scenario
         .add_creature_from_oracle(P0, "The Serpent Society", 3, 4, SERPENT_SOCIETY)
+        .with_subtypes(vec!["Human", "Snake", "Villain"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{G}"))
         .id();
     let destroy = scenario
         .add_spell_to_hand_from_oracle(P1, "Destroy Spell", true, "Destroy target creature.")
@@ -411,6 +428,8 @@ fn serpent_society_ward_optional_counter_prevention_accepted_still_pays_the_ward
     scenario.at_phase(Phase::PreCombatMain);
     let serpent_society = scenario
         .add_creature_from_oracle(P0, "The Serpent Society", 3, 4, SERPENT_SOCIETY)
+        .with_subtypes(vec!["Human", "Snake", "Villain"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{G}"))
         .id();
     let destroy = scenario
         .add_spell_to_hand_from_oracle(P1, "Destroy Spell", true, "Destroy target creature.")
@@ -511,6 +530,8 @@ fn serpent_society_ward_optional_counter_prevention_declined_pays_the_cost_and_r
     scenario.at_phase(Phase::PreCombatMain);
     let serpent_society = scenario
         .add_creature_from_oracle(P0, "The Serpent Society", 3, 4, SERPENT_SOCIETY)
+        .with_subtypes(vec!["Human", "Snake", "Villain"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{G}"))
         .id();
     let destroy = scenario
         .add_spell_to_hand_from_oracle(P1, "Destroy Spell", true, "Destroy target creature.")
@@ -604,6 +625,8 @@ fn serpent_society_ward_without_solemnity_offers_the_pay_branch() {
     scenario.at_phase(Phase::PreCombatMain);
     let serpent_society = scenario
         .add_creature_from_oracle(P0, "The Serpent Society", 3, 4, SERPENT_SOCIETY)
+        .with_subtypes(vec!["Human", "Snake", "Villain"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{G}"))
         .id();
     let destroy = scenario
         .add_spell_to_hand_from_oracle(P1, "Destroy Spell", true, "Destroy target creature.")
@@ -720,6 +743,8 @@ fn serpent_society_ward_prohibition_arriving_mid_window_removes_the_pay_branch()
     scenario.at_phase(Phase::PreCombatMain);
     let serpent_society = scenario
         .add_creature_from_oracle(P0, "The Serpent Society", 3, 4, SERPENT_SOCIETY)
+        .with_subtypes(vec!["Human", "Snake", "Villain"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{G}"))
         .id();
     let destroy = scenario
         .add_spell_to_hand_from_oracle(P1, "Destroy Spell", true, "Destroy target creature.")
@@ -821,6 +846,8 @@ fn serpent_society_ward_two_mandatory_prohibitions_still_refuse_once_without_ord
     scenario.at_phase(Phase::PreCombatMain);
     let serpent_society = scenario
         .add_creature_from_oracle(P0, "The Serpent Society", 3, 4, SERPENT_SOCIETY)
+        .with_subtypes(vec!["Human", "Snake", "Villain"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{G}"))
         .id();
     let destroy = scenario
         .add_spell_to_hand_from_oracle(P1, "Destroy Spell", true, "Destroy target creature.")
@@ -909,6 +936,8 @@ fn serpent_society_ward_mandatory_prohibition_wins_over_an_optional_replacement(
     scenario.at_phase(Phase::PreCombatMain);
     let serpent_society = scenario
         .add_creature_from_oracle(P0, "The Serpent Society", 3, 4, SERPENT_SOCIETY)
+        .with_subtypes(vec!["Human", "Snake", "Villain"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{G}"))
         .id();
     let destroy = scenario
         .add_spell_to_hand_from_oracle(P1, "Destroy Spell", true, "Destroy target creature.")
@@ -986,6 +1015,8 @@ fn serpent_society_ward_prohibition_scoped_to_the_source_controller_leaves_the_p
     scenario.at_phase(Phase::PreCombatMain);
     let serpent_society = scenario
         .add_creature_from_oracle(P0, "The Serpent Society", 3, 4, SERPENT_SOCIETY)
+        .with_subtypes(vec!["Human", "Snake", "Villain"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{G}"))
         .id();
     let destroy = scenario
         .add_spell_to_hand_from_oracle(P1, "Destroy Spell", true, "Destroy target creature.")
@@ -1002,13 +1033,29 @@ fn serpent_society_ward_prohibition_scoped_to_the_source_controller_leaves_the_p
     // Paired reach guard: the prohibition really was installed AND really does
     // bite somebody — its partner is the same call for the payer.
     assert!(
-        preview_player_counter_addition(runner.state(), P0, P0, PlayerCounterKind::Poison, 5)
-            .is_prohibited(),
+        preview_player_counter_addition(
+            runner.state(),
+            P0,
+            P0,
+            PlayerCounterKind::Poison,
+            5,
+            // The Ward cost under test is a cost payment — fail closed.
+            engine::types::proposed_event::CounterCause::Other,
+        )
+        .is_prohibited(),
         "a `You`-scoped prohibition on a P0 source must bite P0"
     );
     assert!(
-        !preview_player_counter_addition(runner.state(), P1, P1, PlayerCounterKind::Poison, 5)
-            .is_prohibited(),
+        !preview_player_counter_addition(
+            runner.state(),
+            P1,
+            P1,
+            PlayerCounterKind::Poison,
+            5,
+            // The Ward cost under test is a cost payment — fail closed.
+            engine::types::proposed_event::CounterCause::Other,
+        )
+        .is_prohibited(),
         "a `You`-scoped prohibition on a P0 source must not bite P1"
     );
 
@@ -1057,5 +1104,72 @@ fn serpent_society_ward_prohibition_scoped_to_the_source_controller_leaves_the_p
             .get(&serpent_society)
             .is_none_or(|obj| obj.zone != Zone::Battlefield),
         "paying must let the targeted destroy spell resolve"
+    );
+}
+
+const AXEBANE_FEROX: &str = "Deathtouch, haste\n\
+Ward—Collect evidence 4. (Whenever this creature becomes the target of a spell or ability an opponent controls, counter it unless that player exiles cards with total mana value 4 or greater from their graveyard.)";
+
+const AUNTIE_OOL: &str = "Ward—Blight 2. (To blight 2, a player puts two -1/-1 counters on a creature they control.)\n\
+Whenever one or more -1/-1 counters are put on a creature, draw a card if you control that creature. If you don't control it, its controller loses 1 life.";
+
+const OWLIN_SHIELDMAGE: &str = "Flying\n\
+Ward—Pay 3 life. (Whenever this creature becomes the target of a spell or ability an opponent controls, counter it unless that player pays 3 life.)";
+
+/// CR 702.21a: a ward cost the parser cannot model is a coverage gap, never a
+/// ward whose cost pays nothing.
+#[test]
+fn unmodeled_ward_cost_is_a_parse_gap_not_a_free_ward() {
+    let mut scenario = GameScenario::new();
+    let axebane = scenario
+        .add_creature(P0, "Axebane Ferox", 4, 4)
+        .from_oracle_text_with_keywords(&["Deathtouch", "Haste", "Ward"], AXEBANE_FEROX)
+        .id();
+    let auntie = scenario
+        .add_creature(P0, "Auntie Ool, Cursewretch", 4, 4)
+        .from_oracle_text_with_keywords(&["Ward"], AUNTIE_OOL)
+        .id();
+    let owlin = scenario
+        .add_creature(P0, "Owlin Shieldmage", 3, 3)
+        .from_oracle_text_with_keywords(&["Flying", "Ward"], OWLIN_SHIELDMAGE)
+        .id();
+    let runner = scenario.build();
+    let objects = &runner.state().objects;
+
+    let owlin = &objects[&owlin];
+    assert!(owlin
+        .keywords
+        .contains(&Keyword::Ward(WardCost::PayLife(3))));
+    assert!(
+        unimplemented_mechanics(owlin).is_empty(),
+        "{:?}",
+        unimplemented_mechanics(owlin)
+    );
+
+    assert!(objects[&auntie]
+        .keywords
+        .contains(&Keyword::Ward(WardCost::Blight(2))));
+
+    let obj = &objects[&axebane];
+    let ward_line = "Ward—Collect evidence 4.";
+    assert!(
+        !obj.keywords.iter().any(|kw| matches!(kw, Keyword::Ward(_))),
+        "{ward_line}: {:?}",
+        obj.keywords
+    );
+    assert!(
+        obj.abilities.iter().any(|def| matches!(
+            &*def.effect,
+            Effect::Unimplemented { description: Some(d), .. } if d == ward_line
+        )),
+        "{ward_line}: {:?}",
+        obj.abilities
+    );
+    assert!(
+        unimplemented_mechanics(obj)
+            .iter()
+            .any(|i| i == "Effect: unknown"),
+        "{ward_line}: {:?}",
+        unimplemented_mechanics(obj)
     );
 }

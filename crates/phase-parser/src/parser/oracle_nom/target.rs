@@ -15,6 +15,7 @@ use super::bridge::nom_on_lower;
 use super::error::{oracle_err, OracleError, OracleResult};
 use super::primitives::{parse_color, parse_number, scan_preceded};
 use crate::parser::oracle_util::GRANTING_SELF_PLACEHOLDER;
+use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     Comparator, ControllerRef, FilterProp, StackAbilityKind, TargetFilter, TypeFilter, TypedFilter,
 };
@@ -152,6 +153,8 @@ fn type_filter_can_name_attacker(filter: &TypeFilter) -> bool {
         | TypeFilter::Planeswalker
         | TypeFilter::Battle
         | TypeFilter::Kindred
+        // CR 314.1: schemes can't attack (not permanents, not on the battlefield).
+        | TypeFilter::Scheme
         | TypeFilter::Permanent
         | TypeFilter::Card
         | TypeFilter::Any
@@ -299,7 +302,9 @@ fn singular_controller_subject(input: &str) -> OracleResult<'_, ControllerSubjec
         // attacking, resolved per attacker by
         // `combat::defending_player_for_attacker`.
         value(
-            ControllerSubject::Direct(ControllerRef::DefendingPlayer),
+            ControllerSubject::Direct(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            }),
             tag("defending player"),
         ),
         // CR 303.4b + CR 702.5a: the player the source Aura is attached to
@@ -516,7 +521,7 @@ pub(crate) fn admits_type_phrase_controller(controller: &ControllerRef) -> bool 
         | ControllerRef::Opponent
         | ControllerRef::TargetPlayer
         | ControllerRef::TargetOpponent
-        | ControllerRef::DefendingPlayer
+        | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::EnchantedPlayer
         | ControllerRef::ActivePlayer => true,
         // The chosen player is excluded from the SHARED set: the folding
@@ -623,21 +628,34 @@ pub fn parse_cost_self_reference(input: &str) -> OracleResult<'_, TargetFilter> 
 }
 
 /// Which grammar position a cost phrase was written in. The same words name
-/// different objects on the two channels, so the cost grammar takes the
+/// different objects depending on the owner, so the cost grammar takes the
 /// channel as an explicit parameter instead of guessing from the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CostChannel {
-    /// A cost the source's own text imposes: the activation cost (everything
-    /// before the colon, CR 602.1a) and the source's additional, alternative
-    /// and keyword costs. A bare "it" leg appears in 21 printed source costs:
+    /// Everything before the colon of an activated ability (CR 602.1a).
+    ActivatedAbility,
+    /// The source's additional, alternative, and keyword costs.
+    /// This and `ActivatedAbility` share the source-relative reading of bare
+    /// "it". A bare "it" leg appears in 21 printed source costs:
     /// the 16 pre-colon lines (13 "… and sacrifice it", 2 "… and exile it",
     /// Magosi, the Waterveil's "… and return it to its owner's hand"), each of
     /// which names the source first, and CR 113.7 makes that object the
     /// ability's source, so the following "it" names the source; and the five
     /// "behold <quality> and exile it" additional costs, whose "it" is the
     /// beheld card and which `parse_behold_cost` consumes whole before any leg
-    /// arm runs (see [`parse_cost_self_reference_for`]).
+    /// arm runs (see [`parse_cost_self_reference_for`]). The five behold lines
+    /// are also the source's additional cost: `parse_additional_cost_line`
+    /// reads them on [`Self::SpellAdditionalCost`], which shares this channel's
+    /// pronoun rule.
     SourceCost,
+    /// A cost the source's own text imposes as an *additional cost to cast a
+    /// spell* (CR 118.8): the body of an "As an additional cost to cast this
+    /// spell, …" line, read by `oracle_casting::parse_additional_cost_line`.
+    /// A variable "Exile X <type> cards from your graveyard" leg is the
+    /// announced-X marker `EXILE_COST_X` (CR 107.3a + CR 601.2b). Sacrifice
+    /// costs on this channel can carry a positive minimum (CR 118.8).
+    /// Every pronoun rule is identical to `SourceCost` and `ActivatedAbility`.
+    SpellAdditionalCost,
     /// An optional payment a resolving ability's own instruction offers
     /// (CR 118.12), including the reflexive form "you may <cost>. When you do,
     /// …" (CR 603.12). Callers:
@@ -661,29 +679,33 @@ pub(crate) enum CostChannel {
 
 /// [`parse_cost_self_reference`] plus the channel-dependent bare pronoun "it".
 ///
-/// On [`CostChannel::SourceCost`] a bare "it" → `SelfRef`: "Remove three quest
-/// counters from this enchantment and sacrifice **it**" (Ior Ruin Expedition)
-/// and "Remove X time counters from this artifact and exile **it**" (Hourglass
-/// of the Lost) name the source, then say "it". The class is named by
-/// predicate, not by count: a printed cost leg whose object phrase is the bare
-/// pronoun `it` — `\b(sacrifice|exile)\s+it\b` in the pre-colon cost clause.
+/// On [`CostChannel::SourceCost`], [`CostChannel::ActivatedAbility`], and
+/// [`CostChannel::SpellAdditionalCost`] a bare "it" → `SelfRef`: "Remove three
+/// quest counters from this enchantment and sacrifice **it**" (Ior Ruin
+/// Expedition) and "Remove X time counters from this artifact and exile **it**"
+/// (Hourglass of the Lost) name the source, then say "it". The class is named
+/// by predicate, not by count: a printed cost leg whose object phrase is the
+/// bare pronoun `it` — `\b(sacrifice|exile)\s+it\b` in the pre-colon cost
+/// clause.
 /// On [`CostChannel::ResolutionPayment`] the pronoun is not recognized, so the
 /// phrase falls through exactly as it did before the channel existed. The
-/// granter placeholder is tried first on both channels (CR 201.5a).
+/// granter placeholder is tried first on every channel (CR 201.5a).
 ///
 /// Out of scope — `behold <quality> and exile it` (Champion of the Clachan,
 /// Champion of the Path, Champion of the Weird, Champions of the Perfect,
 /// Champions of the Shoal): the pronoun there is the BEHELD card, and
 /// `oracle_casting::parse_additional_cost_line` passes the whole clause to
-/// `parse_single_cost`, whose `parse_behold_cost` arm consumes it as
-/// `BeholdCostAction::ExileChosen` before any leg arm runs, so this combinator
-/// never sees it.
+/// `parse_single_cost_in` on [`CostChannel::SpellAdditionalCost`], whose
+/// `parse_behold_cost` arm consumes it as `BeholdCostAction::ExileChosen`
+/// before any leg arm runs, so this combinator never sees it.
 pub(crate) fn parse_cost_self_reference_for(
     input: &str,
     channel: CostChannel,
 ) -> OracleResult<'_, TargetFilter> {
     match channel {
-        CostChannel::SourceCost => {
+        CostChannel::SourceCost
+        | CostChannel::ActivatedAbility
+        | CostChannel::SpellAdditionalCost => {
             alt((parse_cost_self_reference, parse_it_self_reference)).parse(input)
         }
         CostChannel::ResolutionPayment => parse_cost_self_reference(input),
@@ -833,7 +855,13 @@ pub fn parse_attacking_player_event_ref(input: &str) -> OracleResult<'_, TargetF
 /// CR 506.3d + CR 508.1: "that opponent" inside an attack trigger's effect —
 /// the opponent being attacked in the triggering event.
 pub fn parse_attacked_opponent_event_ref(input: &str) -> OracleResult<'_, TargetFilter> {
-    value(TargetFilter::DefendingPlayer, tag("that opponent")).parse(input)
+    value(
+        TargetFilter::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        },
+        tag("that opponent"),
+    )
+    .parse(input)
 }
 
 /// CR 506.3 + CR 115.10a: "the player or planeswalker it's attacking" and its
@@ -894,8 +922,18 @@ pub fn parse_event_context_ref(input: &str) -> OracleResult<'_, TargetFilter> {
         parse_attacked_opponent_event_ref,
         value(TargetFilter::TriggeringPlayer, tag("that player")),
         // CR 506.3d: "defending player" / "the defending player"
-        value(TargetFilter::DefendingPlayer, tag("the defending player")),
-        value(TargetFilter::DefendingPlayer, tag("defending player")),
+        value(
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            tag("the defending player"),
+        ),
+        value(
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            tag("defending player"),
+        ),
         // CR 506.2 + CR 109.4: "the attacking player" on a DamageReceived
         // trigger — the controller of the creature that dealt combat damage
         // (Contested Game Ball). Distinct from "that attacking player" (an
@@ -945,7 +983,42 @@ pub fn parse_event_context_ref(input: &str) -> OracleResult<'_, TargetFilter> {
 /// `parse_target` + `constrain_filter_to_stack`. This combinator only fires for
 /// the cases bare `parse_target` cannot — an "activated/triggered ability"
 /// disjunct. It returns a nom `Err` otherwise so callers fall back cleanly.
+///
+/// A trailing controller phrase ("an opponent controls") and/or "that targets
+/// [only] …" clause is consumed and conjoined onto every leg.
 pub fn parse_stack_object_target(input: &str) -> OracleResult<'_, TargetFilter> {
+    let (rest, mut legs) = parse_stack_object_legs(input)?;
+    let (rest, controller) = opt(preceded(tag(" "), parse_controller_suffix)).parse(rest)?;
+    let (rest, properties) =
+        match crate::parser::oracle_target::parse_that_clause_suffix(rest, None) {
+            Some((properties, consumed)) => (&rest[consumed..], properties),
+            None => (rest, Vec::new()),
+        };
+    if controller.is_some() || !properties.is_empty() {
+        // CR 115.1 + CR 115.9b + CR 113.8 / CR 405.4: a trailing controller phrase and/or
+        // "that targets …" clause restricts every leg; each leg stays a top-level
+        // `Or` branch because legal-target enumeration dispatches per branch.
+        let qualifier = TargetFilter::Typed(TypedFilter {
+            type_filters: Vec::new(),
+            controller,
+            properties,
+        });
+        legs = legs
+            .into_iter()
+            .map(|leg| TargetFilter::And {
+                filters: vec![leg, qualifier.clone()],
+            })
+            .collect();
+    }
+    let filter = match <[TargetFilter; 1]>::try_from(legs) {
+        Ok([leg]) => leg,
+        Err(filters) => TargetFilter::Or { filters },
+    };
+    Ok((rest, filter))
+}
+
+/// The disjunct legs of a stack-object phrase, in source order (never empty).
+fn parse_stack_object_legs(input: &str) -> OracleResult<'_, Vec<TargetFilter>> {
     alt((
         // "spell or ability" / "spell and/or ability" → both spells and abilities.
         // This literal arm stays FIRST so the simple two-word form keeps its
@@ -956,16 +1029,14 @@ pub fn parse_stack_object_target(input: &str) -> OracleResult<'_, TargetFilter> 
         // `parse_ability_spell_disjunction`), but the literal arm preserves the
         // asserted canonical shape with zero risk.
         value(
-            TargetFilter::Or {
-                filters: vec![
-                    TargetFilter::StackSpell,
-                    TargetFilter::StackAbility {
-                        controller: None,
-                        tag: None,
-                        kind: None,
-                    },
-                ],
-            },
+            vec![
+                TargetFilter::StackSpell,
+                TargetFilter::StackAbility {
+                    controller: None,
+                    tag: None,
+                    kind: None,
+                },
+            ],
             alt((
                 tag("spell or ability"),
                 tag("spell and/or ability"),
@@ -1138,7 +1209,7 @@ fn parse_ability_kind_leg(input: &str) -> OracleResult<'_, TargetFilter> {
 /// spell", "spell") is owned by `parse_target` + `constrain_filter_to_stack`;
 /// this combinator only fires for what bare `parse_target` cannot represent —
 /// an ability disjunct.
-fn parse_ability_spell_disjunction(input: &str) -> OracleResult<'_, TargetFilter> {
+fn parse_ability_spell_disjunction(input: &str) -> OracleResult<'_, Vec<TargetFilter>> {
     enum StackLeg {
         Spell(TargetFilter),
         Ability(TargetFilter),
@@ -1234,14 +1305,7 @@ fn parse_ability_spell_disjunction(input: &str) -> OracleResult<'_, TargetFilter
         return Err(oracle_err(input));
     }
 
-    let filter = match filters.len() {
-        // Unreachable given the `saw_ability` guard (a true `saw_ability`
-        // implies at least one pushed leg), but kept total.
-        0 => return Err(oracle_err(input)),
-        1 => filters.into_iter().next().unwrap(),
-        _ => TargetFilter::Or { filters },
-    };
-    Ok((rest, filter))
+    Ok((rest, filters))
 }
 
 /// Parse a (possibly type-restricted) spell phrase into a stack-constrained
@@ -1751,12 +1815,16 @@ mod tests {
             ("you don't control", ControllerRef::Opponent, ""),
             (
                 "defending player controls",
-                ControllerRef::DefendingPlayer,
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
                 "",
             ),
             (
                 "defending player controls and ",
-                ControllerRef::DefendingPlayer,
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
                 " and ",
             ),
             (
@@ -1841,7 +1909,13 @@ mod tests {
             ),
             (
                 "defending player controls",
-                direct(ControllerRef::DefendingPlayer, Singular, Present),
+                direct(
+                    ControllerRef::DefendingPlayer {
+                        reading: AttackRelationReading::Current,
+                    },
+                    Singular,
+                    Present,
+                ),
             ),
             (
                 "enchanted player controls",
@@ -2145,7 +2219,12 @@ mod tests {
 
         let (rest3, f3) = parse_event_context_ref("defending player").unwrap();
         assert_eq!(rest3, "");
-        assert_eq!(f3, TargetFilter::DefendingPlayer);
+        assert_eq!(
+            f3,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        );
 
         let (rest4, f4) = parse_event_context_ref("that spell is countered").unwrap();
         assert_eq!(rest4, " is countered");
@@ -2160,7 +2239,12 @@ mod tests {
         // "the defending player" still wins over "the player" (longest-match).
         let (rest6, f6) = parse_event_context_ref("the defending player gains").unwrap();
         assert_eq!(rest6, " gains");
-        assert_eq!(f6, TargetFilter::DefendingPlayer);
+        assert_eq!(
+            f6,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        );
 
         // CR 506.2: attack-trigger actor anaphor (Ellie, Breena).
         let (rest7, f7) = parse_event_context_ref("that attacking player creates").unwrap();
@@ -2170,7 +2254,12 @@ mod tests {
         // CR 506.3d: attacked opponent anaphor in token-enter-attacking clauses.
         let (rest8, f8) = parse_event_context_ref("that opponent.").unwrap();
         assert_eq!(rest8, ".");
-        assert_eq!(f8, TargetFilter::DefendingPlayer);
+        assert_eq!(
+            f8,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current
+            }
+        );
 
         let (rest9, f9) = parse_event_context_ref("that permanent").unwrap();
         assert_eq!(rest9, "");
@@ -2503,6 +2592,136 @@ mod tests {
                         kind: None,
                     },
                 ],
+            }
+        );
+    }
+
+    fn stack_ability_leg() -> TargetFilter {
+        TargetFilter::StackAbility {
+            controller: None,
+            tag: None,
+            kind: None,
+        }
+    }
+
+    fn qualified_spell_or_ability(
+        controller: Option<ControllerRef>,
+        property: FilterProp,
+    ) -> TargetFilter {
+        let qualifier = TargetFilter::Typed(TypedFilter {
+            type_filters: vec![],
+            controller,
+            properties: vec![property],
+        });
+        TargetFilter::Or {
+            filters: vec![
+                TargetFilter::And {
+                    filters: vec![TargetFilter::StackSpell, qualifier.clone()],
+                },
+                TargetFilter::And {
+                    filters: vec![stack_ability_leg(), qualifier],
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn test_stack_object_qualifier_conjoined_onto_each_leg() {
+        let targets = |filter: TypedFilter| FilterProp::Targets {
+            filter: Box::new(TargetFilter::Typed(filter)),
+        };
+        for (phrase, expected) in [
+            (
+                "spell or ability that targets a permanent you control",
+                qualified_spell_or_ability(
+                    None,
+                    targets(TypedFilter::permanent().controller(ControllerRef::You)),
+                ),
+            ),
+            (
+                "spell or ability that targets a creature",
+                qualified_spell_or_ability(None, targets(TypedFilter::creature())),
+            ),
+            (
+                "spell or ability an opponent controls that targets a land you control",
+                qualified_spell_or_ability(
+                    Some(ControllerRef::Opponent),
+                    targets(TypedFilter::land().controller(ControllerRef::You)),
+                ),
+            ),
+            (
+                "spell or ability that targets only ~",
+                qualified_spell_or_ability(
+                    None,
+                    FilterProp::TargetsOnly {
+                        filter: Box::new(TargetFilter::SelfRef),
+                    },
+                ),
+            ),
+            (
+                "activated or triggered ability you don't control",
+                TargetFilter::And {
+                    filters: vec![
+                        stack_ability_leg(),
+                        TargetFilter::Typed(TypedFilter {
+                            type_filters: vec![],
+                            controller: Some(ControllerRef::Opponent),
+                            properties: vec![],
+                        }),
+                    ],
+                },
+            ),
+        ] {
+            assert_eq!(
+                parse_stack_object_target(phrase).unwrap(),
+                ("", expected),
+                "{phrase}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_stack_object_player_or_creature_qualifier() {
+        // Siren Stormtamer: "you or a creature you control".
+        let (rest, filter) = parse_stack_object_target(
+            "spell or ability that targets you or a creature you control",
+        )
+        .unwrap();
+        assert_eq!(rest, "");
+        let TargetFilter::Or { filters } = filter else {
+            panic!("expected per-leg Or, got {filter:?}");
+        };
+        let legs: Vec<_> = filters
+            .iter()
+            .map(|leg| match leg {
+                TargetFilter::And { filters } => match filters.as_slice() {
+                    [leg, TargetFilter::Typed(TypedFilter {
+                        type_filters,
+                        controller: None,
+                        properties,
+                    })] if type_filters.is_empty()
+                        && matches!(properties.as_slice(), [FilterProp::Targets { .. }]) =>
+                    {
+                        leg.clone()
+                    }
+                    other => panic!("expected [leg, Targets qualifier], got {other:?}"),
+                },
+                other => panic!("expected qualified leg, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(legs, vec![TargetFilter::StackSpell, stack_ability_leg()]);
+    }
+
+    #[test]
+    fn test_stack_object_non_qualifier_tail_left_unconsumed() {
+        // Mirrorshell Crab: an "unless" tail is not a qualifier.
+        let (rest, filter) =
+            parse_stack_object_target("spell or ability unless its controller pays {3}").unwrap();
+        assert_eq!(rest, " unless its controller pays {3}");
+        assert_eq!(
+            filter,
+            TargetFilter::Or {
+                filters: vec![TargetFilter::StackSpell, stack_ability_leg()],
             }
         );
     }

@@ -1,4 +1,5 @@
 import { type CSSProperties, useMemo } from "react";
+import { AbilityChoiceRing, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { useTranslation } from "react-i18next";
 
 import type { ObjectId } from "../../adapter/types.ts";
@@ -114,6 +115,7 @@ export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
   // ordered the pills, so nothing is filtered or sorted here. Called ABOVE the `!obj` early
   // return: a hook below it would be conditional and break render order (`tsc` cannot see it).
   const counters = pillsOf(useCounterDisplay(objectId));
+  const choosing = useAbilityChoiceRing(objectId);
 
   if (!obj) return null;
 
@@ -172,17 +174,28 @@ export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
   // Glow ring conveys actionability — same color vocabulary PermanentCard
   // uses (lime for valid target, cyan for activatable) so the dialog reads
   // visually consistent with the battlefield.
-  const glowClass = isValidTarget
-    ? "outline outline-2 outline-black/80 ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]"
-    : isActivatable
-      ? "ring-2 ring-cyan-400 shadow-[0_0_14px_4px_rgba(34,211,238,0.55)]"
-      : "";
+  // The open chooser's ring (drawn below) replaces this glow: it is the same cyan.
+  const glowClass = choosing
+    ? ""
+    : isValidTarget
+      ? "outline outline-2 outline-black/80 ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]"
+      : isActivatable
+        ? "ring-2 ring-cyan-400 shadow-[0_0_14px_4px_rgba(34,211,238,0.55)]"
+        : "";
 
   const interactive = isValidTarget || isActivatable;
 
   return (
     <div
       {...handlers}
+      // A click that ends a long press belongs to the preview it opened, so it
+      // is swallowed in the capture phase before it reaches the card or a
+      // counter inside it that opens on a tap, as useInspectHoverProps does.
+      onClickCapture={(event) => {
+        if (!firedRef.current) return;
+        event.stopPropagation();
+        firedRef.current = false;
+      }}
       onClick={interactive ? onClick : undefined}
       role={interactive ? "button" : undefined}
       tabIndex={interactive ? 0 : undefined}
@@ -207,6 +220,7 @@ export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
         ownerPrinting={lookup.ownerPrinting}
         size="normal"
       />
+      <AbilityChoiceRing objectId={objectId} />
       {isValidTarget && (
         <div className="pointer-events-none absolute left-1 top-1 z-30 rounded bg-lime-300 px-1.5 py-0.5 text-[9px] font-black uppercase leading-none tracking-normal text-black ring-1 ring-black/70 shadow-[0_1px_4px_rgba(0,0,0,0.75)]">
           {t("attachments.target")}
@@ -220,7 +234,16 @@ export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
             // unboundedly — render ∞ instead of the (still-finite) real count.
             const unbounded = isUnbounded(row);
             return (
-              <CounterTooltip key={type} type={type} count={row.count} isUnbounded={unbounded}>
+              <CounterTooltip
+                key={type}
+                type={type}
+                count={row.count}
+                isUnbounded={unbounded}
+                // An interactive card's tap targets or activates it; an inert
+                // card's tap does nothing, so a tap opens the counter's
+                // explanation instead.
+                touch={interactive ? "ignore" : "toggle"}
+              >
                 <span
                   className={`rounded px-1 text-[10px] font-bold text-white ${COUNTER_COLORS[type] ?? "bg-purple-600"}`}
                 >

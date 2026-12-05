@@ -44,15 +44,21 @@ pub fn resolve(
                 if let Some(back) = obj.back_face.take() {
                     apply_back_face_to_object(obj, back);
                 }
+                let incarnation = Some(obj.incarnation);
+                let zone = Some(obj.zone);
                 restored_any = true;
                 turned_ids.push(id);
-                events.push(GameEvent::TurnedFaceUp { object_id: id });
+                events.push(GameEvent::TurnedFaceUp {
+                    object_id: id,
+                    incarnation,
+                    zone,
+                });
             }
         }
     }
 
     if !turned_ids.is_empty() {
-        state.last_revealed_ids = turned_ids;
+        super::record_revealed_result(state, turned_ids);
     }
 
     // CR 613: a turned-up card's restored characteristics require a layer
@@ -107,6 +113,7 @@ mod tests {
             source_id: source,
             exiled_id: exiled,
             kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
         });
         (source, exiled)
     }
@@ -130,7 +137,7 @@ mod tests {
         assert!(!state.objects[&exiled].face_down);
         assert_eq!(state.last_revealed_ids, vec![exiled]);
         assert!(events.iter().any(
-            |event| matches!(event, GameEvent::TurnedFaceUp { object_id } if *object_id == exiled)
+            |event| matches!(event, GameEvent::TurnedFaceUp { object_id, .. } if *object_id == exiled)
         ));
     }
 
@@ -140,6 +147,7 @@ mod tests {
         let (source, exiled) = linked_face_down_creature(&mut state);
         let put_creature = ResolvedAbility::new(
             Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
                 library_shuffle: Default::default(),
                 origin: Some(Zone::Exile),
                 destination: Zone::Battlefield,
@@ -250,7 +258,7 @@ mod tests {
         assert_eq!(obj.power, Some(5));
         assert!(events
             .iter()
-            .any(|e| matches!(e, GameEvent::TurnedFaceUp { object_id } if *object_id == id)));
+            .any(|e| matches!(e, GameEvent::TurnedFaceUp { object_id, .. } if *object_id == id)));
     }
 
     /// CR 116.2b + CR 708.7 (Etrata, Deadly Fugitive class): the granted
@@ -311,10 +319,10 @@ mod tests {
             "the granted TurnFaceUp {{ SelfRef }} ability must flip the source face up"
         );
         assert_eq!(obj.name, "Hidden Assassin", "real face restored");
-        assert!(obj.card_types.subtypes.contains(&"Assassin".to_string()));
+        assert!(obj.card_types.subtypes.iter().any(|i| i == "Assassin"));
         assert!(events
             .iter()
-            .any(|e| matches!(e, GameEvent::TurnedFaceUp { object_id } if *object_id == id)));
+            .any(|e| matches!(e, GameEvent::TurnedFaceUp { object_id, .. } if *object_id == id)));
     }
 
     #[test]
@@ -581,9 +589,9 @@ mod tests {
         // false and the "If you can't, exile it" rider runs: the creature is
         // exiled from the battlefield.
         assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, GameEvent::TurnedFaceUp { object_id } if *object_id == id)),
+            !events.iter().any(
+                |e| matches!(e, GameEvent::TurnedFaceUp { object_id, .. } if *object_id == id)
+            ),
             "the prohibition must block the turn-up (no TurnedFaceUp event)"
         );
         assert_eq!(
@@ -612,7 +620,7 @@ mod tests {
 
         assert!(state.last_revealed_ids.is_empty());
         assert!(!events.iter().any(
-            |event| matches!(event, GameEvent::TurnedFaceUp { object_id } if *object_id == exiled)
+            |event| matches!(event, GameEvent::TurnedFaceUp { object_id, .. } if *object_id == exiled)
         ));
     }
 }

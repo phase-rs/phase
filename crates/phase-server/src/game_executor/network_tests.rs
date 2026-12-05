@@ -136,7 +136,7 @@ impl NativeTable {
                 main_deck: vec!["Network Test Land".to_string(); 60],
                 ..Default::default()
             };
-            let deck = crate::resolve_deck(&app.db, &names).unwrap();
+            let deck = crate::resolve_deck(&app.db, &app.combos, &names).unwrap();
             let mut manager = app.sessions.lock().await;
             let (code, token) = manager
                 .create_game_n_players_with_code(
@@ -166,6 +166,7 @@ impl NativeTable {
             }
             session.set_card_names(app.db.card_names());
             session.start_game(&app.db).unwrap();
+            crate::socket_test_hooks::elect_contest_winner_to_play(session);
             let key = crate::bind_full_session_key(&app.game_db, &code).unwrap();
             crate::initialize_full_runtime(&app.game_db, session, key.clone()).unwrap();
             (key, tokens)
@@ -607,7 +608,7 @@ fn state_update_reference(session: &GameSession, viewer: Option<PlayerId>) -> se
             let source = super::StateUpdateSource {
                 revision: session.state_revision,
                 state: &session.state,
-                events: &[],
+                events: std::borrow::Cow::Borrowed(&[]),
                 log_entries: &[],
                 decision: decision.as_ref().map(Into::into),
             };
@@ -675,6 +676,193 @@ fn codec_confirmation_precedes_state() {
         .await;
         table.server.abort();
         outcome.expect("negotiated production publication");
+    });
+}
+
+/// A seated channel may also register as spectator of the same game. Both
+/// routes stay installed; a publication must deliver the seat projection once,
+/// not a second, spectator-projected copy beside it.
+#[test]
+fn codec_seated_socket_spectating_gets_only_the_seat_frame() {
+    run_async_test(|| async {
+        let table = NativeTable::new().await;
+        let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+            table.keep_all().await;
+            let mut seat = codec_seat(&table, PlayerId(0), false).await;
+            seat.fence(false).await;
+            seat.send(&ClientMessage::SpectatorJoin {
+                game_code: table.key.game_code.clone(),
+            })
+            .await;
+            // The explicit join keeps its bootstrap: one spectator projection.
+            let bootstrap = seat.state().await;
+            assert_eq!(bootstrap.kind, Some(state_codec::FrameKind::Full));
+            assert_projection(&bootstrap.value, &table.key, crate::SPECTATOR_PLAYER_ID);
+            seat.fence(false).await;
+            lifecycle_publication(&table, &table.key, |_| {}).await;
+            let update = seat.state().await;
+            assert_projection(&update.value, &table.key, PlayerId(0));
+            // Exactly one frame: a spectator copy would be queued before this
+            // fence's LobbyUpdate and would panic there.
+            seat.fence(false).await;
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("a seated socket receives only its seat frame");
+    });
+}
+
+/// A channel that spectates and then reconnects into a seat keeps both routes;
+/// the seat projection must still be the only frame delivered.
+#[test]
+fn codec_spectator_reconnecting_as_seat_gets_only_the_seat_frame() {
+    run_async_test(|| async {
+        let table = NativeTable::new().await;
+        let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+            table.keep_all().await;
+            let mut peer = codec_spectator(&table, false).await;
+            peer.fence(false).await;
+            peer.send(&ClientMessage::Reconnect {
+                game_code: table.key.game_code.clone(),
+                player_token: table.tokens[0].clone(),
+                full_key: table.key.clone(),
+            })
+            .await;
+            let bootstrap = peer.state().await;
+            assert_eq!(bootstrap.kind, Some(state_codec::FrameKind::Full));
+            assert_projection(&bootstrap.value, &table.key, PlayerId(0));
+            peer.fence(false).await;
+            lifecycle_publication(&table, &table.key, |_| {}).await;
+            let update = peer.state().await;
+            assert_projection(&update.value, &table.key, PlayerId(0));
+            // Exactly one frame: the retained spectator registration must not
+            // publish a second copy under the live seat route.
+            peer.fence(false).await;
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("a spectator that takes a seat receives only the seat frame");
+    });
+}
+
+/// The spectator registration survives a seat attach, so losing the seat route
+/// (here, a reconnect on another socket) falls back to spectator frames.
+#[test]
+fn codec_lost_seat_route_falls_back_to_spectator_frames() {
+    run_async_test(|| async {
+        let table = NativeTable::new().await;
+        let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+            table.keep_all().await;
+            let mut peer = codec_seat(&table, PlayerId(1), false).await;
+            peer.fence(false).await;
+            peer.send(&ClientMessage::SpectatorJoin {
+                game_code: table.key.game_code.clone(),
+            })
+            .await;
+            let bootstrap = peer.state().await;
+            assert_eq!(bootstrap.kind, Some(state_codec::FrameKind::Full));
+            assert_projection(&bootstrap.value, &table.key, crate::SPECTATOR_PLAYER_ID);
+            peer.fence(false).await;
+            // The reconnect moves the seat route to another channel; this one
+            // keeps only its spectator registration.
+            let mut replacement = codec_seat(&table, PlayerId(1), false).await;
+            replacement.fence(false).await;
+            lifecycle_publication(&table, &table.key, |_| {}).await;
+            let seat_update = replacement.state().await;
+            assert_projection(&seat_update.value, &table.key, PlayerId(1));
+            let spectator_update = peer.state().await;
+            assert_projection(
+                &spectator_update.value,
+                &table.key,
+                crate::SPECTATOR_PLAYER_ID,
+            );
+            replacement.fence(false).await;
+            peer.fence(false).await;
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("a channel without a seat route receives spectator frames");
+    });
+}
+
+/// Lobby pruning removes routes without the session lease. A seat route removed
+/// after its frame was enqueued must not let the same publication follow as a
+/// spectator frame; the next publication falls back.
+#[test]
+fn codec_seat_route_removed_before_flush_does_not_repeat_the_publication() {
+    run_async_test(|| async {
+        let table = NativeTable::new().await;
+        let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+            table.keep_all().await;
+            let mut peer = codec_seat(&table, PlayerId(0), false).await;
+            peer.fence(false).await;
+            peer.send(&ClientMessage::SpectatorJoin {
+                game_code: table.key.game_code.clone(),
+            })
+            .await;
+            let bootstrap = peer.state().await;
+            assert_projection(&bootstrap.value, &table.key, crate::SPECTATOR_PLAYER_ID);
+            peer.fence(false).await;
+            let connections = table.app.connections.clone();
+            let code = table.key.game_code.clone();
+            lifecycle_publication_before_flush(&table, &table.key, |_| {}, async move {
+                connections
+                    .lock()
+                    .await
+                    .get_mut(&code)
+                    .unwrap()
+                    .remove(&PlayerId(0))
+                    .unwrap();
+            })
+            .await;
+            let update = peer.state().await;
+            assert_projection(&update.value, &table.key, PlayerId(0));
+            peer.fence(false).await;
+            lifecycle_publication(&table, &table.key, |_| {}).await;
+            let fallback = peer.state().await;
+            assert_projection(&fallback.value, &table.key, crate::SPECTATOR_PLAYER_ID);
+            peer.fence(false).await;
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("one publication reaches one channel once");
+    });
+}
+
+/// Seat precedence filters the seated channel only; a separate spectator of the
+/// same game keeps its own frame.
+#[test]
+fn codec_other_spectator_still_receives_its_frame() {
+    run_async_test(|| async {
+        let table = NativeTable::new().await;
+        let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+            table.keep_all().await;
+            let mut seat = codec_seat(&table, PlayerId(0), false).await;
+            seat.fence(false).await;
+            seat.send(&ClientMessage::SpectatorJoin {
+                game_code: table.key.game_code.clone(),
+            })
+            .await;
+            let bootstrap = seat.state().await;
+            assert_projection(&bootstrap.value, &table.key, crate::SPECTATOR_PLAYER_ID);
+            seat.fence(false).await;
+            let mut spectator = codec_spectator(&table, false).await;
+            spectator.fence(false).await;
+            lifecycle_publication(&table, &table.key, |_| {}).await;
+            let seat_update = seat.state().await;
+            assert_projection(&seat_update.value, &table.key, PlayerId(0));
+            let spectator_update = spectator.state().await;
+            assert_projection(
+                &spectator_update.value,
+                &table.key,
+                crate::SPECTATOR_PLAYER_ID,
+            );
+            seat.fence(false).await;
+            spectator.fence(false).await;
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("an unrelated spectator keeps receiving spectator frames");
     });
 }
 
@@ -1530,6 +1718,7 @@ fn queued_reconnect_before_departure_keeps_contest_presence_causal() {
                 &table.app.game_spectators,
                 &table.app.lobby,
                 &table.app.lobby_subscribers,
+                &table.app.tournament_hosting,
                 &table.key.game_code,
             )
             .await;
@@ -2723,7 +2912,7 @@ fn legitimate_forty_click_bursts_keep_plain_and_gzip_contests_running() {
                 crate::ensure_contest_driver(
                     &table.app.context.game_executor, &table.app.sessions, &table.app.connections,
                     &table.app.draft_sessions, &table.app.game_db, &table.app.game_spectators,
-                    &table.app.lobby, &table.app.lobby_subscribers, &table.key.game_code,
+                    &table.app.lobby, &table.app.lobby_subscribers, &table.app.tournament_hosting, &table.key.game_code,
                 ).await;
                 loop {
                     let lease = crate::lock_session(&table.app.sessions, &table.key.game_code).await.unwrap();
@@ -2845,6 +3034,7 @@ fn policy_compliant_click_refill_preserves_correlated_completion() {
                     &table.app.game_spectators,
                     &table.app.lobby,
                     &table.app.lobby_subscribers,
+                    &table.app.tournament_hosting,
                     &table.key.game_code,
                 )
                 .await;
@@ -3072,6 +3262,8 @@ fn socket_hosted_json_pings_keep_the_listing_alive() {
                                         &app.lobby_subscribers,
                                         &app.connections,
                                         &app.game_spectators,
+                                        &app.sessions,
+                                        &app.tournament_hosting,
                                         &sweep,
                                         routes,
                                     )
@@ -3295,6 +3487,17 @@ async fn lifecycle_publication(
     key: &FullSessionKey,
     mutate: impl FnOnce(&mut GameSession) + Send + 'static,
 ) -> (Vec<serde_json::Value>, u64) {
+    lifecycle_publication_before_flush(table, key, mutate, async {}).await
+}
+
+/// [`lifecycle_publication`] with `before_flush` run between the seat enqueue
+/// and the spectator flush.
+async fn lifecycle_publication_before_flush(
+    table: &NativeTable,
+    key: &FullSessionKey,
+    mutate: impl FnOnce(&mut GameSession) + Send + 'static,
+    before_flush: impl std::future::Future<Output = ()>,
+) -> (Vec<serde_json::Value>, u64) {
     let session = crate::lock_session(&table.app.sessions, &key.game_code)
         .await
         .unwrap();
@@ -3325,7 +3528,7 @@ async fn lifecycle_publication(
             let source = super::StateUpdateSource {
                 revision: session.state_revision,
                 state: &session.state,
-                events: &[],
+                events: std::borrow::Cow::Borrowed(&[]),
                 log_entries: &[],
                 decision: Some((&decision).into()),
             };
@@ -3334,6 +3537,7 @@ async fn lifecycle_publication(
             (publisher, references, session.state_revision)
         })
         .await;
+    before_flush.await;
     publisher.finish(&table.app.context.game_executor).await;
     drop(lease);
     (references, revision)
@@ -3840,7 +4044,7 @@ fn codec_lifecycle_ai_burst_preserves_every_revision() {
             let source = super::StateUpdateSource {
                 revision: session.state_revision,
                 state: &session.state,
-                events: &events,
+                events: std::borrow::Cow::Borrowed(&events),
                 log_entries: &logs,
                 decision: Some((&decision).into()),
             };
@@ -4094,7 +4298,7 @@ async fn lifecycle_action(
             let source = super::StateUpdateSource {
                 revision: session.state_revision,
                 state: &session.state,
-                events: &events,
+                events: std::borrow::Cow::Borrowed(&events),
                 log_entries: &logs,
                 decision: Some((&decision).into()),
             };
@@ -4393,7 +4597,7 @@ fn codec_lifecycle_spectator_switch_discards_captured_publication() {
                     let source = super::StateUpdateSource {
                         revision: session.state_revision,
                         state: &session.state,
-                        events: &[],
+                        events: std::borrow::Cow::Borrowed(&[]),
                         log_entries: &[],
                         decision: Some((&decision).into()),
                     };
@@ -4981,7 +5185,7 @@ async fn run_complete_socket_game(
             let source = super::StateUpdateSource {
                 revision: session.state_revision,
                 state: &session.state,
-                events: &result.events,
+                events: std::borrow::Cow::Borrowed(&result.events),
                 log_entries: &result.log_entries,
                 decision: Some((&decision).into()),
             };
@@ -5289,14 +5493,7 @@ mod oversized_publication {
     }
 
     fn card_db() -> engine::database::card_db::CardDatabase {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../engine/tests/fixtures/integration_cards.json.gz"
-        );
-        engine::database::card_db::CardDatabase::from_export_reader(flate2::read::GzDecoder::new(
-            std::io::BufReader::new(std::fs::File::open(path).unwrap()),
-        ))
-        .unwrap()
+        engine::database::card_db::CardDatabase::from_integration_fixture().unwrap()
     }
 
     /// Smaug + Mayhem Devil with Treasure mana: each Treasure sacrificed for
@@ -5445,8 +5642,8 @@ mod oversized_publication {
         assert!(exiled.iter().all(|card| card["zone"] == "Exile"));
     }
 
-    /// Enough cards in P1's graveyard that exiling it, and P1's concession (CR 104.3a), each
-    /// emit more than MAX_SNAPSHOT_EVENTS events.
+    /// Enough cards in P1's graveyard that exiling it, and P1's concession from a multiplayer
+    /// game (CR 104.3a + CR 800.4a), each emit more than MAX_SNAPSHOT_EVENTS events.
     const GRAVEYARD: usize = 2_000;
 
     /// P0 has cast Ravenous Trap ("Exile target player's graveyard.") at P1's graveyard of
@@ -5568,8 +5765,10 @@ mod oversized_publication {
                 let mut accepter = table.connect(P1).await;
                 declare(&mut declarer).await;
                 send_command_frame(&mut accepter, &ACCEPT, 7).await;
-                assert_whole_take(&completion(&mut accepter, 7).await, before);
-                let decision = next_decision(&mut declarer).await;
+                // Poll both peers while the take runs so neither misses native heartbeats.
+                let (accepted, decision) =
+                    tokio::join!(completion(&mut accepter, 7), next_decision(&mut declarer));
+                assert_whole_take(&accepted, before);
                 assert_eq!(smaug_damage(&decision), before + u64::from(TAKE));
             })
             .await;
@@ -5618,7 +5817,11 @@ mod oversized_publication {
                     .await;
                 drop(lease);
                 send_command_frame(&mut accepter, &ACCEPT, 7).await;
-                let accepted = completion(&mut accepter, 7).await;
+                let (accepted, seen) = tokio::join!(
+                    completion(&mut accepter, 7),
+                    until_type(&mut declarer, "StateUpdate")
+                );
+                assert_whole_take(&seen, before);
                 assert_whole_take(&accepted, before);
                 assert_eq!(accepted["data"]["legal_actions"], serde_json::json!([]));
                 let revision = accepted["data"]["state_revision"].as_u64().unwrap();
@@ -5640,23 +5843,24 @@ mod oversized_publication {
     fn oversized_exile_reaches_both_humans_trimmed() {
         run_async_test(|| async {
             capture_server_log();
+            let state = trap_on_the_stack();
             let table = NativeTable::duel().await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
                 let mut caster = table.connect(P0).await;
                 let mut passer = table.connect(P1).await;
-                install(&table, trap_on_the_stack(), &[]).await;
+                install(&table, state, &[]).await;
                 send_command_frame(&mut passer, &GameAction::PassPriority, 7).await;
-                let resolved = completion(&mut passer, 7).await;
+                // The observer must also read during the held game call, not
+                // only after the command socket receives its completion.
+                let (resolved, seen) = tokio::join!(
+                    completion(&mut passer, 7),
+                    until_type(&mut caster, "StateUpdate")
+                );
                 assert_trap_resolved(&resolved);
-                let revision = &resolved["data"]["state_revision"];
-                let seen = loop {
-                    let frame = receive_command_frame(&mut caster).await;
-                    if frame["type"] == "StateUpdate"
-                        && frame["data"]["state_revision"] == *revision
-                    {
-                        break frame;
-                    }
-                };
+                assert_eq!(
+                    seen["data"]["state_revision"],
+                    resolved["data"]["state_revision"]
+                );
                 assert_trap_resolved(&seen);
             })
             .await;
@@ -5670,10 +5874,11 @@ mod oversized_publication {
     fn oversized_exile_with_an_ai_followup_is_published_trimmed() {
         run_async_test(|| async {
             capture_server_log();
+            let state = trap_on_the_stack();
             let table = NativeTable::duel().await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
                 let mut passer = table.connect(P1).await;
-                install(&table, trap_on_the_stack(), &[P0]).await;
+                install(&table, state, &[P0]).await;
                 send_command_frame(&mut passer, &GameAction::PassPriority, 7).await;
                 let resolved = completion(&mut passer, 7).await;
                 assert_trap_resolved(&resolved);
@@ -5694,15 +5899,24 @@ mod oversized_publication {
         });
     }
 
+    /// CR 800.1 + CR 800.4a: P1's concession in a game that began with three players
+    /// takes P1's whole graveyard out of the game, and P0 and P2 play on. (A concession
+    /// that ends a two-player game moves nothing, so it would emit no oversized update.)
     #[test]
     fn oversized_concession_reaches_the_opponent_trimmed() {
         run_async_test(|| async {
             capture_server_log();
-            let table = NativeTable::duel().await;
+            let state = trap_held_by(GameScenario::new_n_player(3, 42), P1);
+            let table = NativeTable::seated(
+                GameExecutor::new(NonZeroUsize::MIN),
+                3,
+                FormatConfig::free_for_all(),
+            )
+            .await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
                 let mut opponent = table.connect(P0).await;
                 let mut conceder = table.connect(P1).await;
-                install(&table, trap_on_the_stack(), &[]).await;
+                install(&table, state, &[]).await;
                 send_test_message(&mut conceder, &ClientMessage::Concede, false).await;
                 let update = loop {
                     let frame = receive_command_frame(&mut opponent).await;
@@ -5735,6 +5949,7 @@ mod oversized_publication {
         run_async_test(|| async {
             capture_server_log();
             const AI: PlayerId = PlayerId(2);
+            let state = trap_held_by(GameScenario::new_n_player(3, 42), AI);
             let table = NativeTable::seated(
                 GameExecutor::new(NonZeroUsize::MIN),
                 3,
@@ -5743,26 +5958,16 @@ mod oversized_publication {
             .await;
             let outcome = tokio::time::timeout(Duration::from_secs(120), async {
                 let mut observer = table.connect(P0).await;
-                install(
-                    &table,
-                    trap_held_by(GameScenario::new_n_player(3, 42), AI),
-                    &[AI],
-                )
-                .await;
-                // P1's reconnect runs the AI seat, whose pass resolves the Trap; this handshake
-                // skips the keep-alive Ping (sent after 10 s) that `connect` panics on.
-                let _returning = table
-                    .connect_with_format(
+                install(&table, state, &[AI]).await;
+                // Poll the observer while P1's reconnect runs the AI pass.
+                // The formatted handshake and observer both service native heartbeats.
+                let (_returning, update) = tokio::join!(
+                    table.connect_with_format(
                         P1,
                         Some(server_core::protocol::WireFormat::GzipEnvelopeV1),
-                    )
-                    .await;
-                let update = loop {
-                    let frame = receive_command_frame(&mut observer).await;
-                    if frame["type"] == "StateUpdate" {
-                        break frame;
-                    }
-                };
+                    ),
+                    until_type(&mut observer, "StateUpdate")
+                );
                 assert_trap_resolved(&update);
             })
             .await;
@@ -7270,4 +7475,158 @@ mod oversized_publication {
             });
         }
     }
+}
+
+#[test]
+fn pt_publication_keeps_rules_through_native_frames() {
+    run_async_test(|| async {
+        // Giant Growth: "Target creature gets +3/+3 until end of turn."
+        // Grizzly Bears is textless; these controlled frames stress publication, not casting.
+        let table = NativeTable::new().await;
+        let mut peers = Vec::new();
+        for seat in 0..4 {
+            peers.push(codec_seat(&table, PlayerId(seat), seat % 2 == 1).await);
+        }
+        peers.push(codec_spectator(&table, true).await);
+        for peer in &mut peers {
+            peer.fence(true).await;
+        }
+        let session = crate::lock_session(&table.app.sessions, &table.key.game_code)
+            .await
+            .unwrap();
+        let mut publisher = super::StateUpdatePublisher::capture(
+            &table.app.connections,
+            Some(&table.app.game_spectators),
+            table.key.clone(),
+            session.player_count,
+            session.state.eliminated_players.clone(),
+            session.rewind_options(),
+        )
+        .await;
+        let (lease, publisher) = table.app.context.game_executor.with_session(session, move |session| {
+            let cap = server_core::game_state_snapshot_wire_guard::MAX_SNAPSHOT_EVENTS;
+            let mut events: Vec<_> = (1..cap).map(|n| engine::types::events::GameEvent::TurnStarted {
+                player_id: PlayerId(0), turn_number: n as u32,
+            }).collect();
+            events.extend((1..=8).map(|id| serde_json::from_value::<engine::types::events::GameEvent>(serde_json::json!({
+                "type":"PowerToughnessChanged","data":{"object_id":id,"incarnation":0,
+                "kind":"BoundaryPresentation","power":5,"toughness":5,"power_delta":3,"toughness_delta":3}
+            })).unwrap()));
+            let source = super::StateUpdateSource {
+                revision: session.state_revision, state: &session.state, events: events.as_slice().into(),
+                log_entries: &[], decision: None,
+            }.guarded("PTNATIVE").unwrap();
+            publisher.publish(&source);
+            publisher
+        }).await;
+        publisher.finish(&table.app.context.game_executor).await;
+        drop(lease);
+        for (index, peer) in peers.iter_mut().enumerate() {
+            let delivered = peer.state().await;
+            assert_projection(
+                &delivered.value,
+                &table.key,
+                if index < 4 {
+                    PlayerId(index as u8)
+                } else {
+                    crate::SPECTATOR_PLAYER_ID
+                },
+            );
+            let events = delivered.value["data"]["events"].as_array().unwrap();
+            let cap = server_core::game_state_snapshot_wire_guard::MAX_SNAPSHOT_EVENTS;
+            let turns: Vec<_> = events
+                .iter()
+                .filter(|e| e["type"] == "TurnStarted")
+                .map(|e| e["data"]["turn_number"].as_u64().unwrap())
+                .collect();
+            assert_eq!(turns, (1..cap as u64).collect::<Vec<_>>());
+            assert_eq!(events.len(), cap);
+            assert_eq!(events.last().unwrap()["data"]["object_id"], 8);
+            assert_eq!(
+                events.last().unwrap()["data"]["kind"],
+                "BoundaryPresentation"
+            );
+            assert_eq!(events.last().unwrap()["data"]["incarnation"], 0);
+        }
+        // The same captured native publication also carries a real public Growth resolution.
+        let session = crate::lock_session(&table.app.sessions, &table.key.game_code)
+            .await
+            .unwrap();
+        let mut publisher = super::StateUpdatePublisher::capture(
+            &table.app.connections,
+            Some(&table.app.game_spectators),
+            table.key.clone(),
+            session.player_count,
+            session.state.eliminated_players.clone(),
+            session.rewind_options(),
+        )
+        .await;
+        let (lease, (publisher, bear, revision)) = table
+            .app
+            .context
+            .game_executor
+            .with_session(session, move |session| {
+                use engine::game::scenario::{GameScenario, P0};
+                use engine::game::scenario_db::GameScenarioDbExt;
+                use engine::types::{mana::ManaColor, phase::Phase, zones::Zone};
+                let db =
+                    engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+                let mut scenario = GameScenario::new_n_player(4, 42);
+                scenario.at_phase(Phase::PreCombatMain);
+                let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+                let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, &db);
+                scenario.add_basic_land(P0, ManaColor::Green);
+                let mut runner = scenario.build();
+                runner.cast(growth).target_object(bear).commit();
+                let mut events = Vec::new();
+                let mut logs = Vec::new();
+                for seat in 0..4 {
+                    let result = engine::game::engine::apply(
+                        runner.state_mut(),
+                        PlayerId(seat),
+                        GameAction::PassPriority,
+                    )
+                    .unwrap();
+                    events.extend(result.events);
+                    logs.extend(result.log_entries);
+                }
+                assert_eq!(runner.state().objects[&bear].power, Some(5));
+                session.state = runner.state().clone();
+                session.state_revision += 1;
+                let source = super::StateUpdateSource {
+                    revision: session.state_revision,
+                    state: &session.state,
+                    events: events.as_slice().into(),
+                    log_entries: &logs,
+                    decision: None,
+                }
+                .guarded("PTGROWTH")
+                .unwrap();
+                publisher.publish(&source);
+                (publisher, bear, session.state_revision)
+            })
+            .await;
+        publisher.finish(&table.app.context.game_executor).await;
+        drop(lease);
+        for peer in &mut peers {
+            let reply = peer.state().await;
+            assert_eq!(reply.value["data"]["state_revision"], revision);
+            let events = reply.value["data"]["events"].as_array().unwrap();
+            let glows: Vec<_> = events
+                .iter()
+                .filter(|e| e["data"]["kind"] == "BoundaryPresentation")
+                .collect();
+            assert_eq!(glows.len(), 1);
+            assert_eq!(
+                glows[0]["data"]["object_id"],
+                serde_json::to_value(bear).unwrap()
+            );
+            assert_eq!(glows[0]["data"]["power_delta"], 3);
+            assert_eq!(
+                reply.value["data"]["state"]["objects"][bear.0.to_string()]["power"],
+                5
+            );
+        }
+        table.server.abort();
+    });
 }

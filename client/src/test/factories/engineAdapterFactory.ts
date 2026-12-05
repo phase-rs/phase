@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 
-import type { EngineAdapter, EngineSnapshot } from "../../adapter/types.ts";
+import type { EngineAdapter, EngineSnapshot, PersistedGameState, UndoOutcome } from "../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../adapter/types.ts";
 import { buildGameState, buildLegalActionsResult } from "./gameStateFactory.ts";
 
@@ -37,10 +37,18 @@ export const buildEngineAdapterMock = (
       seq: nextSnapshotSeq(),
     })),
     restoreState: vi.fn(),
+    /**
+     * Restores through `restoreState`, so a test that scripts the restore
+     * scripts the undo too. A test about the engine refusing an ended game
+     * scripts this itself.
+     */
+    undoToCheckpoint: vi.fn(async (state: PersistedGameState): Promise<UndoOutcome> => {
+      await ref.current!.restoreState(state);
+      return { status: "restored" };
+    }),
     getAiActionProposal: vi.fn().mockReturnValue(null),
     submitAiActionProposal: vi.fn().mockResolvedValue({ status: "stale", reason: "test" }),
     dispose: vi.fn(),
-    estimateBracket: vi.fn().mockResolvedValue(null),
   } satisfies EngineAdapter;
 
   const merged = Object.assign(adapter, overrides);

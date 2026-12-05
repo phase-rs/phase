@@ -38,8 +38,11 @@ let storeState: {
   adapter: {
     getAiActionProposal?: (difficulty: string, playerId: number) => Promise<AiActionProposal | null>;
     getAiTacticalActionProposal?: (difficulty: string, playerId: number) => Promise<AiActionProposal | null>;
+    getSnapshot?: () => Promise<{ state: GameState }>;
   } | null;
   gameSessionGeneration: number;
+  pendingUndoId: number | null;
+  engineRecoverySession: number | null;
 };
 let storeSubscriber: (() => void) | null = null;
 let randomSpy: ReturnType<typeof vi.spyOn>;
@@ -56,6 +59,7 @@ vi.mock("../../../stores/gameStore", () => ({
   },
 }));
 
+import { claimEngine } from "../../../stores/engineRecoveryGate";
 import { createAIController } from "../aiController";
 
 const PASS = { type: "PassPriority" } as GameAction;
@@ -104,6 +108,8 @@ beforeEach(() => {
     waitingFor: state.waiting_for,
     adapter: null,
     gameSessionGeneration: 1,
+    pendingUndoId: null,
+    engineRecoverySession: null,
   };
 });
 
@@ -126,6 +132,196 @@ describe("AI proposal controller", () => {
 
     expect(getAiActionProposal).toHaveBeenCalledWith("Medium", 1);
     expect(dispatchAiActionProposal).toHaveBeenCalledTimes(1);
+    expect(dispatchAiActionProposal).toHaveBeenCalledWith(issued);
+    controller.dispose();
+  });
+
+  it("drives an AI teammate while priority is parked on the local representative (CR 805.5a)", async () => {
+    const issued = proposal(PASS);
+    const getAiActionProposal = vi.fn(async () => issued);
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    const parked = { type: "Priority", data: { player: 0 } } as WaitingFor;
+    const state = buildGameState({
+      waiting_for: parked,
+      priority_player: 0,
+      stack: [],
+      derived: {
+        priority_decision_bindings: [
+          { semantic_owner: 0, authorized_actor: 0 },
+          { semantic_owner: 1, authorized_actor: 1 },
+        ],
+      },
+    });
+    storeState.gameState = state;
+    storeState.waitingFor = parked;
+    storeState.adapter = { getAiActionProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    // Revert-probe target: without the derived-bindings branch the parked
+    // local holder idles the controller and no proposal is requested.
+    expect(getAiActionProposal).toHaveBeenCalledWith("Medium", 1);
+    expect(dispatchAiActionProposal).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it("leaves a parked window alone when no decision actor is a remote seat (control)", async () => {
+    const getAiActionProposal = vi.fn(async () => proposal(PASS));
+    const parked = { type: "Priority", data: { player: 0 } } as WaitingFor;
+    const state = buildGameState({
+      waiting_for: parked,
+      priority_player: 0,
+      stack: [],
+      derived: {
+        priority_decision_bindings: [{ semantic_owner: 0, authorized_actor: 0 }],
+      },
+    });
+    storeState.gameState = state;
+    storeState.waitingFor = parked;
+    storeState.adapter = { getAiActionProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    expect(getAiActionProposal).not.toHaveBeenCalled();
+    expect(dispatchAiActionProposal).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("schedules an AI controller of human teammates on a controlled park (CR 723.5)", async () => {
+    const issued: AiActionProposal = {
+      token: "engine-bound",
+      semanticOwner: 0,
+      actor: 2,
+      action: PASS,
+    };
+    const getAiActionProposal = vi.fn(async () => issued);
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    const parked = { type: "Priority", data: { player: 0 } } as WaitingFor;
+    const state = buildGameState({
+      waiting_for: parked,
+      priority_player: 2,
+      stack: [],
+      derived: {
+        priority_decision_bindings: [
+          { semantic_owner: 0, authorized_actor: 2 },
+          { semantic_owner: 1, authorized_actor: 2 },
+        ],
+      },
+    });
+    storeState.gameState = state;
+    storeState.waitingFor = parked;
+    storeState.adapter = { getAiActionProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 2, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    // On the base owner shape this state owner-selects seat 1, a human
+    // subject — the wrong seat. Actor-select schedules the AI controller.
+    expect(getAiActionProposal).toHaveBeenCalledWith("Medium", 2);
+    expect(dispatchAiActionProposal).toHaveBeenCalledWith(issued);
+    controller.dispose();
+  });
+
+  it("idles when the local human controls the parked team (CR 723.5)", async () => {
+    const getAiActionProposal = vi.fn(async () => proposal(PASS));
+    const parked = { type: "Priority", data: { player: 0 } } as WaitingFor;
+    const state = buildGameState({
+      waiting_for: parked,
+      priority_player: 0,
+      stack: [],
+      derived: {
+        priority_decision_bindings: [
+          { semantic_owner: 0, authorized_actor: 0 },
+          { semantic_owner: 1, authorized_actor: 0 },
+        ],
+      },
+    });
+    storeState.gameState = state;
+    storeState.waitingFor = parked;
+    storeState.adapter = { getAiActionProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    expect(getAiActionProposal).not.toHaveBeenCalled();
+    expect(dispatchAiActionProposal).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("refuses a proposal whose (owner, actor) pair matches no binding (CR 723.5)", async () => {
+    const stale: AiActionProposal = {
+      token: "engine-bound",
+      semanticOwner: 1,
+      actor: 9,
+      action: PASS,
+    };
+    const getAiActionProposal = vi.fn(async () => stale);
+    const getSnapshot = vi.fn(async () => ({ state: storeState.gameState as GameState }));
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    const parked = { type: "Priority", data: { player: 0 } } as WaitingFor;
+    const state = buildGameState({
+      waiting_for: parked,
+      priority_player: 2,
+      stack: [],
+      derived: {
+        priority_decision_bindings: [
+          { semantic_owner: 0, authorized_actor: 2 },
+          { semantic_owner: 1, authorized_actor: 2 },
+        ],
+      },
+    });
+    storeState.gameState = state;
+    storeState.waitingFor = parked;
+    storeState.adapter = { getAiActionProposal, getSnapshot };
+
+    const controller = createAIController({ seats: [{ playerId: 2, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    // The pair (1, 9) matches neither binding: no dispatch, and the snapshot
+    // path runs instead of applying a stale pairing.
+    expect(getAiActionProposal).toHaveBeenCalledWith("Medium", 2);
+    expect(getSnapshot).toHaveBeenCalledTimes(1);
+    expect(dispatchAiActionProposal).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("dispatches a proposal whose (owner, actor) pair matches a binding (CR 723.5)", async () => {
+    const issued: AiActionProposal = {
+      token: "engine-bound",
+      semanticOwner: 1,
+      actor: 2,
+      action: PASS,
+    };
+    const getAiActionProposal = vi.fn(async () => issued);
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    const parked = { type: "Priority", data: { player: 0 } } as WaitingFor;
+    const state = buildGameState({
+      waiting_for: parked,
+      priority_player: 2,
+      stack: [],
+      derived: {
+        priority_decision_bindings: [
+          { semantic_owner: 0, authorized_actor: 2 },
+          { semantic_owner: 1, authorized_actor: 2 },
+        ],
+      },
+    });
+    storeState.gameState = state;
+    storeState.waitingFor = parked;
+    storeState.adapter = { getAiActionProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 2, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    expect(getAiActionProposal).toHaveBeenCalledWith("Medium", 2);
     expect(dispatchAiActionProposal).toHaveBeenCalledWith(issued);
     controller.dispose();
   });
@@ -216,7 +412,7 @@ describe("AI proposal controller", () => {
     controller.dispose();
   });
 
-  it("rehydrates a lost engine state, then retries the same engine proposal lookup", async () => {
+  it("rehydrates a lost engine state without applying the old attempt to the restored session", async () => {
     const issued = proposal(PASS);
     const stateLost = new AdapterError(
       AdapterErrorCode.STATE_LOST,
@@ -227,7 +423,11 @@ describe("AI proposal controller", () => {
       .fn<(difficulty: string, playerId: number) => Promise<AiActionProposal | null>>()
       .mockRejectedValueOnce(stateLost)
       .mockResolvedValueOnce(issued);
-    attemptStateRehydrate.mockResolvedValue(true);
+    // A real recovery publishes the restored board under a new session.
+    attemptStateRehydrate.mockImplementation(async () => {
+      storeState.gameSessionGeneration += 1;
+      return true;
+    });
     dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
     storeState.adapter = { getAiActionProposal };
 
@@ -236,8 +436,10 @@ describe("AI proposal controller", () => {
     await runOnce();
 
     expect(attemptStateRehydrate).toHaveBeenCalledOnce();
-    expect(getAiActionProposal).toHaveBeenCalledTimes(3);
-    expect(dispatchAiActionProposal).toHaveBeenCalledWith(issued);
+    // The lost attempt asked once and was dropped: it neither looked the
+    // proposal up again nor dispatched one into the restored session.
+    expect(getAiActionProposal).toHaveBeenCalledOnce();
+    expect(dispatchAiActionProposal).not.toHaveBeenCalled();
     expect(notifyEngineLost).not.toHaveBeenCalled();
     controller.dispose();
   });
@@ -433,6 +635,43 @@ describe("AI proposal controller", () => {
     controller.dispose();
   });
 
+  it("starts no decision while engine recovery restores the session, then decides when it ends", async () => {
+    const issued = proposal(PASS);
+    const getAiActionProposal = vi.fn(async () => issued);
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    storeState.adapter = { getAiActionProposal };
+    storeState.engineRecoverySession = storeState.gameSessionGeneration;
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+    expect(getAiActionProposal).not.toHaveBeenCalled();
+
+    // Recovery ends with the same prompt and session (it failed, or its
+    // session was replaced): nothing else the controller watches changes.
+    storeState.engineRecoverySession = null;
+    storeSubscriber?.();
+    await runOnce();
+
+    expect(getAiActionProposal).toHaveBeenCalled();
+    expect(dispatchAiActionProposal).toHaveBeenCalledWith(issued);
+    controller.dispose();
+  });
+
+  it("is not held back by a recovery that began under an older session", async () => {
+    const getAiActionProposal = vi.fn(async () => proposal(PASS));
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    storeState.adapter = { getAiActionProposal };
+    storeState.engineRecoverySession = storeState.gameSessionGeneration - 1;
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    expect(getAiActionProposal).toHaveBeenCalled();
+    controller.dispose();
+  });
+
   it("does not retry state recovery after a newer game session supersedes the attempt", async () => {
     const pendingFailure = deferred<AiActionProposal | null>();
     const getAiActionProposal = vi
@@ -455,6 +694,31 @@ describe("AI proposal controller", () => {
     expect(attemptStateRehydrate).not.toHaveBeenCalled();
     expect(notifyEngineLost).not.toHaveBeenCalled();
     expect(dispatchAiActionProposal).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("starts no recovery for a lookup error that outlived a restore or import of the same prompt", async () => {
+    const pendingFailure = deferred<AiActionProposal | null>();
+    const getAiActionProposal = vi
+      .fn<() => Promise<AiActionProposal | null>>()
+      .mockReturnValueOnce(pendingFailure.promise)
+      .mockResolvedValueOnce(null);
+    storeState.adapter = { getAiActionProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    vi.advanceTimersByTime(5_000);
+    await Promise.resolve();
+    expect(getAiActionProposal).toHaveBeenCalledOnce();
+
+    // A checkpoint restore keeps the session generation and, for a checkpoint
+    // saved at this very prompt, the prompt itself.
+    claimEngine();
+    pendingFailure.reject(new AdapterError(AdapterErrorCode.STATE_LOST, "engine state lost", true));
+    await runOnce();
+
+    expect(attemptStateRehydrate).not.toHaveBeenCalled();
+    expect(notifyEngineLost).not.toHaveBeenCalled();
     controller.dispose();
   });
 });

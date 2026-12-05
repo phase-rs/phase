@@ -1,3 +1,4 @@
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { memo, useMemo, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -15,11 +16,13 @@ import { COUNTER_COLORS, computePTDisplay, hasOtherPrintedFace, toRoman } from "
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { CardArtFallback } from "./CardArtFallback.tsx";
+import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { CardBackFallback } from "./CardBackFallback.tsx";
 import { frameNeedsLightText, getCardDisplayColors, getFrameGradient } from "./cardFrame.ts";
 
 interface ArtCropCardProps {
   objectId: number;
+  foilHidden?: boolean;
 }
 
 const PT_COLORS: Record<PTColor, string> = {
@@ -28,7 +31,7 @@ const PT_COLORS: Record<PTColor, string> = {
   white: "text-[#111]",
 };
 
-export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardProps) {
+export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: ArtCropCardProps) {
   const { t } = useTranslation("game");
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
   const counterDisplay = useCounterDisplay(objectId);
@@ -55,9 +58,10 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardPr
   // A face-down permanent shows the marker token for the ability that turned it
   // face down (Morph / Manifest / A Mysterious Creature), the way paper play
   // does. Without a marker the card back is rendered exactly as before.
+  const sleeve = useObjectBack(obj?.id);
   const faceDownMarker = faceDownMarkerRef(obj?.face_down ?? false, obj?.face_down_cause);
   const imageIsToken = renderCardBack ? faceDownMarker !== null : isToken;
-  const { src: cardSrc, isLoading: cardLoading, advanceFailedSource } = useCardImage(renderCardBack ? "" : imageLookup.name, {
+  const { src: cardSrc, isLoading: cardLoading, advanceFailedSource, ownerFace } = useCardImage(renderCardBack ? "" : imageLookup.name, {
     size: imageIsToken ? "normal" : "art_crop",
     faceIndex: imageLookup.faceIndex,
     isToken: renderCardBack ? faceDownMarker !== null : isToken,
@@ -110,8 +114,10 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardPr
     }
   }
 
-  // Genuinely still resolving art — pulse until the async lookup settles.
-  if (!renderCardBack && isLoading) {
+  // Genuinely still resolving art: pulse until the async lookup settles. A
+  // card re-resolving its art (a reload of the same card elsewhere, a printings
+  // fetch) keeps showing its last good image, which the hook hands back as `src`.
+  if (!renderCardBack && isLoading && !src) {
     return (
       <div className="relative" style={{ width: "var(--art-crop-w)", height: "var(--art-crop-h)" }}>
         <div className="absolute inset-0 rounded-[6px] bg-[#151515] p-[3px] shadow-md">
@@ -196,9 +202,12 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId }: ArtCropCardPr
                   state. Face-down cards instead use marker-only art followed
                   by the shared fixed-back presentation. */}
               {renderCardBack && (!faceDownMarker || !src) ? (
-                <CardBackFallback className="absolute inset-0 h-full w-full" />
+                <CardBackFallback sleeve={sleeve} className="absolute inset-0 h-full w-full" />
               ) : src ? (
-                <img
+                <CardFoilImage
+                  ownerFace={ownerFace}
+                  foilHidden={foilHidden}
+                  foilObjectId={objectId}
                   src={src}
                   alt={cardName}
                   draggable={false}

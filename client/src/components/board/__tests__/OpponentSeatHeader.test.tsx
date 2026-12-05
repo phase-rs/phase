@@ -183,6 +183,39 @@ describe("OpponentSeatHeader", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("leaves the Horde clock hoverable outside a target prompt", () => {
+    // The identity block is pointer-events-none, so without the clock's own
+    // override the defeat tooltip is unreachable on hover.
+    const waitingFor = targetSelectionWaitingFor([]);
+    useGameStore.setState({ gameState: createHordeGameState(waitingFor), waitingFor });
+
+    render(<OpponentSeatHeader playerId={1} />);
+
+    const clock = screen.getByTestId("horde-clock-1");
+    expect(clock.parentElement).toHaveClass("pointer-events-auto");
+    expect(clock.getAttribute("title")).toContain("controls no creatures");
+  });
+
+  it("keeps the seat clickable while the clock stays inert during a legal target prompt", () => {
+    const dispatch = vi.fn();
+    const waitingFor = targetSelectionWaitingFor([1]);
+    useGameStore.setState({
+      dispatch,
+      gameState: createHordeGameState(waitingFor),
+      waitingFor,
+    });
+
+    render(<OpponentSeatHeader playerId={1} />);
+
+    // The clock must not intercept the click the full-area target button owns.
+    expect(screen.getByTestId("horde-clock-1").parentElement).toHaveClass("pointer-events-none");
+    fireEvent.click(screen.getByRole("button", { name: "Target Opp 2" }));
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "ChooseTarget",
+      data: { target: { Player: 1 } },
+    });
+  });
+
   // V8 — the actor-gate fix on the split-board seat surface. The target
   // `<button>` renders only when `isValidPlayerTarget`, which is now
   // `useCanActForWaitingState() && getWaitingForPlayerChoiceIds(waitingFor).includes(playerId)`.
@@ -262,6 +295,121 @@ describe("OpponentSeatHeader", () => {
 
       expect(screen.queryByRole("button", { name: "Target Opp 1" })).not.toBeInTheDocument();
       expect(dispatch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("teammate indicator", () => {
+    function teamGameState(waitingFor: WaitingFor) {
+      return {
+        ...createGameState(waitingFor),
+        format_config: buildFormatConfig({ format: "TwoHeadedGiant", team_based: true }),
+        derived: { teammates: { 0: [1], 1: [0], 2: [3], 3: [2] } },
+      };
+    }
+
+    it("tags a 2HG teammate with the Ally pill and emerald chrome", () => {
+      const waitingFor = targetSelectionWaitingFor([]);
+      useGameStore.setState({ gameState: teamGameState(waitingFor), waitingFor });
+
+      render(<OpponentSeatHeader playerId={1} />);
+
+      // The local seat is 0 in this file's harness, so seat 1 is its teammate.
+      expect(screen.getByText("Ally")).toBeInTheDocument();
+      // Reach guard: the tag annotates the name, it does not replace it.
+      expect(screen.getByText("Opp 2")).toBeInTheDocument();
+      expect(screen.getByTestId("opponent-seat-header-1").className).toContain(
+        "border-emerald-400/40",
+      );
+    });
+
+    it("tags nothing on the opposing team", () => {
+      const waitingFor = targetSelectionWaitingFor([]);
+      useGameStore.setState({ gameState: teamGameState(waitingFor), waitingFor });
+
+      render(<OpponentSeatHeader playerId={2} />);
+
+      expect(screen.queryByText("Ally")).not.toBeInTheDocument();
+      expect(screen.getByTestId("opponent-seat-header-2").className).not.toContain(
+        "border-emerald-400/40",
+      );
+    });
+
+    it("tags nothing outside team formats", () => {
+      const waitingFor = targetSelectionWaitingFor([]);
+      useGameStore.setState({ gameState: createGameState(waitingFor), waitingFor });
+
+      render(<OpponentSeatHeader playerId={1} />);
+
+      expect(screen.queryByText("Ally")).not.toBeInTheDocument();
+    });
+
+    it("tags nothing when derived membership is missing, even on pair seats", () => {
+      const waitingFor = targetSelectionWaitingFor([]);
+      useGameStore.setState({
+        gameState: {
+          ...createGameState(waitingFor),
+          format_config: buildFormatConfig({ format: "TwoHeadedGiant", team_based: true }),
+        },
+        waitingFor,
+      });
+
+      const { unmount } = render(<OpponentSeatHeader playerId={1} />);
+
+      // Pair seat 1 would read as a teammate under seat arithmetic; absent
+      // derived data means no teammates, so no pill.
+      expect(screen.queryByText("Ally")).not.toBeInTheDocument();
+      unmount();
+
+      // Reach guard: the same seat tags once the engine projection arrives.
+      useGameStore.setState({ gameState: teamGameState(waitingFor), waitingFor });
+      render(<OpponentSeatHeader playerId={1} />);
+      expect(screen.getByText("Ally")).toBeInTheDocument();
+    });
+
+    // Structural proof: jsdom cannot cascade Tailwind, so chrome exclusivity
+    // is asserted on the root element's own class list. The Ally pill and
+    // the online dot carry emerald by design and must not leak into the
+    // verdict, hence the root scoping on every assertion below.
+    it("renders a neutral teammate with emerald chrome and no competing base pair", () => {
+      const waitingFor = targetSelectionWaitingFor([]);
+      useGameStore.setState({ gameState: teamGameState(waitingFor), waitingFor });
+
+      render(<OpponentSeatHeader playerId={1} />);
+
+      const root = screen.getByTestId("opponent-seat-header-1").className;
+      expect(root).toContain("border-emerald-400/40");
+      expect(root).toContain("bg-emerald-950/25");
+      expect(root).not.toContain("border-white/8");
+      expect(root).not.toContain("bg-slate-950/64");
+    });
+
+    it("prefers the turn accent over teammate chrome on the teammate's turn", () => {
+      const waitingFor = targetSelectionWaitingFor([]);
+      useGameStore.setState({
+        gameState: { ...teamGameState(waitingFor), active_player: 1 },
+        waitingFor,
+      });
+
+      render(<OpponentSeatHeader playerId={1} />);
+
+      const root = screen.getByTestId("opponent-seat-header-1").className;
+      expect(root).toContain("border-rose-300/70");
+      expect(root).toContain("bg-rose-950/58");
+      expect(root).not.toContain("border-emerald-400/40");
+      expect(root).not.toContain("bg-emerald-950/25");
+    });
+
+    it("marks a targeted teammate with the ring and no teammate fill", () => {
+      const waitingFor = targetSelectionWaitingFor([1]);
+      useGameStore.setState({ gameState: teamGameState(waitingFor), waitingFor });
+
+      render(<OpponentSeatHeader playerId={1} />);
+
+      const root = screen.getByTestId("opponent-seat-header-1").className;
+      expect(root).toContain("ring-1");
+      expect(root).toContain("ring-cyan-300/55");
+      expect(root).not.toContain("border-emerald-400/40");
+      expect(root).not.toContain("bg-emerald-950/25");
     });
   });
 });

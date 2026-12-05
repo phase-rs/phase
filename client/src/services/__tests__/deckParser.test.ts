@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 import {
   parseDeckFile,
   exportDeckFile,
@@ -6,18 +6,193 @@ import {
   exportMtgaDeck,
   detectAndParseDeck,
   deriveImportedDeckName,
+  deckEntryKey,
+  deduplicateEntries,
+  type DeckEntry,
+  looksCommanderSingleton,
   repairParsedDeck,
+  removeOneCopy,
   assignOathbreakerSlots,
   expandParsedDeck,
   parsedDeckHasCards,
 } from '../deckParser';
 import { resolveCommander } from '../commanderResolution';
+import { inferCommander } from '../engineRuntime';
 
 vi.mock('../engineRuntime', () => ({
-  isCardCommanderEligible: vi.fn(),
+  inferCommander: vi.fn(),
 }));
 
 describe('deckParser', () => {
+  const minstrel = 'The Wandering Minstrel';
+  const fin403 = { name: minstrel, sourcePrinting: { setCode: 'fin', collectorNumber: '403' }, finishIntent: 'foil' as const };
+  const ardenn = { name: 'Ardenn, Intrepid Archaeologist', sourcePrinting: { setCode: 'cmr', collectorNumber: '549' }, finishIntent: 'etched' };
+
+  it.each([parseDeckFile, parseMtgaDeck])('keeps printed commander metadata through text ingress and both exports', (parse) => {
+    const main = '1 Lightning Bolt (M11) 149 *F*';
+    const first = `1 ${minstrel} (FIN) 403 *F*`;
+    const second = `1 ${ardenn.name} (CMR) 549 *E*`;
+    const side = '1 Island';
+    const texts = [
+      `[Commander]\n${first}\n${second}\n[Main]\n${main}\n[Sideboard]\n${side}`,
+      `[Main]\n${main}\n${first} [Commander]\n${second} [Commander]\n[Sideboard]\n${side}`,
+      `${main}\n\nSIDEBOARD:\n${side}\n\n${first}\n${second}`,
+    ];
+    for (const text of texts) {
+      const deck = parse(text);
+      expect(deck.commander).toEqual([fin403, ardenn]);
+      expect(deck.main).toHaveLength(1);
+      expect(deck.sideboard).toEqual([{ count: 1, name: 'Island' }]);
+      const forge = exportDeckFile(deck);
+      const mtga = exportMtgaDeck(deck);
+      for (const exported of [forge, mtga]) {
+        expect(exported.split('\n')).toEqual(expect.arrayContaining([first, second]));
+        expect(parse(exported)).toEqual(deck);
+      }
+      expect(forge).toContain('1 Lightning Bolt+|M11|[149]');
+      expect(mtga).toContain(main);
+    }
+  });
+
+  it('takes the competing main copy after sideboard promotion and keeps the promoted printing', () => {
+    const main = `49 Forest\n1 ${minstrel} (FIN) 249\n49 Island`;
+    const side = `1 ${minstrel} (FIN) 403 *F*`;
+    const explicit = parseMtgaDeck(`${main}\nSideboard\n${side}`);
+    for (const promoted of [parseMtgaDeck(`${main}\n\n${side}`), repairParsedDeck(explicit)]) {
+      expect(JSON.stringify(promoted.main)).toBe(JSON.stringify([
+        { count: 49, name: 'Forest' }, { count: 49, name: 'Island' },
+      ]));
+      expect(promoted.sideboard).toEqual([]);
+      expect(promoted.commander).toEqual([fin403]);
+    }
+    expect(explicit.commander).toBeUndefined();
+    expect(explicit.main).toHaveLength(3);
+    expect(explicit.sideboard).toHaveLength(1);
+    const noMatch = parseMtgaDeck(`49 Forest\n50 Island\n\n${side}`);
+    expect(JSON.stringify(noMatch.main)).toBe('[{"count":49,"name":"Forest"},{"count":50,"name":"Island"}]');
+    expect(noMatch.sideboard).toEqual([]);
+    expect(noMatch.commander).toEqual([fin403]);
+  });
+
+  it('keeps a bare declaration available for a later repair and skips zero-count rows', async () => {
+    const text = `Commander\n1 ${minstrel}\nDeck\n48 Forest\n0 ${minstrel}\n1 ${minstrel}\n1 ${minstrel} (FIN) 249\n1 ${minstrel} (FIN) 403 *F*\n47 Island`;
+    const main = [
+      { count: 48, name: 'Forest' },
+      { count: 1, name: minstrel, sourcePrinting: { setCode: 'fin', collectorNumber: '249' } },
+      { count: 1, ...fin403 },
+      { count: 47, name: 'Island' },
+    ];
+    const parsed = parseMtgaDeck(text);
+    expect(JSON.stringify(parsed.main)).toBe(JSON.stringify(main));
+    expect(parsed.commander).toEqual([minstrel]);
+    const repaired = await resolveCommander(parsed);
+    expect(JSON.stringify(repaired.main)).toBe(JSON.stringify([main[0], main[2], main[3]]));
+    expect(repaired.commander).toEqual([{ name: minstrel, sourcePrinting: main[1].sourcePrinting }]);
+    const zero = { ...main[1], count: 0 };
+    const netted = repairParsedDeck({ main: [zero, { count: 1, ...fin403 }], sideboard: [], commander: [minstrel] });
+    expect(netted.main).toEqual([zero]);
+    expect(netted.commander).toEqual([fin403]);
+  });
+
+  it('keeps a declared Chandra printing across both name-matched decrements', () => {
+    const name = 'Chandra, Torch of Defiance';
+    const chandra = { name, sourcePrinting: { setCode: 'kld', collectorNumber: '110' }, finishIntent: 'foil' as const };
+    const bolt = { name: 'Lightning Bolt', sourcePrinting: { setCode: 'm11', collectorNumber: '149' } };
+    const retained = { count: 58, name: 'Mountain' };
+    const deck = {
+      commander: [chandra], sideboard: [],
+      main: [retained, { count: 1, name }, { count: 1, ...chandra }, { count: 1, ...bolt }],
+    };
+    const confirmed = assignOathbreakerSlots(deck, name, bolt.name);
+    expect(JSON.stringify(confirmed.main)).toBe(JSON.stringify([retained]));
+    expect(confirmed.commander).toEqual([chandra]);
+    expect(confirmed.signature_spell).toEqual([bolt.name]);
+  });
+
+  it.each([
+    ['*F*', 'foil'], ['*fOiL*', 'foil'], ['[fOiL]', 'foil'], ['(Foil)', 'foil'],
+    ['f', 'foil'], ['*E*', 'etched'], ['*eTcHeD*', 'etched'], ['[Etched]', 'etched'], ['(eTcHeD)', 'etched'],
+  ])('captures the existing case-insensitive suffix %s without changing import recovery', (marker, finishIntent) => {
+    for (const parse of [parseDeckFile, parseMtgaDeck]) {
+      expect(parse(`1 Hazmat Suit (Used) ${marker}`).main).toEqual([
+        { name: 'Hazmat Suit (Used)', count: 1, finishIntent },
+      ]);
+      expect(parse(`2 Hazmat Suit (Used) (UST) 57 ${marker}`).main).toEqual([
+        { name: 'Hazmat Suit (Used)', count: 2, sourcePrinting: { setCode: 'ust', collectorNumber: '57' }, finishIntent },
+      ]);
+      expect(parse(`1 ${marker}`).main).toEqual([]);
+    }
+  });
+
+  it.each([parseDeckFile, parseMtgaDeck])('retains physical finish intent through both exporters', (parse) => {
+    const deck = parse([
+      '1 Foil',
+      '1 Foil *F*',
+      '1 Foil (PCY) 34 Foil',
+      '1 Hazmat Suit (Used) (UST) 57 *eTcHeD*',
+      '1 Hazmat Suit (Used)+|UST|[*F*]',
+      '1 Squall, SeeD Mercenary () 547 <surge foil>',
+      '1 Squall, SeeD Mercenary (FIN) 547 <surge foil>',
+      '1 Eternal Witness (CMM) 286 *F*',
+      '1 Eternal Witness (CMM) 286',
+    ].join('\n'));
+    expect(deck.main.map(({ name, finishIntent, sourcePrinting }) => [name, finishIntent, sourcePrinting?.collectorNumber])).toEqual([
+      ['Foil', undefined, undefined],
+      ['Foil', 'foil', undefined],
+      ['Foil', 'foil', '34'],
+      ['Hazmat Suit (Used)', 'etched', '57'],
+      ['Hazmat Suit (Used)', 'foil', '*F*'],
+      ['Squall, SeeD Mercenary', 'foil', undefined],
+      ['Squall, SeeD Mercenary', 'surge', '547'],
+      ['Eternal Witness', 'foil', '286'],
+      ['Eternal Witness', undefined, '286'],
+    ]);
+    expect(parse(exportDeckFile(deck))).toEqual(deck);
+    expect(parse(exportMtgaDeck(deck))).toEqual(deck);
+  });
+
+  it('groups physical siblings within the original printing order and removes one exact copy', () => {
+    const deck = parseMtgaDeck([
+      'Deck',
+      '2 Squall, SeeD Mercenary (FIN) 243',
+      '1 Squall, SeeD Mercenary (FIN) 547 <surge foil>',
+      '1 Squall, SeeD Mercenary (FIN) 243 *F*',
+      '3 Squall, SeeD Mercenary (FIN) 243',
+    ].join('\n'));
+    expect(deck.main.map((row) => [row.sourcePrinting?.collectorNumber, row.finishIntent, row.count])).toEqual([
+      ['243', undefined, 5], ['243', 'foil', 1], ['547', 'surge', 1],
+    ]);
+    expect(removeOneCopy(deck.main, deck.main[1])).toEqual([deck.main[0], deck.main[2]]);
+  });
+
+  it('normalizes malformed and source-less treatment requests without losing their rows', () => {
+    const marked: DeckEntry = {
+      name: 'Eternal Witness', count: 2, finishIntent: 'foil',
+      sourcePrinting: { setCode: 'cmm', collectorNumber: '286' },
+    };
+    const malformed = { ...marked, finishIntent: { foil: 7 } } as unknown as DeckEntry;
+    const sourceLess: DeckEntry = { name: 'Squall, SeeD Mercenary', count: 1, finishIntent: 'surge' };
+    expect(repairParsedDeck({ main: [malformed, marked], sideboard: [sourceLess] })).toMatchObject({
+      main: [{ name: marked.name, sourcePrinting: marked.sourcePrinting, count: 2 }, marked],
+      sideboard: [{ ...sourceLess, finishIntent: 'foil' }],
+    });
+    expect(repairParsedDeck({ main: [malformed, marked], sideboard: [] }).main[0]).not.toHaveProperty('finishIntent');
+  });
+
+  it('removes one copy by name from the first positive matching row', () => {
+    const zero = { count: 0, name: 'Forest', sourcePrinting: { setCode: 'one', collectorNumber: '276' } };
+    const positive = { count: 2, name: 'Forest', sourcePrinting: { setCode: 'dmu', collectorNumber: '277' } };
+
+    expect(removeOneCopy([zero, positive], 'forest')).toEqual([zero, { ...positive, count: 1 }]);
+  });
+
+  it('removes one copy by exact key from the first positive matching row', () => {
+    const zero = { count: 0, name: 'Forest', sourcePrinting: { setCode: 'one', collectorNumber: '276' } };
+    const positive = { ...zero, count: 1 };
+
+    expect(removeOneCopy([zero, positive], positive)).toEqual([zero]);
+  });
+
   it('moves the selected Oathbreaker and signature spell into their special slots', () => {
     const result = assignOathbreakerSlots(
       {
@@ -60,7 +235,7 @@ Deck
 14x Swamp (DMU) 279`;
     const result = detectAndParseDeck(content);
 
-    expect(result.commander).toEqual(['Lagomos, Hand of Hatred']);
+    expect(result.commander).toEqual([{ name: 'Lagomos, Hand of Hatred', sourcePrinting: { setCode: 'dmu', collectorNumber: '205' } }]);
     expect(result.main).toEqual([
       {
         count: 9,
@@ -311,19 +486,19 @@ Deck
   });
 
   it('promotes a trailing singleton sideboard card to commander for commander-shaped imports', () => {
-    const content = `1 Sol Ring
+    const content = `1 Sol Ring *F*
 90 Swamp
 8 Plains
 
-1 Dark Leo & Shredder`;
+1 Dark Leo & Shredder *E*`;
     const result = parseMtgaDeck(content);
     expect(result.main).toEqual([
-      { count: 1, name: 'Sol Ring' },
+      { count: 1, name: 'Sol Ring', finishIntent: 'foil' },
       { count: 90, name: 'Swamp' },
       { count: 8, name: 'Plains' },
     ]);
     expect(result.sideboard).toEqual([]);
-    expect(result.commander).toEqual(['Dark Leo & Shredder']);
+    expect(result.commander).toEqual([{ name: 'Dark Leo & Shredder', finishIntent: 'etched' }]);
   });
 
   it('leaves a single-slash split-card name as typed', () => {
@@ -478,6 +653,7 @@ Name=Bloodlines
         count: 1,
         name: 'Olivia Voldaren',
         sourcePrinting: { setCode: 'sld', collectorNumber: '1264' },
+        finishIntent: 'foil',
       },
       {
         count: 2,
@@ -492,7 +668,7 @@ Name=Bloodlines
         sourcePrinting: { setCode: 'lcc', collectorNumber: '186' },
       },
     ]);
-    expect(result.commander).toEqual(['Edgar Markov']);
+    expect(result.commander).toEqual([{ name: 'Edgar Markov', sourcePrinting: { setCode: 'inr', collectorNumber: '328' } }]);
     expect(deriveImportedDeckName(content, result)).toBe('Bloodlines');
   });
 
@@ -652,7 +828,7 @@ SIDEBOARD:
     const content = `1 Zimone, Infinite Analyst (SOC) 10 [Commander {top}]
 1 Sol Ring (SOC) 128`;
     const result = detectAndParseDeck(content);
-    expect(result.commander).toEqual(['Zimone, Infinite Analyst']);
+    expect(result.commander).toEqual([{ name: 'Zimone, Infinite Analyst', sourcePrinting: { setCode: 'soc', collectorNumber: '10' } }]);
     expect(result.main).toMatchObject([{ count: 1, name: 'Sol Ring' }]);
   });
 
@@ -679,7 +855,7 @@ SIDEBOARD:
 Deck
 1 Sol Ring (SOC) 128`;
     const result = detectAndParseDeck(content);
-    expect(result.commander).toEqual(['Zimone, Infinite Analyst']);
+    expect(result.commander).toEqual([{ name: 'Zimone, Infinite Analyst', sourcePrinting: { setCode: 'soc', collectorNumber: '10' } }]);
     expect(result.main).toMatchObject([{ count: 1, name: 'Sol Ring' }]);
   });
 
@@ -785,20 +961,87 @@ describe('sourcePrinting capture', () => {
     expect(result.main[0].sourcePrinting).toBeUndefined();
   });
 
-  it('preserves sourcePrinting through deduplicateEntries', () => {
-    const content = '2 Lightning Bolt (FDN) 123\n2 Lightning Bolt (FDN) 123';
-    const result = parseMtgaDeck(content);
-    expect(result.main).toHaveLength(1);
-    expect(result.main[0].count).toBe(4);
-    expect(result.main[0].sourcePrinting).toEqual({ setCode: 'fdn', collectorNumber: '123' });
+  it.each([
+    ['a missing set code', { collectorNumber: '276' }],
+    ['an empty set code', { setCode: '', collectorNumber: '276' }],
+    ['an empty collector number', { setCode: 'one', collectorNumber: '' }],
+    ['a blank collector number', { setCode: 'one', collectorNumber: ' ' }],
+  ])('keys a stored printing with %s like an entry without printing data', (_case, sourcePrinting) => {
+    const entry = { count: 1, name: 'Forest' };
+    const malformed = { ...entry, sourcePrinting } as DeckEntry;
+    expect(deckEntryKey(malformed)).toBe(deckEntryKey(entry));
+    expect(repairParsedDeck({ main: [entry, malformed], sideboard: [] }).main).toEqual([{ count: 2, name: 'Forest' }]);
   });
 
-  it('keeps first sourcePrinting when deduplicating entries from different sets', () => {
-    const content = '2 Lightning Bolt (FDN) 123\n1 Lightning Bolt (A25) 141';
-    const result = parseMtgaDeck(content);
-    expect(result.main).toHaveLength(1);
-    expect(result.main[0].count).toBe(3);
-    expect(result.main[0].sourcePrinting).toEqual({ setCode: 'fdn', collectorNumber: '123' });
+  it('merges matching printings case-insensitively by set and keeps collector numbers exact', () => {
+    const entry = { count: 2, name: 'Forest', sourcePrinting: { setCode: 'one', collectorNumber: '276a' } };
+    expect(deduplicateEntries([
+      entry,
+      { ...entry, sourcePrinting: { setCode: 'ONE', collectorNumber: '276a' } },
+      { ...entry, sourcePrinting: { setCode: 'one', collectorNumber: '276A' } },
+      { count: 3, name: 'Forest' },
+      { count: 5, name: 'Forest' },
+    ])).toEqual([
+      { ...entry, count: 4 },
+      { ...entry, sourcePrinting: { setCode: 'one', collectorNumber: '276A' } },
+      { count: 8, name: 'Forest' },
+    ]);
+  });
+
+  it.each([
+    ['MTGA', 'Deck\n4 Forest (ONE) 276\n3 Forest (DMU) 277\n5 Forest (NEO) 292'],
+    ['Forge', '[Main]\n4 Forest|ONE|[276]\n3 Forest|DMU|[277]\n5 Forest|NEO|[292]'],
+  ])('keeps three Forest printings in %s imports', (_format, text) => {
+    expect(detectAndParseDeck(text).main).toEqual([
+      { count: 4, name: 'Forest', sourcePrinting: { setCode: 'one', collectorNumber: '276' } },
+      { count: 3, name: 'Forest', sourcePrinting: { setCode: 'dmu', collectorNumber: '277' } },
+      { count: 5, name: 'Forest', sourcePrinting: { setCode: 'neo', collectorNumber: '292' } },
+    ]);
+  });
+
+  it('counts all printings of a non-basic together for singleton detection', () => {
+    const deck = detectAndParseDeck('1 Lightning Bolt (FDN) 123\n1 Lightning Bolt (A25) 141');
+    expect(deck.main).toHaveLength(2);
+    expect(looksCommanderSingleton(deck.main)).toBe(false);
+  });
+
+  it.each([
+    ['Forge', exportDeckFile, '276\nA'],
+  ] as const)('exports a plain %s line for an unrepresentable collector number', (_format, exporter, collectorNumber) => {
+    const entry = { count: 4, name: 'Forest' };
+    const exported = exporter({
+      main: [{ ...entry, sourcePrinting: { setCode: 'one', collectorNumber } }],
+      sideboard: [],
+    });
+    expect(exported.split('\n')).toContain('4 Forest');
+    expect(detectAndParseDeck(exported).main).toEqual([entry]);
+  });
+
+  it('keeps an admitted collector that contains a closing bracket in Forge export', () => {
+    const deck = parseMtgaDeck('Deck\n4 Forest (ONE) 276]');
+    const exported = exportDeckFile(deck);
+    expect(exported.split('\n')).toContain('4 Forest (ONE) 276]');
+    expect(parseDeckFile(exported)).toEqual(deck);
+  });
+
+  it.each(['276 A', 'F'])('uses delimited Forge syntax in MTGA export for collector %s', (collectorNumber) => {
+    const deck = parseDeckFile(`[Main]\n4 Forest|ONE|[${collectorNumber}]`);
+    const exported = exportMtgaDeck(deck);
+    expect(exported.split('\n')).toContain(`4 Forest|ONE|[${collectorNumber}]`);
+    expect(parseMtgaDeck(exported)).toEqual(deck);
+  });
+
+  it.each([
+    [exportMtgaDeck, '4 Forest (ONE) 276a', '1 Negate (NEO) A-12'],
+    [exportDeckFile, '4 Forest|ONE|[276a]', '1 Negate|NEO|[A-12]'],
+  ])('round-trips main and sideboard printings with %s', (exporter, mainLine, sideboardLine) => {
+    const parsed = detectAndParseDeck(
+      'Deck\n4 Forest (ONE) 276a\n3 Forest (DMU) 276\n5 Forest (NEO) 12★\n2 Forest\n\nSideboard\n1 Negate (NEO) A-12',
+    );
+    const exported = exporter(parsed);
+    expect(exported).toContain(mainLine);
+    expect(exported).toContain(sideboardLine);
+    expect(detectAndParseDeck(exported)).toEqual(parsed);
   });
 
   it.each([
@@ -813,13 +1056,13 @@ describe('sourcePrinting capture', () => {
   it('keeps a parenthesized word in the name when a finish or commander annotation trails the line', () => {
     const foil = detectAndParseDeck('1 Hazmat Suit (Used) (UST) 57 *F*');
     expect(foil.main).toEqual([
-      { count: 1, name: 'Hazmat Suit (Used)', sourcePrinting: { setCode: 'ust', collectorNumber: '57' } },
+      { count: 1, name: 'Hazmat Suit (Used)', sourcePrinting: { setCode: 'ust', collectorNumber: '57' }, finishIntent: 'foil' },
     ]);
 
     const commander = detectAndParseDeck(
       '1 Imaginary Friends (Plane) (PSSC) 5 [Commander {top}]\n1 Sol Ring (SOC) 128',
     );
-    expect(commander.commander).toEqual(['Imaginary Friends (Plane)']);
+    expect(commander.commander).toEqual([{ name: 'Imaginary Friends (Plane)', sourcePrinting: { setCode: 'pssc', collectorNumber: '5' } }]);
   });
 
   it('reads a parenthesized word with no set code after it as part of the name', () => {
@@ -867,11 +1110,12 @@ Commander
 });
 
 describe('resolveCommander waterfall', () => {
+  beforeEach(() => {
+    vi.mocked(inferCommander).mockReset().mockResolvedValue(null);
+  });
+
   it('promotes the first eligible card when the deck is 100 singletons', async () => {
-    const { isCardCommanderEligible } = await import('../engineRuntime');
-    vi.mocked(isCardCommanderEligible).mockImplementation((name) =>
-      Promise.resolve(name === 'Zimone, Infinite Analyst')
-    );
+    vi.mocked(inferCommander).mockResolvedValue('Zimone, Infinite Analyst');
 
     const main = [
       { count: 1, name: 'Sol Ring' },
@@ -886,14 +1130,26 @@ describe('resolveCommander waterfall', () => {
     expect(resolved.main[0].name).toBe('Sol Ring');
     expect(resolved.main).not.toContainEqual({ count: 1, name: 'Zimone, Infinite Analyst' });
     expect(resolved.main).toHaveLength(87 + 2);
-    expect(isCardCommanderEligible).toHaveBeenCalledWith('Sol Ring');
-    expect(isCardCommanderEligible).toHaveBeenCalledWith('Zimone, Infinite Analyst');
+    expect(vi.mocked(inferCommander).mock.calls).toEqual([[main]]);
   });
 
-  it('does not promote when the first card is not commander-eligible', async () => {
-    const { isCardCommanderEligible } = await import('../engineRuntime');
-    vi.mocked(isCardCommanderEligible).mockResolvedValue(false);
+  it('promotes the positive commander copy and preserves zero-count rows', async () => {
+    const name = 'Isamaru, Hound of Konda';
+    vi.mocked(inferCommander).mockResolvedValue(name);
+    const deck = detectAndParseDeck(`0 ${name} (CHK) 19\n1 ${name} (JMP) 116\n99 Plains\n0 Sol Ring`);
 
+    const resolved = await resolveCommander(deck);
+
+    expect(resolved.commander).toEqual([{ name, sourcePrinting: { setCode: 'jmp', collectorNumber: '116' } }]);
+    expect(resolved.main.reduce((sum, entry) => sum + entry.count, 0)).toBe(99);
+    expect(resolved.main).toEqual([
+      { count: 0, name, sourcePrinting: { setCode: 'chk', collectorNumber: '19' } },
+      { count: 99, name: 'Plains' },
+      { count: 0, name: 'Sol Ring' },
+    ]);
+  });
+
+  it('does not promote a deck when the engine returns null', async () => {
     const main = [
       { count: 1, name: 'Sol Ring' },
       ...Array.from({ length: 86 }, (_, i) => ({ count: 1, name: `Card ${i}` })),
@@ -906,25 +1162,26 @@ describe('resolveCommander waterfall', () => {
     expect(resolved.main).toEqual(main);
   });
 
-  it('skips lookup when the deck already has a commander', async () => {
-    const { isCardCommanderEligible } = await import('../engineRuntime');
-    vi.mocked(isCardCommanderEligible).mockReset();
+  it.each([
+    ['an existing commander', { commander: ['Zimone, Infinite Analyst'], sideboard: [] }],
+    ['a retained sideboard', { sideboard: [{ name: 'Opt', count: 2 }] }],
+  ] as const)('skips inference for %s and promotes once it is cleared', async (_label, zones) => {
+    const main = [{ name: 'Zimone, Infinite Analyst', count: 1 }, { name: 'Forest', count: 99 }];
+    const deck = { ...zones, main, sideboard: [...zones.sideboard], commander: 'commander' in zones ? [...zones.commander] : undefined };
+    vi.mocked(inferCommander).mockResolvedValue(main[0].name);
 
-    const resolved = await resolveCommander({
-      main: [{ count: 1, name: 'Sol Ring' }],
-      sideboard: [],
-      commander: ['Zimone, Infinite Analyst'],
+    expect(await resolveCommander(deck)).toEqual(repairParsedDeck(deck));
+    expect(inferCommander).not.toHaveBeenCalled();
+    expect(await resolveCommander({ main, sideboard: [] })).toMatchObject({
+      commander: [main[0].name], main: [main[1]],
     });
-
-    expect(resolved.commander).toEqual(['Zimone, Infinite Analyst']);
-    expect(isCardCommanderEligible).not.toHaveBeenCalled();
+    expect(vi.mocked(inferCommander).mock.calls).toEqual([[main]]);
   });
 
   it('end-to-end: handles an unmarked Archidekt-style 100-card paste with empty set codes', async () => {
-    const { isCardCommanderEligible } = await import('../engineRuntime');
-    vi.mocked(isCardCommanderEligible).mockResolvedValue(true);
+    vi.mocked(inferCommander).mockResolvedValue('Zimone, Infinite Analyst');
 
-    // 87 singletons + 7 Island + 6 Forest = 100 cards, no commander/sideboard headers.
+    // 87 singletons + 7 Snow-Covered Wastes + 6 Forest = 100 cards, no commander/sideboard headers.
     // Includes "Three Visits () 315" with an empty set code (Archidekt edge case).
     const singletons = Array.from({ length: 86 }, (_, i) =>
       i === 30 ? '1 Three Visits () 315' : `1 Generic Card ${i} (SOC) ${i + 1}`
@@ -932,8 +1189,9 @@ describe('resolveCommander waterfall', () => {
     const content = [
       '1 Zimone, Infinite Analyst (SOC) 10',
       ...singletons,
-      '7 Island (SOS) 274',
-      '6 Forest (SOS) 280',
+      '7 Snow-Covered Wastes (MH3) 229',
+      '4 Forest (SOS) 280',
+      '2 Forest (ONE) 276',
     ].join('\n');
 
     const parsed = detectAndParseDeck(content);
@@ -942,22 +1200,53 @@ describe('resolveCommander waterfall', () => {
     expect(parsed.main[0]).toMatchObject({ count: 1, name: 'Zimone, Infinite Analyst' });
 
     const resolved = await resolveCommander(parsed);
-    expect(resolved.commander).toEqual(['Zimone, Infinite Analyst']);
+    expect(vi.mocked(inferCommander).mock.calls).toEqual([[
+      [
+        { name: 'Zimone, Infinite Analyst', count: 1 },
+        ...Array.from({ length: 86 }, (_, i) => ({ name: i === 30 ? 'Three Visits' : `Generic Card ${i}`, count: 1 })),
+        { name: 'Snow-Covered Wastes', count: 7 },
+        { name: 'Forest', count: 4 },
+        { name: 'Forest', count: 2 },
+      ],
+    ]]);
+    expect(resolved.main).toEqual(parsed.main.slice(1));
+    expect(resolved.commander).toEqual([{ name: 'Zimone, Infinite Analyst', sourcePrinting: { setCode: 'soc', collectorNumber: '10' } }]);
     expect(resolved.main).not.toContainEqual({ count: 1, name: 'Zimone, Infinite Analyst' });
+    expect(resolved.main.filter(({ name }) => name === 'Forest')).toEqual([
+      { count: 4, name: 'Forest', sourcePrinting: { setCode: 'sos', collectorNumber: '280' } },
+      { count: 2, name: 'Forest', sourcePrinting: { setCode: 'one', collectorNumber: '276' } },
+    ]);
     expect(resolved.main.reduce((s, e) => s + e.count, 0)).toBe(99);
   });
 
-  it('skips lookup when the deck is not 100 cards', async () => {
-    const { isCardCommanderEligible } = await import('../engineRuntime');
-    vi.mocked(isCardCommanderEligible).mockReset();
+  it.each([
+    [99, 0, 'Isamaru, Hound of Konda'],
+    [97, 2, null],
+  ] as const)('sends parsed counts with %i Plains and %i Sol Ring', async (plains, ring, answer) => {
+    const name = 'Isamaru, Hound of Konda';
+    const deck = detectAndParseDeck(`1 ${name}\n${plains} Plains\n${ring} Sol Ring`);
+    const rows = [{ name, count: 1 }, { name: 'Plains', count: plains }, { name: 'Sol Ring', count: ring }];
+    vi.mocked(inferCommander).mockResolvedValue(answer);
+    const resolved = await resolveCommander(deck);
+    expect(vi.mocked(inferCommander).mock.calls).toEqual([[rows]]);
+    expect(resolved.commander).toEqual(answer === null ? undefined : [answer]);
+    expect(resolved.main).toEqual(answer === null ? rows : rows.slice(1));
+  });
 
-    const resolved = await resolveCommander({
-      main: [{ count: 60, name: 'Mountain' }],
-      sideboard: [],
-    });
+  it('keeps a wrong-size deck unmarked after either null or a query rejection', async () => {
+    const deck = { main: [{ count: 60, name: 'Mountain' }], sideboard: [] };
+    expect(await resolveCommander(deck)).toEqual(repairParsedDeck(deck));
+    expect(vi.mocked(inferCommander).mock.calls).toEqual([[deck.main]]);
 
-    expect(resolved.commander).toBeUndefined();
-    expect(isCardCommanderEligible).not.toHaveBeenCalled();
+    vi.mocked(inferCommander).mockRejectedValueOnce(new Error('engine unavailable'));
+    expect(await resolveCommander(deck)).toEqual(repairParsedDeck(deck));
+    expect(vi.mocked(inferCommander).mock.calls).toEqual([[deck.main], [deck.main]]);
+  });
+
+  it('bypasses inference for an empty main deck', async () => {
+    const deck = { main: [], sideboard: [] };
+    expect(await resolveCommander(deck)).toEqual(repairParsedDeck(deck));
+    expect(inferCommander).not.toHaveBeenCalled();
   });
 });
 
@@ -1006,5 +1295,95 @@ describe('parsedDeckHasCards', () => {
 
   it('returns true when main-deck cards were parsed', () => {
     expect(parsedDeckHasCards(detectAndParseDeck('4 Lightning Bolt'))).toBe(true);
+  });
+});
+
+describe('registered supplementary decks', () => {
+  const sheets = [
+    'Playable Delusionary Hydra', 'Notorious Sliver War', 'Demonic Tourist Laser',
+    'Night Brushwagg Ringmaster', 'Sassy Gremlin Blood', 'Giant Mana Cake',
+    'Weird Angel Flame', 'Slimy Burrito Illusion', 'Narrow-Minded Baloney Fireworks',
+    'Sticky Kavu Daredevil', 'Snazzy Aether Homunculus',
+  ];
+
+  it.each([
+    ['attraction_deck', 'Attractions', 'Clown Extruder', 'Foam Weapons Kiosk'],
+    ['contraption_deck', 'Contraption', 'Arms Depot', 'Bee-Bee Gun'],
+    ['sticker_sheets', 'Stickers', sheets[0], sheets[1]],
+  ] as const)('keeps %s active across a blank line in a named or printed decklist', (section, heading, first, second) => {
+    for (const printed of [false, true]) {
+      const label = printed ? heading : `  [${heading.toUpperCase()}]:  `;
+      const suffix = printed ? ' (UNF) 1' : '';
+      const deck = detectAndParseDeck(`${label}\n2 ${first}${suffix}\n\n1 ${second}${suffix}\nSideboard\n1 Forest`);
+      expect(deck[section]).toEqual([first, first, second]);
+      expect(deck.sideboard).toEqual([{ count: 1, name: 'Forest' }]);
+      expect(deck.main).toEqual([]);
+    }
+  });
+
+  it.each([
+    ['.dck', parseDeckFile, ''],
+    ['MTGA', parseMtgaDeck, ' (UNF) 1'],
+  ] as const)('bounds each %s supplementary section before expanding counted copies', (_format, parse, suffix) => {
+    for (const [section, heading, name] of [
+      ['planar_deck', 'Planar Deck', 'The Eon Fog'],
+      ['scheme_deck', 'Scheme Deck', 'My Genius Knows No Bounds'],
+      ['attraction_deck', 'Attraction Deck', 'Clown Extruder'],
+      ['contraption_deck', 'Contraption Deck', 'Arms Depot'],
+      ['sticker_sheets', 'Sticker Sheets', sheets[0]],
+    ] as const) {
+      const splitSection = `Deck\n1 Island\n${heading}\n199 ${name}${suffix}\nSideboard\n1 Forest\n${heading}`;
+      const deck = parse(`${splitSection}\n1 ${name}${suffix}`);
+      expect(deck[section]).toEqual(Array(200).fill(name));
+      expect(deck.main).toEqual([{ count: 1, name: 'Island' }]);
+      expect(deck.sideboard).toEqual([{ count: 1, name: 'Forest' }]);
+      expect(() => parse(`${splitSection}\n2 ${name}${suffix}`)).toThrow(RangeError);
+      expect(() => parse(`${heading}\n201 ${name}${suffix}`)).toThrow(RangeError);
+    }
+
+    const mixed = parse(`Attractions\n200 Clown Extruder${suffix}\nContraptions\n200 Arms Depot${suffix}`);
+    expect(mixed.attraction_deck).toEqual(Array(200).fill('Clown Extruder'));
+    expect(mixed.contraption_deck).toEqual(Array(200).fill('Arms Depot'));
+  });
+
+  it('round-trips a mixed deck and the entire sheet registration in both formats', () => {
+    const expected = {
+      main: [{ count: 1, name: 'Island' }], sideboard: [{ count: 1, name: 'Forest' }],
+      planar_deck: ['The Eon Fog'], scheme_deck: ['My Genius Knows No Bounds'],
+      attraction_deck: ['Clown Extruder', 'Clown Extruder'], contraption_deck: ['Arms Depot'],
+      sticker_sheets: [...sheets, sheets[0]],
+    };
+    for (const [exporter, parser, bracketed] of [
+      [exportDeckFile, parseDeckFile, true], [exportMtgaDeck, parseMtgaDeck, false],
+    ] as const) {
+      const output = exporter(expected);
+      const empty = exporter({ main: expected.main, sideboard: [] });
+      expect(empty).toContain('1 Island');
+      for (const heading of ['Attraction Deck', 'Contraption Deck', 'Sticker Sheets']) {
+        expect(output.split('\n')).toContain(bracketed ? `[${heading}]` : heading);
+        expect(empty).not.toContain(heading);
+      }
+      expect(parser(output)).toMatchObject(expected);
+      expect(detectAndParseDeck(output)).toMatchObject(expected);
+    }
+  });
+
+  it('preserves a sheet-only draft and defaults absent registrations to empty lists', () => {
+    const text = `Sticker Sheet:\n1 ${sheets[0]}`;
+    const deck = repairParsedDeck(detectAndParseDeck(text));
+    expect(parsedDeckHasCards(deck)).toBe(true);
+    expect(deriveImportedDeckName(text, deck)).toBe('Imported Deck');
+    expect(expandParsedDeck(deck)).toMatchObject({
+      attraction_deck: [], contraption_deck: [], sticker_sheets: [sheets[0]], main_deck: [], sideboard: [],
+    });
+    for (const content of ['', 'Attractions\nContraptions\nSticker Sheets']) {
+      expect(parsedDeckHasCards(detectAndParseDeck(content))).toBe(false);
+    }
+  });
+
+  it('retains the implicit MTGA sideboard after the main deck', () => {
+    const deck = detectAndParseDeck('Deck\n1 Island (M21) 265\n\n1 Forest (M21) 274');
+    expect(deck.main[0].name).toBe('Island');
+    expect(deck.sideboard[0].name).toBe('Forest');
   });
 });

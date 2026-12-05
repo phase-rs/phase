@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GameMenu } from "../GameMenu";
 import { ConcedeDialog } from "../../multiplayer/ConcedeDialog";
 import { ModalPanelShell } from "../../ui/ModalPanelShell";
+import { useUiStore } from "../../../stores/uiStore";
 
 vi.mock("../../../hooks/useCardDataMeta.ts", () => ({
   useCardDataMeta: () => null,
@@ -13,11 +14,12 @@ vi.mock("../../../hooks/useCardDataMeta.ts", () => ({
 
 function renderGameMenu(
   props: Partial<React.ComponentProps<typeof GameMenu>> = {},
+  route = "/game/test-game",
 ) {
   const onToggleMultiplayerBoardLayout = vi.fn();
 
-  render(
-    <MemoryRouter initialEntries={["/game/test-game"]}>
+  const view = render(
+    <MemoryRouter initialEntries={[route]}>
       <GameMenu
         gameId="test-game"
         isAiMode={false}
@@ -35,13 +37,14 @@ function renderGameMenu(
     </MemoryRouter>,
   );
 
-  return { onToggleMultiplayerBoardLayout };
+  return { ...view, onToggleMultiplayerBoardLayout };
 }
 
 describe("GameMenu", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    useUiStore.setState({ gameMenuOpen: false });
   });
 
   it("renders the split/legacy board layout toggle inside the menu", () => {
@@ -268,6 +271,48 @@ describe("GameMenu", () => {
     );
   });
 
+  it("toggles click mode directly from the menu", () => {
+    const onToggleDebugInteractionMode = vi.fn();
+    renderGameMenu({
+      showSandboxTools: true,
+      onSandboxToolsClick: vi.fn(),
+      onToggleDebugInteractionMode,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+    const toggle = screen.getByRole("button", { name: "Click Mode K" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(toggle);
+
+    expect(onToggleDebugInteractionMode).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows click mode as on in the menu", () => {
+    renderGameMenu({
+      showSandboxTools: true,
+      onSandboxToolsClick: vi.fn(),
+      debugInteractionMode: true,
+      onToggleDebugInteractionMode: vi.fn(),
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+
+    expect(screen.getByRole("button", { name: "Click Mode K" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("offers no click mode toggle without its handler", () => {
+    renderGameMenu({ showSandboxTools: true, onSandboxToolsClick: vi.fn() });
+
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+
+    // Reach guard: the Tools section rendered in this open menu.
+    expect(screen.getByRole("button", { name: "Open Sandbox Tools" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Click Mode K" })).not.toBeInTheDocument();
+  });
+
   // The takeback item's gate used to be `isOnlineMode && onRequestTakeback`,
   // which hid it for desktop solo-vs-AI (`native-ai` reaches GamePage as
   // `mode=ai`, so `isOnlineMode` is false) even though that game has a real
@@ -296,6 +341,69 @@ describe("GameMenu", () => {
     // rather than an unrendered menu.
     expect(screen.getByRole("button", { name: "Concede" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Request Takeback" })).toBeNull();
+  });
+
+  // The open flag lives in the UI store so the game-over review banner can
+  // step out of the dropdown's way.
+  it("keeps its open state in the UI store and clears it on unmount", () => {
+    const { unmount } = renderGameMenu();
+
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+    expect(useUiStore.getState().gameMenuOpen).toBe(true);
+    // Reach guard: the store flag is the menu's own state, not a side copy.
+    expect(screen.getByRole("button", { name: "Main Menu" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+    expect(useUiStore.getState().gameMenuOpen).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+    unmount();
+    expect(useUiStore.getState().gameMenuOpen).toBe(false);
+  });
+
+  it("offers Concede by default", () => {
+    renderGameMenu();
+
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+
+    expect(screen.getByRole("button", { name: "Concede" })).toBeInTheDocument();
+  });
+
+  // After the game ends the menu stays usable for the log and replay export,
+  // but the game has ended (CR 104.1), so there is no game left to concede
+  // (CR 104.3a).
+  it("hides Concede when the page says the game has ended", () => {
+    renderGameMenu({ gameOver: true });
+
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+
+    // Reach guard: the menu really did open, so the absence below is the gate.
+    expect(screen.getByRole("button", { name: "Main Menu" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Concede" })).toBeNull();
+  });
+
+  // A live draft exit records a loss (quick draft) or leaves the pod. Once the
+  // game has ended the results screen records the real result and gates its
+  // own exit on it, so the menu offers no draft exit.
+  it.each([
+    ["a quick draft", "/game/test-game?source=draft&draftId=run-1"],
+    ["a draft pod match", "/game/test-game?mode=draft-match"],
+  ])("offers no draft exit once %s game has ended", (_kind, route) => {
+    renderGameMenu({ gameOver: true }, route);
+
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+
+    // Reach guard: the menu really did open.
+    expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Back to Draft" })).toBeNull();
+  });
+
+  it("offers the draft exit while a draft game is live", () => {
+    renderGameMenu({}, "/game/test-game?source=draft&draftId=run-1");
+
+    fireEvent.click(screen.getByRole("button", { name: "Game menu" }));
+
+    expect(screen.getByRole("button", { name: "Back to Draft" })).toBeInTheDocument();
   });
 
   // F4. "Request Takeback" is a proposal addressed to other humans. Solo vs.

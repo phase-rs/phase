@@ -316,6 +316,37 @@ describe("normalizeEvents", () => {
     expect(steps[0].effects.map(({ event }) => event)).toEqual(events);
   });
 
+  // A faced dilemma is one public action with two engine events: the
+  // choice-time `PlayerPerformedAction { FaceDilemma }` matcher and the
+  // placement-time `FaceDilemmaPlaced` narration. Neither is a board visual, so
+  // neither may queue a 200 ms step; the visible events beside them keep theirs.
+  it("a faced dilemma queues no step while its visible neighbors keep theirs", () => {
+    const choiceMatcher: GameEvent = {
+      type: "PlayerPerformedAction",
+      data: { player_id: 0, action: "FaceDilemma" },
+    };
+    const placementNarration: GameEvent = {
+      type: "FaceDilemmaPlaced",
+      data: { player_id: 0 },
+    };
+    const spellCast: GameEvent = {
+      type: "SpellCast",
+      data: { card_id: 1, controller: 0, object_id: 1 },
+    };
+    const shuffledLibrary: GameEvent = {
+      type: "PlayerPerformedAction",
+      data: { player_id: 0, action: "ShuffledLibrary" },
+    };
+
+    expect(normalizeEvents([choiceMatcher, placementNarration])).toEqual([]);
+
+    const steps = normalizeEvents([spellCast, choiceMatcher, placementNarration, shuffledLibrary]);
+    expect(steps.map((step) => step.effects.map(({ event }) => event))).toEqual([
+      [spellCast],
+      [shuffledLibrary],
+    ]);
+  });
+
   it("ZoneChanged groups with preceding cause (SpellCast)", () => {
     const events: GameEvent[] = [
       { type: "SpellCast", data: { card_id: 1, controller: 0, object_id: 1 } },
@@ -555,6 +586,22 @@ describe("normalizeEvents", () => {
         data: { player_id: 0, amount: -sources.length, new_total: 20 - sources.length },
       },
       displayOnly: true,
+    });
+  });
+
+  it.each([false, true])("retains chronological life provenance when using fallback grouping: %s", (fallback) => {
+    const sources = Array.from({ length: GROUPED_COMBAT_DAMAGE_THRESHOLD }, (_, index) => index + 1);
+    const events: GameEvent[] = sources.flatMap((sourceId, index) => [
+      combatPlayerDamage(sourceId), lifeChanged(0, -1, 19 - index),
+    ]);
+    events.push(fallback
+      ? { type: "CombatDamageDealtToPlayer", data: { player_id: 0, total_damage: sources.length } }
+      : combatAggregate(sources));
+    const steps = normalizeEvents(events);
+    expect(steps).toHaveLength(1);
+    expect(steps[0].effects[1]).toMatchObject({
+      event: { type: "LifeChanged", data: { new_total: 20 - sources.length } },
+      sourceEventOrder: sources.length * 2 - 1,
     });
   });
 
@@ -928,5 +975,41 @@ describe("normalizeEvents", () => {
 
     expect(steps).toHaveLength(1);
     expect(steps[0].duration).toBe(GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS);
+  });
+});
+
+describe("settled P/T publication", () => {
+  // Giant Growth: "Target creature gets +3/+3 until end of turn."
+  // Shield Wall: "Creatures you control get +0/+2 until end of turn."
+  // Infest: "All creatures get -2/-2 until end of turn."
+  const glow = (id: number, kind: unknown = "BoundaryPresentation", incarnation: unknown = 0): GameEvent =>
+    JSON.parse(JSON.stringify({ type: "PowerToughnessChanged", data: {
+      object_id: id, kind, incarnation, power: 5, toughness: 5, power_delta: 3, toughness_delta: 3,
+    } })) as GameEvent;
+
+  it("groups only consecutive stamped boundary readings, never adopting a departure", () => {
+    const steps = normalizeEvents([
+      glow(1), glow(2), glow(3),
+      { type: "ZoneChanged", data: { object_id: 4, from: "Battlefield", to: "Graveyard" } },
+      glow(5), glow(6),
+    ]);
+    expect(steps.map(step => step.effects.map(effect => effect.event.type))).toEqual([
+      ["PowerToughnessChanged", "PowerToughnessChanged", "PowerToughnessChanged"],
+      ["ZoneChanged"], ["PowerToughnessChanged", "PowerToughnessChanged"],
+    ]);
+    expect(steps[0].duration).toBe(150);
+  });
+
+  it("keeps legacy/layer/missing/unsafe stamps nonvisual beside a valid zero epoch", () => {
+    const legacy = JSON.parse(JSON.stringify(glow(1))) as GameEvent;
+    if (legacy.type !== "PowerToughnessChanged") throw new Error("P/T fixture");
+    Reflect.deleteProperty(legacy.data, "kind"); Reflect.deleteProperty(legacy.data, "incarnation");
+    const missing = JSON.parse(JSON.stringify(glow(2))) as GameEvent;
+    if (missing.type !== "PowerToughnessChanged") throw new Error("P/T fixture");
+    Reflect.deleteProperty(missing.data, "incarnation");
+    const steps = normalizeEvents([legacy, missing, glow(3, "LayerReevaluation"), glow(4, "BoundaryPresentation", -1),
+      glow(5, "BoundaryPresentation", Number.MAX_SAFE_INTEGER + 1), glow(6)]);
+    expect(steps.flatMap(step => step.effects.map(effect => effect.event))).toEqual([glow(6)]);
+    expect(steps[0].duration).toBe(150);
   });
 });

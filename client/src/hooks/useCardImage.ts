@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { CardPrinting, PrintedRef } from "../adapter/types.ts";
 import { matchSourcePrinting } from "../services/artSelection.ts";
+import { automaticArtCatalogVersion } from "../services/cardImageLookup.ts";
 import { createOwnerArtCatalogReader, deriveImageUrl, imageUrlSize } from "../services/scryfall.ts";
 import type { ImageSize, OwnerArtCatalogReader, OwnerArtAuthority } from "../services/scryfall.ts";
 import { cardCandidateGroups } from "../services/visualPacks/candidateKeys.ts";
@@ -10,20 +11,42 @@ import type { VisualCandidateGroup } from "../services/visualPacks/repository.ts
 import type { CardImageSource, ImageRungs } from "../services/visualPacks/types.ts";
 import { getEffectiveOffline, useEffectiveOffline } from "../stores/connectivityStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
+import type { SourcePrinting } from "./useLegacyCardImage.ts";
 import { nextImageSourceIndex } from "./imageSourceLadder.ts";
-import { BoundedCache, useCardImage as useLegacyCardImage } from "./useLegacyCardImage.ts";
+import {
+  BoundedCache,
+  holdFailedCardArt,
+  useCardArtReload,
+  useCardImage as useLegacyCardImage,
+} from "./useLegacyCardImage.ts";
 
 export { BoundedCache, useCardBackImage, useLocaleArt } from "./useLegacyCardImage.ts";
 export type { SourcePrinting, UseCardBackImageResult } from "./useLegacyCardImage.ts";
 
 type LegacyOptions = NonNullable<Parameters<typeof useLegacyCardImage>[1]>;
 type ImageResult = ReturnType<typeof useLegacyCardImage>;
+/** What `useCardImage` returns: the registry's oracle id stays internal. */
+type CardImageResult = Omit<ImageResult, "failedArtOracleId"> & {
+  ownerFace?: OwnerImageFace;
+};
+
+/** Provenance from the winning exact-image ladder, separate from its printing’s finish. */
+export interface OwnerImageFace {
+  generation: string;
+  oracleId: string;
+  printingId: string;
+  faceIndex: number;
+  source: Exclude<CardImageSource, { kind: "fallback" }>;
+  printing: CardPrinting;
+}
 
 type UseCardImageOptions = LegacyOptions & {
   ownerPrinting?: CardPrinting | null;
   /** Object-owned Oracle and face; never changes the legacy lookup request. */
   ownerPrintedRef?: PrintedRef | null;
   showOwnerPrintings?: boolean;
+  /** Printing of an opened copy on a Draft or Sealed surface. */
+  openedPrinting?: CardPrinting;
 };
 
 interface OwnerInput {
@@ -34,6 +57,7 @@ interface OwnerInput {
   faceIndex: number;
   setCode: string;
   collectorNumber: string;
+  finishedPrinting?: SourcePrinting;
   size: ImageSize;
   language: string;
   offline: boolean;
@@ -41,6 +65,11 @@ interface OwnerInput {
 
 interface OwnerPresentation {
   key: string;
+  oracleId: string;
+  printingId: string;
+  faceIndex: number;
+  faceVerified: boolean;
+  hasRemoteFace: boolean;
   sources: CardImageSource[];
   index: number;
   failed: Set<string>;
@@ -49,6 +78,12 @@ interface OwnerPresentation {
   isRotated: boolean;
   isFlip: boolean;
 }
+
+type OwnerOverlay = {
+  image: ImageResult;
+  failedSources: ReadonlySet<string>;
+  face?: Omit<OwnerImageFace, "printing">;
+};
 
 // These instances never alias the normal hook's caches or repository.
 const ownerPresentations = new BoundedCache<string, OwnerPresentation>(256);
@@ -72,12 +107,17 @@ function ownerExactGroups(id: string, faceIndex: number, language: string, size:
 }
 
 function admittedPrinting(authority: OwnerArtAuthority, input: OwnerInput) {
-  return authority.oracleId && authority.printings
-    ? matchSourcePrinting(authority.printings, input)
-    : null;
+  if (!authority.oracleId) return null;
+  return matchSourcePrinting(authority.printings ?? [], input)
+    ?? (authority.singleton ? matchSourcePrinting([authority.singleton], input) : null);
 }
 
-function presentationResult(presentation: OwnerPresentation, advanceFailedSource: (src: string) => void): ImageResult {
+function presentationResult(
+  presentation: OwnerPresentation,
+  advanceFailedSource: (src: string) => void,
+  reload: (() => void) | undefined,
+  failedArtOracleId: string | undefined,
+): ImageResult {
   const source = presentation.sources[presentation.index] ?? null;
   return {
     src: source?.src ?? null,
@@ -87,13 +127,15 @@ function presentationResult(presentation: OwnerPresentation, advanceFailedSource
     isRotated: presentation.isRotated,
     isFlip: presentation.isFlip,
     advanceFailedSource,
+    reload,
+    failedArtOracleId,
   };
 }
 
 /**
  * Revalidate generation/admission immediately before each overlay-initiated repository API call. A repository call initiated while admitted may finish its internal initialization, subscription, resolution and revision retry after admission is lost; those operations are not cancellable through the existing API. The overlay must start no further calls and must discard stale results before presentation, caching or publication.
  */
-function useOwnerCardImageOverlay(input: OwnerInput | null): ImageResult | null {
+function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void) | undefined): OwnerOverlay | null {
   const readerRef = useRef<OwnerArtCatalogReader | null>(null);
   const latest = useRef(input);
   latest.current = input;
@@ -130,7 +172,8 @@ function useOwnerCardImageOverlay(input: OwnerInput | null): ImageResult | null 
       if (disposed || !activeInput || activeInput.key !== inputKey) return;
       const authority = reader.read(activeInput);
       const printing = admittedPrinting(authority, activeInput);
-      if (!printing) {
+      const oracleId = authority.oracleId;
+      if (!printing || !oracleId) {
         if (sessionKey) reader.release();
         generation += 1;
         sessionKey = "";
@@ -163,10 +206,18 @@ function useOwnerCardImageOverlay(input: OwnerInput | null): ImageResult | null 
       if (!current()) return;
       unlistenRepository = repository.subscribe(reconcile);
       const cached = ownerPresentations.get(key);
+      // The catalog can arrive before the name-to-face index. In that window
+      // read() falls back to the renderer's index, which can be the front when
+      // the projected reference is the back. Keep showing the owner's image
+      // ladder while withholding proof until the named face resolves.
+      const faceVerified = !activeInput.faceName || printing.faces.length <= 1
+        || reader.read({ ...activeInput, faceIndex: -1 }).faceIndex === authority.faceIndex;
       let state: OwnerPresentation = cached ? {
         ...cached, failed: new Set(cached.failed),
       } : {
-        key, sources: [], index: 0, failed: new Set(), remoteDone: activeInput.offline, settled: false,
+        key, oracleId, printingId: printing.id, faceIndex: authority.faceIndex,
+        faceVerified, hasRemoteFace: printing.faces[authority.faceIndex] !== undefined,
+        sources: [], index: 0, failed: new Set(), remoteDone: activeInput.offline, settled: false,
         isRotated: authority.isRotated, isFlip: authority.isFlip,
       };
       let remoteStarted = false;
@@ -248,32 +299,66 @@ function useOwnerCardImageOverlay(input: OwnerInput | null): ImageResult | null 
   }, [inputKey]);
 
   const selected = presentation?.key === currentKey ? presentation : warm;
-  return selected ? presentationResult(selected, (src) => advanceRef.current(selected.key, src)) : null;
+  if (!selected || !input) return null;
+  // An admitted printing's image URL is built from catalog data already in
+  // memory, so a ladder that ends with no art and no failed source has no image
+  // to load: terminal, and a reload could only land there again. Only a failed
+  // source makes owner art failed art, online or offline.
+  const recordedFailure = selected.failed.size > 0;
+  const showsFailedArt = recordedFailure && selected.remoteDone && !selected.sources[selected.index]?.src;
+  const source = selected.sources[selected.index];
+  const exactFace = selected.faceVerified && (source?.kind === "installed"
+    || (source?.kind === "remote" && selected.hasRemoteFace));
+  return {
+    face: exactFace ? {
+      generation: selected.key, oracleId: selected.oracleId,
+      printingId: selected.printingId, faceIndex: selected.faceIndex, source,
+    } : undefined,
+    image: presentationResult(
+      selected,
+      (src) => advanceRef.current(selected.key, src),
+      recordedFailure ? reload : undefined,
+      showsFailedArt ? input.oracleId : undefined,
+    ),
+    failedSources: selected.failed,
+  };
 }
 
 /**
  * Normal rendering runs unchanged, including while owner art is pending or displayed.
- * An admitted exact owner printing replaces it when ready. Missing admitted art is
- * terminal null/nonloading, never a substitution from another printing. Toggle off
- * immediately reveals the still-live normal result; pending/rejected owners do not
- * blank it or add a loading flag. Owner admission requires identity delivered with
- * its carrier (`ownerPrintedRef`, or the caller's `oracleId`); never a name lookup.
+ * A usable exact image takes precedence. Automatic art and opened printings
+ * can show the normal result while exact art is pending or exhausted. Other
+ * admitted owner art retains its exact overlay
+ * through exhaustion. Admission uses the carrier's identity
+ * (`ownerPrintedRef`, or the caller's `oracleId`).
  */
-export function useCardImage(cardName: string, options?: UseCardImageOptions): ImageResult {
+export function useCardImage(cardName: string, options?: UseCardImageOptions): CardImageResult {
   let legacyOptions: Parameters<typeof useLegacyCardImage>[1] = options;
-  if (options && ("ownerPrinting" in options || "ownerPrintedRef" in options || "showOwnerPrintings" in options)) {
-    const { ownerPrinting: _owner, ownerPrintedRef: _ref, showOwnerPrintings: _show, ...ordinary } = options;
+  if (options && ("ownerPrinting" in options || "ownerPrintedRef" in options
+    || "showOwnerPrintings" in options || "openedPrinting" in options)) {
+    const {
+      ownerPrinting: _owner, ownerPrintedRef: _ref, showOwnerPrintings: _show,
+      openedPrinting: _opened, ...ordinary
+    } = options;
     legacyOptions = ordinary;
   }
   const normal = useLegacyCardImage(cardName, legacyOptions);
-  const owner = options?.ownerPrinting;
+  const opened = options?.openedPrinting;
+  const owner = opened ?? options?.ownerPrinting;
+  const catalogVersion = automaticArtCatalogVersion(owner);
+  const useOrdinaryFallback = catalogVersion !== null || opened !== undefined;
+  const lookupSingleton = opened !== undefined || owner?.finish !== undefined;
   const eligible = typeof owner?.set_code === "string" && owner.set_code.length > 0
     && typeof owner.collector_number === "string" && owner.collector_number.length > 0;
   const enabled = usePreferencesStore((state) =>
-    eligible ? options?.showOwnerPrintings ?? state.showOwnerPrintings : false);
+    eligible && (opened !== undefined || (options?.showOwnerPrintings ?? state.showOwnerPrintings)));
   const offline = useEffectiveOffline();
   const language = usePreferencesStore((state) => eligible && enabled ? state.language : "en");
   const oracleId = options?.ownerPrintedRef?.oracle_id ?? options?.oracleId;
+  // The owner art's cache keeps its own failed sources, so its key carries the
+  // card's reload count: a reload of this card, from any surface, starts a fresh
+  // owner session instead of replaying the cached failure.
+  const ownerArt = useCardArtReload(eligible && enabled ? oracleId ?? "" : "");
   let input: OwnerInput | null = null;
   if (eligible && enabled && oracleId) {
     const setCode = owner.set_code.toLowerCase();
@@ -282,11 +367,53 @@ export function useCardImage(cardName: string, options?: UseCardImageOptions): I
     const faceIndex = options?.faceIndex ?? 0;
     const size = options?.size ?? "normal";
     input = {
-      key: JSON.stringify([cardName, oracleId, faceName, faceIndex, setCode, collectorNumber, size, language, offline]),
+      key: JSON.stringify([
+        cardName,
+        oracleId,
+        faceName,
+        faceIndex,
+        setCode,
+        collectorNumber,
+        catalogVersion,
+        lookupSingleton,
+        size,
+        language,
+        offline,
+        ownerArt.count,
+      ]),
       cardName, oracleId, faceName,
       faceIndex, setCode, collectorNumber, size, language, offline,
+      finishedPrinting: lookupSingleton ? { setCode, collectorNumber } : undefined,
     };
   }
-  const overlay = useOwnerCardImageOverlay(input);
-  return overlay ?? normal;
+  const overlay = useOwnerCardImageOverlay(input, ownerArt.reload);
+  const failedOrdinarySrc = useOrdinaryFallback && overlay
+    && !overlay.image.src && !overlay.image.isLoading
+    && normal.src && overlay.failedSources.has(normal.src)
+    ? normal.src
+    : null;
+  const advanceOrdinarySource = normal.advanceFailedSource;
+  useEffect(() => {
+    // A shared URL can stay on the same <img> across the handoff. The ordinary
+    // ladder records the failure even when the browser emits no further error.
+    if (failedOrdinarySrc) advanceOrdinarySource?.(failedOrdinarySrc);
+  }, [failedOrdinarySrc, advanceOrdinarySource]);
+
+  // Whether some surface of the card failed is the card's, read under the owner
+  // art's own oracle id, and another surface's failure is worth a reload too.
+  const result = overlay && (!useOrdinaryFallback || overlay.image.src)
+    ? {
+        ...overlay.image,
+        cardArtFailed: ownerArt.failed,
+        reload: overlay.image.reload ?? (ownerArt.failed ? ownerArt.reload : undefined),
+      }
+    : normal;
+  // A surface counts toward `cardArtFailed` by what it shows: owner art that
+  // arrives over a failed default printing releases that failure. The oracle id
+  // only coordinates that count, so it stays out of the returned result.
+  const { failedArtOracleId, ...shown } = result;
+  useEffect(() => (failedArtOracleId ? holdFailedCardArt(failedArtOracleId) : undefined), [failedArtOracleId]);
+  return overlay?.face && result !== normal && owner
+    ? { ...shown, ownerFace: { ...overlay.face, printing: owner } }
+    : shown;
 }

@@ -108,6 +108,7 @@ fn unearth_ability(mana_cost: ManaCost) -> AbilityDefinition {
 /// the owner of a card in their own graveyard), so `enters_under` stays `None`.
 fn return_to_battlefield_effect() -> Effect {
     Effect::ChangeZone {
+        actor: crate::types::ability::LibraryInstructionActor::Controller,
         library_shuffle: Default::default(),
         origin: Some(Zone::Graveyard),
         destination: Zone::Battlefield,
@@ -154,15 +155,12 @@ fn grant_haste_step() -> AbilityDefinition {
 fn delayed_exile_step() -> AbilityDefinition {
     AbilityDefinition::new(
         AbilityKind::Spell,
-        Effect::CreateDelayedTrigger {
+        Effect::create_delayed_trigger(
             // CR 513: "the beginning of the next end step."
-            condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
-            effect: Box::new(AbilityDefinition::new(
-                AbilityKind::Spell,
-                exile_self_from_battlefield_effect(),
-            )),
-            uses_tracked_set: false,
-        },
+            DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+            AbilityDefinition::new(AbilityKind::Spell, exile_self_from_battlefield_effect()),
+            None,
+        ),
     )
     .description("Exile it at the beginning of the next end step.".to_string())
 }
@@ -203,6 +201,7 @@ fn leaves_battlefield_exile_step() -> AbilityDefinition {
 /// replacement's redirect. Targets `SelfRef` (the returned permanent).
 fn exile_self_from_battlefield_effect() -> Effect {
     Effect::ChangeZone {
+        actor: crate::types::ability::LibraryInstructionActor::Controller,
         library_shuffle: Default::default(),
         origin: Some(Zone::Battlefield),
         destination: Zone::Exile,

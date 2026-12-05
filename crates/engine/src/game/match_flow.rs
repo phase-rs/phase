@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
 use crate::game::deck_loading::{
-    hydrate_loaded_game_from_card_db, load_next_game_decks, rebind_retained_printings, DeckEntry,
+    add_deck_copies, hydrate_loaded_game_from_card_db, load_next_game_decks, DeckEntry,
     DeckPayload, PlayerDeckPayload,
 };
 use crate::types::events::GameEvent;
-use crate::types::format::SideboardPolicy;
+use crate::types::format::{CompanionSlot, SideboardPolicy};
 use crate::types::game_state::{GameState, PlayerDeckPool, WaitingFor};
 use crate::types::match_config::{
     DeckCardCount, MatchForfeitCause, MatchForfeitResult, MatchPhase, MatchType,
@@ -58,17 +58,29 @@ fn entries_to_count_map(entries: &[DeckEntry]) -> HashMap<String, u32> {
     map
 }
 
-/// Restores the single companion promoted from a normal-format sideboard to
-/// the editable current partition before a BetweenGames sideboard submission.
-/// Registered sideboards remain immutable: legal post-board swaps are kept in
-/// `current_main`/`current_sideboard` and only the revealed companion copy is
-/// returned (CR 400.11a).
+/// Projects every companion copy held outside the editable partitions back into
+/// `current_sideboard` before a BetweenGames sideboard submission, so the
+/// published `current_main` + `current_sideboard` is exactly the registered pool
+/// that `handle_submit_sideboard` checks against. Registered sideboards remain
+/// immutable: legal post-board swaps are kept in `current_main`/`current_sideboard`.
+///
+/// The commander family is untouched: its dedicated companion is an external
+/// slot that never joins a sideboard (CR 903.5e).
 fn restore_revealed_sideboard_companions(state: &mut GameState) {
-    if state.format_config.uses_commander {
-        return;
+    match state.format_config.companion_slot() {
+        CompanionSlot::CommanderFamily => return,
+        CompanionSlot::SideboardOnly | CompanionSlot::LimitedPool => {}
     }
 
+    // CR 100.4b: a Limited designation that was never revealed is a sideboard
+    // card. The reveal window normally released it already; a game conceded
+    // during the window did not get that far.
+    crate::game::companion::close_companion_reveals(state);
+
     for pool in &mut state.deck_pools {
+        // CR 400.11a + CR 100.4b: the revealed companion was one card from
+        // outside the game, either a sideboard card or a Limited designation,
+        // and both are sideboard cards between games.
         let Some(companion) = state
             .players
             .iter()
@@ -77,20 +89,11 @@ fn restore_revealed_sideboard_companions(state: &mut GameState) {
         else {
             continue;
         };
-        let name = &companion.card.card.name;
-        if !pool
-            .registered_sideboard
-            .iter()
-            .any(|entry| entry.card.name == *name)
-        {
-            continue;
-        }
-        let sideboard = std::sync::Arc::make_mut(&mut pool.current_sideboard);
-        if let Some(entry) = sideboard.iter_mut().find(|entry| entry.card.name == *name) {
-            entry.count += 1;
-        } else {
-            sideboard.push(companion.card.clone());
-        }
+        add_deck_copies(
+            std::sync::Arc::make_mut(&mut pool.current_sideboard),
+            &companion.card,
+            1,
+        );
     }
 }
 
@@ -130,6 +133,40 @@ fn build_card_face_map(pool: &PlayerDeckPool) -> HashMap<String, crate::types::c
     faces
 }
 
+fn companion_for_rebuild(pool: &PlayerDeckPool, companion_slot: CompanionSlot) -> Vec<DeckEntry> {
+    if companion_slot != CompanionSlot::LimitedPool {
+        return (*pool.registered_companion).clone();
+    }
+    // CR 100.4b + CR 702.139a/b: In Limited, the dedicated companion represents a physical
+    // card set aside from the pool outside the main deck. Count all copies of the designated
+    // companion across the registered pool (main + sideboard + companion) and subtract those
+    // committed to the current main deck. If no copy remains outside the main deck, suppress
+    // the outside-game companion designation.
+    let mut rebuilt = Vec::new();
+    for comp in pool.registered_companion.iter() {
+        let total_registered: u32 = pool
+            .registered_main
+            .iter()
+            .chain(pool.registered_sideboard.iter())
+            .chain(pool.registered_companion.iter())
+            .filter(|e| e.card.name == comp.card.name)
+            .map(|e| e.count)
+            .sum();
+        let in_current_main: u32 = pool
+            .current_main
+            .iter()
+            .filter(|e| e.card.name == comp.card.name)
+            .map(|e| e.count)
+            .sum();
+        if total_registered > in_current_main {
+            let mut entry = comp.clone();
+            entry.count = 1;
+            rebuilt.push(entry);
+        }
+    }
+    rebuilt
+}
+
 fn deck_payload_from_current_pools(state: &GameState) -> Result<DeckPayload, String> {
     let p0 = state
         .deck_pools
@@ -142,88 +179,48 @@ fn deck_payload_from_current_pools(state: &GameState) -> Result<DeckPayload, Str
         .find(|p| p.player == PlayerId(1))
         .ok_or_else(|| "Missing player 1 deck pool".to_string())?;
 
-    // `PlayerDeckPayload`'s deck fields are plain `Vec<DeckEntry>` — deref
-    // the Arc then deep-clone so the payload owns its own vec.
-    // Propagate `bracket_tier` so the pool rebuilt by `load_next_game_decks`
-    // in the next game carries the same declared tier as the current game.
-    //
-    // Seats >= 2 are AI players (e.g., cEDH 4-player Bo3). Collect their pools
-    // so `bracket_tier = Cedh` is not silently dropped between games.
-    //
-    // CR 100.4 + CR 203.1 + CR 206.1: each seat's retained printing rows are rebound to
-    // the lists it plays next (`rebind_retained_printings`); the record itself is carried
-    // by `load_next_game_decks`.
-    let ai_decks = state
+    let seat_payload = |pool: &PlayerDeckPool| PlayerDeckPayload {
+        main_deck: (*pool.current_main).clone(),
+        sideboard: (*pool.current_sideboard).clone(),
+        commander: (*pool.current_commander).clone(),
+        companion: companion_for_rebuild(pool, state.format_config.companion_slot()),
+        attraction_deck: (*pool.registered_attraction_deck).clone(),
+        contraption_deck: (*pool.registered_contraption_deck).clone(),
+        planar_deck: if pool.player == PlayerId(0) {
+            (*pool.registered_planar_deck).clone()
+        } else {
+            Vec::new()
+        },
+        scheme_deck: (*pool.registered_scheme_deck).clone(),
+        sticker_sheets: pool
+            .registered_sticker_sheets
+            .as_deref()
+            .or_else(|| {
+                state
+                    .players
+                    .iter()
+                    .find(|player| player.id == pool.player)
+                    .map(|player| &player.sticker_sheets)
+            })
+            .cloned()
+            .unwrap_or_default(),
+        signature_spell: (*pool.current_signature_spell).clone(),
+        bracket_tier: pool.bracket_tier,
+        estimated_bracket_tier: pool.estimated_bracket_tier,
+        ..Default::default()
+    };
+    // Payload index n represents PlayerId(n + 2).
+    let mut ai_pools: Vec<_> = state
         .deck_pools
         .iter()
-        .filter(|p| p.player != PlayerId(0) && p.player != PlayerId(1))
-        .map(|p| {
-            rebind_retained_printings(
-                p,
-                PlayerDeckPayload {
-                    main_deck: (*p.current_main).clone(),
-                    sideboard: (*p.current_sideboard).clone(),
-                    commander: (*p.current_commander).clone(),
-                    // Dedicated companions are rebuilt from their registered external
-                    // slot, never from the consumed current offer.
-                    companion: (*p.registered_companion).clone(),
-                    attraction_deck: Vec::new(),
-                    planar_deck: Vec::new(),
-                    scheme_deck: (*p.registered_scheme_deck).clone(),
-                    contraption_deck: Vec::new(),
-                    sticker_sheets: state
-                        .players
-                        .iter()
-                        .find(|player| player.id == p.player)
-                        .map(|player| player.sticker_sheets.clone())
-                        .unwrap_or_default(),
-                    signature_spell: (*p.current_signature_spell).clone(),
-                    bracket_tier: p.bracket_tier,
-                    printings: Vec::new(),
-                    printing_entry_names: Vec::new(),
-                },
-            )
-        })
+        .filter(|pool| pool.player.0 >= 2)
         .collect();
+    ai_pools.sort_unstable_by_key(|pool| pool.player);
 
     Ok(DeckPayload {
-        player: rebind_retained_printings(
-            p0,
-            PlayerDeckPayload {
-                main_deck: (*p0.current_main).clone(),
-                sideboard: (*p0.current_sideboard).clone(),
-                commander: (*p0.current_commander).clone(),
-                companion: (*p0.registered_companion).clone(),
-                attraction_deck: Vec::new(),
-                planar_deck: (*p0.registered_planar_deck).clone(),
-                scheme_deck: (*p0.registered_scheme_deck).clone(),
-                contraption_deck: Vec::new(),
-                sticker_sheets: state.players[0].sticker_sheets.clone(),
-                signature_spell: (*p0.current_signature_spell).clone(),
-                bracket_tier: p0.bracket_tier,
-                printings: Vec::new(),
-                printing_entry_names: Vec::new(),
-            },
-        ),
-        opponent: rebind_retained_printings(
-            p1,
-            PlayerDeckPayload {
-                main_deck: (*p1.current_main).clone(),
-                sideboard: (*p1.current_sideboard).clone(),
-                commander: (*p1.current_commander).clone(),
-                companion: (*p1.registered_companion).clone(),
-                attraction_deck: Vec::new(),
-                planar_deck: Vec::new(),
-                scheme_deck: (*p1.registered_scheme_deck).clone(),
-                contraption_deck: Vec::new(),
-                sticker_sheets: state.players[1].sticker_sheets.clone(),
-                signature_spell: (*p1.current_signature_spell).clone(),
-                bracket_tier: p1.bracket_tier,
-                printings: Vec::new(),
-                printing_entry_names: Vec::new(),
-            },
-        ),
-        ai_decks,
+        player: seat_payload(p0),
+        opponent: seat_payload(p1),
+        ai_decks: ai_pools.into_iter().map(seat_payload).collect(),
         // cEDH bracket validation ran at game 1 setup; decks haven't
         // changed between games, so re-validation is unnecessary.
         ai_difficulties: vec![],
@@ -293,6 +290,25 @@ pub fn handle_game_over_transition(state: &mut GameState) {
     state.waiting_for = between_games_sideboard_prompt(state, PlayerId(0));
 }
 
+/// The game of the match whose position `state` holds: the game in progress,
+/// or, between games, the game that just ended.
+///
+/// `handle_game_over_transition` numbers the next game as soon as one ends,
+/// while the board and the log still hold the game that ended, and the
+/// decisions taken before the restart (the sideboarding, CR 100.4, and the
+/// loser's play/draw choice, CR 103.1) are made on that position. A match a
+/// game's end completes keeps that game's number. One a trusted forfeit
+/// completes between games
+/// (`apply_trusted_match_forfeit`) keeps the number of a game that never
+/// began, but no caller logs its events and a completed match asks no
+/// decision.
+pub fn game_on_board(state: &GameState) -> u8 {
+    match state.match_phase {
+        MatchPhase::InGame | MatchPhase::Completed => state.game_number,
+        MatchPhase::BetweenGames => state.game_number.saturating_sub(1),
+    }
+}
+
 /// Completes an unfinished two-seat best-of-three through a transport-trusted
 /// match forfeit. This is intentionally not a `GameAction`: callers must bind
 /// the forfeiting seat to authenticated transport identity before selecting the
@@ -336,6 +352,11 @@ pub fn apply_trusted_match_forfeit(
     state.waiting_for = WaitingFor::GameOver {
         winner: Some(winner),
     };
+
+    // The admitted, recorded match forfeit is a terminal authority of its own.
+    // Retire the abandoned resolution here, outside any active resolver, without
+    // manufacturing a game result or running the spell's remaining instructions.
+    super::elimination::retire_finished_game_resolution(state);
 
     // CR 104.1 + CR 723.1: a match forfeit does not go through
     // `elimination::end_game`, so it ends player control itself.
@@ -456,6 +477,9 @@ pub fn handle_submit_sideboard(
         for (name, count) in entries_to_count_map(&pool.registered_sideboard) {
             *map.entry(name).or_insert(0) += count;
         }
+        for (name, count) in entries_to_count_map(&pool.registered_companion) {
+            *map.entry(name).or_insert(0) += count;
+        }
         map
     };
     if submitted_pool_map != registered_pool_map {
@@ -561,6 +585,9 @@ fn restart_between_games_with_starting_player(
     next_state.card_db = state.card_db.clone();
 
     load_next_game_decks(&mut next_state, &payload, &state.deck_pools);
+    for (next, current) in next_state.players.iter_mut().zip(&state.players) {
+        next.sleeve = current.sleeve;
+    }
     // `load_next_game_decks` (through `load_decks`) resets the booster shelf, and the hydration below
     // stocks one only when it is empty. Carry it for every source, set products
     // and Cube alike, before hydrating so game one's shelf is kept. Whether a
@@ -621,18 +648,49 @@ pub fn handle_choose_play_draw(
     restart_between_games_with_starting_player(state, chooser, starting_player, events)
 }
 
+/// CR 103.1: the chooser decides which candidate takes the first turn. The
+/// chooser is latched as `next_game_chooser` first: if this game is a draw,
+/// the same player chooses again (CR 103.1). Game one runs in place; there is
+/// no between-games rebuild.
+pub fn handle_choose_starting_player(
+    state: &mut GameState,
+    chooser: PlayerId,
+    candidates: &[PlayerId],
+    chosen: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, String> {
+    if !candidates.contains(&chosen) {
+        return Err("Chosen player is not a candidate to take the first turn".to_string());
+    }
+    state.next_game_chooser = Some(chooser);
+    let start = super::engine::start_game_with_starting_player(state, chosen);
+    events.extend(start.events);
+    Ok(start.waiting_for)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::game::deck_loading::load_deck_into_state;
     use crate::game::deck_loading::PlayerDeckPayload;
-    use crate::game::engine::{apply_as_current, start_game};
+    use crate::game::derived_views::ClientGameStateRef;
+    use crate::game::engine::{
+        apply, apply_as_current, start_game, start_game_skip_mulligan,
+        start_game_winner_plays_first, start_game_with_starting_player,
+    };
+    use crate::game::stickers::{available_sticker_candidates, sticker_registration};
+    use crate::test_support::shared_card_db;
     use crate::types::ability::ControlWindow;
-    use crate::types::actions::GameAction;
+    use crate::types::actions::{GameAction, MulliganChoice};
     use crate::types::card::CardFace;
     use crate::types::card_type::{CardType, CoreType};
-    use crate::types::game_state::{ActivePlayerControl, ScheduledTurnControl};
+    use crate::types::format::FormatConfig;
+    use crate::types::game_state::{
+        ActivePlayerControl, CompanionDeclaration, PersistedGameState, ScheduledTurnControl,
+    };
     use crate::types::mana::ManaCost;
+    use crate::types::stickers::StickerKind;
+    use std::collections::BTreeSet;
 
     fn basic_land(name: &str) -> CardFace {
         CardFace {
@@ -670,6 +728,8 @@ mod tests {
             is_commander: false,
             is_oathbreaker: false,
             deck_copy_limit: None,
+            deck_size_override: None,
+            pregame_color_choice: None,
             metadata: Default::default(),
             rarities: Default::default(),
             attraction_lights: vec![],
@@ -1042,7 +1102,7 @@ mod tests {
     }
 
     #[test]
-    fn bo3_game_one_starter_is_randomized() {
+    fn bo3_game_one_chooser_is_randomized() {
         let mut saw_p0 = false;
         let mut saw_p1 = false;
 
@@ -1051,10 +1111,14 @@ mod tests {
             state.match_config.match_type = MatchType::Bo3;
             state.game_number = 1;
             let _ = start_game(&mut state);
-            if state.current_starting_player == PlayerId(0) {
+            // CR 103.1: the contest decides who chooses.
+            let WaitingFor::ChooseStartingPlayer { player, .. } = state.waiting_for else {
+                panic!("the start rests at the CR 103.1 choice");
+            };
+            if player == PlayerId(0) {
                 saw_p0 = true;
             }
-            if state.current_starting_player == PlayerId(1) {
+            if player == PlayerId(1) {
                 saw_p1 = true;
             }
             if saw_p0 && saw_p1 {
@@ -1063,6 +1127,56 @@ mod tests {
         }
 
         assert!(saw_p0 && saw_p1);
+    }
+
+    #[test]
+    fn sleeves_survive_between_games_rebuild() {
+        use crate::types::sleeve::{SleeveColor, SleevePattern, SleeveRef};
+
+        let mut state = GameState::new_two_player(11);
+        state.match_config.match_type = MatchType::Bo3;
+        let db = crate::test_support::shared_card_db();
+        let sleeves = [
+            (SleevePattern::Panel, 0x171e2a),
+            (SleevePattern::Slash, 0x763137),
+        ]
+        .map(|(pattern, color)| {
+            Some(SleeveRef::Pattern {
+                pattern,
+                color: SleeveColor::from_rgb(color),
+            })
+        });
+        let deck = |name, sleeve| PlayerDeckPayload {
+            sleeve,
+            main_deck: vec![DeckEntry {
+                card: db.get_face_by_name(name).expect("basic land").clone(),
+                count: 10,
+            }],
+            ..Default::default()
+        };
+        load_deck_into_state(
+            &mut state,
+            &DeckPayload {
+                player: deck("Forest", sleeves[0]),
+                opponent: deck("Island", sleeves[1]),
+                ..Default::default()
+            },
+        );
+        state.game_number = 2;
+        state.match_phase = MatchPhase::BetweenGames;
+
+        restart_between_games_with_starting_player(
+            &mut state,
+            PlayerId(1),
+            PlayerId(1),
+            &mut vec![],
+        )
+        .expect("game two starts");
+        assert_eq!(state.game_number, 2);
+        assert_eq!(state.match_phase, MatchPhase::InGame);
+        for (player, sleeve) in state.players.iter().zip(sleeves) {
+            assert_eq!(*player.sleeve.get(), sleeve);
+        }
     }
 
     #[test]
@@ -1086,7 +1200,7 @@ mod tests {
             ..Default::default()
         };
         load_deck_into_state(&mut state, &payload);
-        let _ = start_game(&mut state);
+        let _ = start_game_winner_plays_first(&mut state);
 
         state.match_phase = MatchPhase::BetweenGames;
         state.match_score = crate::types::match_config::MatchScore {
@@ -1170,8 +1284,8 @@ mod tests {
     }
 
     /// CR 732.2a opt-in persistence across the ENGINE between-games rebuild. A Bo3 match
-    /// created with the detector On (projected onto `loop_detection` by `set_match_config`)
-    /// must KEEP it On after `restart_between_games_with_starting_player` builds a fresh
+    /// created with the detector Interactive (projected onto `loop_detection` by
+    /// `set_match_config`) must KEEP it Interactive after `restart_between_games_with_starting_player` builds a fresh
     /// `GameState::new` for game 2. This guards the engine `match_flow` rebuild — distinct
     /// from the server-core `rebuild_pregame_state` path — which a raw `match_config = …`
     /// assignment silently drops, because a fresh `GameState::new` defaults the runtime
@@ -1179,7 +1293,7 @@ mod tests {
     ///
     /// REVERT-FAIL: change the rebuild back to `next_state.match_config = state.match_config;`
     /// ⇒ `next_state.loop_detection` stays at the `GameState::new` default Off and the
-    /// post-restart `On` assertion fails (the opt-in vanishes for game 2/3 of the match).
+    /// post-restart `Interactive` assertion fails (the opt-in vanishes for game 2/3 of the match).
     #[test]
     fn bo3_restart_preserves_loop_detection_opt_in() {
         use crate::types::game_state::LoopDetectionMode;
@@ -1188,10 +1302,10 @@ mod tests {
         let mut state = GameState::new_two_player(17);
         state.set_match_config(MatchConfig {
             match_type: MatchType::Bo3,
-            loop_detection: LoopDetectionMode::On,
+            loop_detection: LoopDetectionMode::Interactive,
         });
         // Creation-time projection holds for game 1.
-        assert_eq!(state.loop_detection, LoopDetectionMode::On);
+        assert_eq!(state.loop_detection, LoopDetectionMode::Interactive);
 
         let payload = DeckPayload {
             player: PlayerDeckPayload {
@@ -1209,7 +1323,7 @@ mod tests {
             ..Default::default()
         };
         load_deck_into_state(&mut state, &payload);
-        let _ = start_game(&mut state);
+        let _ = start_game_winner_plays_first(&mut state);
 
         // Drive to the between-games rebuild for game 2.
         state.match_phase = MatchPhase::BetweenGames;
@@ -1265,10 +1379,13 @@ mod tests {
         // ...and the detector opt-in survived the fresh-state rebuild.
         assert_eq!(
             state.loop_detection,
-            LoopDetectionMode::On,
+            LoopDetectionMode::Interactive,
             "detector opt-in must persist across the engine between-games rebuild"
         );
-        assert_eq!(state.match_config.loop_detection, LoopDetectionMode::On);
+        assert_eq!(
+            state.match_config.loop_detection,
+            LoopDetectionMode::Interactive
+        );
     }
 
     /// Debug capability must survive the ENGINE between-games rebuild, exactly
@@ -1315,7 +1432,7 @@ mod tests {
             ..Default::default()
         };
         load_deck_into_state(&mut state, &payload);
-        let _ = start_game(&mut state);
+        let _ = start_game_winner_plays_first(&mut state);
 
         state.match_phase = MatchPhase::BetweenGames;
         state.match_score = crate::types::match_config::MatchScore {
@@ -1383,6 +1500,727 @@ mod tests {
         );
     }
 
+    const SUPPLEMENTARY_SEATS: [(&str, &str, &str, [&str; 3]); 3] = [
+        (
+            "Plains",
+            "Clown Extruder",
+            "Arms Depot",
+            [
+                "Playable Delusionary Hydra",
+                "Notorious Sliver War",
+                "Demonic Tourist Laser",
+            ],
+        ),
+        (
+            "Island",
+            "Balloon Stand",
+            "Auto-Key",
+            [
+                "Night Brushwagg Ringmaster",
+                "Sassy Gremlin Blood",
+                "Giant Mana Cake",
+            ],
+        ),
+        (
+            "Forest",
+            "Bounce Chamber",
+            "Bee-Bee Gun",
+            [
+                "Weird Angel Flame",
+                "Slimy Burrito Illusion",
+                "Narrow-Minded Baloney Fireworks",
+            ],
+        ),
+    ];
+
+    fn supplementary_match() -> GameState {
+        let artifact = |name: &str, subtype: &str, count| DeckEntry {
+            card: CardFace {
+                name: name.to_string(),
+                card_type: CardType {
+                    core_types: vec![CoreType::Artifact],
+                    subtypes: vec![subtype.to_string()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            count,
+        };
+        let [player, opponent, ai] = std::array::from_fn(|seat| {
+            let (main, attraction, contraption, sheets) = SUPPLEMENTARY_SEATS[seat];
+            let count = seat as u32 + 3;
+            PlayerDeckPayload {
+                main_deck: vec![entry(main, 40)],
+                attraction_deck: vec![artifact(attraction, "Attraction", count)],
+                contraption_deck: vec![artifact(contraption, "Contraption", count - 2)],
+                sticker_sheets: sheets.map(str::to_owned).to_vec(),
+                ..Default::default()
+            }
+        });
+        let mut state = GameState::new(FormatConfig::limited(), 3, 7);
+        state.match_config.match_type = MatchType::Bo3;
+        load_deck_into_state(
+            &mut state,
+            &DeckPayload {
+                player,
+                opponent,
+                ai_decks: vec![ai],
+                ..Default::default()
+            },
+        );
+        start_game_with_starting_player(&mut state, PlayerId(0));
+        // Exercise reconstruction of all seats using the existing three-seat Bo3 fixture.
+        state.match_config.match_type = MatchType::Bo3;
+        state
+    }
+
+    fn submit_supplementary_match_sideboards(state: &mut GameState, game_number: u8, count: u32) {
+        state.match_phase = MatchPhase::BetweenGames;
+        state.game_number = game_number;
+        state.next_game_chooser = Some(PlayerId(1));
+        state.sideboard_submitted.clear();
+        state.waiting_for = between_games_sideboard_prompt(state, PlayerId(0));
+        for (main, ..) in &SUPPLEMENTARY_SEATS[..2] {
+            apply_as_current(
+                state,
+                GameAction::SubmitSideboard {
+                    main: vec![DeckCardCount {
+                        name: (*main).to_string(),
+                        count,
+                    }],
+                    sideboard: vec![],
+                },
+            )
+            .unwrap();
+        }
+        apply_as_current(state, GameAction::ChoosePlayDraw { play_first: true }).unwrap();
+        assert_eq!(state.game_number, game_number);
+        assert_eq!(state.match_phase, MatchPhase::InGame);
+    }
+
+    fn printed_entry(name: &str, count: u32) -> DeckEntry {
+        DeckEntry {
+            card: shared_card_db().get_face_by_name(name).unwrap().clone(),
+            count,
+        }
+    }
+
+    fn sticker_deck(land: &str, count: u32, sticker_sheets: Vec<String>) -> PlayerDeckPayload {
+        PlayerDeckPayload {
+            main_deck: vec![printed_entry(land, count)],
+            sticker_sheets,
+            ..Default::default()
+        }
+    }
+
+    fn restore_setup(state: &GameState) -> GameState {
+        let mut captured = state.clone();
+        captured.capture_rng_word_pos();
+        serde_json::from_value::<PersistedGameState>(
+            serde_json::to_value(PersistedGameState::capture(captured)).unwrap(),
+        )
+        .unwrap()
+        .into_game_state()
+        .unwrap()
+    }
+
+    fn active_sheets(state: &GameState) -> Vec<Vec<String>> {
+        state
+            .players
+            .iter()
+            .map(|p| p.sticker_sheets.clone())
+            .collect()
+    }
+
+    #[test]
+    fn bo3_constructed_retains_ten_registered_sheets_across_games() {
+        let sheets = sticker_registration(0, 10);
+        let play = |seed| {
+            let mut state = GameState::new(FormatConfig::standard(), 2, seed);
+            state.match_config.match_type = MatchType::Bo3;
+            load_deck_into_state(
+                &mut state,
+                &DeckPayload {
+                    player: sticker_deck("Plains", 60, sheets.clone()),
+                    opponent: sticker_deck("Island", 60, vec![]),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                state.deck_pools[0].registered_sticker_sheets.as_deref(),
+                Some(&sheets)
+            );
+            assert!(state.players[0].sticker_sheets.is_empty());
+            start_game_with_starting_player(&mut state, PlayerId(0));
+            let selection = |state: &GameState| {
+                assert!(matches!(
+                    state.waiting_for,
+                    WaitingFor::MulliganDecision { .. }
+                ));
+                assert_eq!(
+                    state.deck_pools[0].registered_sticker_sheets.as_deref(),
+                    Some(&sheets)
+                );
+                assert_eq!(
+                    deck_payload_from_current_pools(state)
+                        .unwrap()
+                        .player
+                        .sticker_sheets,
+                    sheets
+                );
+                let active = &state.players[0].sticker_sheets;
+                assert_eq!(active.iter().collect::<BTreeSet<_>>().len(), 3);
+                assert!(active.iter().all(|name| sheets.contains(name)));
+                assert!(state.players[1].sticker_sheets.is_empty());
+                (active.clone(), state.rng.get_word_pos())
+            };
+            let first = selection(&state);
+            submit_supplementary_match_sideboards(&mut state, 2, 60);
+            (first, selection(&state))
+        };
+        let mut memberships = BTreeSet::new();
+        let mut redrew = false;
+        for seed in 0..4 {
+            let (first, second) = play(seed);
+            assert_eq!(play(seed), (first.clone(), second.clone()));
+            memberships.insert(first.0.iter().cloned().collect::<BTreeSet<_>>());
+            redrew |= second.0.iter().any(|name| !first.0.contains(name));
+        }
+        assert!(redrew && memberships.len() > 1);
+    }
+
+    #[test]
+    fn contest_withholds_registrations_until_the_sheet_step_for_every_seat() {
+        let first = sticker_registration(0, 12);
+        let second = sticker_registration(12, 12);
+        for registered_seat in [0, 1] {
+            let setup = |register: bool| {
+                let deck = |seat, name, sheets: &[String]| {
+                    sticker_deck(
+                        name,
+                        60,
+                        if register && (seat == registered_seat || seat == 2) {
+                            sheets.to_vec()
+                        } else {
+                            vec![]
+                        },
+                    )
+                };
+                let mut state = GameState::new(FormatConfig::standard(), 3, 9);
+                load_deck_into_state(
+                    &mut state,
+                    &DeckPayload {
+                        player: deck(0, "Plains", &first),
+                        opponent: deck(1, "Island", &first),
+                        ai_decks: vec![deck(2, "Forest", &second)],
+                        ..Default::default()
+                    },
+                );
+                state
+            };
+            let mut state = setup(true);
+            let mut control = setup(false);
+            assert_eq!(state.rng.outcome_draws(), control.rng.outcome_draws());
+            assert!(state.players.iter().all(|p| p.sticker_sheets.is_empty()));
+            assert!(available_sticker_candidates(
+                &state,
+                PlayerId(2),
+                Some(StickerKind::Name),
+                Some(0),
+                false
+            )
+            .is_empty());
+            assert_eq!(
+                start_game(&mut state).events,
+                start_game(&mut control).events
+            );
+            assert_eq!(state.waiting_for, control.waiting_for);
+            assert_eq!(state.rng.get_word_pos(), control.rng.get_word_pos());
+            let WaitingFor::ChooseStartingPlayer { player, .. } = state.waiting_for else {
+                panic!("contest")
+            };
+            let starter = PlayerId((player.0 + 1) % 3);
+            for viewer in [None, Some(PlayerId((1 - registered_seat) as u8))] {
+                let public =
+                    serde_json::to_value(ClientGameStateRef::wrap(&state, viewer)).unwrap();
+                for seat in [registered_seat, 2] {
+                    assert!(public["state"]["deck_pools"][seat]
+                        .get("registered_sticker_sheets")
+                        .is_none());
+                }
+            }
+            let mut restored = restore_setup(&state);
+            for candidate in [&mut state, &mut restored, &mut control] {
+                apply(
+                    candidate,
+                    player,
+                    GameAction::ChooseStartingPlayer { player: starter },
+                )
+                .unwrap();
+            }
+            assert_eq!(state.current_starting_player, starter);
+            assert_eq!(state.waiting_for, restored.waiting_for);
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::MulliganDecision { .. }
+            ));
+            assert_eq!(state.rng.get_word_pos(), restored.rng.get_word_pos());
+            assert_eq!(active_sheets(&state), active_sheets(&restored));
+            assert_eq!(state.rng.outcome_draws(), control.rng.outcome_draws() + 2);
+            assert!(!state.players[1 - registered_seat].library.is_empty());
+            for (seat, pool) in [(registered_seat, &first), (2, &second)] {
+                let active = &state.players[seat].sticker_sheets;
+                let candidates: BTreeSet<_> = available_sticker_candidates(
+                    &state,
+                    PlayerId(seat as u8),
+                    Some(StickerKind::Name),
+                    Some(0),
+                    false,
+                )
+                .into_iter()
+                .map(|s| s.sticker.locator().sheet.clone())
+                .collect();
+                assert_eq!(candidates.len(), 3);
+                assert_eq!(candidates, active.iter().cloned().collect());
+                assert!(active.iter().all(|s| pool.contains(s)));
+                let viewer = Some(PlayerId((1 - registered_seat) as u8));
+                for viewer in [None, viewer] {
+                    let public =
+                        serde_json::to_value(ClientGameStateRef::wrap(&state, viewer)).unwrap();
+                    assert_eq!(
+                        public["state"]["deck_pools"][seat]["registered_sticker_sheets"],
+                        serde_json::json!(pool)
+                    );
+                    assert_eq!(
+                        public["state"]["players"][seat]["sticker_sheets"],
+                        serde_json::json!(active)
+                    );
+                }
+            }
+            assert!([(registered_seat, &first), (2, &second)]
+                .into_iter()
+                .any(|(i, pool)| state.players[i]
+                    .sticker_sheets
+                    .iter()
+                    .any(|s| !pool[..3].contains(s))));
+        }
+    }
+
+    #[test]
+    fn pregame_bypasses_select_only_participating_registrations() {
+        for skip_mulligan in [true, false] {
+            let run = |names| {
+                let mut state = GameState::new(FormatConfig::standard(), 2, 11);
+                let deck = |land, sheets| {
+                    if skip_mulligan {
+                        sticker_deck(land, 60, sheets)
+                    } else {
+                        PlayerDeckPayload {
+                            sticker_sheets: sheets,
+                            ..Default::default()
+                        }
+                    }
+                };
+                load_deck_into_state(
+                    &mut state,
+                    &DeckPayload {
+                        player: deck("Plains", names),
+                        opponent: deck("Island", vec![]),
+                        ..Default::default()
+                    },
+                );
+                if skip_mulligan {
+                    start_game_skip_mulligan(&mut state);
+                } else {
+                    start_game_with_starting_player(&mut state, PlayerId(1));
+                }
+                assert_eq!(
+                    state.current_starting_player,
+                    PlayerId(if skip_mulligan { 0 } else { 1 })
+                );
+                assert!(state.turn_number >= 1);
+                state
+            };
+            let registration = sticker_registration(0, 12);
+            let state = run(registration.clone());
+            assert_eq!(
+                state.rng.outcome_draws(),
+                run(vec![]).rng.outcome_draws() + 1
+            );
+            assert_eq!(
+                state.players[0]
+                    .sticker_sheets
+                    .iter()
+                    .collect::<BTreeSet<_>>()
+                    .len(),
+                3
+            );
+            assert!(state.players[0]
+                .sticker_sheets
+                .iter()
+                .all(|s| registration.contains(s)));
+        }
+    }
+
+    #[test]
+    fn limited_sheet_choices_preserve_physical_copies_without_rng() {
+        let sheets = sticker_registration(0, 2);
+        let picks = vec![
+            sheets[0].to_lowercase(),
+            sheets[0].clone(),
+            sheets[1].clone(),
+        ];
+        for format in [FormatConfig::limited(), FormatConfig::commander_draft()] {
+            let run = |names| {
+                let mut state = GameState::new(format.clone(), 2, 19);
+                load_deck_into_state(
+                    &mut state,
+                    &DeckPayload {
+                        player: sticker_deck("Plains", 60, names),
+                        opponent: sticker_deck("Island", 60, vec![]),
+                        ..Default::default()
+                    },
+                );
+                assert!(state.players[0].sticker_sheets.is_empty());
+                start_game_with_starting_player(&mut state, PlayerId(0));
+                assert!(matches!(
+                    state.waiting_for,
+                    WaitingFor::MulliganDecision { .. }
+                ));
+                assert!(!state.players[0].library.is_empty());
+                state
+            };
+            let selected = run(picks.clone());
+            let blank = run(vec![]);
+            assert_eq!(
+                selected.players[0].sticker_sheets,
+                [sheets[0].clone(), sheets[0].clone(), sheets[1].clone()]
+            );
+            assert_eq!(selected.rng.get_word_pos(), blank.rng.get_word_pos());
+            assert_eq!(selected.rng.outcome_draws(), blank.rng.outcome_draws());
+        }
+    }
+
+    #[test]
+    fn companion_reveals_and_saved_prompts_select_constructed_sheets_once() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 37);
+        let deck = |name, offset| PlayerDeckPayload {
+            sideboard: vec![printed_entry("Lurrus of the Dream-Den", 1)],
+            ..sticker_deck(name, 60, sticker_registration(offset, 12))
+        };
+        load_deck_into_state(
+            &mut state,
+            &DeckPayload {
+                player: deck("Plains", 0),
+                opponent: deck("Island", 12),
+                ..Default::default()
+            },
+        );
+        state.match_config.match_type = MatchType::Bo3;
+        start_game_with_starting_player(&mut state, PlayerId(1));
+        let mut ended = state.clone();
+        apply(
+            &mut ended,
+            PlayerId(1),
+            GameAction::Concede {
+                player_id: PlayerId(1),
+            },
+        )
+        .unwrap();
+        assert_eq!(ended.match_phase, MatchPhase::BetweenGames);
+        assert_eq!(ended.rng.outcome_draws(), state.rng.outcome_draws());
+        assert!(ended.players.iter().all(|p| p.sticker_sheets.is_empty()));
+
+        for seat in [1, 0] {
+            let WaitingFor::CompanionReveal {
+                player,
+                ref eligible_companions,
+            } = state.waiting_for
+            else {
+                panic!("companion offer")
+            };
+            assert_eq!(player, PlayerId(seat));
+            assert_eq!(eligible_companions[0].name, "Lurrus of the Dream-Den");
+            let choice = if seat == 1 {
+                CompanionDeclaration::Reveal(eligible_companions[0].clone())
+            } else {
+                CompanionDeclaration::Decline
+            };
+            let public = serde_json::to_value(ClientGameStateRef::wrap(&state, None)).unwrap();
+            assert!(state.players.iter().all(|p| p.sticker_sheets.is_empty()));
+            assert!(public["state"]["deck_pools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|pool| pool.get("registered_sticker_sheets").is_none()));
+            let mut restored = restore_setup(&state);
+            let before = state.rng.outcome_draws();
+            for candidate in [&mut state, &mut restored] {
+                apply(
+                    candidate,
+                    player,
+                    GameAction::DeclareCompanion {
+                        choice: choice.clone(),
+                    },
+                )
+                .unwrap();
+            }
+            assert_eq!(
+                state.rng.outcome_draws() - before,
+                if seat == 0 { 2 } else { 0 }
+            );
+            assert_eq!(state.rng.get_word_pos(), restored.rng.get_word_pos());
+            assert_eq!(active_sheets(&state), active_sheets(&restored));
+            assert_eq!(state.waiting_for, restored.waiting_for);
+        }
+        assert!(state.players[1].companion.is_some());
+        assert!(state.players[0].companion.is_none());
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::MulliganDecision { .. }
+        ));
+        let selected = active_sheets(&state);
+        assert!(selected.iter().all(|s| s.len() == 3));
+        let mut restored = restore_setup(&state);
+        for candidate in [&mut state, &mut restored] {
+            apply(
+                candidate,
+                PlayerId(0),
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+            )
+            .unwrap();
+            assert_eq!(active_sheets(candidate), selected);
+        }
+        assert_eq!(state.rng.get_word_pos(), restored.rng.get_word_pos());
+        assert_eq!(state.waiting_for, restored.waiting_for);
+    }
+
+    #[test]
+    fn departed_companion_chooser_has_no_sheet_draw() {
+        let mut state = GameState::new(FormatConfig::standard(), 3, 17);
+        let deck = |name, offset| sticker_deck(name, 60, sticker_registration(offset, 12));
+        load_deck_into_state(
+            &mut state,
+            &DeckPayload {
+                player: PlayerDeckPayload {
+                    sideboard: vec![printed_entry("Lurrus of the Dream-Den", 1)],
+                    ..deck("Plains", 0)
+                },
+                opponent: deck("Island", 12),
+                ai_decks: vec![deck("Forest", 24)],
+                ..Default::default()
+            },
+        );
+        start_game_with_starting_player(&mut state, PlayerId(0));
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::CompanionReveal {
+                player: PlayerId(0),
+                ..
+            }
+        ));
+        let before = state.rng.outcome_draws();
+        apply(
+            &mut state,
+            PlayerId(0),
+            GameAction::Concede {
+                player_id: PlayerId(0),
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::MulliganDecision { .. }
+        ));
+        assert_eq!(state.rng.outcome_draws(), before + 2);
+        assert!(state.players[0].is_eliminated && state.players[0].sticker_sheets.is_empty());
+        assert!(state.players[1..]
+            .iter()
+            .all(|p| p.sticker_sheets.len() == 3));
+    }
+
+    #[test]
+    fn agenda_decisions_and_departure_keep_revealed_sheets() {
+        let mut state = GameState::new(FormatConfig::limited_with_command_zone(), 3, 13);
+        let deck = |name, offset| PlayerDeckPayload {
+            commander: vec![printed_entry("Brago's Favor", 1)],
+            ..sticker_deck(name, 40, sticker_registration(offset, 3))
+        };
+        load_deck_into_state(
+            &mut state,
+            &DeckPayload {
+                player: deck("Plains", 0),
+                opponent: deck("Island", 3),
+                ai_decks: vec![deck("Forest", 6)],
+                ..Default::default()
+            },
+        );
+        state.all_card_names = vec!["Plains".to_owned()].into();
+        start_game_with_starting_player(&mut state, PlayerId(0));
+        let selections = active_sheets(&state);
+        assert!(selections.iter().all(|s| s.len() == 3));
+        let before = state.rng.outcome_draws();
+        for index in 0..3 {
+            let WaitingFor::SecretAgendaChoice { player, .. } = state.waiting_for else {
+                panic!("agenda {index}")
+            };
+            let action = if index == 1 {
+                GameAction::Concede { player_id: player }
+            } else {
+                GameAction::ChooseSecretAgendaNames {
+                    names: vec!["Plains".to_owned()],
+                }
+            };
+            apply(&mut state, player, action).unwrap();
+            assert_eq!(state.rng.outcome_draws(), before);
+            for seat in state.players.iter().filter(|p| !p.is_eliminated) {
+                assert_eq!(seat.sticker_sheets, selections[seat.id.0 as usize]);
+            }
+        }
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::MulliganDecision { .. }
+        ));
+    }
+
+    #[test]
+    fn constructed_restart_preserves_unknown_pool_without_spending_a_draw() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 41);
+        state.match_config.match_type = MatchType::Bo3;
+        load_deck_into_state(
+            &mut state,
+            &DeckPayload {
+                player: sticker_deck("Plains", 60, sticker_registration(0, 12)),
+                opponent: sticker_deck("Island", 60, sticker_registration(12, 12)),
+                ..Default::default()
+            },
+        );
+        start_game_with_starting_player(&mut state, PlayerId(0));
+        state.deck_pools[0].registered_sticker_sheets = None;
+        state.players[0].sticker_sheets = vec![
+            "playable delusionary hydra".into(),
+            "Historic insert".into(),
+        ];
+        let historical = state.players[0].sticker_sheets.clone();
+        let mut control = state.clone();
+        control.players[0].sticker_sheets.clear();
+        for candidate in [&mut state, &mut control] {
+            submit_supplementary_match_sideboards(candidate, 2, 60);
+            assert!(candidate.deck_pools[0].registered_sticker_sheets.is_none());
+            assert_eq!(candidate.players[1].sticker_sheets.len(), 3);
+            assert_eq!(candidate.rng.outcome_draws(), 1);
+        }
+        assert_eq!(state.players[0].sticker_sheets, historical);
+        assert_eq!(state.rng.get_word_pos(), control.rng.get_word_pos());
+        assert_eq!(
+            state.players[1].sticker_sheets,
+            control.players[1].sticker_sheets
+        );
+    }
+
+    #[test]
+    fn bo3_supplementary_decks_rebuild_from_each_seats_full_registration() {
+        let mut state = supplementary_match();
+        for (seat, (_, attraction, contraption, sheets)) in SUPPLEMENTARY_SEATS.iter().enumerate() {
+            let pool = &state.deck_pools[seat];
+            assert_eq!(pool.registered_attraction_deck[0].card.name, *attraction);
+            assert_eq!(pool.registered_attraction_deck[0].count, seat as u32 + 3);
+            assert_eq!(pool.registered_contraption_deck[0].card.name, *contraption);
+            assert_eq!(pool.registered_contraption_deck[0].count, seat as u32 + 1);
+            assert_eq!(
+                pool.registered_sticker_sheets.as_ref().unwrap().as_slice(),
+                sheets
+            );
+            let player = &mut state.players[seat];
+            assert!(player.attraction_deck.pop_front().is_some());
+            assert!(player.contraption_deck.pop_front().is_some());
+            player.sticker_sheets = vec![sheets[2].to_string()];
+        }
+        submit_supplementary_match_sideboards(&mut state, 2, 40);
+        for (seat, (main, attraction, contraption, sheets)) in
+            SUPPLEMENTARY_SEATS.iter().enumerate()
+        {
+            let player = &state.players[seat];
+            for (deck, expected, count) in [
+                (&player.attraction_deck, attraction, seat + 3),
+                (&player.contraption_deck, contraption, seat + 1),
+            ] {
+                assert_eq!(deck.len(), count);
+                for id in deck {
+                    let object = &state.objects[id];
+                    assert_eq!(object.name, *expected);
+                    assert_eq!(object.owner, player.id);
+                }
+            }
+            assert_eq!(player.sticker_sheets.as_slice(), sheets);
+            assert!(!player.library.is_empty());
+            assert!(player
+                .library
+                .iter()
+                .all(|id| state.objects[id].name == *main));
+            assert_eq!(
+                state.deck_pools[seat]
+                    .registered_sticker_sheets
+                    .as_ref()
+                    .unwrap()
+                    .as_slice(),
+                sheets
+            );
+        }
+    }
+
+    #[test]
+    fn bo3_supplementary_restore_distinguishes_missing_registration_from_empty() {
+        let mut state = supplementary_match();
+        let active = state.players[0].sticker_sheets.clone();
+        let known_empty_active = state.players[1].sticker_sheets.clone();
+        let mut snapshot = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+        let pools = snapshot["state"]["deck_pools"].as_array_mut().unwrap();
+        for key in [
+            "registered_attraction_deck",
+            "registered_contraption_deck",
+            "registered_sticker_sheets",
+        ] {
+            assert!(pools[0].as_object_mut().unwrap().remove(key).is_some());
+        }
+        pools[1]["registered_sticker_sheets"] = serde_json::json!([]);
+        for game_number in 2..=3 {
+            state = serde_json::from_value::<PersistedGameState>(snapshot)
+                .unwrap()
+                .into_game_state()
+                .unwrap();
+            assert_eq!(state.players[0].sticker_sheets, active);
+            if game_number == 2 {
+                assert_eq!(state.players[1].sticker_sheets, known_empty_active);
+            }
+            submit_supplementary_match_sideboards(&mut state, game_number, 40);
+            assert_eq!(state.players[0].sticker_sheets, active);
+            assert!(state.players[0].attraction_deck.is_empty());
+            assert!(state.players[0].contraption_deck.is_empty());
+            assert!(state.players[1].sticker_sheets.is_empty());
+            assert_eq!(state.players[2].attraction_deck.len(), 5);
+            assert_eq!(state.players[2].contraption_deck.len(), 3);
+            assert_eq!(
+                state.deck_pools[2]
+                    .registered_sticker_sheets
+                    .as_ref()
+                    .unwrap()
+                    .as_slice(),
+                &SUPPLEMENTARY_SEATS[2].3
+            );
+            snapshot = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+            assert!(snapshot["state"]["deck_pools"][0]
+                .get("registered_sticker_sheets")
+                .is_none());
+            assert_eq!(
+                snapshot["state"]["deck_pools"][1]["registered_sticker_sheets"],
+                serde_json::json!([])
+            );
+        }
+    }
+
     #[test]
     fn bo3_planechase_restart_preserves_custom_planar_deck() {
         let mut state = GameState::new(crate::types::format::FormatConfig::planechase(), 2, 13);
@@ -1405,7 +2243,7 @@ mod tests {
             ..Default::default()
         };
         load_deck_into_state(&mut state, &payload);
-        let _ = start_game(&mut state);
+        let _ = start_game_winner_plays_first(&mut state);
 
         state.match_phase = MatchPhase::BetweenGames;
         state.match_score = crate::types::match_config::MatchScore {
@@ -1482,19 +2320,19 @@ mod tests {
         state.deck_pools = vec![
             PlayerDeckPool {
                 player: PlayerId(0),
-                bracket_tier: CommanderBracketTier::Core,
+                bracket_tier: Some(CommanderBracketTier::Core),
                 current_main: std::sync::Arc::new(vec![entry("P0", 1)]),
                 ..Default::default()
             },
             PlayerDeckPool {
                 player: PlayerId(1),
-                bracket_tier: CommanderBracketTier::Optimized,
+                bracket_tier: Some(CommanderBracketTier::Optimized),
                 current_main: std::sync::Arc::new(vec![entry("P1", 1)]),
                 ..Default::default()
             },
             PlayerDeckPool {
                 player: PlayerId(2),
-                bracket_tier: CommanderBracketTier::Cedh,
+                bracket_tier: Some(CommanderBracketTier::Cedh),
                 current_main: std::sync::Arc::new(vec![entry("AI", 1)]),
                 ..Default::default()
             },
@@ -1505,7 +2343,7 @@ mod tests {
 
         assert_eq!(
             payload.player.bracket_tier,
-            CommanderBracketTier::Core,
+            Some(CommanderBracketTier::Core),
             "player seat bracket_tier must round-trip"
         );
         assert!(
@@ -1514,7 +2352,7 @@ mod tests {
         );
         assert_eq!(
             payload.opponent.bracket_tier,
-            CommanderBracketTier::Optimized,
+            Some(CommanderBracketTier::Optimized),
             "opponent seat bracket_tier must round-trip"
         );
         assert_eq!(
@@ -1524,15 +2362,55 @@ mod tests {
         );
         assert_eq!(
             payload.ai_decks[0].bracket_tier,
-            CommanderBracketTier::Cedh,
+            Some(CommanderBracketTier::Cedh),
             "AI seat bracket_tier (Cedh) must be propagated — not silently dropped"
         );
     }
 
-    /// CR 100.4 + CR 203.1 + CR 206.1: every seat's payload, including an `ai_decks` seat,
-    /// is rebound from that seat's own retained printing record.
     #[test]
-    fn deck_payload_from_current_pools_rebinds_every_seat_from_its_own_record() {
+    fn deck_payload_from_current_pools_propagates_estimated_bracket_tier() {
+        use crate::game::bracket_estimate::CommanderBracketTier;
+        use crate::types::game_state::PlayerDeckPool;
+
+        let mut state = GameState::new_two_player(42);
+        state.deck_pools = vec![
+            PlayerDeckPool {
+                player: PlayerId(0),
+                estimated_bracket_tier: Some(CommanderBracketTier::Upgraded),
+                ..Default::default()
+            },
+            PlayerDeckPool {
+                player: PlayerId(1),
+                estimated_bracket_tier: Some(CommanderBracketTier::Optimized),
+                ..Default::default()
+            },
+            PlayerDeckPool {
+                player: PlayerId(2),
+                estimated_bracket_tier: Some(CommanderBracketTier::Core),
+                ..Default::default()
+            },
+        ];
+
+        let payload = deck_payload_from_current_pools(&state)
+            .expect("deck_payload_from_current_pools must succeed with three pools");
+
+        assert_eq!(
+            payload.player.estimated_bracket_tier,
+            Some(CommanderBracketTier::Upgraded)
+        );
+        assert_eq!(
+            payload.opponent.estimated_bracket_tier,
+            Some(CommanderBracketTier::Optimized)
+        );
+        assert_eq!(
+            payload.ai_decks[0].estimated_bracket_tier,
+            Some(CommanderBracketTier::Core)
+        );
+    }
+
+    /// CR 100.4 + CR 203.1 + CR 206.1: every seat loads its own retained printings.
+    #[test]
+    fn continuation_load_binds_every_seat_from_its_own_record() {
         use crate::types::card_printing::{
             CardPrinting, DeckFaceLookupName, DeckPrinting, DeckPrintingRecord, DeckSection,
         };
@@ -1546,10 +2424,7 @@ mod tests {
                     section: DeckSection::MainDeck,
                     name: name.clone(),
                     count: 2,
-                    printing: CardPrinting {
-                        set_code: format!("seat-{seat}"),
-                        collector_number: "1".to_string(),
-                    },
+                    printing: CardPrinting::owner(format!("seat-{seat}"), "1"),
                 };
                 let lookup =
                     DeckFaceLookupName::of(DeckSection::MainDeck, &basic_land(&name), name.clone());
@@ -1572,25 +2447,21 @@ mod tests {
             1,
             "reach: seat 2 is an ai_decks seat"
         );
-        for (seat, deck) in [&payload.player, &payload.opponent, &payload.ai_decks[0]]
-            .into_iter()
-            .enumerate()
-        {
-            let name = format!("P{seat}");
-            assert_eq!(
-                deck.printings.len(),
-                1,
-                "seat {seat} gets exactly its own row"
-            );
-            assert_eq!(deck.printings[0].name, name);
-            assert_eq!(deck.printings[0].count, 2);
-            assert_eq!(deck.printings[0].printing.set_code, format!("seat-{seat}"));
-            let bindings: Vec<_> = deck
-                .printing_entry_names
-                .iter()
-                .map(|binding| (binding.section, binding.entry_index, binding.name.as_str()))
+        let mut next = GameState::new(state.format_config.clone(), 3, 42);
+        load_next_game_decks(&mut next, &payload, &state.deck_pools);
+        for seat in 0..3 {
+            let objects: Vec<_> = next
+                .objects
+                .values()
+                .filter(|object| object.owner == PlayerId(seat))
                 .collect();
-            assert_eq!(bindings, [(DeckSection::MainDeck, 0, name.as_str())]);
+            assert_eq!(objects.len(), 2, "seat {seat} loads both copies");
+            let expected = CardPrinting::owner(format!("seat-{seat}"), "1");
+            for object in objects {
+                assert_eq!(object.name, format!("P{seat}"));
+                assert_eq!(object.printing.get().as_deref(), Some(&expected));
+                assert_eq!(object.base_printing.get().as_deref(), Some(&expected));
+            }
         }
     }
 
@@ -1723,6 +2594,14 @@ mod tests {
         assert!(
             result.log_entries.iter().all(|entry| entry.turn <= 1),
             "a fresh game must not inherit the previous game's turn 73 context"
+        );
+        assert!(
+            !result.log_entries.is_empty()
+                && result
+                    .log_entries
+                    .iter()
+                    .all(|entry| entry.game_number == 2),
+            "the action that starts game two logs it in game two"
         );
     }
 }

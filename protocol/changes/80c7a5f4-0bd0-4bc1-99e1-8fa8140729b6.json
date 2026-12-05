@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Persist occurrence-bound shared-team cleanup discard collection and staged discard replacements; resume cleanup before expiry, SBA settlement and exceptional priority; older peers cannot retain or replay this cleanup contract"
+}

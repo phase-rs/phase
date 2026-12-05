@@ -27,11 +27,18 @@ exposed)" — rather than guessing an identifier. See AI-CONTRIBUTOR.md
 
 Method: /engine-implementer
 <!-- Or: Method: not-applicable — <specific non-engine reason> -->
+<!-- Or: Method: contributor-takeover upstream=https://github.com/<owner>/<repo>/pull/<N> inherited=<40-lowercase-hex-sha> -->
+<!-- Or: Method: retrospective-wip grant=https://github.com/<owner>/<repo>/pull/<N>#issuecomment-<id> -->
+<!-- Choose exactly one truthful Method line. Follow AI-CONTRIBUTOR.md §4.1
+for takeover attribution or a genuine maintainer grant, post-hoc anchors and
+remaining evidence. A grant may cover several PRs from a PR or issue comment. -->
 
 > [!NOTE]
 > Any change to `crates/engine/` game logic — parser, effects, resolver,
 > targeting, rules behavior — is expected to go through `/engine-implementer`.
-> The "not used" box is for changes that genuinely fall outside that scope.
+> The existing-work exceptions in AI-CONTRIBUTOR.md §4.1 take precedence for
+> workflow chronology. Current-head evidence and approval gates still apply.
+> `not-applicable` is for changes that genuinely fall outside engine scope.
 
 ## CR references
 
@@ -46,7 +53,7 @@ Method: /engine-implementer
 
 - `<exact command or CI check>` — <exact result>
 
-<!-- Commands run and exact results. Every required box must be checked. -->
+<!-- Commands run and exact results. Every required box must be checked; the Final review-impl box stays unchecked when a finding is listed as unresolved under Validation Failures. -->
 
 ## Gate A
 
@@ -60,6 +67,7 @@ Gate A PASS head=<40-hex-sha> base=<40-hex-sha>
 ## Final review-impl
 
 Final review-impl PASS head=<40-hex-sha>
+<!-- With a finding listed as unresolved under Validation Failures (AI-CONTRIBUTOR.md §5), write instead: Final review-impl UNRESOLVED head=<40-hex-sha> -->
 
 ## Claimed parse impact
 
@@ -74,7 +82,7 @@ None.
 ## Validation Failures
 
 None.
-<!-- Replace with each unresolved validation failure or shipped residual finding, with its evidence and follow-up. -->
+<!-- Replace with each unresolved finding or disclosed item, with its evidence. -->
 
 ## CI Failures
 

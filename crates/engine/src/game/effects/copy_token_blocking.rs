@@ -47,6 +47,9 @@ pub fn resolve(
         }
     };
     let filter_ctx = FilterContext::from_ability(ability);
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = crate::game::filter::scan_linked_pile(state, &source_filter, &filter_ctx);
+    let filter_ctx = filter_ctx.scoped_to(&pile);
     let attacker_ids: Vec<ObjectId> = zones
         .into_iter()
         .flat_map(|zone| targeting::zone_object_ids(state, zone))
@@ -74,12 +77,12 @@ pub fn resolve(
             ResolvedAbility::new(copy_effect, vec![], ability.source_id, ability.controller);
         crate::game::effects::token_copy::resolve(state, &copy_ability, events)?;
 
-        // CR 506.3e + CR 509.1g: each fresh copy is put onto the battlefield
-        // blocking the attacker it copied. `last_created_token_ids` holds exactly
-        // this attacker's single copy at this point in the loop.
+        // CR 506.3a + CR 707.2: an animated attacker's copy may be a noncreature.
+        // Track every created token for the delayed exile even if it can't block.
+        // CR 506.3e + CR 509.1g: eligible copies block their own original.
         for token_id in state.last_created_token_ids.clone() {
-            combat::place_blocking(state, token_id, attacker_id);
             all_created.push(token_id);
+            combat::place_blocking(state, token_id, attacker_id, events);
         }
     }
 
@@ -158,6 +161,7 @@ mod tests {
         let source_filter =
             TargetFilter::Typed(
                 TypedFilter::creature().properties(vec![FilterProp::Attacking {
+                    scope: Default::default(),
                     defender: Some(ControllerRef::You),
                 }]),
             );

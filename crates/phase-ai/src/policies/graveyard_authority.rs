@@ -97,7 +97,7 @@ fn permission_mana(
     use engine::types::ability::AbilityCost;
     match cost {
         AbilityCost::Mana { cost } => cost.mana_value(),
-        AbilityCost::ManaDynamic { quantity } => {
+        AbilityCost::ManaDynamic { quantity, .. } => {
             engine::game::quantity::resolve_quantity(state, quantity, player, object_id).max(0)
                 as u32
         }
@@ -465,6 +465,7 @@ mod tests {
                 graveyard_destination_replacement: None,
                 extra_cost: None,
                 enters_with_counter: None,
+                enter_tapped: engine::types::zones::EtbTapState::Unspecified,
                 required_cast_keyword: None,
                 pool: engine::types::statics::GraveyardPermissionPool::OwnGraveyard,
                 cast_limit: engine::types::statics::PermissionCastLimit::Unlimited,
@@ -554,6 +555,7 @@ mod tests {
                     mode: CastCostMode::Additional,
                 }),
                 enters_with_counter: None,
+                enter_tapped: engine::types::zones::EtbTapState::Unspecified,
                 required_cast_keyword: None,
                 pool: engine::types::statics::GraveyardPermissionPool::OwnGraveyard,
                 cast_limit: engine::types::statics::PermissionCastLimit::Unlimited,

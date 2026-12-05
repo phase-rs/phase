@@ -3,8 +3,10 @@
 //! player controls. Destroy the chosen permanents." — Ultimate Magic: Meteor).
 //!
 //! The choice publishes the chosen permanents as the chain's tracked set and
-//! writes no targets. Exactly one follow-up is supported: the chain's final
-//! clause, immediately after the choice, destroying the whole chosen set. Every
+//! writes no targets. One follow-up is supported: the chain's final clause,
+//! immediately after the choice, either destroying the whole chosen set or
+//! creating a token copy of one of the chosen permanents ("Create a token
+//! that's a copy of one of those creatures, except …" — Benthic Anomaly). Every
 //! other clause after the choice is an honest gap. The rule is positional on
 //! purpose: it never has to recognize which later clause "reads" the chosen
 //! objects, so no reader shape can slip past it.
@@ -16,9 +18,14 @@ use nom::combinator::{all_consuming, not, opt, value};
 use nom::sequence::terminated;
 use nom::Parser;
 
-use crate::parser::oracle_ir::effect_chain::{ClauseDisposition, EffectChainIr};
+use super::become_copy_except;
+use crate::parser::oracle_ir::context::ParseContext;
+use crate::parser::oracle_ir::effect_chain::{ClauseDisposition, ClausePlacement, EffectChainIr};
 use crate::parser::oracle_nom::error::OracleError;
-use crate::types::ability::{Effect, PerPlayerScope, TargetFilter, TypeFilter, ZoneOwner};
+use crate::types::ability::{
+    ContinuousModification, CopyChooseScope, Effect, PerPlayerScope, PlayerFilter, TargetFilter,
+    TypeFilter, ZoneOwner,
+};
 use crate::types::identifiers::TrackedSetId;
 use crate::types::zones::Zone;
 
@@ -45,6 +52,21 @@ enum ChosenSetQuantity {
 }
 
 type E<'a> = OracleError<'a>;
+
+impl ChosenSetNoun {
+    /// The type word this noun restates.
+    fn type_filter(self) -> TypeFilter {
+        match self {
+            ChosenSetNoun::Permanent => TypeFilter::Permanent,
+            ChosenSetNoun::Creature => TypeFilter::Creature,
+            ChosenSetNoun::Artifact => TypeFilter::Artifact,
+            ChosenSetNoun::Land => TypeFilter::Land,
+            ChosenSetNoun::Enchantment => TypeFilter::Enchantment,
+            ChosenSetNoun::Planeswalker => TypeFilter::Planeswalker,
+            ChosenSetNoun::Card => TypeFilter::Card,
+        }
+    }
+}
 
 fn plural_noun(input: &str) -> nom::IResult<&str, ChosenSetNoun, E<'_>> {
     terminated(
@@ -144,6 +166,60 @@ fn destroy_chosen_set(lower: &str) -> Option<(ChosenSetQuantity, ChosenSetNoun)>
     .map(|(_, reference)| reference)
 }
 
+/// "create a token that's a copy of one of those <plural noun>[, except
+/// <bodies>]" and nothing after it but terminal punctuation. The exception must
+/// read in full ([`become_copy_except::parse_except_clause_exact`]): a body the
+/// grammar skips would otherwise vanish from a clause this rule supports.
+fn copy_one_of_chosen_set(lower: &str) -> Option<(ChosenSetNoun, Vec<ContinuousModification>)> {
+    let (rest, noun) = nom::sequence::preceded(
+        (
+            tag::<_, _, E>("create a token that"),
+            alt((tag("'s"), tag("\u{2019}s"))),
+            tag(" a copy of one of those "),
+        ),
+        plural_noun,
+    )
+    .parse(lower.trim())
+    .ok()?;
+    // CR 608.2c: "those <noun>" in the exceptions names the chosen set too.
+    let ctx = ParseContext {
+        chosen_set_population: Some(noun.type_filter()),
+        ..ParseContext::default()
+    };
+    let (rest, copy_modifications) =
+        become_copy_except::parse_except_clause_exact(rest, "", &ctx).unwrap_or((rest, Vec::new()));
+    all_consuming((space0, opt(tag::<_, _, E>(".")), space0))
+        .parse(rest)
+        .ok()?;
+    Some((noun, copy_modifications))
+}
+
+/// The follow-up this rule supports after a per-opponent choice.
+enum ChosenSetContinuation {
+    /// CR 701.8a: destroy every chosen permanent.
+    DestroyAll,
+    /// CR 608.2d + CR 707.2: the controller chooses one chosen permanent and
+    /// creates a token copy of it, with these copy exceptions.
+    CopyOne {
+        copy_modifications: Vec<ContinuousModification>,
+    },
+}
+
+/// Read a final clause's printed text as a supported continuation whose noun
+/// the choice's filter implies.
+fn supported_continuation(
+    lower: &str,
+    choice_filter: Option<&TargetFilter>,
+) -> Option<ChosenSetContinuation> {
+    let implied = |noun| choice_filter.is_some_and(|filter| choice_filter_implies(filter, noun));
+    if let Some((quantity, noun)) = destroy_chosen_set(lower) {
+        return (quantity == ChosenSetQuantity::Whole && implied(noun))
+            .then_some(ChosenSetContinuation::DestroyAll);
+    }
+    let (noun, copy_modifications) = copy_one_of_chosen_set(lower)?;
+    implied(noun).then_some(ChosenSetContinuation::CopyOne { copy_modifications })
+}
+
 /// Does every permanent `filter` admits have the noun's type? `Permanent` is
 /// implied by any battlefield choice; a `Card` never is (the choice picks
 /// permanents on the battlefield).
@@ -167,12 +243,253 @@ fn choice_filter_implies(filter: &TargetFilter, noun: ChosenSetNoun) -> bool {
     }
 }
 
+/// A selected-set action with its printed reference. Parse the destination
+/// before claiming a put instruction: complement returns have other readers.
+enum LocalAction {
+    Exile,
+    Destroy,
+    Return,
+}
+
+fn local_reader(
+    input: &str,
+) -> nom::IResult<&str, (LocalAction, (ChosenSetQuantity, ChosenSetNoun)), E<'_>> {
+    use nom::combinator::map;
+    use nom::sequence::{delimited, preceded};
+    alt((
+        map(preceded(tag("exile "), chosen_set_reference), |r| {
+            (LocalAction::Exile, r)
+        }),
+        map(preceded(tag("destroy "), chosen_set_reference), |r| {
+            (LocalAction::Destroy, r)
+        }),
+        map(
+            delimited(
+                tag("put "),
+                chosen_set_reference,
+                tag(" onto the battlefield"),
+            ),
+            |r| (LocalAction::Return, r),
+        ),
+    ))
+    .parse(input)
+}
+
+enum LocalChoicePair {
+    Bound(Box<[Effect; 2]>),
+    Unbound,
+}
+
+/// Only claim the two instructions together. A foreign reader leaves both
+/// available to their ordinary grammar.
+fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<LocalChoicePair> {
+    let (remaining, (action, (quantity, noun))) = local_reader(tail).ok()?;
+    use super::imperative::{parse_local_choice, LocalChoiceError};
+
+    let (guard, body) = super::strip_leading_general_conditional(head, &mut ctx.clone());
+    let choice = match parse_local_choice(&body, ctx) {
+        Err(LocalChoiceError::Foreign) => return None,
+        Err(LocalChoiceError::Unsupported) => return Some(LocalChoicePair::Unbound),
+        Ok(_) if guard.is_some() => return Some(LocalChoicePair::Unbound),
+        Ok(choice) => choice,
+    };
+    let pair = || {
+        let Effect::ChooseFromZone {
+            zone,
+            filter: Some(filter),
+            ..
+        } = &choice
+        else {
+            return None;
+        };
+        let end = match action {
+            LocalAction::Destroy | LocalAction::Exile => remaining,
+            LocalAction::Return => {
+                tag::<_, _, E>(" under your control")
+                    .parse(remaining)
+                    .ok()?
+                    .0
+            }
+        };
+        if quantity != ChosenSetQuantity::Whole
+            || !super::imperative::terminal_punctuation_only(end)
+        {
+            return None;
+        }
+        let change_zone = |destination, enters_under| Effect::ChangeZoneAll {
+            actor: crate::types::ability::LibraryInstructionActor::Controller,
+            origin: Some(*zone),
+            destination,
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0),
+            },
+            enters_under,
+            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            enters_attacking: false,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            face_down_profile: None,
+            library_position: None,
+            library_shuffle: Default::default(),
+            random_order: false,
+        };
+        let reader = match action {
+            LocalAction::Destroy => {
+                if *zone != Zone::Battlefield || !choice_filter_implies(filter, noun) {
+                    return None;
+                }
+                Effect::DestroyAll {
+                    target: TargetFilter::TrackedSet {
+                        id: TrackedSetId(0),
+                    },
+                    cant_regenerate: false,
+                }
+            }
+            LocalAction::Exile => {
+                if *zone != Zone::Battlefield || !choice_filter_implies(filter, noun) {
+                    return None;
+                }
+                change_zone(Zone::Exile, None)
+            }
+            LocalAction::Return => {
+                if *zone != Zone::Graveyard || noun != ChosenSetNoun::Card {
+                    return None;
+                }
+                change_zone(
+                    Zone::Battlefield,
+                    Some(crate::types::ability::ControllerRef::You),
+                )
+            }
+        };
+        Some([choice, reader])
+    };
+    Some(match pair() {
+        Some(effects) => LocalChoicePair::Bound(Box::new(effects)),
+        None => LocalChoicePair::Unbound,
+    })
+}
+
+/// CR 608.2c + CR 608.2d: emit a chooser and its immediate reader together.
+/// Keep their owned effects and clause builders off the recursive chain parser's
+/// stack when it parses unrelated instructions.
+#[inline(never)]
+pub(super) fn push_local_pair(
+    builder: &mut super::ClauseIrBuilder,
+    [head, tail]: [&super::ClauseChunk; 2],
+    normalized_head: &str,
+    starting_with: Option<&crate::types::ability::ControllerRef>,
+    is_terminal: bool,
+    ctx: &ParseContext,
+) -> bool {
+    let Some(pair) = local_pair(
+        &normalized_head.to_ascii_lowercase(),
+        &tail.text.to_ascii_lowercase(),
+        ctx,
+    ) else {
+        return false;
+    };
+    match pair {
+        LocalChoicePair::Bound(effects)
+            if head.boundary_after == Some(super::ClauseBoundary::Sentence)
+                && is_terminal
+                && admits_choice_anchor(&effects[0], starting_with)
+                && head.leading_duration.is_none()
+                && tail.leading_duration.is_none() =>
+        {
+            let mut anchor = starting_with.cloned();
+            for (part, effect) in [head, tail].into_iter().zip(*effects) {
+                builder
+                    .clause(
+                        &part.text,
+                        super::parsed_clause(effect),
+                        part.boundary_after,
+                        ClauseDisposition::Emit {
+                            followup: None,
+                            intrinsic: None,
+                        },
+                    )
+                    .starting_with(anchor.take())
+                    .push();
+            }
+        }
+        LocalChoicePair::Unbound | LocalChoicePair::Bound(_) => {
+            for part in [head, tail] {
+                super::unimplemented_clause(
+                    builder,
+                    LOCAL_PAIR_GAP,
+                    &part.text,
+                    part.boundary_after,
+                );
+                builder
+                    .clauses_mut()
+                    .last_mut()
+                    .expect("just pushed")
+                    .replace_with_gap(LOCAL_PAIR_GAP);
+            }
+        }
+    }
+    true
+}
+
+fn admits_choice_anchor(
+    effect: &Effect,
+    anchor: Option<&crate::types::ability::ControllerRef>,
+) -> bool {
+    anchor.is_none()
+        || (matches!(anchor, Some(crate::types::ability::ControllerRef::You))
+            && matches!(
+                effect,
+                Effect::ChooseFromZone {
+                    chooser: crate::types::ability::ZoneChoiceChooser::Each(
+                        PerPlayerScope::AllPlayers
+                    ),
+                    zone_owner: ZoneOwner::AllOwners,
+                    zone: Zone::Battlefield,
+                    ..
+                }
+            ))
+}
+
+pub(super) const LOCAL_PAIR_GAP: &str = "unbound_local_choice";
+
+/// A nested body's instructions may acquire gates or followers when absorbed
+/// into their parent. Revalidate the pair in its final chain (CR 608.2c).
+pub(super) fn enforce_local_pairs(ir: &mut EffectChainIr) {
+    for i in 0..ir.clauses.len() {
+        if !matches!(
+            ir.clauses[i].parsed.effect,
+            Effect::ChooseFromZone {
+                chooser: crate::types::ability::ZoneChoiceChooser::Each(_),
+                candidate_source: crate::types::ability::ZoneChoiceCandidateSource::Direct,
+                ..
+            }
+        ) {
+            continue;
+        }
+        let tail = &mut ir.clauses[i..];
+        let valid = matches!(&*tail, [head, reader] if
+            head.boundary == Some(crate::parser::oracle_ir::ast::ClauseBoundary::Sentence)
+            && admits_choice_anchor(&head.parsed.effect, head.starting_with.as_ref()) && reader.starting_with.is_none()
+            && [head, reader].into_iter().all(|c|
+                super::is_plain_effect_clause(c) && c.placement == ClausePlacement::Sibling &&
+                matches!(c.disposition, ClauseDisposition::Emit {followup: None, intrinsic: None}))
+            && matches!(reader.parsed.effect, Effect::DestroyAll {..} | Effect::ChangeZoneAll {..}));
+        if !valid {
+            for c in tail.iter_mut().take(2) {
+                c.replace_with_gap(LOCAL_PAIR_GAP);
+            }
+        }
+    }
+}
+
 /// The producer this rule governs: a per-opponent choice of battlefield
 /// permanents, the only shape `parse_for_each_opponent_choose_controlled`
 /// emits. Every other per-player population and zone is left as it was.
 fn per_opponent_battlefield_choice_filter(effect: &Effect) -> Option<Option<&TargetFilter>> {
     match effect {
         Effect::ChooseFromZone {
+            chooser: crate::types::ability::ZoneChoiceChooser::Controller,
+            candidate_source: crate::types::ability::ZoneChoiceCandidateSource::Legacy,
             zone_owner: ZoneOwner::Each(PerPlayerScope::Opponents),
             zone: Zone::Battlefield,
             filter,
@@ -185,9 +502,12 @@ fn per_opponent_battlefield_choice_filter(effect: &Effect) -> Option<Option<&Tar
 /// CR 608.2c + CR 608.2d: apply the reader rule to one chain's IR.
 ///
 /// Find the FIRST per-opponent battlefield choice. The only supported
-/// continuation is exactly one more clause — the chain's last — reading
-/// "destroy <whole-set reference>" with a noun the choice's filter implies;
-/// that clause becomes `DestroyAll { TrackedSet(0) }`. Every other clause after
+/// continuation is exactly one more clause — the chain's last — with a noun the
+/// choice's filter implies, reading either "destroy <whole-set reference>"
+/// (that clause becomes `DestroyAll { TrackedSet(0) }`) or "create a token
+/// that's a copy of one of those <noun>[, except …]" (that clause becomes the
+/// controller's `EachPlayerCopyChosen` pick from `TrackedSet(0)`, any
+/// controller's permanent eligible). Every other clause after
 /// the choice (including a second choice) is replaced by an honest gap carrying
 /// its printed text, and loses any patch it would have made to an earlier
 /// clause. Clauses before the choice are untouched.
@@ -196,7 +516,7 @@ fn per_opponent_battlefield_choice_filter(effect: &Effect) -> Option<Option<&Tar
 /// body is parsed as its own chain and then absorbed flat into the enclosing
 /// chain, so the enclosing pass sees the choice together with every later
 /// clause. Re-running the pass is safe: a clause it already rejected carries
-/// the gap and is never upgraded to supported, and a bound destroy is
+/// the gap and is never upgraded to supported, and a bound destroy or copy is
 /// re-derived from its printed text. Separate abilities, modes and trigger
 /// bodies are separate chains and never see another chain's choice.
 ///
@@ -225,42 +545,61 @@ pub(super) fn enforce_per_opponent_choice_tail(ir: &mut EffectChainIr) {
             Effect::Unimplemented { name, .. } if name == TRAILING_CLAUSE_GAP
         )
     });
-    let supported_final_destroy = !already_rejected && tail.len() == 1 && {
-        let clause = &tail[0];
-        let lower = clause
-            .source
-            .fragment()
-            .map(str::to_lowercase)
-            .unwrap_or_default();
-        clause.parsed.sub_ability.is_none()
-            && matches!(
-                clause.disposition,
-                ClauseDisposition::Emit {
-                    followup: None,
-                    intrinsic: None
-                }
-            )
-            && destroy_chosen_set(&lower).is_some_and(|(quantity, noun)| {
-                quantity == ChosenSetQuantity::Whole
-                    && choice_filter
-                        .as_ref()
-                        .is_some_and(|filter| choice_filter_implies(filter, noun))
-            })
+    let continuation = match tail {
+        [clause]
+            if !already_rejected
+                && clause.parsed.sub_ability.is_none()
+                && matches!(
+                    clause.disposition,
+                    ClauseDisposition::Emit {
+                        followup: None,
+                        intrinsic: None
+                    }
+                ) =>
+        {
+            let lower = clause
+                .source
+                .fragment()
+                .map(str::to_lowercase)
+                .unwrap_or_default();
+            supported_continuation(&lower, choice_filter.as_ref())
+        }
+        _ => None,
     };
 
-    if supported_final_destroy {
-        // CR 701.8a: destroy every permanent chosen for every opponent at once.
-        tail[0].parsed.effect = Effect::DestroyAll {
-            target: TargetFilter::TrackedSet {
-                id: TrackedSetId(0),
-            },
-            cant_regenerate: false,
-        };
-        return;
-    }
-
-    for clause in tail.iter_mut() {
-        clause.replace_with_gap(TRAILING_CLAUSE_GAP);
+    match continuation {
+        Some(ChosenSetContinuation::DestroyAll) => {
+            // CR 701.8a: destroy every permanent chosen for every opponent at once.
+            tail[0].parsed.effect = Effect::DestroyAll {
+                target: TargetFilter::TrackedSet {
+                    id: TrackedSetId(0),
+                },
+                cant_regenerate: false,
+            };
+        }
+        Some(ChosenSetContinuation::CopyOne { copy_modifications }) => {
+            // CR 608.2d + CR 707.2: the controller picks one permanent from the
+            // chosen set, whoever controls it, and creates a token copy of it.
+            // The exceptions read the chosen set while it is still the chain's
+            // tracked set ("the total power of those creatures").
+            let clause = &mut tail[0];
+            clause.reset_with_effect(Effect::EachPlayerCopyChosen {
+                choose_filter: TargetFilter::TrackedSet {
+                    id: TrackedSetId(0),
+                },
+                min: 1,
+                max: 1,
+                copy_modifications,
+                scale: None,
+                choose_scope: CopyChooseScope::Any,
+            });
+            clause.player_scope = Some(PlayerFilter::Controller);
+        }
+        None => {
+            for clause in tail.iter_mut() {
+                clause.replace_with_gap(TRAILING_CLAUSE_GAP);
+            }
+        }
     }
 }
 
@@ -378,6 +717,278 @@ mod tests {
             assert!(tail.unless_pay.is_none() && tail.parsed.unless_pay.is_none(), "{text}");
             assert!(tail.repeat_for.is_none() && tail.player_scope.is_none(), "{text}");
             assert!(tail.condition.is_none() && tail.parsed.sub_ability.is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn printed_chooser_local_pairs_and_their_five_neighbor_faces() {
+        use serde_json::{json, Value};
+        type Face<'a> = (
+            &'a str,
+            &'a str,
+            &'a [&'a str],
+            &'a [&'a str],
+            &'a [&'a str],
+        );
+        let faces: &[Face<'_>] = &[
+        ("Consuming Tide", "Each player chooses a nonland permanent they control. Return all nonland permanents not chosen this way to their owners' hands. Then you draw a card for each opponent who has more cards in their hand than you.", &[], &["Sorcery"], &[]),
+        ("Divine Reckoning", "Each player chooses a creature they control. Destroy the rest.\nFlashback {5}{W}{W} (You may cast this card from your graveyard for its flashback cost. Then exile it.)", &["Flashback"], &["Sorcery"], &[]),
+        ("Dredge the Mire", "Each opponent chooses a creature card in their graveyard. Put those cards onto the battlefield under your control.", &[], &["Sorcery"], &[]),
+        ("Fell Beast's Shriek", "Each opponent chooses a creature they control. Tap and goad the chosen creatures. (Until your next turn, those creatures attack each combat if able and attack a player other than you if able.)\nSplice onto instant or sorcery {2}{U}{R} (As you cast an instant or sorcery spell, you may reveal this card from your hand and pay its splice cost. If you do, add this card's effects to that spell.)", &["Goad","Splice"], &["Sorcery"], &[]),
+        ("Riches", "Aftermath (Cast this spell only from your graveyard. Then exile it.)\nEach opponent chooses a creature they control. You gain control of those creatures.", &["Aftermath"], &["Sorcery"], &[]),
+        ("Summon: Valefor", "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after IV.)\nI — Sonic Wings — Each opponent chooses a creature with the greatest mana value among creatures they control. Return those creatures to their owners' hands.\nII, III, IV — Tap up to one target creature and put a stun counter on it.\nFlying", &["Flying"], &["Enchantment","Creature"], &["Saga","Drake"]),
+        ("sAnS mERcY", "wHeN YoU pLAnESWalK tO tHIs pLAnE, eACh pLAyER cHoOSeS a nOnBlACk cREaTuRE tHEy cONtrOl. dEsTRoy tHOsE cREatUReS.\nwHeNEveR cHoAS EnSUEs, pERfoRm tHe foLLowiNG pROceSs X tiMEs, wHErE X iS tHe nUmBEr oF tImeS yOU'vE roLLeD tHe PlaNAr diE tHIs tuRN. eAcH oPPonENt LOseS 3 LiFE uNLeSs tHAt pLAyEr sAcRiFicEs A nOnLaND pErManENt OR diSCaRds a cArD.", &[], &["pLAnE"], &["sECreT","LaIR"])
+        ];
+        let strings = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        for &(name, text, keywords, types, subtypes) in faces {
+            let parsed = json!(crate::parser::oracle::parse_oracle_text(
+                text,
+                name,
+                &strings(keywords),
+                &strings(types),
+                &strings(subtypes)
+            ));
+            let mut node = if parsed["abilities"][0].is_object() {
+                &parsed["abilities"][0]
+            } else {
+                &parsed["triggers"][0]["execute"]
+            };
+            let positive = matches!(name, "Dredge the Mire" | "sAnS mERcY");
+            let mut effects = Vec::new();
+            while node.is_object() {
+                effects.push(node["effect"].clone());
+                if positive {
+                    assert!(
+                        node["player_scope"].is_null()
+                            && node["multi_target"].is_null()
+                            && node["target_prompt"].is_null(),
+                        "{name}: {node}"
+                    );
+                    assert_eq!(node["optional"], false);
+                }
+                node = &node["sub_ability"];
+                if node.is_object() && positive {
+                    assert_eq!(node["sub_link"], "SequentialSibling");
+                }
+            }
+            if positive {
+                assert_eq!(effects.len(), 2);
+                let (scope, zone) = if name == "Dredge the Mire" {
+                    ("Opponents", "Graveyard")
+                } else {
+                    ("AllPlayers", "Battlefield")
+                };
+                let head = &effects[0];
+                assert_eq!(head["type"], "ChooseFromZone");
+                assert_eq!(head["chooser"], json!({"Each":scope}));
+                assert_eq!(head["zone_owner"], json!({"Each":scope}));
+                assert_eq!(head["zone"], zone);
+                assert_eq!(head["candidate_source"], "Direct");
+                assert_eq!(head["count"], 1);
+                assert_eq!(head["up_to"], false);
+                assert!(head["random"].is_null());
+                assert_eq!(head["filter"]["type_filters"], json!(["Creature"]));
+                assert_eq!(effects[1]["target"], json!({"type":"TrackedSet","id":0}));
+                if zone == "Graveyard" {
+                    assert_eq!(effects[1]["type"], "ChangeZoneAll");
+                    assert_eq!(effects[1]["origin"], "Graveyard");
+                    assert_eq!(effects[1]["destination"], "Battlefield");
+                    assert_eq!(effects[1]["enters_under"], "You");
+                } else {
+                    assert_eq!(
+                        head["filter"]["properties"],
+                        json!([{"type":"NotColor","color":"Black"}])
+                    );
+                    assert_eq!(effects[1]["type"], "DestroyAll");
+                    assert_eq!(effects[1]["cant_regenerate"], false);
+                    assert_eq!(
+                        parsed["triggers"][0]["mode"],
+                        json!({"Planeswalked":{"role":"To"}})
+                    );
+                    assert_eq!(
+                        parsed["triggers"][1]["execute"]["effect"]["name"],
+                        "where_x_binding"
+                    );
+                }
+                continue;
+            }
+            let expected = [
+                ("Consuming Tide", json!([{"target":{"controller":"ScopedPlayer","properties":[],"type":"Typed","type_filters":["Permanent",{"Non":"Land"}]},"type":"TargetOnly"},{"description":"Return all nonland permanents not chosen this way to their owners' hands","name":"unparsed_verb_arguments","type":"Unimplemented"},{"description":"draw a card for each opponent who has more cards in their hand than you","name":"unparsed_quantity","type":"Unimplemented"}])),
+                ("Divine Reckoning", json!([{"target":{"controller":"ScopedPlayer","properties":[],"type":"Typed","type_filters":["Creature"]},"type":"TargetOnly"},{"cant_regenerate":false,"target":{"id":0,"type":"TrackedSet"},"type":"Destroy"}])),
+                ("Fell Beast's Shriek", json!([{"target":{"controller":"ScopedPlayer","properties":[],"type":"Typed","type_filters":["Creature"]},"type":"TargetOnly"},{"scope":{"type":"Single"},"state":{"type":"Tap"},"target":{"type":"ParentTarget"},"type":"SetTapState"},{"target":{"type":"ParentTarget"},"type":"Goad"}])),
+                ("Riches", json!([{"target":{"controller":"ScopedPlayer","properties":[],"type":"Typed","type_filters":["Creature"]},"type":"TargetOnly"},{"target":{"id":0,"type":"TrackedSet"},"type":"GainControl"}])),
+                ("Summon: Valefor", json!([{"target":{"controller":null,"properties":[{"comparator":"EQ","type":"Cmc","value":{"qty":{"function":"Max","property":"ManaValue","source":{"filter":{"controller":"ScopedPlayer","properties":[],"type":"Typed","type_filters":["Creature"]},"type":"Objects"},"type":"PropertyAggregate"},"type":"Ref"}}],"type":"Typed","type_filters":["Creature"]},"type":"TargetOnly"},{"destination":null,"target":{"id":0,"type":"TrackedSet"},"type":"Bounce"}])),
+            ].into_iter().find_map(|(face, baseline)| (face == name).then_some(baseline)).expect("neighbor baseline");
+            assert_eq!(Value::Array(effects), expected, "{name}");
+            if name == "Divine Reckoning" {
+                assert_eq!(
+                    parsed["extractedKeywords"][0]["Flashback"]["data"]["generic"],
+                    5
+                );
+            }
+            if name == "Summon: Valefor" {
+                for chapter in 2..=4 {
+                    let trigger = &parsed["triggers"][chapter - 1];
+                    assert_eq!(trigger["saga_chapter"], chapter);
+                    assert_eq!(trigger["execute"]["effect"]["type"], "SetTapState");
+                    assert_eq!(
+                        trigger["execute"]["sub_ability"]["effect"]["counter_type"],
+                        "stun"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn printed_choices_from_other_players_permanents_keep_their_full_original_abilities() {
+        // Whole-face spell chains from the pre-distributed-choice production export.
+        let faces: serde_json::Value = serde_json::from_str(include_str!(
+            "snapshots/foreign_per_player_choice_faces.json"
+        ))
+        .unwrap();
+        for face in faces.as_array().unwrap() {
+            let name = face["name"].as_str().unwrap();
+            let parsed = crate::parser::oracle::parse_oracle_text(
+                face["oracle"].as_str().unwrap(),
+                name,
+                &[],
+                &["Sorcery".into()],
+                &[],
+            );
+            assert_eq!(
+                serde_json::json!(parsed.abilities),
+                face["abilities"],
+                "{name}"
+            );
+            assert!(
+                parsed.triggers.is_empty()
+                    && parsed.statics.is_empty()
+                    && parsed.replacements.is_empty(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_chooser_local_pairs_leave_only_the_dependent_instructions_as_gaps() {
+        for text in [
+            "Starting with you, each player chooses a creature. Destroy that creature.",
+            "Starting with you, each player chooses a creature. Destroy those cards.",
+            "Starting with you, each player chooses a target creature. Destroy those creatures.",
+            "Starting with you, each player chooses up to one permanent with mana value 3 or greater from among permanents your opponents controlled. Exile those permanents.",
+            "Starting with you, each player chooses up to one permanent with mana value 3 or greater from among permanents you control. Exile those permanents.",
+            "Each opponent chooses a target creature card in their graveyard. Put those cards onto the battlefield under your control.",
+            "Each opponent chooses a creature card in their graveyard. Put those cards onto the battlefield under your control tapped.",
+            "Each opponent chooses a creature card in their graveyard. Put those cards onto the battlefield under their owners' control.",
+            "Each player chooses a nonblack creature they control. Destroy that creature.",
+            "If you control a creature, each player chooses a nonblack creature they control. Destroy those creatures.",
+        ] {
+            for (body, clause_count) in [(text.to_owned(), 2), (format!("{text} Draw a card."), 3)] {
+                let ir = chain(&body);
+                assert_eq!(ir.clauses.len(), clause_count, "{body}");
+                for c in &ir.clauses[..2] {
+                    assert!(matches!(&c.parsed.effect, Effect::Unimplemented {name,..} if name == LOCAL_PAIR_GAP),
+                        "{text}: {:?}", c.parsed.effect);
+                    assert!(c.condition.is_none() && c.player_scope.is_none() && c.multi_target.is_none() && !c.is_optional);
+                }
+                if let Some(draw) = ir.clauses.get(2) {
+                    assert!(matches!(draw.parsed.effect, Effect::Draw {..}));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_selection_preserves_printed_threshold_and_refuses_unconditional_reader_after_guard() {
+        let bound=chain("Starting with you, each player chooses up to one permanent with mana value 5 or less from among permanents your opponents control. Exile those permanents.");
+        let Effect::ChooseFromZone {
+            filter: Some(TargetFilter::Typed(filter)),
+            ..
+        } = &bound.clauses[0].parsed.effect
+        else {
+            panic!("threshold choice")
+        };
+        assert_eq!(
+            serde_json::json!(filter.properties),
+            serde_json::json!([{"type":"Cmc","comparator":"LE","value":{"type":"Fixed","value":5}}])
+        );
+        let invalid=chain("Mill three cards. If you control a creature, each player chooses a creature. Destroy those creatures.");
+        assert_eq!(invalid.clauses.len(), 3);
+        assert!(matches!(
+            invalid.clauses[0].parsed.effect,
+            Effect::Mill { .. }
+        ));
+        assert!(invalid.clauses[1..].iter().all(
+            |c| matches!(&c.parsed.effect,Effect::Unimplemented{name,..} if name==LOCAL_PAIR_GAP)
+        ));
+    }
+
+    fn chain(text: &str) -> EffectChainIr {
+        super::super::parse_effect_chain_ir(
+            text,
+            crate::types::ability::AbilityKind::Spell,
+            &mut crate::parser::oracle_ir::context::ParseContext::default(),
+        )
+    }
+
+    /// CR 608.2d + CR 707.2: a final "create a token that's a copy of one of
+    /// those creatures[, except …]" becomes the controller's pick from the
+    /// chosen set, any controller's creature eligible, with the exceptions
+    /// carried onto the copy (Benthic Anomaly).
+    #[test]
+    fn a_final_copy_of_one_of_the_chosen_set_is_the_controllers_pick() {
+        let ir = chain(
+            "For each opponent, choose a creature that player controls. Create a token that's a copy of one of those creatures, except its power is equal to the total power of those creatures, its toughness is equal to the total toughness of those creatures, and it's a colorless Eldrazi creature.",
+        );
+        let tail = ir.clauses.last().expect("trailing clause");
+        let Effect::EachPlayerCopyChosen {
+            choose_filter,
+            min: 1,
+            max: 1,
+            copy_modifications,
+            scale: None,
+            choose_scope: CopyChooseScope::Any,
+        } = &tail.parsed.effect
+        else {
+            panic!("the controller's copy pick: {:?}", tail.parsed.effect);
+        };
+        assert_eq!(
+            choose_filter,
+            &TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            }
+        );
+        assert_eq!(tail.player_scope, Some(PlayerFilter::Controller));
+        assert!(copy_modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::SetPowerDynamic { .. })));
+        assert!(copy_modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::SetToughnessDynamic { .. })));
+        assert!(copy_modifications.contains(&ContinuousModification::SetColor { colors: vec![] }));
+    }
+
+    /// The copy continuation is fail-closed like the destroy one: a noun the
+    /// choice doesn't imply, an exception body the grammar can't read, or
+    /// another clause after it each leave the honest gap.
+    /// Synthetic inputs: no printed card has these exact clauses. Nearest printed
+    /// card: Benthic Anomaly.
+    #[test]
+    fn an_unsupported_copy_continuation_stays_a_gap() {
+        for text in [
+            "For each opponent, choose an artifact that player controls. Create a token that's a copy of one of those creatures.",
+            "For each opponent, choose a creature that player controls. Create a token that's a copy of one of those creatures, except its color is blue.",
+            "For each opponent, choose a creature that player controls. Create a token that's a copy of one of those creatures. You gain 1 life.",
+        ] {
+            let ir = chain(text);
+            let tail = ir.clauses.last().expect("trailing clause");
+            assert!(
+                matches!(&tail.parsed.effect, Effect::Unimplemented { name, .. } if name == TRAILING_CLAUSE_GAP),
+                "{text}: {:?}",
+                tail.parsed.effect
+            );
+            assert!(tail.player_scope.is_none(), "{text}");
         }
     }
 

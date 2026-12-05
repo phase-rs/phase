@@ -144,6 +144,7 @@ fn aura_hosted_trigger_retarget_pool_uses_the_abilitys_own_filter() {
         .id();
     let bystander = scenario.add_creature(P0, "Goblin", 1, 1).id();
     let victim = scenario.add_creature(P1, "Bear", 2, 2).id();
+    let other_opponent_creature = scenario.add_creature(P1, "Elk", 3, 3).id();
     let aura = scenario
         .add_enchantment_from_oracle(P0, "Pain for All", PAIN_FOR_ALL_ORACLE)
         .id();
@@ -291,12 +292,13 @@ fn aura_hosted_trigger_retarget_pool_uses_the_abilitys_own_filter() {
          reaches players; got {pool:?}"
     );
 
-    // Row 1b — the ability's current target must stay retargetable-to. It is a
-    // creature P1 controls, which the "creature you control" enchant filter
-    // excludes outright.
+    // Row 1b — another P1 creature distinguishes the ability's filter from
+    // the Aura's enchant filter, while the current occurrence is excluded.
+    assert!(pool.contains(&TargetRef::Object(other_opponent_creature)));
+    // CR 115.7a: changing a target requires another legal target.
     assert!(
-        pool.contains(&TargetRef::Object(victim)),
-        "CR 115.7a: the current target must remain in the pool; got {pool:?}"
+        !pool.contains(&TargetRef::Object(victim)),
+        "the current occurrence must be excluded; got {pool:?}"
     );
 }
 
@@ -676,12 +678,45 @@ fn hallow_single_scope_prompt_with_empty_own_pool_resolves_as_no_change() {
     );
 }
 
+/// CR 115.7a: a nonempty raw pool containing only the current occurrence
+/// has no legal change and must complete without parking.
+#[test]
+fn hallow_single_scope_prompt_with_only_current_target_resolves_as_no_change() {
+    let (runner, events) = hallow_targets_axe_via_bolt_bend(false);
+    assert!(!matches!(
+        runner.state().waiting_for,
+        WaitingFor::RetargetChoice { .. }
+    ));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::EffectResolved {
+            kind: EffectKind::ChangeTargets,
+            ..
+        }
+    )));
+    let hallow = runner
+        .state()
+        .stack
+        .back()
+        .expect("Hallow remains on the stack");
+    let axe = runner
+        .state()
+        .stack
+        .front()
+        .expect("Axe remains on the stack");
+    assert_eq!(
+        hallow.ability().unwrap().targets,
+        vec![TargetRef::Object(axe.id)]
+    );
+}
+
 /// P-GATE-adjacent paired positive control (mandatory): with the source spell
 /// STILL on the stack, the `Single` prompt DOES park and IS dischargeable —
 /// so the negative row above cannot pass by suppressing everything.
 #[test]
 fn hallow_single_scope_prompt_with_nonempty_own_pool_still_parks() {
-    let (runner, _events) = hallow_targets_axe_via_bolt_bend(false);
+    let (mut runner, axe_id, shock_id) =
+        hallow_targets_axe_with_shock_also_on_stack_via_bolt_bend();
 
     assert!(
         matches!(
@@ -691,6 +726,20 @@ fn hallow_single_scope_prompt_with_nonempty_own_pool_still_parks() {
         "paired positive control: with the source spell still on the stack, the \
          prompt must still park"
     );
+    assert_eq!(
+        parked_retarget_pool(&runner),
+        vec![TargetRef::Object(shock_id)]
+    );
+    assert!(!parked_retarget_pool(&runner).contains(&TargetRef::Object(axe_id)));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(shock_id)),
+        })
+        .expect("the different legal source must discharge the prompt");
+    assert!(!matches!(
+        runner.state().waiting_for,
+        WaitingFor::RetargetChoice { .. }
+    ));
 }
 
 /// Row N22's fixture — B9's hostile row. Hallow (verbatim), currently
@@ -838,13 +887,8 @@ fn hallow_targets_axe_with_shock_also_on_stack_via_bolt_bend() -> (GameRunner, O
 /// offered the four-member player/creature cascade and refused both instants
 /// that were actually CR-legal for this slot.
 ///
-/// RELABELLED per §Disagreements #5 (phase-rs/phase#8355 round 8): accepting
-/// the CURRENT target (the axe) here is ordinary pool membership, not a
-/// softlock fix (`retarget_prompt_is_dischargeable` owns that class), and it
-/// is CR-loose under CR 115.7a while `shock` remains a legal, distinct
-/// alternative (`TRACKED` #12) — the assertion below is kept because it is
-/// what the code does and it is revert-failing, not because it is endorsed as
-/// CR-115.7a-correct.
+/// CR 115.7a: only Shock is a legal change; the current Axe occurrence
+/// must be excluded from both the offered pool and accepted submissions.
 #[test]
 fn hallow_single_scope_prompt_admits_its_own_cr_legal_pool() {
     let (runner, axe_id, shock_id) = hallow_targets_axe_with_shock_also_on_stack_via_bolt_bend();
@@ -867,13 +911,13 @@ fn hallow_single_scope_prompt_admits_its_own_cr_legal_pool() {
          outer-empty compatibility shape"
     );
 
-    // Discriminating: the pool is exactly [axe, shock] — no player, no
+    // Discriminating: the pool is exactly [shock] — no current axe, player, or
     // creature (both negative controls against BASE's four-member cascade).
     assert_eq!(
         slot_pools[0],
-        vec![TargetRef::Object(axe_id), TargetRef::Object(shock_id)],
+        vec![TargetRef::Object(shock_id)],
         "N22: the PreventDamage source slot's own pool must be exactly the \
-         two on-stack instants, not BASE's player/creature cascade"
+         different on-stack instant, not BASE's player/creature cascade"
     );
 
     // shock -> Ok (RF: at BASE Err, the pool never contained an instant).
@@ -892,14 +936,13 @@ fn hallow_single_scope_prompt_admits_its_own_cr_legal_pool() {
         })
         .expect_err("N22: a player is never CR-legal for a PreventDamage source slot");
 
-    // the current target (axe) -> Ok (RF: at BASE Err — BASE's cascade never
-    // contained the axe itself, only the four other objects).
+    // CR 115.7a: the current target is not a change.
     let mut axe_probe = GameRunner::from_state(runner.state().clone());
     axe_probe
         .act(GameAction::ChooseTarget {
             target: Some(TargetRef::Object(axe_id)),
         })
-        .expect("N22 / TRACKED #12: the current target is ordinary pool membership");
+        .expect_err("N22: the current target must not be accepted as a change");
 }
 
 /// Push a single-target Lightning-Bolt-shaped spell at stack index 0 targeting
@@ -989,6 +1032,7 @@ fn ai_retarget_candidates_are_accepted_by_the_reducer() {
         keep_is_distinct: Vec::new(),
         player: P0,
         stack_entry_index: 0,
+        stack_entry_id: None,
         scope: RetargetScope::Single,
         current_targets: vec![TargetRef::Object(victim)],
         slots: vec![RetargetSlotAddress {
@@ -1141,6 +1185,7 @@ fn all_scope_retarget_candidates_cover_every_slot() {
         keep_is_distinct: Vec::new(),
         player: P0,
         stack_entry_index: 0,
+        stack_entry_id: None,
         scope: RetargetScope::All,
         current_targets: current_targets.clone(),
         slots: vec![
@@ -1200,7 +1245,7 @@ fn all_scope_retarget_candidates_cover_every_slot() {
 /// is a parameter, never a shared constant.
 fn push_multi_role_mana_entry(runner: &mut GameRunner, current_targets: Vec<TargetRef>) {
     let role = ManaTargetRole::Both {
-        // Slot 0 (recipient, surfaced first): only an opponent of P0, i.e. P1.
+        // Slot 0 (recipient, surfaced first): any opponent of P0.
         recipient: TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
         // Slot 1 (count source): any player.
         count_source: TargetFilter::Player,
@@ -1347,25 +1392,32 @@ fn assert_multi_role_entry_is_live(runner: &GameRunner) {
 /// prompt would have stored (CR 115.7a; B9/B10).
 #[test]
 fn multi_role_mana_single_retarget_candidates_are_slot_legal() {
-    let mut runner = GameScenario::new().build();
+    let mut runner = GameScenario::new_n_player(3, 42).build();
 
-    // Slot 0 holds P1 (legal for the opponent-only recipient slot); slot 1 holds
-    // P0 (legal for the any-player count-source slot). Slot 0 must NOT already
-    // hold P0, or submitting `[P0]` would be an exempt non-change and would
-    // survive for a reason unrelated to slot legality.
-    let current_targets = vec![TargetRef::Player(P1), TargetRef::Player(P0)];
+    // Slot 0 holds P2 (legal for the opponent-only recipient slot); slot 1 holds
+    // P0 (legal for the any-player count-source slot). P1 is a different
+    // legal opponent; P0 remains the slot-illegal negative control.
+    let current_targets = vec![TargetRef::Player(PlayerId(2)), TargetRef::Player(P0)];
     push_multi_role_mana_entry(&mut runner, current_targets.clone());
     assert_multi_role_entry_is_live(&runner);
 
     let legal_new_targets = vec![TargetRef::Player(P0), TargetRef::Player(P1)];
     // The per-position pools a real prompt would have stored: slot 0
-    // (recipient, opponent-only) admits only P1; slot 1 (count source, any
-    // player) admits both.
-    let slot_pools = vec![vec![TargetRef::Player(P1)], legal_new_targets.clone()];
+    // (recipient, opponent-only) offers P1 as a different opponent; slot 1
+    // (count source, any player) admits every player.
+    let slot_pools = vec![
+        vec![TargetRef::Player(P1)],
+        vec![
+            TargetRef::Player(P0),
+            TargetRef::Player(P1),
+            TargetRef::Player(PlayerId(2)),
+        ],
+    ];
     runner.state_mut().waiting_for = WaitingFor::RetargetChoice {
         keep_is_distinct: Vec::new(),
         player: P0,
         stack_entry_index: 0,
+        stack_entry_id: None,
         scope: RetargetScope::Single,
         current_targets,
         slots: vec![
@@ -1383,6 +1435,8 @@ fn multi_role_mana_single_retarget_candidates_are_slot_legal() {
     };
 
     let candidates = retarget_candidates(runner.state());
+    // CR 115.7a: no candidate may preserve the current slot-0 occurrence.
+    assert!(!candidates.contains(&vec![Some(TargetRef::Player(PlayerId(2)))]));
 
     // Reach-guard (a): something survived — excludes the world where the
     // generator returns nothing and the discriminator holds by emptiness.
@@ -1454,6 +1508,7 @@ fn all_scope_unchanged_anchor_is_proposed_and_accepted_when_current_targets_are_
         keep_is_distinct: Vec::new(),
         player: P0,
         stack_entry_index: 0,
+        stack_entry_id: None,
         scope: RetargetScope::All,
         current_targets: current_targets.clone(),
         slots: vec![],
@@ -1542,10 +1597,10 @@ fn all_scope_unchanged_anchor_is_proposed_and_accepted_when_current_targets_are_
 /// inner-empty distinction must not be collapsed.
 #[test]
 fn n16_outer_empty_slot_pools_rederives_real_pools_not_the_union() {
-    let mut runner = GameScenario::new().build();
-    // Slot 0 holds P1 (legal for the opponent-only recipient slot); slot 1
+    let mut runner = GameScenario::new_n_player(3, 42).build();
+    // Slot 0 holds P2 (legal for the opponent-only recipient slot); slot 1
     // holds P0 (legal for the any-player count-source slot).
-    let current_targets = vec![TargetRef::Player(P1), TargetRef::Player(P0)];
+    let current_targets = vec![TargetRef::Player(PlayerId(2)), TargetRef::Player(P0)];
     push_multi_role_mana_entry(&mut runner, current_targets.clone());
     assert_multi_role_entry_is_live(&runner);
 
@@ -1563,15 +1618,20 @@ fn n16_outer_empty_slot_pools_rederives_real_pools_not_the_union() {
         keep_is_distinct: Vec::new(),
         player: P0,
         stack_entry_index: 0,
+        stack_entry_id: None,
         scope: RetargetScope::Single,
         current_targets: current_targets.clone(),
         slots: addresses.clone(),
         // The per-position pools a real prompt would have stored: slot 0
-        // (recipient, opponent-only) admits only P1; slot 1 (count source,
-        // any player) admits both.
+        // (recipient, opponent-only) offers the different opponent P1;
+        // slot 1 (count source, any player) admits every player.
         slot_pools: vec![
             vec![TargetRef::Player(P1)],
-            vec![TargetRef::Player(P0), TargetRef::Player(P1)],
+            vec![
+                TargetRef::Player(P0),
+                TargetRef::Player(P1),
+                TargetRef::Player(PlayerId(2)),
+            ],
         ],
         legal_new_targets: vec![TargetRef::Player(P0), TargetRef::Player(P1)],
     };
@@ -1630,6 +1690,15 @@ fn n16_outer_empty_slot_pools_rederives_real_pools_not_the_union() {
          per-position pool (opponent-only), not the flat union that also contains P0"
     );
 
+    let mut unchanged_probe = GameRunner::from_state(runner.state().clone());
+    unchanged_probe.state_mut().waiting_for = predating.clone();
+    // CR 115.7a: even compatibility payloads require another legal target.
+    unchanged_probe
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(PlayerId(2))),
+        })
+        .expect_err("the current occurrence must not be accepted as a change");
+
     // ---- The write lands as at BASE for a slot-0-legal submission: root-
     // level, unconditional (the `slots.is_empty()` compatibility branch itself
     // is untouched by H3).
@@ -1654,6 +1723,7 @@ fn n16_outer_empty_slot_pools_rederives_real_pools_not_the_union() {
         keep_is_distinct: Vec::new(),
         player: P0,
         stack_entry_index: 0,
+        stack_entry_id: None,
         scope: RetargetScope::Single,
         current_targets: current_targets.clone(),
         slots: addresses,
@@ -1736,6 +1806,7 @@ fn compat_single_payload_on_b10_board_discharges_via_apply_retarget() {
         keep_is_distinct: Vec::new(),
         player: P0,
         stack_entry_index: 0,
+        stack_entry_id: None,
         scope: RetargetScope::Single,
         current_targets: vec![axe_current.clone()],
         slots: vec![],
@@ -1839,6 +1910,7 @@ fn med1_all_scope_mismatched_pool_length_is_rejected_outright() {
         keep_is_distinct: Vec::new(),
         player: P0,
         stack_entry_index: 0,
+        stack_entry_id: None,
         scope: RetargetScope::All,
         current_targets: current_targets.clone(),
         slots: vec![],
@@ -1877,4 +1949,732 @@ fn med1_all_scope_mismatched_pool_length_is_rejected_outright() {
         "MED-1: a submission whose effective_pools is shorter than current_targets \
          must be rejected outright, got {result:?}"
     );
+}
+
+mod intervening_action {
+    use super::*;
+    use engine::game::engine::apply;
+    use engine::types::format::FormatConfig;
+    use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
+
+    const P2: PlayerId = PlayerId(2);
+
+    // Printed Oracle text from MTGJSON AtomicCards.
+    const WILLBENDER: &str = "Morph {1}{U} (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)\nWhen this creature is turned face up, change the target of target spell or ability with a single target.";
+    const ACCELERATED_MUTATION: &str = "Target creature gets +X/+X until end of turn, where X is the greatest mana value among permanents you control.";
+    const KROSAN_DROVER: &str =
+        "Creature spells you cast with mana value 6 or greater cost {2} less to cast.";
+    const WHIP_SPINE_DRAKE: &str = "Flying\nMorph {2}{W} (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)";
+    const FATHOM_SEER: &str = "Morph—Return two Islands you control to their owner's hand. (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)\nWhen this creature is turned face up, draw two cards.";
+    const APHETTO_RUNECASTER: &str = "Whenever a permanent is turned face up, you may draw a card.";
+    const HOODED_HYDRA: &str = "This creature enters with X +1/+1 counters on it.\nWhen this creature dies, create a 1/1 green Snake creature token for each +1/+1 counter on it.\nMorph {3}{G}{G}\nAs this creature is turned face up, put five +1/+1 counters on it.";
+    const DOUBLING_SEASON: &str = "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.\nIf an effect would put one or more counters on a permanent you control, it puts twice that many of those counters on that permanent instead.";
+    const HARDENED_SCALES: &str = "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.";
+    const UNEXPECTED_POTENTIAL: &str = "Hidden agenda (Start the game with this conspiracy face down in the command zone and secretly choose a card name. You may turn this conspiracy face up any time and reveal that name.)\nYou may spend mana as though it were mana of any color to cast spells with the chosen name.";
+    const RAVEN_GUILD_INITIATE: &str = "Morph—Return a Bird you control to its owner's hand. (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)";
+    const MASKWOOD_NEXUS: &str = "Creatures you control are every creature type. The same is true for creature spells you control and creature cards you own that aren't on the battlefield.\n{3}, {T}: Create a 2/2 blue Shapeshifter creature token with changeling. (It is every creature type.)";
+    const MANABARBS: &str =
+        "Whenever a player taps a land for mana, this enchantment deals 1 damage to that player.";
+    const BREAK_OPEN: &str = "Turn target face-down creature an opponent controls face up.";
+
+    fn deal_face_down(runner: &mut GameRunner, owner: PlayerId, id: ObjectId) {
+        engine::game::morph::play_face_down(runner.state_mut(), owner, id, &mut vec![]).unwrap();
+        assert!(runner.state().objects[&id].face_down);
+    }
+
+    fn passes(runner: &GameRunner, seats: &[PlayerId]) {
+        assert_eq!(
+            runner.state().priority_passes,
+            seats.iter().copied().collect()
+        );
+        assert_eq!(usize::from(runner.state().priority_pass_count), seats.len());
+    }
+
+    fn bindings(runner: &GameRunner, expected: &[(PlayerId, PlayerId)]) {
+        let mut actual: Vec<_> =
+            engine::game::turn_control::pending_decision_bindings(runner.state())
+                .iter()
+                .map(|bender| (bender.semantic_owner, bender.authorized_actor))
+                .collect();
+        actual.sort();
+        assert_eq!(actual, expected);
+    }
+
+    fn priority(runner: &GameRunner, player: PlayerId) {
+        assert_eq!(runner.state().waiting_for, WaitingFor::Priority { player });
+        bindings(runner, &[(player, player)]);
+    }
+
+    fn pass(runner: &mut GameRunner, player: PlayerId) {
+        priority(runner, player);
+        apply(runner.state_mut(), player, GameAction::PassPriority).unwrap();
+    }
+
+    fn flip(runner: &mut GameRunner, player: PlayerId, id: ObjectId) {
+        let outcome = apply(
+            runner.state_mut(),
+            player,
+            GameAction::TurnFaceUp {
+                object_id: id,
+                x: 0,
+            },
+        )
+        .unwrap();
+        assert!(outcome
+            .events
+            .iter()
+            .any(|e| matches!(e, GameEvent::TurnedFaceUp {object_id,..} if *object_id==id)));
+        assert!(!runner.state().objects[&id].face_down);
+    }
+
+    fn construction_recipient(runner: &GameRunner) -> Option<PlayerId> {
+        let save = serde_json::to_value(runner.state()).unwrap();
+        serde_json::from_value(save["pending_trigger_construction_priority_recipient"].clone())
+            .unwrap()
+    }
+
+    fn reload(runner: &mut GameRunner) {
+        let save = serde_json::to_vec(runner.state()).unwrap();
+        let persisted: engine::types::game_state::PersistedGameState =
+            serde_json::from_slice(&save).unwrap();
+        *runner = GameRunner::from_state(persisted.into_game_state().unwrap());
+    }
+
+    fn spell(
+        scenario: &mut GameScenario,
+        owner: PlayerId,
+        name: &str,
+        cost: &str,
+        text: &str,
+    ) -> ObjectId {
+        scenario
+            .add_spell_to_hand_from_oracle(owner, name, true, text)
+            .with_mana_cost(parse_mtgjson_mana_cost(cost))
+            .id()
+    }
+
+    fn mutation(scenario: &mut GameScenario, owner: PlayerId) -> ObjectId {
+        spell(
+            scenario,
+            owner,
+            "Accelerated Mutation",
+            "{3}{G}{G}",
+            ACCELERATED_MUTATION,
+        )
+    }
+
+    fn willbender(scenario: &mut GameScenario, owner: PlayerId) -> ObjectId {
+        scenario
+            .add_creature_to_hand_from_oracle(owner, "Willbender", 1, 2, WILLBENDER)
+            .with_mana_cost(parse_mtgjson_mana_cost("{1}{U}"))
+            .id()
+    }
+
+    fn cast_mutation(
+        runner: &mut GameRunner,
+        owner: PlayerId,
+        id: ObjectId,
+        target: ObjectId,
+    ) -> ObjectId {
+        add_mana(runner, owner, &[ManaType::Green; 5]);
+        runner.cast(id).target_object(target).commit();
+        let entry = runner.state().stack.back().unwrap();
+        assert_eq!(entry.source_id, id);
+        assert_eq!(
+            entry.ability().unwrap().targets,
+            [TargetRef::Object(target)]
+        );
+        entry.id
+    }
+
+    #[test]
+    fn willbender_restarts_passes_before_mutation_can_be_retargeted() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PostCombatMain);
+        let bender = willbender(&mut scenario, P0);
+        let drover = scenario
+            .add_creature_from_oracle(P1, "Krosan Drover", 2, 2, KROSAN_DROVER)
+            .with_mana_cost(parse_mtgjson_mana_cost("{3}{G}"))
+            .id();
+        let mutation_card = mutation(&mut scenario, P1);
+        let mut runner = scenario.build();
+        runner.state_mut().active_player = P1;
+        runner.state_mut().priority_player = P1;
+        runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+        deal_face_down(&mut runner, P0, bender);
+        add_mana(&mut runner, P0, &[ManaType::Blue; 2]);
+        let id = cast_mutation(&mut runner, P1, mutation_card, drover);
+        pass(&mut runner, P1);
+        passes(&runner, &[P1]);
+        flip(&mut runner, P0, bender);
+        passes(&runner, &[]);
+        assert_eq!(runner.state().stack.len(), 2);
+        assert_eq!(runner.state().stack[0].id, id);
+        assert_eq!(
+            runner.state().stack[0].ability().unwrap().targets,
+            [TargetRef::Object(drover)]
+        );
+        let trigger = &runner.state().stack[1];
+        assert_eq!((trigger.source_id, trigger.controller), (bender, P0));
+        assert_eq!(trigger.ability().unwrap().targets, [TargetRef::Object(id)]);
+        pass(&mut runner, P0);
+        assert_eq!(runner.state().stack.len(), 2);
+        pass(&mut runner, P1);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::RetargetChoice { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bender)),
+            })
+            .unwrap();
+        assert_eq!(runner.state().stack.len(), 1);
+        assert_eq!(runner.state().stack[0].id, id);
+        assert_eq!(
+            runner.state().stack[0].ability().unwrap().targets,
+            [TargetRef::Object(bender)]
+        );
+        pass(&mut runner, P1);
+        pass(&mut runner, P0);
+        assert_eq!(runner.state().objects[&mutation_card].zone, Zone::Graveyard);
+        assert_eq!(
+            (
+                runner.state().objects[&bender].power,
+                runner.state().objects[&bender].toughness
+            ),
+            (Some(5), Some(6))
+        );
+        assert_eq!(
+            (
+                runner.state().objects[&drover].power,
+                runner.state().objects[&drover].toughness
+            ),
+            (Some(2), Some(2))
+        );
+        runner.advance_to_upkeep();
+        assert_eq!(runner.state().phase, Phase::Upkeep);
+        assert_eq!(
+            (
+                runner.state().objects[&bender].power,
+                runner.state().objects[&bender].toughness
+            ),
+            (Some(1), Some(2))
+        );
+    }
+
+    #[test]
+    fn willbender_target_selection_retains_the_flipper_across_save() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bender = willbender(&mut scenario, P1);
+        let drover = scenario
+            .add_creature_from_oracle(P0, "Krosan Drover", 2, 2, KROSAN_DROVER)
+            .id();
+        let mutation_card = mutation(&mut scenario, P0);
+        let other = mutation(&mut scenario, P0);
+        let mut runner = scenario.build();
+        deal_face_down(&mut runner, P1, bender);
+        add_mana(&mut runner, P1, &[ManaType::Blue; 2]);
+        let id = cast_mutation(&mut runner, P0, mutation_card, drover);
+        let other_id = cast_mutation(&mut runner, P0, other, bender);
+        assert_ne!(id, other_id);
+        pass(&mut runner, P0);
+        flip(&mut runner, P1, bender);
+        passes(&runner, &[]);
+        assert_eq!(construction_recipient(&runner), Some(P1));
+        reload(&mut runner);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player: P1, .. }
+        ));
+        bindings(&runner, &[(P1, P1)]);
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(id)),
+            })
+            .unwrap();
+        assert_eq!(runner.state().stack.len(), 3);
+        assert_eq!(
+            runner.state().stack[2].ability().unwrap().targets,
+            [TargetRef::Object(id)]
+        );
+        assert_eq!(
+            runner.state().stack[1].ability().unwrap().targets,
+            [TargetRef::Object(bender)]
+        );
+        assert!(construction_recipient(&runner).is_none());
+        pass(&mut runner, P1);
+        assert_eq!(runner.state().stack.len(), 3);
+        pass(&mut runner, P0);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::RetargetChoice { player: P1, .. }
+        ));
+    }
+
+    #[test]
+    fn no_trigger_and_no_legal_target_restart_three_player_priority() {
+        for (name, p, t, oracle, mana) in [
+            (
+                "Whip-Spine Drake",
+                3,
+                3,
+                WHIP_SPINE_DRAKE,
+                vec![ManaType::White; 3],
+            ),
+            ("Willbender", 1, 2, WILLBENDER, vec![ManaType::Blue; 2]),
+        ] {
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            scenario.at_phase(Phase::PreCombatMain);
+            let id = scenario
+                .add_creature_to_hand_from_oracle(P2, name, p, t, oracle)
+                .id();
+            let mut runner = scenario.build();
+            deal_face_down(&mut runner, P2, id);
+            add_mana(&mut runner, P2, &mana);
+            pass(&mut runner, P0);
+            pass(&mut runner, P1);
+            passes(&runner, &[P0, P1]);
+            let mut rejected = GameRunner::from_state(runner.state().clone());
+            assert!(rejected
+                .act(GameAction::TurnFaceUp {
+                    object_id: id,
+                    x: 1
+                })
+                .is_err());
+            priority(&rejected, P2);
+            passes(&rejected, &[P0, P1]);
+            flip(&mut runner, P2, id);
+            assert!(runner.state().stack.is_empty());
+            passes(&runner, &[]);
+            pass(&mut runner, P2);
+            pass(&mut runner, P0);
+            assert_eq!(runner.state().phase, Phase::PreCombatMain);
+            pass(&mut runner, P1);
+            assert_ne!(runner.state().phase, Phase::PreCombatMain);
+        }
+    }
+
+    #[test]
+    fn cost_answer_orders_all_observers_before_returning_to_payer() {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let seer = scenario
+            .add_creature_to_hand_from_oracle(P2, "Fathom Seer", 1, 3, FATHOM_SEER)
+            .id();
+        let islands = [0; 3].map(|_| scenario.add_basic_land(P2, ManaColor::Blue));
+        let runecasters = [0; 2].map(|_| {
+            scenario
+                .add_creature_from_oracle(P0, "Aphetto Runecaster", 2, 3, APHETTO_RUNECASTER)
+                .id()
+        });
+        for p in [P0, P2] {
+            for _ in 0..3 {
+                scenario.add_card_to_library_top(p, "Island");
+            }
+        }
+        let mut runner = scenario.build();
+        deal_face_down(&mut runner, P2, seer);
+        pass(&mut runner, P0);
+        pass(&mut runner, P1);
+        runner
+            .act(GameAction::TurnFaceUp {
+                object_id: seer,
+                x: 0,
+            })
+            .unwrap();
+        assert!(
+            matches!(&runner.state().waiting_for,WaitingFor::PayCost {player:P2,count:2,choices,..} if islands.iter().all(|i| choices.contains(i)))
+        );
+        reload(&mut runner);
+        let result = runner
+            .act(GameAction::SelectCards {
+                cards: islands[..2].to_vec(),
+            })
+            .unwrap();
+        for id in &islands[..2] {
+            assert_eq!(runner.state().objects[id].zone, Zone::Hand);
+        }
+        let WaitingFor::OrderTriggers {
+            player: P0,
+            triggers,
+        } = result.waiting_for
+        else {
+            panic!("expected AP to order both Runecasters")
+        };
+        assert_eq!(triggers.len(), 2);
+        assert!(runecasters
+            .iter()
+            .all(|id| triggers.iter().any(|t| t.source_id == *id)));
+        passes(&runner, &[]);
+        assert_eq!(construction_recipient(&runner), Some(P2));
+        runner
+            .act(GameAction::OrderTriggers { order: vec![1, 0] })
+            .unwrap();
+        let sources: Vec<_> = runner.state().stack.iter().map(|e| e.source_id).collect();
+        assert_eq!(
+            sources,
+            [triggers[1].source_id, triggers[0].source_id, seer]
+        );
+        assert!(construction_recipient(&runner).is_none());
+        let before = runner.state().players[2].hand.len();
+        pass(&mut runner, P2);
+        pass(&mut runner, P0);
+        pass(&mut runner, P1);
+        assert_eq!(runner.state().players[2].hand.len(), before + 2);
+        priority(&runner, P0);
+    }
+
+    #[test]
+    fn returning_the_morph_itself_pays_the_action_without_a_flip() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_artifact_from_oracle(P1, "Maskwood Nexus", MASKWOOD_NEXUS);
+        let id = scenario
+            .add_creature_to_hand_from_oracle(
+                P1,
+                "Raven Guild Initiate",
+                1,
+                4,
+                RAVEN_GUILD_INITIATE,
+            )
+            .id();
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types =
+            vec!["Bird".into(), "Human".into(), "Wizard".into()];
+        deal_face_down(&mut runner, P1, id);
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        let incarnation = runner.state().objects[&id].incarnation;
+        pass(&mut runner, P0);
+        runner
+            .act(GameAction::TurnFaceUp {
+                object_id: id,
+                x: 0,
+            })
+            .unwrap();
+        let result = runner
+            .act(GameAction::SelectCards { cards: vec![id] })
+            .unwrap();
+        assert_eq!(runner.state().objects[&id].zone, Zone::Hand);
+        assert_ne!(runner.state().objects[&id].incarnation, incarnation);
+        assert!(!result
+            .events
+            .iter()
+            .any(|e| matches!(e, GameEvent::TurnedFaceUp { .. })));
+        passes(&runner, &[]);
+        priority(&runner, P1);
+        assert!(construction_recipient(&runner).is_none());
+    }
+
+    fn mana_activation(runner: &GameRunner, source_id: ObjectId, color: ManaColor) -> GameAction {
+        let ability_index = runner.state().objects[&source_id]
+            .abilities
+            .iter()
+            .position(|ability| {
+                matches!(ability.effect.as_ref(), Effect::Mana {
+                produced: ManaProduction::Fixed { colors, .. }, ..
+            } if colors.as_slice() == [color])
+            })
+            .expect("source has the requested mana ability");
+        GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            payment_mode: Default::default(),
+        }
+    }
+
+    #[test]
+    fn direct_mana_activation_returns_priority_after_opposing_manabarbs_triggers() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let forest = scenario.add_basic_land(P1, ManaColor::Green);
+        let manabarbs = scenario
+            .add_enchantment_from_oracle(P0, "Manabarbs", MANABARBS)
+            .id();
+        let mut runner = scenario.build();
+        pass(&mut runner, P0);
+        let activate = mana_activation(&runner, forest, ManaColor::Green);
+        runner.act(activate).unwrap();
+        assert!(runner.state().objects[&forest].tapped);
+        assert_eq!(
+            runner.state().players[1]
+                .mana_pool
+                .count_color(ManaType::Green),
+            1
+        );
+        assert_eq!(runner.state().stack.len(), 1);
+        assert_eq!(runner.state().stack[0].source_id, manabarbs);
+        passes(&runner, &[]);
+        let before = runner.state().players[1].life;
+        pass(&mut runner, P1);
+        pass(&mut runner, P0);
+        assert_eq!(runner.state().players[1].life, before - 1);
+    }
+
+    #[test]
+    fn controlled_teammates_mana_activation_returns_priority_to_its_owner() {
+        let assert_controlled_team_pass = |runner: &GameRunner| {
+            assert_eq!(
+                runner.state().priority_passes,
+                [P0, P1].into_iter().collect()
+            );
+            assert_eq!(runner.state().priority_pass_count, 1);
+        };
+        let p3 = PlayerId(3);
+        let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let forest = scenario.add_basic_land(P1, ManaColor::Green);
+        let elves = scenario
+            .add_creature_from_oracle(P2, "Llanowar Elves", 1, 1, "{T}: Add {G}.")
+            .id();
+        let manabarbs = scenario
+            .add_enchantment_from_oracle(P2, "Manabarbs", MANABARBS)
+            .id();
+        let mut runner = scenario.build();
+        runner.state_mut().turn_decision_controller = Some(P2);
+        engine::game::public_state::sync_waiting_for(
+            runner.state_mut(),
+            &WaitingFor::Priority { player: P0 },
+        );
+
+        apply(runner.state_mut(), P2, GameAction::PassPriority).unwrap();
+        assert_controlled_team_pass(&runner);
+        let activate = mana_activation(&runner, elves, ManaColor::Green);
+        apply(runner.state_mut(), P2, activate).unwrap();
+        assert!(runner.state().objects[&elves].tapped);
+        assert_eq!(
+            runner.state().players[2]
+                .mana_pool
+                .count_color(ManaType::Green),
+            1
+        );
+        assert!(runner.state().stack.is_empty());
+        passes(&runner, &[]);
+
+        for seat in [P2, p3] {
+            apply(runner.state_mut(), seat, GameAction::PassPriority).unwrap();
+        }
+        passes(&runner, &[P2, p3]);
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        assert_eq!(runner.state().priority_player, P2);
+        bindings(&runner, &[(P0, P2), (P1, P2)]);
+        let activate = mana_activation(&runner, forest, ManaColor::Green);
+        apply(runner.state_mut(), P2, activate).unwrap();
+        assert!(runner.state().objects[&forest].tapped);
+        assert_eq!(
+            runner.state().players[1]
+                .mana_pool
+                .count_color(ManaType::Green),
+            1
+        );
+        assert_eq!(runner.state().stack.len(), 1);
+        assert_eq!(runner.state().stack[0].source_id, manabarbs);
+        assert_eq!(runner.state().stack[0].controller, P2);
+        passes(&runner, &[]);
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        );
+        assert_eq!(runner.state().priority_player, P2);
+        bindings(&runner, &[(P0, P2), (P1, P2)]);
+        let before = engine::game::players::team_life_total(runner.state(), P1);
+        apply(runner.state_mut(), P2, GameAction::PassPriority).unwrap();
+        assert_controlled_team_pass(&runner);
+        assert_eq!(runner.state().stack.len(), 1);
+        apply(runner.state_mut(), P2, GameAction::PassPriority).unwrap();
+        assert_eq!(runner.state().stack.len(), 1);
+        apply(runner.state_mut(), p3, GameAction::PassPriority).unwrap();
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(
+            engine::game::players::team_life_total(runner.state(), P1),
+            before - 1
+        );
+    }
+
+    #[test]
+    fn shared_team_members_must_pass_again_after_drake_turns_up() {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let id = scenario
+            .add_creature_to_hand_from_oracle(P1, "Whip-Spine Drake", 3, 3, WHIP_SPINE_DRAKE)
+            .id();
+        let mut runner = scenario.build();
+        deal_face_down(&mut runner, P1, id);
+        add_mana(&mut runner, P1, &[ManaType::White; 3]);
+        apply(runner.state_mut(), P0, GameAction::PassPriority).unwrap();
+        assert!(runner.state().priority_passes.contains(&P0));
+        bindings(&runner, &[(P1, P1)]);
+        flip(&mut runner, P1, id);
+        passes(&runner, &[]);
+        bindings(&runner, &[(P0, P0), (P1, P1)]);
+        for seat in [P1, P0, P2, PlayerId(3)] {
+            assert_eq!(runner.state().phase, Phase::PreCombatMain);
+            apply(runner.state_mut(), seat, GameAction::PassPriority).unwrap();
+        }
+        assert_ne!(runner.state().phase, Phase::PreCombatMain);
+    }
+
+    #[test]
+    fn controlled_teammates_trigger_and_priority_belong_to_the_flipper() {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let bender = willbender(&mut scenario, P1);
+        let mutation_card = mutation(&mut scenario, P0);
+        let other = mutation(&mut scenario, P0);
+        let drover = scenario
+            .add_creature_from_oracle(P0, "Krosan Drover", 2, 2, KROSAN_DROVER)
+            .id();
+        let mut runner = scenario.build();
+        deal_face_down(&mut runner, P1, bender);
+        let id = cast_mutation(&mut runner, P0, mutation_card, drover);
+        cast_mutation(&mut runner, P0, other, bender);
+        add_mana(&mut runner, P1, &[ManaType::Blue; 2]);
+        runner.state_mut().turn_decision_controller = Some(P2);
+        engine::game::public_state::sync_waiting_for(
+            runner.state_mut(),
+            &WaitingFor::Priority { player: P0 },
+        );
+        flip(&mut runner, P2, bender);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player: P1, .. }
+        ));
+        bindings(&runner, &[(P1, P2)]);
+        apply(
+            runner.state_mut(),
+            P2,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(id)),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            runner.state().stack[2].ability().unwrap().targets,
+            [TargetRef::Object(id)]
+        );
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        );
+        bindings(&runner, &[(P0, P2), (P1, P2)]);
+        passes(&runner, &[]);
+    }
+
+    #[test]
+    fn paid_flipper_keeps_priority_through_counter_replacement_order() {
+        use engine::types::counter::CounterType;
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let hydra = scenario
+            .add_creature_to_hand_from_oracle(P1, "Hooded Hydra", 0, 0, HOODED_HYDRA)
+            .id();
+        let scales = scenario
+            .add_enchantment_from_oracle(P1, "Hardened Scales", HARDENED_SCALES)
+            .id();
+        let doubling = scenario
+            .add_enchantment_from_oracle(P1, "Doubling Season", DOUBLING_SEASON)
+            .id();
+        let mut runner = scenario.build();
+        deal_face_down(&mut runner, P1, hydra);
+        add_mana(&mut runner, P1, &[ManaType::Green; 5]);
+        pass(&mut runner, P0);
+        runner
+            .act(GameAction::TurnFaceUp {
+                object_id: hydra,
+                x: 0,
+            })
+            .unwrap();
+        let check = |runner: &GameRunner| {
+            let WaitingFor::ReplacementChoice {
+                player: P1,
+                candidates,
+                ..
+            } = &runner.state().waiting_for
+            else {
+                panic!("expected counter replacement order")
+            };
+            assert_eq!(candidates.len(), 2);
+            assert!(candidates.iter().any(|c| c.source_id == doubling));
+            assert_eq!(runner.state().players[1].mana_pool.total(), 0);
+            passes(runner, &[]);
+            bindings(runner, &[(P1, P1)]);
+            assert_eq!(construction_recipient(runner), Some(P1));
+            candidates
+                .iter()
+                .position(|c| c.source_id == scales)
+                .unwrap()
+        };
+        check(&runner);
+        reload(&mut runner);
+        let index = check(&runner);
+        runner.act(GameAction::ChooseReplacement { index }).unwrap();
+        let obj = &runner.state().objects[&hydra];
+        assert!(!obj.face_down);
+        assert_eq!(obj.zone, Zone::Battlefield);
+        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1), Some(&12));
+        assert!(construction_recipient(&runner).is_none());
+        pass(&mut runner, P1);
+        priority(&runner, P0);
+        assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    }
+
+    #[test]
+    fn turning_up_a_hidden_agenda_interrupts_passes() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let id = scenario
+            .add_spell_to_hand_from_oracle(P1, "Unexpected Potential", false, UNEXPECTED_POTENTIAL)
+            .id();
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.players[1].hand.retain(|obj| *obj != id);
+        let card = state.objects.get_mut(&id).unwrap();
+        card.card_types.core_types = vec![CoreType::Conspiracy];
+        card.base_card_types = card.card_types.clone();
+        card.secret_chosen_names = vec!["Willbender".into()];
+        engine::game::conspiracy::start_with_conspiracy(state, id, true);
+        pass(&mut runner, P0);
+        flip(&mut runner, P1, id);
+        assert_eq!(runner.state().objects[&id].zone, Zone::Command);
+        assert!(runner.state().command_zone.contains(&id));
+        passes(&runner, &[]);
+        pass(&mut runner, P1);
+        priority(&runner, P0);
+        assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    }
+
+    #[test]
+    fn break_open_settles_to_active_player_after_opposing_willbender_triggers() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bender = willbender(&mut scenario, P1);
+        let mutation_card = mutation(&mut scenario, P0);
+        let open = spell(&mut scenario, P0, "Break Open", "{1}{R}", BREAK_OPEN);
+        let mut runner = scenario.build();
+        deal_face_down(&mut runner, P1, bender);
+        let target = cast_mutation(&mut runner, P0, mutation_card, bender);
+        add_mana(&mut runner, P0, &[ManaType::Red; 2]);
+        runner.cast(open).target_object(bender).commit();
+        pass(&mut runner, P0);
+        let result = runner.act(GameAction::PassPriority).unwrap();
+        assert!(result
+            .events
+            .iter()
+            .any(|e| matches!(e,GameEvent::TurnedFaceUp {object_id,..} if *object_id==bender)));
+        assert_eq!(runner.state().objects[&open].zone, Zone::Graveyard);
+        assert!(!runner.state().objects[&bender].face_down);
+        assert_eq!(runner.state().stack.len(), 2);
+        let trigger = &runner.state().stack[1];
+        assert_eq!(trigger.source_id, bender);
+        assert_eq!(
+            trigger.ability().unwrap().targets,
+            [TargetRef::Object(target)]
+        );
+        priority(&runner, P0);
+        assert!(construction_recipient(&runner).is_none());
+    }
 }

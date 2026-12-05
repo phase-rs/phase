@@ -129,7 +129,7 @@ pub enum PolicyId {
     /// mana rock (Basalt Monolith class) — a self-funded, net-zero loop.
     SelfUntapLoop,
     ComboLineProgress,
-    CedhKeepablesMulligan,
+    BracketKeepablesMulligan,
     FixedDeckKeepMulligan,
     /// Universal mulligan card-count floor — see `policies::mulligan::card_floor`.
     MulliganCardFloor,
@@ -184,6 +184,7 @@ pub enum PolicyId {
     /// CR 106.4: a ritual's mana empties at end of step/phase — don't cast one
     /// when nothing in reach can spend it in this window.
     RitualSink,
+    RevealUntilNameChoice,
 }
 
 /// Coarse routing kind for a candidate decision. Each policy declares which
@@ -451,6 +452,7 @@ impl Default for PolicyRegistry {
             Box::new(GraveyardAuthorityPolicy),
             Box::new(super::pile_partition::PilePartitionPolicy),
             Box::new(super::ritual_sink::RitualSinkPolicy),
+            Box::new(super::reveal_until_name_choice::RevealUntilNameChoicePolicy),
         ];
         Self::from_policies(policies)
     }
@@ -493,6 +495,15 @@ impl PolicyRegistry {
                 .filter(|policy| ids.contains(&policy.id()))
                 .collect(),
         )
+    }
+
+    /// Every default policy plus `extra`: a production registry with one
+    /// test-only policy added.
+    #[cfg(test)]
+    pub(crate) fn default_with_for_tests(extra: Box<dyn TacticalPolicy>) -> Self {
+        let mut policies = Self::default().policies;
+        policies.push(extra);
+        Self::from_policies(policies)
     }
 
     /// Return a process-wide shared `PolicyRegistry`, constructed once on first

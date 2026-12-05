@@ -789,10 +789,13 @@ fn coin_branch_stack_persistence_is_strict_and_current_bindings_execute() {
         let error = serde_json::from_value::<ResolutionStateWire>(malformed)
             .expect_err("missing stack binding is never reconstructed")
             .to_string();
-        // CR 601.2c + CR 608.2b: every pre-current wire version (<= 10) cannot
-        // prove the outcome bindings announced at cast, so a carrier-less coin
-        // ability is refused as incompatible; the current version is malformed.
-        let expected = if version < RESOLUTION_STATE_WIRE_VERSION {
+        // CR 601.2c + CR 608.2b: every wire version that predates coin-branch
+        // bindings (<= 10) cannot prove the outcome bindings announced at cast,
+        // so a carrier-less coin ability is refused as incompatible; every later
+        // version (v11 and v12 bound coin branches too, before the with-entry
+        // effect carrier, and the current version) is malformed.
+        const LAST_UNBOUND_COIN_BRANCH_WIRE_VERSION: u64 = 10;
+        let expected = if version <= LAST_UNBOUND_COIN_BRANCH_WIRE_VERSION {
             "RESTORE_INCOMPATIBLE_COIN_BRANCH_BINDINGS:"
         } else {
             "INVALID_COIN_BRANCH_BINDINGS:"
@@ -941,7 +944,10 @@ fn installed_coin_replacements_round_trip_and_execute_the_selected_bound_branch(
             };
             let install = match family {
                 ReplacementEvent::Draw => Effect::CreateDrawReplacement {
-                    replacement_effect: Box::new(substitute),
+                    replacement_effect: Box::new(AbilityDefinition::new(
+                        AbilityKind::Spell,
+                        substitute,
+                    )),
                 },
                 ReplacementEvent::Planeswalk => Effect::CreatePlaneswalkReplacement {
                     replacement_effect: Box::new(substitute),
@@ -1665,7 +1671,7 @@ fn empty_coin_binding_scenario(
         },
         EmptyCoinRider::Sacrifice => Effect::Sacrifice {
             target: TargetFilter::ParentTarget,
-            count: QuantityExpr::Fixed { value: 1 },
+            count: QuantityExpr::Fixed { value: 1 }.into(),
             min_count: 0,
         },
     };
@@ -2163,9 +2169,11 @@ fn empty_coin_binding_scenario(
                 "counter payoff object={id:?}; illegal B={remove_b}",
             ),
             EmptyCoinRider::BecomeBlocked => {
-                let became_blocked = payoff_events.iter().any(|event| matches!(
-                    event, GameEvent::AttackerBecameBlockedByEffect { attacker } if *attacker == id
-                ));
+                let became_blocked = payoff_events.iter().any(|event| {
+                    matches!(
+                        event, GameEvent::AttackerBecameBlocked { attacker, .. } if *attacker == id
+                    )
+                });
                 assert_eq!(
                     became_blocked, selected,
                     "blocked payoff object={id:?}; illegal B={remove_b}"
@@ -7970,7 +7978,7 @@ fn choose_then_flip_outcome_reads_the_named_card() {
     // Synthetic: a card name answered through the interactive continuation
     // (CR 608.2d) reaches the bound coin outcome that reads it (CR 608.2c).
     let case = ChooseThenFlip {
-        choice_type: ChoiceType::CardName,
+        choice_type: ChoiceType::card_name(),
         persist: false,
         counted: TargetFilter::And {
             filters: vec![
@@ -9241,4 +9249,119 @@ fn divided_damage_coin_chain_is_refused_not_mis_assigned_when_the_pool_caps_the_
         );
         assert_state_did_not_advance(&runner, damage_target, distractor, &label);
     }
+}
+
+/// Game of Chaos — verbatim Oracle text (Scryfall).
+const GAME_OF_CHAOS: &str = "Flip a coin. If you win the flip, you gain 1 life and target opponent loses 1 life, and you decide whether to flip again. If you lose the flip, you lose 1 life and that opponent gains 1 life, and that player decides whether to flip again. Double the life stakes with each flip.";
+
+/// CR 705.2 + CR 608.2c: Game of Chaos's loss outcome is explicitly
+/// unsupported (its life pair names a cross-branch opponent no announcement
+/// supplies), so a lost flip moves no life: neither the caster's loss nor
+/// the opponent's gain may resolve, and in particular the caster must not
+/// gain the opponent's life. REVERT-FAIL: before the fence the loss branch
+/// resolved a target-less GainLife, so P0 gained 1 here.
+#[test]
+fn game_of_chaos_lost_flip_moves_no_life() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Game of Chaos", false, GAME_OF_CHAOS)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red, ManaCostShard::Red, ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    let p0_before = runner.state().players[P0.0 as usize].life;
+    let p1_before = runner.state().players[P1.0 as usize].life;
+
+    pin_outcomes(&mut runner, &[false]);
+    let outcome = runner.cast(spell).target_player(P1).resolve();
+    assert_eq!(
+        flips(outcome.events()),
+        vec![false],
+        "the pinned flip must resolve as a loss"
+    );
+    assert_eq!(
+        pool(&runner),
+        0,
+        "the printed {{R}}{{R}}{{R}} cost must be paid from the funded pool"
+    );
+    assert!(
+        outcome.events().iter().any(|event| matches!(event,
+            GameEvent::BecomesTarget { source_id, target, .. }
+                if *source_id == spell && *target == TargetRef::Player(P1))),
+        "CR 601.2c: the win branch's target opponent is announced at cast, before the flip"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize].life,
+        p0_before,
+        "the fenced loss outcome must not move the caster's life"
+    );
+    assert_eq!(
+        runner.state().players[P1.0 as usize].life,
+        p1_before,
+        "the fenced loss outcome must not move the opponent's life"
+    );
+    assert_finished(&runner);
+}
+
+/// Precision control for the loss fence: the win branch keeps its life
+/// exchange — a won flip gains the caster 1 and drains the opponent 1.
+#[test]
+fn game_of_chaos_won_flip_keeps_working_life_exchange() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Game of Chaos", false, GAME_OF_CHAOS)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red, ManaCostShard::Red, ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    let p0_before = runner.state().players[P0.0 as usize].life;
+    let p1_before = runner.state().players[P1.0 as usize].life;
+
+    pin_outcomes(&mut runner, &[true]);
+    let outcome = runner.cast(spell).target_player(P1).resolve();
+    assert_eq!(
+        flips(outcome.events()),
+        vec![true],
+        "the pinned flip must resolve as a win"
+    );
+    assert_eq!(
+        pool(&runner),
+        0,
+        "the printed {{R}}{{R}}{{R}} cost must be paid from the funded pool"
+    );
+    assert!(
+        outcome.events().iter().any(|event| matches!(event,
+            GameEvent::BecomesTarget { source_id, target, .. }
+                if *source_id == spell && *target == TargetRef::Player(P1))),
+        "CR 601.2c: the drained opponent is the announced win-branch target, not a default"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize].life,
+        p0_before + 1,
+        "the win branch still gains the caster 1"
+    );
+    assert_eq!(
+        runner.state().players[P1.0 as usize].life,
+        p1_before - 1,
+        "the win branch still drains the opponent 1"
+    );
+    assert_finished(&runner);
 }

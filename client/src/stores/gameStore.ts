@@ -22,11 +22,14 @@ import type {
   WaitingFor,
 } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
-import { MAX_UNDO_HISTORY, UNDOABLE_ACTIONS } from "../constants/game";
+import { MAX_UNDO_HISTORY, PLAYER_ID, UNDOABLE_ACTIONS } from "../constants/game";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { getPlayerId } from "../hooks/usePlayerId";
+import { usePreferencesStore } from "./preferencesStore";
 import { captureTrustedCheckpoint, loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict } from "../services/gamePersistence";
+import { effectivePriorityPassingMode } from "./effectivePriorityPassingMode";
+import { claimEngine, currentEngineClaim, isEngineRecovering, isStateLostError, recoverIfStateLost } from "./engineRecoveryGate";
 import { resetStackThroughput } from "../utils/stackThroughput";
 
 /** Map a LegalActionsResult to the store fields it owns — single source of truth. */
@@ -130,7 +133,7 @@ export const GAME_MODE_TRAITS: Record<GameMode, GameModeTraits> = {
 
 /** True when the authoritative engine state lives off this client — i.e. the
  *  authority is REMOTE. Such a client must not rewind its own view
- *  (`stateHistory`/`undo`); see `WebSocketAdapter.restoreState`, which rejects
+ *  (`stateHistory`/`undoLastAction`); see `WebSocketAdapter.restoreState`, which rejects
  *  it at the transport. This is deliberately NOT "is this multiplayer":
  *  desktop solo-vs-AI (`native-ai`) is a wire-authoritative game with no other
  *  humans in it, and every one of this predicate's seven call sites wants the
@@ -194,6 +197,25 @@ export function seatSource(mode: GameMode | null): SeatSource {
   return mode === null ? "seat-zero" : GAME_MODE_TRAITS[mode].seat;
 }
 
+/**
+ * One step of the undo ring: a trusted pre-action checkpoint, and where the game
+ * log stood when the action it precedes was committed.
+ *
+ * The log lives in this store, not in the engine state a restore puts back, so
+ * undo rewinds it itself. Without the position, the log would keep the plays an
+ * undo took back, and so would the history an LLM seat's prompt is built from.
+ */
+export interface UndoCheckpoint {
+  /** The engine-authored trusted envelope `undoLastAction` restores. */
+  state: PersistedGameState;
+  /**
+   * The `seq` the action it precedes gave its first log entry when it was
+   * committed (the next seq, if it logged none). Undo keeps only the entries
+   * below it.
+   */
+  logSeq: number;
+}
+
 interface GameStoreState {
   gameId: string | null;
   gameMode: GameMode | null;
@@ -244,7 +266,36 @@ interface GameStoreState {
   /** Viewer-scoped interaction projection from the same engine snapshot. */
   viewerInteraction: ViewerInteraction | null;
   /** Undo ring: engine-authored trusted checkpoints, never screen projections. */
-  stateHistory: PersistedGameState[];
+  stateHistory: UndoCheckpoint[];
+  /**
+   * The undo in flight, from the moment `undoLastAction` begins it, before its
+   * first await, until its board is committed or its failure handled; `null`
+   * otherwise. Meanwhile the store still shows the state being undone while
+   * the engine may already hold the restored one, so no choice made on that
+   * board reaches the engine (standing preferences still go through), and
+   * the AI controller drops the decision under way and starts none.
+   * Transient: `reset` clears it.
+   */
+  pendingUndoId: number | null;
+  /**
+   * The game session generation under which engine recovery is restoring a
+   * trusted save, or null. From the first await of that restore until its
+   * commit the engine holds the restored game while the store still shows the
+   * old board, so a choice made on that board must not reach the engine (its
+   * commit would be dropped with the old session). Dispatch, interactions,
+   * undo and the AI controller wait on it as they do on `pendingUndoId`, but
+   * only while it names the current session (`isEngineRecovering`): a game
+   * that replaces the session is not held back. Transient: `reset` clears it.
+   */
+  engineRecoverySession: number | null;
+  /** The engine claim the recovery that owns `engineRecoverySession` began
+   * under. A takeover (a restore, an import, a new game) moves the claim, which
+   * ends the marker; a recovery clears only its own. Transient. */
+  engineRecoveryClaim: number | null;
+  /** Counts rewinds (an undo, a restore of a saved state, or an approved
+   * takeback), so a presentation still waiting on an earlier play can drop it.
+   * Transient. */
+  rewindCount: number;
   /** Debug rewind targets: trusted envelopes for the same reason. */
   turnCheckpoints: PersistedGameState[];
   /**
@@ -265,13 +316,13 @@ interface GameStoreState {
   restoredStackAutomation: RestoredStackAutomationPresentation | null;
   /**
    * Pure-data carrier for the starting-player d20 contest (CR 103.1): the
-   * game-start `DieRolled` batch plus the engine's authoritative starting
-   * player. Set once by `initGame` (null when the starter was chosen
-   * explicitly). A GamePage effect consumes it to drive the dice overlay and
+   * game-start batch carrying the `StartingPlayerContest` event, whose
+   * `winner` the overlay reports. Set once by `initGame` (null when the starter
+   * was chosen explicitly). A GamePage effect consumes it to drive the dice overlay and
    * clears it via `clearStartingContest`. The store holds only data — it never
    * calls the UI store, keeping the layer boundary clean.
    */
-  startingContest: { events: GameEvent[]; startingPlayer: PlayerId } | null;
+  startingContest: { events: GameEvent[] } | null;
   /**
    * PlayerIds bound to AI controllers this game. Client-owned lobby/session
    * config (NOT game-state derivation): set at game init from the resolved AI
@@ -349,7 +400,6 @@ interface GameStoreActions {
    */
   resumeNativeSolo: (gameId: string, adapter: EngineAdapter) => Promise<void>;
   dispatch: (action: GameAction) => Promise<GameEvent[]>;
-  undo: () => Promise<void>;
   /**
    * Replace the server-published rollback targets. Only `dispatch.ts` calls
    * this, and only from inside its generation gate — a superseded remote update
@@ -393,8 +443,13 @@ interface GameStoreActions {
       events?: GameEvent[];
       /** Seq-stamped and appended to `logHistory`. Applied even when the pair is dropped. */
       logEntries?: GameLogEntry[];
-      /** Undo checkpoints. Applied even when the pair is dropped. */
-      stateHistory?: PersistedGameState[];
+      /**
+       * The trusted pre-action checkpoint this commit's action can be undone
+       * to. Pushed onto the undo ring (capped at `MAX_UNDO_HISTORY`) with the
+       * log position this commit's own entries start at. Applied even when the
+       * pair is dropped.
+       */
+      undoCheckpoint?: PersistedGameState;
       /**
        * Site-specific fields applied in the SAME `set()` — but only when the
        * pair commit is accepted, and after the base commit + history handling,
@@ -424,6 +479,92 @@ export function nextGameSessionGeneration(): number {
 export type GameStore = GameStoreState & GameStoreActions;
 
 /**
+ * Whether this client holds a checkpoint it may restore: it owns the engine
+ * state, the ring is non-empty, and the game is unfinished. Once the game has
+ * ended (CR 104.1) it is not rewound, following the engine, which refuses a
+ * takeback (`game/takeback.rs`) and an undo (`undo_to_checkpoint`) after the
+ * game has ended. The Undo affordance and `canUndo` both read this.
+ */
+export function hasUndoableHistory(
+  store: Pick<GameStore, "gameMode" | "stateHistory" | "waitingFor">,
+): boolean {
+  return (
+    !isAuthorityRemote(store.gameMode)
+    && store.stateHistory.length > 0
+    && store.waitingFor?.type !== "GameOver"
+  );
+}
+
+/**
+ * Whether an undo would take an action back now: the history is undoable (see
+ * `hasUndoableHistory`) and no undo is running yet. `undoLastAction` asks
+ * before it abandons the work in flight, so a press with nothing to undo leaves
+ * that work alone. The engine has the last word: the adapter's
+ * `undoToCheckpoint` refuses a game that has ended while this store still
+ * presents the board before it.
+ */
+export function canUndo(
+  store: GameStore,
+): store is GameStore & { adapter: EngineAdapter & Required<Pick<EngineAdapter, "undoToCheckpoint">> } {
+  return (
+    store.adapter?.undoToCheckpoint !== undefined
+    && store.pendingUndoId === null
+    && !isEngineRecovering(store)
+    && hasUndoableHistory(store)
+  );
+}
+
+/** Install current local priority preferences before allowing a saved shortcut
+ * to take its first window. Do not publish an actionable board during setup. */
+export async function resumeWithGameplayPreferences(
+  adapter: EngineAdapter,
+  /** Asked before every send: false stops the helper, which then resumes nothing. */
+  stillOwnsEngine: () => boolean = () => true,
+) {
+  if (!adapter.resumeRestoredGameState) return null;
+  const restored = await adapter.getSnapshot();
+  if (!stillOwnsEngine()) return null;
+  if (restored.legalResult.viewerInteraction?.waitingForKind.preferencesFrozen) {
+    // A live choice owns this prompt, so a preference action would be refused.
+    // The normal preference sync follows it. The saved game's own automation
+    // still resumes, exactly as it did before preferences were installed here.
+    return adapter.resumeRestoredGameState();
+  }
+  // Local game loading can precede publication of the new mode/seat.
+  const actor = PLAYER_ID;
+  let installedMode = restored.state.priority_passing_modes?.[actor] ?? "Standard";
+  let installedStops = restored.state.phase_stops?.[actor] ?? [];
+  // A refused preference must not fail the load or the recovery: the restored
+  // game is intact and the normal preference sync retries once it is live.
+  try {
+    for (;;) {
+      if (!stillOwnsEngine()) return null;
+      // The engine's mode is the effective one: Full Control wins over the
+      // saved preference, or a restored Resolve All session would pass for a
+      // player who holds priority on purpose.
+      const priorityPassingMode = effectivePriorityPassingMode();
+      const { phaseStops } = usePreferencesStore.getState();
+      if (installedMode !== priorityPassingMode) {
+        await adapter.submitAction({ type: "SetPriorityPassingMode", data: { mode: priorityPassingMode } }, actor);
+        installedMode = priorityPassingMode;
+      } else if (installedStops.length !== phaseStops.length || installedStops.some((s, i) =>
+        s.phase !== phaseStops[i].phase || s.scope !== phaseStops[i].scope)) {
+        await adapter.submitAction({ type: "SetPhaseStops", data: { stops: phaseStops } }, actor);
+        installedStops = phaseStops;
+      } else {
+        break;
+      }
+    }
+  } catch (err) {
+    console.warn("[preferences] could not install gameplay preferences before resuming", err);
+  }
+  // A session replaced while a preference was sent must not run this game's
+  // saved automation on the engine.
+  if (!stillOwnsEngine()) return null;
+  return adapter.resumeRestoredGameState();
+}
+
+/**
  * Seed the store from a server-authoritative adapter whose `initialize()` has
  * already produced the current game state (resumed P2P host, or a reconnected
  * native solo game). These games have no client-side undo history and no local
@@ -438,6 +579,7 @@ async function seedResumedServerGame(
   // Reset stack-pacing throughput — resuming may load a different game than the
   // one just played; stale churn must not carry across.
   resetStackThroughput();
+  claimEngine();
   await adapter.initialize();
   const resumed = await adapter.resumeRestoredGameState?.() ?? null;
   // P2P host initialization completes its persisted automation before a guest
@@ -483,6 +625,10 @@ const initialState: GameStoreState = {
   stuckDiagnostic: null,
   viewerInteraction: null,
   stateHistory: [],
+  pendingUndoId: null,
+  engineRecoverySession: null,
+  engineRecoveryClaim: null,
+  rewindCount: 0,
   turnCheckpoints: [],
   rewindTargets: [],
   lobbyProgress: null,
@@ -537,7 +683,17 @@ export const useGameStore = create<GameStore>()(
                 nextLogSeq,
               }
             : {}),
-          ...(opts?.stateHistory ? { stateHistory: opts.stateHistory } : {}),
+          ...(opts?.undoCheckpoint
+            ? {
+                // The position is read in the same update that stamps this
+                // commit's entries, so it is exactly where they begin: undoing
+                // the action takes back its own lines and every later one.
+                stateHistory: [
+                  ...prev.stateHistory,
+                  { state: opts.undoCheckpoint, logSeq: prev.nextLogSeq },
+                ].slice(-MAX_UNDO_HISTORY),
+              }
+            : {}),
           // 3. Site-specific fields last, so an init/resume/restore reset wins
           //    over the history append above.
           ...(accepted ? opts?.extraState : undefined),
@@ -551,6 +707,9 @@ export const useGameStore = create<GameStore>()(
       // prior game can't bleed stale resolution rate into this game's opening
       // pacing (rematch started within the throughput window).
       resetStackThroughput();
+      // The engine changes hands here, before any await: a recovery still
+      // reading its save must not restore the old game over this one.
+      claimEngine();
       await adapter.initialize();
       // Network-backed adapters can publish the initial authoritative snapshot
       // from inside `initializeGame`. Bind the transport before that happens so
@@ -591,20 +750,15 @@ export const useGameStore = create<GameStore>()(
       }));
       // CR 103.1: capture the starting-player d20 contest as pure data so the
       // dice overlay can animate the engine's authoritative result. Present only
-      // when the engine rolled (random starter); empty for an explicit
-      // play/draw choice. `current_starting_player` is the engine's pick — never
-      // recomputed from the rolls on the frontend.
+      // when the engine rolled; absent for an explicit play/draw choice. The
+      // overlay reads the roll winner from the event itself — never recomputed from
+      // the rolls, and never taken from `current_starting_player`.
       const initEvents = initResult.events ?? [];
       // The engine emits a single StartingPlayerContest event (round structure +
       // winner) at the head of the game-start batch when it ran a roll-off
       // (random starter); absent for an explicit play/draw choice.
       const rolledStart = initEvents[0]?.type === "StartingPlayerContest";
-      const startingContest = rolledStart
-        ? {
-            events: initEvents,
-            startingPlayer: state.current_starting_player ?? state.active_player,
-          }
-        : null;
+      const startingContest = rolledStart ? { events: initEvents } : null;
       get().commitEngineSnapshot(snapshot, {
         extraState: {
           gameId,
@@ -628,11 +782,12 @@ export const useGameStore = create<GameStore>()(
       // Reset stack-pacing throughput — resuming may load a different game than
       // the one just played; stale churn must not carry across.
       resetStackThroughput();
+      claimEngine();
       await adapter.initialize();
       await adapter.restoreState(savedState);
       // Saved-game loading is the sole client restore boundary that resumes an
       // engine-owned stack session. Undo and developer restores stay pure.
-      const resumed = await adapter.resumeRestoredGameState?.() ?? null;
+      const resumed = await resumeWithGameplayPreferences(adapter);
       const snapshot = resumed?.snapshot ?? await adapter.getSnapshot();
       const savedCheckpoints = await loadCheckpoints(gameId);
       get().commitEngineSnapshot(snapshot, {
@@ -671,10 +826,33 @@ export const useGameStore = create<GameStore>()(
 
     dispatch: async (action) => {
       const submittedAction = applySpellPaymentPreference(action);
-      const { adapter, gameState, gameId, gameMode, gameSessionGeneration } = get();
+      const { adapter, gameState, gameId, gameMode, gameSessionGeneration, pendingUndoId } = get();
       if (!adapter || !gameState) {
         throw new Error("Game not initialized");
       }
+      // An action chosen on the board an undo is taking back must not reach
+      // the engine, which may already hold the restored game (see
+      // `undoLastAction` in `dispatch.ts`).
+      if (pendingUndoId !== null) {
+        console.info(`[undo] dispatch refused during an undo: ${submittedAction.type}`);
+        return [];
+      }
+      // Likewise for a choice made on the board a recovery is replacing.
+      if (isEngineRecovering(get())) {
+        console.info(`[recovery] dispatch refused during engine recovery: ${submittedAction.type}`);
+        return [];
+      }
+      // The engine claim this request is SENT under (the capture and the
+      // submit below follow without an await). A takeover that keeps the
+      // adapter and the generation (a checkpoint restore) moves the claim, and
+      // ends this dispatch: it commits, saves and reports nothing.
+      const sentClaim = currentEngineClaim();
+      const sessionCurrent = () => {
+        const current = get();
+        return current.adapter === adapter
+          && current.gameSessionGeneration === gameSessionGeneration
+          && currentEngineClaim() === sentClaim;
+      };
 
       // Save current state for undo. Three conditions must hold:
       // 1. Action type is in UNDOABLE_ACTIONS (no hidden-info leaks).
@@ -702,37 +880,65 @@ export const useGameStore = create<GameStore>()(
       // `getPlayerId()` returns the local human's authenticated seat ID.
       // The engine rejects the action if this doesn't match the authorized
       // submitter — never trust the UI to route actions to the right seat.
+      // A lost engine goes to recovery, which restores the trusted save and
+      // never replays this choice: the caller gets no events, and recovery
+      // itself reports a restore that fails. The snapshot reads await the
+      // adapter directly: an extra wrapper would add microtask ticks and move
+      // this commit behind an undo's.
+      // A lost-state report is handed to recovery only while this dispatch's
+      // claim is current; one that comes back after a restore or an import took
+      // the engine over belongs to the old owner and starts nothing.
       let result: Awaited<ReturnType<EngineAdapter["submitAction"]>>;
       try {
         result = await adapter.submitAction(submittedAction, getPlayerId());
       } catch (err) {
+        if (!sessionCurrent()) return [];
         if (reportStructuredActionRejection(err) === "stale") {
-          const snapshot = await adapter.getSnapshot();
+          let snapshot: EngineSnapshot;
+          try {
+            snapshot = await adapter.getSnapshot();
+          } catch (snapshotErr) {
+            // A lost-state error for a session that moved on is dropped.
+            if (!sessionCurrent()) {
+              if (isStateLostError(snapshotErr)) return [];
+              throw snapshotErr;
+            }
+            if (await recoverIfStateLost(snapshotErr, "dispatch", sentClaim)) return [];
+            throw snapshotErr;
+          }
+          if (!sessionCurrent() || isEngineRecovering(get())) return [];
           get().commitEngineSnapshot(snapshot, { events: [], logEntries: [] });
           if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
           return [];
         }
+        if (await recoverIfStateLost(err, "dispatch", sentClaim)) return [];
         throw err;
       }
       // ONE atomic pair — a separate getState()/getLegalActions() pair could
       // straddle an engine advance and commit a mismatched state/actions pair.
-      const snapshot = await adapter.getSnapshot();
+      let snapshot: EngineSnapshot;
+      try {
+        snapshot = await adapter.getSnapshot();
+      } catch (err) {
+        if (!sessionCurrent()) {
+          if (isStateLostError(err)) return [];
+          throw err;
+        }
+        if (await recoverIfStateLost(err, "dispatch", sentClaim)) return [];
+        throw err;
+      }
 
-      // Read-then-commit with no `await` between, so no other commit interleaves.
       const checkpoint = checkpointPromise ? await checkpointPromise : null;
-      const current = get();
-      // The checkpoint was captured before submit; only attach it when the
-      // session is unchanged, so a stale checkpoint cannot enter a
-      // replacement game's history.
-      const sessionUnchanged =
-        current.adapter === adapter && current.gameSessionGeneration === gameSessionGeneration;
-      const stateHistory = checkpoint && sessionUnchanged
-        ? [...current.stateHistory, checkpoint].slice(-MAX_UNDO_HISTORY)
-        : undefined;
+      // The board, its events and its checkpoint describe the same session.
+      // An old snapshot's delivery sequence can be newer than the new game's.
+      // Recovery changes the generation only in its own commit, so a dispatch
+      // that finishes while it runs would publish a board and history the
+      // recovery then resets, or leaves behind if it is refused.
+      if (!sessionCurrent() || isEngineRecovering(get())) return [];
       get().commitEngineSnapshot(snapshot, {
         events: result.events,
         logEntries: result.log_entries ?? [],
-        stateHistory,
+        undoCheckpoint: checkpoint ?? undefined,
         extraState: { restoredStackAutomation: null },
       });
 
@@ -741,34 +947,12 @@ export const useGameStore = create<GameStore>()(
       return result.events;
     },
 
-    undo: async () => {
-      const { stateHistory, adapter, gameMode } = get();
-      if (isAuthorityRemote(gameMode)) return;
-      if (stateHistory.length === 0 || !adapter) return;
-
-      const previous = stateHistory[stateHistory.length - 1];
-
-      // Sync engine state with the restored trusted checkpoint
-      await adapter.restoreState(previous);
-      // Commit the snapshot's OWN state, not `previous`: post-restore the engine
-      // is the source of truth, and taking both halves from one snapshot is what
-      // keeps the pair coherent. Newest-by-construction, so it passes the gate.
-      const snapshot = await adapter.getSnapshot();
-
-      get().commitEngineSnapshot(snapshot, {
-        extraState: {
-          events: [],
-          stateHistory: stateHistory.slice(0, -1),
-          restoredStackAutomation: null,
-        },
-      });
-    },
-
     setRewindTargets: (targets) => {
       set({ rewindTargets: targets });
     },
 
     reset: () => {
+      claimEngine();
       const { adapter } = get();
       if (adapter) {
         adapter.dispose();

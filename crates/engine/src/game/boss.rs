@@ -23,11 +23,11 @@
 //! loop consults on each reveal.
 
 use crate::game::effects::change_zone::{execute_zone_move, ZoneMoveResult};
-use crate::game::game_object::GameObject;
+use crate::game::game_object::{DisplaySource, GameObject};
 use crate::types::card_type::CoreType;
 use crate::types::game_state::{
     GameState, HeroEventAnswer, HeroEventApplyStep, HeroEventDepartureCarry, HeroEventKind,
-    PendingHeroEvent, WaitingFor,
+    PendingContinuation, PendingHeroEvent, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
@@ -185,6 +185,10 @@ fn create_boss_deck_card(
     // CR 704.5d sweep spares it and the CR 111.8 movement freeze lets the
     // stage-clear exile proceed.
     obj.is_horde_deck_token = true;
+    // Token-layout art lives behind `token_image_ref`, which the client only
+    // reads when `display_source` is `Token` — stamp it so Bosses never fall
+    // back to name lookup (their display names resolve nowhere).
+    obj.display_source = DisplaySource::Token;
     obj.token_image_ref = token_image_ref.clone();
     obj.source_related_token_ids = token_image_ref
         .map(|image_ref| vec![image_ref.preset_id])
@@ -523,7 +527,10 @@ fn attacking_boss_creature_filter() -> crate::types::ability::TargetFilter {
     TargetFilter::Typed(TypedFilter {
         type_filters: vec![TypeFilter::Creature],
         controller: Some(ControllerRef::You),
-        properties: vec![FilterProp::Attacking { defender: None }],
+        properties: vec![FilterProp::Attacking {
+            scope: Default::default(),
+            defender: None,
+        }],
     })
 }
 
@@ -1140,6 +1147,7 @@ pub(crate) enum HeroEventProgress {
 /// `PendingDiscardBatchOutcome`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HeroEventDrainOutcome {
+    InvalidDamageContinuation,
     Idle,
     PausedForReplacement,
     Completed,
@@ -1665,7 +1673,8 @@ fn apply_hero_event_steps(
     events: &mut Vec<crate::types::events::GameEvent>,
     departure_carry: HeroEventDepartureCarry,
 ) -> HeroEventProgress {
-    for (index, step) in steps.iter().enumerate() {
+    let mut index = 0;
+    while let Some(step) = steps.get(index) {
         // Stepping runs under Priority (fresh dispatch, funnel resume), the
         // consumed HeroEventChoice prompt (queue drain — still set), or
         // whatever state a trigger chain dispatches from (Savanti's
@@ -1674,8 +1683,17 @@ fn apply_hero_event_steps(
         // (regeneration, Library of Leng) moves the variant; an untouched
         // state continues regardless of which variant it holds.
         let before = std::mem::discriminant(&state.waiting_for);
-        apply_one_hero_event_step(state, horde, event_id, step, events);
-        if std::mem::discriminant(&state.waiting_for) != before
+        let (consumed, damage_owner) =
+            apply_hero_damage_group(state, event_id, &steps[index..], events).unwrap_or_else(
+                || {
+                    (
+                        1,
+                        apply_one_hero_event_step(state, horde, event_id, step, events),
+                    )
+                },
+            );
+        index += consumed;
+        if (damage_owner.is_some() || std::mem::discriminant(&state.waiting_for) != before)
             && !matches!(state.waiting_for, WaitingFor::Priority { .. })
         {
             // The parking step's own departure (if any) completes through the
@@ -1683,7 +1701,7 @@ fn apply_hero_event_steps(
             // names candidates through the parking step while indices cover
             // only the delivered prefix.
             let mut ids = departure_carry.ids;
-            ids.extend(hero_event_departure_candidates(&steps[..=index]));
+            ids.extend(hero_event_departure_candidates(&steps[..index]));
             let mut record_indices = departure_carry.record_indices;
             // Re-pause: the previous parking step left `steps` at the first
             // park, but its departure emitted into THIS segment's buffer
@@ -1697,8 +1715,9 @@ fn apply_hero_event_steps(
             state.pending_hero_event = Some(Box::new(PendingHeroEvent {
                 event_id,
                 horde,
-                steps: steps[index + 1..].to_vec(),
+                steps: steps[index..].to_vec(),
                 copies_pending,
+                damage_owner,
                 departure_carry: HeroEventDepartureCarry {
                     ids,
                     record_indices,
@@ -1727,6 +1746,42 @@ fn apply_hero_event_steps(
     }
 }
 
+/// CR 120.4b + CR 615.12: Rampage's consecutive damage steps are one damage
+/// instruction. If its replacements can select an additional action, finish
+/// every hit under the same owner before running that action.
+fn apply_hero_damage_group(
+    state: &mut GameState,
+    event_id: ObjectId,
+    steps: &[HeroEventApplyStep],
+    events: &mut Vec<crate::types::events::GameEvent>,
+) -> Option<(
+    usize,
+    Option<crate::types::identifiers::DamageDeliveryOwnerId>,
+)> {
+    use crate::game::effects::deal_damage::{resolve_internal_damage_group, DamageContext};
+    use crate::types::ability::TargetRef;
+
+    if !matches!(steps.first(), Some(HeroEventApplyStep::Damage { .. }))
+        || !crate::game::replacement::damage_may_have_unpreventable_rider(state, event_id)
+    {
+        return None;
+    }
+    let ctx = DamageContext::from_source(state, event_id)?;
+    let targets: Vec<_> = steps
+        .iter()
+        .map_while(|step| match step {
+            HeroEventApplyStep::Damage { card, amount } => {
+                Some((TargetRef::Object(*card), *amount))
+            }
+            _ => None,
+        })
+        .collect();
+    let consumed = targets.len();
+    let owner = resolve_internal_damage_group(state, ctx, targets, events)
+        .expect("Hero Event damage has a valid owned continuation");
+    Some((consumed, owner))
+}
+
 /// One step through its existing single-object applier. Every applier is the
 /// same function the equivalent spell instruction uses, so replacements,
 /// restrictions, and triggers behave identically; outcomes fold to unit
@@ -1737,7 +1792,7 @@ fn apply_one_hero_event_step(
     event_id: ObjectId,
     step: &HeroEventApplyStep,
     events: &mut Vec<crate::types::events::GameEvent>,
-) {
+) -> Option<crate::types::identifiers::DamageDeliveryOwnerId> {
     match step {
         HeroEventApplyStep::Sacrifice { hero, card } => {
             let _ = crate::game::sacrifice::sacrifice_permanent(state, *card, *hero, events);
@@ -1786,17 +1841,17 @@ fn apply_one_hero_event_step(
             let _ = crate::game::effects::life::resolve_gain(state, &ability, events);
         }
         HeroEventApplyStep::Damage { card, amount } => {
-            use crate::game::effects::deal_damage::{apply_damage_to_target, DamageContext};
+            use crate::game::effects::deal_damage::{resolve_internal_damage_step, DamageContext};
             use crate::types::ability::TargetRef;
             if let Some(ctx) = DamageContext::from_source(state, event_id) {
-                let _ = apply_damage_to_target(
+                return resolve_internal_damage_step(
                     state,
-                    &ctx,
+                    ctx,
                     TargetRef::Object(*card),
                     *amount,
-                    false,
                     events,
-                );
+                )
+                .expect("a Hero Event damage step has a valid owned continuation");
             }
         }
         HeroEventApplyStep::ZoneMove { card, dest } => {
@@ -1809,12 +1864,12 @@ fn apply_one_hero_event_step(
             let Some(from) = state.objects.get(card).map(|o| o.zone) else {
                 // Built from live objects; a missing card means an earlier
                 // step consumed it — nothing to move.
-                return;
+                return None;
             };
             if from == *dest {
                 // Already there: a same-zone "move" is a non-event — no
                 // prompt, no delivery.
-                return;
+                return None;
             }
             match execute_zone_move(
                 state,
@@ -1919,6 +1974,9 @@ fn apply_one_hero_event_step(
                 *card,
                 counter.clone(),
                 *count,
+                // CR 614.16: the hero event's counters are placed by a
+                // resolving effect.
+                crate::types::proposed_event::CounterCause::ResolvingEffect,
                 events,
             );
         }
@@ -1946,6 +2004,26 @@ fn apply_one_hero_event_step(
             let _ = crate::game::effects::bounce::resolve(state, &ability, events);
         }
     }
+    None
+}
+
+/// The generic frame drain can settle this batch's children; the Hero Event
+/// driver resumes the batch itself and advances the rest of the Event.
+pub(crate) fn hero_event_owns_damage_batch(
+    state: &GameState,
+    continuation: &PendingContinuation,
+) -> bool {
+    state
+        .pending_hero_event
+        .as_ref()
+        .and_then(|pending| pending.damage_owner)
+        .is_some_and(|owner| {
+            continuation.chain.context.damage_delivery_owner == Some(owner)
+                && matches!(
+                    continuation.chain.effect,
+                    crate::types::ability::Effect::ResumeDamageBatch { .. }
+                )
+        })
 }
 
 /// Resume a hero-event batch parked by a nested replacement prompt, through
@@ -1955,9 +2033,76 @@ pub(crate) fn drain_pending_hero_event(
     state: &mut GameState,
     events: &mut Vec<crate::types::events::GameEvent>,
 ) -> HeroEventDrainOutcome {
-    let Some(pending) = state.pending_hero_event.take() else {
+    let Some(pending) = state.pending_hero_event.as_ref() else {
         return HeroEventDrainOutcome::Idle;
     };
+    if pending.damage_owner.is_some() {
+        use crate::game::effects::resume_resolution_frames;
+        use crate::types::resolution::ResolutionFrame;
+
+        let rider_subtree = {
+            let mut frames = state.resolution_stack.iter();
+            frames.by_ref().any(|frame| {
+                matches!(frame, ResolutionFrame::AbilityContinuation(frame)
+                    if hero_event_owns_damage_batch(state, &frame.pending))
+            }) && frames.all(|frame| {
+                matches!(
+                    frame,
+                    ResolutionFrame::PostReplacement(_)
+                        | ResolutionFrame::RepeatFor(_)
+                        | ResolutionFrame::CounterAdditions(_)
+                )
+            })
+        };
+        if !rider_subtree {
+            return HeroEventDrainOutcome::InvalidDamageContinuation;
+        }
+        // CR 615.5 + CR 608.2c: Test of Faith's paused dispatch can own
+        // further counter work or another iteration. Settle this subtree
+        // through its usual typed authorities while the Hero Event still
+        // holds its exact damage batch on the stack.
+        while !state
+            .active_ability_continuation()
+            .is_some_and(|frame| hero_event_owns_damage_batch(state, frame))
+        {
+            let before = state.resolution_stack.position();
+            resume_resolution_frames(state, events);
+            if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                return HeroEventDrainOutcome::PausedForReplacement;
+            }
+            if !state
+                .resolution_stack
+                .position()
+                .is_strictly_inside(&before)
+            {
+                return HeroEventDrainOutcome::InvalidDamageContinuation;
+            }
+        }
+    }
+
+    let mut pending = state.pending_hero_event.take().unwrap();
+    if let Some(owner) = pending.damage_owner {
+        use crate::game::effects::{
+            deal_damage::resolve_resume_damage_batch, resume_damage_delivery,
+        };
+
+        let Ok(Some(frame)) = state.take_active_ability_continuation() else {
+            state.pending_hero_event = Some(pending);
+            return HeroEventDrainOutcome::InvalidDamageContinuation;
+        };
+        if resume_damage_delivery(state, Some(owner), |state| {
+            resolve_resume_damage_batch(state, &frame.pending.chain, events)
+        })
+        .is_err()
+        {
+            return HeroEventDrainOutcome::InvalidDamageContinuation;
+        }
+        if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+            state.pending_hero_event = Some(pending);
+            return HeroEventDrainOutcome::PausedForReplacement;
+        }
+        pending.damage_owner = None;
+    }
     match apply_hero_event_steps(
         state,
         pending.horde,
@@ -2081,6 +2226,65 @@ mod tests {
         );
     }
 
+    /// Every Turtle Team-Up enemy-deck card is token-layout on Scryfall and
+    /// carries its art as a pinned `token_image_ref` — so every library object
+    /// must route display as a token. The client only forwards the ref when
+    /// `display_source` is `Token`; without the stamp the lookup falls back to
+    /// the display name ("Event: Bebop's Rampage"), which resolves nowhere,
+    /// and the card renders as a blank placeholder.
+    #[test]
+    fn horde_library_tokens_display_as_tokens() {
+        let (state, horde) = turtle_teamup_game(1);
+        let library: Vec<ObjectId> = state
+            .players
+            .iter()
+            .find(|p| p.id == horde)
+            .expect("horde seat")
+            .library
+            .iter()
+            .copied()
+            .collect();
+        assert_eq!(library.len(), 27, "the full event deck loads");
+        for id in library {
+            let obj = state.objects.get(&id).expect("library object");
+            assert!(
+                obj.token_image_ref.is_some(),
+                "{} pins preset art",
+                obj.base_name
+            );
+            assert_eq!(
+                obj.display_source,
+                DisplaySource::Token,
+                "{} must route display as a token",
+                obj.base_name
+            );
+        }
+    }
+
+    /// Same routing for the Boss pile and the deployed stage-1 Boss: both are
+    /// token-layout cards whose only art channel is `token_image_ref`.
+    #[test]
+    fn boss_pile_and_deployed_bosses_display_as_tokens() {
+        let (state, _horde) = turtle_teamup_game(1);
+        assert_eq!(state.boss_deck.len(), 10, "stage 1 deploys one of 11");
+        assert_eq!(bosses_in_command_zone(&state).len(), 1);
+        let pile: Vec<ObjectId> = state.boss_deck.iter().copied().collect();
+        for id in pile.into_iter().chain(bosses_in_command_zone(&state)) {
+            let obj = state.objects.get(&id).expect("boss object");
+            assert!(
+                obj.token_image_ref.is_some(),
+                "{} pins preset art",
+                obj.base_name
+            );
+            assert_eq!(
+                obj.display_source,
+                DisplaySource::Token,
+                "{} must route display as a token",
+                obj.base_name
+            );
+        }
+    }
+
     /// Challenge-deck library loaded raw — no setup hook, no deploy — so the
     /// pile holds the full deck and the id→card mapping is comparable across
     /// seeds.
@@ -2199,8 +2403,15 @@ mod tests {
             token_flags[..100].iter().any(|t| *t) && token_flags[100..].iter().any(|t| !t),
             "ID order must mix nontokens and tokens, not list them group by group"
         );
-        // Viewer reach-guard: the hero's snapshot really does project the
-        // pile ID order (the surface the fixed mapping would have exploited).
+        // CR 401.2 + CR 401.4: the hero's snapshot must not pair the pile's
+        // stable ids with their true slots, so the seed-shuffled order stays
+        // authoritative-only.
+        let mut canonical = pile_a.clone();
+        canonical.sort_unstable();
+        assert_ne!(
+            pile_a, canonical,
+            "reach guard: the fixture's allocation is not already id-sorted"
+        );
         let viewer = crate::game::visibility::filter_state_for_viewer(&state_a, hero_a);
         let seen: Vec<ObjectId> = viewer
             .players
@@ -2211,7 +2422,10 @@ mod tests {
             .iter()
             .copied()
             .collect();
-        assert_eq!(seen, pile_a, "the viewer sees the pile ID order");
+        assert_eq!(
+            seen, canonical,
+            "hidden pile members project in canonical id order"
+        );
         assert!(
             seen.iter().all(|id| viewer
                 .objects
@@ -2222,10 +2436,12 @@ mod tests {
     }
 
     /// R6-#6 — a hidden Horde library card must not leak token metadata in
-    /// viewer states: `is_token` and `is_horde_deck_token` both redact.
+    /// viewer states: `is_token` and `is_horde_deck_token` both redact, and
+    /// `display_source` resets to `Card` (token art routing would otherwise
+    /// identify the pile position exactly like the flags do).
     /// Exercised on the token-bearing Cyberman deck (100 cards + 200
     /// tokens), asserting both the projected structs and their serialized
-    /// form (all three marker keys skip-serialize when cleared).
+    /// form (all four marker keys skip-serialize when cleared).
     #[test]
     fn hidden_horde_library_redacts_token_metadata() {
         let (state, horde, hero) = horde_library_state_for_deck(ChallengeDeck::CybermanHorde, 42);
@@ -2267,6 +2483,11 @@ mod tests {
                 !obj.is_horde_deck_token,
                 "hidden pile card {id:?} must not show the horde-deck flag"
             );
+            assert_eq!(
+                obj.display_source,
+                DisplaySource::Card,
+                "hidden pile card {id:?} must not route art as a token"
+            );
             assert!(
                 obj.horde_library_rarity.is_none(),
                 "Cyberman pins no rarity; the view must not invent one"
@@ -2275,6 +2496,7 @@ mod tests {
             for key in [
                 "\"is_token\":",
                 "\"is_horde_deck_token\":",
+                "\"display_source\":",
                 "\"horde_library_rarity\":",
             ] {
                 assert!(
@@ -2370,9 +2592,20 @@ mod tests {
             pile_id_name_map(&state_b, &pile_b),
             "allocation order must depend on the seed, not the deck list"
         );
+        // CR 401.2 + CR 401.4: the viewer projection breaks the identity-to-
+        // position link, so the seed-shuffled order stays authoritative-only.
+        let mut canonical = pile_a.clone();
+        canonical.sort_unstable();
+        assert_ne!(
+            pile_a, canonical,
+            "reach guard: the fixture's allocation is not already id-sorted"
+        );
         let viewer = crate::game::visibility::filter_state_for_viewer(&state_a, hero_a);
         let seen: Vec<ObjectId> = viewer.boss_deck.iter().copied().collect();
-        assert_eq!(seen, pile_a, "the viewer sees the pile ID order");
+        assert_eq!(
+            seen, canonical,
+            "hidden pile members project in canonical id order"
+        );
         assert!(
             seen.iter().all(|id| viewer
                 .objects
@@ -2460,6 +2693,45 @@ mod tests {
         assert!(
             !crate::game::horde::horde_is_defeated(&state),
             "the Horde is not defeated mid-fight"
+        );
+    }
+
+    /// The engine-projected Horde identity tracks a stage clear: stage 1
+    /// projects its one deployed Boss, and after the SBA-driven clear the
+    /// same projection names the two stage-2 Bosses instead of the exiled
+    /// stage-1 Boss. The seat client re-derives from this projection on
+    /// every snapshot, so continuous play and a remount agree.
+    #[test]
+    fn horde_projection_tracks_stage_advance() {
+        let (mut state, horde) = turtle_teamup_game(2);
+        let stage_1 = crate::game::derived_views::derive_views(&state, None)
+            .horde
+            .expect("stage 1 projects a Horde view");
+        assert_eq!(stage_1.horde_seat_ids, vec![horde]);
+        assert_eq!(stage_1.deployed_boss_ids.len(), 1);
+
+        state
+            .players
+            .iter_mut()
+            .find(|p| p.id == horde)
+            .expect("horde seat")
+            .life = 0;
+        crate::game::sba::check_state_based_actions(&mut state, &mut Vec::new());
+
+        let stage_2 = crate::game::derived_views::derive_views(&state, None)
+            .horde
+            .expect("stage 2 projects a Horde view");
+        assert_eq!(stage_2.horde_seat_ids, vec![horde]);
+        assert_eq!(
+            stage_2.deployed_boss_ids.len(),
+            2,
+            "stage 2 deploys two Bosses"
+        );
+        assert!(
+            !stage_2
+                .deployed_boss_ids
+                .contains(&stage_1.deployed_boss_ids[0]),
+            "the cleared stage-1 Boss is exiled, not re-projected"
         );
     }
 
@@ -3512,6 +3784,7 @@ mod tests {
             .execute(AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::ChangeZone {
+                    actor: crate::types::ability::LibraryInstructionActor::Controller,
                     library_shuffle: Default::default(),
                     origin: None,
                     destination: to,

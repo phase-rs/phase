@@ -32,7 +32,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Minimum",
         "data": 60
@@ -40,6 +40,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "singleton": false,
       "command_zone": true,
       "commander_damage_threshold": null,
+      "poison_counter_threshold": 10,
       "range_of_influence": null,
       "team_based": false,
       "archenemy_player": 0,
@@ -110,7 +111,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Minimum",
         "data": 60
@@ -118,6 +119,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "singleton": false,
       "command_zone": true,
       "commander_damage_threshold": null,
+      "poison_counter_threshold": 10,
       "range_of_influence": null,
       "team_based": false,
       "archenemy_player": 0,
@@ -186,7 +188,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Minimum",
         "data": 60
@@ -194,6 +196,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "singleton": false,
       "command_zone": true,
       "commander_damage_threshold": null,
+      "poison_counter_threshold": 10,
       "range_of_influence": null,
       "team_based": false,
       "archenemy_player": 0,
@@ -270,7 +273,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Minimum",
         "data": 60
@@ -278,6 +281,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "singleton": false,
       "command_zone": true,
       "commander_damage_threshold": null,
+      "poison_counter_threshold": 10,
       "range_of_influence": null,
       "team_based": false,
       "archenemy_player": 0,
@@ -343,7 +347,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Minimum",
         "data": 60
@@ -351,6 +355,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "singleton": false,
       "command_zone": true,
       "commander_damage_threshold": null,
+      "poison_counter_threshold": 10,
       "range_of_influence": null,
       "team_based": false,
       "archenemy_player": 0,
@@ -416,7 +421,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Exactly",
         "data": 100
@@ -424,6 +429,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "singleton": true,
       "command_zone": true,
       "commander_damage_threshold": 21,
+      "poison_counter_threshold": 10,
       "range_of_influence": null,
       "team_based": false,
       "archenemy_player": 0,
@@ -498,7 +504,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Exactly",
         "data": 100
@@ -506,6 +512,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "singleton": true,
       "command_zone": true,
       "commander_damage_threshold": 21,
+      "poison_counter_threshold": 10,
       "range_of_influence": null,
       "team_based": false,
       "archenemy_player": 0,
@@ -581,7 +588,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Exactly",
         "data": 100
@@ -589,6 +596,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "singleton": true,
       "command_zone": true,
       "commander_damage_threshold": 21,
+      "poison_counter_threshold": 10,
       "range_of_influence": null,
       "team_based": false,
       "archenemy_player": 0,
@@ -671,7 +679,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "format": "Horde",
       "starting_life": 100,
       "min_players": 2,
-      "max_players": 5,
+      "max_players": 6,
       "deck_size": {
         "type": "Minimum",
         "data": 60
@@ -679,6 +687,7 @@ export const CHALLENGE_DECK_REGISTRY: readonly ChallengeDeckMetadata[] = [
       "singleton": false,
       "command_zone": true,
       "commander_damage_threshold": null,
+      "poison_counter_threshold": 10,
       "range_of_influence": null,
       "team_based": false,
       "archenemy_player": 0,

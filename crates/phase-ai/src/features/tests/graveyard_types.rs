@@ -101,6 +101,7 @@ fn self_mill_enabler(name: &str) -> CardFace {
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::Controller,
             destination: Zone::Graveyard,
+            position: engine::types::ability::LibraryPosition::Top,
         },
     )];
     face
@@ -119,6 +120,7 @@ fn trigger_mill_enabler(name: &str) -> CardFace {
                     count: QuantityExpr::Fixed { value: 3 },
                     target: TargetFilter::Controller,
                     destination: Zone::Graveyard,
+                    position: engine::types::ability::LibraryPosition::Top,
                 },
             )),
         ];
@@ -145,6 +147,8 @@ fn dig_to_graveyard_enabler(name: &str, in_trigger: bool) -> CardFace {
         enter_tapped: false,
         enters_attacking: false,
         source: DigSource::Library,
+        enter_with_counters: vec![],
+        second_keep: None,
     };
     let mut face = creature(name);
     if in_trigger {
@@ -499,6 +503,7 @@ fn opponent_mill_not_an_enabler() {
                 TypedFilter::creature().controller(ControllerRef::Opponent),
             ),
             destination: Zone::Graveyard,
+            position: engine::types::ability::LibraryPosition::Top,
         },
     )];
     let feature = detect(&[entry(face, 4)]);
@@ -658,6 +663,8 @@ fn dig_without_graveyard_rest_is_not_an_enabler() {
             enter_tapped: false,
             enters_attacking: false,
             source: DigSource::Library,
+            enter_with_counters: vec![],
+            second_keep: None,
         },
     )];
     assert_eq!(detect(&[entry(face, 4)]).enabler_count, 0);

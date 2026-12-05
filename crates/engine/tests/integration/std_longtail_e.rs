@@ -267,6 +267,7 @@ fn contested_game_ball_attacker_gains_control_and_untaps() {
         is_combat: true,
         excess: 0,
         source_incarnation: None,
+        target_incarnation: None,
     });
     let attacker_lki = runner.state().objects[&attacker].snapshot_for_mana_spent();
     runner.state_mut().lki_cache.insert(attacker, attacker_lki);
@@ -1180,75 +1181,6 @@ fn moonlit_resets_at_turn_start() {
         at_replacement_choice(&runner),
         "next turn: the per-player record reset → Moonlit fires again, got {:?}",
         runner.state().waiting_for
-    );
-}
-
-/// B6 — turn-start clears the transient copy-count seed (fix #1,
-/// `turns.rs::start_next_turn`). Directly discriminating: the on-stack accept
-/// flow can never observe a *stale* seed at a turn boundary — the intervening
-/// return-to-priority full-drain (`effects/mod.rs`) already nulls
-/// `post_replacement_token_substitution_count` one action after the owning
-/// resolution, so in a natural cast it is already `None` before
-/// `start_next_turn` runs and removing the turn-start clear would not change
-/// that flow. To make the turn-start clear *itself* revert-detectable we seed
-/// both transients to their live "mid-substitution" values (as the accept path
-/// would leave them if a priority pass had NOT intervened) and prove the turn
-/// boundary alone scrubs them. Revert either `= None` line in `start_next_turn`
-/// → the matching post-boundary assertion below stays `Some`/non-empty and
-/// fails. The decline-based B4 keeps covering the
-/// `players_who_created_token_this_turn` turn-reset; this closes the
-/// copy-count/applied-seed clean-state gap.
-#[test]
-fn moonlit_turn_start_scrubs_transient_substitution_seeds() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let host = scenario.add_creature(P0, "Host Ox", 5, 4).id();
-    let mut runner = scenario.build();
-    let moonlit = install_moonlit(runner.state_mut(), host, P0);
-
-    // Mid-substitution snapshot: the accept path seeds the "that many" copy
-    // count and the self-suppression applied set keyed by the Moonlit source.
-    runner.state_mut().post_replacement_token_substitution_count = Some(4);
-    runner.state_mut().post_replacement_token_choice_applied =
-        Some(std::collections::HashSet::from([
-            engine::types::proposed_event::AppliedReplacementKey::object(moonlit, 0),
-        ]));
-
-    // Reach-guard (non-vacuity): the seeds are actually set when the boundary
-    // is crossed — `start_next_turn` is not operating on an already-clean state.
-    assert_eq!(
-        runner.state().post_replacement_token_substitution_count,
-        Some(4),
-        "reach-guard: copy-count seed is Some before the turn boundary"
-    );
-    assert!(
-        runner
-            .state()
-            .post_replacement_token_choice_applied
-            .as_ref()
-            .is_some_and(|s| s.len() == 1),
-        "reach-guard: applied seed is populated before the turn boundary"
-    );
-
-    let mut events = Vec::<GameEvent>::new();
-    engine::game::turns::start_next_turn(runner.state_mut(), &mut events);
-
-    // Fix #1: revert `state.post_replacement_token_substitution_count = None;`
-    // in start_next_turn → this stays Some(4) and fails.
-    assert_eq!(
-        runner.state().post_replacement_token_substitution_count,
-        None,
-        "turn start scrubs the transient copy-count seed"
-    );
-    // Fix #1 (applied-seed line): revert
-    // `state.post_replacement_token_choice_applied = None;` → this stays
-    // Some(..) and fails.
-    assert!(
-        runner
-            .state()
-            .post_replacement_token_choice_applied
-            .is_none(),
-        "turn start scrubs the transient self-suppression applied seed"
     );
 }
 
@@ -2167,7 +2099,7 @@ fn commander_return_event_matcher(commander: ObjectId) -> TriggerDefinition {
 /// new deferred batch.
 #[test]
 fn sba_game_over_does_not_repopulate_terminal_trigger_scaffolding() {
-    let mut scenario = GameScenario::new();
+    let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let observer = scenario
         .add_creature(P0, "Surviving exile observer", 2, 2)
@@ -2190,6 +2122,7 @@ fn sba_game_over_does_not_repopulate_terminal_trigger_scaffolding() {
     let departing = scenario.add_creature(P1, "Departing creature", 2, 2).id();
     let mut runner = scenario.build();
     runner.state_mut().players[P1.0 as usize].life = 0;
+    runner.state_mut().players[2].life = 0;
 
     let result = runner
         .act(GameAction::PassPriority)

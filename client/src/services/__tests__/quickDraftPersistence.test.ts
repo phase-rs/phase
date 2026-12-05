@@ -25,7 +25,15 @@ import {
   saveQuickDraftSession,
 } from "../quickDraftPersistence";
 import { ACTIVE_QUICK_DRAFT_KEY, DRAFT_RUN_KEY_PREFIX, QUICK_DRAFT_KEY_PREFIX } from "../../constants/storage";
-import { createDraftWorkspaceState } from "../../components/draft/workspace/workspacePlacement";
+import { EMPTY_DRAFT_POOL_GROUPS, type DraftCardInstance, type DraftPoolGroups } from "../../adapter/draft-adapter";
+import {
+  createDraftWorkspaceState,
+  moveWorkspaceInstance,
+  rebuildWorkspaceZone,
+  reconcileWorkspaceState,
+  resolveWorkspacePickPlacement,
+} from "../../components/draft/workspace/workspacePlacement";
+import type { DraftBoardPreferences } from "../../components/draft/workspace/workspacePreferences";
 
 const uiState = {
   phase: "deckbuilding" as const,
@@ -57,6 +65,36 @@ describe("quick draft persistence coordinator", () => {
     })).resolves.toBeUndefined();
     expect(idb.records.has(`${DRAFT_RUN_KEY_PREFIX}next`)).toBe(true);
   });
+
+  it.each([
+    { playerMainPrintings: undefined },
+    { playerMainPrintings: [] },
+    { playerMainPrintings: [{
+      section: "main_deck", name: "Walking Corpse", count: 1,
+      printing: { set_code: "ISD", collector_number: "126", finish: { foil: "standard" } },
+    }] },
+  ] satisfies Array<Pick<DraftRunState, "playerMainPrintings">>)(
+    "keeps the accepted player sidecar's presence and rows across a result write (%j)",
+    async ({ playerMainPrintings }) => {
+      const draftId = "accepted";
+      const gameId = "first";
+      const meta = { id: draftId, setCode: "ISD", difficulty: 2, phase: "playing" as const, pickCount: 4,
+        updatedAt: Date.now(), currentGameId: gameId };
+      const run: DraftRunState = {
+        format: "run", results: [], playerDeck: ["Walking Corpse"], opponentDeck: ["Forest"],
+        usedBotSeats: [1], lastOpponentSeat: 1,
+        activeMatch: { draftId, gameId, format: "run", resultCountAtLaunch: 0, botSeat: 1, opponentDeck: ["Forest"] },
+        ...(playerMainPrintings === undefined ? {} : { playerMainPrintings }),
+      };
+      localStorage.setItem(ACTIVE_QUICK_DRAFT_KEY, JSON.stringify(meta));
+      await saveDraftRun(draftId, run);
+      await recordDraftMatchResult({ draftId, gameId, result: "win", makeMeta: () => meta });
+      const saved = await loadDraftRun(draftId);
+      expect(saved?.results).toEqual([{ gameId, result: "win" }]);
+      expect(Object.hasOwn(saved!, "playerMainPrintings")).toBe(playerMainPrintings !== undefined);
+      expect(saved?.playerMainPrintings).toEqual(playerMainPrintings);
+    },
+  );
 
   it("keeps expired records during the synchronous compatibility read", async () => {
     const meta = {
@@ -127,6 +165,48 @@ describe("quick draft persistence coordinator", () => {
     });
   });
 
+  it("returns a sideboarded card to its sorted deck column after reload", async () => {
+    const pool: DraftCardInstance[] = [
+      { instance_id: "pacifism", name: "Pacifism", set_code: "M20", collector_number: "32",
+        rarity: "common", colors: ["W"], cmc: 2, type_line: "Enchantment — Aura" },
+      { instance_id: "satyr", name: "Satyr Enchanter", set_code: "M19", collector_number: "223",
+        rarity: "uncommon", colors: ["G", "W"], cmc: 3, type_line: "Creature — Satyr Druid" },
+      { instance_id: "manalith", name: "Manalith", set_code: "M19", collector_number: "239",
+        rarity: "common", colors: [], cmc: 3, type_line: "Artifact" },
+    ];
+    const [pacifism, satyr, manalith] = pool;
+    const kinds = ["white", "multicolor", "colorless"] as const;
+    const poolGroups: DraftPoolGroups = {
+      ...EMPTY_DRAFT_POOL_GROUPS,
+      color_groups: pool.map((card, index) => ({
+        kind: kinds[index], total: 1, cards: [{ card, count: 1, instance_ids: [card.instance_id] }],
+      })),
+    };
+    const preferences: DraftBoardPreferences = { sort: "color", columnCount: 2, rows: "one", showHeaders: true };
+    const initial = reconcileWorkspaceState(createDraftWorkspaceState(), pool);
+    const sorted = rebuildWorkspaceZone(initial, "deck", pool, poolGroups, preferences);
+    expect(pool.map(({ instance_id }) => sorted.placements[instance_id].column)).toEqual([0, 1, 1]);
+
+    const workspace = moveWorkspaceInstance(
+      sorted, pool, poolGroups, { deck: preferences, sideboard: preferences }, manalith.instance_id,
+      { zone: "sideboard", column: 0, beforeInstanceId: null },
+    );
+    expect(workspace.placements[manalith.instance_id].zone).toBe("sideboard");
+    expect(resolveWorkspacePickPlacement(manalith, "deck", pool, poolGroups, workspace, preferences).column)
+      .toBe(1);
+    await saveQuickDraftSession("sorted", "session", { ...uiState, workspace });
+
+    // Reload starts with fresh placement code and the workspace read from storage.
+    vi.resetModules();
+    const { resolveWorkspacePickPlacement: resolveAfterReload } = await import(
+      "../../components/draft/workspace/workspacePlacement"
+    );
+    const restored = (await loadQuickDraftSession("sorted"))?.workspace;
+    expect(restored?.placements[pacifism.instance_id].column).toBe(0);
+    expect(restored?.placements[satyr.instance_id].column).toBe(1);
+    expect(resolveAfterReload(manalith, "deck", pool, poolGroups, restored!, preferences).column).toBe(1);
+  });
+
   it("uses the canonical workspace validator when loading persisted state", async () => {
     idb.records.set(`${QUICK_DRAFT_KEY_PREFIX}invalid-workspace`, {
       compressedSessionJson: new TextEncoder().encode("session").buffer,
@@ -171,12 +251,17 @@ describe("quick draft persistence coordinator", () => {
     expect(idb.set).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["draft", "deck", "seat"])("does not infer a legacy seat from a mismatching stage %s", async (mismatch) => {
+  it.each(["draft", "deck", "seat", "finish"])("does not infer a legacy seat from a mismatching stage %s", async (mismatch) => {
+    const opponentDeck = ["Walking Corpse"];
+    const row = { section: "main_deck" as const, name: "Walking Corpse", count: 1,
+      printing: { set_code: "ISD", collector_number: "126" } };
     const run: DraftRunState = { format: "run", results: [], playerDeck: ["Player"],
-      opponentDeck: ["Latest Bot"], usedBotSeats: [1, 4],
+      opponentDeck, usedBotSeats: [1, 4], opponentMainPrintings: [row],
       activeMatch: { draftId: mismatch === "draft" ? "other" : "draft", gameId: "game",
         format: "run", resultCountAtLaunch: 0, botSeat: mismatch === "seat" ? 7 : 4,
-        opponentDeck: mismatch === "deck" ? ["Other Bot"] : ["Latest Bot"] } };
+        opponentDeck: mismatch === "deck" ? ["Forest"] : opponentDeck,
+        opponentMainPrintings: mismatch === "finish"
+          ? [{ ...row, printing: { ...row.printing, finish: { foil: "standard" } } }] : [row] } };
     await saveDraftRun("draft", run);
     const result = await recordDraftMatchResult({ draftId: "draft", gameId: "game", result: "draw",
       makeMeta: () => ({ id: "draft", setCode: "TST", difficulty: 2, phase: "playing", pickCount: 0, updatedAt: Date.now() }) });
@@ -214,5 +299,24 @@ describe("quick draft persistence coordinator", () => {
     expect(result?.run.activeMatch).toBeUndefined();
     expect(idb.records.get(`${DRAFT_RUN_KEY_PREFIX}draft`)).not.toHaveProperty("activeMatch");
     expect(loadActiveQuickDraft()?.phase).toBe("complete");
+  });
+
+  it.each([7, ""])("round_trips_a_declared_local_identity_and_cleans_a_malformed_one (%j)", async (malformed) => {
+    const meta = {
+      id: "fifo",
+      setCode: "TST",
+      difficulty: 3,
+      phase: "drafting" as const,
+      pickCount: 0,
+      updatedAt: Date.now(),
+    };
+    const declared = { ...meta, localFifoSessionId: "local-0123456789abcdef" };
+    localStorage.setItem(ACTIVE_QUICK_DRAFT_KEY, JSON.stringify(declared));
+    await expect(inspectActiveQuickDraftLifecycle("inspect")).resolves.toEqual(declared);
+    expect(localStorage.getItem(ACTIVE_QUICK_DRAFT_KEY)).toBe(JSON.stringify(declared));
+
+    localStorage.setItem(ACTIVE_QUICK_DRAFT_KEY, JSON.stringify({ ...meta, localFifoSessionId: malformed }));
+    await expect(inspectActiveQuickDraftLifecycle("inspect")).resolves.toBeNull();
+    expect(localStorage.getItem(ACTIVE_QUICK_DRAFT_KEY)).toBeNull();
   });
 });

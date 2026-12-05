@@ -1,4 +1,5 @@
 import type { GameEvent, GameState } from "../adapter/types";
+import type { CombatStrikeBand } from "./combatStrike";
 import { damageCauseOf } from "./damageCause";
 
 /** Visual effects tier.
@@ -74,6 +75,13 @@ export interface StepEffect {
   event: AnimationEvent;
   duration: number;
   displayOnly?: true;
+  /** Index of the engine LifeChanged in its batch, retained through regrouping.
+   *  Presentation metadata only; never part of the event payload. */
+  sourceEventOrder?: number;
+  /** This effect's combat strike band, decided once by `normalizeEvents` from
+   *  the pre-event state. Absent for non-combat damage and for calls with no
+   *  pre-event state (today's fixed slam). */
+  strikeBand?: CombatStrikeBand;
 }
 
 export interface AnimationStep {
@@ -111,7 +119,11 @@ export const MELD_FORGE_PHASES = {
   flipped: 0.8,
 } as const;
 
+export const PT_GLOW_MS = 700;
+export const PT_GLOW_STEP_MS = 150;
+
 export const EVENT_DURATIONS: Record<string, number> = {
+  PowerToughnessChanged: PT_GLOW_STEP_MS,
   ZoneChanged: 400,
   DamageDealt: COMBAT_ENGAGEMENT_DURATION_MS,
   LifeChanged: 300,
@@ -128,8 +140,18 @@ export const EVENT_DURATIONS: Record<string, number> = {
 export const DEFAULT_DURATION = 200;
 
 
-/** How long the card slam flight phase takes before impact (ms, before speed multiplier). */
+/** How long the card slam's flight phase takes before impact (ms, before the
+ *  speed multiplier). */
 export const CARD_SLAM_FLIGHT_MS = 200;
+
+/** How long a slam with no combat band lasts in total (ms, before the speed
+ *  multiplier): today's 200 ms flight, 80 ms recoil and 220 ms return become
+ *  one continuous 500 ms swing. */
+export const CARD_SLAM_TOTAL_MS = 500;
+
+/** How long a slam with no combat band takes to return: the rest of its total.
+ *  Combat bands live in `combatStrike`. */
+export const CARD_SLAM_RETURN_MS = CARD_SLAM_TOTAL_MS - CARD_SLAM_FLIGHT_MS;
 
 export function isPlayerDamageAnimationEvent(event: AnimationEvent, playerId: number): boolean {
   if (event.type === "GroupedDamageFlurry") {
@@ -143,11 +165,24 @@ export function isPlayerDamageAnimationEvent(event: AnimationEvent, playerId: nu
 export const DAMAGE_CAUSE_IMPACT_MS = 440;
 
 /** When `event`'s hit lands. `causeState` is the pre-event state when card VFX
- *  present damage causes (`damageCauseOf`), else `null`. */
-export function impactDelayMsForAnimationEvent(event: AnimationEvent, causeState: GameState | null = null): number {
+ *  present damage causes (`damageCauseOf`), else `null`. `strikeBand` is the
+ *  band the normalizer carried on the effect; without one (non-combat damage,
+ *  no pre-event state) the fixed slam timing is today's. */
+export function impactDelayMsForAnimationEvent(
+  event: AnimationEvent,
+  causeState: GameState | null = null,
+  strikeBand?: CombatStrikeBand,
+): number {
   if (event.type === "GroupedDamageFlurry") return GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS;
-  if (event.type === "DamageDealt" && "Player" in event.data.target) {
-    return damageCauseOf(event, causeState) ? DAMAGE_CAUSE_IMPACT_MS : CARD_SLAM_FLIGHT_MS;
+  if (event.type === "DamageDealt") {
+    if ("Player" in event.data.target) {
+      return damageCauseOf(event, causeState)
+        ? DAMAGE_CAUSE_IMPACT_MS
+        : (strikeBand?.flightMs ?? CARD_SLAM_FLIGHT_MS);
+    }
+    // A creature strike lands when its slam does; only a carried band (a
+    // combat hit normalized from the pre-event state) reports it.
+    return strikeBand?.flightMs ?? 0;
   }
   return 0;
 }
@@ -176,14 +211,35 @@ export function lifeChangeImpactDelayMs(
     ? effects.find((effect) => effect.event.type === "GroupedDamageFlurry")
     : undefined;
   const impactEvent = playerDamageEffect?.event ?? groupedDamageEffect?.event;
-  return impactEvent ? impactDelayMsForAnimationEvent(impactEvent, causeState) : 0;
+  return impactEvent
+    ? impactDelayMsForAnimationEvent(impactEvent, causeState, playerDamageEffect?.strikeBand)
+    : 0;
 }
 
 /** Base "your turn / opponent's turn" banner display duration, before any
  *  pacing multipliers apply. */
 export const TURN_BANNER_DURATION_MS = 1500;
 
-/** Base dice-roll overlay display duration (the 3D tumble + settle + a beat to
- *  read the result), before pacing multipliers. The tumble itself is ~1.6s
- *  inside Dice3D; this is the total time the overlay stays mounted. */
-export const DICE_ROLL_DURATION_MS = 2400;
+/** Base time an ability roll's result stays on screen after its dice or coin
+ *  land, before the animation speed multiplier. The overlay's close countdown
+ *  starts at the landing (uiStore `settleDiceRoll`), so a result that lands
+ *  within `DICE_ROLL_LANDING_TIMEOUT_MS` keeps its full beat however long the
+ *  3D chunk and WebGL took to start. */
+export const DICE_RESULT_HOLD_MS = 1200;
+
+/** Floor for that beat at fast animation speeds, so the result stays readable
+ *  however fast the tumble plays. Instant speed (0) skips the overlay instead. */
+export const DICE_RESULT_MIN_HOLD_MS = 800;
+
+/** Base minimum time an ability roll stays on screen from when it shows,
+ *  before the animation speed multiplier: about one tumble plus the result's
+ *  beat. A result that shows at once (the static face under reduced motion or
+ *  without WebGL) gets about the time an animated roll takes. */
+export const DICE_ROLL_MIN_DURATION_MS = 2400;
+
+/** Wall-clock wait for an ability roll's landing report, after which its
+ *  result shows as the static face and counts down from there (a 3D chunk that
+ *  never arrives, or a renderer that stops drawing). It is not speed-scaled: it
+ *  must outlast the slowest landing, a 3.2s tumble at the slowest speed, plus
+ *  the 3D chunk's load and WebGL start-up. */
+export const DICE_ROLL_LANDING_TIMEOUT_MS = 8000;

@@ -14,10 +14,14 @@
 //! Release builds skipped that check and kept the stranded frame and its live
 //! carrier in the terminal state.
 //!
-//! The finished game's resolution is retired at the action boundary
-//! (`engine::settle_finished_game`), after every resolver has unwound and keyed on
-//! the recorded terminal result (`GameState::game_end`), not on the wait. The work
-//! the resolution parked outside the resolution stack goes first: its own paused
+//! The recorded game result (`GameState::game_end`) authorizes retirement at the
+//! action boundary (`engine::settle_finished_game`), after every resolver has
+//! unwound. An admitted trusted match forfeit (`MatchPhase::Completed` together
+//! with `GameState::match_forfeit_result`) authorizes retirement at
+//! `match_flow::apply_trusted_match_forfeit`'s own synchronous terminal boundary.
+//! Those trusted rows are application-policy match completion without a
+//! `game_end`, not a CR 104.3a game loss. Neither authority is the wait alone.
+//! The work the resolution parked outside the resolution stack goes first: its own paused
 //! cost cursors, the CR 616.1 replacement choices its moves raised, its legacy
 //! suspended-instruction batches, a CR 608.2g instructed cast's parked cost,
 //! payment prompt and reversal record, and the sessions it opened (a library
@@ -30,6 +34,7 @@
 //! survivors' resolution.
 
 use engine::game::engine::apply;
+use engine::game::match_flow::apply_trusted_match_forfeit;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
@@ -42,13 +47,16 @@ use engine::types::actions::{CastChoice, GameAction, ResolutionOptionalPaymentCh
 use engine::types::events::GameEvent;
 use engine::types::format::{ChallengeDeck, FormatConfig};
 use engine::types::game_state::{
-    GameState, PayCostKind, PendingCostMoveResume, PendingSacrificeCostCompletion,
-    PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
+    ActiveSearchDecisionAuthority, GameState, PayCostKind, PendingCostMoveResume,
+    PendingSacrificeCostCompletion, PersistedGameState, PersistedRestoreFinalization,
+    StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
-use engine::types::match_config::{MatchConfig, MatchPhase, MatchType};
+use engine::types::match_config::{
+    MatchConfig, MatchForfeitCause, MatchForfeitResult, MatchPhase, MatchScore, MatchType,
+};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::replacements::ReplacementEvent;
@@ -107,7 +115,7 @@ fn json_key_absent(state: &GameState, key: &str) -> bool {
 /// The terminal state survives a save and restore: capture, decode (which runs
 /// every decode validator and, in debug builds, the runtime resolution
 /// invariants), admit, and finalize.
-fn assert_round_trips(runner: &GameRunner) {
+fn assert_round_trips(runner: &GameRunner) -> GameState {
     let json = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
         .expect("capture: the state serializes");
     let restored = serde_json::from_str::<PersistedGameState>(&json)
@@ -134,6 +142,7 @@ fn assert_round_trips(runner: &GameRunner) {
         restored.pending_damage_post_loss,
         runner.state().pending_damage_post_loss
     );
+    restored
 }
 
 /// CR 104.1: none of the work a resolution parked outside the resolution stack,
@@ -168,14 +177,6 @@ fn assert_no_parked_resolution_work(state: &GameState) {
             state.replacement_may_cost_paused,
         ),
         (
-            "post_replacement_token_choice_applied",
-            state.post_replacement_token_choice_applied.is_some(),
-        ),
-        (
-            "post_replacement_token_substitution_count",
-            state.post_replacement_token_substitution_count.is_some(),
-        ),
-        (
             "pending_liminal_entry_resume",
             state.pending_liminal_entry_resume.is_some(),
         ),
@@ -193,6 +194,10 @@ fn assert_no_parked_resolution_work(state: &GameState) {
         (
             "pending_player_scope_sacrifice_choice",
             state.pending_player_scope_sacrifice_choice.is_some(),
+        ),
+        (
+            "pending_simultaneous_unless",
+            state.pending_simultaneous_unless.is_some(),
         ),
         (
             "pending_mass_library_order_choice",
@@ -259,7 +264,7 @@ fn assert_no_parked_resolution_work(state: &GameState) {
         .collect();
     assert!(
         left.is_empty(),
-        "CR 104.1: a finished game keeps none of its resolution's parked work, found {left:?}"
+        "a terminal state keeps none of its resolution's parked work, found {left:?}"
     );
 }
 
@@ -274,18 +279,37 @@ fn assert_resolution_retired(runner: &GameRunner, winner: Option<PlayerId>) {
         Some(winner),
         "the game ended with the expected result"
     );
+    assert_resolution_state_retired(state);
+    assert_round_trips(runner);
+}
+
+/// Common assertions after terminal retirement or normal resolution settlement.
+/// Terminal retirement does not run an abandoned spell's CR 608.2n final part.
+fn assert_resolution_state_retired(state: &GameState) {
     assert!(
         state.resolution_stack.is_empty(),
-        "a finished game keeps no resolution frame, found {:?}",
-        frame_kinds(runner)
+        "a terminal state keeps no resolution frame, found {:?}",
+        state
+            .resolution_stack
+            .iter()
+            .map(|frame| frame.kind())
+            .collect::<Vec<_>>()
     );
     assert!(
         state.resolving_stack_entry.is_none(),
-        "a finished game keeps no resolution carrier"
+        "a terminal state keeps no resolution carrier"
     );
     assert!(
         state.owed_spell_final_part().is_none(),
-        "CR 104.1: no CR 608.2n final part is owed to a finished game"
+        "a terminal state owes no spell final part"
+    );
+    assert!(
+        json_key_absent(state, "resolving_stack_object"),
+        "a terminal state keeps no resolving object pin"
+    );
+    assert!(
+        state.resolution_source_relatch.is_none(),
+        "a terminal state keeps no resolution source relatch"
     );
     assert!(
         state.return_result_frames.is_empty() && state.active_return_result_occurrence.is_none(),
@@ -308,7 +332,69 @@ fn assert_resolution_retired(runner: &GameRunner, winner: Option<PlayerId>) {
         "a finished game keeps no open Gotcha offer"
     );
     assert_no_parked_resolution_work(state);
-    assert_round_trips(runner);
+}
+
+/// The trusted boundary freezes the existing match policy, retires the abandoned
+/// resolution and publishes the same durable result after real persistence.
+fn assert_trusted_match_retired(
+    runner: &GameRunner,
+    result: MatchForfeitResult,
+    score: MatchScore,
+    game_number: u8,
+) {
+    assert_resolution_state_retired(runner.state());
+    let restored = assert_round_trips(runner);
+    for state in [runner.state(), &restored] {
+        assert_eq!(state.match_phase, MatchPhase::Completed);
+        assert_eq!(state.match_forfeit_result, Some(result));
+        assert_eq!(state.match_score, score);
+        assert_eq!(state.game_number, game_number);
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(result.winner)
+            }
+        );
+        assert!(state.sideboard_submitted.is_empty());
+        assert_eq!(state.next_game_chooser, None);
+        assert_resolution_state_retired(state);
+    }
+    // `game_end` is serde-skipped; the separate match result is durable.
+    assert!(restored.game_end.is_none());
+}
+
+fn assert_match_forfeit_refused(runner: &mut GameRunner, player: PlayerId, expected_error: &str) {
+    let before = runner.state().clone();
+    let persisted_before = serde_json::to_value(PersistedGameState::capture(before.clone()))
+        .expect("the pending state can be captured");
+
+    let error =
+        apply_trusted_match_forfeit(runner.state_mut(), player, MatchForfeitCause::HostKick)
+            .expect_err("the unadmitted request is refused");
+
+    assert_eq!(error, expected_error);
+    assert_eq!(runner.state(), &before);
+    // GameState equality deliberately omits the transient game result.
+    assert_eq!(runner.state().game_end, before.game_end);
+    assert_eq!(runner.state().state_revision, before.state_revision);
+    assert_eq!(runner.state().resolution_stack, before.resolution_stack);
+    assert_eq!(
+        runner.state().resolving_stack_entry,
+        before.resolving_stack_entry
+    );
+    assert_eq!(
+        runner.state().active_library_searches,
+        before.active_library_searches
+    );
+    assert_eq!(
+        runner.state().active_search_decision_controls,
+        before.active_search_decision_controls
+    );
+    assert_eq!(
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+            .expect("the refused state can still be captured"),
+        persisted_before
+    );
 }
 
 /// The terminal wait is `GameOver { winner }` and the resolution is retired.
@@ -376,6 +462,29 @@ fn carrier_is_live(runner: &GameRunner) -> bool {
     runner.state().resolving_stack_entry.is_some()
 }
 
+fn assert_live_spell_carrier(runner: &GameRunner, spell: ObjectId) {
+    let carrier = runner
+        .state()
+        .resolving_stack_entry
+        .as_ref()
+        .expect("reach guard: the spell's resolution carrier is live");
+    assert_eq!(
+        (carrier.id, carrier.source_id, carrier.controller),
+        (spell, spell, P0)
+    );
+    assert!(matches!(
+        &carrier.kind,
+        StackEntryKind::Spell {
+            ability: Some(_),
+            ..
+        }
+    ));
+    assert!(
+        !json_key_absent(runner.state(), "resolving_stack_object"),
+        "reach guard: the carrier pins the resolving spell object"
+    );
+}
+
 fn assert_face_text(name: &str, text: &str) {
     let db = shared_card_db().expect("production fixtures must load");
     assert_eq!(
@@ -402,6 +511,7 @@ fn announced_spell_on_stack(state: &GameState, id: ObjectId) -> bool {
 
 /// Cast Vraska's Scorn at P1 (20 life) and pass until its search offer is asked.
 fn vraskas_scorn_at_its_offer(match_config: Option<MatchConfig>) -> GameRunner {
+    assert_face_text("Vraska's Scorn", VRASKAS_SCORN);
     let mut scenario = board(2);
     add_swamps(&mut scenario, 4);
     let spell = scenario
@@ -421,15 +531,71 @@ fn vraskas_scorn_at_its_offer(match_config: Option<MatchConfig>) -> GameRunner {
     assert!(
         matches!(
             runner.state().waiting_for,
-            WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+            WaitingFor::OptionalEffectChoice { player, source_id, .. }
+                if player == P0 && source_id == spell
         ),
         "reach guard: the search offer is asked, got {:?}",
         runner.state().waiting_for
     );
     assert_eq!(frame_kinds(&runner), vec![FrameKind::OptionalEffect]);
+    assert_live_spell_carrier(&runner, spell);
+    assert!(runner.state().owed_spell_final_part().is_some());
     assert!(runner.state().game_end.is_none());
+    assert!(runner.state().match_forfeit_result.is_none());
+    // CR 608.2c + CR 608.2d: the first instruction happens before the may choice.
     assert_eq!(runner.state().players[1].life, 16);
     runner
+}
+
+/// CR 702.99a: Shadow Slice's last instruction offers either of two distinct
+/// creatures P0 controls. The Oracle line break and Cipher keyword are retained.
+fn shadow_slice_at_its_offer(
+    match_config: Option<MatchConfig>,
+) -> (GameRunner, ObjectId, [ObjectId; 2]) {
+    assert_face_text("Shadow Slice", SHADOW_SLICE);
+    let mut scenario = board(2);
+    add_swamps(&mut scenario, 5);
+    let hosts = [
+        scenario.add_creature(P0, "First Host", 2, 2).id(),
+        scenario.add_creature(P0, "Second Host", 3, 3).id(),
+    ];
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Shadow Slice", false, SHADOW_SLICE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 4,
+        })
+        .with_keyword(Keyword::Cipher)
+        .id();
+    let mut runner = scenario.build();
+    if let Some(config) = match_config {
+        runner.state_mut().set_match_config(config);
+    }
+    runner.cast(spell).target_player(P1).commit();
+    pass(&mut runner);
+    pass(&mut runner);
+    let WaitingFor::CipherEncodeChoice {
+        player,
+        card_id,
+        creatures,
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "reach guard: the cipher offer is asked, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!((*player, *card_id), (P0, spell));
+    assert_eq!(creatures.len(), 2);
+    assert!(hosts.iter().all(|host| creatures.contains(host)));
+    assert_eq!(frame_kinds(&runner), vec![FrameKind::CipherEncode]);
+    assert_live_spell_carrier(&runner, spell);
+    assert!(runner.state().owed_spell_final_part().is_none());
+    assert!(runner.state().game_end.is_none());
+    assert!(runner.state().match_forfeit_result.is_none());
+    // CR 608.2c: the loss precedes the optional encoding instruction.
+    assert_eq!(runner.state().players[1].life, 17);
+    (runner, spell, hosts)
 }
 
 /// Cast Mer Man and pass until its enters trigger asks the "you may".
@@ -551,6 +717,7 @@ fn optional_graveyard_exile_replacement() -> ReplacementDefinition {
         .execute(AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::ChangeZone {
+                actor: engine::types::ability::LibraryInstructionActor::Controller,
                 origin: None,
                 destination: Zone::Exile,
                 target: TargetFilter::SelfRef,
@@ -803,32 +970,7 @@ fn the_prompt_owner_conceding_ends_the_game() {
 /// a spell carrier that owes no final part.
 #[test]
 fn conceding_under_a_cipher_offer_ends_the_game() {
-    let mut scenario = board(2);
-    add_swamps(&mut scenario, 5);
-    scenario.add_creature(P0, "Host", 2, 2);
-    let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Shadow Slice", false, SHADOW_SLICE)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Black],
-            generic: 4,
-        })
-        .with_keyword(Keyword::Cipher)
-        .id();
-    let mut runner = scenario.build();
-
-    runner.cast(spell).target_player(P1).commit();
-    pass(&mut runner);
-    pass(&mut runner);
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::CipherEncodeChoice { player, .. } if player == P0
-        ),
-        "reach guard: the cipher offer is asked, got {:?}",
-        runner.state().waiting_for
-    );
-    assert_eq!(frame_kinds(&runner), vec![FrameKind::CipherEncode]);
-    assert!(carrier_is_live(&runner));
+    let (mut runner, _, _) = shadow_slice_at_its_offer(None);
 
     concede(&mut runner, P1);
 
@@ -876,6 +1018,405 @@ fn a_best_of_three_concession_under_a_may_prompt() {
         runner.state().waiting_for
     );
     assert_resolution_retired(&runner, Some(P0));
+}
+
+/// Application policy: every trusted cause and either forfeiting seat completes
+/// the match without a current-game loss or another instruction of Vraska's Scorn.
+#[test]
+fn trusted_match_forfeit_retires_an_optional_spell_for_every_seat_and_cause() {
+    for forfeiting_player in [P0, P1] {
+        for cause in [
+            MatchForfeitCause::MatchConcede,
+            MatchForfeitCause::HostKick,
+            MatchForfeitCause::DisconnectedForfeit,
+        ] {
+            let mut runner = vraskas_scorn_at_its_offer(Some(MatchConfig {
+                match_type: MatchType::Bo3,
+                ..Default::default()
+            }));
+            let spell = runner.state().resolving_stack_entry.as_ref().unwrap().id;
+            let zone_before = runner.state().objects[&spell].zone;
+            let hand_before = hand_size(&runner, P0);
+            assert_eq!(runner.state().players.len(), 2);
+            assert_eq!(runner.state().match_phase, MatchPhase::InGame);
+            assert!(runner
+                .state()
+                .players
+                .iter()
+                .all(|player| !player.is_eliminated));
+            runner.state_mut().match_score = MatchScore {
+                p0_wins: 1,
+                p1_wins: 1,
+                draws: 1,
+            };
+            runner.state_mut().game_number = 4;
+            runner.state_mut().sideboard_submitted = vec![P0, P1];
+            runner.state_mut().next_game_chooser = Some(P1);
+            let revision_before = runner.state().state_revision;
+            let winner = if forfeiting_player == P0 { P1 } else { P0 };
+
+            let events = apply_trusted_match_forfeit(runner.state_mut(), forfeiting_player, cause)
+                .expect("the authenticated two-seat Bo3 forfeit is admitted");
+
+            assert_eq!(
+                events,
+                vec![GameEvent::GameOver {
+                    winner: Some(winner)
+                }]
+            );
+            assert_eq!(
+                runner.state().state_revision,
+                revision_before.wrapping_add(1)
+            );
+            assert!(runner.state().game_end.is_none());
+            assert!(runner
+                .state()
+                .players
+                .iter()
+                .all(|player| !player.is_eliminated));
+            assert_eq!(
+                (
+                    runner.state().players[0].life,
+                    runner.state().players[1].life
+                ),
+                (20, 16)
+            );
+            assert_eq!(runner.state().objects[&spell].zone, zone_before);
+            assert_eq!(hand_size(&runner, P0), hand_before);
+            let result = MatchForfeitResult {
+                winner,
+                forfeiting_player,
+                cause,
+            };
+            let score = MatchScore {
+                p0_wins: if winner == P0 { 2 } else { 1 },
+                p1_wins: if winner == P1 { 2 } else { 1 },
+                draws: 1,
+            };
+            assert_trusted_match_retired(&runner, result, score, 4);
+
+            // This is the actual completed result above, not an assigned phase.
+            assert_eq!(runner.state().match_config.match_type, MatchType::Bo3);
+            assert_eq!(runner.state().players.len(), 2);
+            assert_eq!(runner.state().match_phase, MatchPhase::Completed);
+            assert_match_forfeit_refused(&mut runner, winner, "Match is already complete");
+            assert_eq!(runner.state().match_forfeit_result, Some(result));
+            assert_eq!(runner.state().match_score, score);
+        }
+    }
+}
+
+/// Application policy: P1's trusted match forfeit abandons P0's distinct cipher
+/// frame without accepting or declining its offer, moving the spell or encoding it.
+#[test]
+fn trusted_match_forfeit_retires_a_cipher_offer_without_encoding_or_moving_cards() {
+    let (mut runner, spell, hosts) = shadow_slice_at_its_offer(Some(MatchConfig {
+        match_type: MatchType::Bo3,
+        ..Default::default()
+    }));
+    let zones_before = [spell, hosts[0], hosts[1]].map(|id| runner.state().objects[&id].zone);
+    let links_before = runner.state().exile_links.clone();
+    assert!(hosts
+        .iter()
+        .all(
+            |host| engine::game::cipher::encoded_cards_on_creature(runner.state(), *host)
+                .is_empty()
+        ));
+    let revision_before = runner.state().state_revision;
+
+    let events = apply_trusted_match_forfeit(runner.state_mut(), P1, MatchForfeitCause::HostKick)
+        .expect("the trusted match forfeit is admitted at the cipher offer");
+
+    assert_eq!(events, vec![GameEvent::GameOver { winner: Some(P0) }]);
+    assert_eq!(
+        runner.state().state_revision,
+        revision_before.wrapping_add(1)
+    );
+    assert!(runner.state().game_end.is_none());
+    assert!(runner
+        .state()
+        .players
+        .iter()
+        .all(|player| !player.is_eliminated));
+    assert_eq!(runner.state().players[1].life, 17);
+    assert_eq!(
+        [spell, hosts[0], hosts[1]].map(|id| runner.state().objects[&id].zone),
+        zones_before
+    );
+    assert_eq!(runner.state().exile_links, links_before);
+    assert_trusted_match_retired(
+        &runner,
+        MatchForfeitResult {
+            winner: P0,
+            forfeiting_player: P1,
+            cause: MatchForfeitCause::HostKick,
+        },
+        MatchScore {
+            p0_wins: 2,
+            p1_wins: 0,
+            draws: 0,
+        },
+        1,
+    );
+}
+
+/// Application policy: a trusted match forfeit closes the positively live search
+/// session and its decision control without delivering Demonic Tutor's found card.
+#[test]
+fn trusted_match_forfeit_retires_a_library_search_without_finding_a_card() {
+    let (mut runner, found) = demonic_tutor_at_its_search(
+        2,
+        Some(MatchConfig {
+            match_type: MatchType::Bo3,
+            ..Default::default()
+        }),
+    );
+    let tutor = runner.state().resolving_stack_entry.as_ref().unwrap().id;
+    let zone_before = runner.state().objects[&tutor].zone;
+    let hand_before = hand_size(&runner, P0);
+    let revision_before = runner.state().state_revision;
+
+    let events = apply_trusted_match_forfeit(
+        runner.state_mut(),
+        P1,
+        MatchForfeitCause::DisconnectedForfeit,
+    )
+    .expect("the trusted match forfeit is admitted during the search");
+
+    assert_eq!(events, vec![GameEvent::GameOver { winner: Some(P0) }]);
+    assert_eq!(
+        runner.state().state_revision,
+        revision_before.wrapping_add(1)
+    );
+    assert!(runner.state().game_end.is_none());
+    assert!(runner
+        .state()
+        .players
+        .iter()
+        .all(|player| !player.is_eliminated));
+    assert_eq!(hand_size(&runner, P0), hand_before);
+    assert_eq!(runner.state().objects[&found].zone, Zone::Library);
+    assert_eq!(runner.state().objects[&tutor].zone, zone_before);
+    assert_trusted_match_retired(
+        &runner,
+        MatchForfeitResult {
+            winner: P0,
+            forfeiting_player: P1,
+            cause: MatchForfeitCause::DisconnectedForfeit,
+        },
+        MatchScore {
+            p0_wins: 2,
+            p1_wins: 0,
+            draws: 0,
+        },
+        1,
+    );
+}
+
+#[test]
+fn a_refused_non_bo3_forfeit_preserves_the_optional_spell_until_declined() {
+    let mut runner = vraskas_scorn_at_its_offer(None);
+    let spell = runner.state().resolving_stack_entry.as_ref().unwrap().id;
+    assert_eq!(runner.state().match_config.match_type, MatchType::Bo1);
+    assert_eq!(runner.state().players.len(), 2);
+    assert_eq!(runner.state().match_phase, MatchPhase::InGame);
+
+    assert_match_forfeit_refused(
+        &mut runner,
+        P1,
+        "Match forfeits require a best-of-three match",
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("the unretired Vraska offer can still be declined");
+
+    // CR 608.2c + CR 608.2d: declining performs no search; the earlier loss stays.
+    assert_eq!(runner.state().players[1].life, 16);
+    // CR 608.2n + CR 117.3b: the final part finishes and P0 receives priority.
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    assert!(matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0));
+    assert!(runner.state().stack.is_empty());
+    assert_resolution_state_retired(runner.state());
+    assert!(runner.state().game_end.is_none());
+    assert!(runner.state().match_forfeit_result.is_none());
+    assert_eq!(runner.state().match_phase, MatchPhase::InGame);
+    assert_eq!(runner.state().match_score, MatchScore::default());
+}
+
+/// CR 702.99a + CR 702.99b + CR 608.2n: the refused match request leaves both
+/// public cipher responses usable, including a non-first-host encoding.
+#[test]
+fn a_refused_wrong_seat_forfeit_preserves_both_cipher_responses() {
+    for host_index in [Some(1), None] {
+        let (mut runner, spell, hosts) = shadow_slice_at_its_offer(Some(MatchConfig {
+            match_type: MatchType::Bo3,
+            ..Default::default()
+        }));
+        assert_eq!(runner.state().match_config.match_type, MatchType::Bo3);
+        assert_eq!(runner.state().players.len(), 2);
+        assert_eq!(runner.state().match_phase, MatchPhase::InGame);
+        assert_match_forfeit_refused(&mut runner, P2, "Forfeiting player is not a match seat");
+        assert_eq!(frame_kinds(&runner), vec![FrameKind::CipherEncode]);
+        assert_live_spell_carrier(&runner, spell);
+        assert!(runner.state().game_end.is_none());
+        assert!(runner.state().match_forfeit_result.is_none());
+        let creature = host_index.map(|index| hosts[index]);
+
+        runner
+            .act(GameAction::CipherEncode { creature })
+            .expect("the unretired cipher offer accepts the public response");
+
+        if creature.is_some() {
+            assert_eq!(runner.state().objects[&spell].zone, Zone::Exile);
+            assert_eq!(
+                engine::game::cipher::encoded_cards_on_creature(runner.state(), hosts[1]),
+                vec![spell]
+            );
+        } else {
+            assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+            assert!(
+                engine::game::cipher::encoded_cards_on_creature(runner.state(), hosts[1])
+                    .is_empty()
+            );
+        }
+        assert!(
+            engine::game::cipher::encoded_cards_on_creature(runner.state(), hosts[0]).is_empty()
+        );
+        // Both candidate hosts remain on the battlefield in this fixture.
+        assert!(hosts
+            .iter()
+            .all(|host| runner.state().objects[host].zone == Zone::Battlefield));
+        // CR 117.3b: either final response returns priority to the active player.
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0)
+        );
+        assert!(runner.state().stack.is_empty());
+        assert!(runner.state().resolution_stack.is_empty());
+        assert_eq!(runner.state().players[1].life, 17);
+        assert!(runner.state().game_end.is_none());
+        assert!(runner.state().match_forfeit_result.is_none());
+        assert!(runner
+            .state()
+            .players
+            .iter()
+            .all(|player| !player.is_eliminated));
+        assert_eq!(runner.state().match_phase, MatchPhase::InGame);
+        assert_eq!(runner.state().match_score, MatchScore::default());
+        assert_eq!(runner.state().game_number, 1);
+
+        // CR 117.3d: P0's pass gives P1 priority; settling the completed
+        // resolution at this action boundary must not reset that succession.
+        runner
+            .act(GameAction::PassPriority)
+            .expect("the completed cipher response leaves the next action usable");
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1)
+        );
+        assert_resolution_state_retired(runner.state());
+    }
+}
+
+#[test]
+fn a_refused_three_player_match_forfeit_preserves_the_search_until_selected() {
+    let (mut runner, found) = demonic_tutor_at_its_search(
+        3,
+        Some(MatchConfig {
+            match_type: MatchType::Bo3,
+            ..Default::default()
+        }),
+    );
+    let tutor = runner.state().resolving_stack_entry.as_ref().unwrap().id;
+    assert_eq!(runner.state().match_config.match_type, MatchType::Bo3);
+    assert_eq!(runner.state().players.len(), 3);
+    assert_eq!(runner.state().match_phase, MatchPhase::InGame);
+    assert_match_forfeit_refused(
+        &mut runner,
+        P1,
+        "Match forfeits require exactly two players",
+    );
+
+    runner
+        .act(GameAction::SelectCards { cards: vec![found] })
+        .expect("the unretired search accepts its offered card");
+
+    // CR 701.23a + CR 608.2c: Demonic Tutor puts the selected card into P0's hand.
+    assert_eq!(runner.state().objects[&found].zone, Zone::Hand);
+    // CR 608.2n + CR 117.3b: the spell finishes and P0 receives priority.
+    assert_eq!(runner.state().objects[&tutor].zone, Zone::Graveyard);
+    assert!(matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0));
+    assert!(runner.state().stack.is_empty());
+    assert_resolution_state_retired(runner.state());
+    assert!(runner.state().game_end.is_none());
+    assert!(runner.state().match_forfeit_result.is_none());
+    assert!(runner
+        .state()
+        .players
+        .iter()
+        .all(|player| !player.is_eliminated));
+    assert_eq!(runner.state().match_phase, MatchPhase::InGame);
+    assert_eq!(runner.state().match_score, MatchScore::default());
+}
+
+#[test]
+fn a_trusted_match_forfeit_preserves_the_different_earned_game_result() {
+    let mut runner = vraskas_scorn_at_its_offer(Some(MatchConfig {
+        match_type: MatchType::Bo3,
+        ..Default::default()
+    }));
+    // CR 104.3a + CR 104.2a: P1's ordinary game concession earns P0 the game.
+    concede(&mut runner, P1);
+    assert_resolution_retired(&runner, Some(P0));
+    // CR 100.4 permits sideboarding; the score and game number are match policy.
+    assert_eq!(
+        runner.state().match_score,
+        MatchScore {
+            p0_wins: 1,
+            p1_wins: 0,
+            draws: 0
+        }
+    );
+    assert_eq!(runner.state().game_number, 2);
+    assert_eq!(runner.state().match_phase, MatchPhase::BetweenGames);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::BetweenGamesSideboard { .. }
+    ));
+    let game_end_before = runner.state().game_end;
+    assert!(!runner.state().players[0].is_eliminated);
+    assert!(runner.state().players[1].is_eliminated);
+    let revision_before = runner.state().state_revision;
+
+    let events =
+        apply_trusted_match_forfeit(runner.state_mut(), P0, MatchForfeitCause::MatchConcede)
+            .expect("P0 can forfeit the unfinished match after winning its first game");
+
+    assert_eq!(events, vec![GameEvent::GameOver { winner: Some(P1) }]);
+    assert_eq!(
+        runner.state().state_revision,
+        revision_before.wrapping_add(1)
+    );
+    assert_eq!(runner.state().game_end, game_end_before);
+    assert_eq!(
+        runner.state().game_end.as_ref().map(|end| end.winner),
+        Some(Some(P0))
+    );
+    assert!(!runner.state().players[0].is_eliminated);
+    assert!(runner.state().players[1].is_eliminated);
+    assert_eq!(runner.state().players[1].life, 16);
+    assert_trusted_match_retired(
+        &runner,
+        MatchForfeitResult {
+            winner: P1,
+            forfeiting_player: P0,
+            cause: MatchForfeitCause::MatchConcede,
+        },
+        MatchScore {
+            p0_wins: 1,
+            p1_wins: 2,
+            draws: 0,
+        },
+        2,
+    );
 }
 
 /// CR 104.2b + CR 614.6: an effect wins the game while a repeat and its
@@ -1091,8 +1632,8 @@ fn a_mandatory_loop_draw_retires_the_final_parts_replacement_choice() {
 /// CR 104.3a + CR 614.1a: the resolution's own optional sacrifice, paid
 /// by its controller, is paused on its second move by P0's Graveyard Warden; P1
 /// concedes. The parked cursor and its replacement choice go with the finished
-/// game and nothing moves (CR 104.1): no payoff, no further sacrifice, and an
-/// empty stack.
+/// game and nothing moves (CR 104.1): no payoff, no further sacrifice, and the
+/// resolving spell stays on the stack.
 #[test]
 fn conceding_under_a_replacement_paused_optional_sacrifice_retires_its_cursor() {
     let (mut runner, _first, second, life_before) =
@@ -1109,7 +1650,48 @@ fn conceding_under_a_replacement_paused_optional_sacrifice_retires_its_cursor() 
     // CR 104.1: no payoff, no further sacrifice.
     assert_eq!(runner.state().players[P0.0 as usize].life, life_before);
     assert!(runner.state().deferred_triggers.is_empty());
-    assert!(runner.state().stack.is_empty());
+    // CR 104.1 + CR 800.4: the resolving spell remains on the stack in the final state.
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(
+        runner.state().objects[&runner.state().stack[0].id].zone,
+        Zone::Stack
+    );
+    assert_eq!(runner.state().objects[&second].zone, Zone::Battlefield);
+}
+
+/// CR 104.3a + CR 104.1 + CR 800.4: sibling of the P1 concession above — the
+/// spell's own controller and sacrifice payer (P0) concedes while the optional
+/// sacrifice is paused on its second move. Source-bound cleanup must not move
+/// the spell off the stack or settle the parked sacrifice; P1 wins immediately
+/// with the resolving spell still on the stack and the carrier retired.
+#[test]
+fn caster_conceding_under_a_replacement_paused_optional_sacrifice_keeps_spell_on_stack() {
+    let (mut runner, _first, second, life_before) =
+        optional_sacrifice_paused_on_its_second_move(2, true, None);
+
+    let result = apply(
+        runner.state_mut(),
+        P0,
+        GameAction::Concede { player_id: P0 },
+    )
+    .expect("caster concession is accepted");
+
+    assert_finished_game_retired_its_resolution(&runner, Some(P1));
+    assert!(
+        !result
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::ZoneChanged { .. })),
+        "CR 104.1 + CR 800.4: duel concession must not move objects: {:?}",
+        result.events
+    );
+    assert_eq!(runner.state().players[P0.0 as usize].life, life_before);
+    assert!(runner.state().deferred_triggers.is_empty());
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(
+        runner.state().objects[&runner.state().stack[0].id].zone,
+        Zone::Stack
+    );
     assert_eq!(runner.state().objects[&second].zone, Zone::Battlefield);
 }
 
@@ -1355,8 +1937,17 @@ fn conceding_inside_a_cascaded_casts_paused_sacrifice_retires_the_cast() {
     concede(&mut runner, P1);
 
     assert_finished_game_retired_its_resolution(&runner, Some(P0));
-    // CR 104.1: nothing moves.
-    assert_eq!(runner.state().stack.len(), 2);
+    // CR 104.1 + CR 109.1 + CR 405.2 + CR 608.2g + CR 608.2n: nothing moves, and
+    // the resolving cascade trigger is preserved between Violent Outburst and the
+    // cascaded Village Rites cast during its resolution.
+    assert_eq!(runner.state().stack.len(), 3);
+    assert_eq!(runner.state().stack[0].id, outburst);
+    assert!(matches!(
+        runner.state().stack[1].kind,
+        engine::types::game_state::StackEntryKind::TriggeredAbility { source_id, .. }
+            if source_id == outburst
+    ));
+    assert_eq!(runner.state().stack[2].id, rites);
     assert_eq!(runner.state().objects[&outburst].zone, Zone::Stack);
     assert!(announced_spell_on_stack(runner.state(), rites));
     assert_eq!(runner.state().objects[&rites].zone, Zone::Exile);
@@ -1409,7 +2000,10 @@ fn conceding_inside_a_cascaded_casts_target_choice_retires_its_reversal() {
 /// search asks P0 to choose from P0's library. Reach guard: the search session
 /// and its decision control are open under the live carrier. Returns the runner
 /// and the first offered card.
-fn demonic_tutor_at_its_search(players: u8) -> (GameRunner, ObjectId) {
+fn demonic_tutor_at_its_search(
+    players: u8,
+    match_config: Option<MatchConfig>,
+) -> (GameRunner, ObjectId) {
     assert_face_text("Demonic Tutor", DEMONIC_TUTOR);
     let mut scenario = board(players);
     add_swamps(&mut scenario, 2);
@@ -1421,6 +2015,9 @@ fn demonic_tutor_at_its_search(players: u8) -> (GameRunner, ObjectId) {
         })
         .id();
     let mut runner = scenario.build();
+    if let Some(config) = match_config {
+        runner.state_mut().set_match_config(config);
+    }
     runner.cast(tutor).commit();
     pass_until_prompt(&mut runner);
     let WaitingFor::SearchChoice {
@@ -1436,15 +2033,35 @@ fn demonic_tutor_at_its_search(players: u8) -> (GameRunner, ObjectId) {
         );
     };
     assert_eq!((player, library_owner), (P0, Some(P0)));
-    assert!(runner.state().active_library_searches.get(&P0).is_some());
-    assert!(runner
+    let search = runner
+        .state()
+        .active_library_searches
+        .get(&P0)
+        .expect("reach guard: the search session is live");
+    assert_eq!(
+        (
+            search.searcher(),
+            search.searched_zone_owner(),
+            search.effective_library_owner()
+        ),
+        (P0, P0, Some(P0))
+    );
+    let decision = runner
         .state()
         .active_search_decision_controls
         .get(&P0)
-        .is_some());
-    assert!(carrier_is_live(&runner));
+        .expect("reach guard: the search's decision controller is live");
+    assert_eq!((decision.searcher, decision.searched_zone_owner), (P0, P0));
+    assert_eq!(
+        decision.authority,
+        ActiveSearchDecisionAuthority::LatchedController { controller: P0 }
+    );
+    assert_live_spell_carrier(&runner, tutor);
+    assert!(runner.state().owed_spell_final_part().is_some());
     assert!(runner.state().game_end.is_none());
+    assert!(runner.state().match_forfeit_result.is_none());
     let found = *cards.first().expect("P0's library offers a card");
+    assert_eq!(runner.state().objects[&found].zone, Zone::Library);
     (runner, found)
 }
 
@@ -1453,7 +2070,7 @@ fn demonic_tutor_at_its_search(players: u8) -> (GameRunner, ObjectId) {
 /// and no card is found (CR 104.1).
 #[test]
 fn conceding_during_a_library_search_retires_the_search_session() {
-    let (mut runner, found) = demonic_tutor_at_its_search(2);
+    let (mut runner, found) = demonic_tutor_at_its_search(2, None);
     let hand_before = hand_size(&runner, P0);
 
     concede(&mut runner, P1);
@@ -1469,7 +2086,7 @@ fn conceding_during_a_library_search_retires_the_search_session() {
 /// normally: the card goes to P0's hand and the search session closes.
 #[test]
 fn a_three_player_game_keeps_the_survivors_library_search() {
-    let (mut runner, found) = demonic_tutor_at_its_search(3);
+    let (mut runner, found) = demonic_tutor_at_its_search(3, None);
 
     concede(&mut runner, P1);
 
@@ -1500,6 +2117,9 @@ fn a_three_player_game_keeps_the_survivors_library_search() {
     assert!(runner.state().resolution_stack.is_empty());
     assert!(runner.state().resolving_stack_entry.is_none());
     assert!(runner.state().game_end.is_none());
+    assert!(runner.state().stack.is_empty());
+    // CR 117.3b: with the search completed, the active player receives priority.
+    assert!(matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0));
 }
 
 /// CR 104.3a + CR 701.20e: P1 concedes while Birthing Ritual's end-step trigger
@@ -1863,10 +2483,10 @@ fn nonterminal_concession_preserves_a_queued_miracle_offer() {
 }
 
 /// CR 104.1: Divination draws a miracle, then Laboratory Maniac replaces its
-/// empty-library second draw with a win. Its queued offer must retire even
-/// when the spell's carrier has already completed.
+/// empty-library second draw with a win. Its queued offer must retire, and the
+/// unfinished spell's carrier retires with it while Divination stays on the stack.
 #[test]
-fn an_effect_win_retires_a_miracle_offer_after_the_spell_finishes() {
+fn an_effect_win_retires_a_miracle_offer_before_the_spell_finishes() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let miracle = add_miracle_to_library(&mut scenario);
@@ -1888,8 +2508,15 @@ fn an_effect_win_retires_a_miracle_offer_after_the_spell_finishes() {
         GameEvent::CardDrawn { object_id, nth_in_turn: 1, .. } if *object_id == miracle
     )));
     assert_eq!(runner.state().objects[&miracle].zone, Zone::Hand);
-    assert_eq!(runner.state().objects[&divination].zone, Zone::Graveyard);
-    assert!(!carrier_is_live(&runner), "the drawing spell has completed");
+    // CR 104.1 + CR 800.4: Divination remains on the stack when Laboratory Maniac's
+    // replacement win ends the duel before the CR 608.2n graveyard move.
+    assert_eq!(runner.state().objects[&divination].zone, Zone::Stack);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].id, divination);
+    assert!(
+        !carrier_is_live(&runner),
+        "the drawing spell carrier is retired"
+    );
     assert_finished_game_retired_its_resolution(&runner, Some(P0));
 }
 
@@ -2069,7 +2696,7 @@ fn enable_spoken_actions(runner: &mut GameRunner, players: &[PlayerId]) {
 /// Both printed permanents enter through fixture setup. Public activation,
 /// targeting and priority passes reach the Rod's spoken payment; P1's public
 /// tell then matches a real graveyard card while that payment choice is pending.
-fn rod_with_a_queued_gotcha(players: u8) -> (GameRunner, ObjectId, ObjectId) {
+fn rod_with_a_queued_gotcha(players: u8) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let mut scenario = board(players);
     let rod = scenario
         .add_artifact_from_oracle(P0, "Rod of Spanking", ROD_OF_SPANKING)
@@ -2122,7 +2749,11 @@ fn rod_with_a_queued_gotcha(players: u8) -> (GameRunner, ObjectId, ObjectId) {
             target: Some(engine::types::ability::TargetRef::Player(P1)),
         })
         .unwrap();
-    pass_until_prompt(&mut runner);
+    let entry = runner.state().stack.back().unwrap();
+    assert_eq!(entry.source_id, rod);
+    let activation = entry.id;
+    let offer = pass_until_prompt(&mut runner);
+    assert!(rod_outcomes(&offer, activation).is_empty());
     assert!(matches!(
         &runner.state().waiting_for,
         WaitingFor::UnlessPayment {
@@ -2157,27 +2788,44 @@ fn rod_with_a_queued_gotcha(players: u8) -> (GameRunner, ObjectId, ObjectId) {
         "the Rod's pending spoken payment outlives its resolution carrier"
     );
     assert_round_trips(&runner);
-    (runner, source, returns)
+    (runner, source, returns, activation)
+}
+
+fn rod_outcomes(
+    events: &[GameEvent],
+    entry: ObjectId,
+) -> Vec<engine::types::events::StackResolutionOutcome> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } if *object_id == entry => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// CR 104.1 + CR 104.3a: a tell made under an unresolved printed ability
 /// cannot leave a Gotcha offer waiting for priority after terminal concession.
 #[test]
 fn terminal_concession_retires_a_queued_gotcha_offer() {
-    let (mut runner, _, returns) = rod_with_a_queued_gotcha(2);
-    concede(&mut runner, P1);
+    let (mut runner, _, returns, activation) = rod_with_a_queued_gotcha(2);
+    let end = runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert!(rod_outcomes(&end.events, activation).is_empty());
     assert_eq!(runner.state().objects[&returns].zone, Zone::Graveyard);
     assert_finished_game_retired_its_resolution(&runner, Some(P0));
 }
 
 #[test]
 fn sideboarding_retires_a_queued_gotcha_offer() {
-    let (mut runner, _, _) = rod_with_a_queued_gotcha(2);
+    let (mut runner, _, _, activation) = rod_with_a_queued_gotcha(2);
     runner.state_mut().set_match_config(MatchConfig {
         match_type: MatchType::Bo3,
         ..Default::default()
     });
-    concede(&mut runner, P1);
+    let end = runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert!(rod_outcomes(&end.events, activation).is_empty());
     assert_eq!(runner.state().match_phase, MatchPhase::BetweenGames);
     assert!(matches!(
         runner.state().waiting_for,
@@ -2190,9 +2838,10 @@ fn sideboarding_retires_a_queued_gotcha_offer() {
 /// queued offer, which can subsequently be announced and actually return the card.
 #[test]
 fn nonterminal_concession_preserves_a_queued_gotcha_offer() {
-    let (mut runner, source, returns) = rod_with_a_queued_gotcha(3);
+    let (mut runner, source, returns, activation) = rod_with_a_queued_gotcha(3);
     let pending = runner.state().un_actions.pending_offers.clone();
-    concede(&mut runner, P2);
+    let bystander = runner.act(GameAction::Concede { player_id: P2 }).unwrap();
+    assert!(rod_outcomes(&bystander.events, activation).is_empty());
     assert!(runner.state().game_end.is_none());
     assert!(matches!(
         runner.state().waiting_for,
@@ -2200,9 +2849,13 @@ fn nonterminal_concession_preserves_a_queued_gotcha_offer() {
     ));
     assert_eq!(runner.state().un_actions.pending_offers, pending);
     assert_round_trips(&runner);
-    runner
+    let answered = runner
         .act(GameAction::PayUnlessCost { pay: false })
         .unwrap();
+    assert_eq!(
+        rod_outcomes(&answered.events, activation),
+        [engine::types::events::StackResolutionOutcome::Resolved]
+    );
     assert!(runner.state().un_actions.pending_offers.is_empty());
     assert_eq!(runner.state().un_actions.gotcha_offers.len(), 1);
     assert_eq!(
@@ -2527,4 +3180,297 @@ fn a_continuing_game_finishes_paused_damage_post_loss() {
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
+}
+
+const ROTTENMOUTH_VIPER: &str = "As an additional cost to cast this spell, you may sacrifice any number of nonland permanents. This spell costs {1} less to cast for each permanent sacrificed this way.
+Whenever this creature enters or attacks, put a blight counter on it. Then for each blight counter on it, each opponent loses 4 life unless that player sacrifices a nonland permanent of their choice or discards a card.";
+
+/// Rottenmouth Viper with one blight counter attacks P1, whose Grizzly Bears
+/// and card in hand make both branches payable. Its trigger adds the second
+/// counter, so the choose-all-then-act poll has two instances; P1 declines the
+/// first and is at its second prompt, with nothing delivered yet.
+fn viper_poll_at_its_second_prompt(
+    match_config: Option<MatchConfig>,
+) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = board(2);
+    let viper = scenario
+        .add_creature_from_oracle(P0, "Rottenmouth Viper", 6, 6, ROTTENMOUTH_VIPER)
+        .id();
+    scenario.with_counter(
+        viper,
+        engine::types::counter::CounterType::Generic("blight".to_string()),
+        1,
+    );
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let card = scenario.add_card_to_hand(P1, "Filler Card");
+    let mut runner = scenario.build();
+    if let Some(config) = match_config {
+        runner.state_mut().set_match_config(config);
+    }
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(viper, engine::game::combat::AttackTarget::Player(P1))])
+        .expect("Viper attacks P1");
+    runner.advance_until_stack_empty();
+    runner
+        .act(GameAction::ChooseUnlessCostBranch {
+            choice: engine::types::actions::UnlessCostBranch::Decline,
+        })
+        .expect("P1 declines the first instance");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::UnlessPaymentChooseCost { player, .. } if player == P1
+        ),
+        "reach guard: P1's second prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().pending_simultaneous_unless.is_some(),
+        "reach guard: the poll is collecting"
+    );
+    assert!(
+        carrier_is_live(&runner),
+        "reach guard: the Viper trigger is still resolving"
+    );
+    assert_eq!(runner.state().players[1].life, 20, "nothing delivered yet");
+    (runner, bears, card)
+}
+
+/// `viper_poll_at_its_second_prompt` with two blight counters before the trigger
+/// (three instances), after P1 declined the first and chose to sacrifice its
+/// Grizzly Bears for the second: the poll has recorded a real payment and P1 is
+/// at the third prompt, with nothing delivered yet.
+fn viper_poll_with_a_recorded_sacrifice(
+    match_config: Option<MatchConfig>,
+) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = board(2);
+    let viper = scenario
+        .add_creature_from_oracle(P0, "Rottenmouth Viper", 6, 6, ROTTENMOUTH_VIPER)
+        .id();
+    scenario.with_counter(
+        viper,
+        engine::types::counter::CounterType::Generic("blight".to_string()),
+        2,
+    );
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let card = scenario.add_card_to_hand(P1, "Filler Card");
+    let mut runner = scenario.build();
+    if let Some(config) = match_config {
+        runner.state_mut().set_match_config(config);
+    }
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(viper, engine::game::combat::AttackTarget::Player(P1))])
+        .expect("Viper attacks P1");
+    runner.advance_until_stack_empty();
+    runner
+        .act(GameAction::ChooseUnlessCostBranch {
+            choice: engine::types::actions::UnlessCostBranch::Decline,
+        })
+        .expect("P1 declines the first instance");
+    let index = match &runner.state().waiting_for {
+        WaitingFor::UnlessPaymentChooseCost { costs, .. } => costs
+            .iter()
+            .position(|cost| matches!(cost, AbilityCost::Sacrifice(_)))
+            .expect("the sacrifice branch is offered"),
+        other => panic!("expected P1's second prompt, got {other:?}"),
+    };
+    runner
+        .act(GameAction::ChooseUnlessCostBranch {
+            choice: engine::types::actions::UnlessCostBranch::Pay { index },
+        })
+        .expect("P1 chooses to sacrifice for the second instance");
+    runner
+        .act(GameAction::SelectCards { cards: vec![bears] })
+        .expect("P1 picks the Bears");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::UnlessPaymentChooseCost { player, .. } | WaitingFor::UnlessPayment { player, .. }
+                if player == P1
+        ),
+        "reach guard: P1's third prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    let poll = runner
+        .state()
+        .pending_simultaneous_unless
+        .as_deref()
+        .expect("reach guard: the poll is collecting");
+    assert!(
+        poll.collection()
+            .is_some_and(
+                |collection| collection.answers.iter().any(|answer| matches!(
+                    &answer.answer,
+                    engine::types::game_state::SimultaneousUnlessAnswer::Sacrifice { permanent }
+                        if permanent.object_id == bears
+                ))
+            ),
+        "reach guard: the poll recorded the Bears as a sacrifice"
+    );
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Battlefield,
+        "reach guard: nothing moved yet"
+    );
+    assert_eq!(runner.state().players[1].life, 20, "nothing delivered yet");
+    (runner, bears, card)
+}
+
+/// V13a. CR 104.1 + CR 104.3a: the only opponent concedes while the poll is
+/// collecting; the game ends and nothing of the poll survives.
+#[test]
+fn conceding_under_a_choose_all_then_act_poll_ends_the_game() {
+    let (mut runner, _, _) = viper_poll_at_its_second_prompt(None);
+
+    concede(&mut runner, P1);
+
+    assert!(runner.state().pending_simultaneous_unless.is_none());
+    assert_finished_game_retired_its_resolution(&runner, Some(P0));
+}
+
+/// V13b. CR 104.1: a trusted best-of-three forfeit retires the collecting poll
+/// without delivering any of it.
+#[test]
+fn trusted_match_forfeit_retires_a_choose_all_then_act_poll() {
+    let (mut runner, bears, card) = viper_poll_with_a_recorded_sacrifice(Some(MatchConfig {
+        match_type: MatchType::Bo3,
+        ..Default::default()
+    }));
+    runner.state_mut().match_score = MatchScore {
+        p0_wins: 1,
+        p1_wins: 1,
+        draws: 1,
+    };
+    runner.state_mut().game_number = 4;
+    runner.state_mut().sideboard_submitted = vec![P0, P1];
+    runner.state_mut().next_game_chooser = Some(P1);
+
+    apply_trusted_match_forfeit(runner.state_mut(), P1, MatchForfeitCause::HostKick)
+        .expect("the authenticated two-seat Bo3 forfeit is admitted");
+
+    assert!(runner.state().pending_simultaneous_unless.is_none());
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&card].zone, Zone::Hand);
+    assert_eq!(runner.state().players[1].life, 20);
+    assert_trusted_match_retired(
+        &runner,
+        MatchForfeitResult {
+            winner: P0,
+            forfeiting_player: P1,
+            cause: MatchForfeitCause::HostKick,
+        },
+        MatchScore {
+            p0_wins: 2,
+            p1_wins: 1,
+            draws: 1,
+        },
+        4,
+    );
+}
+
+/// (f3). CR 104.1: a trusted best-of-three forfeit while a delivery is parked on
+/// a step's CR 616.1 choice retires the delivery and its discard batch without
+/// performing the remaining steps.
+#[test]
+fn trusted_match_forfeit_during_a_paused_delivery_retires_it() {
+    let db = shared_card_db().expect("card database");
+    let mut scenario = board(2);
+    let viper = scenario
+        .add_creature_from_oracle(P0, "Rottenmouth Viper", 6, 6, ROTTENMOUTH_VIPER)
+        .id();
+    scenario.with_counter(
+        viper,
+        engine::types::counter::CounterType::Generic("blight".to_string()),
+        1,
+    );
+    scenario.add_real_card(P0, "Leyline of the Void", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let card = scenario.add_card_to_hand(P1, "Filler Card");
+    let mut runner = scenario.build();
+    runner.state_mut().set_match_config(MatchConfig {
+        match_type: MatchType::Bo3,
+        ..Default::default()
+    });
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(viper, engine::game::combat::AttackTarget::Player(P1))])
+        .expect("Viper attacks P1");
+    runner.advance_until_stack_empty();
+
+    // Instance 1: discard the card. Instance 2: sacrifice the Bears.
+    for branch_is_discard in [true, false] {
+        let choice = match &runner.state().waiting_for {
+            WaitingFor::UnlessPaymentChooseCost { costs, .. } => {
+                let index = costs
+                    .iter()
+                    .position(|cost| {
+                        if branch_is_discard {
+                            matches!(cost, AbilityCost::Discard { .. })
+                        } else {
+                            matches!(cost, AbilityCost::Sacrifice(_))
+                        }
+                    })
+                    .expect("the branch is offered");
+                GameAction::ChooseUnlessCostBranch {
+                    choice: engine::types::actions::UnlessCostBranch::Pay { index },
+                }
+            }
+            // The discard branch is exhausted for the second instance.
+            WaitingFor::UnlessPayment { .. } => GameAction::PayUnlessCost { pay: true },
+            other => panic!("expected P1's prompt, got {other:?}"),
+        };
+        runner.act(choice).expect("P1 chooses the branch");
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![if branch_is_discard { card } else { bears }],
+            })
+            .expect("P1 picks");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ReplacementChoice { player, .. } if player == P1),
+        "reach guard: P1's CR 616.1 choice for the discard, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner
+            .state()
+            .pending_simultaneous_unless
+            .as_deref()
+            .is_some_and(|poll| poll.delivery().is_some()),
+        "reach guard: the poll is delivering"
+    );
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
+    runner.state_mut().match_score = MatchScore {
+        p0_wins: 1,
+        p1_wins: 1,
+        draws: 1,
+    };
+    runner.state_mut().game_number = 4;
+    runner.state_mut().sideboard_submitted = vec![P0, P1];
+    runner.state_mut().next_game_chooser = Some(P1);
+
+    apply_trusted_match_forfeit(runner.state_mut(), P1, MatchForfeitCause::HostKick)
+        .expect("the authenticated two-seat Bo3 forfeit is admitted");
+
+    assert!(runner.state().pending_simultaneous_unless.is_none());
+    assert!(runner.state().pending_discard_batch.is_none());
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
+    assert_eq!(runner.state().players[1].life, 20);
+    assert_trusted_match_retired(
+        &runner,
+        MatchForfeitResult {
+            winner: P0,
+            forfeiting_player: P1,
+            cause: MatchForfeitCause::HostKick,
+        },
+        MatchScore {
+            p0_wins: 2,
+            p1_wins: 1,
+            draws: 1,
+        },
+        4,
+    );
 }

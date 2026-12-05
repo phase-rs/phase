@@ -1,4 +1,4 @@
-import type { DeckEntry } from "../services/deckParser";
+import type { CommanderEntry, DeckEntry } from "../services/deckParser";
 
 export interface FeedDeck {
   name: string;
@@ -8,7 +8,7 @@ export interface FeedDeck {
   tags?: string[];
   main: DeckEntry[];
   sideboard: DeckEntry[];
-  commander?: string[] | null;
+  commander?: CommanderEntry[] | null;
   companion?: string;
 }
 
@@ -32,6 +32,8 @@ export interface FeedSource {
   format?: string;
   type: "bundled" | "remote";
   url: string;
+  /** Data provider credited with a link wherever the feed is listed. */
+  attribution?: { name: string; url: string };
 }
 
 export interface FeedSubscription {

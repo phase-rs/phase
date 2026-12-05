@@ -3,13 +3,16 @@ import {
   useEffect,
   useId,
   useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ObjectId } from "../../adapter/types.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
+import { FocusScope } from "../ui/FocusScope.tsx";
 import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
 import { useIsNarrowViewport } from "./DialogHost.tsx";
 
@@ -19,15 +22,46 @@ interface DialogShellProps {
   title: ReactNode;
   subtitle?: ReactNode;
   size?: "sm" | "md" | "lg";
-  scrollable?: boolean;
+  /** The dialog's body: the region that scrolls, between the pinned header
+   * and footer, when the dialog is taller than the screen. */
   children: ReactNode;
+  /** Pinned below the body, so it stays in view however tall the body grows.
+   * The place for the dialog's actions. */
   footer?: ReactNode;
   onClose?: () => void;
   /** When set, hovering anywhere on the dialog card fires inspectObject for
    * the referenced game object. Use this for dialogs that represent a single
    * card subject (cast prompts, face choices, miracle reveal, etc.). */
   previewObjectId?: ObjectId;
+  /**
+   * Contain Tab/Shift+Tab inside this dialog with the shared `FocusScope`
+   * authority, and restore focus to whatever had it when the dialog closes.
+   * Off by default: only the ability chooser opts in, so every other dialog
+   * keeps its existing (uncontained) keyboard behaviour.
+   *
+   * Containment releases while the dialog is peeked away, so Tab is never
+   * trapped on content the player has deliberately hidden — the peek/restore
+   * tabs stay reachable.
+   */
+  trapFocus?: boolean;
+  /** First element the focus trap lands on (the chooser's first row). Read at
+   * activation time, so it also re-focuses the dialog when peek is restored. */
+  initialFocusRef?: RefObject<HTMLElement | null>;
+  /** Where focus goes when the trap closes. Read at close time, so it can name
+   * an opener that is still on screen and fall back when that opener is gone. */
+  returnFocusRef?: RefObject<HTMLElement | null>;
 }
+
+// The overlay's gutter, which the card sits inside at rest; a drag by the
+// header can still carry it into the gutter. Each side also clears that
+// side's safe-area inset: under `viewport-fit=cover`, a landscape phone's
+// notch or camera cutout sits inside the left or right inset, and a wide
+// dialog would otherwise rest under it.
+const OVERLAY_CLASS = [
+  "fixed inset-0 z-50 flex py-2 lg:py-6",
+  "pl-[max(env(safe-area-inset-left),0.5rem)] pr-[max(env(safe-area-inset-right),0.5rem)]",
+  "lg:pl-[max(env(safe-area-inset-left),1rem)] lg:pr-[max(env(safe-area-inset-right),1rem)]",
+].join(" ");
 
 const SIZE_CLASS: Record<NonNullable<DialogShellProps["size"]>, string> = {
   sm: "max-w-sm",
@@ -35,17 +69,53 @@ const SIZE_CLASS: Record<NonNullable<DialogShellProps["size"]>, string> = {
   lg: "max-w-3xl",
 };
 
+// The card is a column that never outgrows the screen: the header and the
+// `footer` slot stay pinned and only the body scrolls, so a tall dialog keeps
+// its title and its footer in view. `100dvh` follows the mobile URL bar where
+// `100vh` does not. The rem terms are the overlay's vertical padding, top plus
+// bottom (`py-2`, `lg:py-6`), and the safe-area insets come off as well, so a
+// card at its cap always fits inside the overlay.
+//
+// The card can scroll too, as a last resort: on a screen so short that the
+// header and footer leave the body less than its one-row floor, the column
+// overflows and the card scrolls it whole, footer included. The card also
+// owns `overscroll-contain`, which stops a scroll that runs past the end of
+// the body whenever the card itself scrolls, and on Chromium 144+ even when
+// it has nothing to scroll. In game, the viewport lock keeps the board still
+// regardless.
+const CARD_CLASS = [
+  "relative z-10 flex w-full flex-col overflow-y-auto overflow-x-hidden overscroll-contain thin-scrollbar",
+  "rounded-[16px] lg:rounded-[24px] border border-white/10 bg-[#0b1020]/96",
+  "shadow-[0_28px_80px_rgba(0,0,0,0.42)] backdrop-blur-md",
+  "max-h-[calc(100dvh_-_1rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))]",
+  "lg:max-h-[calc(100dvh_-_3rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))]",
+].join(" ");
+
+// The scroll region between the pinned header and footer. `min-h-11` keeps it
+// at least one tap target tall, however tall the header and footer grow.
+// `relative` makes the body the containing block for an absolutely positioned
+// child (an `sr-only` label, say), so the child scrolls with the body; with
+// the card as its containing block, it would stretch the card's scroll range
+// and let the pinned header and footer scroll away. `overflow-x-hidden` clips
+// a wide child as the card does (`overflow-y-auto` alone turns x to `auto` and
+// would grow a horizontal scrollbar). The body leaves `overscroll-contain` to
+// the card: Chromium 144+ applies it even to a container with nothing left to
+// scroll, so here it would stop a swipe on the body from reaching the card.
+const BODY_CLASS = "relative min-h-11 flex-1 overflow-y-auto overflow-x-hidden thin-scrollbar";
+
 export function DialogShell({
   eyebrow,
   eyebrowClassName,
   title,
   subtitle,
   size = "sm",
-  scrollable = false,
   children,
   footer,
   onClose,
   previewObjectId,
+  trapFocus = false,
+  initialFocusRef,
+  returnFocusRef,
 }: DialogShellProps) {
   const { t } = useTranslation("game");
   const titleId = useId();
@@ -64,6 +134,11 @@ export function DialogShell({
   const dragControls = useDragControls();
   const constraintsRef = useRef<HTMLDivElement>(null);
   const startHeaderDrag = (event: ReactPointerEvent) => dragControls.start(event);
+  // The wrapper (card + peek tab) is the focus container; the overlay is the
+  // owner, so the backdrop cannot hold focus either.
+  const dialogRef = useRef<HTMLDivElement>(null);
+  // Release containment while peeked; restore focus to the first row on return.
+  const focusTrapped = trapFocus && peek?.peeked !== true;
 
   // Esc-to-close: standard modal contract. Only attach when the dialog is
   // dismissable (consumers like ChoiceOverlay that omit `onClose` have a
@@ -71,36 +146,61 @@ export function DialogShell({
   useEffect(() => {
     if (!onClose) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const cardClass = [
-    "relative z-10 w-full overflow-hidden rounded-[16px] lg:rounded-[24px] border border-white/10 bg-[#0b1020]/96 shadow-[0_28px_80px_rgba(0,0,0,0.42)] backdrop-blur-md",
-    scrollable
-      ? "max-h-[calc(100vh_-_2rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] overflow-y-auto"
-      : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  // While peeked the focus scope is off, so when the chooser goes away with the
+  // Restore tab focused, nothing returns focus and it falls to the page. Every
+  // way a chooser closes (Escape, the X, a choice, undo, the source leaving, a
+  // store reset, a new prompt replacing it) unmounts this shell, so the handoff
+  // lives here once: track whether the Restore tab holds focus, and on unmount
+  // give focus to the return target unless the player has moved it elsewhere.
+  const returnRef = useRef(returnFocusRef);
+  returnRef.current = returnFocusRef;
+  useEffect(() => {
+    if (!trapFocus) return;
+    let onRestore = false;
+    const track = (e: FocusEvent) => {
+      onRestore = e.target instanceof Element && e.target.closest("[data-peek-restore]") != null;
+    };
+    document.addEventListener("focusin", track);
+    return () => {
+      document.removeEventListener("focusin", track);
+      if (!onRestore) return;
+      const active = document.activeElement;
+      const lost = active == null
+        || active === document.body
+        || !active.isConnected
+        || active.closest("[data-peek-restore]") != null;
+      if (lost) returnRef.current?.current?.focus();
+    };
+  }, [trapFocus]);
 
   // Wrapper class controls dialog width AND provides the positioning
   // context for the peek tab, which sits at the wrapper's right edge so
-  // it stays attached to the card (which clips its own overflow).
-  const wrapperClass = ["relative z-10 w-full", SIZE_CLASS[size]].join(" ");
+  // it stays attached to the card (which clips its own overflow). The wrapper
+  // centres itself with auto margins: unlike `items-center`, they fall to zero
+  // when the card is taller than the overlay, so an oversized card starts at
+  // the top instead of spilling off both edges.
+  const wrapperClass = ["relative z-10 m-auto w-full", SIZE_CLASS[size]].join(" ");
 
-  return (
+  const overlay = (
+    onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void,
+  ) => (
     <AnimatePresence>
       <motion.div
         ref={constraintsRef}
-        className="fixed inset-0 z-50 flex items-center justify-center px-2 py-2 lg:px-4 lg:py-6"
+        className={OVERLAY_CLASS}
         data-card-preview-dock="side"
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         transition={{ duration: 0.2 }}
+        onKeyDown={onKeyDown}
       >
         <div
           className="absolute inset-0 bg-black/60"
@@ -109,8 +209,12 @@ export function DialogShell({
         />
 
         <motion.div
+          ref={dialogRef}
           className={wrapperClass}
           role="dialog"
+          // Marks the focus-trapped chooser for the keyboard hook, which must
+          // tell it from any other dialog (Preferences) on the page.
+          data-trapped-dialog={trapFocus ? "" : undefined}
           aria-labelledby={titleId}
           initial={{ scale: 0.95, opacity: 0, y: 10 }}
           animate={{ scale: 1, opacity: 1, y: 0 }}
@@ -123,7 +227,14 @@ export function DialogShell({
           dragElastic={0.05}
           dragConstraints={constraintsRef}
         >
-          <div {...cardHoverProps} className={cardClass}>
+          <div
+            {...cardHoverProps}
+            className={CARD_CLASS}
+            // Slid off-screen, the card's controls are unseen: `inert` removes
+            // them from the tab order and from activation. The PeekTab is a
+            // sibling of the card, so it stays reachable.
+            inert={trapFocus && peek?.peeked === true}
+          >
             <DialogHeader
               eyebrow={resolvedEyebrow}
               eyebrowClassName={eyebrowClassName}
@@ -133,9 +244,9 @@ export function DialogShell({
               onHandlePointerDown={startHeaderDrag}
             />
             {onClose ? <CloseButton onClose={onClose} /> : null}
-            {children}
+            <div className={BODY_CLASS}>{children}</div>
             {footer ? (
-              <div className="border-t border-white/5 px-3 py-3 lg:px-5 lg:py-4">
+              <div className="shrink-0 border-t border-white/5 px-3 py-3 lg:px-5 lg:py-4">
                 {footer}
               </div>
             ) : null}
@@ -149,6 +260,23 @@ export function DialogShell({
         </motion.div>
       </motion.div>
     </AnimatePresence>
+  );
+
+  // Containment is opt-in: every other dialog keeps the exact tree it had
+  // before, with no shared focus manager in its subtree.
+  if (!trapFocus) return overlay();
+
+  return (
+    <FocusScope
+      active={focusTrapped}
+      containerRef={dialogRef}
+      ownerRef={constraintsRef}
+      initialFocusRef={initialFocusRef}
+      returnFocusRef={returnFocusRef}
+      onEscape={() => onClose?.()}
+    >
+      {({ onKeyDown }) => overlay(onKeyDown)}
+    </FocusScope>
   );
 }
 
@@ -185,7 +313,7 @@ export function DialogHeader({
   return (
     <div
       onPointerDown={onHandlePointerDown}
-      className={`relative border-b border-white/10 px-3 py-3 lg:px-5 lg:py-5 ${handleClass}`}
+      className={`relative shrink-0 border-b border-white/10 px-3 py-3 lg:px-5 lg:py-5 ${handleClass}`}
     >
       <div className={eyebrowClass}>{eyebrow}</div>
       <h2 id={titleId} className="mt-1 text-base font-semibold text-white lg:text-xl">
@@ -275,9 +403,9 @@ export function PeekTab({
 export const PeekButton = PeekTab;
 
 /**
- * X close affordance in the dialog's top-right corner. Sits inside the card
- * (so it scrolls with content if the dialog is scrollable) at z-20 to ride
- * above the gradient overlay but below the peek tab. Renders only when the
+ * X close affordance in the dialog's top-right corner. Sits inside the card,
+ * over the pinned header, so it stays in view while the body scrolls; z-20
+ * rides above the gradient overlay but below the peek tab. Renders only when the
  * caller provides `onClose` — non-dismissable dialogs (ChoiceOverlay) don't
  * get one.
  */

@@ -22,6 +22,8 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -247,4 +249,131 @@ fn the_owner_casts_the_exiled_card_free_during_resolution() {
         "the owner controlled the spell"
     );
     assert_eq!(runner.state().players[P0.0 as usize].life, p0_life_before);
+}
+
+#[test]
+fn queller_trigger_can_be_retargeted_to_the_recast_queller() {
+    let db = crate::support::shared_card_db().expect("card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ritual = scenario.add_real_card(P1, "Dark Ritual", Zone::Hand, db);
+    let queller = scenario.add_real_card(P0, "Spell Queller", Zone::Hand, db);
+    let unsummon = scenario.add_real_card(P0, "Unsummon", Zone::Hand, db);
+    let swat = scenario.add_real_card(P0, "Deflecting Swat", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::White,
+            ManaType::White,
+            ManaType::Blue,
+            ManaType::Blue,
+            ManaType::Blue,
+            ManaType::Red,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]
+        .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+        .to_vec(),
+    );
+    scenario.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![])],
+    );
+    let mut runner = scenario.build();
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    runner.cast(ritual).commit();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes with Ritual on the stack");
+    runner.cast(queller).commit();
+    runner.pass_both_players();
+    assert_eq!(runner.state().objects[&queller].zone, Zone::Battlefield);
+    let entered_incarnation = runner.state().objects[&queller].incarnation;
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(ritual)),
+            })
+            .expect("Queller's enters trigger can target Dark Ritual");
+    }
+    let entry = runner
+        .state()
+        .stack
+        .back()
+        .expect("Queller's enters trigger");
+    assert_eq!(entry.source_id, queller);
+    assert_eq!(
+        entry.ability().expect("trigger ability").targets,
+        [TargetRef::Object(ritual)]
+    );
+    let trigger = entry.id;
+
+    runner.cast(unsummon).target_object(queller).commit();
+    runner.pass_both_players();
+    assert_eq!(runner.state().objects[&queller].zone, Zone::Hand);
+    assert!(runner.state().stack.iter().any(|entry| entry.id == trigger));
+
+    runner.cast(queller).commit();
+    assert_eq!(runner.state().objects[&queller].zone, Zone::Stack);
+    assert_ne!(
+        runner.state().objects[&queller].incarnation,
+        entered_incarnation
+    );
+    runner.cast(swat).target_object(trigger).commit();
+    runner.pass_both_players();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("choose new targets for Queller's trigger");
+
+    let WaitingFor::RetargetChoice {
+        player,
+        stack_entry_index,
+        current_targets,
+        slot_pools,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Deflecting Swat's retarget choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(runner.state().stack[*stack_entry_index].id, trigger);
+    assert_eq!(current_targets, &[TargetRef::Object(ritual)]);
+    assert!(
+        slot_pools[0].contains(&TargetRef::Object(queller)),
+        "the recast Spell Queller must be offered as a new target"
+    );
+    runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![Some(TargetRef::Object(queller))],
+        })
+        .expect("retarget to the new Queller spell");
+    let entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.id == trigger)
+        .expect("Queller's first trigger is still on the stack");
+    assert_eq!(
+        entry.ability().expect("trigger ability").targets,
+        [TargetRef::Object(queller)]
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }

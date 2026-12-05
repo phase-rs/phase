@@ -1018,7 +1018,9 @@ fn until_stop_conditions_with_a_tracked_non_pausing_body_draws_after_progress() 
         ability.sub_ability = Some(Box::new(ResolvedAbility::new(
             Effect::GainLife {
                 amount: QuantityExpr::Ref {
-                    qty: QuantityRef::CardsExiledBySource,
+                    qty: QuantityRef::CardsExiledBySource {
+                        card_types: Vec::new(),
+                    },
                 },
                 player: TargetFilter::Controller,
             },
@@ -1252,6 +1254,7 @@ fn parent_target_move_after_an_empty_exile_top_moves_nothing() {
     );
     ability.sub_ability = Some(Box::new(ResolvedAbility::new(
         Effect::ChangeZone {
+            actor: engine::types::ability::LibraryInstructionActor::Controller,
             library_shuffle: Default::default(),
             origin: None,
             destination: Zone::Hand,

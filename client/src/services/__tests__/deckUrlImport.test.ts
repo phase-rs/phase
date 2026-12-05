@@ -3,19 +3,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BuiltInGameFormat } from "../../adapter/types";
 import { fetchDeckFromUrl, isSupportedDeckUrl, IMPORT_ERROR_KEYS } from "../deckUrlImport";
 import { resolveCommander } from "../commanderResolution";
-import { detectAndParseDeck, type ParsedDeck } from "../deckParser";
+import { commanderNames, detectAndParseDeck, type ParsedDeck } from "../deckParser";
 import { useConnectivityStore } from "../../stores/connectivityStore";
 
-// resolveCommander delegates commander eligibility to the WASM engine; every
-// fixture below carries an explicit commander/sideboard so resolveCommander
-// short-circuits before this is ever called, but mock it so the module graph
-// never touches WASM during the test run.
+import { inferCommander } from "../engineRuntime";
+
 vi.mock("../engineRuntime", () => ({
-  isCardCommanderEligible: vi.fn().mockResolvedValue(true),
+  inferCommander: vi.fn(),
 }));
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  vi.mocked(inferCommander).mockReset().mockResolvedValue(null);
   useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
 });
 
@@ -82,6 +81,16 @@ describe("fetchDeckFromUrl", () => {
     const [calledUrl] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(calledUrl).toContain("/import-deck?url=");
     expect(calledUrl).toContain(encodeURIComponent("https://www.moxfield.com/decks/oEWXWHM5"));
+  });
+
+  it("passes the printed Archidekt commander through worker text unchanged", async () => {
+    const text = "Name: YoshiP\n[Commander]\n1 The Wandering Minstrel (FIN) 403 *F*\n[Main]\n1 A Realm Reborn (FIN) 196 *F*\n";
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(text)));
+    const result = await fetchDeckFromUrl("https://archidekt.com/decks/123456");
+    expect(result).toBe(text);
+    expect(detectAndParseDeck(result).commander).toEqual([{
+      name: "The Wandering Minstrel", sourcePrinting: { setCode: "fin", collectorNumber: "403" }, finishIntent: "foil",
+    }]);
   });
 
   it("rejects malformed input by throwing the invalid-URL translation key", async () => {
@@ -195,7 +204,7 @@ function assertShape(deck: ParsedDeck, shape: DeckShape): void {
   if (shape === "commander" || shape === "commanderWithSideboard") {
     expect(deck.commander ?? []).not.toHaveLength(0);
     // The commander must not also linger in the main deck.
-    expect(deck.main.map((e) => e.name)).not.toContain((deck.commander ?? [])[0]);
+    expect(deck.main.map((e) => e.name)).not.toContain(commanderNames(deck.commander)[0]);
   } else {
     expect(deck.commander ?? []).toHaveLength(0);
   }
@@ -270,6 +279,17 @@ describe("fetchDeckFromUrl — format coverage", () => {
       detectAndParseDeck(await fetchDeckFromUrl("https://moxfield.com/decks/sample")),
     );
     assertShape(deck, shape);
+    if (shape === "mainOnly") {
+      const rows = [
+        { name: "Mountain", count: 17 },
+        { name: "Shock", count: 2 },
+        { name: "Goblin Tutor", count: 1 },
+      ];
+      expect(vi.mocked(inferCommander).mock.calls).toEqual([[rows]]);
+      expect(deck.main).toEqual(rows);
+    } else {
+      expect(inferCommander).not.toHaveBeenCalled();
+    }
   });
 
   it("preserves a companion alongside main + sideboard", async () => {

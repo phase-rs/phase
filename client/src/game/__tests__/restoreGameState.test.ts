@@ -64,6 +64,18 @@ describe("restoreGameState", () => {
     });
   });
 
+  it("signals a rewind, including one that keeps the game's checkpoints", async () => {
+    const state = createMockState();
+    useGameStore.setState({ adapter: createMockAdapter(state), gameState: state });
+    const before = useGameStore.getState().rewindCount;
+
+    await act(async () => {
+      await restoreGameState(state, { preserveCheckpoints: true });
+    });
+
+    expect(useGameStore.getState().rewindCount).toBe(before + 1);
+  });
+
   it("replaces active game state, clears stale histories, and persists the restored state", async () => {
     const oldState = createMockState({ turn_number: 3 });
     const importedState = createMockState({ turn_number: 9 });
@@ -87,7 +99,7 @@ describe("restoreGameState", () => {
         // rows authored before presentation metadata existed.
       }],
       nextLogSeq: 1,
-      stateHistory: [oldState],
+      stateHistory: [{ state: oldState, logSeq: 1 }],
       turnCheckpoints: [oldState],
     });
 

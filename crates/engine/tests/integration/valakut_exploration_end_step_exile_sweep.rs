@@ -29,6 +29,7 @@ fn exile_and_link(
         exiled_id: obj,
         source_id: source,
         kind: ExileLinkKind::TrackedBySource,
+        supplier: None,
     });
 }
 
@@ -68,6 +69,7 @@ fn assert_queued_total_damage_continuation(
                     },
                 },
                 player_filter: PlayerFilter::Opponent,
+                damage_source: None,
             }
         ),
         "the queued damage continuation must read the completed sweep total, got {:?}",

@@ -191,3 +191,63 @@ describe("evaluateDeckCompatibility — CR 903.13f(3) draft set codes", () => {
     expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledTimes(2);
   });
 });
+
+/**
+ * CR 100.2b + CR 702.139b: a Cube configures its own minimum deck size, which
+ * Yorion's "twenty cards more than the minimum deck size" reads. The session's
+ * value reaches the engine request and keeps verdicts for different minimums
+ * apart in the cache.
+ */
+describe("evaluateDeckCompatibility — draft session minimum deck size", () => {
+  const LIMITED_DECK: ParsedDeck = {
+    main: [{ name: "Plains", count: 60 }],
+    sideboard: [],
+    companion: "Yorion, Sky Nomad",
+  };
+
+  it("sends the session minimum on the request the adapter receives", async () => {
+    const { evaluateDeckCompatibility } = await loadDeckCompatibility();
+    await evaluateDeckCompatibility(LIMITED_DECK, { selectedFormat: "Limited", minDeckSize: 50 });
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledWith(
+      expect.objectContaining({ min_deck_size: 50, companion: ["Yorion, Sky Nomad"] }),
+    );
+  });
+
+  it("sends no minimum when the caller has none", async () => {
+    const { evaluateDeckCompatibility } = await loadDeckCompatibility();
+    await evaluateDeckCompatibility(LIMITED_DECK, { selectedFormat: "Limited" });
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledWith(
+      expect.objectContaining({ min_deck_size: null }),
+    );
+  });
+
+  it("separates cached verdicts on the session minimum", async () => {
+    const { evaluateDeckCompatibility } = await loadDeckCompatibility();
+    await evaluateDeckCompatibility(LIMITED_DECK, { selectedFormat: "Limited", minDeckSize: 50 });
+    await evaluateDeckCompatibility(LIMITED_DECK, { selectedFormat: "Limited", minDeckSize: 20 });
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledTimes(2);
+    await evaluateDeckCompatibility(LIMITED_DECK, { selectedFormat: "Limited", minDeckSize: 50 });
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledTimes(2);
+  });
+});
+
+it.each(["attraction_deck", "contraption_deck", "sticker_sheets"] as const)(
+  "separates pending and cached registrations by %s",
+  async (section) => {
+    const { evaluateDeckCompatibility } = await loadDeckCompatibility();
+    const first = { ...DECK, [section]: ["first"] };
+    const second = { ...DECK, [section]: ["second"] };
+    const options = { selectedFormat: "Freeform" } as const;
+    const full = evaluateDeckCompatibility(first, options);
+    const shared = evaluateDeckCompatibility(first, { ...options, summaryOnly: true });
+    const different = evaluateDeckCompatibility(second, options);
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledTimes(2);
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenLastCalledWith(expect.objectContaining({ [section]: ["second"] }));
+    await Promise.all([full, shared, different]);
+    await evaluateDeckCompatibility(first, options);
+    await evaluateDeckCompatibility(second, options);
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledTimes(2);
+    await evaluateDeckCompatibility({ ...DECK, [section]: [] }, options);
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledTimes(3);
+  },
+);

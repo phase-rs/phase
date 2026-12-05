@@ -21,6 +21,12 @@ interface DisplayedLifeTotals {
    */
   epoch: number;
   totals: Map<number, number>;
+  /**
+   * Same lifetime as totals: commits invalidate the epoch; clears drop both maps.
+   * A position is only comparable inside its own batch (the snapshot seq the
+   * step was queued with), so each entry keeps both.
+   */
+  eventOrders: Map<number, { batch: number; order: number }>;
 }
 
 /** A step as queued, stamped with the `EngineSnapshot.seq` of the state it
@@ -28,12 +34,15 @@ interface DisplayedLifeTotals {
  *  newer one that superseded it) has committed. */
 export interface QueuedStep extends AnimationStep {
   snapshotSeq: number;
+  /** The Director `play()` run this step belongs to. Absent for a direct enqueue. */
+  runId?: number;
 }
 
 interface AnimationStoreState {
   queue: QueuedStep[];
   activeStep: QueuedStep | null;
   activeGeneration: number;
+  presentationCancellationGeneration: number;
   isPlaying: boolean;
   positionRegistry: Map<number, DOMRect>;
   animationNewState: GameState | null;
@@ -54,17 +63,46 @@ interface AnimationStoreState {
   /** Whether the card VFX layer is mounted and initialised, so it presents
    *  steps as GL effects (the New style); Classic presents them otherwise. */
   cardVfxReady: boolean;
+  /**
+   * The pace the Director last applied (speed preference × stack pressure), or
+   * null when no run has been paced. Presentation reads this through
+   * `usePresentationPace()`; the Director's clock reads it too.
+   */
+  pace: number | null;
+  /**
+   * The highest `snapshotSeq` handed to the presentation, kept after its steps
+   * drain: a card flight may outlive its step and still owe its release to a
+   * commit that is no longer queued here.
+   */
+  presentationSnapshotSeq: number;
+  /**
+   * The highest `snapshotSeq` whose commit this presentation will never see,
+   * recorded when the dispatcher abandons in-flight work but keeps presenting
+   * (a finished game). A veil hold at or below it settles on landing instead of
+   * waiting for a commit that cannot come. Later snapshots carry higher stamps,
+   * so a new session is unaffected.
+   */
+  abandonedSnapshotSeq: number;
 }
 
 interface AnimationStoreActions {
-  enqueueSteps: (steps: AnimationStep[], snapshotSeq: number) => void;
+  enqueueSteps: (steps: readonly AnimationStep[], snapshotSeq: number, runId?: number) => void;
   advanceStep: () => void;
+  cancelPresentation: () => void;
+  /** Set the one applied pace; null restores the speed preference. */
+  setPace: (pace: number | null) => void;
   captureSnapshot: () => PositionSnapshot;
   registerPosition: (objectId: number, rect: DOMRect) => void;
   getPosition: (objectId: number) => DOMRect | undefined;
   setAnimationNewState: (state: GameState | null) => void;
   /** Record an engine-reported life total whose hit has just landed on screen. */
-  recordDisplayedLife: (playerId: number, life: number, engineCommitEpoch: number) => void;
+  recordDisplayedLife: (
+    members: readonly number[],
+    life: number,
+    engineCommitEpoch: number,
+    sourceEventOrder: number,
+    batchSeq: number,
+  ) => void;
   /** Hide these objects' board cards for the rest of the active step. */
   veilObjects: (objectIds: readonly number[]) => void;
   /** Hide this object's card surfaces until its flight releases it. */
@@ -72,7 +110,11 @@ interface AnimationStoreActions {
   /** Release a flight veil. */
   unveilFlight: (objectId: number) => void;
   setCardVfxReady: (ready: boolean) => void;
-  clearQueue: () => void;
+  /** Record that no snapshot handed to the presentation so far will commit. */
+  abandonPendingSnapshotCommits: () => void;
+  /** Drop every step. `keepFlightVeils` leaves the veils to their owners, for a
+   *  clear that leaves effects still drawing: each releases its own on landing. */
+  clearQueue: (options?: { keepFlightVeils?: boolean }) => void;
 }
 
 export type AnimationStore = AnimationStoreState & AnimationStoreActions;
@@ -83,6 +125,7 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
   queue: [],
   activeStep: null,
   activeGeneration: 0,
+  presentationCancellationGeneration: 0,
   isPlaying: false,
   positionRegistry: new Map(),
   animationNewState: null,
@@ -90,15 +133,22 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
   veiledObjectIds: NO_VEILED_OBJECTS,
   flightVeiledObjectIds: NO_VEILED_OBJECTS,
   cardVfxReady: false,
+  pace: null,
+  presentationSnapshotSeq: 0,
+  abandonedSnapshotSeq: 0,
 
-  enqueueSteps: (unstamped, snapshotSeq) => {
+  enqueueSteps: (unstamped, snapshotSeq, runId) => {
     if (unstamped.length === 0) return;
 
-    const steps = unstamped.map((step) => ({ ...step, snapshotSeq }));
-    const { activeStep, queue } = get();
+    const steps = unstamped.map((step) => ({ ...step, snapshotSeq, runId }));
+    const state = get();
+    const { activeStep, queue } = state;
+    // The newest snapshot the presentation has been handed, kept past the step
+    // queue so a flight that outlives its step can still be settled on abandon.
+    const presentationSnapshotSeq = Math.max(state.presentationSnapshotSeq, snapshotSeq);
     if (activeStep) {
       // Already animating — append to queue
-      set({ queue: [...queue, ...steps] });
+      set({ queue: [...queue, ...steps], presentationSnapshotSeq });
     } else {
       // Nothing playing — promote first step immediately
       const [first, ...rest] = steps;
@@ -107,6 +157,7 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
         activeGeneration: state.activeGeneration + 1,
         queue: rest,
         isPlaying: true,
+        presentationSnapshotSeq,
       }));
     }
   },
@@ -128,9 +179,16 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
         isPlaying: false,
         animationNewState: null,
         veiledObjectIds: NO_VEILED_OBJECTS,
+        pace: null,
       }));
     }
   },
+
+  cancelPresentation: () => set((state) => ({
+    presentationCancellationGeneration: state.presentationCancellationGeneration + 1,
+  })),
+
+  setPace: (pace) => set({ pace }),
 
   captureSnapshot: () => {
     const snapshot: PositionSnapshot = new Map();
@@ -156,16 +214,32 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
 
   setAnimationNewState: (state) => set({ animationNewState: state }),
 
-  recordDisplayedLife: (playerId, life, engineCommitEpoch) => {
+  recordDisplayedLife: (members, life, engineCommitEpoch, sourceEventOrder, batchSeq) => {
     set((state) => {
+      if (state.displayedLife && state.displayedLife.epoch > engineCommitEpoch) return state;
       // A commit landed since the last record, so those totals describe an older
       // snapshot and must not be carried forward beside this one.
       const previous = state.displayedLife?.epoch === engineCommitEpoch
-        ? state.displayedLife.totals
+        ? state.displayedLife
         : undefined;
-      const totals = new Map(previous);
-      totals.set(playerId, life);
-      return { displayedLife: { epoch: engineCommitEpoch, totals } };
+      // Regrouped heads and delayed callbacks can land out of engine order.
+      // Reject the whole side's stale reading before publishing any member.
+      // Positions index one batch's event list, so a later batch (a larger queued
+      // snapshot seq) always supersedes an earlier one, whichever epoch each beat
+      // happened to be shown under.
+      const isStale = (member: number) => {
+        const seen = previous?.eventOrders.get(member);
+        if (!seen) return false;
+        return seen.batch > batchSeq || (seen.batch === batchSeq && seen.order > sourceEventOrder);
+      };
+      if (members.some(isStale)) return state;
+      const totals = new Map(previous?.totals);
+      const eventOrders = new Map(previous?.eventOrders);
+      for (const member of members) {
+        totals.set(member, life);
+        eventOrders.set(member, { batch: batchSeq, order: sourceEventOrder });
+      }
+      return { displayedLife: { epoch: engineCommitEpoch, totals, eventOrders } };
     });
   },
 
@@ -187,14 +261,22 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
 
   setCardVfxReady: (ready) => set({ cardVfxReady: ready }),
 
-  clearQueue: () => set((state) => ({
+  abandonPendingSnapshotCommits: () => set((state) => ({
+    abandonedSnapshotSeq: Math.max(state.abandonedSnapshotSeq, state.presentationSnapshotSeq),
+  })),
+
+  clearQueue: (options) => set((state) => ({
     queue: [],
     activeStep: null,
     activeGeneration: state.activeGeneration + 1,
+    presentationCancellationGeneration: state.presentationCancellationGeneration + 1,
     isPlaying: false,
     animationNewState: null,
     displayedLife: null,
     veiledObjectIds: NO_VEILED_OBJECTS,
-    flightVeiledObjectIds: NO_VEILED_OBJECTS,
+    flightVeiledObjectIds: options?.keepFlightVeils
+      ? state.flightVeiledObjectIds
+      : NO_VEILED_OBJECTS,
+    pace: null,
   })),
 }));

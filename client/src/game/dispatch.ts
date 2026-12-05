@@ -1,4 +1,4 @@
-import type { AiActionProposal, EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameLogEntry, GameState, PersistedGameState, RewindOption, WaitingFor } from "../adapter/types";
+import type { AiActionProposal, EngineAdapter, EngineSnapshot, GameAction, GameEvent, GameLogEntry, GameState, PersistedGameState, RewindOption, UndoOutcome, WaitingFor } from "../adapter/types";
 import type {
   InteractionPreview,
   InteractionPreviewRequest,
@@ -8,9 +8,9 @@ import { actionRejectionError, AdapterError, AdapterErrorCode } from "../adapter
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptStateRehydrate, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
+import { director } from "../animation/director";
 import { SPECTATOR_PLAYER_ID } from "../constants/game";
 import { getPlayerId } from "../hooks/usePlayerId";
-import type { AnimationStep } from "../animation/types";
 import { audioManager } from "../audio/AudioManager";
 import { MAX_UNDO_HISTORY, UNDOABLE_ACTIONS } from "../constants/game";
 import { debugLog } from "./debugLog";
@@ -20,6 +20,7 @@ import i18n from "../i18n";
 import { useAnimationStore } from "../stores/animationStore";
 import { useAppNotificationStore } from "../stores/appToastStore";
 import {
+  canUndo,
   captureTrustedCheckpoint,
   isAuthorityRemote,
   nextGameSessionGeneration,
@@ -29,16 +30,10 @@ import {
 } from "../stores/gameStore";
 import { getOpponentDisplayName } from "../stores/multiplayerStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
+import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost, setLostStateHandler } from "../stores/engineRecoveryGate";
 import { useUiStore } from "../stores/uiStore";
-import { pressureMultiplier } from "../utils/stackPressure";
-import { effectiveStackPressure, recordStackResolutions } from "../utils/stackThroughput";
+import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
-
-/**
- * Event types whose SFX is deferred to the card slam onImpact callback
- * in AnimationOverlay, so sound aligns with the visual impact moment.
- */
-const SLAM_DEFERRED_SFX = new Set(["DamageDealt", "GroupedDamageFlurry"]);
 
 /** Localized, upper-cased turn-banner headline. The whole template goes
  *  through i18n so a translated player name never lands inside an English
@@ -48,31 +43,6 @@ export function turnBannerText(turnPlayerId: number, isYourTurn: boolean): strin
     ? i18n.t("turnBanner.yourTurn")
     : i18n.t("turnBanner.opponentTurn", { name: getOpponentDisplayName(turnPlayerId) });
   return text.toLocaleUpperCase(i18n.language);
-}
-
-/** Step-synced SFX not yet played; cancelled when the tab is hidden mid-animation. */
-const scheduledSfxTimers = new Set<ReturnType<typeof setTimeout>>();
-
-/** Schedule SFX for each animation step, offset to sync with visual timing. */
-function scheduleSfxForSteps(steps: AnimationStep[], multiplier: number): void {
-  let offset = 0;
-  for (const step of steps) {
-    // Filter out slam-deferred events — their SFX fires at impact time instead
-    const immediate = step.effects.filter((e) => !e.displayOnly && !SLAM_DEFERRED_SFX.has(e.event.type));
-    if (immediate.length > 0) {
-      if (offset === 0) {
-        audioManager.playSfxForStep(immediate);
-      } else {
-        const delay = offset;
-        const timer = setTimeout(() => {
-          scheduledSfxTimers.delete(timer);
-          audioManager.playSfxForStep(immediate);
-        }, delay);
-        scheduledSfxTimers.add(timer);
-      }
-    }
-    offset += step.duration * multiplier;
-  }
 }
 
 /**
@@ -102,12 +72,9 @@ interface PendingRemoteUpdate {
   logEntries?: GameLogEntry[];
   /** See `processRemoteUpdateInner`: `undefined` and `[]` mean different things. */
   rewindTargets?: RewindOption[];
-  /**
-   * How many remote updates this entry stands for (1 + the number coalesced
-   * into it while it waited). A large count means the client is far behind
-   * the table, so the entry commits without replaying animations.
-   */
-  coalesced: number;
+  /** Owns its sidecar arrays after the first merge; intermediate snapshots are gone. */
+  merged: boolean;
+  hiddenAtArrival: boolean;
   /** Every caller merged into this entry; settled together, in arrival order. */
   waiters: RemoteWaiter[];
   resolve: () => void;
@@ -154,54 +121,27 @@ let isAnimating = false;
 /**
  * Unified queue for local actions and remote state updates.
  *
- * Bounded: adjacent remote updates are coalesced (see `enqueueRemoteUpdate`),
- * so it retains at most one engine snapshot per run of consecutive remote
- * updates. Without that, a backgrounded tab (timers throttled to >= 1 s, far
- * slower when intensively throttled) accumulates every update the server
- * pushes, each holding a full multi-MB snapshot, until the tab is discarded.
+ * Adjacent hidden remote updates share one snapshot. Once the queue holds
+ * MAX_ANIMATED_BACKLOG entries, a visible remote update merges into a remote
+ * tail. Local actions are ordering barriers: a remote update that follows one
+ * always gets its own entry, so the queue can exceed that length. The queue is
+ * therefore NOT strictly bounded: an alternating remote/local pattern keeps
+ * adding entries, each holding its own snapshot.
  */
 const pendingQueue: PendingWork[] = [];
 
 /**
- * Remote updates replay their animations only while the client is caught up.
- * Once more than this many entries wait behind the one being processed (or the
- * entry itself stands for more than this many coalesced updates), animating
- * each would only stretch the lag, so the update commits immediately.
+ * Queue length at which visible remote updates start merging into the tail
+ * entry instead of getting their own. A merged batch carries only its latest
+ * snapshot, so animating earlier updates' events against it can misplace their
+ * objects (e.g. a token the later update already removed); any merged batch
+ * therefore commits without animation steps or per-event notices.
  */
-const MAX_ANIMATED_BACKLOG = 2;
+const MAX_ANIMATED_BACKLOG = 4;
 
 /** True while the tab is in the background, where timers are throttled and nobody watches. */
 function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.hidden;
-}
-
-/**
- * Waits out an animation, but never on a hidden tab: it returns at once if the
- * tab is already hidden and ends early if it becomes hidden mid-wait. Hidden
- * timers are throttled (down to about once a minute), which would otherwise
- * stall every queued update, including a P2P host's AI actions, behind one wait.
- */
-function waitForAnimation(ms: number): Promise<void> {
-  if (isDocumentHidden()) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    const finish = () => {
-      clearTimeout(timer);
-      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
-      resolve();
-    };
-    const onVisibility = () => {
-      if (!isDocumentHidden()) return;
-      // Nobody is watching: drop the presentation still in flight (queued
-      // animation steps and pending step SFX) so it cannot replay stale on
-      // return, then let the update commit straight to its final state.
-      for (const timer of scheduledSfxTimers) clearTimeout(timer);
-      scheduledSfxTimers.clear();
-      useAnimationStore.getState().clearQueue();
-      finish();
-    };
-    const timer = setTimeout(finish, ms);
-    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
-  });
 }
 
 /**
@@ -253,7 +193,42 @@ function isDispatchContextCurrent(
   generation: number,
   session: BoundGameSession | null,
 ): boolean {
-  return isCurrentDispatchGeneration(generation) && isBoundGameSessionCurrent(session);
+  // A recovery changes the generation only when it publishes, so while it
+  // restores a save the board this work would publish, save or present is the
+  // one it is replacing.
+  return isCurrentDispatchGeneration(generation)
+    && isBoundGameSessionCurrent(session)
+    && !isEngineRecovering(useGameStore.getState());
+}
+
+/**
+ * A submission that found the engine's state lost (a choice answered through
+ * the store, an interaction response) gets the same recovery as the pipeline's:
+ * the old response is dropped, nothing is replayed, and a restore that fails
+ * shows the reload prompt.
+ */
+async function recoverLostChoice(reason: string): Promise<void> {
+  const recovered = await attemptStateRehydrate(abandonPendingDispatches);
+  if (!recovered) notifyEngineLost(reason);
+}
+setLostStateHandler(recoverLostChoice);
+
+/**
+ * A takeover that fails (a rejected import) has already ended any recovery
+ * that was running, and its own error is all the player would see. If the
+ * engine is still lost, restore the game from the save or show the reload
+ * prompt, as for any other lost choice.
+ */
+async function recoverIfStillLost(adapter: EngineAdapter, claim: number): Promise<void> {
+  try {
+    await adapter.getSnapshot();
+  } catch (err) {
+    // The claim is the failed takeover's own: a later import or restore that
+    // took the engine over while this probe ran owns the recovery, not this.
+    if (isStateLost(err) && useGameStore.getState().adapter === adapter && claim === currentEngineClaim()) {
+      await recoverLostChoice("restore");
+    }
+  }
 }
 
 function sameBoundGameSession(
@@ -266,22 +241,31 @@ function sameBoundGameSession(
 /**
  * Discard every queued and in-flight dispatch and release the mutex.
  *
- * Two callers, both of which abandon the game the pending work belongs to:
- * `restoreGameState` (the engine state is replaced wholesale) and
- * `clearPromptOverlayState` (a game-session boundary). Bumping
+ * Callers each abandon the game state the pending work belongs to:
+ * `restoreGameState` and `undoLastAction` (the engine state is replaced
+ * wholesale), `clearPromptOverlayState` (a game-session boundary), and engine
+ * recovery, which passes this function as the fence it runs just before it
+ * publishes a board restored from the trusted save. Bumping
  * `dispatchGeneration` makes every downstream `isDispatchContextCurrent` guard
  * decline, so a `processAction` continuation still in flight can neither commit
  * nor release a newer dispatch's mutex. That covers the action and remote
  * dispatch pipelines. `dispatchInteraction` also captures this generation and
  * its bound session, then checks both after each asynchronous boundary.
- * `restoreGameState` still commits without capturing the generation, so it
- * remains unaffected by the bump and can write.
+ * `restoreGameState` and `undoLastAction` still commit without capturing the
+ * generation, so they remain unaffected by the bump and can write.
  * Queued work is *resolved*, not rejected: a caller
  * awaiting an action in an abandoned game has nothing to recover from and
  * must not see a spurious rejection.
  */
-export function abandonPendingDispatches(): void {
+export function abandonPendingDispatches({ keepPresentation = false } = {}): void {
   dispatchGeneration += 1;
+  // After the bump: settling the presentation resumes any in-flight `play()`,
+  // whose continuation must see the new generation and decline to commit. A game
+  // that just ended keeps its presentation, so the lethal hit still plays; its
+  // snapshot will never commit, so record that a veil waiting on it must settle
+  // when its effect lands rather than wait forever.
+  if (keepPresentation) useAnimationStore.getState().abandonPendingSnapshotCommits();
+  else director.abandon();
   inFlightLocalAction = null;
   isAnimating = false;
   while (pendingQueue.length > 0) {
@@ -308,6 +292,12 @@ function releaseDispatchMutex(generation: number): void {
   } else {
     isAnimating = false;
   }
+}
+
+/** Actions that report a physical event (an Un-card touch) rather than answer
+ *  a prompt: every submission is a separate instance. */
+function isRepeatableEvent(action: GameAction): boolean {
+  return action.type === "UnAction" && action.data.action.type === "TouchObject";
 }
 
 /** Structural equality for GameAction — action objects are small plain JSON. */
@@ -338,6 +328,9 @@ function waitingForActorMatches(
   // queued action for e.g. a flashback sacrifice-cost PayCost prompt gets
   // dropped as "stale" purely because the controller's id doesn't match the
   // controlled seat's id (#6431).
+  if (waitingFor.type === "LibraryTopArrangement") {
+    return waitingFor.data.chooser === actor || gameState?.priority_player === actor;
+  }
   if ("player" in fields) {
     return fields.player === actor || gameState?.priority_player === actor;
   }
@@ -354,14 +347,30 @@ function waitingForActorMatches(
 
 function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
   if (!isBoundGameSessionCurrent(next.session)) return false;
+  // A click waiting behind the dispatch that lost the engine was chosen on the
+  // board recovery is replacing, and the fence may not have run yet when the
+  // mutex passes to it: `processAction` declines it while recovery runs.
   if (
     next.action.type === "SetPhaseStops"
     || next.action.type === "SetPriorityPassingMode"
     || next.action.type === "CancelAutoPass"
     || next.action.type === "SetMayTriggerAutoChoice"
     || next.action.type === "SetReplacementAutoChoice"
-    || next.action.type === "UnAction"
   ) {
+    return true;
+  }
+  if (next.action.type === "UnAction") {
+    // CR 400.7: an Un-card touch must target the object's exact live incarnation.
+    // A delayed touch queued across a prompt change (such as during Cloudshift)
+    // must not trigger a returned permanent that is now a new object.
+    if (next.action.data.action.type === "TouchObject") {
+      const target = next.action.data.action.data.target;
+      const { gameState } = useGameStore.getState();
+      const touchable = gameState?.un_actions?.touchable;
+      return touchable?.some(
+        (t) => t.object_id === target.object_id && t.incarnation === target.incarnation,
+      ) ?? false;
+    }
     return true;
   }
   const { gameState, legalActions, waitingFor } = useGameStore.getState();
@@ -487,9 +496,10 @@ async function processAction(
   // authorized submitter — so passing the local human's ID during the AI's
   // turn correctly fails instead of silently applying as the AI.
   // If the engine reports STATE_LOST (thread-local cleared between calls —
-  // PWA update desync, worker restart, etc.), transparently rehydrate from
-  // the store snapshot and retry once. Safe because submitAction fails
-  // before mutating any engine state when the cell is None.
+  // PWA update desync, worker restart, etc.), recover from the trusted save.
+  // That save may sit at a different decision than the lost one, so neither
+  // this submission nor its presentation survives recovery and nothing is
+  // replayed.
   const submit = async () => {
     if (!proposal) return adapter.submitAction(action, actor);
     if (!adapter.submitAiActionProposal) {
@@ -500,6 +510,9 @@ async function processAction(
     if (outcome.status === "rejected") throw actionRejectionError(outcome.rejection);
     return outcome.result;
   };
+  // The claim this submission is SENT under: a lost-state or panic report that
+  // comes back after a takeover belongs to the owner that was replaced.
+  const sentClaim = currentEngineClaim();
   let result;
   try {
     result = await submit();
@@ -527,7 +540,7 @@ async function processAction(
       // Try rehydrate — if the panic was in a side path and engine state
       // survived, downgrade to a non-fatal toast and let the user keep
       // playing. Only the true state-loss path triggers the blocking modal.
-      await routePanic("submitAction-panic", err.panic);
+      await routePanic("submitAction-panic", err.panic, abandonPendingDispatches, sentClaim);
       throw err;
     }
     // Worker wedged on submitAction: surface recovery and rethrow so the
@@ -539,37 +552,13 @@ async function processAction(
     }
     if (!isStateLost(err)) throw err;
     debugLog(`processAction: STATE_LOST on ${action.type}; attempting rehydrate`, "warn");
-    const recovered = await attemptStateRehydrate();
+    const recovered = await attemptStateRehydrate(abandonPendingDispatches, sentClaim);
     if (!isDispatchContextCurrent(generation, session)) return;
     if (!recovered) {
       notifyEngineLost("submitAction");
       throw err;
     }
-    // Recovery reported success but the underlying worker restoreState is
-    // fire-and-forget from the adapter (void return, async worker). If the
-    // restore silently failed — e.g., MULTIPLAYER_MODE refused it, the worker
-    // crashed mid-restore — this retry will throw STATE_LOST again. Catch
-    // that explicitly and surface via Layer 3 rather than letting the error
-    // escape uncaught.
-    try {
-      result = await submit();
-      if (result === null) {
-        proposalOutcome?.("stale");
-        return;
-      }
-      proposalOutcome?.("applied");
-    } catch (retryErr) {
-      if (!isDispatchContextCurrent(generation, session)) return;
-      // Prefer the captured panic message over the bare retry tag — that's
-      // the "diagnostic: submitAction-retry" the user reported, which told
-      // them nothing actionable.
-      if (isEnginePanic(retryErr)) {
-        await routePanic("submitAction-retry-panic", retryErr.panic);
-      } else {
-        notifyEngineLost("submitAction-retry");
-      }
-      throw retryErr;
-    }
+    return;
   }
   if (!isDispatchContextCurrent(generation, session)) return;
   const events: GameEvent[] = result.events;
@@ -591,12 +580,13 @@ async function processAction(
   // saveGame — earlier revisions silently wrote a default empty GameState to
   // IDB on null, corrupting the checkpoint we now rely on for Layer 3 reload.
   let snapshotResult: EngineSnapshot;
+  const readClaim = currentEngineClaim();
   try {
     snapshotResult = await adapter.getSnapshot();
   } catch (err) {
     if (!isDispatchContextCurrent(generation, session)) return;
     if (isEnginePanic(err)) {
-      await routePanic("getSnapshot-panic", err.panic);
+      await routePanic("getSnapshot-panic", err.panic, abandonPendingDispatches, readClaim);
       throw err;
     }
     if (isEngineUnresponsive(err)) {
@@ -605,23 +595,13 @@ async function processAction(
     }
     if (!isStateLost(err)) throw err;
     debugLog("processAction: STATE_LOST on getSnapshot; attempting rehydrate", "warn");
-    const recovered = await attemptStateRehydrate();
+    const recovered = await attemptStateRehydrate(abandonPendingDispatches, readClaim);
     if (!isDispatchContextCurrent(generation, session)) return;
     if (!recovered) {
       notifyEngineLost("getSnapshot");
       throw err;
     }
-    try {
-      snapshotResult = await adapter.getSnapshot();
-    } catch (retryErr) {
-      if (!isDispatchContextCurrent(generation, session)) return;
-      if (isEnginePanic(retryErr)) {
-        notifyEngineLost("getSnapshot-retry-panic", retryErr.panic);
-      } else {
-        notifyEngineLost("getSnapshot-retry");
-      }
-      throw retryErr;
-    }
+    return;
   }
   if (!isDispatchContextCurrent(generation, session)) return;
   const newState = snapshotResult.state;
@@ -651,9 +631,11 @@ async function processAction(
   const turnEvent = events.find((e) => e.type === "TurnStarted");
   if (turnEvent) {
     const turnCheckpoint = await captureTrustedCheckpoint(adapter).catch(() => null);
-    // Re-check after the await: a session boundary mid-capture must not let
-    // a stale checkpoint land in (or persist under) the replacement game.
-    if (turnCheckpoint && isDispatchContextCurrent(generation, session)) {
+    // Re-check after the await: a session boundary or a recovery mid-capture
+    // must not let a stale checkpoint land in (or persist under) the
+    // replacement game, nor flash its banner and animation.
+    if (!isDispatchContextCurrent(generation, session)) return;
+    if (turnCheckpoint) {
       const prev = useGameStore.getState();
       const updated = [...prev.turnCheckpoints, turnCheckpoint].slice(-MAX_UNDO_HISTORY);
       useGameStore.setState({ turnCheckpoints: updated });
@@ -690,34 +672,20 @@ async function processAction(
   const pacingMultipliers = usePreferencesStore.getState().pacingMultipliers;
   const steps = skipPresentation
     ? []
-    : normalizeEvents(events, { pacingMultipliers, announcementState: announcementStateFor(newState) });
+    : normalizeEvents(events, {
+        pacingMultipliers,
+        announcementState: announcementStateFor(newState),
+        // `gameState` was read before the action was submitted and the new
+        // snapshot (`newState`) is still uncommitted: this is the pre-event state.
+        preEventState: gameState,
+      });
 
-  // 7. Play animations (unless instant — multiplier === 0). Fold in stack
-  //    pressure so per-resolution timing collapses under depth OR recent churn —
-  //    without this the single-dispatch path animated every oscillation cycle at
-  //    full speed (it previously read only the user speed preference).
-  const multiplier =
-    usePreferencesStore.getState().animationSpeedMultiplier *
-    pressureMultiplier(effectiveStackPressure(newState.stack.length));
-
-  if (steps.length > 0 && multiplier > 0) {
-    useAnimationStore.getState().setAnimationNewState(newState);
-    useAnimationStore.getState().enqueueSteps(steps, snapshotResult.seq);
-
-    // Schedule SFX synced with each step's visual timing
-    scheduleSfxForSteps(steps, multiplier);
-
-    // Wait for total animation duration
-    const totalDuration = steps.reduce(
-      (sum, step) => sum + step.duration * multiplier,
-      0,
-    );
-    await waitForAnimation(totalDuration);
-  } else if (steps.length > 0) {
-    // Instant speed: fire all SFX immediately
-    for (const step of steps) {
-      audioManager.playSfxForStep(step.effects);
-    }
+  // 7. Play animations through the Director, which owns the one clock. It
+  //    applies speed × stack pressure once (so the snapshot cannot commit
+  //    before the last beat of this action), plays each beat's SFX when that
+  //    beat starts, and handles speed 0 and a hidden tab by queueing nothing.
+  if (steps.length > 0) {
+    await director.play({ steps, snapshotSeq: snapshotResult.seq, state: newState });
   }
 
   // 8. Commit the snapshot captured in step 3b — the pair, together.
@@ -736,14 +704,10 @@ async function processAction(
   // Re-check after the await: a session boundary mid-animation must not let
   // a stale checkpoint resurrect history into the replacement game.
   if (!isDispatchContextCurrent(generation, session)) return;
-  const store = useGameStore.getState();
-  const stateHistory = checkpoint
-    ? [...store.stateHistory, checkpoint].slice(-MAX_UNDO_HISTORY)
-    : undefined;
-  store.commitEngineSnapshot(snapshotResult, {
+  useGameStore.getState().commitEngineSnapshot(snapshotResult, {
     events,
     logEntries: result.log_entries ?? [],
-    stateHistory,
+    undoCheckpoint: checkpoint ?? undefined,
     extraState: { restoredStackAutomation: null },
   });
 
@@ -768,6 +732,16 @@ async function processQueue(generation: number): Promise<void> {
       if (next.kind === "local") {
         if (!queuedLocalActionStillApplies(next)) {
           debugLog(`dropping stale queued action ${next.action.type}: waitingFor changed`);
+          next.resolve();
+          continue;
+        }
+        // An action chosen on the board an undo is taking back, queued before
+        // the press, must not reach the engine either: the undo's request may
+        // already be ahead of it, so it would land on the restored game. This is
+        // the refusal `dispatchAction` makes on entry (see `undoLastAction`),
+        // made again here, since the queue drains while the engine answers.
+        if (useGameStore.getState().pendingUndoId !== null && next.session === null) {
+          debugLog(`queued action refused during an undo: ${next.action.type}`, "info");
           next.resolve();
           continue;
         }
@@ -797,7 +771,7 @@ async function processQueue(generation: number): Promise<void> {
           next.logEntries,
           generation,
           next.rewindTargets,
-          next.coalesced,
+          next.hiddenAtArrival || next.merged,
         );
       }
       next.resolve();
@@ -870,8 +844,25 @@ async function dispatchActionInternal(
   automated = false,
 ): Promise<void> {
   if (!isBoundGameSessionCurrent(session)) return;
-  const { gameMode } = useGameStore.getState();
+  const { gameMode, pendingUndoId } = useGameStore.getState();
+  const engineRecovering = isEngineRecovering(useGameStore.getState());
   if (gameMode === "spectate" || actor === SPECTATOR_PLAYER_ID) {
+    return;
+  }
+  // An action chosen on the board an undo is taking back must not reach the
+  // engine, which may already hold the restored game (see `undoLastAction`).
+  // A standing preference bound to the game session is let through: it is not
+  // chosen on the board, takes no checkpoint, and belongs on the restored game.
+  // `dispatchActionForGameSession` tells its sender whether the engine applied
+  // it, so one that was skipped is sent again at the next commit.
+  if (pendingUndoId !== null && session === null) {
+    debugLog(`dispatch refused during an undo: ${action.type}`, "info");
+    return;
+  }
+  // The same holds while recovery restores a save: the engine already holds
+  // the restored game and a click on the old board would be dropped with it.
+  if (engineRecovering && session === null) {
+    debugLog(`dispatch refused during engine recovery: ${action.type}`, "info");
     return;
   }
 
@@ -882,8 +873,12 @@ async function dispatchActionInternal(
 
   if (isAnimating) {
     // Same action + same actor + same prompt is a duplicate. A changed prompt
-    // is a new decision even when the payload is structurally identical.
+    // is a new decision even when the payload is structurally identical. An
+    // Un-card touch is an event, not a decision: each one is its own instance,
+    // so a repeat while an earlier touch is in flight is never a duplicate.
+    const repeatable = isRepeatableEvent(submittedAction);
     if (
+      !repeatable &&
       inFlightLocalAction &&
       inFlightLocalAction.actor === actor &&
       sameBoundGameSession(inFlightLocalAction.session, session) &&
@@ -892,7 +887,7 @@ async function dispatchActionInternal(
     ) {
       return;
     }
-    for (const pending of pendingQueue) {
+    for (const pending of repeatable ? [] : pendingQueue) {
       if (
         pending.kind === "local" &&
         pending.actor === actor &&
@@ -969,13 +964,22 @@ export async function dispatchInteraction(
   submission: InteractionSubmission,
   actor: number = getPlayerId(),
 ): Promise<{ status: "applied" | "stale" }> {
-  const { adapter, gameState, gameMode, gameSessionGeneration } = useGameStore.getState();
+  const { adapter, gameState, gameMode, gameSessionGeneration, pendingUndoId } = useGameStore.getState();
+  const engineRecovering = isEngineRecovering(useGameStore.getState());
   if (!adapter || !gameState || gameMode === "spectate" || actor === SPECTATOR_PLAYER_ID) {
+    return { status: "stale" };
+  }
+  // A response to a prompt on the board an undo is taking back (see `undoLastAction`).
+  if (pendingUndoId !== null || engineRecovering) {
+    debugLog("interaction refused during an undo or engine recovery", "info");
     return { status: "stale" };
   }
 
   const generation = dispatchGeneration;
   const session: BoundGameSession = { adapter, generation: gameSessionGeneration };
+  // The claim the request is sent under: a lost-state report that outlives a
+  // takeover starts no recovery.
+  const sentClaim = currentEngineClaim();
 
   try {
     if (!adapter.submitInteraction) {
@@ -999,6 +1003,8 @@ export async function dispatchInteraction(
     return { status: committed ? "applied" : "stale" };
   } catch (err) {
     if (!isDispatchContextCurrent(generation, session)) return { status: "stale" };
+    // A lost engine is recovered from the save; this response is dropped.
+    if (await recoverIfStateLost(err, "interaction", sentClaim)) return { status: "stale" };
 
     reportActionError(err);
     throw err;
@@ -1027,14 +1033,21 @@ export async function previewInteractionResponse(
 
 /** Dispatch a standing preference only while its captured game lifecycle is
  * still current. A late response from a disposed or resumed session is dropped
- * before snapshot fetch/commit, so it cannot overwrite the replacement game. */
-export function dispatchActionForGameSession(
+ * before snapshot fetch/commit, so it cannot overwrite the replacement game.
+ * Resolves true only when the engine applied it: a send that was skipped (the
+ * session ended, an undo or a recovery was running) resolves false and must
+ * not be remembered as sent. */
+export async function dispatchActionForGameSession(
   action: GameSessionPreferenceAction,
   adapter: EngineAdapter,
   generation: number,
   actor: number = getPlayerId(),
-): Promise<void> {
-  return dispatchActionInternal(action, actor, { adapter, generation });
+): Promise<boolean> {
+  let applied = false;
+  await dispatchActionInternal(action, actor, { adapter, generation }, undefined, (outcome) => {
+    if (outcome === "applied") applied = true;
+  });
+  return applied;
 }
 
 /**
@@ -1046,27 +1059,20 @@ async function processRemoteUpdateInner(
   logEntries: GameLogEntry[] = [],
   generation: number,
   rewindTargets?: RewindOption[],
-  coalesced = 1,
+  skipPresentation = false,
 ): Promise<void> {
   if (!isCurrentDispatchGeneration(generation)) return;
   const state = snapshot.state;
-  // Hidden tab or a deep backlog: skip the animation wait entirely (the same
-  // effect as a zero speed multiplier), and stay silent — an SFX burst for a
-  // board nobody is looking at, or for updates already stale, is noise.
-  const skipAnimation =
-    isDocumentHidden()
-    || pendingQueue.length > MAX_ANIMATED_BACKLOG
-    // A merged batch carries only its latest snapshot, so animating earlier
-    // updates' events against it can misplace their objects (e.g. a token the
-    // later update already removed). Any merge commits without animation.
-    || coalesced > 1;
+  const stale = snapshot.seq < useGameStore.getState().lastCommittedSeq;
+  // Hidden and merged batches have no intermediate snapshots to present.
+  const skipAnimation = isDocumentHidden() || skipPresentation || stale;
 
   // 1. Capture positions before updating state (for lookups during animation)
   currentSnapshot = useAnimationStore.getState().captureSnapshot();
 
   // 2. Flash turn banner (the latest turn start: a coalesced batch can span several)
   const turnEvent = [...events].reverse().find((e) => e.type === "TurnStarted");
-  if (turnEvent && "data" in turnEvent) {
+  if (!stale && turnEvent && "data" in turnEvent) {
     const turnPlayerId = (turnEvent.data as { player_id: number }).player_id;
     const isYourTurn = turnPlayerId === getPlayerId();
     const bannerText = turnBannerText(turnPlayerId, isYourTurn);
@@ -1075,8 +1081,7 @@ async function processRemoteUpdateInner(
     useUiStore.getState().flashTurnBanner(bannerText, turnNumber, isYourTurn);
   }
 
-  // A skipped (hidden or catch-up) batch queues no per-event notices: they would
-  // replay one by one long after the board caught up. The log still has them.
+  // A catch-up or stale batch queues no per-event notices; history is retained.
   if (!skipAnimation) {
     flashInGameRolls(events);
     flashCompletedScry(events);
@@ -1085,34 +1090,30 @@ async function processRemoteUpdateInner(
 
   // 3. Normalize events into animation steps
   const pacingMultipliers = usePreferencesStore.getState().pacingMultipliers;
+  // The store has not committed this update yet (step 5): its gameState is the
+  // state before `events`, while `state` is the post-update snapshot.
+  const preEventState = useGameStore.getState().gameState;
   const steps = skipAnimation
     ? []
-    : normalizeEvents(events, { pacingMultipliers, announcementState: announcementStateFor(state) });
+    : normalizeEvents(events, {
+        pacingMultipliers,
+        announcementState: announcementStateFor(state),
+        preEventState,
+      });
 
-  // 4. Play animations (unless instant — multiplier === 0)
-  const multiplier = usePreferencesStore.getState().animationSpeedMultiplier;
-
-  if (steps.length > 0 && multiplier > 0) {
-    useAnimationStore.getState().setAnimationNewState(state);
-    useAnimationStore.getState().enqueueSteps(steps, snapshot.seq);
-    scheduleSfxForSteps(steps, multiplier);
-
-    const totalDuration = steps.reduce(
-      (sum, step) => sum + step.duration * multiplier,
-      0,
-    );
-    await waitForAnimation(totalDuration);
-  } else if (steps.length > 0) {
-    for (const step of steps) {
-      audioManager.playSfxForStep(step.effects);
-    }
+  // 4. Play animations through the Director (the one clock, paced by speed ×
+  //    stack pressure on this remote path too).
+  if (steps.length > 0) {
+    await director.play({ steps, snapshotSeq: snapshot.seq, state });
   }
 
   // 5. Commit the pair after animations complete — revision-gated, so a remote
   //    update that was superseded while its animation played is dropped rather
   //    than clobbering the newer state.
-  if (!isCurrentDispatchGeneration(generation)) return;
-  useGameStore.getState().commitEngineSnapshot(snapshot, {
+  // A recovery restoring a save owns the board: this update was queued or
+  // animated for the one it is replacing.
+  if (!isCurrentDispatchGeneration(generation) || isEngineRecovering(useGameStore.getState())) return;
+  const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
     events,
     logEntries,
     extraState: { restoredStackAutomation: null },
@@ -1122,9 +1123,10 @@ async function processRemoteUpdateInner(
   // `undefined` means "this transport does not publish rollback targets" (p2p,
   // draft) and leaves the store alone; `[]` means "the server published none"
   // and clears it. The two are deliberately not collapsed.
-  if (rewindTargets) {
+  if (committed && rewindTargets) {
     useGameStore.getState().setRewindTargets(rewindTargets);
   }
+  if (!committed) return;
 
   // 6. Play victory/defeat stinger on GameOver
   const gameOverEvent = events.find((e) => e.type === "GameOver");
@@ -1165,7 +1167,7 @@ export async function processRemoteUpdate(
 
 /**
  * Queue a remote update behind the work in flight, coalescing it into the
- * queue's last entry when that entry is also a remote update.
+ * queue's last remote entry when both arrivals were hidden or the backlog is full.
  *
  * Remote updates are full engine snapshots, so only the newest one matters for
  * state; the older ones contribute history. The merged entry therefore keeps
@@ -1186,7 +1188,9 @@ function enqueueRemoteUpdate(
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const last = pendingQueue[pendingQueue.length - 1];
-    if (last?.kind !== "remote") {
+    const hiddenAtArrival = isDocumentHidden();
+    if (last?.kind !== "remote"
+      || (!(hiddenAtArrival && last.hiddenAtArrival) && pendingQueue.length < MAX_ANIMATED_BACKLOG)) {
       const waiters: RemoteWaiter[] = [{ resolve, reject }];
       pendingQueue.push({
         kind: "remote",
@@ -1194,7 +1198,8 @@ function enqueueRemoteUpdate(
         events,
         logEntries,
         rewindTargets,
-        coalesced: 1,
+        merged: false,
+        hiddenAtArrival,
         waiters,
         ...sharedRemoteSettlement(waiters),
       });
@@ -1206,7 +1211,7 @@ function enqueueRemoteUpdate(
     // From its first merge the entry owns its sidecar arrays (the first
     // caller's arrays are not mutated); later merges append in place rather
     // than recopying the accumulated history on every update.
-    if (last.coalesced === 1) {
+    if (!last.merged) {
       last.events = [...last.events];
       if (last.logEntries) last.logEntries = [...last.logEntries];
     }
@@ -1220,7 +1225,7 @@ function enqueueRemoteUpdate(
     last.rewindTargets = incomingIsNewest
       ? (rewindTargets ?? last.rewindTargets)
       : (last.rewindTargets ?? rewindTargets);
-    last.coalesced += 1;
+    last.merged = true;
     last.waiters.push({ resolve, reject });
   });
 }
@@ -1231,17 +1236,30 @@ function enqueueRemoteUpdate(
  */
 export async function restoreGameState(
   state: PersistedGameState,
-  options: { preserveCheckpoints?: boolean } = {},
+  options: { preserveCheckpoints?: boolean; source?: "external" } = {},
 ): Promise<string | null> {
   const { adapter, gameId } = useGameStore.getState();
   if (!adapter) return "No adapter available";
 
   abandonPendingDispatches();
+  // The engine changes hands: a recovery still reading its save must not
+  // restore the old game over this one.
+  const restoreClaim = claimEngine();
+  // The claim also ends the marker of any recovery it replaced
+  // (`isEngineRecovering` compares claims), so clicks on the restored board do
+  // not wait for that recovery's save read.
   try {
-    await adapter.restoreState(state);
+    if (options.source === "external") await adapter.restoreState(state, options.source);
+    else await adapter.restoreState(state);
   } catch (err) {
+    await recoverIfStillLost(adapter, restoreClaim);
+    if (options.source === "external" && typeof err === "string") return err;
     return err instanceof Error ? err.message : "Failed to restore state";
   }
+  // Once the engine holds the restored game: the gameplay preferences sync
+  // sends its standing preferences again on a rewind, and they must land on
+  // the restored game, not on the one it replaces.
+  useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
 
   // Post-restore fetch — newest-by-construction, so it always passes the gate.
   const snapshot = await adapter.getSnapshot();
@@ -1271,6 +1289,189 @@ export async function restoreGameState(
   }
 
   return null;
+}
+
+/** Numbers each undo begun, across games, so an undo clears only its own `pendingUndoId`. */
+let latestUndoId = 0;
+
+/**
+ * Undo back to the newest checkpoint on the undo ring: the local player's last
+ * undoable action, and anything still in flight after it. The one entry point
+ * for the Undo button and the Z shortcut, and the one owner of an undo.
+ *
+ * The engine admits the undo, not this store: `undoToCheckpoint` refuses when
+ * the game it would replace has ended (CR 104.1), in the same operation as the
+ * restore. The store may still be presenting the board before the action that
+ * ended the game, whose animation is playing, so its `waitingFor` cannot decide
+ * this. A refused undo changes nothing: the action that ended the game commits
+ * as usual, with its log lines and checkpoint, and the result and the replay
+ * recording stand.
+ *
+ * Once the engine has restored, the undo abandons the dispatch pipeline's
+ * queued and in-flight work, as `restoreGameState` does. A play still animating
+ * would otherwise commit after the rewind: its log lines into the rewound log,
+ * which the next LLM prompt is built from, and its checkpoint onto the ring,
+ * where the next undo would redo it. Pressed while one of the player's own
+ * undoable actions animates, the undo takes that action back too: the restored
+ * checkpoint precedes it. Work that commits while the engine is answering needs
+ * no fence, and neither does a store `dispatch` begun before the press: both
+ * engine transports answer in call order, and the undo's commit takes their
+ * log lines and checkpoints back.
+ *
+ * While `pendingUndoId` is set, no choice made on the board reaches the
+ * engine: the store still shows the board being undone, so an action chosen
+ * on it could land on the restored game, and a failed read after the restore
+ * would then re-sync a board holding that action while dropping its log line
+ * and checkpoint. The pipeline, the store's `dispatch` and
+ * `dispatchInteraction` refuse every such submit, and the AI controller drops
+ * its decision and starts none. A standing preference sent through
+ * `dispatchActionForGameSession` still goes through, onto the restored game.
+ *
+ * Nothing is abandoned when there is nothing to undo, or during an undo, so
+ * such a press leaves the work in flight alone. Nothing is rethrown: the Undo
+ * controls fire and forget.
+ */
+export async function undoLastAction(): Promise<void> {
+  const store = useGameStore.getState();
+  if (!canUndo(store)) return;
+  const { adapter, stateHistory } = store;
+  const session: BoundGameSession = { adapter, generation: store.gameSessionGeneration };
+  const previous = stateHistory[stateHistory.length - 1];
+
+  // The restore rewinds the engine, not this store's log: drop every entry
+  // from the undone action on, a line logged during the restore included, so
+  // the log is read as it stands at the commit. `nextLogSeq` keeps counting, so
+  // a seq still names one entry only, for anything that remembers one (the log
+  // panel keys its rows by seq). The ring keeps step with the log: it is the
+  // ring this undo found, less the checkpoint it restores, so a checkpoint
+  // pushed during the restore goes too.
+  const commitRestoredBoard = (snapshot: EngineSnapshot) => {
+    const { commitEngineSnapshot, logHistory } = useGameStore.getState();
+    commitEngineSnapshot(snapshot, {
+      extraState: {
+        events: [],
+        logHistory: logHistory.filter((entry) => entry.seq < previous.logSeq),
+        stateHistory: stateHistory.slice(0, -1),
+        restoredStackAutomation: null,
+      },
+    });
+  };
+
+  // Before the first await: from the restore on, the engine may hold the
+  // restored state while the store still shows the one being undone.
+  latestUndoId += 1;
+  const undoId = latestUndoId;
+  useGameStore.setState({ pendingUndoId: undoId });
+  try {
+    let outcome: UndoOutcome;
+    try {
+      outcome = await adapter.undoToCheckpoint(previous.state);
+    } catch (err) {
+      // The engine presumably holds what it held. The board is read from it
+      // again below, so the work in flight is abandoned rather than left to
+      // commit over that read. The dispatch queue and the rewind count are
+      // global: an undo whose game was torn down or replaced meanwhile leaves
+      // them to the game that holds them now.
+      if (isBoundGameSessionCurrent(session)) {
+        abandonPendingDispatches();
+        useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
+      }
+      await recoverFromFailedUndo(err, session, (snapshot) => {
+        useGameStore.getState().commitEngineSnapshot(snapshot);
+      });
+      return;
+    }
+    // The game has ended, and the engine kept it: leave the work in flight to
+    // commit it.
+    if (outcome.status === "gameEnded") return;
+    // As above: a restore answered after its game was torn down or replaced
+    // must not cancel the work of the game that replaced it.
+    if (!isBoundGameSessionCurrent(session)) return;
+    abandonPendingDispatches();
+    useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
+    // Commit the snapshot's OWN state, not `previous`: post-restore the engine
+    // is the source of truth, and taking both halves from one snapshot is what
+    // keeps the pair coherent. Newest-by-construction, so it passes the gate.
+    let snapshot: EngineSnapshot;
+    try {
+      snapshot = await adapter.getSnapshot();
+    } catch (err) {
+      // The engine holds the restored game, so the rewound history goes with
+      // its board, once that board can be read.
+      await recoverFromFailedUndo(err, session, commitRestoredBoard);
+      return;
+    }
+    // A game torn down or replaced while the undo ran is not the one it
+    // restored, and must not take its snapshot.
+    if (!isBoundGameSessionCurrent(session)) return;
+    commitRestoredBoard(snapshot);
+  } finally {
+    // Cleared once the undo is over, its board committed or its failure
+    // handled, and only by this undo: a newer game's undo may hold the field.
+    if (useGameStore.getState().pendingUndoId === undoId) {
+      useGameStore.setState({ pendingUndoId: null });
+    }
+  }
+}
+
+/**
+ * Handle an undo that failed with the store still showing the undone board.
+ * `commitBoard` commits the engine's board, with whatever history belongs to
+ * it.
+ *
+ * A panic or a lost engine goes to the recovery path, which leaves the store
+ * as it is: its board and its history still agree, and a reload resumes the
+ * saved game. Any other failure is reported, and the engine's board is read
+ * again and committed, so the board and every seat's next decision agree with
+ * the engine. Abandoned work's log lines and checkpoint are lost, as under
+ * `restoreGameState`.
+ */
+async function recoverFromFailedUndo(
+  err: unknown,
+  session: BoundGameSession,
+  commitBoard: (snapshot: EngineSnapshot) => void,
+): Promise<void> {
+  // An undo whose game was torn down or replaced meanwhile has no board to
+  // repair, and its failure (a disposed worker) is no news to the player. The
+  // console, not the game log, which by now belongs to another game.
+  if (!isBoundGameSessionCurrent(session)) {
+    console.info(`[undo] failed after its game ended: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  if (await recoverFromEngineFailure(err, "undo")) return;
+  reportActionError(err);
+  try {
+    const snapshot = await session.adapter.getSnapshot();
+    if (!isBoundGameSessionCurrent(session)) return;
+    commitBoard(snapshot);
+  } catch (resyncErr) {
+    // The engine cannot be read, so the board cannot be shown as it is.
+    if (isBoundGameSessionCurrent(session) && !(await recoverFromEngineFailure(resyncErr, "undo-resync"))) {
+      notifyEngineLost("undo-resync");
+    }
+  }
+}
+
+/**
+ * Hand an engine failure during an undo to the recovery path. An unresponsive
+ * or lost engine goes straight to `notifyEngineLost`, and so does a panic:
+ * `routePanic` refuses to probe or restore while `pendingUndoId` is set, because
+ * the undo owns the engine until it commits and a restore would race it. The
+ * player sees the engine-lost prompt, and a reload resumes from the save.
+ * Unlike `processAction`, no rehydrate is tried for a lost engine, because the
+ * store's board is the state being undone. Returns false for any other
+ * failure, which the caller reports itself.
+ */
+async function recoverFromEngineFailure(err: unknown, reason: string): Promise<boolean> {
+  if (isEnginePanic(err)) {
+    await routePanic(`${reason}-panic`, err.panic, abandonPendingDispatches);
+    return true;
+  }
+  if (isEngineUnresponsive(err) || isStateLost(err)) {
+    notifyEngineLost(reason);
+    return true;
+  }
+  return false;
 }
 
 /**

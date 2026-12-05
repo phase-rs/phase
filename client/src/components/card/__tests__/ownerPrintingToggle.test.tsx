@@ -273,7 +273,7 @@ describe("owner printing carrier surfaces (group 1)", () => {
     await act(async () => env.admit());
     await expectImage(surface.container, URL_A);
     const settings = render(<PreferencesModal onClose={vi.fn()} initialTab="visual" />);
-    const checkbox = screen.getByRole("checkbox", { name: "Show cards as their owners chose" });
+    const checkbox = screen.getByRole("checkbox", { name: "Show chosen and varied card art" });
     fireEvent.click(checkbox);
     await expectImage(surface.container, URL_V);
     fireEvent.click(checkbox);
@@ -525,7 +525,7 @@ describe("owner printing carrier surfaces (group 1)", () => {
         cardSize={{ width: 120, height: 168 }} />);
       await expectImage(surface.container, URL_A);
       const settings = render(<PreferencesModal onClose={vi.fn()} initialTab="visual" />);
-      const checkbox = screen.getByRole("checkbox", { name: "Show cards as their owners chose" });
+      const checkbox = screen.getByRole("checkbox", { name: "Show chosen and varied card art" });
       fireEvent.click(checkbox);
       await expectImage(surface.container, URL_V);
       fireEvent.click(checkbox);
@@ -784,9 +784,10 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     const env = await setup();
     const object = card();
     env.seed([object]);
-    env.store.setState({ gameId: "owner-art" });
-    env.ui.setState({ pendingAbilityChoice: { objectId: object.id,
-      actions: [{ type: "ActivateAbility", data: { source_id: object.id, ability_index: 0 } }] } });
+    const actions = [{ type: "ActivateAbility", data: { source_id: object.id, ability_index: 0 } }] as never;
+    // The chooser stays open only while the engine publishes actions for its object.
+    env.store.setState({ gameId: "owner-art", legalActionsByObject: { [object.id]: actions } });
+    env.ui.setState({ pendingAbilityChoice: { objectId: object.id, actions } });
     const { GamePage } = await import("../../../pages/GamePage.tsx");
     render(<MemoryRouter initialEntries={["/game/owner-art?mode=join"]}>
       <Routes><Route path="/game/:id" element={<GamePage />} /></Routes>
@@ -952,6 +953,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     const surface = render(kind === "cast" ? <CastArcAnimation snapshot={snapshot} from={{ x: 10, y: 10 }}
       to={{ x: 100, y: 100 }} mode="cast" onComplete={vi.fn()} />
       : <MillRevealAnimation cards={[{ objectId: object.id, snapshot, colors: [] }]}
+        timing={{ index: 0, size: 1, stepMs: 0 }}
         from={{ x: 10, y: 10 }} to={{ x: 100, y: 100 }} onComplete={vi.fn()} />);
     await toggleCycle(env, surface.container);
   });
@@ -1093,7 +1095,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/card/CardPreview.tsx": 2, "components/hand/MobileHandDrawer.tsx": 1,
       "components/hand/OpponentHand.tsx": 1, "components/modal/CardTextboxPreview.tsx": 1,
       "components/stack/StackEntry.tsx": 1, "components/zone/CommandDock.tsx": 1,
-      "components/zone/CommandZone.tsx": 1, "components/zone/CommanderCardZone.tsx": 2,
+      "components/zone/CommandZone.tsx": 1, "components/zone/CommanderCardZone.tsx": 3,
       "components/zone/GraveyardPile.tsx": 1, "components/zone/LibraryPile.tsx": 1,
       "components/animation/ResolvedAnimationImage.tsx": 1, "components/animation/RevealOverlay.tsx": 1,
       "components/hand/CompanionFanCard.tsx": 1,
@@ -1102,10 +1104,16 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/card/CardReportDialog.tsx": 1,
       "components/controls/CardCoverageDashboard.tsx": 1, "components/deck-builder/CardGrid.tsx": 1,
       "components/deck-builder/DeckStack.tsx": 1, "components/deck-builder/PrintingPickerModal.tsx": 1,
-      "components/draft/DraftCardFace.tsx": 1, "components/draft/LimitedDeckBuilder.tsx": 1,
-      "components/draft/SealedPackOpening.tsx": 1, "components/menu/MyDecks.tsx": 1,
+      "components/draft/LimitedDeckBuilder.tsx": 1, "components/menu/MyDecks.tsx": 1,
       "components/menu/home/HomeDashboard.tsx": 1, "pages/GameSetupPage.tsx": 1,
       "hooks/usePlayerAvatarImage.ts": 1,
+    };
+    const draftHooks = { "components/draft/DraftCardFace.tsx": 1 };
+    const expectedDraftCarriers = {
+      "components/draft/PackDisplay.tsx": 1,
+      "components/draft/SealedPackOpening.tsx": 1,
+      "components/draft/WinstonPileTable.tsx": 1,
+      "components/draft/workspace/WorkspaceCard.tsx": 1,
     };
     const expectedImages: Record<string, number> = {
       "components/board/PermanentCard.tsx": 2, "components/board/AttachmentFan.tsx": 1,
@@ -1113,24 +1121,26 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/hand/PlayerHand.tsx": 2, "components/hand/MobileHeldHandCard.tsx": 1,
       "components/hud/BattlefieldPeekPopover.tsx": 1, "components/hud/IncomingAttackersPopover.tsx": 1,
       "components/hud/DialogAttachmentCard.tsx": 1, "components/zone/ZoneViewer.tsx": 1,
-      "components/modal/CardChoiceModal.tsx": 22, "components/modal/cardChoice/libraryModals.tsx": 6,
+      "components/modal/CardChoiceModal.tsx": 22, "components/modal/cardChoice/libraryModals.tsx": 7,
       "components/modal/cardChoice/SelectableCardGrid.tsx": 1, "components/modal/RetargetChoiceModal.tsx": 1,
       "components/modal/SeparatePilesModal.tsx": 2, "components/chrome/DebugLibraryViewer.tsx": 1,
-      "pages/GamePage.tsx": 2,
+      "components/modal/ReplacementDecisionOrderModal.tsx": 1, "pages/GamePage.tsx": 2,
     };
     const expectedHelpers: Record<string, number> = {
       "components/animation/ResolvedAnimationImage.tsx": 1, "components/stack/StackEntry.tsx": 1,
-      "components/zone/CommandDock.tsx": 1, "components/zone/CommanderCardZone.tsx": 2,
+      "components/zone/CommandDock.tsx": 1, "components/zone/CommanderCardZone.tsx": 3,
       "components/zone/GraveyardPile.tsx": 1, "components/zone/LibraryPile.tsx": 1,
       "components/zone/ZoneViewer.tsx": 1, "components/modal/CardChoiceModal.tsx": 20,
-      "components/modal/cardChoice/libraryModals.tsx": 6,
+      "components/modal/cardChoice/libraryModals.tsx": 7,
       "components/modal/cardChoice/SelectableCardGrid.tsx": 1, "components/modal/RetargetChoiceModal.tsx": 1,
+      "components/modal/ReplacementDecisionOrderModal.tsx": 1,
     };
     const hooks: Record<string, number> = {};
     const images: Record<string, number> = {};
     const helpers: Record<string, number> = {};
     const exclusions: Record<string, number> = {};
     const intermediates: Record<string, number> = {};
+    const draftCarriers: Record<string, number> = {};
     const failures: string[] = [];
     function enclosing(node: ts.Node): string {
       for (let current: ts.Node | undefined = node.parent; current; current = current.parent) {
@@ -1153,12 +1163,15 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
         // somewhere in the file (imports keep the imported name, and the special-cased
         // files contain them too), so a file without them cannot change the census.
         // Skipping its parse keeps discovery whole-tree inside the test's time budget.
-        if (!/useCardImage|CardImage|objectImageProps|HandCard|ZoneFanCard|DrawerCard|CardTextboxPreview/.test(text)) continue;
+        if (!/useCardImage|useDraftCardFace|CardImage|objectImageProps|HandCard|ZoneFanCard|DrawerCard|CardTextboxPreview/.test(text)) continue;
         const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
-        const bindings: Record<string, Set<string>> = { useCardImage: new Set(), CardImage: new Set(), objectImageProps: new Set() };
+        const bindings: Record<string, Set<string>> = {
+          useCardImage: new Set(), useDraftCardFace: new Set(), CardImage: new Set(), objectImageProps: new Set(),
+        };
         const namespaces: Record<string, string> = {};
         const expectedModule: Record<string, string> = {
-          useCardImage: "hooks/useCardImage", CardImage: "components/card/CardImage", objectImageProps: "services/cardImageLookup",
+          useCardImage: "hooks/useCardImage", useDraftCardFace: "components/draft/DraftCardFace",
+          CardImage: "components/card/CardImage", objectImageProps: "services/cardImageLookup",
         };
         for (const statement of source.statements) {
           if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
@@ -1193,7 +1206,13 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
                 failures.push(`unforwarded useCardImage at ${location}`);
               if (properties?.some((property) => property.name?.getText(source) === "showOwnerPrintings"))
                 failures.push(`explicit toggle override at ${location}; the public facade owns selection`);
-            } else if (!excludedHooks[file]) failures.push(`unclassified useCardImage at ${location}`);
+            } else if (!excludedHooks[file] && !Object.hasOwn(draftHooks, file)) failures.push(`unclassified useCardImage at ${location}`);
+          }
+          if (ts.isCallExpression(node) && matches(node.expression, "useDraftCardFace")) {
+            draftCarriers[file] = (draftCarriers[file] ?? 0) + 1;
+            const printing = node.arguments[2];
+            if (!printing || !ts.isPropertyAccessExpression(printing) || printing.name.text !== "printing")
+              failures.push(`unforwarded intermediate useDraftCardFace at ${location}`);
           }
           if (ts.isCallExpression(node) && matches(node.expression, "objectImageProps")) helpers[file] = (helpers[file] ?? 0) + 1;
           if (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) {
@@ -1236,15 +1255,16 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     }
     scan(src);
     expect(failures, failures.join("\n")).toEqual([]);
-    expect(hooks).toEqual({ ...objectHooks, ...excludedHooks });
+    expect(hooks).toEqual({ ...objectHooks, ...excludedHooks, ...draftHooks });
     expect(Object.values(hooks).reduce((sum, count) => sum + count, 0)).toBe(29);
-    expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(17);
+    expect(draftCarriers).toEqual(expectedDraftCarriers);
+    expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(18);
     expect(images).toEqual(expectedImages);
-    expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(47);
+    expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(49);
     expect(helpers).toEqual(expectedHelpers);
-    expect(Object.values(helpers).reduce((sum, count) => sum + count, 0)).toBe(36);
-    expect(Object.keys(helpers)).toHaveLength(11);
+    expect(Object.values(helpers).reduce((sum, count) => sum + count, 0)).toBe(39);
+    expect(Object.keys(helpers)).toHaveLength(12);
     expect(exclusions).toEqual({ "components/modal/BoosterPackModal.tsx": 1, "pages/GamePage.tsx": 1 });
-    expect(intermediates).toEqual({ HandCard: 1, ZoneFanCard: 2, DrawerCard: 1, CardTextboxPreview: 3 });
+    expect(intermediates).toEqual({ HandCard: 1, ZoneFanCard: 2, DrawerCard: 1, CardTextboxPreview: 4 });
   }, V15_CENSUS_TIMEOUT_MS);
 });
