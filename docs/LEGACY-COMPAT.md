@@ -56,7 +56,7 @@ created card definitions.
 
 - **Covers:** the unit `TriggerCause::ControlledCreatureDealtDamage`, read as
   `ControlledCreature { event: DealtDamage }`.
-- **Added in:** 0.131.0.
+- **Added in:** 0.130.0 (first released in v0.131.0).
 - **Removed after:** 0.141.0, whose release tripped the tripwire. The
   `TriggerCauseWire` deserialize mirror, its `#[serde(from)]`, and the tripwire
   were deleted. Committed fixtures were rewritten in place:
@@ -67,7 +67,7 @@ created card definitions.
 
 - **Covers:** the unit tag `SpellsCastLastTurn` and the `SpellsCastThisTurn` /
   `LifeLostThisTurn` tags.
-- **Added in:** 0.129.0.
+- **Added in:** 0.128.0 (first released in v0.129.0).
 - **Removed after:** 0.141.0. The `SpellsCastLastTurn` arm of
   `quantity_ref_from_value`, the two serde aliases on `QuantityRef`, and the
   tripwire were deleted. Committed fixtures were rewritten in place:
