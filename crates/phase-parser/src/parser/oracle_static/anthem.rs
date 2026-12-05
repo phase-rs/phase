@@ -242,7 +242,18 @@ pub(crate) fn parse_typed_you_control(
         let (before, after) = tp.split_at(yc_pos);
         let descriptor = before.original.trim();
         if !descriptor.is_empty() {
-            let after_prefix = &after.original[" you control ".len()..];
+            let suffix = after.split_at(" you control ".len()).1;
+            let (attachment_props, after_prefix) =
+                match parse_attachment_static_boundary(&suffix).ok()? {
+                    Some((props, rest)) => (Some(props), rest),
+                    None if alt((tag::<_, _, OracleError<'_>>("that "), tag("that's ")))
+                        .parse(suffix.lower)
+                        .is_ok() =>
+                    {
+                        return None;
+                    }
+                    None => (None, suffix.original),
+                };
             // CR 611.3: same compound-subject guard as the "creatures you
             // control" branch above — see its comment for the full rationale.
             if tag::<_, _, OracleError<'_>>("and ")
@@ -265,6 +276,10 @@ pub(crate) fn parse_typed_you_control(
             if let Some(compound_filter) =
                 try_parse_compound_subtypes(desc_remaining, &extra_props, is_other)
             {
+                let compound_filter = match attachment_props {
+                    Some(props) => add_properties(compound_filter, props),
+                    None => compound_filter,
+                };
                 // CR 122.1 + CR 208.4b: "with" qualifier (counter or base-P/T designation)
                 let (compound_filter, after_prefix) =
                     if let Some((props, rest)) = strip_with_qualifier_prefix(after_prefix) {
@@ -351,6 +366,10 @@ pub(crate) fn parse_typed_you_control(
                 )
             } else {
                 return None;
+            };
+            let typed_filter = match attachment_props {
+                Some(props) => add_properties(typed_filter, props),
+                None => typed_filter,
             };
             // CR 122.1 + CR 208.4b: "with" qualifier (counter or base-P/T designation)
             let (typed_filter, after_prefix) =

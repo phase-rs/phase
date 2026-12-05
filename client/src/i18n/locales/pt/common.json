@@ -148,6 +148,8 @@
     "startGame": "Iniciar Jogo",
     "startNow": "Iniciar Agora",
     "fillWithAi": "Preencher com IA",
+    "hordeNeedsAiSeat": "Não resta nenhum assento de IA para a Horda, então Iniciar falhará. Substitua um jogador por IA ou hospede novamente com um assento extra para a IA.",
+    "hordeSeat": "Horda",
     "joinLinkCopied": "Link de entrada copiado",
     "copyJoinLink": "Copiar link de entrada: {{joinShare}}"
   },

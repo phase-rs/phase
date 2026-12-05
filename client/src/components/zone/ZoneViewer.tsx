@@ -1,4 +1,5 @@
 import type { ParseKeys } from "i18next";
+import { AbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { useCallback, useMemo, useRef, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -316,6 +317,7 @@ function ZoneCard({
           legitimate Hideaway/Foretell controller who the engine intends to
           let see the real card. */}
       <CardImage {...objectImageProps(obj)} size="normal" sleeve={sleeve} faceDown={hiddenFromViewer} />
+      <AbilityChoiceRing objectId={hiddenFromViewer ? null : obj.id} />
       {showTimeCounter && timeCounter && (
         <CounterTooltip
           type={timeCounter.counter}

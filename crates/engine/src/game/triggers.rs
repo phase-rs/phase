@@ -13560,7 +13560,7 @@ enum DelayedObservers {
 /// action has settled, so the caller must have installed the wait it is about to
 /// return: entries are held only while that wait is not `Priority`, and are
 /// released by the first collector that runs once it is.
-fn collect_action_end_triggers_into_deferred(
+pub(super) fn collect_action_end_triggers_into_deferred(
     state: &mut GameState,
     events: &[GameEvent],
     buffer: &[GameEvent],
@@ -13714,6 +13714,16 @@ pub(crate) fn battlefield_entry_in_progress(state: &GameState) -> bool {
         .as_ref()
         .is_some_and(|pending| parked_replacement_modifies_an_entry(state, &pending.proposed))
         || matches!(state.waiting_for, WaitingFor::ReturnAsAuraTarget { .. })
+        // CR 508.4 + CR 603.6a: the destination is chosen during entry.
+        // Keep earlier entrants of this instruction in the same trigger scan.
+        || matches!(
+            state.waiting_for,
+            WaitingFor::EntryAttackTargetChoice {
+                object_id,
+                purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+                ..
+            } if battlefield_entrant_unrecorded(state, object_id)
+        )
         || !state.liminal_entries.is_empty()
         || state.pending_token_battlefield_entry.is_some()
         || state.deferred_entry_events.iter().any(|parked| {
@@ -13754,7 +13764,7 @@ fn parked_replacement_modifies_an_entry(state: &GameState, proposed: &ProposedEv
 /// CR 400.7 + CR 603.6a: is this object on the battlefield with its current
 /// entry not yet recorded? Not when it entered on an earlier turn, or when this
 /// turn's zone-change ledger holds the entry of its current incarnation.
-fn battlefield_entrant_unrecorded(state: &GameState, object_id: ObjectId) -> bool {
+pub(super) fn battlefield_entrant_unrecorded(state: &GameState, object_id: ObjectId) -> bool {
     let Some(object) = state
         .objects
         .get(&object_id)
@@ -23277,8 +23287,8 @@ pub fn hypothetical_trigger_fireable(
 /// instead (CR 702.140c), and a spell whose every target is illegal doesn't resolve (CR
 /// 608.2b). Outside the intervening-if exclusion, a gap can make the answer a wrong
 /// "triggers". The definitions are returned unbuilt:
-/// a condition inside the effect ("If X is greater than or equal to …"; Josu Vess, Lich
-/// Knight's kicker gate as parsed) is checked as the ability resolves and is not
+/// a condition inside the effect (for example, Kathril's flying-counter condition) is
+/// checked as the ability resolves and is not
 /// evaluated here. Empty when `entrant` is not a permanent spell on the stack, or can't
 /// be placed.
 pub fn own_triggers_on_entry(state: &GameState, entrant: ObjectId) -> Vec<TriggerDefinition> {
@@ -24139,13 +24149,24 @@ fn evaluate_trigger_condition_with_source(
             if kicker_cost.is_some() && variant.is_none() {
                 false
             } else {
-                let event_object_id = trigger_event.and_then(|event| match event {
-                    GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
+                // The stack captures the post-entry source. Recheck that same
+                // incarnation even when the card has since left and returned.
+                let other_subject = trigger_event.and_then(|event| match event {
+                    GameEvent::ZoneChanged {
+                        object_id, record, ..
+                    } => {
+                        let self_entry = source_context.is_some_and(|context| {
+                            record.to_zone == Zone::Battlefield
+                                && context.identity.expected_zone == Zone::Battlefield
+                                && context.identity.reference.object_id == *object_id
+                                && record.entered_incarnation
+                                    == Some(context.identity.reference.incarnation)
+                        });
+                        (!self_entry).then_some(*object_id)
+                    }
                     _ => None,
                 });
-                if let Some(event_object_id) = event_object_id {
-                    // Event-subject read: this is the object named by the
-                    // triggering ZoneChanged event, never the trigger source.
+                if let Some(event_object_id) = other_subject {
                     state.objects.get(&event_object_id).is_some_and(|object| {
                         additional_cost_paid_matches(
                             *source,
@@ -32834,6 +32855,13 @@ pub mod tests {
             .get_mut(&senu)
             .unwrap()
             .base_trigger_definitions = std::sync::Arc::new(vec![parsed]);
+        // Senu, Keen-Eyed Protector is a creature; CR 506.3a keeps a
+        // noncreature entrant out of combat.
+        {
+            let obj = state.objects.get_mut(&senu).unwrap();
+            obj.card_types.core_types = vec![CoreType::Creature];
+            obj.base_card_types = obj.card_types.clone();
+        }
 
         let legendary = make_creature(&mut state, PlayerId(0), "Legend Attacker", 3, 3);
         {
@@ -53663,19 +53691,39 @@ pub mod tests {
             vec![],
         );
 
+        let condition = TriggerCondition::AdditionalCostPaid {
+            source: crate::types::ability::AdditionalCostPaymentSource::Any,
+            origin: None,
+            origin_ordinal: None,
+            variant: None,
+            kicker_cost: None,
+            min_count: 1,
+        };
         assert!(check_trigger_condition(
             &state,
-            &TriggerCondition::AdditionalCostPaid {
-                source: crate::types::ability::AdditionalCostPaymentSource::Any,
-                origin: None,
-                origin_ordinal: None,
-                variant: None,
-                kicker_cost: None,
-                min_count: 1,
-            },
+            &condition,
             PlayerId(0),
             Some(source),
-            Some(&event),
+            Some(&event)
+        ));
+        state
+            .objects
+            .get_mut(&entering)
+            .unwrap()
+            .kickers_paid
+            .clear();
+        state
+            .objects
+            .get_mut(&source)
+            .unwrap()
+            .kickers_paid
+            .push(KickerVariant::First);
+        assert!(!check_trigger_condition(
+            &state,
+            &condition,
+            PlayerId(0),
+            Some(source),
+            Some(&event)
         ));
     }
 

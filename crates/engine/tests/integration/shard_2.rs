@@ -118,6 +118,7 @@ mod attached_creature_end_step;
 mod attached_set_qualifier;
 mod attached_to_declared_target;
 mod attachment_host_reference_untargeted;
+mod attachment_relative_clause;
 mod attack_damage_preview;
 mod attack_owner_riders;
 mod attack_target_latch;
