@@ -1312,6 +1312,7 @@ fn captured_cast_name_property(prop: &FilterProp) -> bool {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -16085,6 +16086,7 @@ impl<'a> SpellCostView<'a> {
                 | FilterProp::ControllerChoseLabel { .. }
                 | FilterProp::ControllerMatches { .. }
                 | FilterProp::WasPlayed
+                | FilterProp::CastFromZone { .. }
                 | FilterProp::CastThisTurn { .. }
                 | FilterProp::Attacking { .. }
                 | FilterProp::Blocking
@@ -22542,7 +22544,7 @@ fn announce_spell_on_stack(
     ) {
         super::layers::mark_layers_full(state);
     }
-    stack::push_to_stack(
+    stack::push_announced_spell_to_stack(
         state,
         StackEntry {
             id: prepared.object_id,
@@ -37685,6 +37687,7 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }

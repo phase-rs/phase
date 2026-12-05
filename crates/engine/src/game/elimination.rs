@@ -3931,6 +3931,7 @@ fn do_eliminate(
     }
 
     state.auto_pass.remove(&player);
+    state.priority_passing_interrupted.remove(&player);
     // CR 805.4a + CR 805.9: the active team's turn keeps an active player while one of its
     // players remains.
     if state.active_player == player {
@@ -5005,6 +5006,7 @@ mod tests {
     ) -> crate::types::game_state::PendingBatchZoneMoveRequest {
         crate::types::game_state::PendingBatchZoneMoveRequest {
             with_entry_effect: None,
+            host_restriction: None,
             object_id,
             destination: Zone::Graveyard,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
@@ -5064,6 +5066,7 @@ mod tests {
             moved_count: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             enter_attached_to: None,
@@ -5139,6 +5142,7 @@ mod tests {
                     performed_by: None,
                     ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
                     with_entry_effect: None,
+                    host_restriction: None,
                     library_placement: None,
                     library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                     exile_duration: None,
@@ -5162,6 +5166,7 @@ mod tests {
                     performed_by: None,
                     ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
                     with_entry_effect: None,
+                    host_restriction: None,
                     library_placement: None,
                     library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                     exile_duration: None,
@@ -9046,6 +9051,7 @@ mod r4b_staged_elimination_tests {
                 performed_by: None,
                 ownership_actor: Default::default(),
                 with_entry_effect: None,
+                host_restriction: None,
                 library_placement: Some(LibraryPosition::Bottom),
                 library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 exile_duration: None,

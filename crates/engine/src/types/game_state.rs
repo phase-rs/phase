@@ -1238,6 +1238,11 @@ pub struct TriggerSourceContext {
     pub printing: DisplayOnly<Option<SharedPrinting>>,
     #[serde(default)]
     pub is_token: bool,
+    /// CR 601.2a + CR 707.13 + CR 400.11: whether the observed object was
+    /// created outside the game. Its `cast_from_zone` value is only the
+    /// casting pipeline's staging zone and is not a cast origin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub created_outside_game: bool,
     #[serde(default)]
     pub face_down: bool,
     /// CR 202.1 + CR 707.2 + CR 708.2a: The observed object's layered mana cost
@@ -1894,13 +1899,14 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
     }
 
     /// CR 601.2a + CR 707.13: whether the source was cast from OUTSIDE the game,
-    /// so its `cast_from_zone` stamp is only a staging zone. A latched snapshot
-    /// answers `false`: an outside-the-game copy ceases to exist (CR 704.5e) when
-    /// it leaves the stack or battlefield, so no departed incarnation is read.
+    /// so its `cast_from_zone` stamp is only a staging zone. The latched source
+    /// context retains the same bit for the zone-change/LKI evaluation window;
+    /// an outside-the-game copy ceases to exist (CR 704.5e) after it leaves the
+    /// stack or battlefield.
     pub fn cast_from_outside_game(self) -> bool {
         match self {
             Self::ExactLive(object) => object.created_outside_game,
-            Self::Latched(_) => false,
+            Self::Latched(context) => context.created_outside_game,
         }
     }
 
@@ -6601,6 +6607,11 @@ pub struct PendingChangeZoneIteration {
     /// above; never re-derived at the drain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub with_entry_effect: Option<Box<crate::types::proposed_event::WithEntryEffect>>,
+    /// CR 303.4f: the instruction's restriction on what an Aura it puts onto
+    /// the battlefield may be attached to, carried for the members still to
+    /// move after a pause. `None` = unrestricted. Never re-derived at the drain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_restriction: Option<Box<crate::types::proposed_event::EntryHostRestriction>>,
     /// CR 401.4 + CR 701.24a: Library placement override carried across a
     /// replacement-ordering pause so Endurance-style "on the bottom of their
     /// library" still suppresses auto-shuffle on resume.
@@ -10651,6 +10662,10 @@ pub struct PendingBatchZoneMoveRequest {
     /// with the entry; it rides the request across a pause.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub with_entry_effect: Option<Box<crate::types::proposed_event::WithEntryEffect>>,
+    /// CR 303.4f: the instruction's restriction on this Aura entrant's host;
+    /// it rides the request across a pause to the host choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_restriction: Option<Box<crate::types::proposed_event::EntryHostRestriction>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_placement: Option<LibraryPosition>,
     /// CR 701.24a + CR 730.3: the parked move is part of a terminal-shuffle
@@ -24918,7 +24933,39 @@ fn pay_cost_choice_zones(kind: &PayCostKind) -> &[Zone] {
     }
 }
 
+/// Read-only description of the local checkpoint boundary. This is not saved game data.
+#[derive(Debug, Clone, Copy)]
+pub struct LocalCheckpointBoundary {
+    pub playable: bool,
+    pub resumable: bool,
+    pub game_number: u8,
+    pub turn_number: u32,
+}
+
+impl GameState {
+    pub fn local_checkpoint_boundary(&self) -> LocalCheckpointBoundary {
+        let terminal = self.match_phase == MatchPhase::Completed
+            || matches!(self.waiting_for, WaitingFor::GameOver { .. });
+        LocalCheckpointBoundary {
+            playable: !terminal
+                && self.match_phase == MatchPhase::InGame
+                && !matches!(
+                    self.waiting_for,
+                    WaitingFor::BetweenGamesSideboard { .. }
+                        | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+                ),
+            resumable: !terminal,
+            game_number: self.game_number,
+            turn_number: self.turn_number,
+        }
+    }
+}
+
 impl PreparedPersistedGameState {
+    pub fn local_checkpoint_boundary(&self) -> LocalCheckpointBoundary {
+        self.state.local_checkpoint_boundary()
+    }
+
     /// Rehydrate runtime-only state, then run the single restore finalization
     /// boundary. The closure is intentionally the only mutable access to the
     /// decoded state and is consumed exactly once with this token.
@@ -30942,6 +30989,11 @@ pub enum AutoPassMode {
 /// narrow fast path for the active player's empty-stack Upkeep, Draw, and End
 /// windows. `FullControl` never auto-passes at all.
 ///
+/// `AutoPass` passes every window the player receives until a *new* opposing
+/// stack object or a required choice interrupts it; the interruption is the
+/// per-actor latch `GameState::priority_passing_interrupted`, and the mode
+/// itself stays selected throughout.
+///
 /// `FullControl` is deliberately NOT expressible as a `phase_stops` entry on
 /// every phase: `GameState::phase_stop_hit` is consulted only for empty-stack
 /// initial windows (`ai_support/mod.rs`), whereas Full Control must also hold a
@@ -30951,6 +31003,10 @@ pub enum PriorityPassingMode {
     #[default]
     Standard,
     SkipLowUseWindows,
+    /// CR 117.3d + CR 117.4: standing pre-commitment to pass priority in every
+    /// window except one interrupted by new opposing stack activity. Passes are
+    /// ordinary `PassPriority` passes; nothing is resolved directly.
+    AutoPass,
     /// CR 117.1: hold every priority window this player receives. Outranks any
     /// auto-pass session, including one another player installed.
     FullControl,
@@ -31713,8 +31769,14 @@ impl ResolvingTriggerContext {
 /// attachment CR 303.4f had legally offered, and CR 701.3b would turn the attach
 /// into a silent no-op, leaving the token for the CR 704.5m sweep.
 ///
-/// `None` for every seam whose stored object already IS the entrant, so the
-/// shared resume path is unchanged for them.
+/// Also parked when the hosts were judged on a board other than the live state
+/// (CR 614.12: a permanent entering at the same time had already entered, card
+/// or token): the resume then rebuilds that board from the paused entry's
+/// carriers and gates the chosen host on it, so nothing a co-entrant did vetoes
+/// it.
+///
+/// `None` for every other seam whose stored object already IS the entrant, so
+/// the shared resume path is unchanged for them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnteringAuraAuthority {
     /// The Aura the parked entrant belongs to. The `ReturnAsAuraTarget` resume
@@ -33093,11 +33155,13 @@ declare_game_state! {
     pub liminal_entries: HashMap<ObjectId, LiminalEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_liminal_entry_resume: Option<PendingLiminalEntryResume>,
-    /// CR 303.4f + CR 614.12: see [`EnteringAuraAuthority`]. Written only by
-    /// `zone_pipeline::apply_entering_aura_hosts` when it hands an entering
-    /// Aura's host choice to a player and the deciding seam judged legality
-    /// against a projection the stored object does not match yet; taken by the
-    /// `WaitingFor::ReturnAsAuraTarget` resume arm.
+    /// CR 303.4f + CR 614.12: see [`EnteringAuraAuthority`]. Written only when
+    /// an entering Aura's host choice is handed to a player and the deciding
+    /// seam judged legality against a projection the stored object does not
+    /// match yet, or on a board other than the live state (a co-entrant had
+    /// already entered): by `zone_pipeline::apply_entering_aura_hosts` (tokens)
+    /// and `zone_pipeline::deliver_replaced_zone_change_with_aura_host` (cards);
+    /// taken by the `WaitingFor::ReturnAsAuraTarget` resume arm.
     ///
     /// Pause-scoped, and therefore INTENTIONALLY omitted from
     /// `impl PartialEq for GameState` (same treatment as
@@ -33107,8 +33171,8 @@ declare_game_state! {
     ///
     /// Not redacted by `visibility::filter_state_for_viewer` (unlike
     /// `liminal_entries`, which can hold a face-down/meld projection no viewer
-    /// may see): this entrant is a token that is already on the battlefield, so
-    /// its characteristics are public information.
+    /// may see): this entrant is a token or card that is already on the
+    /// battlefield, so its characteristics are public information.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entering_aura_authority: Option<EnteringAuraAuthority>,
     /// CR 614.12a: set by `continue_replacement` when an optional `MayCost`
@@ -33732,6 +33796,15 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub priority_passing_modes: HashMap<PlayerId, PriorityPassingMode>,
+
+    /// Actors whose [`PriorityPassingMode::AutoPass`] window is interrupted: a
+    /// new object controlled by an opponent was put onto (or copied onto) the
+    /// stack while they held the mode. The mode itself is untouched, so it stays
+    /// the single persisted preference. Cleared when the actor answers priority,
+    /// explicitly authorizes passes, or changes mode. A required pre-priority
+    /// choice or unchanged preference sync does not acknowledge that activity.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub priority_passing_interrupted: BTreeSet<PlayerId>,
 
     /// CR 605.3: Lands manually tapped for mana via TapLandForMana this priority window.
     /// Per-player map enables multiplayer correctness (e.g., UnlessPayment opponent tapping).
@@ -44952,16 +45025,21 @@ impl GameState {
     /// one) means a departed-active-player turn is no one's turn, so both
     /// predicates read false and both directional scopes stay quiet.
     pub fn phase_stop_hit(&self, player: PlayerId) -> bool {
-        self.phase_stops.get(&player).is_some_and(|stops| {
+        // CR 723.5: the decision maker owns the preference, so a controlled
+        // seat's window reads its controller's stops, and the scope is judged
+        // from the controller's seat (CR 102.3, CR 805.4a), never the controlled
+        // seat's own.
+        let owner = crate::game::turn_control::authorized_submitter_for_player(self, player);
+        self.phase_stops.get(&owner).is_some_and(|stops| {
             stops.iter().any(|stop| {
                 stop.phase == self.phase
                     && match stop.scope {
                         PhaseStopScope::AllTurns => true,
                         PhaseStopScope::OwnTurn => {
-                            crate::game::players::is_turn_player(self, player)
+                            crate::game::players::is_turn_player(self, owner)
                         }
                         PhaseStopScope::OpponentsTurns => {
-                            crate::game::players::is_opponents_turn(self, player)
+                            crate::game::players::is_opponents_turn(self, owner)
                         }
                     }
             })
@@ -44976,6 +45054,11 @@ impl GameState {
             .get(&player)
             .copied()
             .unwrap_or_default()
+    }
+
+    /// New opposing activity has not yet been acknowledged by this actor.
+    pub fn priority_passing_interrupted(&self, player: PlayerId) -> bool {
+        self.priority_passing_interrupted.contains(&player)
     }
 
     /// CR 730.2: True if `object_id` is an absorbed (non-surviving) component of
@@ -45437,6 +45520,7 @@ impl GameState {
             auto_pass: HashMap::new(),
             phase_stops: HashMap::new(),
             priority_passing_modes: HashMap::new(),
+            priority_passing_interrupted: BTreeSet::new(),
             lands_tapped_for_mana: HashMap::new(),
             prepaid_mulligan_bottoms: HashMap::new(),
             match_config: MatchConfig::default(),
@@ -48120,6 +48204,7 @@ impl GameState {
                 printed_ref: _,
                 printing: _,
                 is_token: _,
+                created_outside_game: _,
                 face_down: _,
                 mana_cost: _,
                 transformed: _,
@@ -49674,6 +49759,7 @@ impl GameState {
             auto_pass: _,
             phase_stops: _,
             priority_passing_modes: _,
+            priority_passing_interrupted: _,
             lands_tapped_for_mana: _,
             prepaid_mulligan_bottoms: _,
             debug_mode: _,
@@ -51328,6 +51414,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         auto_pass: _,
         phase_stops: _,
         priority_passing_modes: _,
+        priority_passing_interrupted: _,
         lands_tapped_for_mana: _,
         prepaid_mulligan_bottoms: _,
         debug_mode: _,
@@ -52074,6 +52161,7 @@ impl PartialEq for GameState {
             && self.auto_pass == other.auto_pass
             && self.phase_stops == other.phase_stops
             && self.priority_passing_modes == other.priority_passing_modes
+            && self.priority_passing_interrupted == other.priority_passing_interrupted
             && self.lands_tapped_for_mana == other.lands_tapped_for_mana
             && self.match_config == other.match_config
             && self.match_phase == other.match_phase
@@ -56586,6 +56674,7 @@ mod tests {
             moved_count: None,
             face_down_profile: None,
             with_entry_effect: None,
+            host_restriction: None,
             library_placement: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             enter_attached_to: None,
@@ -72232,6 +72321,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 performed_by: None,
                 ownership_actor: Default::default(),
                 with_entry_effect: None,
+                host_restriction: None,
                 library_placement: None,
                 library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 exile_duration: None,
@@ -72294,6 +72384,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 performed_by: None,
                 ownership_actor: Default::default(),
                 with_entry_effect: None,
+                host_restriction: None,
                 library_placement: None,
                 library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 exile_duration: None,
@@ -75296,6 +75387,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     crate::types::ability::ContinuousModification::RemoveAllAbilities,
                 ],
             })),
+            host_restriction: None,
             library_placement: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             effect_kind: crate::types::ability::EffectKind::ChangeZone,

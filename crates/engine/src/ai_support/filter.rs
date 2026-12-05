@@ -1067,10 +1067,14 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         FilterProp::Not { prop } => filterprop_reads_only_candidate_fp(prop),
 
         // POISON — read another object / side-table / combat / history / identity.
+        // CR 601.2a + CR 400.11: cast-origin matching reads the shared cast
+        // provenance authority, including whether the object was created
+        // outside the game, which is not fully represented by ObjectFingerprint.
+        FilterProp::CastFromZone { .. }
         // ControllerChoseLabel reads the controller's per-player anchor state.
         // ControllerMatches reads live per-turn history (damage ledger, life
         // tallies) via the controller's inner PlayerFilter predicate.
-        FilterProp::CastThisTurn { .. }
+        | FilterProp::CastThisTurn { .. }
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::Attacking { .. }
@@ -2886,6 +2890,11 @@ mod tests {
         assert!(!filterprop_reads_only_candidate_fp(
             &FilterProp::CastThisTurn {
                 caster: crate::types::ability::ControllerRef::You,
+            }
+        ));
+        assert!(!filterprop_reads_only_candidate_fp(
+            &FilterProp::CastFromZone {
+                zone: crate::types::zones::Zone::Graveyard,
             }
         ));
         assert!(filterprop_reads_only_candidate_fp(&FilterProp::Tapped));

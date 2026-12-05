@@ -12077,6 +12077,7 @@ fn effect_exile_target_player_graveyard_is_change_zone_all() {
                     library_position: None,
                     library_shuffle: _,
                     random_order: false,
+                    host_restriction: None,
                 }
             ),
             "exile target player's graveyard should be ChangeZoneAll with origin=Graveyard, target=Player, got {e:?}"
@@ -12605,6 +12606,7 @@ fn effect_put_exiled_with_this_artifact_into_graveyard() {
                 library_position: None,
                 library_shuffle: _,
                 random_order: false,
+                host_restriction: None,
             }
         ),
         "should produce ChangeZoneAll from Exile to Graveyard with ExiledBySource, got {e:?}"
@@ -17972,6 +17974,7 @@ fn all_player_hand_shuffle_normalizer_scopes_only_the_complete_marked_wheel() {
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
             random_order: false,
+            host_restriction: None,
         }
     }
 
@@ -18825,6 +18828,7 @@ fn compound_shuffle_hand_and_graveyard_into_library() {
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
             random_order: false,
+            host_restriction: None,
         }
     ));
 
@@ -18848,6 +18852,7 @@ fn compound_shuffle_hand_and_graveyard_into_library() {
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
             random_order: false,
+            host_restriction: None,
         }
     ));
 
@@ -71041,9 +71046,8 @@ fn trailing_effect_text_after_redirect_is_not_swallowed() {
 fn parse_zone_word_parses_bare_zones() {
     use crate::parser::oracle_nom::filter::parse_zone_word;
     assert_eq!(parse_zone_word("exile").unwrap().1, Zone::Exile);
-    assert_eq!(parse_zone_word("a graveyard").unwrap().1, Zone::Graveyard);
-    assert_eq!(parse_zone_word("a library").unwrap().1, Zone::Library);
-    assert_eq!(parse_zone_word("their library").unwrap().1, Zone::Library);
+    assert_eq!(parse_zone_word("graveyard").unwrap().1, Zone::Graveyard);
+    assert_eq!(parse_zone_word("library").unwrap().1, Zone::Library);
     assert_eq!(parse_zone_word("the stack").unwrap().1, Zone::Stack);
 }
 
@@ -78130,6 +78134,70 @@ fn assimilate_without_a_card_or_permanent_operand_stays_unimplemented() {
     );
 }
 
+/// The zone-name combinator must not consume possessive qualifiers that belong
+/// to the search grammar. These printed search cards intentionally remain
+/// honest gaps until the owner/controller axis is modeled; accepting the zone
+/// list alone would silently default the search to the caster (CR 701.23).
+#[test]
+fn possessive_search_zone_lists_remain_unimplemented() {
+    const CASES: &[(&str, &str)] = &[
+        (
+            "Invasive Surgery",
+            "Counter target sorcery spell.\nDelirium — If there are four or more card types among cards in your graveyard, search the graveyard, hand, and library of that spell's controller for any number of cards with the same name as that spell, exile those cards, then that player shuffles.",
+        ),
+        (
+            "Lobotomy",
+            "Target player reveals their hand, then you choose a card other than a basic land card from it. Search that player's graveyard, hand, and library for all cards with the same name as the chosen card and exile them. Then that player shuffles.",
+        ),
+        (
+            "Reap Intellect",
+            "Target opponent reveals their hand. You choose up to X nonland cards from it and exile them. For each card exiled this way, search that player's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
+        ),
+        (
+            "Pick the Brain",
+            "Target opponent reveals their hand. You choose a nonland card from it and exile that card.\nDelirium — If there are four or more card types among cards in your graveyard, search that player's graveyard, hand, and library for any number of cards with the same name as the exiled card, exile those cards, then that player shuffles.",
+        ),
+        (
+            "Kotose, the Silent Spider",
+            "When Kotose enters, exile target card other than a basic land card from an opponent's graveyard. Search that player's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles. For as long as you control Kotose, you may play one of the exiled cards, and you may spend mana as though it were mana of any color to cast it.",
+        ),
+    ];
+
+    fn has_search_library(definition: &AbilityDefinition) -> bool {
+        matches!(*definition.effect, Effect::SearchLibrary { .. })
+            || definition
+                .sub_ability
+                .as_deref()
+                .is_some_and(has_search_library)
+    }
+
+    fn has_unimplemented(definition: &AbilityDefinition) -> bool {
+        crate::types::ability_visit::ability_tree_any(definition, &|node| {
+            matches!(*node.effect, Effect::Unimplemented { .. })
+        })
+    }
+
+    for &(name, oracle) in CASES {
+        let parsed = parse_oracle_text(oracle, name, &[], &["Sorcery".to_string()], &[]);
+        assert!(
+            !parsed.abilities.iter().any(has_search_library)
+                && !parsed
+                    .triggers
+                    .iter()
+                    .any(|trigger| trigger.execute.as_deref().is_some_and(has_search_library)),
+            "{name} must not lower its possessive zone list to SearchLibrary"
+        );
+        assert!(
+            parsed.abilities.iter().any(has_unimplemented)
+                || parsed
+                    .triggers
+                    .iter()
+                    .any(|trigger| { trigger.execute.as_deref().is_some_and(has_unimplemented) }),
+            "{name} must retain an explicit unsupported search gap"
+        );
+    }
+}
+
 /// CR 607.2a + CR 608.2d: the linked-exile `assimilate` form (Borg Cube,
 /// Assimilation Assessor) lowers to the same move-then-retype chain as the
 /// graveyard form, choosing its card from the source's "exiled with" pool while
@@ -79357,6 +79425,7 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -117862,5 +117931,121 @@ fn for_each_counter_demonstrative_requires_empty_remainder_and_precedes_token_bi
         ),
         "with ctx.subject == None and token_created_in_chain == true, expected LastCreated, got {:?}",
         token_control.effect
+    );
+}
+
+/// The sorcery root and its `ChangeZoneAll` host restriction, for a text that
+/// starts with Retether's printed return instruction.
+fn mass_return_host_restriction(text: &str) -> (AbilityDefinition, Option<TargetFilter>) {
+    let (root, restriction, _) = parsed_mass_return(text);
+    (root, restriction)
+}
+
+/// As [`mass_return_host_restriction`], also returning the parse warnings.
+fn parsed_mass_return(
+    text: &str,
+) -> (
+    AbilityDefinition,
+    Option<TargetFilter>,
+    Vec<OracleDiagnostic>,
+) {
+    let parsed = parse_oracle_text(text, "Retether", &[], &["Sorcery".to_string()], &[]);
+    assert_eq!(parsed.abilities.len(), 1, "one spell ability: {parsed:?}");
+    let root = parsed.abilities[0].clone();
+    let Effect::ChangeZoneAll {
+        origin: Some(Zone::Graveyard),
+        destination: Zone::Battlefield,
+        host_restriction,
+        ..
+    } = root.effect.as_ref()
+    else {
+        panic!(
+            "reach: the return parses as a graveyard-to-battlefield ChangeZoneAll, got {root:?}"
+        );
+    };
+    let host_restriction = host_restriction.clone();
+    (root, host_restriction, parsed.parse_warnings.clone())
+}
+
+const RETETHER_RETURN: &str = "Return each Aura card from your graveyard to the battlefield.";
+
+/// CR 303.4f + CR 109.2: Retether's printed rider patches the preceding battlefield
+/// `ChangeZoneAll` with a creature host restriction and leaves nothing unimplemented.
+#[test]
+fn retether_rider_restricts_the_mass_return_to_creature_hosts() {
+    let (root, restriction, warnings) = parsed_mass_return(
+        "Return each Aura card from your graveyard to the battlefield. Only creatures can be enchanted this way. (Aura cards that can't enchant a creature on the battlefield remain in your graveyard.)",
+    );
+    assert!(
+        warnings.is_empty(),
+        "no clause is reported swallowed: {warnings:?}"
+    );
+    assert_eq!(
+        restriction,
+        Some(TargetFilter::Typed(TypedFilter::creature())),
+        "the rider is the creature restriction"
+    );
+    assert!(
+        !crate::parser::oracle::has_unimplemented(&root),
+        "no unimplemented node remains: {root:?}"
+    );
+    // Synthetic: no printed card limits the rider by controller; Retether is the closest.
+    // The controller term is kept for the instruction's controller to resolve.
+    let (root, restriction) = mass_return_host_restriction(&format!(
+        "{RETETHER_RETURN} Only creatures you control can be enchanted this way."
+    ));
+    assert_eq!(
+        restriction,
+        Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You)
+        ))
+    );
+    assert!(!crate::parser::oracle::has_unimplemented(&root));
+}
+
+/// CR 303.4f: a host phrase the restriction cannot represent exactly, or the
+/// rider after an instruction that puts nothing onto the battlefield, stays
+/// honest as an unimplemented clause.
+/// Synthetic: no printed card has these riders or the exile instruction; Retether
+/// is the closest.
+#[test]
+fn unrepresentable_enchanted_this_way_riders_stay_unimplemented() {
+    for host in [
+        "creatures with flying",
+        "nonlegendary creatures",
+        "players",
+        "creature cards",
+    ] {
+        let (root, restriction) = mass_return_host_restriction(&format!(
+            "{RETETHER_RETURN} Only {host} can be enchanted this way."
+        ));
+        assert_eq!(restriction, None, "{host}: no restriction is recorded");
+        assert!(
+            crate::parser::oracle::has_unimplemented(&root),
+            "{host}: the rider stays unimplemented: {root:?}"
+        );
+    }
+    let parsed = parse_oracle_text(
+        "Exile each Aura card from your graveyard. Only creatures can be enchanted this way.",
+        "Retether",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let root = &parsed.abilities[0];
+    assert!(
+        matches!(
+            root.effect.as_ref(),
+            Effect::ChangeZoneAll {
+                destination: Zone::Exile,
+                host_restriction: None,
+                ..
+            }
+        ),
+        "reach: the exile parses, unrestricted: {root:?}"
+    );
+    assert!(
+        crate::parser::oracle::has_unimplemented(root),
+        "the rider after a non-battlefield move stays unimplemented: {root:?}"
     );
 }

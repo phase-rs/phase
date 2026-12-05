@@ -1271,10 +1271,15 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             library_position: _,
             library_shuffle: _,
             random_order: _,
+            host_restriction,
         } => match mode {
             ScanMode::Conservative => Axes::CONSERVATIVE,
             ScanMode::LoopFirewall => {
                 let mut acc = scan_target_filter(target, target_ctx, mode);
+                // CR 303.4f: the host restriction reads what its filter reads.
+                if let Some(filter) = host_restriction {
+                    acc = acc.or(scan_target_filter(filter, target_ctx, mode));
+                }
                 // CR 608.2c: the performer reads what its player filter reads.
                 acc = acc.or(scan_library_instruction_actor(actor, target_ctx, mode));
                 if let Some(controller) = enters_under {
@@ -6607,6 +6612,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -11923,6 +11929,7 @@ mod tests {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         };
         let event = |actor| scan_effect(&mass(actor), ScanMode::LoopFirewall).event;
         assert!(!event(LibraryInstructionActor::Controller));

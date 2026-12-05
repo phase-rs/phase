@@ -1462,7 +1462,8 @@
     "toasts": {
       "connectionFailed": "Connection failed. Retry or change server in Settings.",
       "eliminatedSpectating": "You have been eliminated. Now spectating.",
-      "retainedTerminalUnreadable": "Retained terminal delivery could not be read"
+      "retainedTerminalUnreadable": "Retained terminal delivery could not be read",
+      "localSaveFailed": "Could not save the current game."
     },
     "resumeReset": {
       "appUpdated": "The app was updated and your saved game is incompatible with the new version.",
@@ -2815,7 +2816,8 @@
   "advance": {
     "resolve": "Resolve",
     "passPriority": "Pass Priority",
-    "toPhase": "To {{phase}}"
+    "toPhase": "To {{phase}}",
+    "toNextTurn": "To next turn"
   },
   "outsideGame": {
     "fromExile": "From exile",
@@ -2908,6 +2910,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "This checkpoint is outside the active game",
     "aiDecisionVisibility": "Show AI decisions",
     "aiDecisionUnavailable": "AI decision diagnostics are unavailable for this game."
   },
