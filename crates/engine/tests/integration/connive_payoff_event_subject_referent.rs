@@ -13,13 +13,22 @@
 //! CR 701.50a: connive draws, discards, and puts a +1/+1 counter on the
 //! conniver if a nonland card was discarded — so a conniver that discards a
 //! nonland card and then receives the payoff counter ends with two.
+//!
+//! When Glorious Purpose is itself the conniver (Opalescence + Security Bypass)
+//! and is blinked before its connive trigger resolves, the returned enchantment
+//! is a new object at the same id (CR 400.7): its payoff still triggers and puts
+//! a plan counter on itself, but "that creature" is the departed object, so the
+//! returned one gets no +1/+1 counter.
 
+use engine::game::combat::AttackTarget;
+use engine::game::effects::attach::attach_to;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastOfferKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -28,6 +37,8 @@ const RAFFINES_INFORMANT: &str = "When this creature enters, it connives. (Draw 
 const CLOUDSHIFT: &str =
     "Exile target creature you control, then return that card to the battlefield under your control.";
 const MURDER: &str = "Destroy target creature.";
+const OPALESCENCE: &str = "Each other non-Aura enchantment is a creature in addition to its other types and has base power and base toughness each equal to its mana value.";
+const SECURITY_BYPASS: &str = "Enchant creature\nAs long as enchanted creature is attacking alone, it can't be blocked.\nEnchanted creature has \"Whenever this creature deals combat damage to a player, it connives.\" (Its controller draws a card, then discards a card. If they discarded a nonland card, they put a +1/+1 counter on this creature.)";
 
 fn plan() -> CounterType {
     CounterType::Generic("plan".into())
@@ -335,6 +346,215 @@ fn sixth_plan_counter_exiles_four_and_declined_cards_go_to_hand() {
     assert!(runner.state().exile.is_empty(), "nothing stays in exile");
     assert_eq!(
         counters(&runner, informant, &CounterType::Plus1Plus1),
+        2,
+        "CR 701.50a + CR 608.2k: connive's counter plus the payoff counter on that creature"
+    );
+    assert_settled(&runner);
+}
+
+/// Opalescence, Glorious Purpose (a 2/2 under Opalescence) wearing Security
+/// Bypass, and Cloudshift (free) in P0's hand when `with_cloudshift`. Returns
+/// the runner with layers projected and the Aura attached, plus the ids of
+/// Glorious Purpose, Security Bypass, and Cloudshift.
+fn blinkable_purpose_scenario(
+    with_cloudshift: bool,
+) -> (GameRunner, ObjectId, ObjectId, Option<ObjectId>) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Lib Nonland", "Lib2"]);
+    scenario
+        .add_enchantment_from_oracle(P0, "Opalescence", OPALESCENCE)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 2,
+            shards: vec![ManaCostShard::White; 2],
+        });
+    let purpose = scenario
+        .add_enchantment_from_oracle(P0, "Glorious Purpose", GLORIOUS_PURPOSE)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Blue],
+        })
+        .id();
+    let aura = scenario
+        .add_enchantment_from_oracle(P0, "Security Bypass", SECURITY_BYPASS)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let cloudshift = with_cloudshift.then(|| {
+        scenario
+            .add_spell_to_hand_from_oracle(P0, "Cloudshift", true, CLOUDSHIFT)
+            .with_mana_cost(ManaCost::generic(0))
+            .id()
+    });
+    let mut runner = scenario.build();
+
+    // CR 613.1: project Opalescence's layer-4/7b effects onto the board.
+    runner.state_mut().layers_dirty.mark_full();
+    engine::game::layers::evaluate_layers(runner.state_mut());
+    {
+        let gp = &runner.state().objects[&purpose];
+        assert!(
+            gp.card_types.core_types.contains(&CoreType::Creature),
+            "reach guard: Opalescence animates Glorious Purpose"
+        );
+        assert_eq!(
+            (gp.power, gp.toughness),
+            (Some(2), Some(2)),
+            "reach guard: Glorious Purpose is a 2/2 (mana value 2)"
+        );
+    }
+    attach_to(runner.state_mut(), aura, purpose);
+    assert_eq!(
+        runner.state().objects[&aura]
+            .attached_to
+            .and_then(|target| target.as_object()),
+        Some(purpose),
+        "Security Bypass must be attached to Glorious Purpose"
+    );
+    (runner, purpose, aura, cloudshift)
+}
+
+fn drive_to_declare_attackers(runner: &mut GameRunner) {
+    for _ in 0..32 {
+        match runner.state().waiting_for {
+            WaitingFor::DeclareAttackers { .. } => return,
+            WaitingFor::Priority { .. } => runner
+                .act(GameAction::PassPriority)
+                .expect("passing priority should reach declare attackers"),
+            ref other => panic!("expected priority or declare attackers, got {other:?}"),
+        };
+    }
+    panic!("did not reach declare attackers");
+}
+
+fn drive_until_trigger_stacked(runner: &mut GameRunner) {
+    for _ in 0..64 {
+        if !runner.state().stack.is_empty() {
+            return;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => runner
+                .act(GameAction::PassPriority)
+                .expect("passing priority should advance combat"),
+            WaitingFor::DeclareBlockers { .. } => runner
+                .act(GameAction::DeclareBlockers {
+                    assignments: vec![],
+                })
+                .expect("defender should be able to declare no blockers"),
+            WaitingFor::OrderTriggers { triggers, .. } => runner
+                .act(GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                })
+                .expect("default trigger order should be accepted"),
+            ref other => panic!("unexpected wait state while advancing combat: {other:?}"),
+        };
+    }
+    panic!("the Security Bypass connive trigger never reached the stack");
+}
+
+/// Attack alone with Glorious Purpose and stop once its granted connive
+/// trigger is on the stack after combat damage.
+fn attack_until_connive_trigger(runner: &mut GameRunner, purpose: ObjectId) {
+    drive_to_declare_attackers(runner);
+    runner
+        .declare_attackers(&[(purpose, AttackTarget::Player(P1))])
+        .expect("Opalescence's Glorious Purpose can attack alone");
+    drive_until_trigger_stacked(runner);
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "exactly the connive trigger is stacked"
+    );
+    assert_eq!(
+        runner.state().stack[0].source_id,
+        purpose,
+        "the granted connive trigger belongs to Glorious Purpose"
+    );
+    assert_eq!(
+        runner.state().players[1].life,
+        18,
+        "the unblockable 2/2 dealt combat damage to P1"
+    );
+}
+
+/// R7: Glorious Purpose is itself the conniver and is blinked in response to
+/// its connive trigger. The departed object connives by last known information
+/// (CR 701.50b) and the payoff still triggers (CR 701.50f), putting a plan
+/// counter on the returned enchantment. "That creature" names the departed
+/// object, so the returned one, a new object at the same id (CR 400.7), gets
+/// no +1/+1 counter (CR 608.2k).
+#[test]
+fn blinked_purpose_gets_no_counter_from_its_departed_selfs_connive() {
+    let (mut runner, purpose, aura, cloudshift) = blinkable_purpose_scenario(true);
+    let cloudshift = cloudshift.expect("Cloudshift is in hand");
+    attack_until_connive_trigger(&mut runner, purpose);
+    let first_incarnation = runner.state().objects[&purpose].incarnation;
+
+    runner.cast(cloudshift).target_objects(&[purpose]).commit();
+    runner.pass_both_players(); // Cloudshift resolves
+    assert_ne!(
+        runner.state().objects[&purpose].incarnation,
+        first_incarnation,
+        "CR 400.7: the returned Glorious Purpose is a new object at the same id"
+    );
+    assert_eq!(
+        runner.state().objects[&purpose].zone,
+        Zone::Battlefield,
+        "Cloudshift returned Glorious Purpose"
+    );
+    assert_eq!(
+        runner.state().objects[&aura].zone,
+        Zone::Graveyard,
+        "Security Bypass fell off the departed Glorious Purpose"
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the connive trigger still waits"
+    );
+
+    runner.pass_both_players(); // the connive trigger resolves: LKI connive, auto-discard
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the departed Glorious Purpose connived, so the payoff triggered"
+    );
+    assert!(
+        runner.state().players[0]
+            .graveyard
+            .iter()
+            .any(|id| runner.state().objects[id].name == "Lib Nonland"),
+        "connive discarded the drawn nonland card"
+    );
+    runner.pass_both_players(); // the payoff resolves
+
+    assert_eq!(
+        counters(&runner, purpose, &plan()),
+        1,
+        "the payoff resolved and put a plan counter on this enchantment (reach guard)"
+    );
+    assert_eq!(
+        counters(&runner, purpose, &CounterType::Plus1Plus1),
+        0,
+        "CR 400.7 + CR 701.50b: that creature is the departed object; the returned one gets nothing"
+    );
+    assert_settled(&runner);
+}
+
+/// R8: the same board without Cloudshift. Glorious Purpose connives itself and
+/// stays, so it gets connive's own counter (CR 701.50a) and the payoff's.
+#[test]
+fn purpose_that_connives_itself_gets_both_counters() {
+    let (mut runner, purpose, _aura, _) = blinkable_purpose_scenario(false);
+    attack_until_connive_trigger(&mut runner, purpose);
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        counters(&runner, purpose, &plan()),
+        1,
+        "the payoff resolved (reach guard)"
+    );
+    assert_eq!(
+        counters(&runner, purpose, &CounterType::Plus1Plus1),
         2,
         "CR 701.50a + CR 608.2k: connive's counter plus the payoff counter on that creature"
     );

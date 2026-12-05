@@ -1362,10 +1362,7 @@ pub(crate) fn event_context_incarnation(
             // exact incarnation the effect happened to (for connive, its last known
             // information if it had already left); a card that has since changed
             // zones at the same id is a new object and receives nothing.
-            GameEvent::EffectResolved {
-                subject: Some(subject),
-                ..
-            } if subject.identity.object_id == id => Some(subject.identity),
+            GameEvent::EffectResolved { .. } => effect_subject_pin(event, id),
             _ => None,
         },
         TargetFilter::EventTarget => match event {
@@ -1384,6 +1381,19 @@ pub(crate) fn event_context_incarnation(
             } if *target_id == id => Some(ObjectIncarnationRef::of(id, *incarnation)),
             _ => None,
         },
+        _ => None,
+    }
+}
+
+/// CR 400.7 + CR 701.50b: the exact incarnation an effect-completion event
+/// recorded as its subject (for connive, the conniver's last known information
+/// if it had already left), when that subject is `id`.
+fn effect_subject_pin(event: &GameEvent, id: ObjectId) -> Option<ObjectIncarnationRef> {
+    match event {
+        GameEvent::EffectResolved {
+            subject: Some(subject),
+            ..
+        } if subject.identity.object_id == id => Some(subject.identity),
         _ => None,
     }
 }
@@ -1491,13 +1501,19 @@ pub(crate) fn event_recorded_pin(event: &GameEvent, id: ObjectId) -> Option<Obje
     }
 }
 
-/// CR 400.7 + CR 400.7e + CR 400.7j + CR 702.26b + CR 110.1: whether object
+/// CR 400.7 + CR 400.7e + CR 400.7j + CR 701.50b + CR 702.26b + CR 110.1: whether object
 /// `id`, named by the trigger `event` through `filter`, is still the object the
 /// ability may affect.
 ///
+/// Every affecting binder delegates here: [`resolve_event_referent`],
+/// [`event_referent_objects`], and `effects::perpetual::bound_parent_object`
+/// (`ParentTarget`).
+///
 /// - A phased-out permanent can't be affected (CR 702.26b).
-/// - The same resolution's own moved object, forwarded as its result, is found (CR 400.7j);
-///   so is the ability's own source while the self-reference authority finds it.
+/// - The same resolution's own moved object, forwarded as its result, is found (CR 400.7j).
+///   Then an effect-completion event's recorded subject decides by its own incarnation
+///   (CR 400.7 + CR 701.50b). Then the ability's own source is found while the
+///   self-reference authority finds it.
 /// - Otherwise the occurrence-exact pin captured when the trigger was collected
 ///   (`triggers::seed_event_referent_pins`) decides.
 /// - Unpinned abilities (released saves, abilities never placed on the stack) use the event's
@@ -1526,8 +1542,19 @@ pub(crate) fn event_referent_is_findable(
             .is_some_and(|ctx| {
                 ctx.targets.contains(&TargetRef::Object(id)) && ctx.object_pin_is_current(id, state)
             })
-            || (id == ability.source_id && ability.self_ref_binding(state) == Some(id))
         {
+            return true;
+        }
+        // CR 400.7 + CR 701.50b: an effect completion that recorded its subject names
+        // that exact incarnation (a departed conniver's last known information). When
+        // the id has since become a new object — even this ability's own returned
+        // source — the event's object no longer exists, so the subject pin decides
+        // before the own-source binding. Zone-change events keep the own-source
+        // successor (CR 400.7e), so this reads only `EffectResolved` subjects.
+        if let Some(pin) = effect_subject_pin(event, id) {
+            return pin.is_current(state);
+        }
+        if id == ability.source_id && ability.self_ref_binding(state) == Some(id) {
             return true;
         }
         if let Some(pin) = ability.target_incarnations.iter().find(|pin| {
