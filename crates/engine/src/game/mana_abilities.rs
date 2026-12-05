@@ -6865,9 +6865,9 @@ pub(crate) fn sacrifice_cost_choice(
 
 /// CR 601.2g + CR 605.3a: Whether paying this mana ability's cost asks the
 /// player to choose an object (a card to discard, a creature to tap, a card to
-/// exile, a permanent to sacrifice, evidence to collect), the object choices
-/// `advance_mana_ability_activation` makes, counting a forced discard (auto-tap
-/// never spends a card). Auto-tap never makes these choices.
+/// exile, a permanent to sacrifice, evidence to collect): the object choices
+/// `advance_mana_ability_activation` makes, a forced discard included. Auto-tap
+/// never makes these choices, so it never spends a card.
 pub(crate) fn cost_requires_object_choice(
     state: &GameState,
     player: PlayerId,

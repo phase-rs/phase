@@ -4380,7 +4380,7 @@ fn asmo_after_discard_can_be_paid_with_skirge_familiar_in_the_mana_window() {
                 payment_mode: CastPaymentMode::Auto,
             })
             .unwrap();
-        // CR 400.2 + CR 404.3: the Swamp is the only card in hand (Asmo is the
+        // CR 701.9b + CR 400.2: the Swamp is the only card in hand (Asmo is the
         // spell being cast), so the discard is forced and no PayCost surfaces.
         assert_eq!(runner.waiting_for_kind(), "ManaPayment");
         assert_eq!(zone(&runner, fodder), Zone::Graveyard);

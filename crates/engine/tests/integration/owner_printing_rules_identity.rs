@@ -806,7 +806,7 @@ fn pay_by_discarding(runner: &mut GameRunner, spell: ObjectId) {
     runner
         .act(GameAction::DecideOptionalCost { index: 0 })
         .expect("choose to discard");
-    // CR 400.2 + CR 404.3: the fodder is the only other card in hand, so the
+    // CR 701.9b + CR 400.2: the fodder is the only other card in hand, so the
     // discard is forced and the cast goes straight to mana payment.
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),

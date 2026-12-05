@@ -42,7 +42,7 @@ const THRILL_OF_POSSIBILITY: &str =
     "As an additional cost to cast this spell, discard a card.\nDraw two cards.";
 const KAERVEKS_SPITE: &str = "As an additional cost to cast this spell, sacrifice all permanents you control and discard your hand.\nTarget player loses 5 life.";
 const DRALNUS_PET: &str = "Kicker—{2}{B}, Discard a creature card. (You may pay {2}{B} and discard a creature card in addition to any other costs as you cast this spell.)\nIf this creature was kicked, it enters with flying and with X +1/+1 counters on it, where X is the discarded card's mana value.";
-const GATHAN_RAIDERS: &str = "Hellbent — This creature gets +2/+2 as long as you have no cards in hand.\nMorph—Discard a card. (You can cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)";
+const GATHAN_RAIDERS: &str = "Hellbent — This creature gets +2/+2 as long as you have no cards in hand.\nMorph—Discard a card. (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)";
 
 fn main_phase() -> GameScenario {
     let mut scenario = GameScenario::new();
