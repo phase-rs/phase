@@ -10599,7 +10599,11 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::CounterAddedThisTurn { target: filter, .. }
         | QuantityRef::TokensCreatedThisTurn { filter, .. }
         | QuantityRef::DistinctCounterKindsAmong { filter } => filter_grammar_any(filter, visit),
-        QuantityRef::TargetObjectManaValue { filter }
+        QuantityRef::Power {
+            target_filter: Some(filter),
+            ..
+        }
+        | QuantityRef::TargetObjectManaValue { filter }
         | QuantityRef::FilteredTrackedSetSize { filter, .. } => filter_grammar_any(filter, visit),
         QuantityRef::PlayerCount { filter } | QuantityRef::EventContextPlayerCount { filter } => {
             player_filter_grammar_any(filter, visit)
@@ -10644,7 +10648,10 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::PlayerCounter { .. }
         | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::Variable { .. }
-        | QuantityRef::Power { .. }
+        | QuantityRef::Power {
+            target_filter: None,
+            ..
+        }
         | QuantityRef::BasePower { .. }
         | QuantityRef::Intensity { .. }
         | QuantityRef::Toughness { .. }
@@ -11400,7 +11407,11 @@ fn rewrite_quantity_ref_filter_props<C>(
             object_information_available,
             slot_context,
         ),
-        QuantityRef::TargetObjectManaValue { filter }
+        QuantityRef::Power {
+            target_filter: Some(filter),
+            ..
+        }
+        | QuantityRef::TargetObjectManaValue { filter }
         | QuantityRef::FilteredTrackedSetSize { filter, .. } => rewrite_filter_props(
             filter,
             rewrite_node,
@@ -11515,7 +11526,10 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::PlayerCounter { .. }
         | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::Variable { .. }
-        | QuantityRef::Power { .. }
+        | QuantityRef::Power {
+            target_filter: None,
+            ..
+        }
         | QuantityRef::BasePower { .. }
         | QuantityRef::Intensity { .. }
         | QuantityRef::Toughness { .. }
@@ -13983,6 +13997,15 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
             player_scope_is_selected_dependent(player)
                 || target_filter_has_unsupported_selected_ref(filter, true)
         }
+        QuantityRef::Power {
+            scope,
+            target_filter,
+        } => {
+            object_scope_is_selected_dependent(scope)
+                || target_filter
+                    .as_deref()
+                    .is_some_and(|filter| target_filter_has_unsupported_selected_ref(filter, true))
+        }
         QuantityRef::TargetObjectManaValue { filter } => {
             target_filter_has_unsupported_selected_ref(filter, true)
         }
@@ -14021,7 +14044,6 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
             .as_ref()
             .is_some_and(|axis| controller_ref_is_selected_dependent(axis, false)),
         QuantityRef::CountersOn { scope, .. }
-        | QuantityRef::Power { scope }
         | QuantityRef::BasePower { scope }
         | QuantityRef::Intensity { scope }
         | QuantityRef::Toughness { scope }
@@ -15054,7 +15076,15 @@ pub enum QuantityRef {
     /// the first object target's power. `CostPaidObject` subsumes the former
     /// `EventContextSourcePower` (CR 608.2k: cost OR trigger-condition
     /// referent).
-    Power { scope: ObjectScope },
+    Power {
+        scope: ObjectScope,
+        /// CR 115.1: The filter of a target expressly named by this quantity.
+        /// Older unqualified Target scopes retain their derived creature slot.
+        /// A clause bound to a previously announced target group reads that
+        /// group's occurrences without deriving another slot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_filter: Option<Box<TargetFilter>>,
+    },
     /// CR 208.4b + CR 613.4b: Base power of an object, scoped via
     /// `ObjectScope`. This reads the value after characteristic-defining and
     /// set effects (layers 7a–7b), before counters and other modifiers (layer
@@ -16101,8 +16131,10 @@ impl QuantityRef {
     pub fn references_cost_paid_object(&self) -> bool {
         match self {
             // Object-axis refs: read the cost-paid object iff scoped to it.
-            QuantityRef::Power { scope }
-            | QuantityRef::BasePower { scope }
+            QuantityRef::Power { scope, target_filter } =>
+                matches!(scope, ObjectScope::CostPaidObject)
+                    || target_filter.as_deref().is_some_and(TargetFilter::references_cost_paid_object),
+            QuantityRef::BasePower { scope }
             | QuantityRef::Toughness { scope }
             | QuantityRef::Intensity { scope }
             | QuantityRef::ObjectManaValue { scope }
@@ -17186,7 +17218,7 @@ pub enum ObjectScopeRead {
 /// Classify every reference explicitly (no wildcard) so a new variant requires a decision.
 pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
     match qty {
-        QuantityRef::Power { scope }
+        QuantityRef::Power { scope, .. }
         | QuantityRef::BasePower { scope }
         // CR 608.2h: intensity is information from a specific object, read
         // through `resolve_object_pt` like power (digital-only; no CR entry of its own).
@@ -30050,10 +30082,10 @@ pub fn effect_needs_target_creature_quantity_slot(effect: &Effect) -> bool {
     let Some(derived) = effect_target_slot_filter(effect) else {
         return false;
     };
+    if derived.binding == Some(CountBinding::Explicit) {
+        return true;
+    }
     if quantity_slot_filter_selects_players(&derived.filter) {
-        if derived.binding == Some(CountBinding::Explicit) {
-            return true;
-        }
         return !effect_primary_target_supplies_player_target(effect);
     }
     !effect_primary_target_supplies_creature_target(effect)
@@ -30147,6 +30179,7 @@ fn quantity_expr_reads_target_object_pt(expr: &QuantityExpr) -> bool {
             qty,
             QuantityRef::Power {
                 scope: ObjectScope::Target,
+                ..
             } | QuantityRef::Toughness {
                 scope: ObjectScope::Target,
             }
@@ -30522,10 +30555,9 @@ pub fn quantity_expr_target_slot_filter(expr: &QuantityExpr) -> Option<QuantityS
 }
 
 /// CR 115.1 + CR 601.2c: A target slot derived from a count `QuantityRef` —
-/// the slot's legality filter plus, for `TargetZoneCardCount`, the count's
-/// announcement binding (which decides whether the slot is a separately
-/// declared CR 601.2c instance or rides the primary's choice). `None`
-/// binding = legacy refs without the axis (today's gate behavior applies).
+/// the slot's legality filter and its announcement binding. The binding
+/// identifies a separately declared instance or a shared count target.
+/// Legacy refs without binding metadata retain the existing slot rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuantitySlotDerivation {
     pub filter: TargetFilter,
@@ -30541,9 +30573,16 @@ pub struct QuantitySlotDerivation {
 pub fn quantity_ref_target_slot_spec(qty: &QuantityRef) -> Option<QuantitySlotDerivation> {
     match qty {
         QuantityRef::CardsCycled { .. } => None,
-        // CR 208.1: power/toughness are creature numbers — the target slot is a creature.
         QuantityRef::Power {
             scope: ObjectScope::Target,
+            target_filter: Some(filter),
+        } => Some(QuantitySlotDerivation {
+            filter: (**filter).clone(),
+            binding: Some(CountBinding::Explicit),
+        }),
+        // CR 208.1: power/toughness are creature numbers — the target slot is a creature.
+        QuantityRef::Power {
+            scope: ObjectScope::Target, ..
         }
         | QuantityRef::BasePower {
             scope: ObjectScope::Target,
@@ -30936,7 +30975,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::PlayerActionsThisTurn { player, .. }
         | QuantityRef::SacrificedThisTurn { player, .. }
         | QuantityRef::BattlefieldEntriesThisTurn { player, .. } => player_scope_recipient_read(player),
-        QuantityRef::Power { scope }
+        QuantityRef::Power { scope, .. }
         | QuantityRef::BasePower { scope }
         | QuantityRef::Intensity { scope }
         | QuantityRef::Toughness { scope }
@@ -51535,6 +51574,7 @@ mod tests {
         let noted = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Anaphoric,
+                target_filter: None,
             },
         };
         let effect = Effect::NoteNumber {

@@ -1,7 +1,7 @@
 use crate::support::shared_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{Effect, TargetRef};
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -188,7 +188,6 @@ fn grace_reads_an_opponents_creature() {
         .last()
         .and_then(|entry| entry.ability())
         .expect("Soul's Grace on the stack");
-    assert!(matches!(&ability.effect, Effect::TargetOnly { .. }));
     assert_eq!(ability.targets, [TargetRef::Object(creature)]);
     cast.resolve().assert_life_delta(P0, 4);
     assert_finished(&runner);

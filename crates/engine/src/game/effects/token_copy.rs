@@ -7157,6 +7157,7 @@ mod tests {
                             inner: Box::new(QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: ObjectScope::Source,
+                                    target_filter: None,
                                 },
                             }),
                             divisor: 2,

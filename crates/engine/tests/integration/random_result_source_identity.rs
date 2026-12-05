@@ -2589,6 +2589,7 @@ fn characteristic_branch(blink: bool) {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_filter: None,
                 },
             },
             player: TargetFilter::Controller,

@@ -3493,7 +3493,25 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
         // always safe — it only forces an extra re-scan, never a stale read).
         QuantityRef::TargetControllerCounter { kind: _ } => Axes::CONSERVATIVE,
         QuantityRef::Variable { name: _ } => Axes::NONE,
-        QuantityRef::Power { scope, .. } | QuantityRef::BasePower { scope, .. } => {
+        QuantityRef::Power {
+            scope,
+            target_filter,
+        } => {
+            let reads = Axes {
+                sibling: SiblingReads::scoped(scope, CharacteristicKinds::POWER_TOUGHNESS, mode),
+                ..Axes::NONE
+            }
+            .or(scan_object_scope(scope));
+            match target_filter {
+                Some(filter) => reads.or(scan_target_filter(
+                    filter,
+                    FilterReadContext::SnapshotOrEvent,
+                    mode,
+                )),
+                None => reads,
+            }
+        }
+        QuantityRef::BasePower { scope, .. } => {
             let mut acc = Axes {
                 event: false,
                 sibling: SiblingReads::scoped(scope, CharacteristicKinds::POWER_TOUGHNESS, mode),
@@ -13924,6 +13942,7 @@ mod tests {
         for qty in [
             QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_filter: None,
             },
             QuantityRef::BasePower {
                 scope: ObjectScope::Source,
@@ -13999,6 +14018,7 @@ mod tests {
         assert!(ability_uses_event_context(
             &ability_with_amount(QuantityRef::Power {
                 scope: ObjectScope::EventSource,
+                target_filter: None,
             }),
             ScanMode::Conservative
         ));
@@ -14320,7 +14340,8 @@ mod tests {
         // Source power (Orcish Siegemaster class) is a sibling-mutable read.
         assert!(ability_reads_sibling_mutable(&ability_with_amount(
             QuantityRef::Power {
-                scope: ObjectScope::Source
+                scope: ObjectScope::Source,
+                target_filter: None,
             }
         )));
         assert!(ability_reads_sibling_mutable(&ability_with_amount(

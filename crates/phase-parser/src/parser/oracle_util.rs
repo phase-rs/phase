@@ -922,7 +922,6 @@ pub(crate) fn parse_count_expr_with_exclusion(
 pub(crate) struct CountSlot<'a> {
     /// The typed count.
     pub count: QuantityExpr,
-    pub quantity_target: Option<Box<TargetFilter>>,
     /// The span between the count head and its binder (or the clause end), case
     /// preserved. The verb consumes it whole with its own noun grammar
     /// ("cards", "life", "cards from their hand").
@@ -1065,7 +1064,6 @@ fn parse_count_slot_with_targeting<'a>(
                     alt((tag("plus "), tag("minus "))).parse(i)
                 })?;
                 return Some(CountSlot {
-                    quantity_target: None,
                     count: offset,
                     noun: after_head[..noun.len()].trim_end(),
                     where_x: None,
@@ -1074,7 +1072,6 @@ fn parse_count_slot_with_targeting<'a>(
         }
         let (count, noun) = apply_rounding_postmodifier(count, after_head.trim());
         return Some(CountSlot {
-            quantity_target: None,
             count,
             noun,
             where_x: None,
@@ -1086,15 +1083,13 @@ fn parse_count_slot_with_targeting<'a>(
         .trim_end_matches(',')
         .trim_end();
     let quantity = after_head[quantity_start..].trim();
-    let mut quantity_target = None;
     let (count, where_x) = match binder {
         CountBinder::EqualTo => {
             let declaration = match targeting {
                 CountTargeting::Reference => None,
                 CountTargeting::Declaration => parse_named_power_count(quantity),
             };
-            if let Some((count, target)) = declaration {
-                quantity_target = Some(Box::new(target));
+            if let Some(count) = declaration {
                 (count, None)
             } else {
                 (parse_equal_to_count(quantity, ctx)?, None)
@@ -1151,7 +1146,6 @@ fn parse_count_slot_with_targeting<'a>(
     };
     let (count, noun) = apply_rounding_postmodifier(count, noun);
     Some(CountSlot {
-        quantity_target,
         count,
         noun,
         where_x,
@@ -1159,12 +1153,12 @@ fn parse_count_slot_with_targeting<'a>(
 }
 
 #[inline(never)]
-fn parse_named_power_count(text: &str) -> Option<(QuantityExpr, TargetFilter)> {
+fn parse_named_power_count(text: &str) -> Option<QuantityExpr> {
     let lower = text.trim_end_matches(['.', ',']).trim_end().to_lowercase();
-    let (qty, filter) = super::oracle_nom::bridge::nom_parse_lower(&lower, |input| {
+    let qty = super::oracle_nom::bridge::nom_parse_lower(&lower, |input| {
         all_consuming(super::oracle_nom::quantity::parse_target_power_quantity).parse(input)
     })?;
-    Some((QuantityExpr::Ref { qty }, filter))
+    Some(QuantityExpr::Ref { qty })
 }
 
 /// CR 614.1a: the count position's text without its trailing period and one
@@ -1283,7 +1277,7 @@ fn mixed_operand_scopes(count: &QuantityExpr) -> bool {
         match expr {
             QuantityExpr::Ref {
                 qty:
-                    QuantityRef::Power { scope }
+                    QuantityRef::Power { scope, .. }
                     | QuantityRef::Toughness { scope }
                     | QuantityRef::ObjectManaValue { scope },
             } => scopes.push(*scope),
@@ -6413,7 +6407,8 @@ mod tests {
             Some((
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::CostPaidObject
+                        scope: ObjectScope::CostPaidObject,
+                        target_filter: None,
                     }
                 },
                 "cards".to_string()
@@ -6582,7 +6577,10 @@ mod tests {
     #[test]
     fn count_slot_where_x_its_power_reads_trigger_event_object() {
         let power = |scope| QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope },
+            qty: QuantityRef::Power {
+                scope,
+                target_filter: None,
+            },
         };
         let event_subject = || ParseContext {
             subject: Some(TargetFilter::Typed(

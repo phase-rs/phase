@@ -3832,7 +3832,10 @@ fn lower_referent_stat(
         }
     };
     let qty = match stat {
-        PtStat::Power => QuantityRef::Power { scope },
+        PtStat::Power => QuantityRef::Power {
+            scope,
+            target_filter: None,
+        },
         PtStat::Toughness => QuantityRef::Toughness { scope },
         PtStat::TotalPowerToughness => return None,
     };
@@ -12691,6 +12694,7 @@ mod tests {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_filter: None,
                     },
                 },
                 comparator: Comparator::EQ,
@@ -15956,6 +15960,7 @@ mod tests {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_filter: None,
                 }
             }
         );
@@ -16005,6 +16010,7 @@ mod tests {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_filter: None,
                 }
             }
         );
@@ -18820,6 +18826,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Source,
+                        target_filter: None,
                     },
                 },
             })
@@ -20458,7 +20465,8 @@ mod referent_owner_tests {
             condition,
             Some(quantity(
                 QuantityRef::Power {
-                    scope: ObjectScope::Source
+                    scope: ObjectScope::Source,
+                    target_filter: None,
                 },
                 Comparator::LE,
                 QuantityExpr::Fixed { value: 16 }

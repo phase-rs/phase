@@ -541,6 +541,7 @@ fn distinct_source_token_specs_refuse_the_run() {
             let source_power = PtValue::Quantity(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_filter: None,
                 },
             });
             *power = source_power.clone();

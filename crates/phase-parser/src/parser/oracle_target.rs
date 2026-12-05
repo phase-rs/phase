@@ -8551,6 +8551,7 @@ fn parse_power_suffix(
             qty: match stat {
                 PtStat::Power => QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_filter: None,
                 },
                 PtStat::Toughness => QuantityRef::Toughness {
                     scope: ObjectScope::CostPaidObject,
@@ -9399,7 +9400,7 @@ fn rebind_compound_slot_referent_in_prop(prop: &mut FilterProp) {
 fn rebind_compound_slot_referent_in_quantity(expr: &mut QuantityExpr) {
     fn rebind_ref(qty: &mut QuantityRef) {
         let scope = match qty {
-            QuantityRef::Power { scope }
+            QuantityRef::Power { scope, .. }
             | QuantityRef::BasePower { scope }
             | QuantityRef::Toughness { scope }
             | QuantityRef::ObjectManaValue { scope }

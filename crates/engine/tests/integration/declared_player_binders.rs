@@ -373,6 +373,7 @@ fn rider() -> Effect {
         amount: QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_filter: None,
             },
         },
         player: TargetFilter::ParentTargetController,

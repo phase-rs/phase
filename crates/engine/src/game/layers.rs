@@ -5333,7 +5333,11 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         }
 
         // Boxed single-`TargetFilter` variants (deref coercion → &TargetFilter).
-        QuantityRef::TargetObjectManaValue { filter }
+        QuantityRef::Power {
+            target_filter: Some(filter),
+            ..
+        }
+        | QuantityRef::TargetObjectManaValue { filter }
         | QuantityRef::FilteredTrackedSetSize { filter, .. } => {
             target_filter_reads_life_total(filter)
         }
@@ -20736,6 +20740,7 @@ mod tests {
                         lhs: QuantityExpr::Ref {
                             qty: QuantityRef::Power {
                                 scope: ObjectScope::Recipient,
+                                target_filter: None,
                             },
                         },
                         comparator: crate::types::ability::Comparator::LE,

@@ -20746,6 +20746,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                         qty:
                             crate::types::ability::QuantityRef::Power {
                                 scope: scope @ crate::types::ability::ObjectScope::Source,
+                                ..
                             },
                     } = amount
                     {
@@ -82295,6 +82296,7 @@ mod legacy_damage_each_player_source_restore_tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_filter: None,
                     },
                 },
                 player_filter: PlayerFilter::Opponent,
@@ -82375,6 +82377,7 @@ mod legacy_damage_each_player_source_restore_tests {
                     amount: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::EventSource,
+                            ..
                         },
                     },
                     player_filter: PlayerFilter::Opponent,
@@ -82466,6 +82469,7 @@ mod legacy_damage_each_player_source_restore_tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_filter: None,
                     },
                 },
                 player_filter: PlayerFilter::Opponent,

@@ -16245,6 +16245,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_filter: None,
             },
         };
         assert_declaration_witnesses(
@@ -16581,6 +16582,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_filter: None,
             },
         };
         let mut cases = Vec::new();
@@ -18056,6 +18058,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_filter: None,
                     },
                 },
                 target: TargetFilter::Controller,
@@ -19474,6 +19477,7 @@ mod tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_filter: None,
                     },
                 },
                 player: TargetFilter::ParentTargetController,
@@ -19610,7 +19614,10 @@ mod tests {
             )
         };
         let power = |scope| QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope },
+            qty: QuantityRef::Power {
+                scope,
+                target_filter: None,
+            },
         };
         let rider = |origin: TargetReadOrigin| {
             let mut rider = ResolvedAbility::new(
@@ -19947,6 +19954,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_filter: None,
                     },
                 },
                 target: TargetFilter::ParentTargetController,
@@ -27199,6 +27207,7 @@ mod tests {
                     inner: Box::new(QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Target,
+                            target_filter: None,
                         },
                     }),
                     offset: 1,
@@ -27250,6 +27259,7 @@ mod tests {
                     value: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Target,
+                            target_filter: None,
                         },
                     },
                 },
@@ -27364,6 +27374,7 @@ mod tests {
             count: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_filter: None,
                 },
             },
         }];
@@ -27401,6 +27412,7 @@ mod tests {
         assert_eq!(
             quantity_ref_target_slot_spec(&QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_filter: None,
             })
             .map(|d| d.filter),
             Some(TargetFilter::Typed(TypedFilter::creature())),
@@ -27679,6 +27691,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_filter: None,
                     },
                 },
                 target: TargetFilter::Player,
@@ -31063,6 +31076,7 @@ mod tests {
                         value: QuantityExpr::Ref {
                             qty: QuantityRef::Power {
                                 scope: ObjectScope::Target,
+                                target_filter: None,
                             },
                         },
                     }],
@@ -31240,6 +31254,7 @@ mod tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_filter: None,
                     },
                 },
                 target: TargetFilter::Typed(TypedFilter {
@@ -31898,6 +31913,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_filter: None,
                     },
                 },
             }],
@@ -32168,6 +32184,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_filter: None,
                     },
                 },
             }],
@@ -33532,6 +33549,7 @@ mod tests {
         let value = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_filter: None,
             },
         };
         let effect = |mods| Effect::GenericEffect {

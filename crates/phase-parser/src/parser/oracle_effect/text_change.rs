@@ -86,7 +86,6 @@ pub(super) fn try_parse_text_change_clause(tp: TextPair<'_>) -> Option<ParsedEff
     Some(ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
-        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,

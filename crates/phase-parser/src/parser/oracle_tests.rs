@@ -5727,6 +5727,7 @@ fn exuberant_wolfbear_full_oracle_attack_trigger_targets_human_and_sets_dynamic_
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_filter: None,
                     },
                 },
             },
@@ -17593,7 +17594,8 @@ fn phthisis_destroy_then_lose_life_power_plus_toughness() {
                     exprs[0],
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: ObjectScope::Anaphoric
+                            scope: ObjectScope::Anaphoric,
+                            ..
                         }
                     }
                 ),
@@ -21713,7 +21715,7 @@ fn duggan_private_detective_full_kit_parses() {
                         if matches!(
                             inner.as_ref(),
                             QuantityExpr::Ref {
-                                qty: QuantityRef::Power { scope: ObjectScope::Source }
+                                qty: QuantityRef::Power { scope: ObjectScope::Source, .. }
                             }
                         )
                 ),
@@ -30823,6 +30825,7 @@ fn drizzt_dies_trigger_puts_difference_counters_gated_by_power_comparison() {
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::EventSource,
+                        target_filter: None,
                     },
                 },
                 "left operand is the dying creature's (LKI) power"
@@ -30832,6 +30835,7 @@ fn drizzt_dies_trigger_puts_difference_counters_gated_by_power_comparison() {
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_filter: None,
                     },
                 },
                 "right operand is the source's power"
@@ -30866,6 +30870,7 @@ fn drizzt_dies_trigger_puts_difference_counters_gated_by_power_comparison() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::EventSource,
+                target_filter: None,
             },
         }
     );
@@ -30874,6 +30879,7 @@ fn drizzt_dies_trigger_puts_difference_counters_gated_by_power_comparison() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_filter: None,
             },
         }
     );
@@ -31173,7 +31179,14 @@ fn conformer_shuriken_binds_difference_to_the_clause_comparison() {
         &["Artifact"],
         &["Equipment"],
     );
-    assert_comparative_difference_chain(&r, |scope| QuantityRef::Power { scope }, Comparator::GT);
+    assert_comparative_difference_chain(
+        &r,
+        |scope| QuantityRef::Power {
+            scope,
+            target_filter: None,
+        },
+        Comparator::GT,
+    );
 }
 
 /// CR 208.1 + CR 608.2c: every shape the comparative gate accepts,
@@ -31182,7 +31195,10 @@ fn conformer_shuriken_binds_difference_to_the_clause_comparison() {
 /// printed).
 #[test]
 fn comparative_pt_gate_accepted_shapes_bind_the_difference() {
-    let power: fn(ObjectScope) -> QuantityRef = |scope| QuantityRef::Power { scope };
+    let power: fn(ObjectScope) -> QuantityRef = |scope| QuantityRef::Power {
+        scope,
+        target_filter: None,
+    };
     let toughness: fn(ObjectScope) -> QuantityRef = |scope| QuantityRef::Toughness { scope };
     for (phrase, stat, comparator) in [
         ("greater power", power, Comparator::GT),
@@ -31320,7 +31336,10 @@ fn comparative_gate_after_a_non_announcing_producer_fails_closed() {
     );
     assert_comparative_difference_chain(
         &control,
-        |scope| QuantityRef::Power { scope },
+        |scope| QuantityRef::Power {
+            scope,
+            target_filter: None,
+        },
         Comparator::GT,
     );
 }
@@ -36568,6 +36587,7 @@ fn cyclops_gladiator_if_you_do_damage_back_reads_targets_power_not_sources() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_filter: None,
             },
         },
         "the first sentence's 'its power' is the attacking Cyclops's OWN power"
@@ -36596,6 +36616,7 @@ fn cyclops_gladiator_if_you_do_damage_back_reads_targets_power_not_sources() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Anaphoric,
+                target_filter: None,
             },
         },
         "the damage-back amount must read the TARGET creature's ('that \
@@ -40439,6 +40460,7 @@ fn fling_damage_equal_to_sacrificed_power() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_filter: None,
             },
         }
     );

@@ -47,6 +47,7 @@ fn add_vivi(state: &mut GameState, power: i32) -> ObjectId {
                     count: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Source,
+                            target_filter: None,
                         },
                     },
                     color_options: vec![ManaColor::Blue, ManaColor::Red],

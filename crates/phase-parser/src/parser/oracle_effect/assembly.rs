@@ -25,20 +25,19 @@ use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::parser::oracle_nom::error::OracleError;
 use crate::parser::oracle_nom::target::chain_text_mentions_chosen_object;
 use crate::types::ability::{
-    effect_has_stack_target_declaration, effect_stack_target_declaration_matching,
-    effect_variant_name, AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind,
-    AggregateFunction, CastFromZoneDriver, CastingPermission, ChoiceType, ChosenGroupId,
-    Comparator, ControllerRef, DamageChannel, DelayedTriggerCondition, DigRestOrder,
-    DigRestRemainder, DigSource, Duration, Effect, EffectOutcomeSignal, EffectScope, FilterProp,
-    InstructionJoin, LibraryPosition, PlayerFilter, PlayerScope, QuantityExpr, QuantityRef,
-    RepeatContinuation, ReturnResultId, SharedQuality, SharedQualityRelation, SiblingCondition,
-    StaticCondition, SubAbilityLink, TapStateChange, TargetFilter, TypeFilter, TypedFilter,
+    effect_has_stack_target_declaration, effect_variant_name, AbilityCondition, AbilityCost,
+    AbilityDefinition, AbilityKind, AggregateFunction, CastFromZoneDriver, CastingPermission,
+    ChoiceType, ChosenGroupId, Comparator, ControllerRef, DamageChannel, DelayedTriggerCondition,
+    DigRestOrder, DigRestRemainder, DigSource, Duration, Effect, EffectOutcomeSignal, EffectScope,
+    FilterProp, InstructionJoin, LibraryPosition, PlayerFilter, PlayerScope, QuantityExpr,
+    QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality, SharedQualityRelation,
+    SiblingCondition, StaticCondition, SubAbilityLink, TapStateChange, TargetFilter, TypeFilter,
+    TypedFilter,
 };
 use crate::types::game_state_kinds::TargetSelectionConstraint;
 use crate::types::zones::Zone;
 
 use super::conditions::ability_condition_to_static_condition;
-use super::controller_quantity_consumer;
 use super::lower::{
     append_remember_card_to_standalone_exiled_choice, apply_where_x_ability_expression,
     apply_where_x_to_latest_def, attach_alt_ability_cost_to_previous_play_from_exile,
@@ -2057,76 +2056,6 @@ fn chain_nodes(defs: &[AbilityDefinition]) -> impl Iterator<Item = &AbilityDefin
         .flat_map(|def| std::iter::successors(Some(def), |node| node.sub_ability.as_deref()))
 }
 
-/// CR 608.2c: A source-scoped prevention with a demonstrative subject can
-/// surface the slot named by a preceding quantity. Bind to that announcement
-/// by clause identity, even when the reader executes before its publisher.
-#[inline(never)]
-fn quantity_target_bindings(ir: &EffectChainIr) -> Vec<(ClauseId, ClauseId, ChosenGroupId)> {
-    ir.clauses
-        .iter()
-        .enumerate()
-        .filter_map(|(index, reader)| {
-            let target = reader.parsed.quantity_target.as_deref()?;
-            if !controller_quantity_consumer(&reader.parsed.effect) {
-                return None;
-            }
-            let publisher = if let Some(owner) = reader.reads_chosen_clause {
-                ir.clauses.iter().find(|candidate| {
-                    candidate.id == owner
-                        && effect_stack_target_declaration_matching(
-                            &candidate.parsed.effect,
-                            || false,
-                            || false,
-                            &|filter| filter == target,
-                        )
-                })?
-            } else {
-                ir.clauses[index + 1..]
-                    .iter()
-                    .find(|candidate| candidate.damage_source_anaphor_owner == Some(reader.id))?
-            };
-            let group = publisher
-                .declared_group()
-                .unwrap_or(ChosenGroupId(publisher.id.0));
-            Some((reader.id, publisher.id, group))
-        })
-        .collect()
-}
-
-/// CR 115.1a + CR 115.1d: announce the object named in the quantity. A child
-/// bound to its parent's announcement reads the power without a derived slot.
-#[inline(never)]
-fn lower_quantity_target(
-    bindings: &[(ClauseId, ClauseId, ChosenGroupId)],
-    clause: &ClauseIr,
-    mut def: AbilityDefinition,
-) -> AbilityDefinition {
-    if let Some((_, _, group)) = bindings.iter().find(|(_, owner, _)| *owner == clause.id) {
-        def.declares_chosen_group = Some(*group);
-    }
-    let Some(target) = clause.parsed.quantity_target.as_deref() else {
-        return def;
-    };
-    if !controller_quantity_consumer(&def.effect) {
-        return def;
-    }
-    if let Some((_, _, group)) = bindings.iter().find(|(reader, _, _)| *reader == clause.id) {
-        def.reads_chosen_group = Some(*group);
-        return def;
-    }
-    let mut head = AbilityDefinition::new(
-        def.kind,
-        Effect::TargetOnly {
-            target: target.clone(),
-        },
-    );
-    head.sub_link = def.sub_link;
-    def.sub_link = SubAbilityLink::ContinuationStep;
-    def.target_reads = crate::types::ability::TargetReadOrigin::ParentAnnouncement;
-    head.sub_ability = Some(Box::new(def));
-    head
-}
-
 /// CR 601.2c: an instruction that publishes its moved objects and declares a
 /// player-chosen object target (not a context reference or the untyped `Any`).
 fn declares_published_object_target(effect: &Effect) -> bool {
@@ -2793,8 +2722,6 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     let _chain = tracing::debug_span!(target: "engine::parser::binding", "chain", kind = ?ir.kind, clauses = ir.clauses.len()).entered();
     let kind = ir.kind;
     let continuation_kind = ir.continuation_kind.unwrap_or(AbilityKind::Spell);
-
-    let quantity_bindings = quantity_target_bindings(ir);
 
     // ── Phase 1: ClauseIr → AbilityDefinition ──────────────────────────
     let mut defs: Vec<AbilityDefinition> = Vec::new();
@@ -4346,7 +4273,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             def = def.unless_pay(modifier.clone());
         }
 
-        let mut current_defs = vec![lower_quantity_target(&quantity_bindings, clause_ir, def)];
+        let mut current_defs = vec![def];
         if let Some(ref sub) = clause_sub {
             current_defs.push(*sub.clone());
         }

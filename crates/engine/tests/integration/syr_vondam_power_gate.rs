@@ -170,6 +170,7 @@ fn syr_vondam_power_gate_parses_on_both_legs() {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_filter: None,
                 },
             },
             comparator: Comparator::GE,

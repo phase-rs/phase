@@ -9114,6 +9114,7 @@ mod tests {
     fn power_src() -> QuantityRef {
         QuantityRef::Power {
             scope: ObjectScope::Source,
+            target_filter: None,
         }
     }
     fn base_power_target() -> QuantityRef {
@@ -10444,6 +10445,7 @@ mod tests {
             legacy(&ra(Effect::GainEnergy {
                 amount: qref(QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_filter: None,
                 }),
             })),
             "CostPaidObject quantity scope"
@@ -10577,7 +10579,10 @@ mod tests {
                 scope,
                 counter_type: None,
             },
-            |scope| QuantityRef::Power { scope },
+            |scope| QuantityRef::Power {
+                scope,
+                target_filter: None,
+            },
         ];
         for read in reads {
             let mut expected = rw_quantity_ref(&read(bound));

@@ -377,6 +377,7 @@ fn ward_cost_to_ability_cost(ward_cost: &WardCost) -> AbilityCost {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_filter: None,
                 },
             },
         },
@@ -20058,8 +20059,11 @@ fn player_scope_unbound(scope: &PlayerScope, reader: BindingReader) -> bool {
 /// while a wrong `false` deletes a real ability off the stack.
 fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bool {
     match qty {
+        QuantityRef::Power { scope, target_filter } => {
+            object_scope_unbound(*scope, reader)
+                || target_filter.as_deref().is_some_and(|filter| filter_binding_diverges(filter, reader))
+        }
         QuantityRef::CountersOn { scope, .. }
-        | QuantityRef::Power { scope }
         | QuantityRef::BasePower { scope }
         | QuantityRef::Intensity { scope }
         | QuantityRef::Toughness { scope }
@@ -32719,6 +32723,7 @@ pub mod tests {
             obj.keywords.push(Keyword::Firebending(QuantityExpr::Ref {
                 qty: crate::types::ability::QuantityRef::Power {
                     scope: crate::types::ability::ObjectScope::Source,
+                    target_filter: None,
                 },
             }));
         }
@@ -33473,6 +33478,7 @@ pub mod tests {
                             count: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: crate::types::ability::ObjectScope::CostPaidObject,
+                                    target_filter: None,
                                 },
                             },
                             target: TargetFilter::SelfRef,
@@ -34080,6 +34086,7 @@ pub mod tests {
                             value: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: crate::types::ability::ObjectScope::Source,
+                                    target_filter: None,
                                 },
                             },
                         },
@@ -34199,6 +34206,7 @@ pub mod tests {
                             value: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: crate::types::ability::ObjectScope::Source,
+                                    target_filter: None,
                                 },
                             },
                         },
@@ -34361,6 +34369,7 @@ pub mod tests {
                             value: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: crate::types::ability::ObjectScope::Source,
+                                    target_filter: None,
                                 },
                             },
                         },
@@ -37268,7 +37277,8 @@ pub mod tests {
         // The quantity entry: object scope and population.
         assert_eq!(
             quantity(QuantityRef::Power {
-                scope: ObjectScope::Source
+                scope: ObjectScope::Source,
+                target_filter: None,
             }),
             (false, false, false)
         );
@@ -37433,6 +37443,7 @@ pub mod tests {
                 "ObjectScope::EventSource",
                 quantity(QuantityRef::Power {
                     scope: ObjectScope::EventSource,
+                    target_filter: None,
                 }),
                 (false, true, true),
             ),
@@ -37440,6 +37451,7 @@ pub mod tests {
                 "ObjectScope::EventTarget",
                 quantity(QuantityRef::Power {
                     scope: ObjectScope::EventTarget,
+                    target_filter: None,
                 }),
                 (false, true, true),
             ),
@@ -37716,6 +37728,7 @@ pub mod tests {
                 Axis::Targets,
                 quantity_leaf(QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_filter: None,
                 }),
             ),
             (
@@ -44241,7 +44254,8 @@ pub mod tests {
             AbilityCost::PayLife {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Source
+                        scope: ObjectScope::Source,
+                        ..
                     }
                 }
             }
@@ -49718,6 +49732,7 @@ pub mod tests {
                     rhs: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: crate::types::ability::ObjectScope::Source,
+                            target_filter: None,
                         },
                     },
                 },
@@ -57549,6 +57564,7 @@ pub mod tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Source,
+                        target_filter: None,
                     },
                 },
                 player: TargetFilter::Controller,

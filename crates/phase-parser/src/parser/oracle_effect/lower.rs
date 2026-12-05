@@ -2158,7 +2158,7 @@ fn quantity_expr_reads_other_revealed_card(expr: &QuantityExpr) -> bool {
 fn quantity_ref_reads_other_revealed_card(qty: &QuantityRef) -> bool {
     let scope = match qty {
         QuantityRef::ObjectManaValue { scope }
-        | QuantityRef::Power { scope }
+        | QuantityRef::Power { scope, .. }
         | QuantityRef::BasePower { scope }
         | QuantityRef::Toughness { scope }
         | QuantityRef::ObjectColorCount { scope }
@@ -11488,7 +11488,6 @@ pub(super) fn try_parse_distribute_damage(
     Some(ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
-        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11581,7 +11580,6 @@ pub(super) fn try_parse_distribute_counters(lower: &str, text: &str) -> Option<P
     Some(ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
-        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11648,7 +11646,6 @@ pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectCla
     Some(ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
-        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11780,7 +11777,6 @@ pub(super) fn try_parse_bidirectional_prevent(
     Some(ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
-        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -12580,6 +12576,7 @@ fn try_parse_each_source_power_damage<'a>(
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_filter: None,
                     },
                 },
                 tag("their power"),
@@ -13698,6 +13695,7 @@ fn parse_where_x_quantity_with_owner(
         return Some(QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::RingBearer,
+                target_filter: None,
             },
         });
     }
@@ -14027,6 +14025,7 @@ fn parse_where_x_printed_name_possessive_stat(expression_lower: &str) -> Option<
             ),
             |(_, _)| QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_filter: None,
             },
         ),
         map(
@@ -14822,10 +14821,11 @@ fn rebind_dynamic_keyword_value_to_recipient(
     };
     match value {
         QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope },
+            qty: QuantityRef::Power { scope, .. },
         } => QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: rebound(scope),
+                target_filter: None,
             },
         },
         QuantityExpr::Ref {
@@ -15016,7 +15016,13 @@ pub(super) fn parse_demonstrative_object_stat(
             value(DemonstrativeNoun::Permanent, tag("that permanent's ")),
         )),
         alt((
-            value(QuantityRef::Power { scope }, tag("power")),
+            value(
+                QuantityRef::Power {
+                    scope,
+                    target_filter: None,
+                },
+                tag("power"),
+            ),
             value(QuantityRef::Toughness { scope }, tag("toughness")),
             value(
                 QuantityRef::ObjectManaValue { scope },
@@ -15116,7 +15122,7 @@ fn rebind_target_anaphor_continuous_modification(
 pub(super) fn rebind_pt_scope_to_target(expr: &mut QuantityExpr, from: ObjectScope) {
     match expr {
         QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope } | QuantityRef::Toughness { scope },
+            qty: QuantityRef::Power { scope, .. } | QuantityRef::Toughness { scope },
         } if *scope == from => {
             *scope = ObjectScope::Target;
         }
@@ -16295,6 +16301,7 @@ mod tests {
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::EventSource,
+                        target_filter: None,
                     },
                 },
             ),
@@ -16320,6 +16327,7 @@ mod tests {
                     inner: Box::new(QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::EventSource,
+                            target_filter: None,
                         },
                     }),
                     offset: 2,
@@ -16331,6 +16339,7 @@ mod tests {
                     inner: Box::new(QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::EventSource,
+                            target_filter: None,
                         },
                     }),
                     divisor: 2,
@@ -16344,6 +16353,7 @@ mod tests {
                     inner: Box::new(QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::EventSource,
+                            target_filter: None,
                         },
                     }),
                 },
@@ -16364,6 +16374,7 @@ mod tests {
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_filter: None,
                 },
             }),
         );
@@ -16377,6 +16388,7 @@ mod tests {
                 inner: Box::new(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_filter: None,
                     },
                 }),
                 offset: 2,
@@ -18892,6 +18904,7 @@ mod where_x_tests {
         use Carrier::*;
         let power = QuantityRef::Power {
             scope: ObjectScope::EventSource,
+            target_filter: None,
         };
         let toughness = QuantityRef::Toughness {
             scope: ObjectScope::EventSource,
@@ -18967,7 +18980,8 @@ mod where_x_tests {
                 Effect::PutCounter {
                     count: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: ObjectScope::Target
+                            scope: ObjectScope::Target,
+                            ..
                         }
                     },
                     ..
@@ -18986,7 +19000,7 @@ mod where_x_tests {
             (
                 "Whenever another creature you control enters, put X +1/+1 counters on target creature, where X is that creature's power.",
                 true,
-                QuantityRef::Power { scope: ObjectScope::Target },
+                QuantityRef::Power { scope: ObjectScope::Target, target_filter: None, },
             ),
             (
                 "Whenever another creature you control enters, put X +1/+1 counters on target creature, where X is that creature's mana value.",
@@ -19338,6 +19352,7 @@ mod where_x_tests {
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_filter: None,
                 },
             })
         );
@@ -20048,7 +20063,10 @@ mod where_x_tests {
         }
         fn power(scope: ObjectScope) -> QuantityExpr {
             QuantityExpr::Ref {
-                qty: QuantityRef::Power { scope },
+                qty: QuantityRef::Power {
+                    scope,
+                    target_filter: None,
+                },
             }
         }
 
@@ -20113,6 +20131,7 @@ mod where_x_tests {
             inner: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_filter: None,
                 },
             }),
             minimum: 0,
@@ -20159,6 +20178,7 @@ mod where_x_tests {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_filter: None,
                 },
             },
             "a participle cost referent must keep the CR 608.2k scope"
@@ -20455,7 +20475,10 @@ mod where_x_tests {
 
     fn power(scope: ObjectScope) -> QuantityExpr {
         QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope },
+            qty: QuantityRef::Power {
+                scope,
+                target_filter: None,
+            },
         }
     }
 

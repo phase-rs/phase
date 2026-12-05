@@ -2176,6 +2176,7 @@ mod tests {
                     count: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: crate::types::ability::ObjectScope::Source,
+                            target_filter: None,
                         },
                     },
                     color_options: vec![ManaColor::Red],

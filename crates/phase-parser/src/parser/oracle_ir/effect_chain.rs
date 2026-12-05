@@ -900,9 +900,6 @@ pub(crate) struct ClauseIr {
     /// resolution-time choice (`bind_anaphors_across_resolution_choices`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reads_chosen_clause: Option<ClauseId>,
-    /// The quantity clause that named this prevention clause's damage source.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) damage_source_anaphor_owner: Option<ClauseId>,
     /// CR 115.1 + CR 608.2c: where this clause's `ObjectScope::Target` reads take
     /// their object from. Written only by the comparative "that creature" gate
     /// after it proves the immediately preceding clause announced the object.
@@ -1118,7 +1115,6 @@ impl ClauseIr {
             id: _,
             declares_chosen_clause,
             reads_chosen_clause,
-            damage_source_anaphor_owner,
             target_reads,
             sibling_condition,
             instruction_join,
@@ -1154,7 +1150,6 @@ impl ClauseIr {
         } = self;
         *declares_chosen_clause = None;
         *reads_chosen_clause = None;
-        *damage_source_anaphor_owner = None;
         *target_reads = TargetReadOrigin::OwnAnnouncement;
         *sibling_condition = SiblingCondition::Dependent;
         *instruction_join = InstructionJoin::Own;
@@ -1959,7 +1954,6 @@ impl ClauseDraft<'_> {
             id,
             declares_chosen_clause,
             reads_chosen_clause,
-            damage_source_anaphor_owner: None,
             target_reads: TargetReadOrigin::OwnAnnouncement,
             sibling_condition: SiblingCondition::Dependent,
             instruction_join: InstructionJoin::Own,

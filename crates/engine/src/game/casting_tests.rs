@@ -52981,6 +52981,7 @@ fn agatha_dynamic_power_reduces_controlled_creature_ability_cost() {
             minimum_mana: Some(1),
             dynamic_count: Some(QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_filter: None,
             }),
             exemption: crate::types::statics::ActivationExemption::None,
             activator: None,
@@ -53254,6 +53255,7 @@ fn agatha_reduced_creature_ability_activates_via_production_path() {
                 minimum_mana: Some(1),
                 dynamic_count: Some(QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_filter: None,
                 }),
                 exemption: crate::types::statics::ActivationExemption::None,
                 activator: None,
@@ -62535,23 +62537,27 @@ fn cost_rider_target_classifiers_cover_every_target_reading_shape() {
 
     // Already covered before the rewrite (reach guards).
     assert!(reads(&QuantityRef::Power {
-        scope: ObjectScope::Target
+        scope: ObjectScope::Target,
+        target_filter: None,
     }));
     assert!(reads(&QuantityRef::CountersOn {
         scope: ObjectScope::Target,
         counter_type: None
     }));
     assert!(!reads(&QuantityRef::Power {
-        scope: ObjectScope::Source
+        scope: ObjectScope::Source,
+        target_filter: None,
     }));
 
     // Newly covered: object scope of the chain root's declared target.
     assert!(reads(&QuantityRef::Power {
-        scope: ObjectScope::ChainRootTarget
+        scope: ObjectScope::ChainRootTarget,
+        target_filter: None,
     }));
     // A demonstrative back-reference is the effect-context referent, not a declared target.
     assert!(!reads(&QuantityRef::Power {
-        scope: ObjectScope::Demonstrative
+        scope: ObjectScope::Demonstrative,
+        target_filter: None,
     }));
 
     // Newly covered: player-relative reads of the target player.
@@ -62608,7 +62614,8 @@ fn cost_rider_target_classifiers_cover_every_target_reading_shape() {
     assert!(parsed_condition_reads_targets(
         &ParsedCondition::QuantityVsEachOpponent {
             lhs: QuantityRef::Power {
-                scope: ObjectScope::Target
+                scope: ObjectScope::Target,
+                target_filter: None,
             },
             comparator: Comparator::GE,
             rhs: QuantityRef::HandSize {
@@ -62683,7 +62690,8 @@ fn cost_rider_target_classifiers_cover_every_target_reading_shape() {
     // A read settlement binds is not `Unbindable`.
     assert!(!quantity_ref_reads_target_object(
         &QuantityRef::Power {
-            scope: ObjectScope::Target
+            scope: ObjectScope::Target,
+            target_filter: None,
         },
         TargetRead::Unbindable
     ));
@@ -63526,6 +63534,7 @@ fn quantity_vs_each_opponent_skips_a_player_who_left_the_game() {
     let target_reading = ParsedCondition::QuantityVsEachOpponent {
         lhs: QuantityRef::Power {
             scope: ObjectScope::Target,
+            target_filter: None,
         },
         comparator: Comparator::GT,
         rhs: their_hand,

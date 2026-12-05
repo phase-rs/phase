@@ -3615,6 +3615,7 @@ mod tests {
             value: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_filter: None,
                 },
             },
         }]))
@@ -3653,6 +3654,7 @@ mod tests {
         let source_power = || QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_filter: None,
             },
         };
         let filter = TargetFilter::Typed(TypedFilter::default().properties(vec![
@@ -3737,6 +3739,7 @@ mod tests {
             let source_power = || QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_filter: None,
                 },
             };
             let target =

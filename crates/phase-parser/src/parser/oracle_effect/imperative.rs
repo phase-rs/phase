@@ -1050,13 +1050,13 @@ fn parse_life_amount(
     input: &str,
     ctx: &mut ParseContext,
     parse_count: CountSlotParser,
-) -> Option<(QuantityExpr, Option<Box<TargetFilter>>)> {
+) -> Option<QuantityExpr> {
     let body = crate::parser::oracle_util::normalize_count_slot_text(input);
     if let Ok((_, amount)) = all_consuming(parse_fixed_life_amount).parse(body) {
-        return Some((amount, None));
+        return Some(amount);
     }
     let slot = parse_count(input, ctx).filter(|slot| is_life_noun(slot.noun))?;
-    Some((slot.count, slot.quantity_target))
+    Some(slot.count)
 }
 
 type CountedInstruction<T> = (T, Option<QuantityExpr>);
@@ -1100,7 +1100,6 @@ pub(super) fn parse_draw_instruction<'a>(
         (
             NumericImperativeAst::Draw {
                 count: slot.count,
-                quantity_target: slot.quantity_target,
                 up_to,
             },
             slot.where_x,
@@ -1207,12 +1206,7 @@ pub(super) fn parse_delayed_player_instruction<'a>(
         preceded(peek(verb("become", "becomes")), parse_become_monarch),
         map(
             preceded(verb("gain", "gains"), parse_fixed_life_amount),
-            |amount| {
-                numeric(NumericImperativeAst::GainLife {
-                    amount,
-                    quantity_target: None,
-                })
-            },
+            |amount| numeric(NumericImperativeAst::GainLife { amount }),
         ),
         map(
             preceded(verb("lose", "loses"), parse_fixed_life_amount),
@@ -1523,7 +1517,7 @@ fn parse_numeric_imperative_ast_with_bare_card_source(
         if let Some(expr) = try_parse_half_life_amount(&after_lose.to_ascii_lowercase()) {
             return Some(NumericImperativeAst::LoseLife { amount: expr });
         }
-        let (amount, _) = parse_life_amount(after_lose, ctx, super::parse_count_slot)?;
+        let amount = parse_life_amount(after_lose, ctx, super::parse_count_slot)?;
         return Some(NumericImperativeAst::LoseLife { amount });
     }
 
@@ -1777,20 +1771,14 @@ fn parse_gain_life_numeric(
     // Probed before the count position, whose for-each binder reads the
     // player filter as an object count.
     if let Some(amount) = parse_gain_life_per_player(&after_gain.to_ascii_lowercase()) {
-        return Some(NumericImperativeAst::GainLife {
-            amount,
-            quantity_target: None,
-        });
+        return Some(NumericImperativeAst::GainLife { amount });
     }
-    let (amount, quantity_target) = parse_life_amount(
+    let amount = parse_life_amount(
         after_gain,
         ctx,
         super::parse_target_declaring_verb_count_slot,
     )?;
-    Some(NumericImperativeAst::GainLife {
-        amount,
-        quantity_target,
-    })
+    Some(NumericImperativeAst::GainLife { amount })
 }
 
 pub(super) fn lower_numeric_imperative_effect(ast: NumericImperativeAst) -> Effect {
@@ -1803,7 +1791,7 @@ pub(super) fn lower_numeric_imperative_effect(ast: NumericImperativeAst) -> Effe
         // `count: QuantityExpr::UpTo { max }` wrapper. Plain `up_to: false`
         // leaves the count expression unchanged; `up_to: true` wraps it so
         // the resolver peels it back at runtime.
-        NumericImperativeAst::Draw { count, up_to, .. } => Effect::Draw {
+        NumericImperativeAst::Draw { count, up_to } => Effect::Draw {
             count: if up_to {
                 QuantityExpr::up_to(count)
             } else {
@@ -1811,7 +1799,7 @@ pub(super) fn lower_numeric_imperative_effect(ast: NumericImperativeAst) -> Effe
             },
             target: TargetFilter::Controller,
         },
-        NumericImperativeAst::GainLife { amount, .. } => Effect::GainLife {
+        NumericImperativeAst::GainLife { amount } => Effect::GainLife {
             amount,
             player: TargetFilter::Controller,
         },
@@ -13094,7 +13082,6 @@ pub(super) fn with_shuffle_sub_ability(mut effect: Effect) -> ParsedEffectClause
     ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
-        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -15766,6 +15753,7 @@ fn anaphoric_trigger_body_note_value(rest: &str) -> Option<QuantityExpr> {
         value(
             QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Anaphoric,
+                target_filter: None,
             },
             tag::<_, _, OracleError<'_>>("its power"),
         ),
@@ -19276,22 +19264,6 @@ pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEff
     clause
 }
 
-#[inline(never)]
-fn lower_numeric_imperative_ast(mut ast: NumericImperativeAst) -> ParsedEffectClause {
-    let quantity_target = match &mut ast {
-        NumericImperativeAst::Draw {
-            quantity_target, ..
-        }
-        | NumericImperativeAst::GainLife {
-            quantity_target, ..
-        } => quantity_target.take(),
-        _ => None,
-    };
-    let mut clause = parsed_clause(lower_numeric_imperative_effect(ast));
-    clause.quantity_target = quantity_target;
-    clause
-}
-
 fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClause {
     match ast {
         ImperativeFamilyAst::SourcePrevention { effect, subject } => {
@@ -19300,7 +19272,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             clause
         }
         ImperativeFamilyAst::Structured(ImperativeAst::Numeric(ast)) => {
-            lower_numeric_imperative_ast(ast)
+            parsed_clause(lower_numeric_imperative_effect(ast))
         }
         // CR 601.2c + CR 608.2b + CR 707.10: announce the targets in one slot,
         // then copy each remaining legal target. The child binds to that slot.
@@ -20813,7 +20785,11 @@ fn rebind_costpaid_scope_to_recipient(expr: QuantityExpr) -> QuantityExpr {
             qty: match qty {
                 QuantityRef::Power {
                     scope: CostPaidObject,
-                } => QuantityRef::Power { scope: Recipient },
+                    ..
+                } => QuantityRef::Power {
+                    scope: Recipient,
+                    target_filter: None,
+                },
                 QuantityRef::Toughness {
                     scope: CostPaidObject,
                 } => QuantityRef::Toughness { scope: Recipient },
@@ -26228,7 +26204,8 @@ mod tests {
                         amount,
                         QuantityExpr::Ref {
                             qty: QuantityRef::Power {
-                                scope: crate::types::ability::ObjectScope::Anaphoric
+                                scope: crate::types::ability::ObjectScope::Anaphoric,
+                                ..
                             }
                         }
                     ),
@@ -26254,7 +26231,8 @@ mod tests {
                     amount,
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: crate::types::ability::ObjectScope::Anaphoric
+                            scope: crate::types::ability::ObjectScope::Anaphoric,
+                            ..
                         }
                     }
                 ),
@@ -26288,7 +26266,8 @@ mod tests {
                             exprs[0],
                             QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
-                                    scope: crate::types::ability::ObjectScope::Anaphoric
+                                    scope: crate::types::ability::ObjectScope::Anaphoric,
+                                    ..
                                 }
                             }
                         ),
@@ -26443,6 +26422,7 @@ mod tests {
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: crate::types::ability::ObjectScope::Target,
+                            target_filter: None,
                         }
                     },
                     "X must bind to the parent target's power, read live while \
@@ -26481,6 +26461,7 @@ mod tests {
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: crate::types::ability::ObjectScope::CostPaidObject,
+                            target_filter: None,
                         }
                     },
                     "a plain Controller-performed amass has no parent target to \
@@ -26831,7 +26812,8 @@ mod tests {
                     count,
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: crate::types::ability::ObjectScope::Source
+                            scope: crate::types::ability::ObjectScope::Source,
+                            target_filter: None,
                         }
                     }
                 );
@@ -32137,6 +32119,7 @@ mod tests {
         let cost_paid = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_filter: None,
             },
         };
         let out = super::rebind_distributive_recipient_count(
@@ -32152,6 +32135,7 @@ mod tests {
         let anaphor = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_filter: None,
             },
         };
         let rebound = super::rebind_distributive_recipient_count(
@@ -32162,7 +32146,8 @@ mod tests {
             rebound,
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Recipient
+                    scope: ObjectScope::Recipient,
+                    ..
                 }
             }
         ));
@@ -32176,6 +32161,7 @@ mod tests {
             left: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_filter: None,
                 },
             }),
             right: Box::new(QuantityExpr::Power {
@@ -32202,7 +32188,8 @@ mod tests {
             *left,
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Recipient
+                    scope: ObjectScope::Recipient,
+                    ..
                 }
             }
         ));

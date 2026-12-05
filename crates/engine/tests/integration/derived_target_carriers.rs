@@ -634,6 +634,7 @@ fn stale_self_definition_does_not_skip_independent_definition_or_subchain() {
                             value: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: ObjectScope::Target,
+                                    target_filter: None,
                                 },
                             },
                         }]),

@@ -31545,6 +31545,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_filter: None,
                     },
                 },
             })

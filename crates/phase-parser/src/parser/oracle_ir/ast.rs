@@ -38,9 +38,6 @@ pub(crate) struct ParsedEffectClause {
     /// How the prevention instruction names its damage source.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) damage_source_subject: Option<DamageSourceSubject>,
-    /// Object target named by this instruction's quantity.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) quantity_target: Option<Box<TargetFilter>>,
     pub(crate) effect: Effect,
     pub(crate) duration: Option<Duration>,
     /// Compound "and" remainder parsed into a sub_ability chain.
@@ -1325,14 +1322,12 @@ impl ImperativeFamilyAst {
 pub(crate) enum NumericImperativeAst {
     Draw {
         count: QuantityExpr,
-        quantity_target: Option<Box<TargetFilter>>,
         /// CR 121.1 + CR 608.2d: "Draw up to N cards" — drawing player picks
         /// any 0..count. Mirrors NumericImperativeAst::Sacrifice's up_to.
         up_to: bool,
     },
     GainLife {
         amount: QuantityExpr,
-        quantity_target: Option<Box<TargetFilter>>,
     },
     LoseLife {
         amount: QuantityExpr,
@@ -1408,21 +1403,12 @@ impl NumericImperativeAst {
             }
         }
         match self {
-            Self::Draw {
-                count,
-                quantity_target,
-                up_to,
-            } => Self::Draw {
+            Self::Draw { count, up_to } => Self::Draw {
                 count: replace_fixed_quantity(count, quantity),
-                quantity_target,
                 up_to,
             },
-            Self::GainLife {
-                amount,
-                quantity_target,
-            } => Self::GainLife {
+            Self::GainLife { amount } => Self::GainLife {
                 amount: replace_fixed_quantity(amount, quantity),
-                quantity_target,
             },
             Self::LoseLife { amount } => Self::LoseLife {
                 amount: replace_fixed_quantity(amount, quantity),
@@ -2670,7 +2656,6 @@ pub(crate) fn parsed_clause(effect: Effect) -> ParsedEffectClause {
     ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
-        quantity_target: None,
         head_text: None,
         optional_targeting: false,
         effect,

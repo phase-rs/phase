@@ -19746,6 +19746,7 @@ mod tests {
                     lhs: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Recipient,
+                            target_filter: None,
                         },
                     },
                     comparator: Comparator::LE,
@@ -20320,6 +20321,7 @@ mod tests {
                             value: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: ObjectScope::Source,
+                                    target_filter: None,
                                 },
                             },
                         },

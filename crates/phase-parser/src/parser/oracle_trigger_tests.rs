@@ -1429,6 +1429,7 @@ fn liberator_mana_spent_intervening_if_survives_the_pipeline() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Source,
+                target_filter: None,
             },
         }
     );
@@ -4127,6 +4128,7 @@ fn assert_trigger_relative_pt_source(
     let expected_quantity = match stat {
         PtStat::Power => Some(QuantityRef::Power {
             scope: ObjectScope::CostPaidObject,
+            target_filter: None,
         }),
         PtStat::Toughness => Some(QuantityRef::Toughness {
             scope: ObjectScope::CostPaidObject,
@@ -4496,7 +4498,7 @@ fn source_named_then_bare_it_binds_the_source_across_the_class() {
                         damage_source: None,
                         amount: QuantityExpr::Ref {
                             qty: QuantityRef::Power {
-                                scope: ObjectScope::Source
+                                scope: ObjectScope::Source, ..
                             }
                         },
                         ..
@@ -5032,7 +5034,8 @@ fn parse_serial_attack_block_target_compound() {
                 damage_each_player_amount(execute),
                 Some(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: crate::types::ability::ObjectScope::Source
+                        scope: crate::types::ability::ObjectScope::Source,
+                        ..
                     }
                 })
             ),
@@ -5166,6 +5169,7 @@ fn trigger_hulkling_etb_greater_power_or_toughness_than_source() {
         value: QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_filter: None,
             },
         },
     };
@@ -5231,6 +5235,7 @@ fn parse_entering_single_stat_greater_than_source_emits_one_prop() {
             PtStat::Power,
             QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_filter: None,
             },
         ),
         (
@@ -5791,6 +5796,7 @@ fn parse_deathknell_berserker_dies_power_lki_intervening_if() {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: crate::types::ability::ObjectScope::Source,
+                    target_filter: None,
                 },
             },
             comparator: Comparator::GE,
@@ -8423,7 +8429,7 @@ fn strict_pronoun_pt_gate_binds_source_only_on_self_trigger() {
         Some(TriggerCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::Power { scope },
+                    qty: QuantityRef::Power { scope, .. },
                 },
             comparator,
             rhs,
@@ -8476,7 +8482,7 @@ fn strict_pronoun_pt_gate_binds_source_only_on_self_trigger() {
         Some(TriggerCondition::QuantityComparison {
             lhs:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::Power { scope },
+                    qty: QuantityRef::Power { scope, .. },
                 },
             comparator,
             ..
@@ -11116,6 +11122,7 @@ fn parse_cloud_ex_soldier_attack_trigger_structure() {
                     qty:
                         QuantityRef::Power {
                             scope: crate::types::ability::ObjectScope::Source,
+                            ..
                         },
                 },
             comparator: Comparator::GE,
@@ -12771,6 +12778,7 @@ fn doran_attack_block_pump_resolves_pt_difference() {
             left: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Recipient,
+                    target_filter: None,
                 },
             }),
             right: Box::new(QuantityExpr::Ref {
@@ -12837,6 +12845,7 @@ fn jaws_of_defeat_binds_life_loss_to_entering_creature_pt_difference() {
             left: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Demonstrative,
+                    target_filter: None,
                 },
             }),
             right: Box::new(QuantityExpr::Ref {
@@ -15112,7 +15121,7 @@ fn azog_morias_ruin_destroy_amass_by_destroyed_controller_conditional_draw() {
                 *count,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Target,
+                        scope: ObjectScope::Target, target_filter: None,
                     }
                 },
                 "X must bind to the destroyed creature's power, read live while present and via LKI once it has left"
@@ -19136,7 +19145,8 @@ fn trigger_esper_sentinel_unless_pay() {
             printed: None,
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: crate::types::ability::ObjectScope::Source
+                    scope: crate::types::ability::ObjectScope::Source,
+                    target_filter: None,
                 }
             }
         }
@@ -24539,6 +24549,7 @@ fn halana_alena_partners_combat_trigger_puts_source_power_counters() {
                 &QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_filter: None,
                     },
                 },
                 "where X is printed name's power must bind to Source, got {count:?}"
@@ -26649,6 +26660,7 @@ fn trigger_etb_from_graveyard_flayer() {
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::EventSource,
+                        ..
                     },
                 }
             ));
@@ -26685,6 +26697,7 @@ fn pyrogoyf_etb_damage_uses_entering_lhurgoyf_as_damage_source() {
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::EventSource,
+                        ..
                     },
                 }
             ));
@@ -37716,6 +37729,7 @@ fn trigger_intervening_if_selvala_power_greater_than_each_other() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::EventSource,
+                target_filter: None,
             },
         }
     );
@@ -38385,6 +38399,7 @@ fn taii_variant_damage_equals_recipient_power() {
             rhs: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::EventTarget,
+                    target_filter: None,
                 },
             },
         })
@@ -38445,7 +38460,7 @@ fn deals_damage_equal_to_its_power_does_not_set_event_target_gate() {
                     rhs,
                     QuantityExpr::Ref {
                         qty: QuantityRef::Toughness { scope: ObjectScope::EventTarget }
-                            | QuantityRef::Power { scope: ObjectScope::EventTarget },
+                            | QuantityRef::Power { scope: ObjectScope::EventTarget, .. },
                     }
                 )
         );
@@ -39330,6 +39345,7 @@ fn railway_brawler_counter_count_reads_entering_creature_power() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::EventSource,
+                target_filter: None,
             },
         },
         "count must read the ENTERING creature's power (EventSource), not the carrier"
@@ -39362,7 +39378,7 @@ fn self_power_counter_on_source_keeps_source_scope() {
     // PutCounter with a per-object power ref, that ref must stay Source-scoped
     // (on an attacks trigger, "its" is the carrier).
     if let Some(QuantityExpr::Ref {
-        qty: QuantityRef::Power { scope },
+        qty: QuantityRef::Power { scope, .. },
     }) = count
     {
         assert_eq!(
@@ -48790,7 +48806,10 @@ fn where_x_its_characteristic_binds_trigger_event_object() {
     let event = |qty: fn(ObjectScope) -> QuantityRef| QuantityExpr::Ref {
         qty: qty(ObjectScope::EventSource),
     };
-    let power = event(|scope| QuantityRef::Power { scope });
+    let power = event(|scope| QuantityRef::Power {
+        scope,
+        target_filter: None,
+    });
     let toughness = event(|scope| QuantityRef::Toughness { scope });
     let clamped_power = QuantityExpr::ClampMin {
         inner: Box::new(power.clone()),
@@ -50733,6 +50752,7 @@ fn damage_each_player_non_self_triggering_source_class_cards() {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::EventSource,
+                        ..
                     },
                 },
                 player_filter: PlayerFilter::Opponent,
@@ -50765,6 +50785,7 @@ fn damage_each_player_non_self_triggering_source_class_cards() {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::EventSource,
+                        ..
                     },
                 },
                 player_filter: PlayerFilter::Opponent,

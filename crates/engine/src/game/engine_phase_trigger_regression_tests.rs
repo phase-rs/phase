@@ -1351,6 +1351,7 @@ fn setup_esper_sentinel_unless_payment(pay_mana: bool) -> GameState {
                 quantity: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_filter: None,
                     },
                 },
             },

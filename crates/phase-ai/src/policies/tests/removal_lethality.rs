@@ -539,6 +539,7 @@ fn burn_source_power() -> Effect {
         amount: QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_filter: None,
             },
         },
         target: TargetFilter::Any,
