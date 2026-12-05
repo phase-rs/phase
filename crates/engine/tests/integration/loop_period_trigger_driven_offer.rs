@@ -321,20 +321,30 @@ fn offered(board: Board) -> Option<(Drive, Vec<Apply>)> {
         top_trigger_source(state)
     );
     match board {
-        // CR 117.3b/c: a span a repeat names is offered at the first priority window after the
-        // repeated resolution, before the minting trigger is back on top.
         Board::A => {
             assert_eq!(
                 engine::game::play_trace_view(state)
                     .and_then(|view| view.offered)
                     .map(|span| span.cause),
-                Some(NamingCause::Repeat),
-                "A: the offered span is the one a repeat named"
+                Some(NamingCause::TriggerTop),
+                "A: the offered span is the one its trigger on top named"
             );
-            assert_ne!(
+            assert_eq!(
                 top_trigger_source(state),
                 Some(drive.minting),
-                "A: the offer stands before the minting trigger's recurrence window"
+                "A: the offer stands at the window where the minting trigger is on top"
+            );
+            // CR 603.6a + CR 701.17a: Altar of the Brood mills each opponent once per permanent
+            // entering, the Soldier included: five entries from twelve cards.
+            assert_eq!(
+                state
+                    .players
+                    .iter()
+                    .skip(1)
+                    .map(|player| player.library.len())
+                    .collect::<Vec<_>>(),
+                [7, 7, 7],
+                "A: each opponent's library at the offer"
             );
         }
         Board::BAttendant | Board::BEnergyAttendant => {}
@@ -495,10 +505,9 @@ fn an_accumulating_stack_beneath_the_recurrence_is_offered_and_taken() {
     );
 }
 
-/// CR 117.3b/c + CR 608.1: Board A is offered before its recurrence window, for the period its base
-/// offer performs.
+/// CR 732.2a + CR 608.1: Board A is offered for the period its base offer performs.
 #[test]
-fn board_a_is_offered_early_for_its_base_period() {
+fn board_a_is_offered_for_its_base_period() {
     let Some((drive, _)) = offered(Board::A) else {
         return;
     };

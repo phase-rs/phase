@@ -21,8 +21,9 @@ pub(crate) fn same_up_to_rotation(performed: &[String], base: &[&str]) -> bool {
 }
 
 /// Board A's base period, in the order the cards resolve it from Abdel Adrian's enters trigger.
-pub(crate) const BOARD_A_PERIOD: [&str; 5] = [
+pub(crate) const BOARD_A_PERIOD: [&str; 6] = [
     "Abdel Adrian, Gorion's Ward",
+    "Altar of the Brood",
     "Animate Dead",
     "Altar of the Brood",
     "Animate Dead",
@@ -34,8 +35,9 @@ fn same_up_to_rotation_accepts_a_rotation_and_rejects_a_swap() {
     let rotated: Vec<String> = [
         "Animate Dead",
         "Altar of the Brood",
-        "Abdel Adrian, Gorion's Ward",
         "Animate Dead",
+        "Altar of the Brood",
+        "Abdel Adrian, Gorion's Ward",
         "Altar of the Brood",
     ]
     .map(String::from)

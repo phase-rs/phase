@@ -2302,9 +2302,10 @@ fn paused_resolution_cast_needs_pipeline(
 /// continuation, dispatch the observer triggers (dies-, discarded-, etc.)
 /// produced by that move across a possible continuation pause.
 ///
-/// `event_slice_start..event_slice_end` MUST bound the move's OWN events,
-/// captured BEFORE the continuation drain so that continuation-produced events
-/// are excluded.
+/// `event_slice_start..event_slice_end` bounds the move's own events, whose zone
+/// changes its logical owner collected. The events after it, the continuation's,
+/// are collected here too; the collector drops an occurrence already in the
+/// consumed-trigger ledger or queued by a logical zone-change owner (CR 603.2c).
 ///
 /// Returns `Some` in the B1 settled case; the post-action pipeline places the
 /// collected triggers with that boundary's one batch (CR 603.3b).
@@ -2333,14 +2334,11 @@ fn batch_or_drain_observer_triggers(
         state,
         events,
         owned,
+        // CR 603.2 + CR 603.6a: the continuation's events past the owner's range are checked once.
         |position, event| {
-            if position < event_slice_end {
-                !zone_changes_are_logically_owned || !matches!(event, GameEvent::ZoneChanged { .. })
-            } else {
-                // CR 603.2 + CR 608.2c: A typed completion can publish the
-                // player action without widening its owner's move range.
-                matches!(event, GameEvent::PlayerPerformedAction { .. })
-            }
+            position >= event_slice_end
+                || !zone_changes_are_logically_owned
+                || !matches!(event, GameEvent::ZoneChanged { .. })
         },
     );
     if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
@@ -2356,9 +2354,9 @@ fn batch_or_drain_observer_triggers(
     ))
 }
 
-/// CR 603.2 + CR 608.2c: the sacrifice already claimed its ordinary events.
-/// A continuation may prepend or re-park output, so only its typed action
-/// occurrences are collected here, irrespective of the old move positions.
+/// CR 603.2 + CR 608.2c: the range starts at the completion's sacrifice
+/// (`start`), which claimed its ordinary events, so every event from `start` is
+/// offered and the collector skips the claimed ones (CR 603.2c).
 fn finish_sacrifice_answer(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -8414,7 +8412,9 @@ pub(super) fn handle_resolution_choice(
                             }
                             set_priority(state, player);
                             resume_with_error_propagation(state, events)?;
-                            if let Some(outcome) = finish_sacrifice_answer(state, events, 0) {
+                            if let Some(outcome) =
+                                finish_sacrifice_answer(state, events, events_before_sacrifice)
+                            {
                                 return Ok(outcome);
                             }
                             return Ok(ResolutionChoiceOutcome::WaitingFor(
@@ -8770,7 +8770,9 @@ pub(super) fn handle_resolution_choice(
                             // ladder changes (issue #5925).
                             set_priority(state, player);
                             resume_with_error_propagation(state, events)?;
-                            if let Some(outcome) = finish_sacrifice_answer(state, events, 0) {
+                            if let Some(outcome) =
+                                finish_sacrifice_answer(state, events, events_before_sacrifice)
+                            {
                                 return Ok(outcome);
                             }
                             return Ok(ResolutionChoiceOutcome::WaitingFor(

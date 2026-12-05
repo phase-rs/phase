@@ -153,8 +153,7 @@ fn capture_frames(
             state.waiting_for,
             WaitingFor::LoopShortcut { proposer, .. } if proposer == P0
         );
-        // CR 117.3b/c: an offer can stand before the minting trigger's recurrence window, at the
-        // first window after a repeated resolution.
+        // CR 732.2a: an offer replaces the priority frame of the window it stands at.
         let window = offer
             || (matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0)
                 && top_trigger_source(state) == Some(minting)
@@ -291,13 +290,23 @@ fn every_census_read_answers_on_the_blink_boards_and_a_restored_offer_as_at_the_
         return;
     };
     for (frame, state) in board_a.read.iter().enumerate() {
-        // CR 117.3b/c: board A is offered at the first window after a repeated resolution.
         assert_eq!(
             engine::game::play_trace_view(state)
                 .and_then(|view| view.offered)
                 .map(|span| span.cause),
-            Some(engine::game::NamingCause::Repeat),
-            "board A frame {frame} is an offer of the span a repeat named"
+            Some(engine::game::NamingCause::TriggerTop),
+            "board A frame {frame} is an offer of the span its trigger on top named"
+        );
+        // CR 603.6a + CR 701.17a: each repetition's three entries mill each opponent three cards.
+        assert_eq!(
+            state
+                .players
+                .iter()
+                .skip(1)
+                .map(|player| player.library.len())
+                .collect::<Vec<_>>(),
+            [7 - 3 * frame; 3],
+            "board A frame {frame}: each opponent's library"
         );
         assert_eq!(answers(state), trigger_driven, "board A frame {frame}");
     }
