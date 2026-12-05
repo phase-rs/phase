@@ -347,6 +347,8 @@ fn kaerveks_spite_hand_funds_skirge_familiar_before_the_hand_is_discarded() {
 
 /// CR 601.2g: every {B} comes from discarding the whole hand to three Skirge
 /// Familiars in the mana window; "discard your hand" then has nothing left.
+/// CR 701.9b + CR 400.2: the third discard has one card left, the whole hand,
+/// so it is paid without a prompt.
 #[test]
 fn kaerveks_spite_paid_entirely_by_discarding_the_hand_to_skirge_familiars() {
     let mut scenario = GameScenario::new();
@@ -362,9 +364,16 @@ fn kaerveks_spite_paid_entirely_by_discarding_the_hand_to_skirge_familiars() {
     let life_before = runner.life(P1);
 
     cast_manually(&mut runner, spell);
-    for (&familiar, &card) in familiars.iter().zip(&hand) {
+    for (&familiar, &card) in familiars.iter().zip(&hand).take(2) {
         discard_to_familiar(&mut runner, familiar, card);
     }
+    activate(&mut runner, familiars[2]);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "the last card is discarded without a prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().objects[&hand[2]].zone, Zone::Graveyard);
     runner
         .act(GameAction::PassPriority)
         .expect("passing finishes the payment");
@@ -466,7 +475,10 @@ fn ruthless_disposal_discard_is_chosen_before_the_mana_window() {
         "{:?}",
         runner.state().waiting_for
     );
-    discard_to_familiar(&mut runner, familiar, a);
+    // CR 701.9b + CR 400.2: A is now the whole hand, so Skirge Familiar's
+    // discard is paid without a prompt.
+    activate(&mut runner, familiar);
+    assert_eq!(runner.state().objects[&a].zone, Zone::Graveyard);
     for &swamp in &swamps {
         activate(&mut runner, swamp);
     }
@@ -830,7 +842,7 @@ const GEOLOGICAL_APPRAISER: &str = "When this creature enters, if you cast it, d
 enum DiscoverLeg {
     EmptyHand,
     OtherCard,
-    /// The other card's discard parks on a replacement choice.
+    /// The other cards' discard parks on a replacement choice.
     OtherCardBehindWarden,
 }
 
@@ -865,7 +877,15 @@ fn appraiser_discovers_kaerveks_spite(leg: DiscoverLeg) -> (usize, Vec<ObjectId>
             .add_spell_to_library_top(P0, name, true)
             .with_mana_cost(ManaCost::generic(9));
     }
-    let other = (leg != DiscoverLeg::EmptyHand).then(|| scenario.add_card_to_hand(P0, "Other"));
+    // Two cards keep "discard your hand" an arrangement the owner makes at a
+    // prompt (CR 404.3); a one-card hand would be paid without one.
+    let others: Vec<ObjectId> = match leg {
+        DiscoverLeg::EmptyHand => vec![],
+        DiscoverLeg::OtherCard | DiscoverLeg::OtherCardBehindWarden => ["Other A", "Other B"]
+            .into_iter()
+            .map(|name| scenario.add_card_to_hand(P0, name))
+            .collect(),
+    };
     if leg == DiscoverLeg::OtherCardBehindWarden {
         scenario
             .add_creature(P1, "Graveyard Warden", 1, 1)
@@ -908,7 +928,7 @@ fn appraiser_discovers_kaerveks_spite(leg: DiscoverLeg) -> (usize, Vec<ObjectId>
             } => {
                 prompted_discard = true;
                 GameAction::SelectCards {
-                    cards: other.into_iter().collect(),
+                    cards: others.clone(),
                 }
             }
             WaitingFor::ReplacementChoice { candidates, .. } => GameAction::ChooseReplacement {
@@ -993,7 +1013,9 @@ fn kaerveks_spite_hand_discard_prompt_keeps_its_commit_decisions_out_of_the_proj
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let spell = add_kaerveks_spite(&mut scenario);
+    // Two cards: a one-card hand is discarded without a prompt (CR 404.3).
     scenario.add_card_to_hand(P0, "H1");
+    scenario.add_card_to_hand(P0, "H2");
     for _ in 0..3 {
         scenario.add_basic_land(P0, ManaColor::Black);
     }

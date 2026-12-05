@@ -5070,6 +5070,9 @@ fn repeated_discard_activation_witness(
         .id();
     let first = scenario.add_card_to_hand(P0, "First Repeated Discard Witness");
     let second = scenario.add_card_to_hand(P0, "Second Repeated Discard Witness");
+    // A third card keeps the second leg a real choice (CR 701.9b), so each
+    // repeated leg still surfaces its own prompt.
+    scenario.add_card_to_hand(P0, "Spare Repeated Discard Witness");
     (scenario.build(), source, [first, second])
 }
 

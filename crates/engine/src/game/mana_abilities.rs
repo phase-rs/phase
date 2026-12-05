@@ -33,7 +33,7 @@ use crate::types::triggers::trigger_mode_observes_mana_event;
 use crate::types::zones::Zone;
 use std::collections::HashSet;
 
-use super::casting::activated_ability_granting_object;
+use super::casting::{activated_ability_granting_object, DiscardCostSelection};
 use super::cost_payability::{eligible_exile_cost_objects, exile_cost_effective_zone};
 use super::effects::mana::resolve_restrictions;
 use super::engine::EngineError;
@@ -3063,16 +3063,32 @@ pub(super) fn advance_mana_ability_activation(
                     "Not enough cards in hand to discard for mana ability".to_string(),
                 ));
             }
-            return Ok(WaitingFor::PayCost {
-                player: pending.player,
-                kind: PayCostKind::Discard,
-                choices: cards,
+            return match DiscardCostSelection::new(
+                state,
+                pending.player,
+                pending.source_id,
                 count,
-                min_count: 0,
-                resume: CostResume::ManaAbility {
-                    mana_ability: Box::new(pending),
-                },
-            });
+                cards,
+            ) {
+                // CR 701.9b + CR 404.3 + CR 605.3b: no choice and nothing to arrange. Record
+                // the selection the prompt's answer would record and continue, as
+                // `route_pool_payment_plans` does for a single plan.
+                DiscardCostSelection::Forced(cards) => {
+                    let mut updated = pending;
+                    updated.chosen_discards = cards;
+                    advance_mana_ability_activation(state, updated, events)
+                }
+                DiscardCostSelection::Prompt { count, eligible } => Ok(WaitingFor::PayCost {
+                    player: pending.player,
+                    kind: PayCostKind::Discard,
+                    choices: eligible,
+                    count,
+                    min_count: 0,
+                    resume: CostResume::ManaAbility {
+                        mana_ability: Box::new(pending),
+                    },
+                }),
+            };
         }
     }
 
@@ -6849,8 +6865,9 @@ pub(crate) fn sacrifice_cost_choice(
 
 /// CR 601.2g + CR 605.3a: Whether paying this mana ability's cost asks the
 /// player to choose an object (a card to discard, a creature to tap, a card to
-/// exile, a permanent to sacrifice, evidence to collect), exactly the prompts
-/// `advance_mana_ability_activation` raises. Auto-tap never makes these choices.
+/// exile, a permanent to sacrifice, evidence to collect), the object choices
+/// `advance_mana_ability_activation` makes, counting a forced discard (auto-tap
+/// never spends a card). Auto-tap never makes these choices.
 pub(crate) fn cost_requires_object_choice(
     state: &GameState,
     player: PlayerId,

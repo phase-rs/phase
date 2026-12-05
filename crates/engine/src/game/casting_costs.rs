@@ -39,7 +39,7 @@ use crate::types::statics::{CostModifyMode, CostReductionReach, StaticMode, Stat
 use crate::types::zones::{ExileCostSourceZone, Zone};
 
 use super::announcement_triggers::stage_with_pending_owner;
-use super::casting::{emit_targeting_events, sacrifice_cost_bounds};
+use super::casting::{emit_targeting_events, sacrifice_cost_bounds, DiscardCostSelection};
 use super::engine::EngineError;
 use super::mana_abilities;
 use super::mana_payment;
@@ -5052,22 +5052,43 @@ fn pay_deferred_hand_discard_cost(
             }
             count
         }
-        // CR 404.3 + CR 701.9b: no random element, so the owner orders the hand through the selection.
         DeferredHandDiscardCost::WholeHand => {
             if eligible.is_empty() {
                 return Ok(None);
             }
+            // CR 404.3 + CR 701.9b: no random element. The owner arranges a hand of two or
+            // more cards through the prompt; a one-card hand has nothing to choose or arrange.
             let count = eligible.len();
-            let mut spell = Box::new(pending.clone());
+            let mut spell = pending.clone();
             spell.prepaid_finalization = finalization.cloned().map(Box::new);
-            return Ok(Some(WaitingFor::PayCost {
+            return match DiscardCostSelection::new(
+                state,
                 player,
-                kind: PayCostKind::Discard,
-                choices: eligible,
+                pending.object_id,
                 count,
-                min_count: count,
-                resume: CostResume::Spell { spell },
-            }));
+                eligible,
+            ) {
+                DiscardCostSelection::Forced(cards) => handle_discard_for_cost(
+                    state,
+                    player,
+                    spell,
+                    cards.len(),
+                    &cards,
+                    &cards,
+                    events,
+                )
+                .map(Some),
+                DiscardCostSelection::Prompt { count, eligible } => Ok(Some(WaitingFor::PayCost {
+                    player,
+                    kind: PayCostKind::Discard,
+                    choices: eligible,
+                    count,
+                    min_count: count,
+                    resume: CostResume::Spell {
+                        spell: Box::new(spell),
+                    },
+                })),
+            };
         }
     };
     if count == 0 {
@@ -9905,16 +9926,30 @@ fn surface_next_interactive_activation_cost_leg(
         cost,
         super::casting::DiscardCostPayer::Ability(&pending.ability),
     )? {
-        return Ok(Some(WaitingFor::PayCost {
-            player,
-            kind: PayCostKind::Discard,
-            choices: eligible,
-            count,
-            min_count: 0,
-            resume: CostResume::Spell {
-                spell: Box::new(pending.clone()),
-            },
-        }));
+        return match DiscardCostSelection::new(state, player, source_id, count, eligible) {
+            // CR 701.9b + CR 404.3 + CR 400.2: no choice and nothing to arrange; pay
+            // through the prompt's own handler, as the sacrifice-All arm below does.
+            DiscardCostSelection::Forced(cards) => handle_discard_for_cost(
+                state,
+                player,
+                pending.clone(),
+                cards.len(),
+                &cards,
+                &cards,
+                events,
+            )
+            .map(Some),
+            DiscardCostSelection::Prompt { count, eligible } => Ok(Some(WaitingFor::PayCost {
+                player,
+                kind: PayCostKind::Discard,
+                choices: eligible,
+                count,
+                min_count: 0,
+                resume: CostResume::Spell {
+                    spell: Box::new(pending.clone()),
+                },
+            })),
+        };
     }
 
     if let Some(amount) = super::casting::find_collect_evidence_activation_cost(cost) {
@@ -14657,7 +14692,8 @@ fn pay_additional_cost_with_source(
             if count == 0 {
                 return finish_pending_cost_or_cast(state, player, pending, events);
             }
-            // CR 601.2b: Discard requires interactive card selection — return a WaitingFor.
+            // CR 601.2b + CR 701.9b + CR 404.3 + CR 400.2: a real choice or
+            // arrangement prompts; a forced selection is paid now.
             let eligible = super::casting::find_eligible_discard_targets(
                 state,
                 player,
@@ -14671,16 +14707,33 @@ fn pay_additional_cost_with_source(
                     "Not enough cards in hand to discard".to_string(),
                 ));
             }
-            return Ok(WaitingFor::PayCost {
+            return match DiscardCostSelection::new(
+                state,
                 player,
-                kind: PayCostKind::Discard,
-                choices: eligible,
+                pending.object_id,
                 count,
-                min_count: 0,
-                resume: CostResume::Spell {
-                    spell: Box::new(pending),
-                },
-            });
+                eligible,
+            ) {
+                DiscardCostSelection::Forced(cards) => handle_discard_for_cost(
+                    state,
+                    player,
+                    pending,
+                    cards.len(),
+                    &cards,
+                    &cards,
+                    events,
+                ),
+                DiscardCostSelection::Prompt { count, eligible } => Ok(WaitingFor::PayCost {
+                    player,
+                    kind: PayCostKind::Discard,
+                    choices: eligible,
+                    count,
+                    min_count: 0,
+                    resume: CostResume::Spell {
+                        spell: Box::new(pending),
+                    },
+                }),
+            };
         }
         AbilityCost::Mana { cost: mana_cost } => {
             let split = DeclaredManaSplit {

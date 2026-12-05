@@ -1131,17 +1131,28 @@ fn a_modal_x_activation_announces_x_before_targets_and_costs() {
         "targets follow X, got {:?}",
         board.state().waiting_for
     );
+    assert!(
+        board.state().players[0].hand.contains(&card),
+        "the discard is not paid before targets"
+    );
     let pool = board.pool();
+    // CR 701.9b + CR 400.2: the fodder is the whole hand, so the discard is
+    // paid without a prompt once the target is chosen.
     board
         .runner
         .act(GameAction::SelectTargets {
             targets: vec![engine::types::ability::TargetRef::Player(P1)],
         })
         .expect("a legal target");
-    board
-        .runner
-        .act(GameAction::SelectCards { cards: vec![card] })
-        .expect("a legal discard");
+    assert!(
+        !matches!(board.state().waiting_for, WaitingFor::PayCost { .. }),
+        "a one-card hand is discarded without a prompt, got {:?}",
+        board.state().waiting_for
+    );
+    assert_eq!(
+        board.state().objects[&card].zone,
+        engine::types::zones::Zone::Graveyard
+    );
     assert!(board.on_stack());
     assert_eq!(pool - board.pool(), 3);
     assert!(
@@ -1196,6 +1207,8 @@ fn an_interactive_cost_activation_elects_before_paying_any_cost() {
         Activator::Oracle("{3}, Discard a card: You gain 1 life."),
         5,
     );
+    // Two cards keep the discard a choice the payer makes at a prompt; a
+    // one-card hand would be discarded without one (CR 701.9b).
     let card = {
         let state = board.runner.state_mut();
         let id = engine::game::zones::create_object(
@@ -1203,6 +1216,13 @@ fn an_interactive_cost_activation_elects_before_paying_any_cost() {
             engine::types::identifiers::CardId(8_800),
             P0,
             "Discard Fodder".to_string(),
+            engine::types::zones::Zone::Hand,
+        );
+        engine::game::zones::create_object(
+            state,
+            engine::types::identifiers::CardId(8_802),
+            P0,
+            "Other Fodder".to_string(),
             engine::types::zones::Zone::Hand,
         );
         engine::game::layers::evaluate_layers(state);

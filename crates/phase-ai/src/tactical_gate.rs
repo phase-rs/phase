@@ -8858,6 +8858,11 @@ mod tests {
                     .with_mana_cost(ManaCost::generic(1))
                     .id()
             });
+            // CR 400.2: a hidden hand card matching no tested X keeps the X=2
+            // discard a real choice even when the MV2 witness is its only match.
+            scenario
+                .add_spell_to_hand(P0, "MV3 hidden hand witness", false)
+                .with_mana_cost(ManaCost::generic(3));
             let (state, bolt, counter) =
                 printed_counter_stack(scenario, P1, pooled_mana(ManaType::Blue, 1));
             let definitions = activated_ability_definitions(&state, source);
