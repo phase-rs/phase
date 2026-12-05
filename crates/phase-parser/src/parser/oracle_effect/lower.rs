@@ -13635,11 +13635,6 @@ pub(crate) fn parse_where_x_quantity_expression_with_antecedents(
     where_x: &str,
     antecedents: &PlayerAntecedents,
 ) -> Option<QuantityExpr> {
-    if let Some(bound) =
-        WhereXBinding::new(Some(where_x), antecedents).resolve_player_population(where_x)
-    {
-        return bound.ok();
-    }
     if let Some(stat) = WhereXBinding::new(Some(where_x), antecedents).resolve_trigger_event_stat()
     {
         return Some(stat);
@@ -13696,6 +13691,13 @@ fn parse_where_x_quantity_with_owner(
 ) -> Option<QuantityExpr> {
     let expression = where_x.trim().trim_end_matches('.');
     let expression_lower = expression.to_ascii_lowercase();
+    // A recognized player population must bind before the generic readers
+    // can apply an implicit controller or drop the zone's owner.
+    if let Some(bound) =
+        nom_quantity::bind_where_x_player_population(&expression_lower, player_antecedents)
+    {
+        return bound.ok().map(|qty| QuantityExpr::Ref { qty });
+    }
     // CR 701.54a + CR 208.1: the ability controller's current Ring-bearer.
     if all_consuming((
         tag::<_, _, OracleError<'_>>("your ring-bearer"),
@@ -21554,5 +21556,32 @@ mod earthbend_after_token_tests {
         assert_eq!(*target, TargetFilter::TriggeringSource);
         assert_eq!(*origin, None);
         assert_eq!(*destination, Zone::Battlefield);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn where_x_entries_reject_unbound_player_populations() {
+    for expression in [
+        "the greatest power among creatures they control",
+        "the number of creatures they control of the chosen type",
+        "the number of instant and sorcery cards in that player's graveyard",
+    ] {
+        assert!(
+            parse_where_x_quantity_expression(expression).is_none(),
+            "{expression}"
+        );
+        assert!(
+            parse_where_x_quantity_core(expression).is_none(),
+            "{expression}"
+        );
+        assert!(
+            parse_where_x_quantity_expression_with_antecedents(
+                expression,
+                &PlayerAntecedents::default(),
+            )
+            .is_none(),
+            "{expression}"
+        );
     }
 }

@@ -7,12 +7,11 @@ use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-const INSCRIPTION: &str = "Kicker {2}{G}\nChoose one. If this spell was kicked, choose any number instead.\n• Put two +1/+1 counters on target creature.\n• Target player gains X life, where X is the greatest power among creatures they control.\n• Target creature you control fights target creature you don't control.";
 const PACT: &str = "Choose a creature type. Target player draws X cards and loses X life, where X is the number of creatures they control of the chosen type.";
 const MOUTH: &str = "When The Mouth of Sauron enters, target player mills three cards. Then amass Orcs X, where X is the number of instant and sorcery cards in that player's graveyard. (Put X +1/+1 counters on an Army you control. It's also an Orc. If you don't control an Army, create a 0/0 black Orc Army creature token first.)";
 
@@ -99,13 +98,7 @@ fn respond_with_hexproof(runner: &mut GameRunner, response: ObjectId) {
 
 fn inscription(scenario: &mut GameScenario) -> ObjectId {
     scenario.with_mana_pool(P0, mana(&[ManaType::Green; 5]));
-    scenario
-        .add_spell_to_hand_from_oracle(P0, "Inscription of Abundance", true, INSCRIPTION)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Green],
-            generic: 1,
-        })
-        .id()
+    printed(scenario, P0, "Inscription of Abundance", Zone::Hand)
 }
 
 fn announce_inscription(runner: &mut GameRunner, spell: ObjectId, creature: Option<ObjectId>) {
@@ -376,61 +369,133 @@ fn keening_stone_counts_the_targets_graveyard_before_milling() {
 
 // CR 608.2b + CR 608.2c: The resumed quantity uses the named declaration.
 #[test]
-fn parked_aggregate_reads_its_group_and_fails_closed_when_the_group_is_absent() {
-    use engine::game::filter::{DeclaredPlayerTarget, ParkedTargets};
-    use engine::game::quantity::resolve_quantity_with_parked_targets;
+fn parked_aggregate_reads_the_second_declaration_after_die_keep() {
     use engine::types::ability::{
-        AggregateFunction, CardTypeSetSource, ChosenGroupId, ControllerRef, ObjectProperty,
-        PropertyAggregate, QuantityExpr, QuantityRef, TargetFilter, TypeFilter, TypedFilter,
+        AbilityDefinition, AbilityKind, AggregateFunction, CardTypeSetSource, ChosenGroupId,
+        ControllerRef, DieRollModifier, Effect, ObjectProperty, PropertyAggregate, QuantityExpr,
+        QuantityRef, SubAbilityLink, TargetFilter, TypeFilter, TypedFilter,
     };
-    use engine::types::resolution::CapturedDeclarationPayload;
+    use engine::types::events::GameEvent;
 
+    // Kicked Inscription of Abundance is the nearest printed analogue. It
+    // combines multiple targets and a where-X population read. No printed
+    // card combines this quantity shape with two player declarations.
     let first = ChosenGroupId::declared_player(0);
     let second = ChosenGroupId::declared_player(1);
-    let mut scenario = GameScenario::new();
-    let source = scenario.add_creature(P0, "Source", 2, 2).id();
-    scenario.add_creature(P1, "Second group's creature", 5, 5);
-    let runner = scenario.build();
-    let targets = [TargetRef::Player(P0), TargetRef::Player(P1)];
-    let qty = QuantityExpr::Ref {
-        qty: QuantityRef::PropertyAggregate(
-            PropertyAggregate::new(
-                AggregateFunction::Max,
-                ObjectProperty::Power,
-                CardTypeSetSource::Objects {
-                    filter: TargetFilter::Typed(
-                        TypedFilter::new(TypeFilter::Creature)
-                            .controller(ControllerRef::DeclaredPlayer { group: second }),
-                    ),
-                },
-            )
-            .expect("a direct population controller can read a parked group"),
-        ),
-    };
-
-    for (declared_players, expected) in
-        [(vec![(first, P0), (second, P1)], 5), (vec![(first, P0)], 0)]
-    {
-        let capture = CapturedDeclarationPayload {
-            targets: targets.to_vec(),
-            target_pins: vec![None; targets.len()],
-            ahead: 0,
-            declared_players,
-        };
-        let parked = ParkedTargets {
-            local: &targets,
-            local_pins: &[],
-            root: &targets,
-            illegal_slots: &[],
-            root_pins: &[],
-            declared_capture: Some(&capture),
-            keyed_target_incarnations: &[],
-            declared_player: Some(DeclaredPlayerTarget::Legal(P0)),
-            scoped_player: None,
-        };
-        assert_eq!(
-            resolve_quantity_with_parked_targets(runner.state(), &qty, P0, source, parked),
-            expected
+    let declaration = |group| {
+        let mut ability = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::TargetOnly {
+                target: TargetFilter::Player,
+            },
         );
+        ability.declares_chosen_group = Some(group);
+        ability.sub_link = SubAbilityLink::SequentialSibling;
+        ability
+    };
+    let aggregate = PropertyAggregate::new(
+        AggregateFunction::Max,
+        ObjectProperty::Power,
+        CardTypeSetSource::Objects {
+            filter: TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Creature)
+                    .controller(ControllerRef::DeclaredPlayer { group: second }),
+            ),
+        },
+    )
+    .expect("declared controller is valid for an object population");
+    let mut roll = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::RollDie {
+            count: QuantityExpr::Fixed { value: 1 },
+            sides: 1,
+            results: vec![],
+            modifier: Some(DieRollModifier::Add {
+                value: QuantityExpr::Ref {
+                    qty: QuantityRef::PropertyAggregate(aggregate),
+                },
+            }),
+        },
+    );
+    roll.sub_link = SubAbilityLink::SequentialSibling;
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(
+        P0,
+        "Barbarian Class",
+        "If you would roll one or more dice, instead roll that many dice plus one and ignore the lowest roll.",
+    );
+    scenario.add_creature(P0, "First group's creature", 2, 2);
+    scenario.add_creature(P1, "Second group's creature", 5, 5);
+    let spell = scenario
+        .add_spell_to_hand(P0, "Declared-player roll", false)
+        .with_ability_definition(
+            declaration(first).sub_ability(declaration(second).sub_ability(roll)),
+        )
+        .id();
+    let mut runner = scenario.build();
+    start_cast(&mut runner, spell);
+    for player in [P0, P1] {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(player)),
+            })
+            .expect("announce the player declaration");
     }
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+    let WaitingFor::DieKeepChoice {
+        player: P0,
+        results,
+        ignore_count: 1,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected a die keep prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(results.as_slice(), [1, 1]);
+    let result = runner
+        .act(GameAction::SelectDieRolls {
+            ignore_indices: vec![0],
+        })
+        .expect("resume the parked roll");
+    let rolls: Vec<_> = result
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DieRolled { result, .. } => *result,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rolls,
+        [6],
+        "natural 1 plus the second player's greatest power"
+    );
+    finish(&mut runner);
+}
+
+#[test]
+fn legacy_parked_declaration_payload_loads_without_player_groups() {
+    use engine::types::resolution::CapturedDeclarationPayload;
+
+    let legacy = serde_json::json!({
+        "targets": [TargetRef::Player(P1)],
+        "target_pins": [null],
+        "ahead": 1
+    });
+    let payload: CapturedDeclarationPayload =
+        serde_json::from_value(legacy.clone()).expect("read a pre-group parked payload");
+    assert_eq!(payload.targets, [TargetRef::Player(P1)]);
+    assert_eq!(payload.ahead, 1);
+    assert!(payload.declared_players.is_empty());
+    assert_eq!(serde_json::to_value(payload).unwrap(), legacy);
 }

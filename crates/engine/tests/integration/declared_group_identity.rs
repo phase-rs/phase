@@ -1070,6 +1070,9 @@ fn d1_object_effects_reach_only_the_groups_players_objects() {
 }
 
 /// D1c: with two declared players, a quantity reads the group it names.
+/// Kicked Inscription of Abundance is the nearest printed analogue, with
+/// multiple targets and a where-X population read. It declares one player
+/// target, and no printed card combines this quantity shape with two.
 #[test]
 fn d1c_quantity_filter_reads_the_groups_player() {
     let [(first, _), (second, _)] = two_groups();

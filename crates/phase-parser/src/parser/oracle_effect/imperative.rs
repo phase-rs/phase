@@ -21431,8 +21431,18 @@ pub(super) fn try_parse_amass(text: &str, lower: &str, player: TargetFilter) -> 
 
     // CR 701.47a: Amass requires an explicit count after the subtype. If it
     // doesn't parse, surface as Unimplemented rather than amassing 1.
-    let count_text = amass_count_before_player_where_x(remainder).unwrap_or(remainder);
-    let mut count = parse_count_expr(count_text).map(|(q, _)| q)?;
+    let (count_text, expression) =
+        super::lower::strip_trailing_where_x(TextPair::new(remainder, remainder));
+    let (mut count, _) = parse_count_expr(count_text.original)?;
+    if let Some(expression) = expression.as_deref() {
+        // If this local parse lacks the antecedent, leave X for clause lowering.
+        if let Some(bound) = super::lower::apply_where_x_quantity_expression(
+            count.clone(),
+            super::lower::WhereXBinding::bare(Some(expression)),
+        ) {
+            count = bound;
+        }
+    }
 
     // CR 608.2c + CR 109.4 + CR 608.2h: when the amass PERFORMER anaphors a
     // parent target ("its controller amasses ..." — Azog, Moria's Ruin), a
@@ -21468,17 +21478,6 @@ pub(super) fn try_parse_amass(text: &str, lower: &str, player: TargetFilter) -> 
         count,
         player,
     })
-}
-
-// CR 608.2c: the clause binder owns player antecedents from the preceding instruction.
-#[inline(never)]
-fn amass_count_before_player_where_x(input: &str) -> Option<&str> {
-    let (rest, count) = nom::combinator::recognize(tag::<_, _, OracleError<'_>>("x"))
-        .parse(input)
-        .ok()?;
-    let expression = crate::parser::oracle_util::strip_where_x_is_clause(rest)?;
-    crate::parser::oracle_nom::quantity::where_x_names_player_population(expression)
-        .then_some(count)
 }
 
 /// CR 701.37a: Parse "monstrosity {N}" from Oracle text.

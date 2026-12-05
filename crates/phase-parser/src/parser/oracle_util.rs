@@ -632,7 +632,12 @@ pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
             // falls through to a bare `Variable` ref that always resolves to 0
             // outside an actually-paid-X cost — a silent no-op (issue #720).
             if let Some(description) = strip_where_x_is_clause(rest_lower) {
-                if let Some(expr) = parse_cda_quantity(description) {
+                let binding = super::oracle_effect::lower::WhereXBinding::bare(Some(description));
+                let resolved = match binding.resolve_player_population(description) {
+                    Some(bound) => bound.ok(),
+                    None => parse_cda_quantity(description),
+                };
+                if let Some(expr) = resolved {
                     return Some((expr, ""));
                 }
             }
