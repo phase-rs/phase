@@ -1727,7 +1727,7 @@ pub(super) enum ModalPlacementFailure {
 }
 
 /// Why `prepare_trigger_modal` placed no offer, with the effective selection it
-/// computed (CR 700.2b) so the caller never evaluates it again.
+/// computed, so the caller never evaluates it again.
 pub(super) struct ModalPlacementRefusal {
     pub(super) reason: ModalPlacementFailure,
     pub(super) selection: crate::types::ability::TargetSelectionMode,

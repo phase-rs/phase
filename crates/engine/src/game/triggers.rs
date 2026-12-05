@@ -41260,8 +41260,9 @@ pub mod tests {
     ///
     /// Synthetic card: no printed card has the random-to-chosen flip together
     /// with targeted modes. The nearest printed cards are Typhoid Mary,
-    /// Fractured (the flip; its modes are untargeted) and Damage Control Crew
-    /// (the targeted modes).
+    /// Fractured (the flip; its modes are untargeted), Damage Control Crew
+    /// (Impound: "Exile target artifact or enchantment.") and Shatter
+    /// ("Destroy target artifact.").
     #[test]
     fn flip_modal_trigger_failed_reoffer_reports_no_legal_target() {
         use crate::game::scenario::{GameScenario, P0, P1};
