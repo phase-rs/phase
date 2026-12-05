@@ -39419,6 +39419,20 @@ pub enum ModalSelectionConstraint {
         max_choices: usize,
         otherwise_max_choices: usize,
     },
+    /// CR 700.2b + CR 603.3c: a conditional override of how the mode(s) are
+    /// selected, evaluated as the modal is announced (a triggered modal: as it is
+    /// put on the stack). When `condition` holds, the effective `ModalChoice.selection`
+    /// becomes `selection`; otherwise the printed `ModalChoice.selection` stands.
+    /// Oracle text: "choose one at random. If you discarded a card this turn, you
+    /// choose one instead" (Typhoid Mary, Fractured). CR 603.4: this "if" does not
+    /// follow the trigger condition, so it is not an intervening-if.
+    /// The condition is a game-state check (a `StaticCondition`) read at that same
+    /// moment; an additional-cost condition is not representable here (no route
+    /// evaluates one for a selection flip).
+    ConditionalSelection {
+        condition: StaticCondition,
+        selection: TargetSelectionMode,
+    },
     /// CR 700.2: Each mode may only be chosen once per turn for this source.
     /// Oracle text: "choose one that hasn't been chosen this turn"
     NoRepeatThisTurn,
@@ -55811,6 +55825,44 @@ mod tests {
                 "{invented} was never written and must not read"
             );
         }
+    }
+
+    #[test]
+    fn conditional_selection_constraint_serde_round_trip() {
+        let constraint = ModalSelectionConstraint::ConditionalSelection {
+            condition: StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::CardsDiscardedThisTurn {
+                        player: PlayerScope::Controller,
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            },
+            selection: TargetSelectionMode::Chosen,
+        };
+        let json = serde_json::to_value(&constraint).expect("serialize");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "ConditionalSelection",
+                "condition": {
+                    "type": "QuantityComparison",
+                    "lhs": {
+                        "type": "Ref",
+                        "qty": {
+                            "type": "CardsDiscardedThisTurn",
+                            "player": { "type": "Controller" }
+                        }
+                    },
+                    "comparator": "GE",
+                    "rhs": { "type": "Fixed", "value": 1 }
+                },
+                "selection": { "type": "Chosen" }
+            })
+        );
+        let back: ModalSelectionConstraint = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, constraint);
     }
 }
 

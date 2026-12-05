@@ -26100,6 +26100,10 @@ fn target_choice_positions_read_created_referent(
                         condition: ModalSelectionCondition::Static { condition },
                         max_choices: _,
                         otherwise_max_choices: _,
+                    }
+                    | ModalSelectionConstraint::ConditionalSelection {
+                        condition,
+                        selection: _,
                     } => static_condition_reads_filter_population(condition, leaf),
                     // Its additional-cost reading carries no filter.
                     ModalSelectionConstraint::ConditionalMaxChoices {

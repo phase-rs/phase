@@ -416,6 +416,7 @@ mod type_phrase_union_rows;
 mod typed_graveyard_exile_x_cost;
 mod typed_per_player_zone_choice;
 mod typed_trigger_compound_counter_anaphor;
+mod typhoid_mary_conditional_random_modal;
 mod typhoon_per_opponent_island_count;
 mod tyvar_activate_as_though_haste;
 mod tyvar_the_bellicose_mana_counters;
