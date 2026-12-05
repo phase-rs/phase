@@ -17,7 +17,7 @@ const dispatchMocks = vi.hoisted(() => ({
 }));
 const { dispatchAiActionProposal } = dispatchMocks;
 const notifyEngineLost = vi.fn();
-const attemptStateRehydrate = vi.fn(async () => false);
+const attemptStateRehydrate = vi.fn<() => Promise<boolean>>(async () => false);
 const isEnginePanic = vi.fn<(error: unknown) => boolean>(() => false);
 const routePanic = vi.fn<(reason: string, panic?: string) => Promise<void>>(async () => {});
 
@@ -48,6 +48,9 @@ let storeSubscriber: (() => void) | null = null;
 let randomSpy: ReturnType<typeof vi.spyOn>;
 
 vi.mock("../../../stores/gameStore", () => ({
+  getLocalGameBinding: () => undefined,
+  isAuthorityRemote: () => false,
+  isLocalGameBindingCurrent: () => true,
   useGameStore: {
     getState: () => storeState,
     subscribe: (_selector: unknown, callback: () => void) => {
@@ -441,7 +444,36 @@ describe("AI proposal controller", () => {
     expect(getAiActionProposal).toHaveBeenCalledOnce();
     expect(dispatchAiActionProposal).not.toHaveBeenCalled();
     expect(notifyEngineLost).not.toHaveBeenCalled();
+    storeSubscriber?.();
+    await runOnce();
+    expect(dispatchAiActionProposal).toHaveBeenCalledWith(issued);
     controller.dispose();
+  });
+
+  it("reports an already-invoked engine lookup panic while the recovery marker hides presentation", async () => {
+    const panic = new AdapterError(AdapterErrorCode.ENGINE_PANIC, "held lookup", false, "exact captured panic");
+    isEnginePanic.mockImplementation((error) => error === panic);
+    let rejectLookup!: (error: unknown) => void;
+    const getAiActionProposal = vi.fn(() => new Promise<AiActionProposal | null>((_resolve, reject) => {
+      rejectLookup = reject;
+    }));
+    storeState.adapter = { getAiActionProposal };
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    try {
+      controller.start();
+      await Promise.resolve();
+      expect(getAiActionProposal).toHaveBeenCalledOnce();
+      storeState.engineRecoverySession = storeState.gameSessionGeneration;
+      storeSubscriber?.();
+      rejectLookup(panic);
+      await runOnce();
+      expect(routePanic).toHaveBeenCalledExactlyOnceWith("ai-getAction-panic", "exact captured panic");
+      expect(getAiActionProposal).toHaveBeenCalledOnce();
+      expect(dispatchAiActionProposal).not.toHaveBeenCalled();
+      expect(notifyEngineLost).not.toHaveBeenCalled();
+    } finally {
+      controller.dispose();
+    }
   });
 
   it("leaves final Resolve All consent automation entirely to the engine", async () => {
