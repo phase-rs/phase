@@ -21933,8 +21933,9 @@ impl AbilityCost {
     /// **The structural arms are NOT CR 118.6 cases and this doc does not claim
     /// they are.** CR 118.6 is about *objects with no mana cost* — a property of
     /// the card. `Unimplemented`, an unexpanded `PerCounter`, and an `EffectCost`
-    /// shape outside `supports_effect_cost_payment` are limits of **this engine's
-    /// payment authority**, which CR 118.6 says nothing about. What IS borrowed
+    /// shape outside both `supports_effect_cost_payment` and
+    /// `is_self_library_position_cost` are limits of **this engine's payment
+    /// authority**, which CR 118.6 says nothing about. What IS borrowed
     /// from CR 118.6 is only the *distinction it names* — never-payable versus a
     /// shortfall right now — and that distinction is why the variant must not be
     /// called `UnpayableCost`. The distinction is the citation's whole job here.
@@ -21947,12 +21948,16 @@ impl AbilityCost {
     /// payment path; this is a second such site and the `EffectCost` fallback in
     /// `costs.rs` a third. Widening it without revisiting all three silently
     /// changes what this read-out claims.
+    /// `is_self_library_position_cost` is read by both this arm and the
+    /// `costs.rs` payment arm, so the two cannot disagree on that shape.
     pub fn payability_verdict_is_resource_based(&self) -> bool {
         match self {
-            // The dry run has a real arm for exactly the shapes
+            // The dry run has a real arm for the shapes
             // `supports_effect_cost_payment` admits (PutCounter{SelfRef} /
-            // Mana{Fixed} / Draw by a context-ref player); every other shape hits
-            // the payment-path fallback and is refused on every board.
+            // Mana{Fixed} / Draw by a context-ref player) and for the
+            // activation-only self-to-library-position shape
+            // `is_self_library_position_cost` admits; a shape that reaches the
+            // payment-path fallback is refused on every board.
             // `supports_cumulative_upkeep_payment`
             // below delegates to the same predicate, but as a MATCH GUARD
             // (`EffectCost { .. } if self.supports_effect_cost_payment() => true`)
@@ -21960,7 +21965,9 @@ impl AbilityCost {
             // guard's false case. This predicate is wildcard-free, so a guard arm
             // here would be non-exhaustive. Same delegation, different arm shape —
             // do not copy that syntax.
-            AbilityCost::EffectCost { .. } => self.supports_effect_cost_payment(),
+            AbilityCost::EffectCost { .. } => {
+                self.supports_effect_cost_payment() || self.is_self_library_position_cost()
+            }
             // CR 702.24a: cumulative upkeep is "put an age counter on this
             // permanent. Then you may pay [cost] for each age counter on it" —
             // the per-counter cost multiplication `PerCounter` models.
@@ -22144,6 +22151,40 @@ impl AbilityCost {
                         .all(Self::supports_deterministic_effect_cost_payment)
             }
             leaf => leaf.supports_effect_cost_payment(),
+        }
+    }
+
+    /// CR 118.1 + CR 400.3 + CR 401.7: the activation-only effect cost that
+    /// moves the cost's own source to a statically known position in its
+    /// owner's library (Timestream Navigator). The single shape authority for
+    /// the activation payment arm in `pay_ability_cost_inner` and for
+    /// `payability_verdict_is_resource_based`; deliberately outside
+    /// `supports_effect_cost_payment`, which is the resolution and
+    /// cumulative-upkeep boundary. A `BeneathTop` depth that is not a literal
+    /// fails closed: the zone pipeline would place an unevaluated depth at the
+    /// bottom.
+    pub fn is_self_library_position_cost(&self) -> bool {
+        let AbilityCost::EffectCost { effect } = self else {
+            return false;
+        };
+        let Effect::PutAtLibraryPosition {
+            target: TargetFilter::SelfRef,
+            count: QuantityExpr::Fixed { value: 1 },
+            position,
+            arranger: _,
+        } = effect.as_ref()
+        else {
+            return false;
+        };
+        match position {
+            LibraryPosition::Top
+            | LibraryPosition::Bottom
+            | LibraryPosition::NthFromTop { .. }
+            | LibraryPosition::BeneathTop {
+                depth: QuantityExpr::Fixed { .. },
+            } => true,
+            LibraryPosition::BeneathTop { .. } => false,
+            LibraryPosition::RandomWithinTop { .. } => false,
         }
     }
 
@@ -52815,6 +52856,99 @@ mod tests {
         let (peeled, was_up_to) = expr.peel_up_to();
         assert!(!was_up_to);
         assert_eq!(peeled, &expr);
+    }
+
+    /// CR 118.1 + CR 400.3 + CR 401.7: `is_self_library_position_cost` admits
+    /// exactly the source-to-a-fixed-library-position effect cost (Timestream
+    /// Navigator's "Put this creature on the bottom of its owner's library"),
+    /// and the read-out verdict follows it through a `Composite`.
+    /// No printed card exhibits the `Top`, `NthFromTop`, literal-`BeneathTop`,
+    /// two-card, non-self, random-slot or dynamic-depth shapes (the MTGJSON
+    /// class census is Timestream Navigator and Daniels, Temporal Agent, both
+    /// `Bottom`); they pin the predicate's exhaustive position partition. The
+    /// nearest printed card is Timestream Navigator.
+    #[test]
+    fn self_library_position_cost_predicate_admits_only_fixed_self_moves() {
+        fn leaf(target: TargetFilter, count: i32, position: LibraryPosition) -> AbilityCost {
+            AbilityCost::EffectCost {
+                effect: Box::new(Effect::PutAtLibraryPosition {
+                    target,
+                    count: QuantityExpr::Fixed { value: count },
+                    position,
+                    arranger: None,
+                }),
+            }
+        }
+        let bottom = leaf(TargetFilter::SelfRef, 1, LibraryPosition::Bottom);
+        assert!(bottom.is_self_library_position_cost());
+        for position in [
+            LibraryPosition::Top,
+            LibraryPosition::NthFromTop { n: 2 },
+            LibraryPosition::BeneathTop {
+                depth: QuantityExpr::Fixed { value: 3 },
+            },
+        ] {
+            assert!(
+                leaf(TargetFilter::SelfRef, 1, position.clone()).is_self_library_position_cost(),
+                "fixed position {position:?} is a payable self move"
+            );
+        }
+        let navigator = AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Mana {
+                    cost: ManaCost::Cost {
+                        shards: vec![
+                            crate::types::mana::ManaCostShard::Blue,
+                            crate::types::mana::ManaCostShard::Blue,
+                        ],
+                        generic: 2,
+                    },
+                },
+                AbilityCost::Tap,
+                bottom.clone(),
+            ],
+        };
+        assert!(navigator.payability_verdict_is_resource_based());
+
+        let dynamic_depth = leaf(
+            TargetFilter::SelfRef,
+            1,
+            LibraryPosition::BeneathTop {
+                depth: QuantityExpr::Ref {
+                    qty: QuantityRef::HandSize {
+                        player: PlayerScope::Controller,
+                    },
+                },
+            },
+        );
+        for (label, cost) in [
+            (
+                "count 2",
+                leaf(TargetFilter::SelfRef, 2, LibraryPosition::Bottom),
+            ),
+            (
+                "target Any",
+                leaf(TargetFilter::Any, 1, LibraryPosition::Bottom),
+            ),
+            (
+                "random slot",
+                leaf(
+                    TargetFilter::SelfRef,
+                    1,
+                    LibraryPosition::RandomWithinTop {
+                        n: QuantityExpr::Fixed { value: 5 },
+                    },
+                ),
+            ),
+            ("dynamic BeneathTop depth", dynamic_depth.clone()),
+            ("non-EffectCost", AbilityCost::Tap),
+        ] {
+            assert!(
+                !cost.is_self_library_position_cost(),
+                "{label} is not the self-library-position shape"
+            );
+        }
+        assert!(!dynamic_depth.payability_verdict_is_resource_based());
     }
 
     #[test]
