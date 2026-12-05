@@ -13,7 +13,7 @@ use crate::starter_decks::DeckData;
 use crate::types::card::{CardFace, Rarity, TokenImageRef};
 use crate::types::card_printing::{
     deck_face_identity, CardPrinting, DeckFaceLookupName, DeckPrinting, DeckPrintingRecord,
-    DeckSection, SharedPrinting,
+    DeckSection, PositionedDeckFacePrintings, SharedPrinting,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::display_only::DisplayOnly;
@@ -94,6 +94,9 @@ pub struct DeckEntryLookupName {
     pub section: DeckSection,
     pub entry_index: usize,
     pub name: String,
+    /// One row index per original copy ordinal. A hole leaves that copy unstamped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_positions: Option<Vec<Option<usize>>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -576,6 +579,7 @@ fn bind_printing_rows<'a>(
                     unbound_entries
                         .into_iter()
                         .map(|entry_index| DeckEntryLookupName {
+                            row_positions: None,
                             section: row.section,
                             entry_index,
                             name: row.name.clone(),
@@ -597,6 +601,122 @@ fn bind_printing_rows<'a>(
 pub fn normalize_deck_printings(db: &CardDatabase, payload: &mut PlayerDeckPayload) {
     let submitted = std::mem::take(&mut payload.printings);
     bind_printing_rows(payload, submitted, LookupNames::Database(db));
+}
+
+/// A trusted single-copy annotation at a resolved entry's original ordinal.
+pub struct TrustedPrintingPosition {
+    pub entry_index: usize,
+    pub ordinal: usize,
+    pub row: DeckPrinting,
+}
+
+/// Bind accepted Limited copies before filling remaining main-deck slots with owner art.
+/// The payload supplies the name and capacity budget. An inconsistent trusted position
+/// rejects the resolution, while unusable owner rows are discarded by normal admission.
+pub fn bind_trusted_deck_printings(
+    db: &CardDatabase,
+    payload: &mut PlayerDeckPayload,
+    positions: impl IntoIterator<Item = TrustedPrintingPosition>,
+) -> Result<(), String> {
+    const EXACT_SECTIONS: [DeckSection; 3] = [
+        DeckSection::MainDeck,
+        DeckSection::Sideboard,
+        DeckSection::Companion,
+    ];
+
+    let mut bindings = Vec::new();
+    let mut entry_bindings = HashMap::new();
+    let mut main_by_name: HashMap<String, Vec<usize>> = HashMap::new();
+    for section in EXACT_SECTIONS {
+        for (entry_index, entry) in section_entries(payload, section).iter().enumerate() {
+            let name = round_trip_name(db, &entry.card);
+            let index = bindings.len();
+            entry_bindings.insert((section_index(section), entry_index), index);
+            if section == DeckSection::MainDeck {
+                main_by_name.entry(name.clone()).or_default().push(index);
+            }
+            bindings.push(DeckEntryLookupName {
+                section,
+                entry_index,
+                name,
+                row_positions: Some(vec![None; entry.count as usize]),
+            });
+        }
+    }
+
+    let mut rows = Vec::new();
+    for TrustedPrintingPosition {
+        entry_index,
+        ordinal,
+        row,
+    } in positions
+    {
+        if !is_admissible_printing_row(&row) || row.count != 1 {
+            return Err("Invalid trusted printing row".into());
+        }
+        let Some(&index) = entry_bindings.get(&(section_index(row.section), entry_index)) else {
+            return Err("Trusted printing entry is out of bounds".into());
+        };
+        let row = LookupNames::Database(db)
+            .canonical_row(row)
+            .filter(|row| row.name == bindings[index].name)
+            .ok_or("Trusted printing name does not match its entry")?;
+        let slot = bindings[index]
+            .row_positions
+            .as_mut()
+            .and_then(|positions| positions.get_mut(ordinal))
+            .ok_or("Trusted printing ordinal is out of bounds")?;
+        if slot.is_some() {
+            return Err("Duplicate trusted printing position".into());
+        }
+        *slot = Some(rows.len());
+        let mut row = row;
+        row.printing.automatic_art_catalog_version = None;
+        rows.push(row);
+    }
+
+    normalize_deck_printings(db, payload);
+    let mut uncovered: HashMap<_, _> = main_by_name
+        .into_iter()
+        .map(|(name, indices)| {
+            let slots = indices
+                .into_iter()
+                .flat_map(|index| {
+                    bindings[index]
+                        .row_positions
+                        .iter()
+                        .flatten()
+                        .enumerate()
+                        .filter_map(move |(ordinal, row)| row.is_none().then_some((index, ordinal)))
+                })
+                .collect::<Vec<_>>();
+            (name, slots.into_iter())
+        })
+        .collect();
+
+    for mut row in std::mem::take(&mut payload.printings) {
+        if row.section == DeckSection::MainDeck {
+            if let Some(slots) = uncovered.get_mut(&row.name) {
+                row.printing.finish = None;
+                for (index, ordinal) in slots.take(row.count as usize) {
+                    bindings[index].row_positions.as_mut().unwrap()[ordinal] = Some(rows.len());
+                    rows.push(DeckPrinting {
+                        count: 1,
+                        ..row.clone()
+                    });
+                }
+            }
+        } else if !EXACT_SECTIONS.contains(&row.section) {
+            rows.push(row);
+        }
+    }
+    payload.printings = rows;
+    payload
+        .printing_entry_names
+        .retain(|binding| !EXACT_SECTIONS.contains(&binding.section));
+    payload.printing_entry_names.extend(bindings);
+    validate_printing_bindings(payload);
+    Ok(())
 }
 
 /// CR 100.4: the two lists a sideboard submission repartitions. Owner printings carry
@@ -767,6 +887,7 @@ fn bind_continuation_printings(
                 entry_indexes
                     .into_iter()
                     .map(|entry_index| DeckEntryLookupName {
+                        row_positions: None,
                         section,
                         entry_index,
                         name: name.to_string(),
@@ -1096,17 +1217,30 @@ fn dandan_pile_payload(
             let mut payload = main_deck_only_payload(pile.clone());
             if !submitted_pile.is_empty() {
                 let source = payload_for_player(submitted, pile_seat);
-                payload.printings = source
+                let row_remap: Vec<_> = source
                     .printings
                     .iter()
-                    .filter(|row| row.section == DeckSection::MainDeck)
-                    .cloned()
+                    .map(|row| {
+                        (row.section == DeckSection::MainDeck).then(|| {
+                            let index = payload.printings.len();
+                            payload.printings.push(row.clone());
+                            index
+                        })
+                    })
                     .collect();
                 payload.printing_entry_names = source
                     .printing_entry_names
                     .iter()
                     .filter(|binding| binding.section == DeckSection::MainDeck)
                     .cloned()
+                    .map(|mut binding| {
+                        if let Some(positions) = &mut binding.row_positions {
+                            for index in positions.iter_mut().flatten() {
+                                *index = row_remap[*index].expect("main printing row must survive");
+                            }
+                        }
+                        binding
+                    })
                     .collect();
             }
             payload
@@ -2756,8 +2890,8 @@ fn assign_basic_land_art(copies: &mut [DeckCardCopy<'_>]) {
 }
 
 /// CR 203.1 + CR 206.1: the display-only record a seat's pool retains: the payload's
-/// normalized rows unchanged, plus the index-free form of its bindings. Needs no card
-/// database, so database-free loading retains the same record.
+/// normalized rows, resolved face lookup names, and first-game outside ordinals.
+/// Database-free loading retains the same record.
 ///
 /// Deck ingress derives one round-trip name per face. Preserve each distinct key
 /// claim from resolved payloads in binding order so continuation allocation can
@@ -2785,15 +2919,43 @@ fn retained_printing_record(
             ));
         }
     }
-    DisplayOnly::new(Some(Arc::new(DeckPrintingRecord::new(
-        deck.printings.clone(),
-        lookup_names,
-    ))))
+    let mut outside_positions: Vec<PositionedDeckFacePrintings> = Vec::new();
+    for section in [DeckSection::Sideboard, DeckSection::Companion] {
+        if !deck
+            .printing_entry_names
+            .iter()
+            .any(|binding| binding.section == section && binding.row_positions.is_some())
+        {
+            continue;
+        }
+        let copies = entry_copies_with(deck, section, None, |face, row| (face, row));
+        let mut entries = HashMap::new();
+        for (face, row) in copies {
+            let index = entries.entry(deck_face_identity(face)).or_insert_with(|| {
+                let index = outside_positions.len();
+                let name = lookup_names
+                    .iter()
+                    .find(|known| known.names(section, face))?;
+                outside_positions.push(PositionedDeckFacePrintings {
+                    face: name.clone(),
+                    rows: Vec::new(),
+                });
+                Some(index)
+            });
+            if let Some(index) = *index {
+                outside_positions[index].rows.push(row);
+            }
+        }
+    }
+    DisplayOnly::new(Some(Arc::new(
+        DeckPrintingRecord::new(deck.printings.clone(), lookup_names)
+            .with_outside_positions(outside_positions),
+    )))
 }
 
 /// CR 400.11a + CR 400.11b + CR 702.139a: the owner's printing for the copy of `face`
 /// that is about to leave `section` (outside the game) as a new object. Copies leave
-/// in row order; the ordinal is how many copies of this face were already taken from the
+/// in registration order. The ordinal counts copies of this face already taken from the
 /// section this game: those a companion reveal removed from the current list (registered
 /// minus current), plus those an outside-the-game effect brought in
 /// (`outside_game_cards_brought_in`). Stateless: the record is never written after load.
@@ -2873,6 +3035,7 @@ pub(crate) fn outside_game_copy_printing(
 
 /// Validate correspondence before any object, pool or RNG mutation.
 fn validate_printing_bindings(payload: &PlayerDeckPayload) {
+    let mut positioned_rows = HashSet::new();
     let mut bindings = HashMap::new();
     let mut capacities: [HashMap<&str, u64>; 10] = std::array::from_fn(|_| HashMap::new());
     for binding in &payload.printing_entry_names {
@@ -2880,16 +3043,44 @@ fn validate_printing_bindings(payload: &PlayerDeckPayload) {
             .get(binding.entry_index)
             .expect("printing binding index must name an original resolved entry");
         let key = (section_index(binding.section), binding.entry_index);
-        if let Some(previous) = bindings.insert(key, binding.name.as_str()) {
-            assert_eq!(
-                previous, binding.name,
+        if let Some(previous) = bindings.insert(key, binding) {
+            assert!(
+                previous.row_positions.is_none()
+                    && binding.row_positions.is_none()
+                    && previous.name == binding.name,
                 "conflicting printing entry bindings"
             );
+        } else if let Some(positions) = &binding.row_positions {
+            assert_eq!(
+                positions.len(),
+                entry.count as usize,
+                "wrong printing ordinal capacity"
+            );
+            for &index in positions.iter().flatten() {
+                let row = payload
+                    .printings
+                    .get(index)
+                    .expect("positioned printing row is out of bounds");
+                assert!(
+                    row.section == binding.section
+                        && row.name == binding.name
+                        && row.count == 1
+                        && is_admissible_printing_row(row),
+                    "invalid positioned printing row"
+                );
+                assert!(
+                    positioned_rows.insert(index),
+                    "duplicate positioned printing row"
+                );
+            }
         } else {
             *capacities[key.0].entry(&binding.name).or_default() += u64::from(entry.count);
         }
     }
-    for row in &payload.printings {
+    for (index, row) in payload.printings.iter().enumerate() {
+        if positioned_rows.contains(&index) {
+            continue;
+        }
         let remaining = capacities[section_index(row.section)]
             .get_mut(row.name.as_str())
             .expect("annotated payload requires normalized printing entry bindings");
@@ -2902,20 +3093,20 @@ fn validate_printing_bindings(payload: &PlayerDeckPayload) {
 }
 
 struct PrintingCursor<'a> {
-    rows: Vec<&'a DeckPrinting>,
+    rows: Vec<(usize, &'a DeckPrinting)>,
     row: usize,
     consumed: u32,
 }
 
-impl<'a> PrintingCursor<'a> {
-    fn next(&mut self) -> Option<&'a CardPrinting> {
-        let row = self.rows.get(self.row)?;
+impl PrintingCursor<'_> {
+    fn next(&mut self) -> Option<usize> {
+        let &(index, row) = self.rows.get(self.row)?;
         self.consumed += 1;
         if self.consumed == row.count {
             self.row += 1;
             self.consumed = 0;
         }
-        Some(&row.printing)
+        Some(index)
     }
 }
 
@@ -2924,13 +3115,37 @@ fn entry_copies<'a>(
     section: DeckSection,
     retained: Option<&[DeckEntry]>,
 ) -> Vec<DeckCardCopy<'a>> {
+    entry_copies_with(payload, section, retained, |face, index| DeckCardCopy {
+        face,
+        printing: index.map(|index| Cow::Borrowed(&payload.printings[index].printing)),
+    })
+}
+
+fn entry_copies_with<'a, T>(
+    payload: &'a PlayerDeckPayload,
+    section: DeckSection,
+    retained: Option<&[DeckEntry]>,
+    mut bind: impl FnMut(&'a CardFace, Option<usize>) -> T,
+) -> Vec<T> {
     let entries = section_entries(payload, section);
-    let mut streams: HashMap<&str, PrintingCursor<'a>> = HashMap::new();
-    for row in payload
-        .printings
+    let bindings: HashMap<usize, &DeckEntryLookupName> = payload
+        .printing_entry_names
         .iter()
-        .filter(|row| row.section == section)
-    {
+        .filter(|binding| binding.section == section)
+        .map(|binding| (binding.entry_index, binding))
+        .collect();
+    let positioned: HashSet<_> = bindings
+        .values()
+        .filter_map(|binding| binding.row_positions.as_ref())
+        .flatten()
+        .flatten()
+        .copied()
+        .collect();
+    let mut streams: HashMap<&str, PrintingCursor<'a>> = HashMap::new();
+    for (index, row) in payload.printings.iter().enumerate() {
+        if row.section != section || positioned.contains(&index) {
+            continue;
+        }
         streams
             .entry(&row.name)
             .or_insert_with(|| PrintingCursor {
@@ -2939,14 +3154,8 @@ fn entry_copies<'a>(
                 consumed: 0,
             })
             .rows
-            .push(row);
+            .push((index, row));
     }
-    let bindings: HashMap<usize, &str> = payload
-        .printing_entry_names
-        .iter()
-        .filter(|binding| binding.section == section)
-        .map(|binding| (binding.entry_index, binding.name.as_str()))
-        .collect();
     let capacity = retained
         .unwrap_or(entries)
         .iter()
@@ -2955,14 +3164,15 @@ fn entry_copies<'a>(
     let mut copies = Vec::with_capacity(capacity);
     for (index, entry) in entries.iter().enumerate() {
         let removed = retained.map_or(0, |counts| entry.count - counts[index].count);
-        let mut cursor = bindings.get(&index).and_then(|name| streams.get_mut(name));
+        let binding = bindings.get(&index);
+        let mut cursor = binding.and_then(|binding| streams.get_mut(binding.name.as_str()));
         for ordinal in 0..entry.count {
-            let printing = cursor.as_mut().and_then(|cursor| cursor.next());
+            let row = match binding.and_then(|binding| binding.row_positions.as_ref()) {
+                Some(positions) => positions[ordinal as usize],
+                None => cursor.as_mut().and_then(|cursor| cursor.next()),
+            };
             if ordinal >= removed {
-                copies.push(DeckCardCopy {
-                    face: &entry.card,
-                    printing: printing.map(Cow::Borrowed),
-                });
+                copies.push(bind(&entry.card, row));
             }
         }
     }
@@ -3185,6 +3395,185 @@ mod tests {
     use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
 
     use super::super::printed_cards::derive_colors_from_mana_cost;
+
+    #[test]
+    fn printing_positions_decode_legacy_and_project_privately() {
+        use crate::game::visibility::filter_state_for_viewer;
+        use crate::types::game_state::WaitingFor;
+        use serde_json::json;
+
+        let db = snow_basics_db();
+        let name = "Snow-Covered Forest";
+        let face = db.get_face_by_name(name).unwrap();
+        let main = DeckSection::MainDeck;
+        let side = DeckSection::Sideboard;
+        let historical_binding = json!({"section": "main_deck", "entry_index": 0, "name": name});
+        let binding: DeckEntryLookupName =
+            serde_json::from_value(historical_binding.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&binding).unwrap(), historical_binding);
+        let printing = CardPrinting::owner("khm", "284");
+        let row = |section| DeckPrinting {
+            section,
+            name: name.into(),
+            count: 1,
+            printing: printing.clone(),
+        };
+        let historical_record = json!({
+            "rows": [row(main)],
+            "lookup_names": [DeckFaceLookupName::of(main, face, name.into())],
+        });
+        let record: DeckPrintingRecord = serde_json::from_value(historical_record.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&record).unwrap(), historical_record);
+        assert_eq!(record.printing_of(main, face, 0), Some(&printing));
+
+        let mut payload = DeckPayload {
+            player: PlayerDeckPayload {
+                main_deck: vec![DeckEntry::from_resolved_face(&db, face, 1)],
+                sideboard: vec![DeckEntry::from_resolved_face(&db, face, 2)],
+                printing_entry_names: vec![binding],
+                printings: vec![row(main)],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut state = GameState::new(FormatConfig::freeform(), 2, 42);
+        load_deck_into_state(&mut state, &payload);
+        let id = state.players[0].library[0];
+        assert_eq!(
+            state.objects[&id].printing.get().as_deref(),
+            Some(&printing)
+        );
+
+        bind_trusted_deck_printings(
+            &db,
+            &mut payload.player,
+            [TrustedPrintingPosition {
+                entry_index: 0,
+                ordinal: 1,
+                row: row(side),
+            }],
+        )
+        .unwrap();
+        let payload: DeckPayload =
+            serde_json::from_value(serde_json::to_value(payload).unwrap()).unwrap();
+        let mut state = GameState::new(FormatConfig::freeform(), 2, 42);
+        load_deck_into_state(&mut state, &payload);
+        let retained = state.deck_pools[0].printings.get().as_deref().unwrap();
+        let encoded = serde_json::to_value(retained).unwrap();
+        let decoded: DeckPrintingRecord = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(decoded, *retained);
+        assert!(encoded["outside_positions"].is_array());
+        assert_eq!(decoded.printing_of(side, face, 1), Some(&printing));
+        assert_eq!(decoded.printing_of(side, face, 0), None);
+        let pool = &state.deck_pools[0];
+        assert!(outside_game_copy_printing(pool, &[], 1, side, face).is_none());
+        let fetched = [OutsideGameCardUse {
+            player: PlayerId(0),
+            sideboard_index: 0,
+            count: 1,
+        }];
+        assert_eq!(
+            outside_game_copy_printing(pool, &fetched, 1, side, face).as_deref(),
+            Some(&printing)
+        );
+        assert!(filter_state_for_viewer(&state, PlayerId(0)).deck_pools[0]
+            .printings
+            .get()
+            .is_none());
+
+        state.waiting_for = WaitingFor::BetweenGamesSideboard {
+            player: PlayerId(0),
+            game_number: 2,
+            score: Default::default(),
+            min_main_deck_size: 1,
+            max_sideboard_size: None,
+        };
+        let owner = filter_state_for_viewer(&state, PlayerId(0));
+        let display = owner.deck_pools[0].printings.get().as_deref().unwrap();
+        assert_eq!(display.rows(), [row(side), row(main)]);
+        assert!(serde_json::to_value(display)
+            .unwrap()
+            .get("outside_positions")
+            .is_none());
+        assert!(filter_state_for_viewer(&state, PlayerId(1)).deck_pools[0]
+            .printings
+            .get()
+            .is_none());
+        assert!(state.deck_pools[0]
+            .printings
+            .get()
+            .as_ref()
+            .unwrap()
+            .has_private_positions());
+    }
+
+    #[test]
+    fn dandan_pile_remaps_positioned_printing_rows() {
+        let db = snow_basics_db();
+        let name = "Snow-Covered Forest";
+        let face = db.get_face_by_name(name).unwrap();
+        let positioned_art = CardPrinting::owner("khm", "285");
+        let dense_art = CardPrinting::owner("khm", "284");
+        let row = |section, printing| DeckPrinting {
+            section,
+            name: name.into(),
+            count: 1,
+            printing,
+        };
+        for positioned in [true, false] {
+            let mut payload = DeckPayload {
+                player: PlayerDeckPayload {
+                    main_deck: vec![
+                        DeckEntry::from_resolved_face(&db, face, 2),
+                        DeckEntry::from_resolved_face(&db, face, 1),
+                    ],
+                    sideboard: vec![DeckEntry::from_resolved_face(&db, face, 1)],
+                    printings: vec![
+                        row(DeckSection::Sideboard, dense_art.clone()),
+                        row(DeckSection::MainDeck, positioned_art.clone()),
+                        row(DeckSection::MainDeck, dense_art.clone()),
+                    ],
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            normalize_deck_printings(&db, &mut payload.player);
+            if positioned {
+                let binding = payload
+                    .player
+                    .printing_entry_names
+                    .iter_mut()
+                    .find(|binding| {
+                        binding.section == DeckSection::MainDeck && binding.entry_index == 0
+                    })
+                    .unwrap();
+                // Without remapping, index 1 still points to a valid main row, but swaps
+                // the chosen arts of the positioned copy and the dense sibling.
+                binding.row_positions = Some(vec![None, Some(1)]);
+            }
+            let mut placement = [0, 1, 2];
+            let mut placement_state = GameState::new(FormatConfig::dandan(), 2, 42);
+            placement.shuffle(placement_state.rng.draw(RandomDraw::Placement));
+            let mut state = GameState::new(FormatConfig::dandan(), 2, 42);
+            load_and_hydrate_decks(&mut state, &payload, Some(&db));
+            let mut copies: Vec<_> = state
+                .objects
+                .values()
+                .filter(|object| object.name == name)
+                .collect();
+            copies.sort_by_key(|object| object.id.0);
+            let stamps: Vec<_> = copies
+                .iter()
+                .map(|object| object.printing.get().as_deref())
+                .collect();
+            let expected = if positioned {
+                [None, Some(&positioned_art), Some(&dense_art)]
+            } else {
+                [Some(&positioned_art), Some(&dense_art), None]
+            };
+            assert_eq!(stamps, placement.map(|ordinal| expected[ordinal]));
+        }
+    }
 
     #[test]
     fn player_deck_payload_without_estimated_bracket_tier_defaults_to_none() {
@@ -4809,6 +5198,7 @@ mod tests {
             main_deck: vec![entry(winner, 1)],
             printings: vec![twin_row("Twin", 1, "stale")],
             printing_entry_names: vec![DeckEntryLookupName {
+                row_positions: None,
                 section: DeckSection::MainDeck,
                 entry_index: 0,
                 name: "Twin".to_string(),
@@ -4946,6 +5336,7 @@ mod tests {
             printing_entry_names: [(1, "y"), (0, "x"), (2, "x")]
                 .into_iter()
                 .map(|(entry_index, name)| DeckEntryLookupName {
+                    row_positions: None,
                     section: main,
                     entry_index,
                     name: name.to_string(),
@@ -5055,6 +5446,7 @@ mod tests {
             printing_entry_names: PLAYABLE_PRINTING_SECTIONS
                 .into_iter()
                 .map(|section| DeckEntryLookupName {
+                    row_positions: None,
                     section,
                     entry_index: 0,
                     name: "shared".to_string(),
@@ -5129,6 +5521,7 @@ mod tests {
                 original
                     .printing_entry_names
                     .extend((0..entries).map(|entry_index| DeckEntryLookupName {
+                        row_positions: None,
                         section,
                         entry_index,
                         name: "shared".to_string(),
@@ -5258,6 +5651,7 @@ mod tests {
                     .printing_entry_names
                     .extend(
                         (0..entries_to_add.len()).map(|entry_index| DeckEntryLookupName {
+                            row_positions: None,
                             section,
                             entry_index,
                             name: "shared".to_string(),
@@ -5352,6 +5746,7 @@ mod tests {
                 }
                 unchanged.printings.push(row);
                 unchanged.printing_entry_names.push(DeckEntryLookupName {
+                    row_positions: None,
                     section,
                     entry_index,
                     name: name.to_string(),
