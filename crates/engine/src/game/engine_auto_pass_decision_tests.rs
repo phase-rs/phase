@@ -4892,6 +4892,55 @@ fn a_cancelled_spell_announcement_does_not_interrupt_an_opponents_standing_pass(
     json.as_object_mut().unwrap().remove("interrupted_actors");
     let old: ResolvedStackEntryFinalizeCommand = serde_json::from_value(json).unwrap();
     assert!(old.interrupted_actors.is_empty());
+
+    // Replay: apply the genuine finalization record to its predecessor. The
+    // predecessor is the finished state with this record's own preconditions put
+    // back (the announced stub entry, no paid facts, no cast occurrence) and no
+    // latch, while P0's current preference is no longer the standing pass.
+    use crate::game::stack::apply_resolved_stack_entry_finalize;
+    let predecessor = |state: &GameState| {
+        let mut predecessor = state.clone();
+        predecessor
+            .stack
+            .get_mut(finalize.entry_position)
+            .expect("the finalized entry is on the stack")
+            .kind = finalize.expected_old_kind.as_ref().clone();
+        match finalize.expected_old_paid_facts.as_deref() {
+            Some(paid) => {
+                predecessor
+                    .stack_paid_facts
+                    .insert(finalize.object, paid.clone());
+            }
+            None => {
+                predecessor.stack_paid_facts.remove(&finalize.object);
+            }
+        }
+        predecessor
+            .objects
+            .get_mut(&finalize.object)
+            .expect("the spell object exists")
+            .cast_occurrence = finalize.expected_old_cast_occurrence;
+        predecessor.priority_passing_interrupted.clear();
+        predecessor
+            .priority_passing_modes
+            .insert(P0, PriorityPassingMode::Standard);
+        predecessor
+    };
+    let mut replay = predecessor(runner.state());
+    apply_resolved_stack_entry_finalize(&mut replay, &finalize)
+        .expect("the genuine record replays against its predecessor");
+    assert_eq!(
+        replay.priority_passing_interrupted,
+        std::collections::BTreeSet::from([P0]),
+        "replay restores the recorded interruption, whatever P0's preference is now"
+    );
+    // A record that journaled no latch invents none.
+    let mut quiet = finalize.clone();
+    quiet.interrupted_actors.clear();
+    let mut replay = predecessor(runner.state());
+    apply_resolved_stack_entry_finalize(&mut replay, &quiet)
+        .expect("a record without a latch replays");
+    assert!(replay.priority_passing_interrupted.is_empty());
 }
 
 /// CR 104.3a + CR 800.4a: a player who concedes leaves the game, so the
