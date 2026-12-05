@@ -45,7 +45,6 @@ const fallbackWasm = vi.hoisted(() => ({
   init: vi.fn().mockResolvedValue(undefined),
   initializeGame: vi.fn().mockReturnValue({ events: [], log_entries: [] }),
 }));
-const fallbackSubmitAction = vi.hoisted(() => vi.fn());
 const fallbackSubmitInteraction = vi.hoisted(() => vi.fn());
 const fallbackPreviewManaPayment = vi.hoisted(() => vi.fn());
 const initializeMultiplayerHostGameJs = vi.hoisted(() =>
@@ -81,7 +80,6 @@ vi.mock("../main-thread-engine", () => ({
 vi.mock("@wasm/engine", () => ({
   default: fallbackWasm.init,
   initialize_game: fallbackWasm.initializeGame,
-  submit_action: fallbackSubmitAction,
   submit_interaction_js: fallbackSubmitInteraction,
   preview_mana_payment_js: fallbackPreviewManaPayment,
   resume_restored_game_state: resumeRestoredGameState,
@@ -1637,7 +1635,7 @@ describe("WasmAdapter", () => {
   describe("main-thread fallback submissions", () => {
     it("submitAction unwraps the engine outcome to its events", async () => {
       const events: GameEvent[] = [{ type: "PriorityPassed", data: { player_id: 0 } } as unknown as GameEvent];
-      fallbackSubmitAction.mockReturnValue({
+      submitActionJs.mockReturnValueOnce({
         status: "applied",
         result: { events, log_entries: [{ line: "passed" }] },
       });
@@ -1647,7 +1645,7 @@ describe("WasmAdapter", () => {
         events,
         log_entries: [{ line: "passed" }],
       });
-      expect(fallbackSubmitAction).toHaveBeenCalledWith(PLAYER_ID, { type: "PassPriority" });
+      expect(submitActionJs).toHaveBeenCalledWith(PLAYER_ID, { type: "PassPriority" });
     });
 
     it("submitInteraction carries the engine's events and is_saying marker", async () => {
