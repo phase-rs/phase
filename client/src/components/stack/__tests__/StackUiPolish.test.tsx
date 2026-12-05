@@ -360,11 +360,14 @@ describe("spell target under an ability row", () => {
       }
     }
   });
-  it("keeps the Next badge 8px above the card unless that reaches the printed cost, then raises it", () => {
-    for (const [width, height, expected] of [[112, 156, -13], [240, 335, -8], [480, 670, -8]] as const) {
-      expect(stackCornerBadgeTopPx(width, height)).toBe(expected);
+  it("keeps the Next badge 8px above the card and tightens its line height on a small card so it clears the printed cost", () => {
+    // 8px above, as on main: a phone's stack panel leaves only 10px above its first card.
+    for (const [width, height, lineHeight] of [[112, 156, 10], [240, 335, 17], [480, 670, 24]] as const) {
+      expect(stackCornerBadgeTopPx(width, height)).toBe(-8);
+      expect(stackCornerBadgeLineHeightPx(width, height)).toBe(lineHeight);
+      expect(lineHeight).toBeGreaterThanOrEqual(stackChipFontPx(height));
       // The cost's box starts 5% of the height down less 0.5% of the width; the badge ends 1px or more above it.
-      const badgeBottom = stackCornerBadgeTopPx(width, height) + stackCornerBadgeLineHeightPx(height) + 4;
+      const badgeBottom = stackCornerBadgeTopPx(width, height) + stackCornerBadgeLineHeightPx(width, height) + 4;
       expect(badgeBottom).toBeLessThanOrEqual(height * 0.05 - width * 0.005 - 1);
     }
   });

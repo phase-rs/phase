@@ -389,7 +389,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const cornerBadgeStyle = {
     top: stackCornerBadgeTopPx(cardSize.width, cardSize.height),
     fontSize: stackChipFontPx(cardSize.height),
-    lineHeight: `${stackCornerBadgeLineHeightPx(cardSize.height)}px`,
+    lineHeight: `${stackCornerBadgeLineHeightPx(cardSize.width, cardSize.height)}px`,
   };
   const metadata = (stormCopyCount !== undefined || revealedLabel !== undefined || (!isSpell && targetLabels.length > 0) || paidLabels.length > 0 || contextLabels.length > 0) && (
     <div
@@ -610,7 +610,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       )}
 
       {/* Badge: "Casting..." for pending spells, "Next" for top of stack. It sits 8px above the
-          card, or higher on a small card, so it never reaches the printed cost. */}
+          card; on a small card its line height tightens so it never reaches the printed cost. */}
       {isPending ? (
         <span className="absolute -right-1 animate-pulse rounded-full bg-cyan-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md" style={cornerBadgeStyle}>
           {t("stack.casting")}

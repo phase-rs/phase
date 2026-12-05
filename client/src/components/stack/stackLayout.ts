@@ -78,19 +78,30 @@ export function stackChipFontPx(cardHeight: number): number {
   return Math.max(10, stackNameTagFontPx(cardHeight) - 1);
 }
 
-/** Line height of the top-right corner badge (Next, Casting): the 1.5 the page already gave it,
- *  set explicitly so the badge's height is known. */
-export function stackCornerBadgeLineHeightPx(cardHeight: number): number {
-  return Math.round(stackChipFontPx(cardHeight) * 1.5);
+/** Where the printed cost's box starts on the card: 5% of its height down, less the 0.5% of
+ *  its width backdrop (`ManaCostPips` FLUID_ANCHOR). */
+function printedCostTopPx(cardWidth: number, cardHeight: number): number {
+  return cardHeight * 0.05 - cardWidth * 0.005;
 }
 
-/** Top of the top-right corner badge, relative to the card: 8px above it as on `main`, or
- *  higher when that would reach the printed cost. The cost's box starts 5% of the card's
- *  height down, less its 0.5% of the width backdrop (`ManaCostPips` FLUID_ANCHOR); the
- *  badge (line height plus 2px padding each side) ends at least 1px above it. */
+/** Line height of the top-right corner badge (Next, Casting): the 1.5 the page already gave it,
+ *  or tighter (never below its text) on a small card, where the badge 8px above the card would
+ *  otherwise reach the printed cost. The stack panel leaves only 10px above its first card on a
+ *  phone, so the badge cannot rise further instead. */
+export function stackCornerBadgeLineHeightPx(cardWidth: number, cardHeight: number): number {
+  const font = stackChipFontPx(cardHeight);
+  // 8px above the card, 2px padding top and bottom, ending 1px above the cost.
+  const room = Math.floor(printedCostTopPx(cardWidth, cardHeight) - 1) + 8 - 4;
+  return Math.max(font, Math.min(Math.round(font * 1.5), room));
+}
+
+/** Top of the top-right corner badge, relative to the card: 8px above it as on `main`; higher
+ *  only if even the tightest line height would reach the printed cost. */
 export function stackCornerBadgeTopPx(cardWidth: number, cardHeight: number): number {
-  const costTop = cardHeight * 0.05 - cardWidth * 0.005;
-  return Math.min(-8, Math.floor(costTop - 1) - (stackCornerBadgeLineHeightPx(cardHeight) + 4));
+  return Math.min(
+    -8,
+    Math.floor(printedCostTopPx(cardWidth, cardHeight) - 1) - (stackCornerBadgeLineHeightPx(cardWidth, cardHeight) + 4),
+  );
 }
 
 /** The spell's targets chip: a little shorter than the name pill above it, never below 18px. */

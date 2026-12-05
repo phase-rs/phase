@@ -886,8 +886,8 @@ async function castFireball(page: Page, options: CastOptions = {}) {
     await choices.getByRole("button", { name: choosePlayer(".+") }).click();
     await page.locator('[data-permanent-card="30"]').click();
     await page.locator('[data-permanent-card="31"]').click();
-    // CR 601.2d: the engine then asks for the division. With X=4 among four targets the only legal
-    // division is 1 each, the same as Fireball's even split.
+    // The engine then asks for a division, though Fireball's damage is divided evenly as it resolves
+    // with no choice (its 2017-11-17 ruling). With X=4 among four targets 1 each is that even split.
     const division = page.getByRole("dialog").filter({ has: page.getByRole("button", { name: game.choiceOverlay.confirm, exact: true }) });
     const increments = division.getByRole("button", { name: "+", exact: true });
     await expect(increments).toHaveCount(4);
@@ -1012,6 +1012,9 @@ for (const { label, viewport, scale, xText } of [
     const touching = parts.flatMap(([a, ra], i) => parts.slice(i + 1)
       .filter(([, rb]) => !apart(ra, rb)).map(([b]) => `${a} / ${b}`));
     expect(touching).toEqual([]);
+    // Next keeps `main`'s place, 8px above the card: raising it further would push it out of a
+    // phone's stack panel, which clips above its first card.
+    expect(Math.abs(parts[3][1].top - (cardRect.top - 8))).toBeLessThan(0.75);
   });
 }
 
