@@ -17896,9 +17896,11 @@ fn resolution_target_trial_can_share_payment(
         }
 }
 
-/// CR 608.2d + CR 601.2h: offer the resolution cast only after one legal
-/// announcement passes payment. Price representative announcements with the
-/// same mana recomputation used by the cast, before replaying the declaration.
+/// CR 608.2d + CR 601.2h: replay a legal target announcement through the
+/// required-cost trial before offering the resolution cast. Some payment
+/// prompts use candidate availability as a feasibility check rather than
+/// completing the payment. Price representative announcements with the same
+/// mana recomputation used by the cast, before replaying the declaration.
 fn trial_resolution_target_assignments(
     state: &GameState,
     player: PlayerId,
