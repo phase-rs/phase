@@ -938,6 +938,7 @@
     "revealedCards": "Revealed: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} mana",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}} colors",
     "paidKicked": "kicked",
     "paidKickedTimes": "kicked ×{{count}}",

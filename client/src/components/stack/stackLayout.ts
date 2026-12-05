@@ -78,6 +78,21 @@ export function stackChipFontPx(cardHeight: number): number {
   return Math.max(10, stackNameTagFontPx(cardHeight) - 1);
 }
 
+/** Line height of the top-right corner badge (Next, Casting): the 1.5 the page already gave it,
+ *  set explicitly so the badge's height is known. */
+export function stackCornerBadgeLineHeightPx(cardHeight: number): number {
+  return Math.round(stackChipFontPx(cardHeight) * 1.5);
+}
+
+/** Top of the top-right corner badge, relative to the card: 8px above it as on `main`, or
+ *  higher when that would reach the printed cost. The cost's box starts 5% of the card's
+ *  height down, less its 0.5% of the width backdrop (`ManaCostPips` FLUID_ANCHOR); the
+ *  badge (line height plus 2px padding each side) ends at least 1px above it. */
+export function stackCornerBadgeTopPx(cardWidth: number, cardHeight: number): number {
+  const costTop = cardHeight * 0.05 - cardWidth * 0.005;
+  return Math.min(-8, Math.floor(costTop - 1) - (stackCornerBadgeLineHeightPx(cardHeight) + 4));
+}
+
 /** The spell's targets chip: a little shorter than the name pill above it, never below 18px. */
 export function stackTargetsChipHeightPx(cardHeight: number): number {
   return Math.max(STACK_NAME_TAG_MIN_HEIGHT_PX, stackNameTagPillHeightPx(cardHeight) - 2);
@@ -92,14 +107,13 @@ export function stackNameTagHitHeightPx(cardHeight: number): number {
  *  box ends one gutter above the fan step, so the next card covers none of it;
  *  an ability's box starts below the card above's overlap. */
 /** Where a hit box under an ability row starts: the real overlap (the card's height
- *  beyond the 144px step), at least 16px, at most the 26px `main` clears, and never
- *  below the pill's top, so the pill stays inside the box. */
+ *  beyond the 144px step), at least 16px, at most the 26px `main` clears. Where that is
+ *  below the pill's usual top, the pill moves down with it (`stackNameTagPillOffsetPx`). */
 export function abilityOverlapHitTopPx(cardHeight: number): number {
-  const overlap = Math.min(
+  return Math.min(
     ABILITY_NAME_TAG_HIT_TOP_MAX_PX,
     Math.max(ABILITY_NAME_TAG_HIT_TOP_MIN_PX, cardHeight - STACK_ABILITY_RAIL_HEIGHT_PX),
   );
-  return Math.min(overlap, stackNameTagTopPx(cardHeight));
 }
 
 export function stackNameTagHitTopPx(cardHeight: number, isSpell: boolean, followsAbility = false): number {
@@ -110,6 +124,12 @@ export function stackNameTagHitTopPx(cardHeight: number, isSpell: boolean, follo
     abilityOverlapHitTopPx(cardHeight),
     stackNameTagTopPx(cardHeight) - (stackNameTagHitHeightPx(cardHeight) - stackNameTagPillHeightPx(cardHeight)),
   );
+}
+
+/** The pill's offset inside its hit box: at its usual top, or at the box's top when the box
+ *  starts lower (under an ability card's overlap), so the pill is never under that card. */
+export function stackNameTagPillOffsetPx(cardHeight: number, isSpell: boolean, followsAbility = false): number {
+  return Math.max(0, stackNameTagTopPx(cardHeight) - stackNameTagHitTopPx(cardHeight, isSpell, followsAbility));
 }
 
 /** True when the row above `index` is an ability: its card is taller than its

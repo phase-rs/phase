@@ -34,6 +34,20 @@ const imagoFixture = JSON.parse(readFileSync(new URL("../../crates/engine/tests/
     }> };
   };
 const imagoTrigger = imagoFixture.card.triggers[0].description;
+// Printed cards the engine casts in the browser: the committed exports carry their parsed abilities
+// (Fireball's divided X damage and its {1}-per-extra-target cost, Opt's Scry 1 then Draw).
+type CardExport = Record<string, unknown> & {
+  name: string; mana_cost: unknown; card_type: unknown; oracle_text: string | null; abilities: unknown[];
+  power: unknown; toughness: unknown; strive_cost?: unknown;
+};
+const cardExport = (key: string) => JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
+  .split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!).card as CardExport;
+const fireballExport = cardExport("fireball");
+const optExport = cardExport("opt");
+const mountainExport = cardExport("mountain");
+const islandExport = cardExport("island");
+// The game's own English and Japanese strings name the casting controls.
+const gameStrings = (language: "en" | "ja") => JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/game.json`, import.meta.url), "utf8")) as Record<string, Record<string, string>>;
 const landfallIds = [110, 111, 112];
 // Oracle text verified at https://api.scryfall.com/cards/named?exact=Cryptic%20Command.
 const crypticModes = [
@@ -53,22 +67,15 @@ const database = {
     card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Eldrazi", "Octopus"] },
     power: "5", toughness: "6", loyalty: null, defense: null, oracle_text: elderText,
   },
-  fireball: {
-    ...emptyDefinitions, name: "Fireball", mana_cost: cost(0, ["X", "Red"]),
-    card_type: { supertypes: [], core_types: ["Sorcery"], subtypes: [] },
-    power: null, toughness: null, loyalty: null, defense: null,
-    oracle_text: "This spell costs {1} more to cast for each target beyond the first.\nFireball deals X damage divided evenly, rounded down, among any number of targets.",
-  },
+  fireball: fireballExport,
+  mountain: mountainExport,
+  island: islandExport,
   "grizzly bears": {
     ...emptyDefinitions, name: "Grizzly Bears", mana_cost: cost(1, ["Green"]),
     card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
     power: "2", toughness: "2", loyalty: null, defense: null, oracle_text: "",
   },
-  opt: {
-    ...emptyDefinitions, name: "Opt", mana_cost: cost(0, ["Blue"]),
-    card_type: { supertypes: [], core_types: ["Instant"], subtypes: [] },
-    power: null, toughness: null, loyalty: null, defense: null, oracle_text: "Scry 1.\nDraw a card.",
-  },
+  opt: optExport,
   "snow-covered mountain": {
     ...emptyDefinitions, name: mountainName, mana_cost: { type: "NoCost" },
     card_type: { supertypes: ["Basic", "Snow"], core_types: ["Land"], subtypes: ["Mountain"] },
@@ -387,12 +394,9 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
         observation.stackReviewCompletedMessages.includes(action));
   })).toBe(true);
   await page.mouse.move(0, 0);
-  // Wait for the shipped entrance spring before recording baseline geometry.
-  await expect.poll(() => page.getByTestId("stack-panel").evaluate((panel) => {
-    const style = getComputedStyle(panel.parentElement!);
-    const transform = new DOMMatrixReadOnly(style.transform === "none" ? undefined : style.transform);
-    return Math.abs(transform.e) < 0.05 && Number(style.opacity) > 0.999;
-  })).toBe(true);
+  // A pre-cast board has no stack yet; its caster waits for the panel after casting.
+  if (custom?.count === 0) return;
+  await waitForStackPanel(page);
   // Mobile session setup deliberately ignores the saved open preference.
   // Exercise the shipped menu instead of mistaking storage for live UI state.
   if (logPanelLastChoice !== undefined) {
@@ -410,6 +414,15 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
     await waitForStill(page.getByTestId("stack-panel"));
     await page.mouse.move(0, 0);
   }
+}
+
+// Wait for the shipped entrance spring before recording baseline geometry.
+async function waitForStackPanel(page: Page) {
+  await expect.poll(() => page.getByTestId("stack-panel").evaluate((panel) => {
+    const style = getComputedStyle(panel.parentElement!);
+    const transform = new DOMMatrixReadOnly(style.transform === "none" ? undefined : style.transform);
+    return Math.abs(transform.e) < 0.05 && Number(style.opacity) > 0.999;
+  })).toBe(true);
 }
 
 function gameLog(page: Page, language: "en" | "ja" = "en") {
@@ -810,55 +823,119 @@ test("review F4: covered Shock exposes a full 44px controller trigger without st
   expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
 });
 
-// Second and third review fixtures. Fireball is cast the way a player could: printed cost {X}{R}, X=4,
-// four legal targets (two players and two creatures, CR 115.4), so {1} more for each target beyond the
-// first makes 4 + 1 + 3 = 8 mana. It is a sorcery, so it is alone on the stack.
-function fireballBoardState() {
-  const state = boardState(true, 0, false);
-  const bear = (id: number, owner: number) => ({
-    ...state.objects[10], id, owner, controller: owner, name: "Grizzly Bears", card_id: 20 + id,
-    card_types: database["grizzly bears"].card_type, mana_cost: database["grizzly bears"].mana_cost,
-    power: 2, base_power: 2, toughness: 2, base_toughness: 2, color: ["Green"], base_color: ["Green"],
-    abilities: [], zone: "Battlefield", entered_battlefield_turn: 1,
-  });
-  const { 1: _elder, ...objects } = state.objects;
-  void _elder;
-  const targets = [{ Player: 0 }, { Player: 1 }, { Object: 30 }, { Object: 31 }];
+// Second and third review boards, before any spell is cast: player 0's main phase, empty stack,
+// printed cards in hand and untapped basic lands. The engine casts the spells through the game's
+// own controls (castFireball, castOptPair), so the stack and its paid facts are the engine's.
+function preCastBoardState(hand: Array<[number, CardExport]>, lands: Array<[number, CardExport]>, creatures: Array<[number, number, CardExport]>) {
+  const template = boardState(false, 0, false).objects[10];
+  // A basic land is colorless (CR 105.2c); these spells' and creatures' colors are their color identities.
+  const colors = (card: CardExport) => (card.card_type as { core_types: string[] }).core_types.includes("Land") ? []
+    : card.color_identity as string[];
+  const object = (id: number, owner: number, zone: "Hand" | "Battlefield", card: CardExport) => {
+    const fixed = (value: unknown) => (value as { value?: number } | null)?.value ?? null;
+    return {
+      ...template, id, card_id: id, owner, controller: owner, name: card.name, zone, timestamp: id,
+      entered_battlefield_turn: zone === "Battlefield" ? 0 : null,
+      card_types: card.card_type, mana_cost: card.mana_cost, abilities: card.abilities,
+      power: fixed(card.power), base_power: fixed(card.power), toughness: fixed(card.toughness), base_toughness: fixed(card.toughness),
+      color: colors(card), base_color: colors(card),
+      ...(card.strive_cost ? { strive_cost: card.strive_cost } : {}),
+    };
+  };
+  const objects = [
+    ...hand.map(([id, card]) => object(id, 0, "Hand", card)),
+    ...lands.map(([id, card]) => object(id, 0, "Battlefield", card)),
+    ...creatures.map(([id, owner, card]) => object(id, owner, "Battlefield", card)),
+  ];
+  const state = boardState(false, 0, false);
   return {
     ...state,
     log_player_names: ["Howard", "Chandra"],
-    objects: { ...objects, 30: bear(30, 0), 31: bear(31, 1), 2: {
-      ...state.objects[2], owner: 0, controller: 0, name: "Fireball", mana_cost: database.fireball.mana_cost,
-      card_types: database.fireball.card_type, abilities: database.fireball.abilities, color: ["Red"], base_color: ["Red"],
-    } },
-    battlefield: [...targetIds, 30, 31],
-    stack: [{ id: 2, source_id: 2, controller: 0, kind: { type: "Spell", data: {
-      card_id: 3, actual_mana_spent: 8,
-      ability: { source_id: 2, controller: 0, effect: shockEffect, targets },
-    } } }],
-    stack_paid_facts: { 2: { actual_mana_spent: 8, x_value: 4 } },
+    players: state.players.map((player) => player.id === 0 ? { ...player, hand: hand.map(([id]) => id) } : player),
+    objects: Object.fromEntries(objects.map((entry) => [entry.id, entry])),
+    battlefield: [...lands, ...creatures].map(([id]) => id),
+    next_object_id: 101, next_timestamp: 101,
+    stack: [],
   };
 }
 
-// Two Opt copies cast the same way share one ×2 row.
-function optPairBoardState() {
-  const state = boardState(true, 0, false);
-  const { 1: _elder, ...objects } = state.objects;
-  void _elder;
-  const opt = (id: number) => ({
-    ...state.objects[2], id, owner: 0, controller: 0, name: "Opt", card_id: 6, timestamp: id,
-    mana_cost: database.opt.mana_cost, card_types: database.opt.card_type, abilities: [], color: ["Blue"], base_color: ["Blue"],
+const optIds = [40, 41];
+// loadBoard's display options, plus the viewport the test reads the stack at.
+type CastOptions = Omit<Parameters<typeof loadBoard>[1] & object, "custom"> & { viewport?: { width: number; height: number } };
+
+// Fireball is cast the way a player could: printed cost {X}{R}, X=4, four legal targets (both
+// players and a Grizzly Bears on each side, CR 115.4), so {1} more for each target beyond the first
+// makes 4 + 1 + 3 = 8 mana from eight Mountains. It is a sorcery, so it is alone on the stack.
+async function castFireball(page: Page, options: CastOptions = {}) {
+  const bears = cardExport("grizzly bears");
+  const mountains = Array.from({ length: 8 }, (_, index): [number, CardExport] => [50 + index, mountainExport]);
+  await castOnBoard(page, options, preCastBoardState([[2, fireballExport]], mountains, [[30, 0, bears], [31, 1, bears]]), async (language) => {
+    const game = gameStrings(language);
+    await playFromHand(page, 2);
+    // CR 601.2b: X is announced first, through the game's X chooser.
+    await page.getByRole("spinbutton", { name: game.mana.chooseXInputAria, exact: true })
+      .or(page.getByRole("textbox", { name: game.mana.chooseXInputAria, exact: true })).fill("4");
+    await page.getByRole("button", { name: game.mana.confirmX.replace("{{value}}", "4"), exact: true }).click();
+    // CR 601.2c: then the four targets: both players, then a Grizzly Bears on each side.
+    const choosePlayer = (name: string) => new RegExp(`^${game.targeting.choosePlayerTarget.replace("{{name}}", name)}$`);
+    const choices = page.locator("[data-board-choice-actions]");
+    const you = choices.getByRole("button", { name: choosePlayer(game.player.you) });
+    await you.click();
+    // A chosen player leaves the list, so the remaining player button is the opponent's.
+    await expect(you).toHaveCount(0);
+    await choices.getByRole("button", { name: choosePlayer(".+") }).click();
+    await page.locator('[data-permanent-card="30"]').click();
+    await page.locator('[data-permanent-card="31"]').click();
+    // CR 601.2d: the engine then asks for the division. With X=4 among four targets the only legal
+    // division is 1 each, the same as Fireball's even split.
+    const division = page.getByRole("dialog").filter({ has: page.getByRole("button", { name: game.choiceOverlay.confirm, exact: true }) });
+    const increments = division.getByRole("button", { name: "+", exact: true });
+    await expect(increments).toHaveCount(4);
+    for (let index = 0; index < 4; index++) await increments.nth(index).click();
+    await division.getByRole("button", { name: game.choiceOverlay.confirm, exact: true }).click();
   });
-  const entry = (id: number) => ({ id, source_id: id, controller: 0, kind: { type: "Spell", data: {
-    card_id: 6, actual_mana_spent: 1,
-    ability: { source_id: id, controller: 0, effect: { type: "Draw", count: { type: "Fixed", value: 1 } }, targets: [] },
-  } } });
-  return {
-    ...state,
-    objects: { ...objects, 40: opt(40), 41: opt(41) },
-    stack: [entry(40), entry(41)],
-    stack_paid_facts: { 40: { actual_mana_spent: 1 }, 41: { actual_mana_spent: 1 } },
-  };
+  return page.locator("[data-stack-entry]").first();
+}
+
+// In a two-player game player 0 retains priority (CR 117.3c, Full Control) and casts two printed
+// Opts for {U} each from two Islands. The two identical spells share one ×2 row.
+async function castOptPair(page: Page, options: CastOptions = {}) {
+  const islands: Array<[number, CardExport]> = [[50, islandExport], [51, islandExport]];
+  await castOnBoard(page, options, preCastBoardState(optIds.map((id) => [id, optExport]), islands, []), async () => {
+    const stack = page.locator("[data-stack-entry]");
+    // Each Opt has one way to pay {U}: the engine taps an Island for it.
+    await playFromHand(page, optIds[0]);
+    await expect(stack).toHaveCount(1);
+    await expect(page.locator(`[data-hand-card][data-object-id="${optIds[0]}"]`)).toHaveCount(0);
+    // Still holding priority, cast the second.
+    await playFromHand(page, optIds[1]);
+    await expect(page.locator(`[data-hand-card][data-object-id="${optIds[1]}"]`)).toHaveCount(0);
+    await expect(stack.first().getByTestId("stack-group-count")).toHaveText("×2");
+  });
+  return page.locator("[data-stack-entry]").first();
+}
+
+async function castOnBoard(page: Page, { viewport, ...options }: CastOptions, state: unknown, cast: (language: "en" | "ja") => Promise<void>) {
+  // Cast at a desktop size where the hand fan and every target stay clear of even a 2x stack card,
+  // then show the stack at the test's size.
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { ...options, custom: { state, count: 0 } });
+  await cast(options.language ?? "en");
+  // Leave no hovered card inspected: at a phone size an inspected card opens as a modal preview.
+  const preview = page.locator("[data-card-preview]");
+  await page.mouse.move(0, 0);
+  await expect(preview).toHaveCount(0);
+  if (viewport) await page.setViewportSize(viewport);
+  await expect(preview).toHaveCount(0);
+  await waitForStackPanel(page);
+  await waitForStill(page.locator("[data-stack-entry]").first());
+}
+
+async function playFromHand(page: Page, objectId: number) {
+  const card = page.locator(`[data-hand-card][data-object-id="${objectId}"]`);
+  await expect(card).toBeVisible();
+  // A desktop click selects a hand card; a double click plays it.
+  await card.dblclick();
 }
 
 // Shock cast in response to a landfall Imago trigger: the spell row follows an ability row.
@@ -891,9 +968,7 @@ for (const { label, viewport, scale, xText } of [
   { label: "desktop scale 2", viewport: { width: 1440, height: 1400 }, scale: 2, xText: "X=4 \u00B7 8 mana" },
 ]) {
   test(`third review F1/F3: Fireball X=4 keeps the whole cost, X=4, the name pill and Next apart, ${label}`, async ({ page }) => {
-    await page.setViewportSize(viewport);
-    await loadBoard(page, { scale, custom: { state: fireballBoardState(), count: 1 } });
-    const fireball = page.locator('[data-stack-entry="2"]');
+    const fireball = await castFireball(page, { scale, viewport });
     const badge = fireball.getByTestId("stack-x-badge");
     await expect(badge).toHaveText(xText);
     // The name is never squeezed by the wider chip.
@@ -918,9 +993,7 @@ for (const { label, viewport, scale, xText } of [
     // Printed cost {X}{R}: exactly two symbols.
     expect(pips.count).toBe(2);
     const badgeRect = asRect(await rectangle(badge));
-    expect(apart(badgeRect, pips)).toBe(true);
     const pillRect = asRect(await rectangle(fireball.getByTestId("stack-controller-name-pill")));
-    expect(apart(badgeRect, pillRect)).toBe(true);
     // Lined up with the pill: left of it, same top and height, inside the card, below the title line.
     const cardRect = asRect(await rectangle(fireball));
     expect(badgeRect.right).toBeLessThanOrEqual(pillRect.left);
@@ -930,17 +1003,48 @@ for (const { label, viewport, scale, xText } of [
     expect(Math.abs(badgeRect.bottom - pillRect.bottom)).toBeLessThan(0.75);
     expect(badgeRect.left).toBeGreaterThanOrEqual(cardRect.left);
     expect(badgeRect.right).toBeLessThanOrEqual(cardRect.right);
-    const next = fireball.getByText("Next", { exact: true });
-    await expect(next).toHaveCount(1);
-    expect(apart(badgeRect, asRect(await rectangle(next)))).toBe(true);
-    // (The Next badge and the printed-cost pips touch by about 2px on the smallest card on `main` too; not part of this change.)
+    const next = fireball.getByTestId("stack-next-badge");
+    await expect(next).toHaveText("Next");
+    // All six pairs of the whole cost, the X chip, the name pill and Next are clear of each other.
+    const parts: Array<[string, Rect]> = [
+      ["cost", pips], ["X chip", badgeRect], ["name pill", pillRect], ["Next", asRect(await rectangle(next))],
+    ];
+    const touching = parts.flatMap(([a, ra], i) => parts.slice(i + 1)
+      .filter(([, rb]) => !apart(ra, rb)).map(([b]) => `${a} / ${b}`));
+    expect(touching).toEqual([]);
+  });
+}
+
+// Premise of the Fireball tests: the stack entry the engine made is a legal completed X=4 cast with
+// four targets, paid with 8 mana, and its printed cost still shows two pips.
+test("third review F3 premise: the engine-cast Fireball is X=4 for 8 mana among both players and two Bears", async ({ page }) => {
+  const fireball = await castFireball(page, { scale: 1, viewport: { width: 1440, height: 900 } });
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
+  await expect(fireball).toHaveAccessibleName("Fireball");
+  await expect(fireball.getByTestId("stack-x-badge")).toHaveText("X=4 · 8 mana");
+  // Printed cost {X}{R}: two symbols beside the backdrop, not the 8 mana paid.
+  expect(await fireball.locator("[data-mana-cost-backdrop]").first().evaluate((backdrop) => backdrop.parentElement!.children.length - 1)).toBe(2);
+  await fireball.getByRole("button", { name: "+2 more", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "All targets", exact: true }).locator("li"))
+    .toHaveText(["→ You", /^→ (?!You$).+$/, "→ Grizzly Bears", "→ Grizzly Bears"]);
+});
+
+// The X chip reads through the game's templates (stack.paidXValue, stack.paidManaSpent and the joint
+// stack.paidXValueWithMana), so it follows the viewer's language on compact and wide cards.
+for (const { label, viewport, scale, xText } of [
+  { label: "smallest card", viewport: { width: 390, height: 740 }, scale: 0.5, xText: "X=4" },
+  { label: "desktop scale 1", viewport: { width: 1440, height: 900 }, scale: 1, xText: "X=4 · 8マナ" },
+]) {
+  test(`third review F6: the X chip and its tooltip use the localized templates in Japanese, ${label}`, async ({ page }) => {
+    const fireball = await castFireball(page, { language: "ja", scale, viewport });
+    const badge = fireball.getByTestId("stack-x-badge");
+    await expect(badge).toHaveText(xText);
+    await expect(badge).toHaveAttribute("title", xText);
   });
 }
 
 test("second review F2/F3: the targets chip shows its whole count and both buttons keep a focus outline in forced-colors mode", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 740 });
-  await loadBoard(page, { custom: { state: fireballBoardState(), count: 1 } });
-  const fireball = page.locator('[data-stack-entry="2"]');
+  const fireball = await castFireball(page, { viewport: { width: 390, height: 740 } });
   const more = fireball.getByRole("button", { name: "+2 more", exact: true });
   const chip = more.getByTestId("stack-targets-chip");
   // "→ You, <opponent> +2": the names may truncate, the count never does.
@@ -966,10 +1070,13 @@ test("second review F2/F3: the targets chip shows its whole count and both butto
 });
 
 // 156px cards: a 1280x900 desktop at stack scale 0.5. 167px cards (120 wide, Imago covers Shock's first 23px):
-// a 768x1024 tablet at stack scale 1. A 390x844 phone draws 156px cards in this fixture.
+// a 768x1024 tablet at stack scale 1; 165px and 170px cards: the same tablet at stack scale 0.988 and 1.02.
 for (const { label, viewport, scale, cardHeight } of [
   { label: "156px cards", viewport: { width: 1280, height: 900 }, scale: 0.5, cardHeight: 156 },
+  { label: "165px cards", viewport: { width: 768, height: 1024 }, scale: 0.988, cardHeight: 165 },
   { label: "167px cards", viewport: { width: 768, height: 1024 }, scale: 1, cardHeight: 167 },
+  // 170px: the overlap reaches the 26px cap while the pill's usual top is 25px.
+  { label: "170px cards", viewport: { width: 768, height: 1024 }, scale: 1.02, cardHeight: 170 },
 ]) {
   test(`second and third review F4/F2: the whole target of Shock is hittable under a focused Imago row, ${label}`, async ({ page }) => {
     await page.setViewportSize(viewport);
@@ -988,24 +1095,29 @@ for (const { label, viewport, scale, cardHeight } of [
     const box = await rectangle(tag);
     expect(box.height).toBeGreaterThanOrEqual(43.99);
     await hitTest(tag);
-    // Every row of the 44px target, not just five samples, reaches the button.
+    // The whole button starts below the raised Imago card, and every pixel row of it, at its
+    // left edge, middle and right edge, reaches the button.
+    expect(box.y).toBeGreaterThanOrEqual(imagoBox.y + imagoBox.height - 0.01);
     expect(await tag.evaluate((element) => {
       const rect = element.getBoundingClientRect();
-      for (let y = 1; y < rect.height; y += 2) {
-        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + y);
-        if (hit === null || !(hit === element || element.contains(hit))) return y;
+      const misses: string[] = [];
+      for (let y = 0.5; y < rect.height; y += 1) {
+        for (const x of [1, rect.width / 2, rect.width - 1]) {
+          const hit = document.elementFromPoint(rect.x + x, rect.y + y);
+          if (hit === null || !(hit === element || element.contains(hit))) misses.push(`${Math.round(x)},${y}`);
+        }
       }
-      return -1;
-    })).toBe(-1);
+      return misses;
+    })).toEqual([]);
   });
 }
 
 test("third review F4: a tap in the top-left corner of a x2 row's name button reaches the button", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 740 });
-  await loadBoard(page, { custom: { state: optPairBoardState(), count: 1 } });
-  const row = page.locator("[data-stack-entry]").first();
-  const badge = row.getByText("\u00D72", { exact: true });
-  await expect(badge).toHaveCount(1);
+  const row = await castOptPair(page, { viewport: { width: 390, height: 740 } });
+  // Both engine-cast Opts are in this one row.
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
+  const badge = row.getByTestId("stack-group-count");
+  await expect(badge).toHaveText("\u00D72");
   const tag = row.getByTestId("stack-controller-name");
   const tagBox = await rectangle(tag);
   const badgeRect = asRect(await rectangle(badge));
@@ -1014,10 +1126,13 @@ test("third review F4: a tap in the top-left corner of a x2 row's name button re
   const point = { x: Math.max(tagBox.x, badgeRect.left) + 2, y: tagBox.y + 2 };
   expect(point.x).toBeLessThan(badgeRect.right);
   expect(point.y).toBeLessThan(badgeRect.bottom);
-  expect(await page.evaluate(({ x, y }) => {
-    const hit = document.elementFromPoint(x, y);
-    return hit?.closest('[data-testid="stack-controller-name"]') !== null;
-  }, point)).toBe(true);
+  const controller = await tag.getAttribute("aria-label");
+  expect(controller).toBeTruthy();
+  await expect(row.getByRole("tooltip")).toHaveCount(0);
+  // A real touch tap at that corner, through the badge, reaches the button.
+  await page.touchscreen.tap(point.x, point.y);
+  await expect(tag).toBeFocused();
+  await expect(row.getByRole("tooltip")).toHaveText(controller!);
 });
 
 for (const targetCount of [1, 2] as const) {
@@ -1399,7 +1514,6 @@ for (const dock of ["left", "right"] as const) {
             .state.flexLayout.widgets.stackPanel)).toEqual({ dx, dy });
         });
 }
-
 
 for (const dock of ["left", "right"] as const) {
     const scale = 0.5;

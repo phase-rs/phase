@@ -7,7 +7,9 @@ import { StackEntry } from "../StackEntry.tsx";
 import {
   followsAbilityRow, stackFanStepPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
   stackNameTagTopPx, stackNameTitleFontPx, abilityOverlapHitTopPx, stackTargetsChipHeightPx, stackChipFontPx,
+  stackNameTagPillOffsetPx, stackCornerBadgeTopPx, stackNameTagPillHeightPx, stackCornerBadgeLineHeightPx,
 } from "../stackLayout.ts";
+import i18n from "../../../i18n/index.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -256,6 +258,27 @@ describe("stack X chip", () => {
     expect(screen.getByTestId("stack-x-badge")).toHaveTextContent("X=4 \u00B7 8 mana");
     expect(screen.getByTestId("stack-spell-details")).not.toHaveTextContent("mana");
   });
+  it("reads the X chip and its tooltip through the localized templates, compact and wide", () => {
+    const paid = [{ type: "XValue", data: { value: 4 } }, { type: "ManaSpent", data: { amount: 8 } }];
+    const rowDetails = { ...xDetails, paid } as StackEntryDisplay;
+    // A locale may order and punctuate the parts its own way; the chip follows its templates.
+    const saved = ["paidXValue", "paidManaSpent", "paidXValueWithMana"].map((key) => [key, i18n.getResource("en", "game", `stack.${key}`) as string] as const);
+    i18n.addResource("en", "game", "stack.paidXValue", "X:{{value}}");
+    i18n.addResource("en", "game", "stack.paidManaSpent", "{{amount}} total");
+    i18n.addResource("en", "game", "stack.paidXValueWithMana", "{{mana}} / {{x}}");
+    try {
+      mountEntry(rowDetails);
+      expect(screen.getByTestId("stack-x-badge")).toHaveTextContent(/^X:4$/);
+      expect(screen.getByTestId("stack-x-badge")).toHaveAttribute("title", "X:4");
+      cleanup();
+      setGameStoreForTest({ gameMode: "ai", gameState: gameStateFactory.withStack(entry).build() });
+      render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 160, height: 224 }} details={rowDetails} />);
+      expect(screen.getByTestId("stack-x-badge")).toHaveTextContent(/^8 total \/ X:4$/);
+      expect(screen.getByTestId("stack-x-badge")).toHaveAttribute("title", "8 total / X:4");
+    } finally {
+      for (const [key, value] of saved) i18n.addResource("en", "game", `stack.${key}`, value);
+    }
+  });
   it("grows the paid chip, the Next badge and the xN badge with the card, from their 10px floor", () => {
     const paid = { ...details, paid: [{ type: "ManaSpent", data: { amount: 1 } }] } as StackEntryDisplay;
     for (const [size, font] of [[cardSize, 10], [{ width: 480, height: 670 }, 16]] as const) {
@@ -313,16 +336,36 @@ describe("spell target under an ability row", () => {
     expect(stackFanStepPx(156, true)).toBe(64);
   });
   it("uses the real overlap (card height beyond the 144px step), from 16px up to the 26px main clears", () => {
-    // A 390x844 phone at stack scale 1 draws 118x165 cards: Imago covers Shock's first 21px.
+    // A 768x1024 tablet at stack scale 0.988 draws 165px cards: Imago covers Shock's first 21px.
     expect(abilityOverlapHitTopPx(156)).toBe(16);
     expect(abilityOverlapHitTopPx(165)).toBe(21);
     expect(abilityOverlapHitTopPx(335)).toBe(26);
     expect(stackNameTagHitTopPx(165, true, true)).toBe(21);
     expect(stackFanStepPx(165, true)).toBe(21 + 44 + 4);
-    // An ability's own target starts at the same place, never below its pill.
-    for (let height = 100; height <= 700; height += 7) {
-      expect(abilityOverlapHitTopPx(height)).toBeLessThanOrEqual(stackNameTagTopPx(height));
-      expect(stackNameTagHitTopPx(height, false)).toBeGreaterThanOrEqual(abilityOverlapHitTopPx(height));
+    // 170px: the overlap reaches the 26px cap while the pill's usual top is 25px, so the pill moves down with its box.
+    expect(abilityOverlapHitTopPx(170)).toBe(26);
+    expect(stackNameTagTopPx(170)).toBe(25);
+    expect(stackNameTagHitTopPx(170, true, true)).toBe(26);
+    expect(stackNameTagPillOffsetPx(170, true, true)).toBe(0);
+    // At every size the box under an ability row, and the pill inside it, start below the overlap,
+    // and the pill stays inside its box.
+    for (let height = 100; height <= 700; height += 1) {
+      for (const [isSpell, follows] of [[true, true], [false, false], [false, true], [true, false]] as const) {
+        const top = stackNameTagHitTopPx(height, isSpell, follows);
+        const offset = stackNameTagPillOffsetPx(height, isSpell, follows);
+        if (!isSpell || follows) expect(top).toBeGreaterThanOrEqual(abilityOverlapHitTopPx(height));
+        expect(offset).toBeGreaterThanOrEqual(0);
+        expect(offset + stackNameTagPillHeightPx(height)).toBeLessThanOrEqual(stackNameTagHitHeightPx(height));
+        if (isSpell) expect(top + stackNameTagHitHeightPx(height) + 4).toBeLessThanOrEqual(stackFanStepPx(height, follows));
+      }
+    }
+  });
+  it("keeps the Next badge 8px above the card unless that reaches the printed cost, then raises it", () => {
+    for (const [width, height, expected] of [[112, 156, -13], [240, 335, -8], [480, 670, -8]] as const) {
+      expect(stackCornerBadgeTopPx(width, height)).toBe(expected);
+      // The cost's box starts 5% of the height down less 0.5% of the width; the badge ends 1px or more above it.
+      const badgeBottom = stackCornerBadgeTopPx(width, height) + stackCornerBadgeLineHeightPx(height) + 4;
+      expect(badgeBottom).toBeLessThanOrEqual(height * 0.05 - width * 0.005 - 1);
     }
   });
   it("only an ability row above triggers the larger step", () => {

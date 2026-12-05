@@ -27,8 +27,8 @@ import { stackEntryDescription } from "../../utils/stackEntryDescription.ts";
 import { triggerArrival } from "./triggerArrival.ts";
 import {
   STACK_ABILITY_RAIL_WIDTH_PX, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
-  stackNameTagMaxWidthPx, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagTopPx,
-  stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx,
+  stackNameTagMaxWidthPx, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
+  stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCornerBadgeTopPx, stackCornerBadgeLineHeightPx,
 } from "./stackLayout.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
@@ -301,11 +301,12 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // The chip is 32px of text room inside the 44px target, so it draws a short mark
   // ("+2", or an overflow dots glyph when nothing is hidden); the full label stays the accessible name.
   const targetsChipLabel = hiddenTargetCount > 0 ? `+${hiddenTargetCount}` : "\u22EF";
-  const xChipText = xValue === undefined
+  // The engine's X and mana spent through the existing paid-fact templates; the joint label is a template too.
+  const xChipText = xValueFact === undefined
     ? ""
     : manaInXChip && manaSpentFact
-      ? `X=${xValue} \u00B7 ${formatPaidFact(manaSpentFact, t)}`
-      : `X=${xValue}`;
+      ? t("stack.paidXValueWithMana", { x: formatPaidFact(xValueFact, t), mana: formatPaidFact(manaSpentFact, t) })
+      : formatPaidFact(xValueFact, t);
   // "\u2192 You, Vraska +2": the first two targets, then a count of the rest. Only the names
   // truncate, so a long name never hides the count.
   const spellTargetsChipNames = `\u2192 ${targetLabels.slice(0, 2).join(", ")}`;
@@ -385,6 +386,11 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         paddingInline: stackNameTagPadXPx(cardSize.height),
       }
     : undefined;
+  const cornerBadgeStyle = {
+    top: stackCornerBadgeTopPx(cardSize.width, cardSize.height),
+    fontSize: stackChipFontPx(cardSize.height),
+    lineHeight: `${stackCornerBadgeLineHeightPx(cardSize.height)}px`,
+  };
   const metadata = (stormCopyCount !== undefined || revealedLabel !== undefined || (!isSpell && targetLabels.length > 0) || paidLabels.length > 0 || contextLabels.length > 0) && (
     <div
       className={`${isSpell ? "" : "mt-1 "}flex flex-wrap items-start gap-1`}
@@ -458,7 +464,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         }),
         height: stackNameTagHitHeightPx(cardSize.height),
         minWidth: stackNameTagHitHeightPx(cardSize.height),
-        paddingTop: stackNameTagTopPx(cardSize.height) - stackNameTagHitTopPx(cardSize.height, isSpell, followsAbility),
+        paddingTop: stackNameTagPillOffsetPx(cardSize.height, isSpell, followsAbility),
       }}
     >
         <span
@@ -603,13 +609,14 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         </span>
       )}
 
-      {/* Badge: "Casting..." for pending spells, "Next" for top of stack */}
+      {/* Badge: "Casting..." for pending spells, "Next" for top of stack. It sits 8px above the
+          card, or higher on a small card, so it never reaches the printed cost. */}
       {isPending ? (
-        <span className="absolute -right-1 -top-2 animate-pulse rounded-full bg-cyan-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md" style={{ fontSize: stackChipFontPx(cardSize.height) }}>
+        <span className="absolute -right-1 animate-pulse rounded-full bg-cyan-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md" style={cornerBadgeStyle}>
           {t("stack.casting")}
         </span>
       ) : isTop && (
-        <span data-testid="stack-next-badge" className="absolute -right-1 -top-2 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md" style={{ fontSize: stackChipFontPx(cardSize.height) }}>
+        <span data-testid="stack-next-badge" className="absolute -right-1 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md" style={cornerBadgeStyle}>
           {t("stack.next")}
         </span>
       )}
@@ -866,7 +873,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
             data-testid="stack-x-badge"
             className="shrink-0 rounded-full bg-purple-600 text-center font-bold text-white shadow"
             style={{
-              marginTop: stackNameTagTopPx(cardSize.height) - stackNameTagHitTopPx(cardSize.height, isSpell, followsAbility),
+              marginTop: stackNameTagPillOffsetPx(cardSize.height, isSpell, followsAbility),
               height: stackNameTagPillHeightPx(cardSize.height),
               minWidth: stackNameTagPillHeightPx(cardSize.height),
               paddingInline: stackNameTagPadXPx(cardSize.height),
