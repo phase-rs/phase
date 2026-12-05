@@ -7581,7 +7581,7 @@ mod tests {
         let mut events = Vec::new();
         resolve_combat_with_greedy_assignment(&mut state, &mut events);
 
-        // CR 702.19d + 702.19c: 3 to PW (loyalty), 2 to controller
+        // CR 702.19d + CR 702.19c: 3 to PW (loyalty), 2 to controller
         assert_eq!(
             state.objects[&pw].loyalty,
             Some(0),
