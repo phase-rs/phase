@@ -1879,8 +1879,13 @@ function GamePageContent({
                 <TurnStatusLine />
               </div>
               <ActionRailStatusRow playerHud={playerHudElement} />
-              <PriorityControl className="w-full" />
-              <ActionButton />
+              {/* The control is as wide as the action panel under it, never wider:
+                  `w-0 min-w-full` keeps it out of the column's content width, so the
+                  panel sets that width and the control stretches to it. */}
+              <div className="flex min-w-[15rem] w-fit flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0">
+                <PriorityControl className="w-0 min-w-full" />
+                <ActionButton />
+              </div>
             </>
           )}
         </div>

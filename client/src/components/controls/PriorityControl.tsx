@@ -87,7 +87,7 @@ export function PriorityControl({ className }: { className?: string } = {}) {
   return (
     <div
       data-testid="priority-control"
-      className={`@container pointer-events-auto relative flex w-[19rem] max-w-full items-center rounded-[14px] border border-white/10 bg-slate-950/82 p-1.5 max-lg:portrait:w-full ${className ?? ""}`}
+      className={`@container pointer-events-auto relative flex items-center rounded-[14px] border border-white/10 bg-slate-950/82 p-1.5 ${className ?? "w-full"}`}
     >
       <div
         role="group"
