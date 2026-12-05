@@ -1388,6 +1388,61 @@ fn yurlok_mana_loss_triggers_exquisite_blood_in_the_first_cleanup() {
 }
 
 #[test]
+fn the_end_step_pass_destination_is_unknown_while_unspent_mana_can_feed_a_cleanup_trigger() {
+    // Yurlok: "{1}, {T}: Each player adds {B}{R}{G}."
+    // Exquisite Blood: "Whenever an opponent loses life, you gain that much life."
+    // CR 106.4 + CR 500.5 + CR 514.3a: passing from the end step empties the
+    // pools, and the loss can put a trigger on the stack in cleanup. The engine
+    // must not promise "To next turn" there; with nothing to lose it does.
+    use engine::game::derived_views::{derive_views, PassDestination};
+
+    let db = crate::support::shared_card_db().unwrap();
+    let build = |with_mana: bool| {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::End);
+        sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+        let yurlok = sc.add_real_card(P0, "Yurlok of Scorch Thrash", Zone::Battlefield, db);
+        sc.add_real_card(P0, "Exquisite Blood", Zone::Battlefield, db);
+        let mut runner = full_control(sc.build());
+        if with_mana {
+            tap_plains(&mut runner);
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: yurlok,
+                    ability_index: 0,
+                    payment_mode: Default::default(),
+                })
+                .unwrap();
+        }
+        runner
+    };
+
+    // Nothing to lose: the cleanup is quiet and the engine says so.
+    let quiet = build(false);
+    assert_eq!(quiet.state().players[0].mana_pool.total(), 0);
+    assert_eq!(
+        derive_views(quiet.state(), Some(P0)).pass_destination,
+        Some(PassDestination::NextTurn)
+    );
+
+    // Unspent mana: the projection cannot tell, and the pass does open cleanup priority.
+    let mut loaded = build(true);
+    assert_eq!(loaded.state().players[0].mana_pool.total(), 3);
+    assert_eq!(
+        derive_views(loaded.state(), Some(P0)).pass_destination,
+        Some(PassDestination::Unknown),
+        "unspent mana can cause a cleanup trigger, so the engine does not say NextTurn"
+    );
+    let turn = loaded.state().turn_number;
+    pass_cycle(loaded.state_mut(), &[P0, P1]);
+    assert_eq!(
+        (loaded.state().phase, loaded.state().turn_number),
+        (Phase::Cleanup, turn)
+    );
+    assert_eq!(loaded.state().stack.len(), 1, "the Exquisite Blood trigger");
+}
+
+#[test]
 fn yurlok_without_a_life_loss_observer_does_not_open_cleanup_priority() {
     // Yurlok: "A player losing unspent mana causes that player to lose that much life."
     // CR 106.4 + CR 514.3: life loss alone, without an SBA or waiting trigger, does not

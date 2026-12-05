@@ -1378,6 +1378,10 @@ struct RawActionApplication {
     /// CR 104.3a: the failure that ended a committed concession's follow-up in
     /// the core; finalization publishes the committed departure instead.
     follow_up_failure: Option<EngineError>,
+    /// CR 117.3d + CR 733.1: the actor whose Auto-pass interruption this action
+    /// may have to give back or consume once its announcement settles (see
+    /// [`settle_interruption_after_announcement`]).
+    interruption_settle: Option<PlayerId>,
 }
 
 /// Receipt-relevant observations from one prospective action. The lifecycle
@@ -1599,6 +1603,7 @@ fn apply_action_boundary_core(
             lifecycle,
             committed_departure: None,
             follow_up_failure: None,
+            interruption_settle: None,
         });
     }
     // CR 117.5 + CR 603.3b: constructing and ordering triggers comes before
@@ -1606,6 +1611,20 @@ fn apply_action_boundary_core(
     // acknowledges the opposing object (CR 117.3d); required choices do not
     // answer it, and an actor-scoped preference write leaves the window
     // interrupted.
+    // CR 117.3d + CR 733.1: a response that is started and then reversed does
+    // not answer the opposing object. Every action but the plain pass and the
+    // standing-pass consents can open an announcement that a cancel unwinds, so
+    // those settle after the action (`settle_interruption_after_announcement`).
+    let interruption_settle = (state
+        .priority_passing_interrupted
+        .contains(&authenticated_actor)
+        && !matches!(
+            action,
+            GameAction::PassPriority
+                | GameAction::SetAutoPass { .. }
+                | GameAction::RespondResolveAllConsent { .. }
+        ))
+    .then_some(authenticated_actor);
     if (matches!(state.waiting_for, WaitingFor::Priority { .. })
         && !action.is_submitter_scoped()
         && !matches!(action, GameAction::RevokeResolveAllConsent { .. }))
@@ -1771,6 +1790,7 @@ fn apply_action_boundary_core(
             lifecycle,
             committed_departure: None,
             follow_up_failure: None,
+            interruption_settle: None,
         });
     }
     if let Some((mirror_action, mirror_actor)) = mirror_source {
@@ -1985,6 +2005,7 @@ fn apply_action_boundary_core(
         lifecycle,
         committed_departure,
         follow_up_failure,
+        interruption_settle,
     })
 }
 
@@ -3202,6 +3223,25 @@ pub(super) fn emit_power_toughness_presentation(
     }
 }
 
+/// CR 117.3d + CR 733.1: an Auto-pass seat's interruption is answered by a
+/// response that completes. `before` is the state at the start of the action.
+/// A response the action only started (its announcement is still open) or
+/// reversed (a cancel) gives the interruption back; the action that completes
+/// an announcement the seat began earlier answers it.
+fn settle_interruption_after_announcement(
+    state: &mut GameState,
+    before: &GameState,
+    actor: PlayerId,
+) {
+    let announcing = !state.live_pending_cast_owners().is_empty();
+    let reversed = state.cancelled_casts != before.cancelled_casts;
+    if announcing || reversed {
+        state.priority_passing_interrupted.insert(actor);
+    } else if !before.live_pending_cast_owners().is_empty() {
+        state.priority_passing_interrupted.remove(&actor);
+    }
+}
+
 fn finish_action_boundary_with_lifecycle(
     state: &mut GameState,
     raw: RawActionApplication,
@@ -3235,6 +3275,7 @@ fn finish_action_boundary_with_lifecycle(
         lifecycle,
         committed_departure,
         follow_up_failure,
+        interruption_settle,
     } = raw;
     let interaction_handoff = || InteractionHandoff {
         previous_waiting: previous_interaction_waiting.clone(),
@@ -3251,6 +3292,9 @@ fn finish_action_boundary_with_lifecycle(
             mode,
             error,
         );
+    }
+    if let Some(actor) = interruption_settle {
+        settle_interruption_after_announcement(state, &boundary_snapshot, actor);
     }
     // Finalization owns the remainder of the action (convergence, auto-pass,
     // reconvergence), so it needs its own ingress window: the core boundary

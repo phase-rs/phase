@@ -319,6 +319,15 @@ pub fn pass_priority_legality(state: &GameState, player: PlayerId) -> Result<(),
     Ok(())
 }
 
+/// CR 117.4 + CR 732.2c: whether the engine may offer `owner` a pass in the live
+/// window: the seat has not passed and its own legality check accepts one (a
+/// shortened shortcut requires a different meaningful action first). The pass
+/// destination and the pass submission are published only where this holds, so
+/// no control advertises a pass the reducer would reject.
+pub(crate) fn pass_offered(state: &GameState, owner: PlayerId) -> bool {
+    !state.priority_passes.contains(&owner) && pass_priority_legality(state, owner).is_ok()
+}
+
 /// `true` iff a bare `PassPriority` by `player` is legal **and** the pass
 /// boundary is decidable without simulating it.
 ///

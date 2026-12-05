@@ -3124,9 +3124,10 @@ fn priority_window_view(
     // seat per snapshot; `pass_submission` targets the first passable slot.
     let destination = viewer
         .filter(|actor| {
-            bindings
-                .iter()
-                .any(|binding| binding.authorized_actor == *actor)
+            bindings.iter().any(|binding| {
+                binding.authorized_actor == *actor
+                    && super::priority::pass_offered(state, binding.semantic_owner)
+            })
         })
         .map(|_| {
             if state.stack.is_empty() {

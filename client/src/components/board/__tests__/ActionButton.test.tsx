@@ -11,6 +11,7 @@ import { usePriorityAttentionStore } from "../../../stores/priorityAttentionStor
 import { useUiStore } from "../../../stores/uiStore";
 import {
   buildGameState,
+  buildPassOffer,
   buildPlayers,
   buildPriorityWaitingFor,
   buildStackEntry,
@@ -593,6 +594,46 @@ describe("ActionButton", () => {
       act(() => usePriorityAttentionStore.getState().publish({ cue: "none", chimeCount: 1 }));
       expect(primary).not.toHaveClass("priority-attention-glow");
       expect(primary).not.toHaveClass("priority-attention-glow-escalated");
+    });
+  });
+
+  describe("the stack's pass control follows the engine's pass offer", () => {
+    function stackWindow(derived: Record<string, unknown>) {
+      vi.mocked(dispatchAction).mockClear();
+      useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false, actionPending: false });
+      useGameStore.setState({
+        gameMode: "online",
+        gameState: {
+          ...createGameState(priorityPrompt()),
+          phase: "PreCombatMain",
+          active_player: 0,
+          turn_decision_controller: 0,
+          auto_pass: {},
+          stack: [spellStackEntry(1)],
+          derived,
+        } as GameState,
+        waitingFor: priorityPrompt(),
+      });
+    }
+
+    it("disables Resolve while the engine withholds the pass", () => {
+      stackWindow({ pass_destination: null, pass_submission: null });
+      render(<ActionButton />);
+
+      const resolve = screen.getByRole("button", { name: "Resolve" });
+      expect(resolve).toBeDisabled();
+      fireEvent.click(resolve);
+      expect(dispatchAction).not.toHaveBeenCalled();
+    });
+
+    it("enables Resolve for a live engine offer and sends the pass", () => {
+      stackWindow({ ...buildPassOffer({ type: "Resolve" }) });
+      render(<ActionButton />);
+
+      const resolve = screen.getByRole("button", { name: "Resolve" });
+      expect(resolve).toBeEnabled();
+      fireEvent.click(resolve);
+      expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" });
     });
   });
 });

@@ -5594,7 +5594,7 @@ pub(super) fn pass_submission(
 ) -> Option<InteractionSubmission> {
     let slot = state.active_interaction_slots.iter().find(|slot| {
         let owner = PlayerId(slot.semantic_owner);
-        !state.priority_passes.contains(&owner)
+        super::priority::pass_offered(state, owner)
             && interaction_submitter_for_owner(state, owner) == viewer
     })?;
     slot_for_submission(state, viewer, &slot.interaction_id).ok()?;
@@ -12210,11 +12210,7 @@ fn materialize_response(
     if matches!(authoritative_state.waiting_for, WaitingFor::Priority { .. })
         && *choice_id == pass_choice_id(interaction_id, authoritative_state)
     {
-        if authoritative_state
-            .priority_passes
-            .contains(&semantic_owner)
-            || super::priority::pass_priority_legality(authoritative_state, semantic_owner).is_err()
-        {
+        if !super::priority::pass_offered(authoritative_state, semantic_owner) {
             return Err(InteractionReasonCode::ConstraintUnsatisfied);
         }
         return Ok((GameAction::PassPriority, InteractionProgress::default()));

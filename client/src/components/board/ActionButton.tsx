@@ -407,11 +407,14 @@ export function ActionButton() {
                 </span>
               </button>
             ))}
+            {/* CR 117.4: Resolve is the stack-window pass, so it follows the same
+                engine offer as the empty-stack button: a withheld offer
+                (`pass_destination: null`) leaves nothing to send. */}
             <button
-              disabled={actionBlocked}
+              disabled={actionBlocked || destination === null}
               onClick={() => dispatchAction({ type: "PassPriority" })}
               aria-describedby={resolveTooltipId}
-              className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked, className: `${primaryButtonClass} group relative ${attentionClass}` })}
+              className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || destination === null, className: `${primaryButtonClass} group relative ${attentionClass}` })}
             >
               {t("actionButton.resolve")}
               <GameplayTooltip id={resolveTooltipId}>

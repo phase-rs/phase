@@ -4414,6 +4414,213 @@ fn a_representatives_session_never_authorizes_a_teammates_window() {
     );
 }
 
+/// CR 117.3d + CR 733.1: an Auto-pass seat's interruption is acknowledged by a
+/// response that is completed, not by one that is started and reversed. P1's
+/// Bolt interrupts P0; P0 starts a Bolt of its own, reaches target selection and
+/// cancels. The whole action is reversed, so P0 is still interrupted, holds
+/// priority over the first Bolt, and the standing pass does not resolve it.
+/// Completing the response acknowledges the interruption.
+#[test]
+fn cancelling_a_response_cast_keeps_the_auto_pass_interruption() {
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+
+    const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+    let red_cost = || ManaCost::Cost {
+        shards: vec![ManaCostShard::Red],
+        generic: 0,
+    };
+
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for seat in 0..2u8 {
+        for _ in 0..12 {
+            scenario.add_card_to_library_top(PlayerId(seat), "Forest");
+        }
+    }
+    let first_bolt = scenario
+        .add_spell_to_hand_from_oracle(P1, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(red_cost())
+        .id();
+    let second_bolt = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(red_cost())
+        .id();
+    for seat in [P0, P1] {
+        scenario.with_mana_pool(
+            seat,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+        );
+    }
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P0;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.priority_passes.clear();
+        state.priority_pass_count = 0;
+    }
+    idle_turn::opt_in(runner.state_mut(), [0]);
+    let holds_priority = |runner: &crate::game::scenario::GameRunner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P0
+        )
+    };
+
+    // P1 holds the window and casts at P0, which interrupts P0.
+    apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
+    let _ = runner.cast(first_bolt).target_player(P0).commit();
+    assert_eq!(
+        runner.state().priority_passing_interrupted,
+        std::collections::BTreeSet::from([P0])
+    );
+    apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes");
+    assert!(holds_priority(&runner), "{:?}", runner.state().waiting_for);
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+
+    // P0 starts a response and cancels it from target selection.
+    let card_id = runner.state().objects[&second_bolt].card_id;
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::CastSpell {
+            object_id: second_bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: Default::default(),
+        },
+    )
+    .expect("P0 starts the response");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "reach guard: the response is unfinished, got {:?}",
+        runner.state().waiting_for
+    );
+    apply(runner.state_mut(), P0, GameAction::CancelCast).expect("P0 cancels");
+
+    assert!(holds_priority(&runner), "{:?}", runner.state().waiting_for);
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert_eq!(
+        runner.state().priority_passing_interrupted,
+        std::collections::BTreeSet::from([P0]),
+        "a reversed cast does not acknowledge the interruption"
+    );
+
+    // A completed response does.
+    let _ = runner.cast(second_bolt).target_player(P1).commit();
+    assert_eq!(runner.stack_names(), ["Lightning Bolt", "Lightning Bolt"]);
+    assert!(
+        runner.state().priority_passing_interrupted.is_empty(),
+        "a completed response acknowledges the interruption"
+    );
+}
+
+/// CR 707.10 + CR 117.3d: a copy of a spell is put onto the stack without being
+/// cast, and it interrupts an opposing Auto-pass seat like any opposing object.
+/// P1 casts Lightning Bolt and then Twincast on it; P0, on standing Auto-pass,
+/// answers the cast by passing, and Twincast resolves through its retarget
+/// choice. The copy that lands is a new opposing object: P0 is interrupted
+/// again and holds priority over it instead of the standing pass resolving it.
+#[test]
+fn a_real_copy_of_a_spell_interrupts_an_auto_pass_seat_again() {
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+
+    const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+    const TWINCAST: &str =
+        "Copy target instant or sorcery spell. You may choose new targets for the copy.";
+
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for seat in 0..2u8 {
+        for _ in 0..12 {
+            scenario.add_card_to_library_top(PlayerId(seat), "Forest");
+        }
+    }
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(P1, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    let twincast = scenario
+        .add_spell_to_hand_from_oracle(P1, "Twincast", true, TWINCAST)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+            generic: 0,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P1,
+        vec![
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P0;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.priority_passes.clear();
+        state.priority_pass_count = 0;
+    }
+    idle_turn::opt_in(runner.state_mut(), [0]);
+    let latched = |runner: &crate::game::scenario::GameRunner| {
+        runner.state().priority_passing_interrupted.contains(&P0)
+    };
+
+    apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
+    let _ = runner.cast(bolt).target_player(P0).commit();
+    let _ = runner.cast(twincast).target_object(bolt).commit();
+    assert_eq!(runner.stack_names(), ["Lightning Bolt", "Twincast"]);
+    assert!(latched(&runner), "reach guard: the casts interrupted P0");
+
+    // P1 passes and P0 holds the window; P0 answers by passing, so Twincast resolves.
+    apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 acknowledges the cast");
+
+    // Twincast resolves, through its retarget choice if it asks one, and the copy
+    // is on the stack. The pass cleared P0's interruption, so a latch now is new.
+    let mut guard = 0;
+    while !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) && guard < 4 {
+        let chooser = match &runner.state().waiting_for {
+            WaitingFor::CopyRetarget { player, .. } => *player,
+            other => panic!("expected the copy's retarget choice, got {other:?}"),
+        };
+        apply(runner.state_mut(), chooser, GameAction::KeepAllCopyTargets)
+            .expect("the controller keeps the targets");
+        guard += 1;
+    }
+    assert_eq!(
+        runner.stack_names(),
+        ["Lightning Bolt", "Lightning Bolt"],
+        "Twincast resolved and its copy is on the stack"
+    );
+    assert!(
+        latched(&runner),
+        "the copy is a new opposing object and interrupts P0 again"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "P0 holds priority over the copy: {:?}",
+        runner.state().waiting_for
+    );
+}
+
 /// CR 117.1: toggling Full Control, AutoPass and Full Control again through the
 /// ordinary action refuses the standing pass every time Full Control is on,
 /// and passes again when it is off.

@@ -711,6 +711,90 @@ fn precast_shorten_requires_meaningful_divergence_before_manual_or_auto_pass() {
         .expect("the owner may pass after a meaningful divergence");
 }
 
+/// CR 732.2c + CR 117.4: the engine offers a pass only where the pass is legal.
+/// After a shortened shortcut the player who now has priority must make a
+/// different game choice, so no pass destination and no pass submission is
+/// published for them; a fresh offer appears with the next window where passing
+/// is allowed.
+#[test]
+fn a_shortened_shortcut_withholds_the_pass_offer_until_a_different_choice() {
+    use engine::game::derived_views::derive_filtered_views;
+    use engine::game::interaction::bind_interaction_authority;
+    use engine::types::interaction::InteractionSessionId;
+
+    let (mut runner, chain, _) = setup_shortcut(2);
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("shortened-shortcut".to_string()),
+    )
+    .expect("valid authority binding");
+    let offer_for_p1 = |runner: &GameRunner| {
+        let state = runner.state();
+        let filtered = filter_state_for_viewer(state, P1);
+        derive_filtered_views(state, &filtered, Some(P1))
+    };
+    let bolt = runner
+        .state()
+        .players
+        .iter()
+        .find(|player| player.id == P1)
+        .and_then(|player| player.hand.front().copied())
+        .expect("P1 has an alternate instant");
+    let epoch = cast_to_offer(&mut runner, chain);
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+        })
+        .expect("declare shortcut");
+    let breakpoint = match runner.state().waiting_for.clone() {
+        WaitingFor::RespondToPrecastCopyShortcut { breakpoint_ids, .. } => breakpoint_ids[0],
+        other => panic!("expected responder window, got {other:?}"),
+    };
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Shorten {
+                breakpoint_id: breakpoint,
+            },
+        })
+        .expect("shorten at the issued boundary");
+
+    // Reach guard: P1 holds priority and the engine's own legality rejects a pass.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
+    assert!(runner.act(GameAction::PassPriority).is_err());
+
+    let withheld = offer_for_p1(&runner);
+    assert_eq!(withheld.pass_destination, None, "no destination for P1");
+    assert_eq!(withheld.pass_submission, None, "no pass submission for P1");
+
+    // A different, legal choice ends the restriction.
+    let card_id = runner.state().objects[&bolt].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("a different instant is a meaningful divergence");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("complete the ordinary Bolt cast");
+    let offered = offer_for_p1(&runner);
+    assert!(
+        offered.pass_destination.is_some() && offered.pass_submission.is_some(),
+        "a fresh offer appears once passing is allowed: {:?} / {:?}",
+        offered.pass_destination,
+        offered.pass_submission
+    );
+}
+
 /// Trusted codec restores rekey opaque capabilities; raw/public state cannot
 /// carry private transcript authority and therefore normalizes to priority.
 #[test]
