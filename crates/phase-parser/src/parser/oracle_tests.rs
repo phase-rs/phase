@@ -41505,39 +41505,60 @@ fn mass_reanimation_riders_printed_returns_keep_history_without_duration() {
 #[test]
 fn grave_expectations_exile_mode_reads_your_opponents_graveyards() {
     use crate::types::ability::{filter_grammar_any, FilterGrammarNode};
-    use crate::types::ability_visit::ability_tree_any;
 
     // Full Oracle text from data/mtgjson/AtomicCards.json.
     let oracle = "Choose one —\n• Heist target opponent's library.\n• Exile up to three target cards from your opponents' graveyards. You gain 3 life.";
-    let parsed = parse(oracle, "Grave Expectations", &[], &["Sorcery"], &[]);
-    let found = parsed.abilities.iter().any(|root| {
-        ability_tree_any(root, &|ability| {
-            let Effect::ChangeZone {
-                target,
-                destination: Zone::Exile,
-                ..
-            } = ability.effect.as_ref()
-            else {
-                return false;
-            };
-            filter_grammar_any(target, &|node| {
-                matches!(
-                    node,
-                    FilterGrammarNode::Prop(FilterProp::Owned {
-                        controller: ControllerRef::Opponent
-                    })
-                )
-            }) && filter_grammar_any(target, &|node| {
-                matches!(
-                    node,
-                    FilterGrammarNode::Prop(FilterProp::InZone {
-                        zone: Zone::Graveyard
-                    })
-                )
-            })
-        })
-    });
-    assert!(found, "opponent-owned graveyard target in {parsed:#?}");
+    let parsed = parse(oracle, "Grave Expectations", &[], &["Instant"], &[]);
+    let modal = parsed.modal.as_ref().expect("modal instant");
+    assert_eq!(
+        (modal.min_choices, modal.max_choices, modal.mode_count),
+        (1, 1, 2)
+    );
+    let exile = &parsed.abilities[1];
+    let Effect::ChangeZone {
+        target,
+        destination: Zone::Exile,
+        ..
+    } = exile.effect.as_ref()
+    else {
+        panic!("expected the second mode to exile cards, got {exile:#?}");
+    };
+    assert!(
+        filter_grammar_any(target, &|node| {
+            matches!(
+                node,
+                FilterGrammarNode::Prop(FilterProp::Owned {
+                    controller: ControllerRef::Opponent
+                })
+            )
+        }),
+        "missing opponent ownership in {target:?}"
+    );
+    assert!(
+        filter_grammar_any(target, &|node| {
+            matches!(
+                node,
+                FilterGrammarNode::Prop(FilterProp::InZone {
+                    zone: Zone::Graveyard
+                })
+            )
+        }),
+        "missing graveyard zone in {target:?}"
+    );
+    assert_eq!(exile.multi_target, Some(MultiTargetSpec::fixed(0, 3)));
+
+    let gain = exile
+        .sub_ability
+        .as_deref()
+        .expect("life gain in the exile mode");
+    assert_eq!(gain.sub_link, SubAbilityLink::SequentialSibling);
+    assert!(matches!(
+        gain.effect.as_ref(),
+        Effect::GainLife {
+            amount: QuantityExpr::Fixed { value: 3 },
+            player: TargetFilter::Controller,
+        }
+    ));
 }
 
 #[test]

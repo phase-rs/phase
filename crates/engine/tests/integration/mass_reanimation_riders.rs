@@ -1,11 +1,11 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::AbilityKind;
+use engine::types::ability::{AbilityKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
 use engine::types::counter::parse_counter_type;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -309,5 +309,77 @@ fn myojin_discards_and_returns_creatures_from_both_opponents() {
         }));
         assert_eq!(outcome.controller(card), P0);
     }
+    assert_finished(&runner);
+}
+
+#[test]
+fn grave_expectations_exiles_cards_from_both_opponents() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Black,
+            ObjectId(9900),
+            false,
+            vec![],
+        )],
+    );
+    let spell = printed(&mut scenario, P0, "Grave Expectations", Zone::Hand);
+    let own = printed(&mut scenario, P0, "Swamp", Zone::Graveyard);
+    let bears = printed(&mut scenario, P1, "Grizzly Bears", Zone::Graveyard);
+    let lions = printed(
+        &mut scenario,
+        PlayerId(2),
+        "Savannah Lions",
+        Zone::Graveyard,
+    );
+    let mut runner = scenario.build();
+    let starting_life = runner.life(P0);
+
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce Grave Expectations");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ModeChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::SelectModes { indices: vec![1] })
+        .expect("choose the exile mode");
+
+    let WaitingFor::TargetSelection {
+        player: P0,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the caster's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let mut offered = selection.current_legal_targets.clone();
+    offered.sort();
+    let mut expected = [TargetRef::Object(bears), TargetRef::Object(lions)];
+    expected.sort();
+    assert_eq!(offered, expected, "offer only the two opponents' cards");
+    runner
+        .act(GameAction::SelectTargets {
+            targets: expected.to_vec(),
+        })
+        .expect("target both opponents' cards");
+    runner.resolve_top();
+
+    assert_eq!(runner.state().objects[&own].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&lions].zone, Zone::Exile);
+    assert_eq!(runner.life(P0), starting_life + 3);
     assert_finished(&runner);
 }
