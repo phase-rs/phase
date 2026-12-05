@@ -6609,15 +6609,15 @@ fn hunters_insight_class_builds_whenever_event_delayed_trigger() {
 }
 
 /// SHAPE — Mage Hunters' Onslaught (verbatim Oracle text). CR 603.2c +
-/// CR 603.7b + CR 509.1h: the spell's second sentence is a multi-fire delayed
+/// CR 603.7b + CR 509.3a: the spell's second sentence is a multi-fire delayed
 /// watcher for each creature that blocks this turn, not an ordinary printed
 /// trigger. CR 608.2c keeps the first destroy clause and the later watcher in
-/// written order, while the life-loss subject resolves through the blocked
+/// written order, while the life-loss subject resolves through the blocking
 /// creature's controller.
 #[test]
 fn mage_hunters_onslaught_builds_end_of_turn_block_delayed_trigger() {
     let parsed = parse_oracle_text(
-        "Destroy target creature or planeswalker. Whenever a creature blocks this turn, its controller loses 1 life.",
+        "Destroy target creature or planeswalker.\nWhenever a creature blocks this turn, its controller loses 1 life.",
         "Mage Hunters' Onslaught",
         &[],
         &["Sorcery".to_string()],

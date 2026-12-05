@@ -26,7 +26,7 @@ II, III \u{2014} Until end of turn, whenever a Kraken, Leviathan, Merfolk, Octop
 Ward {2}";
 const STEADY_PROGRESS: &str = "Proliferate.\nDraw a card.";
 const RIGHTEOUS_CAUSE: &str = "Whenever a creature attacks, you gain 1 life.";
-const MAGE_HUNTERS_ONSLAUGHT: &str = "Destroy target creature or planeswalker. Whenever a creature blocks this turn, its controller loses 1 life.";
+const MAGE_HUNTERS_ONSLAUGHT: &str = "Destroy target creature or planeswalker.\nWhenever a creature blocks this turn, its controller loses 1 life.";
 const BATTLE_CRY: &str = "Untap all white creatures you control.\nWhenever a creature blocks this turn, it gets +0/+1 until end of turn.";
 const CONSUMING_RAGE: &str = "Whenever a Minotaur attacks this turn, it gets +2/+0 until end of turn. Destroy that creature at end of combat.";
 const GARRUK: &str = "Whenever a creature you control with power 4 or greater enters, draw a card.\n+2: Untap up to two target lands.\n\u{2212}3: Create a 4/4 green Beast creature token with trample.\n\u{2212}4: Until your next turn, whenever one or more creatures attack one of your opponents, those creatures get +2/+2 and gain trample until end of turn.";
@@ -504,14 +504,16 @@ fn batched_delayed_attack_trigger_draws_once() {
     assert_eq!(hand(&runner, P0), p0_hand + 1, "one firing, one draw");
 }
 
-/// CR 603.2c + CR 603.7b + CR 509.1h + CR 119.3: Mage Hunters' Onslaught's
+/// CR 603.2c + CR 603.7b + CR 509.3a + CR 119.3: Mage Hunters' Onslaught's
 /// delayed watcher fires once for each of two distinct blockers. CR 608.2c
 /// requires the separate target of the first clause to be destroyed before the
-/// watcher is installed, and CR 514.2 removes the watcher at cleanup.
+/// watcher is installed, and CR 514.2 removes the watcher at cleanup. The
+/// blocking creature's controller, rather than the destroyed target's
+/// controller, loses life.
 #[test]
 fn mage_hunters_onslaught_drains_each_blocker_and_expires_at_cleanup() {
     let mut scenario = board();
-    let target = scenario.add_creature(P1, "Separate Target", 2, 2).id();
+    let target = scenario.add_creature(P0, "Separate Target", 2, 2).id();
     let attacker = scenario.add_creature(P0, "Zero-Power Attacker", 0, 5).id();
     let blocker_a = scenario.add_creature(P1, "Blocker A", 1, 1).id();
     let blocker_b = scenario.add_creature(P1, "Blocker B", 1, 1).id();
