@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "DerivedViews.game_winners publishes every player who won the ended game (CR 104.2c / CR 810.8a: a team wins together, including members who left earlier). The field is #[serde(default)], so this is a capability bump rather than a parse bump (entry-24 class): the client renders the game outcome from the projection, so a pre-bump server/host that omits it would leave a winner's teammate seeing Defeat, silently and with no parse error. Full-game and P2P move in lockstep; no lobby carrier names it."
+}
