@@ -1107,10 +1107,12 @@ pub(crate) fn eliminate_players(
     // with the optional-effect frame still parked.
     // CR 104.1: nothing is settled once the game has ended.
     if !matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
-        // CR 800.4f + CR 605.3a: an offer whose payer left while a mana ability
-        // they activated at it was asking its own question returns to that
-        // payer first, so it is settled here (or by the departed-seat
-        // settlement below) like any offer a departed payer left open.
+        // CR 800.4f + CR 605.3a + CR 605.4a: an offer whose payer left while a
+        // mana ability they activated at it was unfinished (its own question,
+        // a triggered mana ability it raised, a cost paused at a replacement
+        // choice) returns to that payer first, so it is settled here (or by
+        // the departed-seat settlement below) like any offer a departed payer
+        // left open.
         super::engine_payment_choices::return_departed_payer_to_optional_offer(state);
         settle_departed_optional_effect_choice_after_departure(state, events);
     }
