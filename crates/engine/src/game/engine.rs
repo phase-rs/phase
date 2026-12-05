@@ -1627,8 +1627,8 @@ fn apply_action_boundary_core(
     // ability that is no response at all. The latch is therefore taken at
     // ingress for every such action and given back after it unless the action
     // completed an announcement (`settle_interruption_after_announcement`), so
-    // a fresh opposing push the completion causes (CR 603.3) is recorded on a
-    // clean latch rather than erased with the old one.
+    // a legacy latch (nothing sets one from new stack activity) is not erased by
+    // an action that only started or reversed a response.
     let interruption_settle = (state
         .priority_passing_interrupted
         .contains(&authenticated_actor)
@@ -3269,7 +3269,7 @@ pub(super) fn emit_power_toughness_presentation(
 /// a response that completes. Ingress took the latch; `before` is the state at
 /// the start of the action. An action that put the seat's own spell, activated
 /// ability or keyword action on the stack completed an announcement and leaves
-/// the latch taken (any opposing push it caused is already recorded afresh). Any
+/// the latch taken. Any
 /// other action started a response, advanced one, reversed one (a cancel, which
 /// restores the pre-announcement state under CR 733.1), or was a special action
 /// or mana ability that answers nothing, and gives the interruption back.
@@ -10647,8 +10647,8 @@ fn priority_auto_pass_decision(state: &GameState, player: PlayerId) -> AutoPassD
             AutoPassDecision::Break
         };
     }
-    // Explicit consent clears the interruption at action ingress. An older
-    // bounded session cannot acknowledge an object added since that consent.
+    // Explicit consent clears a legacy interruption at action ingress. An older
+    // bounded session cannot acknowledge an object a legacy latch recorded since.
     if state.auto_pass.contains_key(&player) && priority::auto_pass_interrupted(state, player) {
         return AutoPassDecision::Break;
     }
@@ -11222,9 +11222,9 @@ fn inspect_stack_resolution_session(
         // `stack_resolution_session_participant_authorizes_pass` gives the same
         // answer for every window a multi-entry boundary skips. (The no-session
         // case is handled one layer out, by `priority_auto_pass_decision`.)
-        // Fresh explicit consent clears the latch at ingress. Neither a
-        // representative's older consent nor another seat's session covers a
-        // new opposing object (CR 117.3d).
+        // Fresh explicit consent clears a legacy latch at ingress. Neither a
+        // representative's older consent nor another seat's session covers an
+        // object a legacy latch recorded (CR 117.3d).
         if matches!(pass_kind, StackResolutionSessionPassKind::Automatic)
             && (priority::holds_full_control(state, holder)
                 || priority::auto_pass_interrupted(state, holder))
@@ -11303,7 +11303,7 @@ pub(crate) fn automatic_pass_authorization(state: &GameState, owner: PlayerId) -
 }
 
 /// CR 117.1 + CR 117.3d: what a bounded request that is not passing this window
-/// leaves to decide it. Full Control and an interrupted or paused AutoPass keep
+/// leaves to decide it. Full Control and a latched or paused AutoPass keep
 /// the window for the player's answer. Other modes still use their ordinary
 /// recommendation; stopping a bounded runner is not a refusal of that pass.
 fn stopped_request_authorization(state: &GameState, owner: PlayerId) -> Option<bool> {

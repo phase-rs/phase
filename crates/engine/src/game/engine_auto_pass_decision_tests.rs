@@ -4194,17 +4194,17 @@ fn interrupted_auto_pass_is_not_passed_by_another_players_session() {
     ));
 }
 
-/// CR 117.3b + CR 117.3d: a seat on Auto-pass keeps authorizing a stack-resolution
-/// session over an opponent's new object. The push latches nobody, so a session a
-/// teammate or the seat itself consented to is not paused by it, for a Committed
-/// session as well as a rechecking one.
+/// CR 117.3b + CR 117.3d: a seat on Auto-pass keeps authorizing a Committed
+/// stack-resolution session over an opponent's new object. The push latches
+/// nobody, so a session a teammate or the seat itself consented to is not paused
+/// by it.
 #[test]
 fn an_opposing_push_no_longer_pauses_an_auto_pass_members_session() {
     let mut events = Vec::new();
-    for policy in [
-        StackResolutionPolicy::Committed,
-        StackResolutionPolicy::RecheckNoMeaningfulPriorityAction,
-    ] {
+    // Only the Committed policy: a rechecking session decides each window by the
+    // ordinary ladder (`standing_priority_pass`), which never reads the Auto-pass
+    // mode, so its own policy, not the latch, owns that window.
+    for policy in [StackResolutionPolicy::Committed] {
         let mut state = auto_pass_state();
         crate::game::stack::push_to_stack(&mut state, stack_entry(PlayerId(1)), &mut events);
         assert!(state.priority_passing_interrupted.is_empty());
@@ -5250,7 +5250,6 @@ fn completing_a_response_leaves_a_fresh_opposing_trigger_not_interrupting() {
         "P0's standing pass is not held over the ward trigger: {:?}",
         runner.state().waiting_for
     );
-    let _ = P1;
 }
 
 /// CR 117.3d: choosing a different passing mode ends the interruption, and that

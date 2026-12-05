@@ -33,8 +33,9 @@ fn authority_matrix() -> Value {
         }));
     // The compressed P0 snapshot also predates the AutoPass interruption latch.
     // A record written under the previous reading journals the actors it latched
-    // (`interrupted_actors`; new pushes journal none) and replay only extends the set; the other writers are a player's own action, a mode
-    // change and elimination, none of which is a rules-resolution effect.
+    // (`interrupted_actors`; new pushes journal none) and replay only extends the
+    // set; the other writers are a player's own action, a mode change and
+    // elimination, none of which is a rules-resolution effect.
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
