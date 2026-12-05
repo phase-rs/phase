@@ -9114,7 +9114,7 @@ mod tests {
     fn power_src() -> QuantityRef {
         QuantityRef::Power {
             scope: ObjectScope::Source,
-            target_filter: None,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         }
     }
     fn base_power_target() -> QuantityRef {
@@ -10445,7 +10445,7 @@ mod tests {
             legacy(&ra(Effect::GainEnergy {
                 amount: qref(QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }),
             })),
             "CostPaidObject quantity scope"
@@ -10581,7 +10581,7 @@ mod tests {
             },
             |scope| QuantityRef::Power {
                 scope,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         ];
         for read in reads {

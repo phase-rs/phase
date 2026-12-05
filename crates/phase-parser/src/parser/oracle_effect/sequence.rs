@@ -11424,7 +11424,7 @@ pub(super) fn source_token_power_value() -> PtValue {
     PtValue::Quantity(QuantityExpr::Ref {
         qty: QuantityRef::Power {
             scope: ObjectScope::Source,
-            target_filter: None,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
     })
 }
@@ -18439,7 +18439,7 @@ mod tests {
             Some((
                 PtValue::Quantity(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Demonstrative, target_filter: None,
+                        scope: ObjectScope::Demonstrative, target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 }),
                 PtValue::Quantity(QuantityExpr::Ref {
@@ -18498,7 +18498,7 @@ mod tests {
             &PtValue::Quantity(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -18572,7 +18572,7 @@ mod tests {
             &PtValue::Quantity(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Demonstrative,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             })
         );

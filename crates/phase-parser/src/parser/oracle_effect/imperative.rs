@@ -15753,7 +15753,7 @@ fn anaphoric_trigger_body_note_value(rest: &str) -> Option<QuantityExpr> {
         value(
             QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Anaphoric,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag::<_, _, OracleError<'_>>("its power"),
         ),
@@ -20788,7 +20788,7 @@ fn rebind_costpaid_scope_to_recipient(expr: QuantityExpr) -> QuantityExpr {
                     ..
                 } => QuantityRef::Power {
                     scope: Recipient,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
                 QuantityRef::Toughness {
                     scope: CostPaidObject,
@@ -26422,7 +26422,7 @@ mod tests {
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: crate::types::ability::ObjectScope::Target,
-                            target_filter: None,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         }
                     },
                     "X must bind to the parent target's power, read live while \
@@ -26461,7 +26461,7 @@ mod tests {
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: crate::types::ability::ObjectScope::CostPaidObject,
-                            target_filter: None,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         }
                     },
                     "a plain Controller-performed amass has no parent target to \
@@ -26813,7 +26813,7 @@ mod tests {
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: crate::types::ability::ObjectScope::Source,
-                            target_filter: None,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         }
                     }
                 );
@@ -32119,7 +32119,7 @@ mod tests {
         let cost_paid = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let out = super::rebind_distributive_recipient_count(
@@ -32135,7 +32135,7 @@ mod tests {
         let anaphor = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let rebound = super::rebind_distributive_recipient_count(
@@ -32161,7 +32161,7 @@ mod tests {
             left: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             }),
             right: Box::new(QuantityExpr::Power {

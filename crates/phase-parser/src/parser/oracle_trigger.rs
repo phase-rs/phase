@@ -10607,14 +10607,14 @@ fn entering_pt_vs_source_prop(stats: &[PtStat]) -> FilterProp {
             let qty = match stat {
                 PtStat::Power => QuantityRef::Power {
                     scope: ObjectScope::Source,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
                 PtStat::Toughness => QuantityRef::Toughness {
                     scope: ObjectScope::Source,
                 },
                 PtStat::TotalPowerToughness => QuantityRef::Power {
                     scope: ObjectScope::Source,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             };
             FilterProp::PtComparison {
@@ -20744,7 +20744,7 @@ fn parse_damage_equal_to_recipient_pt(input: &str) -> OracleResult<'_, QuantityR
         value(
             QuantityRef::Power {
                 scope: ObjectScope::EventTarget,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag("power"),
         ),

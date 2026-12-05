@@ -3730,7 +3730,7 @@ fn parse_pt_ref_scoped(input: &str, scope: ObjectScope) -> OracleResult<'_, Quan
         value(
             QuantityRef::Power {
                 scope,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag("power"),
         ),
@@ -3767,7 +3767,7 @@ fn parse_possessive_property(input: &str) -> OracleResult<'_, QuantityRef> {
         value(
             QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Source,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag("power"),
         ),
@@ -3802,7 +3802,7 @@ fn parse_subject_has_property(input: &str) -> OracleResult<'_, QuantityRef> {
         value(
             QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Source,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag("power "),
         ),
@@ -4469,7 +4469,7 @@ fn build_superlative_comparison(
     let lhs_qty = match property {
         ObjectProperty::Power => QuantityRef::Power {
             scope: ObjectScope::EventSource,
-            target_filter: None,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
         ObjectProperty::Toughness => QuantityRef::Toughness {
             scope: ObjectScope::EventSource,
@@ -4533,7 +4533,7 @@ pub(crate) fn parse_spell_target_has_superlative(
     let lhs_qty = match property {
         ObjectProperty::Power => QuantityRef::Power {
             scope: ObjectScope::Target,
-            target_filter: None,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
         ObjectProperty::Toughness => QuantityRef::Toughness {
             scope: ObjectScope::Target,
@@ -9510,7 +9510,7 @@ fn parse_mana_spent_vs_source_pt(input: &str) -> OracleResult<'_, StaticConditio
         value(
             QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Source,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag("power"),
         ),
@@ -9529,7 +9529,7 @@ fn parse_mana_spent_vs_source_pt(input: &str) -> OracleResult<'_, StaticConditio
             value(
                 QuantityRef::Power {
                     scope: crate::types::ability::ObjectScope::Source,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
                 tag("power"),
             ),
@@ -22225,7 +22225,7 @@ mod tests {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Source,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 comparator: Comparator::EQ,
@@ -22265,7 +22265,7 @@ mod tests {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Source,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 comparator: Comparator::GE,
@@ -25096,7 +25096,7 @@ mod tests {
                     .collect();
                 assert!(pt_refs.contains(&QuantityRef::Power {
                     scope: crate::types::ability::ObjectScope::Source,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }));
                 assert!(pt_refs.contains(&QuantityRef::Toughness {
                     scope: crate::types::ability::ObjectScope::Source
@@ -25139,7 +25139,7 @@ mod tests {
                 rhs: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Source,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             }
@@ -25721,7 +25721,7 @@ mod tests {
                     &QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: crate::types::ability::ObjectScope::Source,
-                            target_filter: None,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         }
                     }
                 );
@@ -25763,7 +25763,7 @@ mod tests {
                 Comparator::LT,
                 QuantityRef::Power {
                     scope: ObjectScope::EventSource,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             ),
             (
@@ -25771,7 +25771,7 @@ mod tests {
                 Comparator::GT,
                 QuantityRef::Power {
                     scope: ObjectScope::EventSource,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             ),
             (
@@ -25818,7 +25818,7 @@ mod tests {
     fn test_parse_has_comparative_pt_vs_source_accepted_shapes() {
         let power = |scope| QuantityRef::Power {
             scope,
-            target_filter: None,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         };
         let toughness = |scope| QuantityRef::Toughness { scope };
         for (text, comparator, lhs, rhs) in [
@@ -27654,7 +27654,7 @@ mod tests {
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::EventSource,
-                            target_filter: None,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     }
                 );
@@ -27727,7 +27727,7 @@ mod tests {
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Source,
-                            target_filter: None,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     }
                 );

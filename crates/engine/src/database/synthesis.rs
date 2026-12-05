@@ -2775,7 +2775,7 @@ pub(crate) fn scavenge_ability_for_keyword(keyword: &Keyword) -> Option<AbilityD
         count: QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Source,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         },
         target: TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature)),
@@ -5964,7 +5964,7 @@ fn build_enlist_trigger() -> TriggerDefinition {
                 inner: Box::new(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Anaphoric,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 }),
                 minimum: 0,
@@ -6521,7 +6521,7 @@ fn build_mentor_trigger() -> TriggerDefinition {
             value: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         },
@@ -6605,7 +6605,7 @@ fn training_higher_power_coattacker_filter() -> TargetFilter {
             value: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         }]),
@@ -6852,7 +6852,7 @@ fn increment_mana_spent_exceeds_self_pt_condition() -> TriggerCondition {
                         rhs: QuantityExpr::Ref {
                             qty: QuantityRef::Power {
                                 scope: ObjectScope::Source,
-                                target_filter: None,
+                                target_slot: crate::types::ability::PowerTargetSlot::Derived,
                             },
                         },
                     },
@@ -7270,14 +7270,14 @@ fn build_evolve_trigger() -> TriggerDefinition {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::EventSource,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 comparator: crate::types::ability::Comparator::GT,
                 rhs: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             },
@@ -15210,7 +15210,7 @@ mod provoke_synthesis_tests {
                 inner: Box::new(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Anaphoric,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     }
                 }),
                 minimum: 0,

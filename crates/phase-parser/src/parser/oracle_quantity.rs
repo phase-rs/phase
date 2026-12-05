@@ -2011,7 +2011,7 @@ fn anaphoric_power_expr() -> QuantityExpr {
     QuantityExpr::Ref {
         qty: QuantityRef::Power {
             scope: ObjectScope::Anaphoric,
-            target_filter: None,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
     }
 }
@@ -2213,7 +2213,7 @@ pub(crate) fn parse_event_context_quantity_with_context(
             return Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Anaphoric,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             })
         }
@@ -2273,7 +2273,7 @@ pub(crate) fn parse_event_context_quantity_with_context(
                 value(
                     QuantityRef::Power {
                         scope,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                     tag("power"),
                 ),
@@ -4589,7 +4589,7 @@ mod tests {
             left: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Recipient,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             }),
             right: Box::new(QuantityExpr::Ref {
@@ -7618,7 +7618,7 @@ mod tests {
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Anaphoric,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -7659,7 +7659,7 @@ mod tests {
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Anaphoric,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 QuantityExpr::Ref {
@@ -7734,7 +7734,7 @@ mod tests {
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Demonstrative,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -7864,7 +7864,7 @@ mod tests {
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -7924,7 +7924,7 @@ mod tests {
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -7937,7 +7937,7 @@ mod tests {
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -8035,7 +8035,7 @@ mod tests {
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -8051,7 +8051,7 @@ mod tests {
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );

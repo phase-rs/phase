@@ -1429,7 +1429,7 @@ fn liberator_mana_spent_intervening_if_survives_the_pipeline() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Source,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         }
     );
@@ -4128,7 +4128,7 @@ fn assert_trigger_relative_pt_source(
     let expected_quantity = match stat {
         PtStat::Power => Some(QuantityRef::Power {
             scope: ObjectScope::CostPaidObject,
-            target_filter: None,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         }),
         PtStat::Toughness => Some(QuantityRef::Toughness {
             scope: ObjectScope::CostPaidObject,
@@ -5169,7 +5169,7 @@ fn trigger_hulkling_etb_greater_power_or_toughness_than_source() {
         value: QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         },
     };
@@ -5235,7 +5235,7 @@ fn parse_entering_single_stat_greater_than_source_emits_one_prop() {
             PtStat::Power,
             QuantityRef::Power {
                 scope: ObjectScope::Source,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         ),
         (
@@ -5796,7 +5796,7 @@ fn parse_deathknell_berserker_dies_power_lki_intervening_if() {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: crate::types::ability::ObjectScope::Source,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
             comparator: Comparator::GE,
@@ -12778,7 +12778,7 @@ fn doran_attack_block_pump_resolves_pt_difference() {
             left: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Recipient,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             }),
             right: Box::new(QuantityExpr::Ref {
@@ -12845,7 +12845,7 @@ fn jaws_of_defeat_binds_life_loss_to_entering_creature_pt_difference() {
             left: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Demonstrative,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             }),
             right: Box::new(QuantityExpr::Ref {
@@ -15121,7 +15121,7 @@ fn azog_morias_ruin_destroy_amass_by_destroyed_controller_conditional_draw() {
                 *count,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Target, target_filter: None,
+                        scope: ObjectScope::Target, target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     }
                 },
                 "X must bind to the destroyed creature's power, read live while present and via LKI once it has left"
@@ -19146,7 +19146,7 @@ fn trigger_esper_sentinel_unless_pay() {
             quantity: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: crate::types::ability::ObjectScope::Source,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             }
         }
@@ -24549,7 +24549,7 @@ fn halana_alena_partners_combat_trigger_puts_source_power_counters() {
                 &QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 "where X is printed name's power must bind to Source, got {count:?}"
@@ -37729,7 +37729,7 @@ fn trigger_intervening_if_selvala_power_greater_than_each_other() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::EventSource,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         }
     );
@@ -38399,7 +38399,7 @@ fn taii_variant_damage_equals_recipient_power() {
             rhs: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::EventTarget,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         })
@@ -39345,7 +39345,7 @@ fn railway_brawler_counter_count_reads_entering_creature_power() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::EventSource,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         },
         "count must read the ENTERING creature's power (EventSource), not the carrier"
@@ -48808,7 +48808,7 @@ fn where_x_its_characteristic_binds_trigger_event_object() {
     };
     let power = event(|scope| QuantityRef::Power {
         scope,
-        target_filter: None,
+        target_slot: crate::types::ability::PowerTargetSlot::Derived,
     });
     let toughness = event(|scope| QuantityRef::Toughness { scope });
     let clamped_power = QuantityExpr::ClampMin {

@@ -10230,7 +10230,7 @@ fn declined_search_quantity_ref_dependency(
         QuantityRef::CountersOn { scope, .. }
         | QuantityRef::Power {
             scope,
-            target_filter: None,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         }
         | QuantityRef::BasePower { scope }
         | QuantityRef::Intensity { scope }
@@ -10254,7 +10254,7 @@ fn declined_search_quantity_ref_dependency(
             caused_by: None, ..
         } => true,
         QuantityRef::Power {
-            target_filter: Some(filter),
+            target_slot: crate::types::ability::PowerTargetSlot::Announces(filter),
             ..
         }
         | QuantityRef::TargetObjectManaValue { filter } => {
@@ -53263,7 +53263,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::CostPaidObject,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Controller,
@@ -53277,7 +53277,7 @@ mod tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::CostPaidObject,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 player: TargetFilter::Controller,
@@ -68128,7 +68128,7 @@ mod tests {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
             comparator: Comparator::GE,
@@ -79008,7 +79008,7 @@ mod tests {
                     amount: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::BatchSource,
-                            target_filter: None,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     },
                     recipient: EachDamageRecipient::Shared(TargetFilter::Typed(

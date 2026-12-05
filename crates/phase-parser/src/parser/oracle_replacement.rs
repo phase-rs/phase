@@ -24870,7 +24870,7 @@ mod tests {
                 "your companion's power.",
                 QuantityRef::Power {
                     scope: ObjectScope::Source,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             ),
             (
@@ -26307,7 +26307,7 @@ mod tests {
         let cost_paid_power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::CostPaidObject,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let rows: Vec<(&str, Vec<Keyword>, CounterPlacements)> = vec![
@@ -28715,7 +28715,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Source,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     }
                 }
             }),
@@ -28835,7 +28835,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     }
                 }
             }

@@ -1005,7 +1005,7 @@ fn rebind_counter_quantity_scope(count: QuantityExpr, scope: ObjectScope) -> Qua
                     ..
                 } => QuantityRef::Power {
                     scope,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
                 QuantityRef::Toughness {
                     scope: ObjectScope::Source | ObjectScope::CostPaidObject,

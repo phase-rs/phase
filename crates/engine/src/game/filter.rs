@@ -3572,7 +3572,7 @@ fn quantity_ref_contains_input(
                 )
         }
         QuantityRef::Power {
-            target_filter: Some(filter),
+            target_slot: crate::types::ability::PowerTargetSlot::Announces(filter),
             ..
         }
         | QuantityRef::TargetObjectManaValue { filter }

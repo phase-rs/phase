@@ -2412,7 +2412,7 @@ mod tests {
                 "Create an X/X green Ooze creature token, where X is the sacrificed creature's power.",
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::CostPaidObject, target_filter: None,
+                        scope: ObjectScope::CostPaidObject, target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             ),
@@ -2420,7 +2420,7 @@ mod tests {
                 "Create an X/X green Ooze creature token, where X is this card's power.",
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Source, target_filter: None,
+                        scope: ObjectScope::Source, target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             ),

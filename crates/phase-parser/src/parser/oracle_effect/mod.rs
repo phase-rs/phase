@@ -45059,7 +45059,7 @@ fn parse_guess_proposition(body: &str) -> Option<GuessSubject> {
         value(
             QuantityRef::Power {
                 scope: ObjectScope::Target,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag("power "),
         ),
@@ -66083,7 +66083,7 @@ mod resolution_time_division_parse_tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::TrackedSetFiltered {

@@ -612,7 +612,7 @@ fn generic_demonstrative_does_not_read_previous_amassed_army() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Demonstrative,
-                    target_filter: None,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             target: TargetFilter::Any,

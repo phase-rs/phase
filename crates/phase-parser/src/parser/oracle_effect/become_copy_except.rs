@@ -571,7 +571,7 @@ fn parse_half_pt_override(input: &str) -> Option<(&str, Vec<ContinuousModificati
         inner: Box::new(QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         }),
         divisor: 2,

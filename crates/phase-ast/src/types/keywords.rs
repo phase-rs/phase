@@ -6811,7 +6811,7 @@ mod tests {
             Keyword::Firebending(QuantityExpr::Ref {
                 qty: crate::types::ability::QuantityRef::Power {
                     scope: crate::types::ability::ObjectScope::Source,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );

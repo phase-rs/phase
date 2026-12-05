@@ -1897,7 +1897,7 @@ fn rebind_source_scope_to_recipient(
             ..
         } => QuantityRef::Power {
             scope: ObjectScope::Recipient,
-            target_filter: None,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
         QuantityRef::BasePower {
             scope: ObjectScope::Source,

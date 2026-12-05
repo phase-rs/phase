@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "Power quantities can carry their printed target filter. An older peer would silently drop that filter and validate an unrestricted creature target instead."
+  "reason": "Power quantities distinguish legacy creature-slot derivation, announcement with a printed target filter, and reading a previously announced target. An older peer would derive a generic creature slot, losing the printed restriction or introducing an extra target."
 }

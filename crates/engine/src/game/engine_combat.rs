@@ -1094,7 +1094,7 @@ mod tests {
                 power: PtValue::Quantity(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Anaphoric,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 }),
                 toughness: PtValue::Fixed(0),

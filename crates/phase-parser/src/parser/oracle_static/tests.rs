@@ -5635,7 +5635,7 @@ fn static_source_power_cant_block_creatures_you_control() {
                         value: QuantityExpr::Offset {
                             inner: Box::new(QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
-                                    scope: ObjectScope::Source, target_filter: None,
+                                    scope: ObjectScope::Source, target_slot: crate::types::ability::PowerTargetSlot::Derived,
                                 }
                             }),
                             offset: -1,
@@ -25288,7 +25288,7 @@ fn dynamic_keyword_mobilize_x_infantry_shield() {
         Some(crate::types::ability::QuantityExpr::Ref {
             qty: crate::types::ability::QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Recipient,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         }),
         "mobilize must be a Recipient-scoped dynamic power grant; got {:?}",
@@ -29286,7 +29286,7 @@ fn static_reduce_activated_ability_cost_dynamic_power() {
             minimum_mana: Some(1),
             dynamic_count: Some(QuantityRef::Power {
                 scope: ObjectScope::Source,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             }),
             exemption: ActivationExemption::None,
             activator: None,

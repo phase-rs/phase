@@ -28059,7 +28059,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     power: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Source,
-                            target_filter: None,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     },
                     toughness: QuantityExpr::Ref {

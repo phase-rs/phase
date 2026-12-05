@@ -253,7 +253,7 @@ fn the_dominion_bracelet_exile_hits_the_bracelet_reduction_reads_the_host() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
-                target_filter: None,
+                target_slot: engine::types::ability::PowerTargetSlot::Derived,
             }
         },
         "the reduction reads the equipped creature's power (host) — untouched third channel"
@@ -1580,7 +1580,7 @@ mod object_scope_reads {
         assert_eq!(
             read(QuantityRef::Power {
                 scope: g0,
-                target_filter: None,
+                target_slot: engine::types::ability::PowerTargetSlot::Derived,
             }),
             2
         );
@@ -1615,7 +1615,7 @@ mod object_scope_reads {
                 &state,
                 &qty(QuantityRef::Power {
                     scope: g0,
-                    target_filter: None,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 }),
                 &ability
             ),
@@ -1628,7 +1628,7 @@ mod object_scope_reads {
                 &state,
                 &qty(QuantityRef::Power {
                     scope: g_gy,
-                    target_filter: None,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 }),
                 P0,
                 host
@@ -3898,7 +3898,7 @@ mod granter_stamp {
         });
         let power = q(QuantityRef::Power {
             scope: ObjectScope::GrantingObject,
-            target_filter: None,
+            target_slot: engine::types::ability::PowerTargetSlot::Derived,
         });
         let mana_value = q(QuantityRef::ObjectManaValue {
             scope: ObjectScope::GrantingObject,

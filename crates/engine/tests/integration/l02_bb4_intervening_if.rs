@@ -226,7 +226,7 @@ fn sharp_eyed_condition_is_entering_pt_vs_source_disjunction() {
                             value: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: ObjectScope::Source,
-                                    target_filter: None,
+                                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                                 }
                             },
                         },

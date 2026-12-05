@@ -5334,7 +5334,7 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
 
         // Boxed single-`TargetFilter` variants (deref coercion → &TargetFilter).
         QuantityRef::Power {
-            target_filter: Some(filter),
+            target_slot: crate::types::ability::PowerTargetSlot::Announces(filter),
             ..
         }
         | QuantityRef::TargetObjectManaValue { filter }
@@ -20740,7 +20740,7 @@ mod tests {
                         lhs: QuantityExpr::Ref {
                             qty: QuantityRef::Power {
                                 scope: ObjectScope::Recipient,
-                                target_filter: None,
+                                target_slot: crate::types::ability::PowerTargetSlot::Derived,
                             },
                         },
                         comparator: crate::types::ability::Comparator::LE,

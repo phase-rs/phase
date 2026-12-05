@@ -8551,7 +8551,7 @@ fn parse_power_suffix(
             qty: match stat {
                 PtStat::Power => QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
                 PtStat::Toughness => QuantityRef::Toughness {
                     scope: ObjectScope::CostPaidObject,

@@ -82296,7 +82296,7 @@ mod legacy_damage_each_player_source_restore_tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 player_filter: PlayerFilter::Opponent,
@@ -82469,7 +82469,7 @@ mod legacy_damage_each_player_source_restore_tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
-                        target_filter: None,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 player_filter: PlayerFilter::Opponent,

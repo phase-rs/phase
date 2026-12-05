@@ -199,7 +199,7 @@ fn ravenous_gigantotherium_damage_keeps_its_own_power() {
         vec![&QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
-                target_filter: None,
+                target_slot: engine::types::ability::PowerTargetSlot::Derived,
             }
         }]
     );

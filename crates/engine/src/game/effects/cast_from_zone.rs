@@ -3615,7 +3615,7 @@ mod tests {
             value: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         }]))
@@ -3654,7 +3654,7 @@ mod tests {
         let source_power = || QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
-                target_filter: None,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let filter = TargetFilter::Typed(TypedFilter::default().properties(vec![
@@ -3739,7 +3739,7 @@ mod tests {
             let source_power = || QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
-                    target_filter: None,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             };
             let target =
