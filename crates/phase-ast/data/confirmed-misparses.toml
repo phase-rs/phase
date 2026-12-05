@@ -2342,7 +2342,6 @@ face = [
   { key = "tomorrow, azami's familiar", class = "wrong_zone", clauses = ["Put one of those cards into your hand and the rest on the bottom of your library in any order."] },
   { key = "toolcraft exemplar", class = "condition_wrong", clauses = ["If you control three or more artifacts, it also gains first strike until end of turn."] },
   { key = "toph, greatest earthbender", class = "wrong_player", clauses = ["When Toph enters, earthbend X, where X is the amount of mana spent to cast her."] },
-  { key = "toph, hardheaded teacher", class = "condition_wrong", clauses = ["If that spell is a Lesson, put an additional +1/+1 counter on that land."] },
   { key = "toph, the first metalbender", class = "wrong_player", clauses = ["At the beginning of your end step, earthbend 2."] },
   { key = "topsoil turner", class = "wrong_duration", clauses = ["When this creature enters, each Forest and Treefolk card in your hand perpetually gains \"{T}: Add {G}{G}.\""] },
   { key = "torrent of stone", class = "cost_wrong", clauses = ["Splice onto Arcane—Sacrifice two Mountains."] },
