@@ -1054,9 +1054,6 @@ fn suspend_payment_witness_counts_distinct_discards_and_certifies_completion() {
         let sources = [familiar(&mut s), familiar(&mut s)];
         let card = sentence(&mut s);
         let spares: Vec<_> = (0..spare_count).map(|_| sentence(&mut s)).collect();
-        // A leftover card keeps the second discard a choice among two spares
-        // (CR 701.9b); a lone discardable card is paid without a prompt.
-        let leftover = (spare_count == 2).then(|| sentence(&mut s));
         let mut r = s.build();
         let manual = manual_suspend(&r, card);
         if spare_count == 1 {
@@ -1069,12 +1066,16 @@ fn suspend_payment_witness_counts_distinct_discards_and_certifies_completion() {
         open_manual_suspend(&mut r, card, "{1}{B}");
         let first = mana_ability(&r, sources[0]);
         assert!(witness_payment_continuation(r.state(), &first).is_some());
-        for (source, spare) in sources.into_iter().zip(&spares) {
-            r.act(mana_ability(&r, source)).unwrap();
-            assert!(discard_choices(&r).contains(spare));
-            assert!(!discard_choices(&r).contains(&card));
-            r.act(choose_card(*spare)).unwrap();
-        }
+        r.act(first).unwrap();
+        assert!(discard_choices(&r).contains(&spares[0]));
+        assert!(!discard_choices(&r).contains(&card));
+        r.act(choose_card(spares[0])).unwrap();
+        // CR 701.9b + CR 400.2: the held card is not discardable, so the last
+        // spare is the whole discardable hand and pays without a prompt.
+        r.act(mana_ability(&r, sources[1])).unwrap();
+        assert!(!matches!(r.state().waiting_for, WaitingFor::PayCost { .. }));
+        assert_eq!(r.state().objects[&spares[1]].zone, Zone::Graveyard);
+        assert_eq!(r.state().objects[&card].zone, Zone::Hand);
         let confirm = GameAction::PassPriority;
         let actions = payment_candidates(&r);
         let batch = witness_payment_continuations(r.state(), &actions);
@@ -1095,7 +1096,6 @@ fn suspend_payment_witness_counts_distinct_discards_and_certifies_completion() {
         assert!(spares
             .iter()
             .all(|spare| r.state().objects[spare].zone == Zone::Graveyard));
-        assert!(leftover.is_some_and(|id| r.state().objects[&id].zone == Zone::Hand));
     }
 }
 
