@@ -1636,10 +1636,14 @@
       "defeat": "失败",
       "draw": "平局",
       "duration": "时长：{{time}}",
+      "finalBoardUnavailable": "最终战场不可用",
       "lifeSummary": "你：<player>{{playerLife}}</player> <sep>/</sep> 对手：<opponent>{{opponentLife}}</opponent>",
       "rematch": "再战一局",
+      "reviewBanner": "游戏结束：正在查看战场",
+      "showResults": "查看结果",
       "turns": "回合数：{{count}}",
-      "victory": "胜利"
+      "victory": "胜利",
+      "viewBoard": "查看战场"
     },
     "manaRestrictions": {
       "anySpell": "任意",
@@ -1913,6 +1917,7 @@
   },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
+    "sharedTeam": "共享团队生命",
     "libraryLabel": "CARDS",
     "libraryTooltip": "Horde没有生命总值——伤害改为磨其牌库。当Horde牌库为空且未操控生物时落败（此套牌：{{library}}张牌，{{creatures}}个生物）。",
     "creaturesLeft_one": "剩余{{count}}个生物",
@@ -2577,6 +2582,7 @@
     "cost": {
       "card": "牌",
       "cards": "牌",
+      "countAnyNumber": "任意",
       "discard": "弃{{count}}张{{cards}}",
       "exile": "从{{zone}}放逐{{count}}张{{cards}}",
       "filteredCard": "{{types}}牌",
