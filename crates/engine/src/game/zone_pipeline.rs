@@ -9086,7 +9086,8 @@ fn specified_aura_host_outcome(
         AttachTarget::Player(id) => TargetRef::Player(id),
     };
     // CR 303.4i + CR 614.12: the specified host is checked on the board before
-    // the entry, and a co-entrant is never one.
+    // the entry, where a co-entrant isn't on the battlefield yet. No printed card
+    // moves an Aura card onto a host that enters with it.
     let host_board = AuraHostBoard::for_entry(state, *object_id, co_entrants.as_deref());
     if legal_aura_attachment_targets(
         &host_board,
@@ -11117,9 +11118,11 @@ mod entering_aura_attachment_tests {
     /// T13: CR 303.4i + CR 614.12. An effect-specified host that entered earlier
     /// in the same event is not a legal host, so the Aura remains (CR 303.4g
     /// disposition); the same entry without co-entrants attaches to it.
-    /// Synthetic: no printed card puts an Aura onto the battlefield attached to an
-    /// object entering in the same event (nearest printed: Nomad Mythmaker, with
-    /// no co-entrants); the CR 303.4i check shares the CR 303.4f enumeration.
+    /// Synthetic: no printed card puts an Aura card onto the battlefield attached
+    /// to an object entering in the same event (nearest printed: Nomad Mythmaker,
+    /// with no co-entrants). Domesticated Mammoth enters with a Pacifism attached,
+    /// but that Aura is a token, not this card move. The CR 303.4i check shares
+    /// the CR 303.4f enumeration.
     #[test]
     fn a_specified_host_entering_in_the_same_event_is_refused() {
         for with_co_entrants in [true, false] {
