@@ -243,8 +243,8 @@ pub(crate) fn animation_modifications(
     }
     // CR 205.3d: an object can't gain a subtype that doesn't correspond to one
     // of its types, so a creature-type grant follows the `AddType Creature` it
-    // needs. One effect's modifications share a timestamp (CR 613.7a) and the
-    // layer system applies them in written order.
+    // needs. The resolved effect receives one timestamp (CR 613.7b), and the
+    // engine applies that effect's modifications in vector order.
     modifications.extend(type_grants.into_iter().map(AnimationGrant::modification));
 
     modifications
