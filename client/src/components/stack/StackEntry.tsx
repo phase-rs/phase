@@ -49,6 +49,8 @@ interface StackEntryProps {
   index: number;
   isTop: boolean;
   isPending?: boolean;
+  /** The row above is an ability: its raised card covers the top of this row, so a spell's target starts below it. */
+  followsAbility?: boolean;
   cardSize: { width: number; height: number };
   style?: CSSProperties;
   onHoverChange?: (hovered: boolean) => void;
@@ -79,7 +81,7 @@ interface StackEntryProps {
   onTap?: () => void;
 }
 
-export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, cardSize, style, onHoverChange, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap }: StackEntryProps) {
+export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, followsAbility = false, cardSize, style, onHoverChange, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap }: StackEntryProps) {
   const { t } = useTranslation(["game", "common"]);
   const isMobile = useIsMobile();
   const playerId = usePlayerId();
@@ -283,6 +285,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const targetsControlLabel = hiddenTargetCount > 0
     ? t("stack.moreTargets", { count: hiddenTargetCount })
     : t("stack.allTargets");
+  // The chip is 32px of text room inside the 44px target, so it draws a short mark
+  // ("+2", or an overflow dots glyph when nothing is hidden); the full label stays the accessible name.
+  const targetsChipLabel = hiddenTargetCount > 0 ? `+${hiddenTargetCount}` : "\u22EF";
   const metadata = (stormCopyCount !== undefined || revealedLabel !== undefined || targetLabels.length > 0 || paidLabels.length > 0 || contextLabels.length > 0) && (
     <div
       className={`${isSpell ? "" : "mt-1 "}flex flex-wrap items-start gap-1`}
@@ -434,10 +439,17 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         </span>
       )}
 
-      {/* Chosen X sits on the right edge below Next, clear of the repeat count and the name tag. */}
+      {/* Chosen X sits on the name pill's row at the right edge: below the cost pips on the title line,
+          under the Next badge, and clear of the pill (its width cap is 65% of the card). */}
       {xValue !== undefined && (
         <span
-          className="absolute -right-1.5 top-[10px] z-30 rounded-full bg-purple-600 px-2 py-0.5 text-[10px] font-bold leading-none text-white shadow-md"
+          data-testid="stack-x-badge"
+          className="absolute -right-1.5 z-30 flex items-center rounded-full bg-purple-600 px-1.5 font-bold text-white shadow-md"
+          style={{
+            top: stackNameTagTopPx(cardSize.height),
+            height: stackNameTagPillHeightPx(cardSize.height),
+            fontSize: stackNameTagFontPx(cardSize.height),
+          }}
           title={t("stack.paidXValue", { value: xValue })}
         >
           X={xValue}
@@ -459,7 +471,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       {!isSpell && (
         <div
           className="absolute inset-x-0 bottom-0 z-10 overflow-y-auto rounded-b-lg border-t border-white/10 bg-gray-900/95 px-1.5 py-1 backdrop-blur-sm"
-          style={{ top: stackFanStepPx(cardSize.height) }}
+          style={{ top: stackFanStepPx(cardSize.height, followsAbility) }}
           title={stackEntryTitle(abilityLabel, triggerDescription, targetLabels, paidLabels, contextLabels, t)}
         >
           <RichLabel
@@ -536,7 +548,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         <div
           data-testid="stack-spell-details"
           className={`absolute bottom-0 left-1 right-1 isolate overflow-y-auto ${targetLabels.length > 0 ? "pl-12" : ""}`}
-          style={{ top: stackFanStepPx(cardSize.height) }}
+          style={{ top: stackFanStepPx(cardSize.height, followsAbility) }}
         >
           {metadata}
           {selectedModeLabels.length > 0 && (
@@ -575,7 +587,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
               className={`group absolute z-30 flex h-11 w-11 items-center justify-center bg-transparent p-0 outline-none ${isSpell ? "bottom-1 left-1" : ""}`}
               style={isSpell ? undefined : { left: cardSize.width + 4, top: 4 + STACK_ABILITY_RAIL_WIDTH_PX }}
             >
-              <span data-testid="stack-targets-chip" className="min-h-5 max-w-full truncate rounded bg-cyan-800/95 px-1.5 text-[10px] font-semibold leading-5 text-cyan-50 shadow ring-1 ring-cyan-400/60 group-hover:bg-cyan-700 group-focus-visible:ring-2 group-focus-visible:ring-white">{targetsControlLabel}</span>
+              <span data-testid="stack-targets-chip" className="min-h-5 max-w-full whitespace-nowrap rounded bg-cyan-800/95 px-1.5 text-[10px] font-semibold leading-5 text-cyan-50 shadow ring-1 ring-cyan-400/60 group-hover:bg-cyan-700 group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-1 group-focus-visible:outline-white">{targetsChipLabel}</span>
             </button>
           )}
         >
@@ -741,16 +753,16 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         onBlur={() => setShowControllerName(false)}
         className="group absolute left-[7px] z-20 flex items-start bg-transparent p-0 outline-none"
         style={{
-          top: stackNameTagHitTopPx(cardSize.height, isSpell),
+          top: stackNameTagHitTopPx(cardSize.height, isSpell, followsAbility),
           height: stackNameTagHitHeightPx(cardSize.height),
           minWidth: stackNameTagHitHeightPx(cardSize.height),
           maxWidth: `min(${stackNameTagMaxWidthPx(cardSize.height)}px, 65%)`,
-          paddingTop: stackNameTagTopPx(cardSize.height) - stackNameTagHitTopPx(cardSize.height, isSpell),
+          paddingTop: stackNameTagTopPx(cardSize.height) - stackNameTagHitTopPx(cardSize.height, isSpell, followsAbility),
         }}
       >
         <span
           data-testid="stack-controller-name-pill"
-          className="block max-w-full truncate rounded-full text-center font-bold text-black shadow group-focus-visible:ring-2 group-focus-visible:ring-white"
+          className="block max-w-full truncate rounded-full text-center font-bold text-black shadow group-focus-visible:outline group-focus-visible:outline-2 group-focus-visible:outline-offset-1 group-focus-visible:outline-white"
           style={{
             height: stackNameTagPillHeightPx(cardSize.height),
             minWidth: stackNameTagPillHeightPx(cardSize.height),

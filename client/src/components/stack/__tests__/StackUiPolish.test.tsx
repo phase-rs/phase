@@ -4,7 +4,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 
 import { StackDisplay } from "../StackDisplay.tsx";
 import { StackEntry } from "../StackEntry.tsx";
-import { stackNameTagFontPx, stackNameTitleFontPx } from "../stackLayout.ts";
+import {
+  followsAbilityRow, stackFanStepPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
+  stackNameTagTopPx, stackNameTitleFontPx,
+} from "../stackLayout.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -14,10 +17,13 @@ import type { StackEntryDisplay } from "../../../adapter/types.ts";
 import { buildStackEntry, buildTargetSelectionProgress, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 
-const { dispatchActionMock } = vi.hoisted(() => ({ dispatchActionMock: vi.fn() }));
+const { dispatchActionMock, imageState } = vi.hoisted(() => ({
+  dispatchActionMock: vi.fn(),
+  imageState: { src: "/test-card.png" as string | null },
+}));
 vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: dispatchActionMock }));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
-  useCardImage: () => ({ src: "/test-card.png", isLoading: false }),
+  useCardImage: () => ({ src: imageState.src, isLoading: false }),
 }));
 vi.mock("../../flexlayout/DraggableWidget.tsx", () => ({
   DraggableWidget: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -55,6 +61,7 @@ beforeEach(() => {
   useUiStore.setState(useUiStore.getInitialState());
   useGameStore.getState().reset();
   dispatchActionMock.mockClear();
+  imageState.src = "/test-card.png";
 });
 
 afterEach(() => {
@@ -114,6 +121,33 @@ describe("stack target overflow", () => {
     expect(chip).toHaveClass("text-[10px]", "min-h-5", "rounded");
     expect(chip.className).not.toContain("text-[8px]");
   });
+  it("shows a short whole mark on the chip and keeps the full label as the accessible name", () => {
+    mountEntry();
+    const more = screen.getByRole("button", { name: "+2 more" });
+    const chip = within(more).getByTestId("stack-targets-chip");
+    // The chip has 32px of text room: "+2 more" cannot fit, so the visible mark is "+2" and is never truncated.
+    expect(chip).toHaveTextContent(/^\+2$/);
+    expect(chip).toHaveClass("whitespace-nowrap");
+    expect(chip.className).not.toContain("truncate");
+    expect(more).toHaveAccessibleName("+2 more");
+    expect(more.getAttribute("title")).toContain("Serra Angel");
+  });
+  it("shows a dots mark when every target is already listed", () => {
+    mountEntry({ ...details, targets: details.targets?.slice(0, 2) });
+    const all = screen.getByRole("button", { name: "All targets" });
+    expect(within(all).getByTestId("stack-targets-chip")).toHaveTextContent("\u22EF");
+  });
+  it("draws keyboard focus as an outline, which forced-colors mode keeps, not a box-shadow ring", () => {
+    mountEntry();
+    const more = screen.getByRole("button", { name: "+2 more" });
+    const chip = within(more).getByTestId("stack-targets-chip");
+    const pill = within(screen.getByRole("button", { name: "Opp 2" })).getByTestId("stack-controller-name-pill");
+    for (const el of [chip, pill]) {
+      expect(el).toHaveClass("group-focus-visible:outline", "group-focus-visible:outline-2", "group-focus-visible:outline-white");
+      expect(el.className).not.toContain("group-focus-visible:ring");
+    }
+  });
+
   it("opens all engine-provided targets without selecting the eligible entry, and restores focus", () => {
     const row = mountEntry();
     // Positive reach control: this is a selectable entry, not an inert fixture.
@@ -146,6 +180,84 @@ describe("stack target overflow", () => {
     expect(screen.queryByRole("button", { name: /more/ })).not.toBeInTheDocument();
   });
 
+});
+
+describe("stack X badge", () => {
+  const xDetails: StackEntryDisplay = {
+    ...details,
+    paid: [{ type: "XValue", data: { value: 4 } }],
+  } as StackEntryDisplay;
+  it("sits on the name pill's row, below the cost pips and the title line, at the right edge", () => {
+    mountEntry(xDetails);
+    const badge = screen.getByTestId("stack-x-badge");
+    expect(badge).toHaveTextContent("X=4");
+    const top = Number.parseFloat(badge.style.top);
+    expect(top).toBe(stackNameTagTopPx(cardSize.height));
+    // Mana pips end near y=16 on the smallest card; the old badge started at y=10 and covered them.
+    expect(top).toBeGreaterThanOrEqual(24);
+    expect(Number.parseFloat(badge.style.height)).toBe(
+      Number.parseFloat(within(screen.getByRole("button", { name: "Opp 2" })).getByTestId("stack-controller-name-pill").style.height),
+    );
+    expect(badge).toHaveClass("-right-1.5");
+    expect(badge.className).not.toContain("top-[10px]");
+  });
+  it("starts at the same height on a larger card so it still clears the cost row", () => {
+    setGameStoreForTest({ gameMode: "ai", gameState: gameStateFactory.withStack(entry).build() });
+    render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 280, height: 390 }} details={xDetails} />);
+    expect(Number.parseFloat(screen.getByTestId("stack-x-badge").style.top)).toBe(stackNameTagTopPx(390));
+  });
+});
+
+describe("spell target under an ability row", () => {
+  it("starts the spell's target below the ability card's 12px overlap and steps further to hold it", () => {
+    for (const height of [156, 331, 402, 464, 570]) {
+      const plain = stackFanStepPx(height);
+      const under = stackFanStepPx(height, true);
+      expect(under).toBeGreaterThanOrEqual(plain);
+      expect(stackNameTagHitTopPx(height, true, true)).toBeGreaterThanOrEqual(16);
+      expect(stackNameTagHitTopPx(height, true, true) + stackNameTagHitHeightPx(height) + 4).toBe(under);
+      // Behind a spell the target keeps its tighter placement.
+      expect(stackNameTagHitTopPx(height, true, false) + stackNameTagHitHeightPx(height) + 4).toBe(plain);
+    }
+    expect(stackFanStepPx(156, true)).toBe(64);
+  });
+  it("only an ability row above triggers the larger step", () => {
+    const spell = { kind: { type: "Spell" } };
+    const ability = { kind: { type: "TriggeredAbility" } };
+    expect(followsAbilityRow([spell, spell], 1)).toBe(false);
+    expect(followsAbilityRow([ability, spell], 1)).toBe(true);
+    expect(followsAbilityRow([ability, spell], 0)).toBe(false);
+  });
+  it("lays Shock out below an Imago-style ability row with its whole target clear of the 12px overlap", () => {
+    const ability = buildStackEntry({
+      id: 20, source_id: 1020, controller: 0,
+      kind: { type: "TriggeredAbility", data: { source_id: 0, source_name: "Genemorph Imago", ability: { targets: [] } } } as never,
+    });
+    const shock = buildStackEntry({
+      id: 21, source_id: 1021, controller: 1,
+      kind: { type: "Spell", data: { card_id: 2, actual_mana_spent: 0 } },
+    });
+    const state = gameStateFactory.withStack(ability, shock).params({ derived: {
+      stack_display_groups: [
+        { representative: 20, count: 1, member_ids: [20] },
+        { representative: 21, count: 1, member_ids: [21] },
+      ],
+      stack_entry_details: {
+        "20": { source_name: "Genemorph Imago", kind_label: "Triggered", controller: 0 },
+        "21": { source_name: "Shock", kind_label: "Spell", controller: 1 },
+      },
+    } }).build();
+    setGameStoreForTest({ gameState: state });
+    usePreferencesStore.setState({ showOwnerPrintings: false });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const imago = document.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
+    const shockRow = document.querySelector<HTMLElement>('[data-stack-entry="21"]')!;
+    const tag = within(shockRow).getByTestId("stack-controller-name");
+    const hitTop = Number.parseFloat(tag.style.top);
+    // The hit box starts 16px or more into Shock's row, below the raised ability card's overlap.
+    expect(hitTop).toBeGreaterThanOrEqual(16);
+    expect(Number.parseFloat(shockRow.style.top)).toBeGreaterThan(Number.parseFloat(imago.style.top));
+  });
 });
 
 describe("stack keyboard and name controls", () => {
@@ -375,21 +487,31 @@ describe("stack count and fan", () => {
     expect(step).toBe(Math.ceil(Math.max((9 + Math.ceil((Number.parseFloat(pill.style.fontSize) + 1) * 1.25) + 1) + pillHeight + 4, hitHeight + 4)));
   });
 
-  it("keeps the card title text larger than the player name at every card size", () => {
-    for (let height = 100; height <= 700; height += 7) {
-      expect(stackNameTitleFontPx(height)).toBeGreaterThan(stackNameTagFontPx(height));
-      expect(stackNameTagFontPx(height)).toBeGreaterThanOrEqual(11);
-    }
+  it("draws the no-art card title at the size it is given, one pixel above the player name", () => {
+    // A 500px-tall card: name 18px, title 19px, so the title is not the tile's default 12px.
+    imageState.src = null;
+    const tall = { width: 360, height: 500 };
+    setGameStoreForTest({ gameMode: "ai", gameState: gameStateFactory.withStack(entry).build() });
+    render(<StackEntry entry={entry} index={0} isTop cardSize={tall} details={details} />);
+    const title = screen.getByRole("img", { name: "Fireball" });
+    const pill = screen.getByTestId("stack-controller-name-pill");
+    expect(stackNameTitleFontPx(500)).toBe(19);
+    expect(title.style.fontSize).toBe("19px");
+    expect(Number.parseFloat(title.style.fontSize)).toBe(Number.parseFloat(pill.style.fontSize) + 1);
   });
 
-  it("keeps a long controller name on one truncated pill with the full name for assistive tech", () => {
-    seedPanel();
-    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
-    const tag = within(screen.getByRole("group", { name: "Opt" })).getByTestId("stack-controller-name");
+  it("keeps an opponent's long name whole for assistive tech while the pill truncates it", () => {
+    const longName = "Alexandria the Bold of the Seventh Kingdom";
+    act(() => useMultiplayerStore.setState({ playerNames: new Map([[1, longName]]) }));
+    mountEntry();
+    const tag = screen.getByRole("button", { name: longName });
     const pill = within(tag).getByTestId("stack-controller-name-pill");
+    // Exact text everywhere: shortening any of them fails this test.
+    expect(tag).toHaveAttribute("aria-label", longName);
+    expect(tag).toHaveAttribute("title", longName);
+    expect(pill).toHaveTextContent(longName);
     // The cap is applied inline so it grows with the pill: 80px at the base size, never more than 65% of the card.
     expect(tag.style.maxWidth).toBe("min(80px, 65%)");
-    expect(tag).toHaveAttribute("title", tag.getAttribute("aria-label"));
     expect(pill).toHaveClass("truncate", "max-w-full");
   });
 

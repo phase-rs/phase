@@ -19,8 +19,9 @@ const NAME_TAG_CLEARANCE_PX = 4;
 // requires non-overlapping 44px boxes that no other card covers).
 const NAME_TAG_HIT_GUTTER_PX = 4;
 // An ability's card is taller than its 144px step, so the card above overlaps
-// its top 12px. When that card is raised it paints over those 12px, so an
-// ability's hit box starts below them.
+// its top 12px. When that card is raised it paints over those 12px, so a hit
+// box under an ability row (an ability's own, or a spell's that follows one)
+// starts below them.
 const ABILITY_NAME_TAG_HIT_TOP_MIN_PX = 16;
 // Three independent 44px controls with 4px gutters, beside ability text.
 export const STACK_ABILITY_RAIL_WIDTH_PX = 48;
@@ -65,19 +66,33 @@ export function stackNameTagHitHeightPx(cardHeight: number): number {
 /** Top of the hit box, which always contains the pill. A covered spell's
  *  box ends one gutter above the fan step, so the next card covers none of it;
  *  an ability's box starts below the card above's overlap. */
-export function stackNameTagHitTopPx(cardHeight: number, isSpell: boolean): number {
-  if (isSpell) return stackFanStepPx(cardHeight) - NAME_TAG_HIT_GUTTER_PX - stackNameTagHitHeightPx(cardHeight);
+export function stackNameTagHitTopPx(cardHeight: number, isSpell: boolean, followsAbility = false): number {
+  if (isSpell) {
+    return stackFanStepPx(cardHeight, followsAbility) - NAME_TAG_HIT_GUTTER_PX - stackNameTagHitHeightPx(cardHeight);
+  }
   return Math.max(
     ABILITY_NAME_TAG_HIT_TOP_MIN_PX,
     stackNameTagTopPx(cardHeight) - (stackNameTagHitHeightPx(cardHeight) - stackNameTagPillHeightPx(cardHeight)),
   );
 }
 
+/** True when the row above `index` is an ability: its card is taller than its
+ *  step, so when raised it covers the top of this row. */
+export function followsAbilityRow(rows: ReadonlyArray<{ kind: { type: string } }>, index: number): boolean {
+  return index > 0 && rows[index - 1]?.kind.type !== "Spell";
+}
+
 /** Leave the pill and its whole hit box exposed beneath each covered card,
  *  plus the gutter: 48px at the 18px pill, more as the stack scale grows. */
-export function stackFanStepPx(cardHeight: number): number {
-  return Math.ceil(Math.max(
+export function stackFanStepPx(cardHeight: number, followsAbility = false): number {
+  const step = Math.ceil(Math.max(
     stackNameTagTopPx(cardHeight) + stackNameTagPillHeightPx(cardHeight) + NAME_TAG_CLEARANCE_PX,
     stackNameTagHitHeightPx(cardHeight) + NAME_TAG_HIT_GUTTER_PX,
   ));
+  // A spell under an ability row starts its target below the ability card's
+  // overlap (the same 16px an ability's own target keeps), so its step grows
+  // to hold the whole target plus the gutter.
+  return followsAbility
+    ? Math.max(step, ABILITY_NAME_TAG_HIT_TOP_MIN_PX + stackNameTagHitHeightPx(cardHeight) + NAME_TAG_HIT_GUTTER_PX)
+    : step;
 }

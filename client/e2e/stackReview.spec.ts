@@ -53,6 +53,12 @@ const database = {
     card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Eldrazi", "Octopus"] },
     power: "5", toughness: "6", loyalty: null, defense: null, oracle_text: elderText,
   },
+  fireball: {
+    ...emptyDefinitions, name: "Fireball", mana_cost: cost(1, ["X", "Red"]),
+    card_type: { supertypes: [], core_types: ["Sorcery"], subtypes: [] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "This spell costs {1} more to cast for each target beyond the first.\nFireball deals X damage divided evenly, rounded down, among any number of targets.",
+  },
   "snow-covered mountain": {
     ...emptyDefinitions, name: mountainName, mana_cost: { type: "NoCost" },
     card_type: { supertypes: ["Basic", "Snow"], core_types: ["Land"], subtypes: ["Mountain"] },
@@ -286,10 +292,12 @@ function imagoBoardState() {
 
 test.use({ hasTouch: true });
 
-async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, dy = 0, withShock = false, shockOnly = false, logPanelLastChoice, targetCount = targetIds.length, coveredShock = false, modal, landfall, scale = 0.5 }: {
+async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, dy = 0, withShock = false, shockOnly = false, logPanelLastChoice, targetCount = targetIds.length, coveredShock = false, modal, landfall, scale = 0.5, custom }: {
   language?: "en" | "ja"; dock?: "left" | "right"; dx?: number; dy?: number; withShock?: boolean; shockOnly?: boolean; logPanelLastChoice?: "open" | "closed";
   targetCount?: number; coveredShock?: boolean; modal?: { targetCount: 1 | 2; paid: boolean };
   landfall?: "hellkites" | "geopede" | "imagos"; scale?: number;
+  /** A pre-built native save and its stack-entry count, for boards the named options do not cover. */
+  custom?: { state: unknown; count: number };
 } = {}) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
@@ -349,11 +357,13 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
   }, { language, dock, dx, dy, logPanelLastChoice, scale });
   await page.goto("/");
   await page.getByRole("button", { name: language === "ja" ? "ゲーム状態を読み込む" : "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(shockOnly ? shockBoardState() : landfall === "imagos" ? imagoBoardState() : landfall ? landfallBoardState(landfall) : modal ? modalBoardState(modal.targetCount, modal.paid) : boardState(withShock, targetCount, coveredShock)));
+  await page.getByRole("textbox").fill(JSON.stringify(custom ? custom.state : shockOnly ? shockBoardState() : landfall === "imagos" ? imagoBoardState() : landfall ? landfallBoardState(landfall) : modal ? modalBoardState(modal.targetCount, modal.paid) : boardState(withShock, targetCount, coveredShock)));
   await page.getByRole("button", { name: language === "ja" ? "読み込む" : "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
-  await expect(page.locator("[data-stack-entry]")).toHaveCount(shockOnly ? 1 : landfall ? landfall === "hellkites" ? 3 : landfall === "imagos" ? 2 : 1 : modal ? 4 : withShock ? 3 : 2);
-  if (shockOnly) {
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(custom ? custom.count : shockOnly ? 1 : landfall ? landfall === "hellkites" ? 3 : landfall === "imagos" ? 2 : 1 : modal ? 4 : withShock ? 3 : 2);
+  if (custom) {
+    // The caller names the entries it cares about.
+  } else if (shockOnly) {
     await expect(page.locator('[data-stack-entry="2"]')).toHaveAccessibleName("Shock");
   } else {
     await expect(page.locator(`[data-stack-entry="${landfall ? 200 : triggerId}"]`)).toContainText(
@@ -787,6 +797,122 @@ test("review F4: covered Shock exposes a full 44px controller trigger without st
   await tap(page, targets);
   await expect(page.getByRole("dialog", { name: "All targets", exact: true }).locator("li")).toHaveText(["→ Player 0"]);
   expect(await page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages)).toEqual([]);
+});
+
+// Second review: Fireball with X=4 and four targets, on the smallest compact card.
+function fireballBoardState() {
+  const state = boardState(true, 0, false);
+  const targets = [{ Object: targetIds[0] }, { Object: targetIds[1] }, { Object: targetIds[2] }, { Player: 0 }];
+  return {
+    ...state,
+    objects: { ...state.objects, 2: {
+      ...state.objects[2], name: "Fireball", mana_cost: database.fireball.mana_cost,
+      card_types: database.fireball.card_type, abilities: database.fireball.abilities,
+    } },
+    stack: state.stack.map((entry) => entry.id !== 2 ? entry : { ...entry, kind: { type: "Spell", data: {
+      card_id: 3, actual_mana_spent: 5,
+      ability: { source_id: 2, controller: 1, effect: shockEffect, targets },
+    } } }),
+    stack_paid_facts: { 2: { actual_mana_spent: 5, x_value: 4 } },
+  };
+}
+
+// Shock cast in response to a landfall Imago trigger: the spell row follows an ability row.
+function shockAfterImagoState() {
+  const base = imagoBoardState();
+  const shock = boardState(true, 0, false);
+  return {
+    ...base,
+    objects: { ...base.objects, 2: shock.objects[2] },
+    stack: [...base.stack, shock.stack.find((entry) => entry.id === 2)!],
+  };
+}
+
+async function outlineOf(control: Locator) {
+  return control.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { style: style.outlineStyle, width: Number.parseFloat(style.outlineWidth) };
+  });
+}
+
+test("second review F1: X=4 shows beside the whole mana cost on the smallest card", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  await loadBoard(page, { custom: { state: fireballBoardState(), count: 3 } });
+  const fireball = page.locator('[data-stack-entry="2"]');
+  const badge = fireball.getByTestId("stack-x-badge");
+  await expect(badge).toHaveText("X=4");
+  const pips = await fireball.locator('[class~="@container"]').first().evaluate((overlay) => {
+    const rects = Array.from(overlay.querySelectorAll("*")).filter((node) => node.children.length === 0)
+      .map((node) => node.getBoundingClientRect()).filter((rect) => rect.width > 0 && rect.height > 0);
+    return {
+      count: rects.length,
+      left: Math.min(...rects.map((rect) => rect.left)), right: Math.max(...rects.map((rect) => rect.right)),
+      top: Math.min(...rects.map((rect) => rect.top)), bottom: Math.max(...rects.map((rect) => rect.bottom)),
+    };
+  });
+  expect(pips.count).toBeGreaterThanOrEqual(2); // X and the red pip
+  const badgeBox = await rectangle(badge);
+  const pillBox = await rectangle(fireball.getByTestId("stack-controller-name-pill"));
+  const apart = (a: { x: number; y: number; width: number; height: number }, b: { left: number; right: number; top: number; bottom: number }) =>
+    a.x >= b.right || a.x + a.width <= b.left || a.y >= b.bottom || a.y + a.height <= b.top;
+  expect(apart(badgeBox, pips)).toBe(true);
+  expect(apart(badgeBox, { left: pillBox.x, right: pillBox.x + pillBox.width, top: pillBox.y, bottom: pillBox.y + pillBox.height })).toBe(true);
+  // The Next badge, when the card shows one, is a separate control from the X badge.
+  const next = fireball.getByText("Next", { exact: true });
+  if (await next.count()) {
+    const nextBox = await rectangle(next);
+    expect(apart(badgeBox, { left: nextBox.x, right: nextBox.x + nextBox.width, top: nextBox.y, bottom: nextBox.y + nextBox.height })).toBe(true);
+  }
+});
+
+test("second review F2/F3: the targets chip shows its whole mark and both buttons keep a focus outline in forced-colors mode", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  await loadBoard(page, { custom: { state: fireballBoardState(), count: 3 } });
+  const fireball = page.locator('[data-stack-entry="2"]');
+  const more = fireball.getByRole("button", { name: "+2 more", exact: true });
+  const chip = more.getByTestId("stack-targets-chip");
+  await expect(chip).toHaveText("+2");
+  expect(await chip.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  const tag = fireball.getByTestId("stack-controller-name");
+  const pill = tag.getByTestId("stack-controller-name-pill");
+  for (const colors of ["none", "active"] as const) {
+    await page.emulateMedia({ forcedColors: colors, reducedMotion: "reduce" });
+    for (const [button, indicator] of [[more, chip], [tag, pill]] as const) {
+      await tabTo(page, button);
+      await expect(button).toBeFocused();
+      const outline = await outlineOf(indicator);
+      expect(outline.style).not.toBe("none");
+      expect(outline.width).toBeGreaterThan(0);
+    }
+  }
+});
+
+test("second review F4: the whole target of Shock is hittable under a focused Imago row", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await loadBoard(page, { custom: { state: shockAfterImagoState(), count: 3 } });
+  const imago = page.locator('[data-stack-entry="201"]');
+  const shock = page.locator('[data-stack-entry="2"]');
+  await imago.focus();
+  expect(await imago.evaluate((element) => Number(getComputedStyle(element).zIndex)))
+    .toBeGreaterThan(await shock.evaluate((element) => Number(getComputedStyle(element).zIndex)));
+  // Premise: the raised Imago card really reaches down into Shock's row (the 12px overlap), so
+  // a target starting at the row's top would sit under it.
+  const imagoBox = await rectangle(imago);
+  const shockBox = await rectangle(shock);
+  expect(imagoBox.y + imagoBox.height).toBeGreaterThan(shockBox.y + 4);
+  const tag = shock.getByTestId("stack-controller-name");
+  const box = await rectangle(tag);
+  expect(box.height).toBeGreaterThanOrEqual(43.99);
+  await hitTest(tag);
+  // Every row of the 44px target, not just five samples, reaches the button.
+  expect(await tag.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    for (let y = 1; y < rect.height; y += 2) {
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + y);
+      if (hit === null || !(hit === element || element.contains(hit))) return y;
+    }
+    return -1;
+  })).toBe(-1);
 });
 
 for (const targetCount of [1, 2] as const) {

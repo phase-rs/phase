@@ -186,7 +186,9 @@ it.each(cases)("fits the shared rectangle: $dock $scale× $width log=$log safe=$
       const hitHeight = Math.max(44, pillHeight);
       const pillStep = Math.ceil(Math.max(9 + Math.ceil((Math.max(11, Math.round(height * 0.036)) + 1) * 1.25) + 1 + pillHeight + 4, hitHeight + 4));
       expect(nextTop - top).toBeGreaterThanOrEqual(pillStep);
-      if (row.dataset.kind === "Spell") expect(nextTop - top).toBe(pillStep);
+      // A spell that follows an ability row keeps its target below that card's 12px overlap (16px minimum).
+      const followsAbility = index > 0 && rows[index - 1].dataset.kind !== "Spell";
+      if (row.dataset.kind === "Spell") expect(nextTop - top).toBe(followsAbility ? Math.max(pillStep, 16 + hitHeight + 4) : pillStep);
       if (row.dataset.kind !== "Spell") expect(nextTop - top).toBeGreaterThanOrEqual(144);
     }
     const last = rows[rows.length - 1];
