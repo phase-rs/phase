@@ -1,8 +1,8 @@
 import { act } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ActionRejection, EngineAdapter, GameEvent, LocalMutationResult, PersistedGameState, SubmitResult } from "../../adapter/types";
-import { actionRejectionError, persistedGameStateView } from "../../adapter/types";
+import type { ActionRejection, EngineAdapter, GameEvent, GameLogEntry, LocalMutationResult, PersistedGameState, SubmitResult } from "../../adapter/types";
+import { actionRejectionError, nextSnapshotSeq, persistedGameStateView } from "../../adapter/types";
 import { loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveOwnedLocalGame } from "../../services/gamePersistence";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -793,4 +793,97 @@ describe("owned local save versus a physical rejection", () => {
       vi.mocked(saveOwnedLocalGame).mockResolvedValue(true);
     },
   );
+});
+
+describe("proved ordinary local delivery", () => {
+  async function startOwnedDelivery() {
+    useGameStore.getState().reset();
+    const initial = buildGameState({ turn_number: 1 });
+    const mutate = vi.fn<NonNullable<EngineAdapter["mutateLocal"]>>();
+    const adapter = buildEngineAdapterMock(initial, {
+      mutateLocal: mutate,
+      resumeLocalGame: vi.fn().mockImplementation(async () => ({
+        kind: "installed",
+        result: {
+          snapshot: await adapter.getSnapshot(),
+          presentation: { outcome: "noop", automatedResolutionCount: 0, omittedEventCount: 0, logEntries: [] },
+          eligible: [], persistence: { kind: "skipped" },
+        },
+      })),
+    });
+    await useGameStore.getState().resumeGame("ordered-owned-delivery", adapter, { state: initial });
+    const binding = getLocalGameBinding();
+    if (!binding?.position) throw new Error("Expected an installed typed binding");
+    adapter.getSnapshot.mockClear();
+    return { adapter, mutate, binding, before: binding.position, initial };
+  }
+
+  it("refreshes the exact advancing rejection pair without publishing fake sidecars", async () => {
+    const { adapter, mutate, before, binding, initial } = await startOwnedDelivery();
+    const state = { ...initial, waiting_for: waitingForFactory.priority(1).build() };
+    const after = { ...before, position: "entry-repaired-position" };
+    adapter.getSnapshot.mockResolvedValueOnce({
+      state, localPosition: after, legalResult: await adapter.getLegalActions(), seq: nextSnapshotSeq(),
+    });
+    mutate.mockImplementationOnce(async (_request, admission) => {
+      admission.posted();
+      const rejected: LocalMutationResult = {
+        kind: "completed", before, after, outcome: { status: "rejected", rejection: {
+          code: "invalid_interaction_response", disposition: "invalid", message: "Rejected after repair", related_object_ids: [],
+        } },
+      };
+      admission.settled(rejected);
+      return rejected;
+    });
+    await expect(useGameStore.getState().dispatch({ type: "PassPriority" })).rejects.toThrow("Rejected after repair");
+    expect(adapter.getSnapshot).toHaveBeenCalledOnce();
+    const current = useGameStore.getState();
+    expect(current.localPosition).toEqual(after);
+    expect(current.waitingFor).toEqual(state.waiting_for);
+    expect(current.eventHistory).toEqual([]);
+    expect(current.logHistory).toEqual([]);
+    expect(binding.delivery).toEqual([]);
+  });
+
+  it("applies the second checkpoint at its own ordinal log offset", async () => {
+    const { adapter, mutate, before, binding, initial } = await startOwnedDelivery();
+    if (!before.scope) throw new Error("Expected an active game scope");
+    useGameStore.setState({ nextLogSeq: 40 });
+    const first = { ...before, position: "first-delivery" };
+    const final = { ...before, position: "second-delivery" };
+    const log = (value: string): GameLogEntry => ({
+      seq: 0, turn: 1, phase: "PreCombatMain", category: "Stack", segments: [{ type: "Text", value }],
+      presentation: { importance: "Essential", tone: "Neutral", boundary: "None", visibility: "Public" },
+    });
+    const checkpoint = { scope: before.scope, state: { state: initial } };
+    const legalResult = await adapter.getLegalActions();
+    const pair = { state: initial, localPosition: final, legalResult, seq: nextSnapshotSeq() };
+    const firstLog = log("preceding action in the same delivery");
+    const secondLog = log("the checkpointed action");
+    mutate.mockImplementationOnce(async (_request, admission) => {
+      admission.posted();
+      const result: LocalMutationResult = {
+        kind: "completed", before, after: first,
+        outcome: { status: "applied", result: { events: [], log_entries: [firstLog] } },
+      };
+      admission.settled(result);
+      return result;
+    }).mockImplementationOnce(async (_request, admission) => {
+      admission.posted();
+      const result: LocalMutationResult = {
+        kind: "completed", before: first, after: final, checkpoint, pair: { kind: "read", snapshot: pair },
+        outcome: { status: "applied", result: { events: [], log_entries: [secondLog] } },
+      };
+      admission.settled(result);
+      return result;
+    });
+    await submitLocalMutation(binding, {
+      kind: "action", actor: 0, action: { type: "SetPhaseStops", data: { stops: [] } },
+    });
+    expect(useGameStore.getState().logHistory).toEqual([]);
+    await useGameStore.getState().dispatch({ type: "PassPriority" });
+    expect(useGameStore.getState().localPosition).toEqual(final);
+    expect(useGameStore.getState().logHistory).toEqual([{ ...firstLog, seq: 40 }, { ...secondLog, seq: 41 }]);
+    expect(useGameStore.getState().stateHistory).toEqual([{ ...checkpoint, logSeq: 41 }]);
+  });
 });

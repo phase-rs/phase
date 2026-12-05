@@ -2,8 +2,8 @@
 import { debugLog } from "./debugLog";
 import { claimEngine, currentEngineClaim, isEngineRecovering } from "../stores/engineRecoveryGate";
 import {
-  getLocalGameBinding, isLocalGameBindingCurrent, nextGameSessionGeneration, recoverLocalGame,
-  resumeWithGameplayPreferences, retainsRecoveryBinding, useGameStore,
+  discardTimedOutLocalPublication, getLocalGameBinding, isLocalGameBindingCurrent, nextGameSessionGeneration, recoverLocalGame,
+  resumeWithGameplayPreferences, retainsRecoveryBinding, useGameStore, wakeLocalRecoveryPublication,
   type LocalGameBinding, type LocalGameRecovery,
 } from "../stores/gameStore";
 import { loadCheckpoints, loadGame } from "../services/gamePersistence";
@@ -86,6 +86,7 @@ function startRecovery(
   const state = useGameStore.getState();
   if (state.pendingUndoId !== null || !owner.adapter || !owner.gameId
     || (state.gameMode !== "ai" && state.gameMode !== "local")
+    || (owner.adapter.mutateLocal && !binding)
     || (binding && !isLocalGameBindingCurrent(binding))) {
     if (binding && !isLocalGameBindingCurrent(binding)) return Promise.resolve({ kind: "superseded" });
     if (panic) reportPanic(panic, true);
@@ -98,12 +99,15 @@ function startRecovery(
   const flight: Flight = { ...owner, binding, fence, panic, reason, promise };
   inFlightRecovery = flight;
   const finish = (result: FlightResult) => {
-    if (inFlightRecovery === flight) inFlightRecovery = undefined;
-    useGameStore.setState((current) => (
-      current.engineRecoverySession === flight.generation && current.engineRecoveryClaim === flight.claim
-        ? { engineRecoverySession: null, engineRecoveryClaim: null }
-        : {}
-    ));
+    if (inFlightRecovery === flight) {
+      inFlightRecovery = undefined;
+      const current = useGameStore.getState();
+      if (current.engineRecoverySession === flight.generation && current.engineRecoveryClaim === flight.claim) {
+        useGameStore.setState({ engineRecoverySession: null, engineRecoveryClaim: null });
+        if (flight.binding && result.kind !== "superseded" && result.kind !== "timedOut"
+          && !inFlightRecovery && ownerIsCurrent(flight)) wakeLocalRecoveryPublication(flight.binding);
+      }
+    }
     resolveFlight(result);
   };
   const admit = () => inFlightRecovery === flight && ownerIsCurrent(owner);
@@ -119,6 +123,7 @@ function startRecovery(
     debugLog("engine-recovery: gave up after the deadline", "warn");
     const { gameMode, gameState } = useGameStore.getState();
     const panic = flight.panic;
+    if (flight.binding) discardTimedOutLocalPublication(flight.binding);
     claimEngine();
     if (panic) {
       trackEvent("engine_panic", {
@@ -336,8 +341,9 @@ export async function routePanic(
     void startRecovery(owner, { binding: binding ?? flight.binding, fence, panic: diagnostic });
     return;
   }
-  if (binding || getLocalGameBinding()) {
-    await startRecovery(owner, { binding: binding ?? getLocalGameBinding(), fence, panic: diagnostic });
+  const currentBinding = binding ?? getLocalGameBinding();
+  if (currentBinding || owner.adapter?.mutateLocal) {
+    await startRecovery(owner, { binding: currentBinding, fence, panic: diagnostic });
     return;
   }
   const { gameMode, pendingUndoId } = useGameStore.getState();

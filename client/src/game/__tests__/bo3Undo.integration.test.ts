@@ -11,6 +11,7 @@ import init, {
 } from "@wasm/engine";
 import { formatMetadata } from "../../data/formatRegistry";
 import { WasmAdapter } from "../../adapter/wasm-adapter";
+import { audioManager } from "../../audio/AudioManager";
 import { AdapterError, AdapterErrorCode, persistedGameStateView } from "../../adapter/types";
 import type { ActionResult, EngineSnapshot, GameAction, GameState, LocalMutationResult, LocalResumeInstall, PersistedGameState, TrustedGameStateEnvelope } from "../../adapter/types";
 import { DebugPanel } from "../../components/chrome/DebugPanel";
@@ -27,6 +28,7 @@ import { useAppNotificationStore } from "../../stores/appToastStore";
 import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
 import { useContestStore } from "../../stores/contestStore";
 import { getLocalGameBinding, submitLocalMutation, useGameStore } from "../../stores/gameStore";
+import { isEngineRecovering } from "../../stores/engineRecoveryGate";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
@@ -629,14 +631,24 @@ it("a real mounted contest tick advances independently while a standing preferen
   const capture = vi.spyOn(adapter, "captureLocalCheckpoint");
   vi.spyOn(adapter, "mutateLocal").mockImplementation(async (request, admit) => {
     const result = await original(request, admit);
-    if (request.command.kind === "action") {
+    const command = request.command;
+    if (command.kind === "action" && command.action.type === "SetPhaseStops"
+      && command.action.data.stops.some(({ phase, scope }) => phase === "End" && scope === "AllTurns")) {
       preferenceReady.resolve(result);
       await release.promise;
-    } else if (request.command.kind === "contest") ticks.push(result);
+    } else if (command.kind === "contest") ticks.push(result);
     return result;
   });
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
   render(createElement(ContestOverlay));
+  // The first tick initializes the countdown and publishes its own snapshot.
+  // Take that productive tick before holding the preference publisher.
+  await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+  expect(ticks.some((receipt) => receipt.kind === "completed" && receipt.outcome.status === "contest"
+    && receipt.outcome.result.step === "Updated")).toBe(true);
+  const publishedBeforePreference = useGameStore.getState().localPosition;
+  expect(publishedBeforePreference).toEqual(binding.position);
+  ticks.length = 0;
   const pendingPreference = useGameStore.getState().dispatch({
     type: "SetPhaseStops", data: { stops: [{ phase: "End", scope: "AllTurns" }] },
   });
@@ -658,9 +670,23 @@ it("a real mounted contest tick advances independently while a standing preferen
   expect(exactNoop).toMatchObject({ kind: "completed", outcome: { status: "contest", result: { step: "Unchanged" } } });
   if (exactNoop.kind !== "completed") throw new Error("Expected a repeated tick receipt");
   expect(exactNoop.after?.position).toBe(exactNoop.before.position);
-  release.resolve();
-  await pendingPreference;
-  expect(capture).not.toHaveBeenCalled();
+  expect(useGameStore.getState().localPosition).toEqual(publishedBeforePreference);
+  expect(binding.delivery.some(({ outcome }) => outcome === preference)).toBe(true);
+  const published = defer<void>();
+  const unsubscribe = useGameStore.subscribe((current) => {
+    if (current.localPosition?.position === exactNoop.after?.position) published.resolve();
+  });
+  try {
+    release.resolve();
+    await pendingPreference;
+    await published.promise;
+  } finally {
+    unsubscribe();
+  }
+  expect(useGameStore.getState().localPosition).toEqual(exactNoop.after);
+  expect(useGameStore.getState().gameState?.phase_stops?.[0]).toEqual([{ phase: "End", scope: "AllTurns" }]);
+  expect(capture).toHaveBeenCalledExactlyOnceWith(exactNoop.after?.position);
+  capture.mockClear();
 
   await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
   const live = trusted().state.waiting_for;
@@ -718,6 +744,317 @@ it("a posted equal-position contest command hands an unowned forward transition 
   expect(read).toHaveBeenCalledOnce();
   expect(capture).toHaveBeenCalledExactlyOnceWith(noOp.after?.position);
 }, 30_000);
+
+it.each(["marker-first", "debt-first"] as const)(
+  "publishes a real applied receipt after a failed retained probe (%s)", async (ordering) => {
+    const gameId = "bo3-applied-publication-" + ordering;
+    const saved = await seedGameOneSave(gameId);
+    const incumbent = getLocalGameBinding()!;
+    const mutate = adapter.mutateLocal.bind(adapter);
+    const result = defer<LocalMutationResult>();
+    const releaseCaller = defer<void>();
+    const returned = defer<void>();
+    const probing = defer<void>();
+    const failProbe = defer<void>();
+    const tailReady = defer<LocalMutationResult>();
+    const releaseTail = defer<void>();
+    const calls = vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
+      const applied = await mutate(request, admission);
+      result.resolve(applied);
+      await releaseCaller.promise;
+      returned.resolve();
+      return applied;
+    });
+    vi.spyOn(adapter, "resumeLocalGame").mockImplementationOnce(async () => {
+      probing.resolve();
+      await failProbe.promise;
+      throw new Error("held live probe failed");
+    });
+    const read = vi.spyOn(adapter, "getSnapshot");
+    const capture = vi.spyOn(adapter, "captureLocalCheckpoint");
+    const stinger = vi.spyOn(audioManager, "playStinger").mockImplementation(() => {});
+    const pending = dispatchAction(pass, 0);
+    const receipt = forwardReceipt(await result.promise);
+    if (receipt.outcome.status !== "applied") throw new Error("Expected finishing action sidecars");
+    const queued = dispatchAction({ type: "BeginResolveAll", data: { max_resolutions: 1, scope: { type: "Shared" } } }, 0);
+    let tail: Promise<LocalMutationResult> | undefined;
+    let recovery: Promise<unknown> | undefined;
+    try {
+      if (ordering === "debt-first") {
+        calls.mockImplementationOnce(async (request, admission) => {
+          const terminal = await mutate(request, { ...admission, settled: tailReady.resolve });
+          await releaseTail.promise;
+          admission.settled(terminal);
+          return terminal;
+        });
+        tail = submitLocalMutation(incumbent, {
+          kind: "action", actor: 0, action: { type: "SetPhaseStops", data: { stops: [] } },
+        }, false, receipt.before.position);
+        expect(await tailReady.promise).toEqual({ kind: "notApplied", disposition: "stale", before: receipt.after });
+        releaseCaller.resolve();
+        await returned.promise;
+        await waitFor(() => expect(incumbent.forward).toBeDefined());
+      }
+      recovery = attemptStateRehydrate(incumbent);
+      await probing.promise;
+      expect(isEngineRecovering(useGameStore.getState())).toBe(true);
+      if (ordering === "marker-first") {
+        expect(incumbent.forward).toBeUndefined();
+        releaseCaller.resolve();
+        await returned.promise;
+        await waitFor(() => expect(incumbent.forward).toBeDefined());
+      } else {
+        releaseTail.resolve();
+        await tail;
+      }
+      const sent = tail ? 2 : 1;
+      expect(calls).toHaveBeenCalledTimes(sent);
+      expect(stinger).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+      expect(capture).not.toHaveBeenCalled();
+      expect(useGameStore.getState().localPosition).toEqual(receipt.before);
+      expect(await rawLocalSave(gameId)).toEqual(saved);
+      failProbe.resolve();
+      await expect(recovery).resolves.toMatchObject({ kind: "failed" });
+      await pending;
+      await expect(queued).resolves.toBeUndefined();
+      expect(calls).toHaveBeenCalledTimes(sent);
+      expect(stinger).toHaveBeenCalledExactlyOnceWith("victory");
+      expect(isEngineRecovering(useGameStore.getState())).toBe(false);
+      expect(useGameStore.getState().localPosition).toEqual(receipt.after);
+      expect(useGameStore.getState().eventHistory).toEqual(receipt.outcome.result.events);
+      expect(useGameStore.getState().logHistory.filter(({ category }) => category !== "Debug"))
+        .toEqual(receipt.outcome.result.log_entries?.map((entry, seq) => ({ ...entry, seq: seq + 1 })));
+      expect(capture).toHaveBeenCalledExactlyOnceWith(receipt.after?.position);
+      await waitFor(async () => expect((await rawLocalSave(gameId)).ring).toEqual([]));
+      const next = useGameStore.getState().waitingFor;
+      expect(next?.type).toBe("BetweenGamesSideboard");
+      await dispatchAction(sideboard, 0);
+      expect(calls).toHaveBeenCalledTimes(sent + 1);
+    } finally {
+      releaseCaller.resolve();
+      failProbe.resolve();
+      releaseTail.resolve();
+      await Promise.allSettled([pending, queued, tail, recovery]);
+    }
+  }, 30_000,
+);
+
+it("prunes the old ring in the sole final ordinary save after a posted no-effect tail", async () => {
+  const gameId = "bo3-ordinary-verified-tail";
+  const saved = await seedGameOneSave(gameId);
+  const binding = getLocalGameBinding()!;
+  const physical = adapter.mutateLocal.bind(adapter);
+  const finishReady = defer<LocalMutationResult>();
+  const releaseFinish = defer<void>();
+  const preferenceReady = defer<LocalMutationResult>();
+  const releasePreference = defer<void>();
+  const tailReady = defer<LocalMutationResult>();
+  const releaseTail = defer<void>();
+  const mutate = vi.spyOn(adapter, "mutateLocal")
+    .mockImplementationOnce(async (request, admission) => {
+      const receipt = await physical(request, admission);
+      finishReady.resolve(receipt);
+      await releaseFinish.promise;
+      return receipt;
+    })
+    .mockImplementationOnce(async (request, admission) => {
+      const receipt = await physical(request, admission);
+      preferenceReady.resolve(receipt);
+      await releasePreference.promise;
+      return receipt;
+    })
+    .mockImplementationOnce(async (request, admission) => {
+      const receipt = await physical(request, { ...admission, settled: tailReady.resolve });
+      await releaseTail.promise;
+      admission.settled(receipt);
+      return receipt;
+    });
+  const capture = vi.spyOn(adapter, "captureLocalCheckpoint");
+  const put = IDBObjectStore.prototype.put;
+  const writes: { key: IDBValidKey | undefined; transaction: IDBTransaction; value: unknown }[] = [];
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value, key) {
+    if (key === GAME_KEY_PREFIX + gameId || key === GAME_CHECKPOINTS_PREFIX + gameId) {
+      writes.push({ key, transaction: this.transaction, value });
+    }
+    return put.call(this, value, key);
+  });
+  const finish = dispatchAction(pass, 0);
+  const first = forwardReceipt(await finishReady.promise);
+  const stops = [{ phase: "End" as const, scope: "AllTurns" as const }];
+  const preference = useGameStore.getState().dispatch({ type: "SetPhaseStops", data: { stops } });
+  const second = await preferenceReady.promise;
+  if (second.kind !== "completed" || !second.after || !first.after) throw new Error("Expected real ordered frames");
+  expect(first.before.gameNumber).toBe(1);
+  expect(second.before).toEqual(first.after);
+  expect(second.after.gameNumber).toBe(2);
+  const tail = submitLocalMutation(binding, {
+    kind: "action", actor: 0, action: { type: "SetPhaseStops", data: { stops: [] } },
+  }, false, first.after.position);
+  try {
+    expect(await tailReady.promise).toEqual({ kind: "notApplied", disposition: "stale", before: second.after });
+    releasePreference.resolve();
+    await preference;
+    expect(binding.forward).toBeDefined();
+    expect(capture).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+    expect(await rawLocalSave(gameId)).toEqual(saved);
+    releaseTail.resolve();
+    await tail;
+    await waitFor(() => expect(useGameStore.getState().localPosition).toEqual(second.after));
+    expectReceiptSidecars(first);
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes.map(({ key, value }) => [key, value])).toEqual([
+      [GAME_KEY_PREFIX + gameId, expect.objectContaining({ state: expect.objectContaining({
+        game_number: 2, phase_stops: { 0: stops },
+      }) })],
+      [GAME_CHECKPOINTS_PREFIX + gameId, []],
+    ]);
+    expect(writes[0].transaction).toBe(writes[1].transaction);
+    expect(capture).toHaveBeenCalledExactlyOnceWith(second.after.position);
+    releaseFinish.resolve();
+    await finish;
+    expect(mutate).toHaveBeenCalledTimes(3);
+    expect(writes).toHaveLength(2);
+  } finally {
+    releaseFinish.resolve();
+    releasePreference.resolve();
+    releaseTail.resolve();
+    await Promise.allSettled([finish, preference, tail]);
+  }
+}, 30_000);
+
+it("keeps the pass checkpoint when a real same-game preference is delivered by recovery", async () => {
+  startMatch();
+  const initial = trusted();
+  const gameId = "bo3-same-game-ordered-undo";
+  await seed(gameId, initial);
+  useGameStore.setState({ stateHistory: [], nextLogSeq: 100 });
+  const incumbent = getLocalGameBinding()!;
+  const actor = waitingPlayer(initial.state.waiting_for);
+  if (actor === null) throw new Error("Expected a real priority action");
+  const release = defer<void>();
+  const reached = defer<LocalMutationResult>();
+  const mutate = adapter.mutateLocal.bind(adapter);
+  vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
+    const receipt = await mutate(request, admission);
+    reached.resolve(receipt);
+    await release.promise;
+    return receipt;
+  });
+  const pending = dispatchAction(pass, actor);
+  try {
+    const first = await reached.promise;
+    if (first.kind !== "completed" || !first.after || !first.checkpoint) throw new Error("Expected a scoped pass checkpoint");
+    const stops = [{ phase: "End" as const, scope: "AllTurns" as const }];
+    const later = await submitLocalMutation(incumbent, {
+      kind: "action", actor, action: { type: "SetPhaseStops", data: { stops } },
+    });
+    if (later.kind !== "completed" || !later.after) throw new Error("Expected a real preference receipt");
+    expect(later.before).toEqual(first.after);
+    expect(later.checkpoint).toBeUndefined();
+    expect(later.after.scope).toBe(first.before.scope);
+    expect(later.after.gameNumber).toBe(first.before.gameNumber);
+    await expect(attemptStateRehydrate(incumbent)).resolves.toMatchObject({ kind: "current" });
+    const published = useGameStore.getState();
+    expect(published.localPosition).toEqual(later.after);
+    expect(published.gameState?.phase_stops?.[actor]).toEqual(stops);
+    expect(published.stateHistory).toEqual([{ ...first.checkpoint, logSeq: 100 }]);
+    await waitFor(async () => {
+      const bytes = (await rawLocalSave(gameId)).game;
+      expect(bytes && persistedGameStateView(bytes).phase_stops?.[actor]).toEqual(stops);
+    });
+    release.resolve();
+    await pending;
+    const restore = vi.spyOn(adapter, "undoToCheckpoint");
+    await undoLastAction();
+    expect(restore).toHaveBeenCalledOnce();
+    expect(useGameStore.getState().waitingFor).toEqual(initial.state.waiting_for);
+    expect(useGameStore.getState().logHistory.some(({ seq }) => seq >= 100)).toBe(false);
+  } finally {
+    release.resolve();
+    await pending;
+  }
+}, 30_000);
+
+function reachTurnStartingPass(): { before: TrustedGameStateEnvelope; actor: number } {
+  startMatch();
+  for (let step = 0; step < 60; step++) {
+    const before = trusted();
+    const waiting = before.state.waiting_for;
+    const actor = waitingPlayer(waiting);
+    if (actor === null) break;
+    const action: GameAction = waiting.type === "DeclareAttackers"
+      ? { type: "DeclareAttackers", data: { attacks: [], bands: [] } }
+      : waiting.type === "DeclareBlockers"
+        ? { type: "DeclareBlockers", data: { assignments: [] } }
+        : pass;
+    const result = apply(actor, action);
+    if (action === pass && result.events.some((event) => event.type === "TurnStarted")) return { before, actor };
+  }
+  throw new Error("Expected real priority to advance to the next turn");
+}
+
+it.each(["failed export", "captured"] as const)(
+  "finishes a healthy turn recovery independently of its save (%s)", async (disposition) => {
+    const { before, actor } = reachTurnStartingPass();
+    const gameId = "bo3-live-turn-" + disposition;
+    await seed(gameId, before);
+    const old = await rawLocalSave(gameId);
+    const priorTurnCheckpoints = useGameStore.getState().turnCheckpoints;
+    const incumbent = getLocalGameBinding()!;
+    const release = defer<void>();
+    const reached = defer<LocalMutationResult>();
+    const capture = vi.spyOn(adapter, "captureLocalCheckpoint");
+    if (disposition === "failed export") capture.mockRejectedValueOnce(new Error("turn export failed"));
+    const warning = vi.spyOn(useAppNotificationStore.getState(), "showNotification");
+    const mutate = adapter.mutateLocal.bind(adapter);
+    vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
+      const receipt = await mutate(request, admission);
+      reached.resolve(receipt);
+      await release.promise;
+      return receipt;
+    });
+    const confirmed = vi.fn();
+    const off = onNonFatalPanic(confirmed);
+    const pending = dispatchAction(pass, actor);
+    try {
+      const receipt = await reached.promise;
+      if (receipt.kind !== "completed" || receipt.outcome.status !== "applied" || !receipt.after) {
+        throw new Error("Expected a real advancing turn receipt");
+      }
+      expect(receipt.outcome.result.events.some((event) => event.type === "TurnStarted")).toBe(true);
+      await routePanic("confirmed-turn", "live probe", incumbent);
+      expect(isEngineRecovering(useGameStore.getState())).toBe(false);
+      expect(confirmed).toHaveBeenCalledExactlyOnceWith({ reason: "confirmed-turn", panic: "live probe" });
+      expect(useGameStore.getState().localPosition).toEqual(receipt.after);
+      expectReceiptSidecars(receipt);
+      expect(capture).toHaveBeenCalledExactlyOnceWith(receipt.after.position);
+      if (disposition === "failed export") {
+        await waitFor(() => expect(warning).toHaveBeenCalledExactlyOnceWith({
+          title: i18n.t("game:gameProvider.toasts.localSaveFailed"), description: "",
+        }));
+        expect(await rawLocalSave(gameId)).toEqual(old);
+      } else {
+        const captured = await capture.mock.results[0].value;
+        if (captured.kind !== "captured") throw new Error("Expected the exact turn export");
+        await waitFor(async () => expect(await rawLocalSave(gameId)).toEqual({
+          game: captured.state, ring: [...priorTurnCheckpoints.map(({ state }) => state), captured.state],
+        }));
+        expect(warning).not.toHaveBeenCalled();
+      }
+      release.resolve();
+      await pending;
+      expect(useGameStore.getState().turnCheckpoints)
+        .toHaveLength(priorTurnCheckpoints.length + (disposition === "captured" ? 1 : 0));
+      expect(capture).toHaveBeenCalledTimes(1);
+    } finally {
+      off();
+      release.resolve();
+      await pending;
+    }
+  }, 12_000,
+);
 
 it.each(["finish-first", "preference-first", "failed finishing pair", "unproved finishing transition"] as const)(
   "settles a physically ordered finish and preference through one live recovery (%s)",
@@ -2152,12 +2489,12 @@ it.each(["save", "storage-failure", "later-position"] as const)(
       return actualPut.call(this, value, key);
     });
 
+    const pendingDispatch = dispatchAction(pass, 0);
     try {
-      await dispatchAction(pass, 0);
+      const reading = await retryRead.promise;
       expect(mutate).toHaveBeenCalledOnce();
       const receipt = forwardReceipt(await mutate.mock.results[0].value);
       expect(receipt.pair?.kind).toBe("failed");
-      const reading = await retryRead.promise;
       expect(reading.localPosition).toEqual(receipt.after);
       expect(trusted().state.waiting_for.type).toBe("BetweenGamesSideboard");
       expect(useGameStore.getState().waitingFor?.type).toBe("Priority");
@@ -2166,6 +2503,7 @@ it.each(["save", "storage-failure", "later-position"] as const)(
       await waitFor(() => expect(useGameStore.getState().lastCommittedSeq).toBeGreaterThan(reading.seq));
       expect(reveal).toHaveBeenCalledExactlyOnceWith(true);
       expect(useGameStore.getState().localPosition).toEqual(receipt.after);
+      await pendingDispatch;
       expectReceiptSidecars(receipt);
       expect(await rawLocalSave(gameId)).toEqual(raw);
       expect(capture).not.toHaveBeenCalled();
@@ -2178,7 +2516,7 @@ it.each(["save", "storage-failure", "later-position"] as const)(
         });
         expect(binding.position?.position).not.toBe(receipt.after?.position);
         releaseRetry.resolve();
-        await waitFor(() => expect(binding.retrying).toBe(false));
+        await waitFor(() => expect(binding.readingForward).toBe(false));
         expect(capture).not.toHaveBeenCalled();
         expect(writes).toEqual([]);
         expect(await rawLocalSave(gameId)).toEqual(raw);

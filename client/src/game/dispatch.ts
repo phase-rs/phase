@@ -32,15 +32,19 @@ import {
   isAuthorityRemote,
   isLocalGameBindingCurrent,
   localMutationRejection,
+  localMutationWasPublished,
   nextGameSessionGeneration,
   publishLocalMutation,
   releaseLocalUndoFence,
   requestLocalForwardRecovery,
+  requestLocalMutationPublication,
+  retainsLocalGameBinding,
   retireLocalGameBinding,
   retryLocalMutationRead,
   submitLocalMutation,
   useGameStore,
   waitForLocalPublication,
+  watchLocalMutationPublication,
   type LocalGameBinding,
   type LocalMutationWitness,
   saveAuthoritativeGame,
@@ -184,6 +188,8 @@ function isDocumentHidden(): boolean {
  * `abandonPendingDispatches`.
  */
 let dispatchGeneration = 0;
+let cancelLocalPublication: (() => void) | undefined;
+let refusedQueuedPosition: LocalGamePosition | undefined;
 
 /**
  * The local action currently being processed (set while inside processAction),
@@ -291,6 +297,9 @@ function sameBoundGameSession(
  */
 export function abandonPendingDispatches({ keepPresentation = false } = {}): void {
   dispatchGeneration += 1;
+  cancelLocalPublication?.();
+  cancelLocalPublication = undefined;
+  refusedQueuedPosition = undefined;
   // After the bump: settling the presentation resumes any in-flight `play()`,
   // whose continuation must see the new generation and decline to commit. A game
   // that just ended keeps its presentation, so the lethal hit still plays; its
@@ -377,20 +386,15 @@ function waitingForActorMatches(
   );
 }
 
+function isStandingLocalAction(action: GameAction): boolean {
+  return action.type === "SetPhaseStops" || action.type === "SetPriorityPassingMode"
+    || action.type === "CancelAutoPass" || action.type === "SetMayTriggerAutoChoice"
+    || action.type === "SetReplacementAutoChoice";
+}
+
 function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
   if (!isBoundGameSessionCurrent(next.session)) return false;
-  // A click waiting behind the dispatch that lost the engine was chosen on the
-  // board recovery is replacing, and the fence may not have run yet when the
-  // mutex passes to it: `processAction` declines it while recovery runs.
-  if (
-    next.action.type === "SetPhaseStops"
-    || next.action.type === "SetPriorityPassingMode"
-    || next.action.type === "CancelAutoPass"
-    || next.action.type === "SetMayTriggerAutoChoice"
-    || next.action.type === "SetReplacementAutoChoice"
-  ) {
-    return true;
-  }
+  if (isStandingLocalAction(next.action)) return true;
   if (next.action.type === "UnAction") {
     // CR 400.7: an Un-card touch must target the object's exact live incarnation.
     // A delayed touch queued across a prompt change (such as during Cloudshift)
@@ -405,8 +409,13 @@ function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
     }
     return true;
   }
-  const { gameState, legalActions, waitingFor } = useGameStore.getState();
-  if (Object.is(next.waitingFor, waitingFor)) return true;
+  const { gameState, legalActions, waitingFor, localPosition } = useGameStore.getState();
+  const selected = next.selection?.position;
+  if (selected && refusedQueuedPosition?.installation === selected.installation
+    && refusedQueuedPosition.position === selected.position) return false;
+  const positionChanged = selected && (selected.installation !== localPosition?.installation
+    || selected.position !== localPosition.position);
+  if (!positionChanged && Object.is(next.waitingFor, waitingFor)) return true;
   if (!waitingForActorMatches(waitingFor, gameState, next.actor)) return false;
   if (legalActions.some((action) => actionsEqual(action, next.action))) return true;
   // Resolve All begins from Priority but is deliberately absent from normal
@@ -484,6 +493,7 @@ async function processAction(
   automated = false,
   selection?: DispatchSelection,
   retry?: DispatchRetry,
+  queuedPosition?: string,
 ): Promise<"applied" | undefined> {
   if (!isDispatchContextCurrent(generation, session)) return;
   const { adapter, gameState } = useGameStore.getState();
@@ -529,7 +539,30 @@ async function processAction(
       && current.gameId === sentOwner.gameId && current.gameSessionGeneration === sentOwner.gameSessionGeneration
       && current.rewindCount === sentOwner.rewindCount;
   };
+  const typedOwnerRetained = () => !!binding && isCurrentDispatchGeneration(generation)
+    && isBoundGameSessionCurrent(session) && retainsLocalGameBinding(binding)
+    // A refused rewind can advance the scalar claim while preserving this
+    // exact installation. Only a retained recovery needs the old sent claim.
+    && (sentOwnerCurrent() || (isLocalGameBindingCurrent(binding) && !isEngineRecovering(useGameStore.getState())));
+  const canPresentTyped = () => !!binding && typedOwnerRetained() && isLocalGameBindingCurrent(binding)
+    && isDispatchContextCurrent(generation, session) && useGameStore.getState().pendingUndoId === null;
+  let publication: ReturnType<typeof watchLocalMutationPublication> | undefined;
+  const finishTyped = async (completed: Extract<LocalMutationResult, { kind: "completed" }>, events: GameEvent[], failedPair = false) => {
+    if (!binding || !publication) return;
+    if (!typedOwnerRetained()) publication.cancel();
+    else requestLocalMutationPublication(binding, completed);
+    const accepted = await publication.promise;
+    if (cancelLocalPublication === publication.cancel) cancelLocalPublication = undefined;
+    if (!typedOwnerRetained()) return;
+    if (!accepted) {
+      refusedQueuedPosition = useGameStore.getState().localPosition;
+      return failedPair ? "applied" as const : undefined;
+    }
+    if (canPresentTyped()) playGameOverStinger(events);
+    return "applied" as const;
+  };
   if (retry && (binding !== retry.binding || binding.position?.position !== retry.position)) return;
+  if (queuedPosition && (binding !== selection?.binding || binding?.position?.position !== queuedPosition)) return;
   if (binding) {
     const before = binding.position ?? undefined;
     let trusted: LocalGameBinding["trusted"];
@@ -547,7 +580,7 @@ async function processAction(
     try {
       localResult = await submitLocalMutation(binding, proposal
         ? { kind: "proposal", proposal }
-        : { kind: "action", actor, action }, shouldSaveHistory, retry?.position, witness);
+        : { kind: "action", actor, action }, shouldSaveHistory, retry?.position ?? queuedPosition, witness);
     } catch (error) {
       if (witness.sentClaim !== undefined && (isEnginePanic(error) || isStateLost(error))) {
         await handleOwnedLocalEngineFailure(error, binding, "submitAction", false, witness.sentClaim, abandonPendingDispatches);
@@ -574,7 +607,12 @@ async function processAction(
       }
       return;
     }
-    if (!isDispatchContextCurrent(generation, session) || !await waitForLocalPublication(binding)
+    if (localResult.kind === "completed" && localResult.outcome.status === "applied"
+      && witness.sentClaim !== undefined && typedOwnerRetained()) {
+      receipt = localResult;
+      publication = watchLocalMutationPublication(binding, receipt, typedOwnerRetained);
+      cancelLocalPublication = publication.cancel;
+    } else if (!isDispatchContextCurrent(generation, session) || !await waitForLocalPublication(binding)
       || !isDispatchContextCurrent(generation, session)) return;
     const rejection = localMutationRejection(localResult);
     if (rejection) {
@@ -591,17 +629,13 @@ async function processAction(
       }
       throw rejection;
     }
-    if (localResult.kind !== "completed" || localResult.outcome.status !== "applied") {
+    if (!receipt || localResult.kind !== "completed" || localResult.outcome.status !== "applied") {
       proposalOutcome?.("stale");
       return;
     }
-    receipt = localResult;
     proposalOutcome?.("applied");
-    if (receipt.pair?.kind !== "read") {
-      retryLocalMutationRead(binding, receipt);
-      return "applied";
-    }
     result = localResult.outcome.result;
+    if (receipt.pair?.kind !== "read") return finishTyped(receipt, result.events, true);
     snapshotResult = receipt.pair.snapshot;
   } else {
     const handleLost = async (error: unknown, reason: string) => {
@@ -655,8 +689,11 @@ async function processAction(
     const { gameId } = useGameStore.getState();
     if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshotResult.state);
   }
-  if (!isDispatchContextCurrent(generation, session)) return;
   const { events } = result;
+  if (binding && receipt && (!canPresentTyped() || localMutationWasPublished(binding, receipt))) {
+    return finishTyped(receipt, events);
+  }
+  if (!isDispatchContextCurrent(generation, session)) return;
   const newState = snapshotResult.state;
 
   // 3c. Feed the throughput tracker: count stack entries that left the stack
@@ -690,7 +727,10 @@ async function processAction(
   if (!binding && !adapter.mutateLocal && turnEvent && turnEvent.data.turn_number !== position?.turnNumber) {
     await captureTrustedCheckpoint(adapter).catch(() => null);
   }
-  if (!isDispatchContextCurrent(generation, session) || (binding && !await waitForLocalPublication(binding))) return;
+  if (binding && receipt && (!canPresentTyped() || localMutationWasPublished(binding, receipt))) {
+    return finishTyped(receipt, events);
+  }
+  if (!isDispatchContextCurrent(generation, session)) return;
 
   // 5. Flash turn banner directly (bypasses animation queue for reliability)
   if (turnEvent && "data" in turnEvent) {
@@ -748,11 +788,13 @@ async function processAction(
   // The commit is revision-gated, so if a newer commit landed mid-animation
   // (a `gameStore.dispatch` from a modal, a remote update, an AI-loop advance),
   // THIS older pair is dropped rather than clobbering it.
-  if (!isDispatchContextCurrent(generation, session)) return;
   if (binding && receipt) {
-    if (!await waitForLocalPublication(binding) || !isDispatchContextCurrent(generation, session)) return;
-    if (!publishLocalMutation(binding, receipt, snapshotResult, turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined)) return;
+    if (canPresentTyped()) {
+      publishLocalMutation(binding, receipt, snapshotResult, turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined);
+    }
+    return finishTyped(receipt, events);
   } else {
+    if (!isDispatchContextCurrent(generation, session)) return;
     const checkpoint = checkpointPromise ? await checkpointPromise : null;
     if (!isDispatchContextCurrent(generation, session)) return;
     useGameStore.getState().commitEngineSnapshot(snapshotResult, {
@@ -764,7 +806,11 @@ async function processAction(
     });
   }
 
-  // Play victory/defeat stinger on GameOver
+  playGameOverStinger(events);
+  return "applied";
+}
+
+function playGameOverStinger(events: GameEvent[]): void {
   const gameOverEvent = events.find((e) => e.type === "GameOver");
   if (gameOverEvent && gameOverEvent.type === "GameOver") {
     const winner = (gameOverEvent.data as { winner: number | null }).winner;
@@ -776,7 +822,6 @@ async function processAction(
       audioManager.playStinger(winner === myId ? "victory" : "defeat");
     }
   }
-  return "applied";
 }
 
 async function processQueue(generation: number): Promise<void> {
@@ -805,6 +850,12 @@ async function processQueue(generation: number): Promise<void> {
           session: next.session,
           waitingFor: next.waitingFor,
         };
+        const position = useGameStore.getState().localPosition;
+        const selected = next.selection?.position;
+        const crossedPosition = selected && position && (selected.installation !== position.installation
+          || selected.position !== position.position);
+        const revalidatedPosition = crossedPosition && next.action.type !== "UnAction" && !isStandingLocalAction(next.action)
+          ? position.position : undefined;
         try {
           const outcome = await processAction(
             next.action,
@@ -816,6 +867,7 @@ async function processQueue(generation: number): Promise<void> {
             next.automated,
             next.selection,
             next.retry,
+            revalidatedPosition,
           );
           next.resolve(outcome);
         } finally {

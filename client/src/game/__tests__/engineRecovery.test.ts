@@ -1,4 +1,4 @@
-import { set as idbSet } from "idb-keyval";
+import { get as idbGet, set as idbSet } from "idb-keyval";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -10,11 +10,12 @@ import {
   type FormatConfig,
   type GameState,
   type LegalActionsResult,
+  type LocalMutationResult,
   type LocalResumeInstall,
   type RestoredGameStateResult,
 } from "../../adapter/types";
 import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
-import { canUndo, getLocalGameBinding, useGameStore } from "../../stores/gameStore";
+import { canUndo, getLocalGameBinding, requestLocalMutationPublication, retireLocalGameBinding, submitLocalMutation, useGameStore } from "../../stores/gameStore";
 import { currentEngineClaim, isEngineRecovering } from "../../stores/engineRecoveryGate";
 import * as telemetry from "../../services/telemetry";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -739,6 +740,34 @@ describe("engine recovery session fencing", () => {
     expect(useGameStore.getState().restoredStackAutomation).toBeNull();
   });
 
+  it.each(["missing", "retired"] as const)("refuses the legacy recovery routes for a %s typed binding", async (disposition) => {
+    const trusted = pair(8, "durable");
+    const lost = vi.fn();
+    const offLost = onEngineLost(lost);
+    const adapter = disposition === "retired"
+      ? (await setup()).adapter
+      : buildEngineAdapterMock(trusted.state, { mutateLocal: vi.fn() });
+    if (disposition === "retired") retireLocalGameBinding();
+    else useGameStore.setState({ adapter, gameMode: "local", gameId: "owned-game", gameState: projection(1) });
+    save("owned-game", trusted.state);
+    vi.clearAllMocks();
+    const before = useGameStore.getState();
+    const fence = vi.fn();
+    try {
+      await expect(attemptStateRehydrate(fence)).resolves.toBe(false);
+      await routePanic("unbound-typed-panic", "original diagnostic", fence);
+      expect(lost).toHaveBeenCalledExactlyOnceWith({ reason: "unbound-typed-panic", panic: "original diagnostic" });
+      expect(idbGet).not.toHaveBeenCalled();
+      expect(adapter.getSnapshot).not.toHaveBeenCalled();
+      expect(adapter.restoreState).not.toHaveBeenCalled();
+      expect(fence).not.toHaveBeenCalled();
+      expect(useGameStore.getState()).toBe(before);
+      expect(isEngineRecovering(before)).toBe(false);
+    } finally {
+      offLost();
+    }
+  });
+
   it("lets a generic report join a typed flight after the public binding is suspended", async () => {
     const { a, binding, resume } = await setup();
     const physical = deferred<LocalResumeInstall>();
@@ -758,17 +787,32 @@ describe("engine recovery session fencing", () => {
   });
 
   it("retains a joining panic diagnostic through the typed deadline exactly once", async () => {
-    const { a, binding, resume } = await setup();
+    const { a, adapter, binding, resume } = await setup();
     const physical = deferred<LocalResumeInstall>();
     const lost = vi.fn();
     const off = onEngineLost(lost);
     const tracked = vi.spyOn(telemetry, "trackEvent");
+    const before = binding.position!;
+    const receipt: Extract<LocalMutationResult, { kind: "completed" }> = {
+      kind: "completed", before, after: { ...before, position: "applied-before-deadline" },
+      outcome: { status: "applied", result: { events: [], log_entries: [] } },
+    };
+    vi.mocked(adapter.mutateLocal!).mockImplementationOnce(async (_request, admission) => {
+      admission.posted();
+      admission.settled(receipt);
+      return receipt;
+    });
+    await submitLocalMutation(binding, { kind: "action", actor: 0, action: { type: "PassPriority" } });
+    adapter.getSnapshot.mockClear();
     vi.useFakeTimers();
     try {
       resume.mockReturnValueOnce(physical.promise);
       const restoring = attemptStateRehydrate(binding);
       const sentClaim = currentEngineClaim();
       expect(getLocalGameBinding()).toBeUndefined();
+      requestLocalMutationPublication(binding, receipt);
+      expect(binding.forward).toBeDefined();
+      expect(adapter.getSnapshot).not.toHaveBeenCalled();
       await routePanic("submitAction-panic", "first captured diagnostic", binding, sentClaim);
       await routePanic("contest-panic", "second captured diagnostic", binding, sentClaim);
       await vi.advanceTimersByTimeAsync(RECOVERY_DEADLINE_MS);
@@ -781,6 +825,8 @@ describe("engine recovery session fencing", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(useGameStore.getState().gameState).toBe(a.state);
       expect(lost).toHaveBeenCalledOnce();
+      expect(binding.forward).toBeUndefined();
+      expect(adapter.getSnapshot).not.toHaveBeenCalled();
       expect(isEngineRecovering(useGameStore.getState())).toBe(false);
     } finally {
       tracked.mockRestore();
