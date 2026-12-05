@@ -18950,11 +18950,12 @@ mod draft_socket_authority_tests {
             recv_server_message, send_test_message, spawn_server, tst_draft_pools,
         };
         use draft_core::types::{DraftAction, DraftCardInstance};
-        use engine::types::card_printing::{CardPrinting, DeckSection};
+        use engine::types::card_printing::{CardFinish, CardPrinting, DeckSection, FoilTreatment};
         use engine::types::game_state::WaitingFor;
         use engine::types::zones::Zone;
 
         const CORPSE: &str = "Walking Corpse";
+        const RATS: &str = "Typhoid Rats";
         let db = Arc::new(CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap());
         let (url, server, _temp_dir, app) = spawn_server(
             ServerMode::Full,
@@ -19000,13 +19001,14 @@ mod draft_socket_authority_tests {
                 panic!("expected admission to the listed draft");
             };
 
-            let printing = |finish| {
-                let mut printing = CardPrinting::owner("isd", "126");
+            let printing = |number, finish: CardFinish| {
+                let mut printing = CardPrinting::owner("isd", number);
                 printing.finish = Some(serde_json::json!(finish));
                 printing
             };
-            let foil = printing("foil");
-            let residual = printing("nonfoil");
+            let foil = printing("126", CardFinish::Foil(FoilTreatment::Standard));
+            let residual = printing("126", CardFinish::Nonfoil);
+            let guest_printing = printing("120", CardFinish::Foil(FoilTreatment::Standard));
             let ids: Vec<_> = (0..34).map(|index| format!("foil-{index}")).collect();
             let card = |id: &str, printing: CardPrinting| DraftCardInstance {
                 instance_id: id.into(),
@@ -19024,12 +19026,21 @@ mod draft_socket_authority_tests {
                 let mut drafts = app.draft_sessions.lock().await;
                 let core = &mut drafts.sessions.get_mut(&draft_code).unwrap().session;
                 core.status = DraftStatus::Deckbuilding;
-                core.pools[0] = ids
-                    .iter()
-                    .map(|id| card(id, foil.clone()))
-                    .chain([card("residual", residual.clone())])
+                core.pools[0] = std::iter::once(card("residual", residual.clone()))
+                    .chain(ids.iter().map(|id| card(id, foil.clone())))
                     .collect();
-                core.pools[1].clear();
+                core.pools[1] = vec![DraftCardInstance {
+                    instance_id: "guest-rats".into(),
+                    name: RATS.into(),
+                    set_code: "ISD".into(),
+                    collector_number: "120".into(),
+                    rarity: "common".into(),
+                    printing: Some(guest_printing.clone()),
+                    colors: vec!["B".into()],
+                    cmc: 1,
+                    type_line: "Creature — Rat".into(),
+                    draft_effect: None,
+                }];
             }
             let make_submit = |seat, id, main_deck, copy_selection| ClientMessage::DraftAction {
                 draft_code: draft_code.clone(),
@@ -19061,9 +19072,15 @@ mod draft_socket_authority_tests {
                     }
                 }
             }
+            let guest_main = std::iter::once(RATS.into())
+                .chain(vec!["Island".into(); 39])
+                .collect();
+            let guest_selection = std::iter::once(Some("guest-rats".into()))
+                .chain(vec![None; 39])
+                .collect();
             send_test_message(
                 &mut opponent,
-                &make_submit(0, 82, vec!["Island".into(); 40], vec![None; 40]),
+                &make_submit(0, 82, guest_main, guest_selection),
                 false,
             )
             .await;
@@ -19154,6 +19171,7 @@ mod draft_socket_authority_tests {
                 false,
             )
             .await;
+            let mut owner_foil_ids = Vec::new();
             for (index, socket) in attached.iter_mut().enumerate() {
                 loop {
                     match recv_server_message(socket).await {
@@ -19163,14 +19181,18 @@ mod draft_socket_authority_tests {
                             ..
                         } if matches!(state.waiting_for, WaitingFor::MulliganDecision { .. }) => {
                             assert_eq!(&full_key, key);
-                            let foil_visible = state.objects.values().any(|object| {
-                                object.owner == *owner_id
-                                    && object.zone == Zone::Hand
-                                    && object.name == CORPSE
-                                    && object.printing.get().as_deref() == Some(&foil)
-                            });
-                            assert_eq!(foil_visible, index == 0);
-                            if index == 1 {
+                            if index == 0 {
+                                for (id, object) in state.objects.iter().filter(|(_, object)| {
+                                    object.owner == *owner_id
+                                        && object.zone == Zone::Hand
+                                        && object.name == CORPSE
+                                }) {
+                                    assert_eq!(object.printing.get().as_deref(), Some(&foil));
+                                    assert_eq!(object.base_printing.get().as_deref(), Some(&foil));
+                                    owner_foil_ids.push(*id);
+                                }
+                                assert!(!owner_foil_ids.is_empty());
+                            } else {
                                 assert!(state.objects.values().any(|object| {
                                     object.owner == *opponent_id
                                         && object.zone == Zone::Hand
@@ -19182,6 +19204,13 @@ mod draft_socket_authority_tests {
                                         || (object.name != CORPSE
                                             && object.printing.get().is_none())
                                 }));
+                                for id in &owner_foil_ids {
+                                    let object = state.objects.get(id).expect("same hidden object");
+                                    assert_eq!(object.owner, *owner_id);
+                                    assert_eq!(object.zone, Zone::Hand);
+                                    assert!(object.printing.get().is_none());
+                                    assert!(object.base_printing.get().is_none());
+                                }
                             }
                             assert!(state.deck_pools.iter().all(|pool| pool.player != *owner_id
                                 || (pool.registered_sideboard.is_empty()
@@ -19207,12 +19236,11 @@ mod draft_socket_authority_tests {
                     .as_ref(),
                 Some(key)
             );
-            let games = app.sessions.lock().await;
-            let game = games
-                .try_session(&key.game_code)
+            let game = lock_session(&app.sessions, &key.game_code)
+                .await
                 .expect("announced paired game");
             for (player, expected_count, expected_name) in
-                [(*owner_id, 34, CORPSE), (*opponent_id, 40, "Island")]
+                [(*owner_id, 34, CORPSE), (*opponent_id, 39, "Island")]
             {
                 let objects: Vec<_> = game
                     .state
@@ -19232,6 +19260,13 @@ mod draft_socket_authority_tests {
                         .count(),
                     expected_count
                 );
+                if player == *opponent_id {
+                    let rats = objects
+                        .iter()
+                        .find(|object| object.name == RATS)
+                        .expect("the guest's physical Typhoid Rats");
+                    assert_eq!(rats.printing.get().as_deref(), Some(&guest_printing));
+                }
             }
             let pool = game
                 .state

@@ -13,7 +13,9 @@ use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::{apply, start_game_with_starting_player};
 use engine::types::actions::{GameAction, MulliganChoice, OutsideGameSelection};
 use engine::types::card::CardFace;
-use engine::types::card_printing::{CardPrinting, DeckPrinting, DeckSection};
+use engine::types::card_printing::{
+    CardFinish, CardPrinting, DeckPrinting, DeckSection, FoilTreatment,
+};
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
@@ -1439,10 +1441,21 @@ const LIVING_WISH: &str = "You may reveal a creature or land card you own from o
 
 const GYRUDA_NAME: &str = "Gyruda, Doom of Depths";
 const LURRUS_NAME: &str = "Lurrus of the Dream-Den";
-fn gyruda_printing(finish: &str) -> CardPrinting {
+const STANDARD_FOIL: CardFinish = CardFinish::Foil(FoilTreatment::Standard);
+fn gyruda_printing(finish: CardFinish) -> CardPrinting {
     let mut printing = CardPrinting::owner("IKO", "221");
-    printing.finish = Some(serde_json::json!(finish));
+    printing.finish = match finish {
+        CardFinish::Nonfoil => None,
+        CardFinish::Etched | CardFinish::Foil(_) => Some(serde_json::json!(finish)),
+    };
     printing
+}
+
+fn assert_standard_foil(printing: &CardPrinting) {
+    assert_eq!(
+        serde_json::to_value(printing).unwrap()["resolved_finish"],
+        serde_json::json!(STANDARD_FOIL)
+    );
 }
 
 fn exact_companion_fixture(
@@ -1630,8 +1643,8 @@ fn wish_for_gyruda(runner: &mut GameRunner, expected_count: u32) -> ObjectId {
 
 #[test]
 fn exact_limited_companion_materializes_the_bound_gyruda_finish() {
-    let foil = gyruda_printing("foil");
-    let nonfoil = gyruda_printing("nonfoil");
+    let foil = gyruda_printing(STANDARD_FOIL);
+    let nonfoil = gyruda_printing(CardFinish::Nonfoil);
     let mut runner = exact_companion_fixture(Some(foil.clone()), &[Some(nonfoil.clone())], false);
     finish_exact_companion_pregame(&mut runner, Some(GYRUDA_NAME));
     assert!(gyruda_in_hand(&runner).is_empty());
@@ -1651,10 +1664,9 @@ fn exact_limited_companion_materializes_the_bound_gyruda_finish() {
     } if card_name == GYRUDA_NAME)));
     let ids = gyruda_in_hand(&runner);
     assert_eq!(ids.len(), 1);
-    assert_eq!(
-        runner.state().objects[&ids[0]].printing.get().as_deref(),
-        Some(&foil)
-    );
+    let printing = runner.state().objects[&ids[0]].printing.get();
+    assert_eq!(printing.as_deref(), Some(&foil));
+    assert_standard_foil(printing.as_deref().unwrap());
     let residual = wish_for_gyruda(&mut runner, 1);
     assert_eq!(
         runner.state().objects[&residual].printing.get().as_deref(),
@@ -1664,8 +1676,8 @@ fn exact_limited_companion_materializes_the_bound_gyruda_finish() {
 
 #[test]
 fn declined_exact_companion_returns_both_gyruda_printings_to_wishes() {
-    let foil = gyruda_printing("foil");
-    let nonfoil = gyruda_printing("nonfoil");
+    let foil = gyruda_printing(STANDARD_FOIL);
+    let nonfoil = gyruda_printing(CardFinish::Nonfoil);
     for (residual, designated) in [
         (Some(&nonfoil), Some(&foil)),
         (None, Some(&foil)),
@@ -1680,16 +1692,17 @@ fn declined_exact_companion_returns_both_gyruda_printings_to_wishes() {
             residual
         );
         let second = wish_for_gyruda(&mut runner, 1);
-        assert_eq!(
-            runner.state().objects[&second].printing.get().as_deref(),
-            designated
-        );
+        let printing = runner.state().objects[&second].printing.get();
+        assert_eq!(printing.as_deref(), designated);
+        if designated.is_some() {
+            assert_standard_foil(printing.as_deref().unwrap());
+        }
     }
 }
 
 #[test]
 fn sideboard_reveal_then_dedicated_release_keeps_next_copy_ordinal() {
-    let foil = gyruda_printing("foil");
+    let foil = gyruda_printing(STANDARD_FOIL);
     let mut runner = exact_companion_fixture(Some(foil.clone()), &[], true);
     finish_exact_companion_pregame(&mut runner, Some(LURRUS_NAME));
     assert!(runner.state().players[0]
@@ -1701,10 +1714,9 @@ fn sideboard_reveal_then_dedicated_release_keeps_next_copy_ordinal() {
         .iter()
         .any(|entry| entry.card.name == LURRUS_NAME));
     let released = wish_for_gyruda(&mut runner, 1);
-    assert_eq!(
-        runner.state().objects[&released].printing.get().as_deref(),
-        Some(&foil)
-    );
+    let printing = runner.state().objects[&released].printing.get();
+    assert_eq!(printing.as_deref(), Some(&foil));
+    assert_standard_foil(printing.as_deref().unwrap());
 }
 
 /// Casts Living Wish for P0 against `pools` and returns the names it offers from outside

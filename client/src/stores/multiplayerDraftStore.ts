@@ -3261,10 +3261,11 @@ export const useMultiplayerDraftStore = create<
       if (!view.deck_submission_open || view.commanders_required > 0) return;
       const { mainCopySelection, ...partition } = projectWorkspaceSubmission(workspace, view.pool);
       const capturedCommanders = [...commanders];
+      const generation = lifecycleGeneration;
       const nextView = await owner.adapter.submitDeck(
         partition.mainDeck, capturedCommanders, companion ?? undefined, mainCopySelection,
       );
-      if (installedDraftOwner !== owner) return;
+      if (installedDraftOwner !== owner || lifecycleGeneration !== generation) return;
       // A pod update can already have installed a newer view in the meantime.
       if (get().view === view) installEventView(nextView);
       recordAcceptedSubmission({

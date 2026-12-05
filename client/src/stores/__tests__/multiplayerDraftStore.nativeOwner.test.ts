@@ -1,6 +1,9 @@
 import "fake-indexeddb/auto";
 import { clear as idbClear, del as idbDel, get as idbGet, set as idbSet } from "idb-keyval";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { autosaveDraftDeck } from "../../services/draftDeckAutosave";
+
+vi.mock("../../services/draftDeckAutosave", { spy: true });
 
 /*
  * A server-hosted draft seat on the real lifecycle store. The native adapter
@@ -690,6 +693,34 @@ describe("the native draft owner", () => {
       expect(store().submittedDeck).toEqual(["Walking Corpse"]);
     },
   );
+
+  it("ignores an accepted native submission after reset", async () => {
+    await joinNative();
+    const owner = native.instances[0]!;
+    const building = view({
+      status: "Deckbuilding", deck_submission_open: true, addable_cards: ["Swamp"],
+    });
+    owner.emit({ type: "draftViewUpdated", view: building });
+    store().addBasicLand("Swamp");
+    const reply = held<DraftPlayerView>();
+    owner.submitDeck.mockReturnValueOnce(reply.promise);
+
+    const submission = store().submitDeck();
+    expect(owner.submitDeck).toHaveBeenCalledExactlyOnceWith(["Swamp"], [], undefined, [null]);
+    store().reset();
+    expect(owner.disposeCount).toBe(0);
+    reply.resolve(view({ ...building, status: "Pairing" }));
+    await submission;
+
+    expect(autosaveDraftDeck).not.toHaveBeenCalled();
+    expect(store()).toMatchObject({
+      phase: "idle",
+      submittedDeck: [],
+      submittedPartition: null,
+      submittedCompanion: null,
+      submittedWorkspaceState: null,
+    });
+  });
 
   it("a native create commits its capability, then its owner publishes the pointer", async () => {
     const outcome = await store().createNativeDraft({ endpoint: " wss://NATIVE.example/ws ", settings: createSettings });

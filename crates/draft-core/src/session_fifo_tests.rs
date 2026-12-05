@@ -6665,24 +6665,21 @@ fn explicit_main_deck_copies_replace_atomically_and_stay_owner_only() {
 
 #[test]
 fn exact_partition_keeps_virtual_forest_and_binds_outside_gyruda() {
-    use engine::types::card_printing::CardPrinting;
+    use engine::types::card_printing::{CardFinish, CardPrinting, FoilTreatment};
 
     const GYRUDA: &str = "Gyruda, Doom of Depths";
+    const FOIL: CardFinish = CardFinish::Foil(FoilTreatment::Standard);
     struct MixedBoosters {
         corpses: crate::pack_generator::PackGenerator,
-        nonfoil_first: bool,
+        gyruda_finishes: [CardFinish; 2],
     }
     impl PackSource for MixedBoosters {
         fn generate_pack(&self, rng: &mut dyn rand::RngCore, seat: u8, round: u8) -> DraftPack {
-            let card = |name: &str, set: &str, number: &str, foil| {
+            let card = |name: &str, set: &str, number: &str, finish: CardFinish| {
                 let mut printing = CardPrinting::owner(set, number);
-                printing.finish = Some(if foil {
-                    serde_json::json!({"foil": "standard"})
-                } else {
-                    serde_json::json!("nonfoil")
-                });
+                printing.finish = Some(serde_json::json!(finish));
                 DraftCardInstance {
-                    instance_id: format!("{seat}-{round}-{foil}"),
+                    instance_id: format!("{seat}-{round}-{finish:?}"),
                     name: name.into(),
                     set_code: set.into(),
                     collector_number: number.into(),
@@ -6704,20 +6701,22 @@ fn exact_partition_keeps_virtual_forest_and_binds_outside_gyruda() {
                 }
             };
             match round {
-                0 => DraftPack(vec![card("Forest", "OTJ", "276", true)]),
-                1 => DraftPack(vec![
-                    card(GYRUDA, "IKO", "221", !self.nonfoil_first),
-                    card(GYRUDA, "IKO", "221", self.nonfoil_first),
-                ]),
+                0 => DraftPack(vec![card("Forest", "OTJ", "276", FOIL)]),
+                1 => DraftPack(
+                    self.gyruda_finishes
+                        .into_iter()
+                        .map(|finish| card(GYRUDA, "IKO", "221", finish))
+                        .collect(),
+                ),
                 _ => self.corpses.generate_pack(rng, seat, round),
             }
         }
     }
 
-    for nonfoil_first in [false, true] {
+    for gyruda_finishes in [[FOIL, CardFinish::Nonfoil], [CardFinish::Nonfoil, FOIL]] {
         let source = MixedBoosters {
             corpses: walking_corpse_boosters(),
-            nonfoil_first,
+            gyruda_finishes,
         };
         let mut cfg = opened_printing_config(DraftKind::Sealed);
         cfg.pack_count = SEALED_PACK_COUNT;
