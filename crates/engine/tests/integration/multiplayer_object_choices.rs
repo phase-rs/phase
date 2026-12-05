@@ -1186,8 +1186,10 @@ fn dredge_the_mire_choices_reapply_from_their_journal() {
         assert_eq!(applied.waiting_for, to.waiting_for);
         applied
     };
-    let restored = |state: &GameState| {
-        let save = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
+    let save = |state: &GameState| {
+        serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap()
+    };
+    let restored = |save: serde_json::Value| {
         serde_json::from_value::<PersistedGameState>(save)
             .unwrap()
             .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
@@ -1247,12 +1249,35 @@ fn dredge_the_mire_choices_reapply_from_their_journal() {
             reapplies(&from, r.state()).resolution_stack,
             r.state().resolution_stack
         );
-        let back = restored(r.state());
+        let mut legacy = save(r.state());
+        let back = restored(legacy.clone());
         assert_prompt(&back.waiting_for, seat, &pool, &previous);
         assert_eq!(back.resolution_stack, r.state().resolution_stack);
         assert!(
             journal(&back) == journal(r.state()),
             "restoring wrote the journal"
+        );
+        // The legacy (v97) frame form lacks `current` and `nominee`; the journal is left as saved.
+        let frame = legacy["state"]["resolution_frames"]["frames"]
+            .as_array_mut()
+            .expect("typed frames")
+            .iter_mut()
+            .rfind(|frame| frame["type"] == "PerPlayerZoneChoice")
+            .expect("reach: the per-player frame is saved");
+        let data = frame["data"].as_object_mut().expect("frame data");
+        assert!(data.remove("current").is_some(), "reach: current is saved");
+        data.remove("nominee");
+        let back = restored(legacy);
+        assert_eq!(
+            back.active_per_player_zone_choice()
+                .and_then(|frame| frame.current),
+            Some(seat)
+        );
+        assert_prompt(&back.waiting_for, seat, &pool, &previous);
+        assert_eq!(back.resolution_stack, r.state().resolution_stack);
+        assert!(
+            journal(&back) == journal(r.state()),
+            "restoring the legacy save wrote the journal"
         );
         from = r.state().clone();
         r.act(GameAction::SelectCards {

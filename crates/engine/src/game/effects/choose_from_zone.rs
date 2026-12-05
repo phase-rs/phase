@@ -1844,11 +1844,12 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
         return Err("legacy per-player pool prompt is inconsistent with its owner".to_string());
     }
     let mut frame = state
+        .resolution_stack
         .take_active_per_player_zone_choice()
         .map_err(|e| e.to_string())?
         .expect("the active per-player frame was just read");
     frame.current = Some(owner);
-    state.push_per_player_zone_choice(frame);
+    state.resolution_stack.push_per_player_zone_choice(frame);
     Ok(())
 }
 
