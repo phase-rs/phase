@@ -380,6 +380,7 @@ mod top_manifold_key_incarnation;
 mod top_of_library_foreign_permission;
 mod top_of_library_mixed_permission;
 mod top_of_library_object_form_permission;
+mod top_of_library_permission_announcement;
 mod torch_the_tower_die_exile;
 mod tracked_set_anaphor_quantity_binds;
 mod tracked_set_anaphor_source;

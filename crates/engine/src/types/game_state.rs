@@ -17813,6 +17813,12 @@ pub struct CastingVariantChoiceOption {
     /// Blitz, Bestow); `None` for every other option.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<CastAuthorityChoice>,
+    /// CR 601.2a + CR 601.2b: the top-of-library permission this option casts
+    /// under, announced with the option. `Some` exactly when two or more
+    /// top-of-library grants with different terms admit the card; `None` for
+    /// every other option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_permission: Option<TopOfLibraryCastLatch>,
     /// CR 113.2c + CR 601.2b + CR 118.9a: the keyword instance whose
     /// alternative cost this option pays, for a card with more than one
     /// distinct instance of the same graveyard-cast keyword (Deep Analysis'
@@ -17879,6 +17885,8 @@ pub(crate) struct ForeignLibraryLookSnapshot {
 
 /// CR 601.2a + CR 609.4b: Terms of the library permission elected before
 /// costs are paid, retained even if payment changes the top or grant source.
+/// The latch is announced (CR 601.2b) or, for an unannounced read, the first
+/// payable grant in preference order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopOfLibraryCastLatch {
     pub spell_id: ObjectId,
@@ -73943,6 +73951,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             mana_cost: ManaCost::SelfManaCost,
             additional_cost: None,
             authority: None,
+            library_permission: None,
             alternative_cost_keyword: Some(keyword.clone()),
         };
         let mut json = serde_json::to_value(&option).expect("serialize option");
