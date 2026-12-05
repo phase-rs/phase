@@ -10315,8 +10315,9 @@ impl CastingCandidate {
         }
     }
 
-    /// CR 601.2a + CR 601.2b: a printed-cost cast from the top of the library
-    /// announced under one top-of-library permission and its terms.
+    /// CR 601.2a + CR 601.2b: a cast from the top of the library announced
+    /// under one top-of-library permission, on that permission's terms (Bolas's
+    /// Citadel's life payment, Thundermane Dragon's haste rider).
     fn library(latch: crate::types::game_state::TopOfLibraryCastLatch) -> Self {
         Self {
             variant: CastingVariant::Normal,
@@ -10563,11 +10564,11 @@ fn casting_candidates(
     }
 
     if obj.zone == Zone::Library {
-        // CR 601.2a + CR 601.2b: two or more top-of-library permissions with
-        // different terms (Bolas's Citadel's life payment, Thundermane
-        // Dragon's haste rider, Assemble the Players' once-each-turn slot)
-        // each contribute an option announced under that permission, in
-        // election preference order.
+        // CR 601.2a + CR 601.2b: two or more top-of-library permissions that
+        // cast the card differently (Bolas's Citadel's life payment,
+        // Thundermane Dragon's haste rider, or each Assemble the Players' own
+        // once-each-turn slot) each contribute an option announced under that
+        // permission, in election preference order.
         announced_permission_index = candidates.len();
         announced_permission_options.extend(
             library_permission_announcements(state, player, obj)
@@ -10987,9 +10988,11 @@ fn prepare_spell_cast_announced(
         }
         return Ok(prepared);
     }
-    // Unannounced reads price a cast with the first payable grant; an actual
-    // cast with two distinct-terms grants is announced through
-    // `CastingVariantChoice` (`library_permission_announcements`).
+    // Unannounced reads price a cast with the first payable grant in
+    // preference order. An actual cast that two or more grants admit is
+    // announced through `CastingVariantChoice`
+    // (`library_permission_announcements`), except an Adventure or Omen spell
+    // face cast from the library, which still takes this default.
     if casting_permission_index_override.is_none()
         && in_flight_top_of_library_cast_latch(state, object_id).is_none()
     {

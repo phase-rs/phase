@@ -17814,9 +17814,11 @@ pub struct CastingVariantChoiceOption {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<CastAuthorityChoice>,
     /// CR 601.2a + CR 601.2b: the top-of-library permission this option casts
-    /// under, announced with the option. `Some` exactly when two or more
-    /// top-of-library grants with different terms admit the card; `None` for
-    /// every other option.
+    /// under, announced with the option. `Some` when two or more top-of-library
+    /// grants admit the card after each grant whose terms equal an earlier
+    /// unlimited grant's is dropped (`library_permission_announcements`): their
+    /// terms differ, or each is its own once-each-turn permission (two Assemble
+    /// the Players). `None` for every other option.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_permission: Option<TopOfLibraryCastLatch>,
     /// CR 113.2c + CR 601.2b + CR 118.9a: the keyword instance whose

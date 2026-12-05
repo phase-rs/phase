@@ -1461,7 +1461,8 @@ export interface CastingVariantChoiceOption {
   /**
    * CR 601.2a + CR 601.2b: the top-of-library permission this option is
    * announced under. Present only when two or more top-of-library permissions
-   * with different terms admit the card.
+   * admit the card and the caster must announce one: their terms differ, or
+   * each is its own once-each-turn permission.
    */
   library_permission?: TopOfLibraryCastLatch | null;
   /**
