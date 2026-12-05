@@ -16643,7 +16643,8 @@ fn defer_rejected_mana_frame_contexts(state: &mut GameState, ordinary: Vec<Pendi
 /// (CR 800.4f). They are retired with it. Every ordinary ability the frame
 /// collected still triggered (CR 603.2), so it joins the deferred queue
 /// through the same classifier and authority a completed frame uses; the
-/// departure's pruning drops those whose controller left (CR 800.4a).
+/// departure's pruning drops those whose controller left before they could
+/// go on the stack (CR 800.4d).
 ///
 /// Returns the carrier's outer continuation, or `None` with no live carrier.
 pub(crate) fn retire_triggered_mana_carrier(

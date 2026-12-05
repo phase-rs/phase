@@ -1401,10 +1401,10 @@ pub(crate) fn activate_mana_source_option_with_output_and_settle(
     Ok(waiting)
 }
 
-/// CR 605.3b: whether `player` can undo their recorded manual mana tap of
-/// `object_id` right now — the tap is on record ([`record_undoable_mana_tap`])
-/// and some of the mana it produced is still in their pool. A mana ability
-/// resolves immediately, so once its mana is spent the tap is irreversible.
+/// Whether the engine offers `player` an undo of their recorded manual mana
+/// tap of `object_id` right now: the tap is on record
+/// ([`record_undoable_mana_tap`]) and some of the mana it produced is still in
+/// their pool. This is the engine's undo policy, not a rules requirement.
 /// The single check behind both the `UntapLandForMana` reducer
 /// (`engine::handle_untap_land_for_mana`) and the published undo affordance
 /// ([`undoable_mana_taps`]), so the board never offers an undo the reducer
