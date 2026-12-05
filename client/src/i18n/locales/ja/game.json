@@ -237,7 +237,7 @@
     "resolveAll": "すべて解決",
     "resolveAllTooltip": "スタックが解決される間、優先権をパスし続けます。必須の選択や停止で中断されることがあります。",
     "priorityTooltip": "優先権をパスします。スタックが空なら、現在の優先権ウィンドウを進めます。ショートカット: Space。",
-    "pass": "パス",
+    "pass": "ターンをパス",
     "passToEndTooltip": "選択、停止、フルコントロールで中断されない限り、終了ステップまで自動的にパスします。ショートカット: Enter。",
     "autoPassing": "終了ステップまで自動パス中…",
     "resolvingStack": "スタック解決中…"
@@ -2787,8 +2787,7 @@
   "advance": {
     "resolve": "解決",
     "passPriority": "優先権をパス",
-    "toPhase": "{{phase}}へ",
-    "toNextTurn": "次のターンへ"
+    "toNextTurn": "次のターン"
   },
   "outsideGame": {
     "fromExile": "追放領域から",

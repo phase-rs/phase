@@ -237,7 +237,7 @@
     "resolveAll": "Rozpatrz wszystko",
     "resolveAllTooltip": "Przekazuj priorytet, dopóki stos się rozpatruje. Wymagany wybór lub zatrzymanie może to przerwać.",
     "priorityTooltip": "Przekaż priorytet. Jeśli stos jest pusty, spowoduje to przejście przez bieżące okno priorytetu. Skrót: Spacja.",
-    "pass": "Przekaż",
+    "pass": "Przekaż turę",
     "passToEndTooltip": "Automatycznie przekazuj priorytet aż do kroku końcowego, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Skrót: Enter.",
     "autoPassing": "Automatyczne przekazywanie do kroku końcowego...",
     "resolvingStack": "Rozpatrywanie stosu..."
@@ -2766,8 +2766,7 @@
   "advance": {
     "resolve": "Rozpatrz",
     "passPriority": "Przekaż priorytet",
-    "toPhase": "Do {{phase}}",
-    "toNextTurn": "Do następnej tury"
+    "toNextTurn": "Następna tura"
   },
   "outsideGame": {
     "fromExile": "Z wygnania",

@@ -4847,6 +4847,8 @@ export interface DerivedViews {
   pass_destination?: PassDestination | null;
   /** The engine's own pass, as the exact interaction submission. */
   pass_submission?: InteractionSubmission;
+  /** The engine would reject this viewer's end-of-turn auto-pass at the live window. */
+  auto_pass_refused?: boolean;
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;
   /** Chooser-private printed creature types, ranked by deck frequency. */
   named_choice_suggestions?: string[];

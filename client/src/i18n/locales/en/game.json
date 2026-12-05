@@ -237,7 +237,7 @@
     "resolveAll": "Resolve All",
     "resolveAllTooltip": "Keep passing priority while the stack resolves. A required choice or stop can interrupt it.",
     "priorityTooltip": "Pass priority. If the stack is empty, this advances through the current priority window. Shortcut: Space.",
-    "pass": "Pass",
+    "pass": "Pass turn",
     "passToEndTooltip": "Auto-pass until the end step unless a choice, stop, or Full Control interrupts. Shortcut: Enter.",
     "autoPassing": "Auto-Passing to End Step...",
     "resolvingStack": "Resolving Stack..."
@@ -2807,8 +2807,7 @@
   "advance": {
     "resolve": "Resolve",
     "passPriority": "Pass Priority",
-    "toPhase": "To {{phase}}",
-    "toNextTurn": "To next turn"
+    "toNextTurn": "Next Turn"
   },
   "outsideGame": {
     "fromExile": "From exile",
