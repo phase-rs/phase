@@ -417,18 +417,77 @@ fn type_grant_depends_on_later_animation_when_first_ends() {
     );
 }
 
-/// CR 702.73a + CR 707.9: a copy that gains Changeling via a copy exception
-/// (Omni-Changeling: "except it has changeling") installs the characteristic-
-/// defining ability. When "loses all creature types" is applied, the creature
-/// types are removed but Changeling remains, and they do NOT return after the
-/// layer pass (unlike the bug where the keyword fixup restored them).
+/// CR 702.73a + CR 707.9: Omni-Changeling ("You may have this creature enter as
+/// a copy of any creature on the battlefield, except it has changeling") enters
+/// as a copy of Lord of Atlantis. The copy exception installs the Changeling
+/// characteristic-defining ability, so it has every creature type. Amoeboid
+/// Changeling's "{T}: Target creature loses all creature types until end of
+/// turn" then strips those types but leaves the Changeling ability, and they do
+/// NOT return after the layer pass (the keyword fixup sees the CDA and leaves
+/// the type loss alone). They return once the loss effect ends.
 #[test]
 fn copy_with_changeling_exception_keeps_changeling_after_type_loss() {
-    // This test is covered by the unit test in become_copy.rs and the
-    // integration test `losing_all_creature_types_overrides_a_printed_changeling_until_it_ends`
-    // for printed Changeling. The copy exception path is tested in
-    // `machine_gods_effigy_type_replacement_prunes_changeling_cda_for_later_copies`
-    // and the F2 fix ensures the CDA is installed when the copy exception adds
-    // the Changeling keyword. A full integration test requires Omni-Changeling's
-    // copy choice to be supported in the test framework.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let lord = scenario.add_real_card(P0, "Lord of Atlantis", Zone::Battlefield, db());
+    let omni = scenario.add_real_card(P0, "Omni-Changeling", Zone::Hand, db());
+    let amoeboid = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(
+            &[
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Blue,
+                ManaType::Blue,
+            ],
+            false,
+        ),
+    );
+    let mut runner = build(scenario);
+
+    // Omni-Changeling enters as a copy of Lord of Atlantis, except it has changeling.
+    runner
+        .cast(omni)
+        .replacement_choice(0)
+        .copy_target(lord)
+        .resolve();
+    runner.advance_until_stack_empty();
+
+    assert!(
+        has_keyword(&runner, omni, &Keyword::Changeling),
+        "the copy has changeling"
+    );
+    assert!(
+        has_subtype(&runner, omni, "Merfolk"),
+        "the copy has every creature type"
+    );
+
+    // "{T}: Target creature loses all creature types until end of turn."
+    runner.activate(amoeboid, 1).target_object(omni).resolve();
+    runner.advance_until_stack_empty();
+
+    assert!(
+        has_keyword(&runner, omni, &Keyword::Changeling),
+        "loses all creature types, but keeps changeling"
+    );
+    assert!(
+        runner.state().objects[&omni].card_types.subtypes.is_empty(),
+        "no creature types while the loss effect applies: {:?}",
+        runner.state().objects[&omni].card_types.subtypes
+    );
+
+    // The loss is "until end of turn": the types return on the next turn.
+    runner.advance_to_combat();
+    runner.declare_attackers(&[]).expect("declare no attackers");
+    runner.advance_to_end_step();
+    let turn = runner.state().turn_number;
+    runner.advance_to_upkeep();
+    assert!(runner.state().turn_number > turn, "the turn ended");
+    assert!(
+        has_subtype(&runner, omni, "Merfolk"),
+        "the creature types return once the loss effect ends"
+    );
+    assert!(has_keyword(&runner, omni, &Keyword::Changeling));
 }
