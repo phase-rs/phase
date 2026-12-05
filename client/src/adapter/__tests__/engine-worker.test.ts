@@ -29,6 +29,7 @@ const wasm = vi.hoisted(() => ({
   state_codec_decode: vi.fn(),
   buildLlmDecisionRequest: vi.fn(),
   getAiActionProposalFromLlmResponse: vi.fn(),
+  submit_interaction_js: vi.fn(),
 }));
 vi.mock("@wasm/engine", () => ({ default: vi.fn(), ...wasm }));
 
@@ -139,6 +140,71 @@ describe("engine worker — requests", () => {
       await send({ type: "submitAction", id: 952, actor: 1, action: { type: "PassPriority" } });
 
       expect(responseTo(952)).toMatchObject({ type: "error", id: 952, message: "The engine rejected that action." });
+    });
+
+    it("answers an applied saying action with its events and is_saying marker", async () => {
+      const events = [{ type: "PhraseSaid", phrase: "Toy Boat" }];
+      wasm.submit_action.mockReturnValue({
+        status: "applied",
+        result: { events, log_entries: [] },
+        is_saying: true,
+      });
+
+      await send({ type: "submitAction", id: 953, actor: 1, action: { type: "SayPhrase", data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" } } });
+
+      expect(responseTo(953)).toEqual({
+        type: "result",
+        id: 953,
+        data: { events, log_entries: [], is_saying: true },
+      });
+    });
+
+    it("answers a saying interaction with its events and is_saying marker", async () => {
+      const events = [{ type: "PhraseSaid", data: { player: 1, phrase: "Toy Boat" } }];
+      const log_entries = [{ seq: 4, text: "Player 2 says \"Toy Boat\"" }];
+      wasm.submit_interaction_js.mockReturnValue({
+        status: "applied",
+        result: { events, log_entries },
+        is_saying: true,
+      });
+
+      await send({
+        type: "submitInteraction",
+        id: 954,
+        actor: 1,
+        submission: { interaction_id: "say-1", response: { type: "Choose", choice_id: "say" } },
+      });
+
+      expect(responseTo(954)).toEqual({
+        type: "result",
+        id: 954,
+        data: { events, log_entries, is_saying: true },
+      });
+    });
+
+    it("answers an ordinary event-bearing choice with its events and the engine's false marker", async () => {
+      const events = [
+        { type: "ZoneChanged", data: { object_id: 9, from: "Battlefield", to: "Graveyard" } },
+        { type: "PermanentSacrificed", data: { object_id: 9, player_id: 1 } },
+      ];
+      wasm.submit_interaction_js.mockReturnValue({
+        status: "applied",
+        result: { events, log_entries: [] },
+        is_saying: false,
+      });
+
+      await send({
+        type: "submitInteraction",
+        id: 955,
+        actor: 1,
+        submission: { interaction_id: "say-1", response: { type: "Choose", choice_id: "decline" } },
+      });
+
+      expect(responseTo(955)).toEqual({
+        type: "result",
+        id: 955,
+        data: { events, log_entries: [], is_saying: false },
+      });
     });
 
     it("routes each takeback request to its export", async () => {
@@ -302,6 +368,29 @@ describe("engine worker — requests", () => {
       expect(responseTo(1005)).toEqual({ type: "result", id: 1005, data: 5 });
       expect(wasm.classify_deck_js).toHaveBeenCalledWith(["Forest"]);
       expect(responseTo(1006)).toEqual({ type: "result", id: 1006, data: { archetype: "Ramp" } });
+    });
+
+    it("forwards atMs to submit_interaction_js", async () => {
+      wasm.submit_interaction_js.mockReturnValue({ status: "applied", result: { events: [], log_entries: [] } });
+
+      await send({
+        type: "submitInteraction",
+        id: 1007,
+        actor: 1,
+        submission: { interaction_id: "int-1", response: { type: "Choose", choice_id: "c-1" } },
+        atMs: 12345,
+      });
+
+      expect(wasm.submit_interaction_js).toHaveBeenCalledWith(
+        1,
+        { interaction_id: "int-1", response: { type: "Choose", choice_id: "c-1" } },
+        12345,
+      );
+      expect(responseTo(1007)).toEqual({
+        type: "result",
+        id: 1007,
+        data: { events: [], log_entries: [] },
+      });
     });
   });
 });

@@ -19,6 +19,7 @@ import type {
   FormatConfig,
   GameAction,
   GameEvent,
+  GameLogEntry,
   GameState,
   GameRestoreSource,
   LocalCheckpoint,
@@ -121,13 +122,9 @@ function isDebugCreateCardDbMissing(error: unknown): boolean {
   return error instanceof Error && error.message === DEBUG_CREATE_CARD_DB_MISSING;
 }
 
-function unwrapActionOutcome<T>(value: unknown): T {
-  return unwrapAppliedOutcome(value).result as T;
-}
-
 function unwrapAppliedOutcome(
   value: unknown,
-): { status: "applied"; result: unknown; takeback?: TakebackNotice } {
+): { status: "applied"; result: unknown; takeback?: TakebackNotice; is_saying?: boolean } {
   if (typeof value === "string") throw new Error(value);
   if (!isActionOutcome(value)) {
     throw new AdapterError(
@@ -656,12 +653,28 @@ export class WasmAdapter
   async submitInteraction(
     submission: InteractionSubmission,
     actor: PlayerId,
+    atMs?: number,
   ): Promise<SubmitResult> {
     this.assertInitialized("submitInteraction");
     try {
-      const result = this.engine ? await this.engine.submitInteraction(actor, submission) : await this.fallback!.submitInteraction(submission, actor);
+      const outcome = this.engine
+        ? await this.engine.submitInteraction(actor, submission, atMs)
+        : await this.fallback!.submitInteraction(submission, actor, atMs);
       this.invalidateAiDecisionDiagnostics();
-      return result;
+      if (outcome && typeof outcome === "object" && "status" in outcome) {
+        const interactionOutcome = outcome as { status: "Applied" | "Rejected"; result?: { events?: GameEvent[]; log_entries?: GameLogEntry[] }; is_saying?: boolean; rejection?: unknown };
+        if (interactionOutcome.status === "Applied") {
+          return {
+            events: interactionOutcome.result?.events ?? [],
+            log_entries: interactionOutcome.result?.log_entries ?? [],
+            is_saying: interactionOutcome.is_saying ?? false,
+          };
+        } else {
+          throw new AdapterError("WASM_ERROR", "Interaction rejected", true);
+        }
+      }
+      // Fallback for native bridge compatibility
+      return outcome as SubmitResult;
     } catch (err) {
       throw await classifyEngineErrorAsync(err, this.takePanic);
     }
@@ -1972,7 +1985,7 @@ interface MainThreadFallback {
   cancelTakeback(actor: PlayerId): Promise<TakebackReply>;
   pendingTakeback(): Promise<TakebackVote | null>;
   submitAction(action: GameAction, actor: PlayerId): Promise<SubmitResult>;
-  submitInteraction(submission: InteractionSubmission, actor: PlayerId): Promise<SubmitResult>;
+  submitInteraction(submission: InteractionSubmission, actor: PlayerId, atMs?: number): Promise<SubmitResult>;
   previewManaPayment(action: GameAction, actor: PlayerId): Promise<ObjectId[]>;
   previewInteraction(
     request: InteractionPreviewRequest,
@@ -2190,24 +2203,24 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
     submitAction: (action: GameAction, actor: PlayerId) =>
       enqueue(() => appliedSubmitResult(unwrapAppliedOutcome(wasm.submit_action(actor, action)))),
 
-    submitInteraction: (submission: InteractionSubmission, actor: PlayerId) =>
-      enqueue(() => {
-        const r = unwrapActionOutcome<{ events?: SubmitResult["events"]; log_entries?: SubmitResult["log_entries"] }>(
-          wasm.submit_interaction_js(actor, submission),
-        );
-        return { events: r.events ?? [], log_entries: r.log_entries ?? [] };
-      }),
+    submitInteraction: (submission: InteractionSubmission, actor: PlayerId, atMs?: number) =>
+      enqueue(() =>
+        // The engine returns the same `InteractionOutcome` wrapper as
+        // `submit_action`; `appliedSubmitResult` carries its `result` events
+        // and its `is_saying` marker to the shared `SubmitResult` shape.
+        appliedSubmitResult(unwrapAppliedOutcome(wasm.submit_interaction_js(actor, submission, atMs))),
+      ),
 
     previewManaPayment: (action: GameAction, actor: PlayerId) =>
       enqueue(() => {
-        return unwrapActionOutcome<ObjectId[]>(wasm.preview_mana_payment_js(actor, action));
+        return unwrapAppliedOutcome(wasm.preview_mana_payment_js(actor, action))
+          .result as ObjectId[];
       }),
 
     previewInteraction: (request: InteractionPreviewRequest, actor: PlayerId) =>
       enqueue(() => {
-        return unwrapActionOutcome<InteractionPreview>(
-          wasm.preview_interaction_js(actor, request),
-        );
+        return unwrapAppliedOutcome(wasm.preview_interaction_js(actor, request))
+          .result as InteractionPreview;
       }),
 
     // null from any of these three getters means WASM `GAME_STATE` is None

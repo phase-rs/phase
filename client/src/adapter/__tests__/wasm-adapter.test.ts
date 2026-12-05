@@ -11,6 +11,8 @@ import {
 } from "../wasm-adapter";
 import { EngineWorkerClient } from "../engine-worker-client";
 import type {
+  InteractionChoiceId,
+  InteractionId,
   InteractionPreview,
   InteractionPreviewRequest,
 } from "../generated/interaction";
@@ -19,6 +21,7 @@ import type {
   AiDecisionDiagnosticReceipt,
   EngineAdapter,
   GameEvent,
+  InteractionSubmission,
   LocalResumeExecution,
   LocalResumePreferences,
   SubmitResult,
@@ -42,6 +45,8 @@ const fallbackWasm = vi.hoisted(() => ({
   init: vi.fn().mockResolvedValue(undefined),
   initializeGame: vi.fn().mockReturnValue({ events: [], log_entries: [] }),
 }));
+const fallbackSubmitInteraction = vi.hoisted(() => vi.fn());
+const fallbackPreviewManaPayment = vi.hoisted(() => vi.fn());
 const initializeMultiplayerHostGameJs = vi.hoisted(() =>
   vi.fn().mockReturnValue({ events: [], log_entries: [] }),
 );
@@ -75,6 +80,8 @@ vi.mock("../main-thread-engine", () => ({
 vi.mock("@wasm/engine", () => ({
   default: fallbackWasm.init,
   initialize_game: fallbackWasm.initializeGame,
+  submit_interaction_js: fallbackSubmitInteraction,
+  preview_mana_payment_js: fallbackPreviewManaPayment,
   resume_restored_game_state: resumeRestoredGameState,
   resume_multiplayer_host_state: resumeMultiplayerHostState,
   preview_interaction_js: previewInteractionJs,
@@ -1572,14 +1579,14 @@ describe("WasmAdapter", () => {
     });
   });
 
-  describe("main-thread fallback combo loading", () => {
-    async function fallbackAdapter(): Promise<WasmAdapter> {
-      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
-      const fallback = new WasmAdapter();
-      await fallback.initialize();
-      return fallback;
-    }
+  async function fallbackAdapter(): Promise<WasmAdapter> {
+    mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    const fallback = new WasmAdapter();
+    await fallback.initialize();
+    return fallback;
+  }
 
+  describe("main-thread fallback combo loading", () => {
     it("initializeGame awaits the combo table before calling the engine", async () => {
       let tableLoaded!: (outcome: "loaded") => void;
       ensureComboTable.mockReturnValue(new Promise((resolve) => {
@@ -1622,6 +1629,65 @@ describe("WasmAdapter", () => {
       tableLoaded("loaded");
       await expect(started).resolves.toEqual({ events: [], log_entries: [] });
       expect(initializeMultiplayerHostGameJs).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe("main-thread fallback submissions", () => {
+    it("submitAction unwraps the engine outcome to its events", async () => {
+      const events: GameEvent[] = [{ type: "PriorityPassed", data: { player_id: 0 } } as unknown as GameEvent];
+      submitActionJs.mockReturnValueOnce({
+        status: "applied",
+        result: { events, log_entries: [{ line: "passed" }] },
+      });
+      const fallback = await fallbackAdapter();
+
+      await expect(fallback.submitAction({ type: "PassPriority" }, PLAYER_ID)).resolves.toEqual({
+        events,
+        log_entries: [{ line: "passed" }],
+      });
+      expect(submitActionJs).toHaveBeenCalledWith(PLAYER_ID, { type: "PassPriority" });
+    });
+
+    it("submitInteraction carries the engine's events and is_saying marker", async () => {
+      fallbackSubmitInteraction.mockReturnValue({
+        status: "applied",
+        result: { events: [{ type: "PhraseSaid", phrase: "Toy Boat" }], log_entries: [] },
+        is_saying: true,
+      });
+      const fallback = await fallbackAdapter();
+      const submission: InteractionSubmission = {
+        interactionId: "fallback-saying" as InteractionId,
+        response: { type: "choose", data: { choiceId: "say" as InteractionChoiceId } },
+      };
+
+      await expect(fallback.submitInteraction(submission, PLAYER_ID, 1234)).resolves.toEqual({
+        events: [{ type: "PhraseSaid", phrase: "Toy Boat" }],
+        log_entries: [],
+        is_saying: true,
+      });
+      expect(fallbackSubmitInteraction).toHaveBeenCalledWith(PLAYER_ID, submission, 1234);
+
+      // An ordinary event-bearing choice keeps its events and the engine's
+      // false marker, exactly as the worker route answers it.
+      const declined = [{ type: "ZoneChanged", data: { object_id: 9 } } as unknown as GameEvent];
+      fallbackSubmitInteraction.mockReturnValue({
+        status: "applied",
+        result: { events: declined, log_entries: [] },
+        is_saying: false,
+      });
+      await expect(fallback.submitInteraction(submission, PLAYER_ID, 1300)).resolves.toEqual({
+        events: declined,
+        log_entries: [],
+        is_saying: false,
+      });
+    });
+
+    it("previewManaPayment returns the engine's source list", async () => {
+      fallbackPreviewManaPayment.mockReturnValue({ status: "applied", result: [11, 22] });
+      const fallback = await fallbackAdapter();
+
+      await expect(fallback.previewManaPayment({ type: "PassPriority" }, PLAYER_ID)).resolves.toEqual([11, 22]);
+      expect(fallbackPreviewManaPayment).toHaveBeenCalledWith(PLAYER_ID, { type: "PassPriority" });
     });
   });
 

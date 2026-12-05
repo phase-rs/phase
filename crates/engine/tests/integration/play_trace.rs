@@ -4384,6 +4384,9 @@ mod recorded_niv_table {
                     pins,
                 },
             },
+            // A shortcut materialization carries no spoken cost, so the host
+            // ingress instant is never consulted; 0 is the conventional stamp.
+            0,
         )
         .expect("the declaration is dispatched");
         assert_eq!(

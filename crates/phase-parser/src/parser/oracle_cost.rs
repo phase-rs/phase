@@ -96,12 +96,13 @@ fn parse_binary_cost_alternatives_nom(
     channel: CostChannel,
 ) -> Option<AbilityCost> {
     let (left, right) = validate_binary_cost_legs(left, right)?;
+    // Each leg keeps its original casing: `split_cost_parts` lowercases the
+    // components it emits and `parse_single_cost_in` matches them
+    // case-insensitively, so a spoken leg's phrase is preserved verbatim
+    // (`Say "Red or Blue"` must not become `red or blue`).
     let costs = [left, right]
         .into_iter()
-        .map(|leg| {
-            let lower = leg.to_lowercase();
-            parse_cost_components(&lower, split_cost_parts(&lower).components, channel)
-        })
+        .map(|leg| parse_cost_components(leg, split_cost_parts(leg).components, channel))
         .collect::<Vec<_>>();
     costs
         .iter()
@@ -375,6 +376,7 @@ fn split_cost_parts(text: &str) -> CostParts<'_> {
     let mut alternative = None;
     let mut start = 0;
     let mut brace_depth = 0u32;
+    let mut in_double_quotes = false;
     let bytes = text.as_bytes();
     let mut i = 0;
 
@@ -389,7 +391,14 @@ fn split_cost_parts(text: &str) -> CostParts<'_> {
         match ch {
             '{' => brace_depth += 1,
             '}' => brace_depth = brace_depth.saturating_sub(1),
-            ',' if brace_depth == 0 => {
+            // Un-card (no CR entry): a spoken cost's double-quoted phrase is
+            // VERBATIM speech, so a comma or " and " inside it never separates
+            // cost components (I'm Rubber, You're Glue prints a sentence).
+            // Delimiter recognition tracks double quotes only, aligned with
+            // the shared phrase parser, so an apostrophe in a possessive ("owner's")
+            // does not swallow outer cost separators.
+            '"' => in_double_quotes = !in_double_quotes,
+            ',' if brace_depth == 0 && !in_double_quotes => {
                 // CR 107.1a: The rounding comma is part of the fractional
                 // life-cost clause; a later comma still separates costs.
                 let prefix = text[start..i].trim().to_lowercase();
@@ -408,7 +417,7 @@ fn split_cost_parts(text: &str) -> CostParts<'_> {
                 }
                 start = i + 1;
             }
-            ' ' if brace_depth == 0 && bytes[i..].starts_with(b" and ") => {
+            ' ' if brace_depth == 0 && !in_double_quotes && bytes[i..].starts_with(b" and ") => {
                 let part = text[start..i].trim();
                 if !part.is_empty() {
                     parts.push(part);
@@ -416,7 +425,7 @@ fn split_cost_parts(text: &str) -> CostParts<'_> {
                 start = i + " and ".len();
                 i += " and ".len() - 1;
             }
-            ' ' if brace_depth == 0 && alternative.is_none() => {
+            ' ' if brace_depth == 0 && !in_double_quotes && alternative.is_none() => {
                 if let Ok((right, _)) =
                     tag_no_case::<_, _, OracleError<'_>>(" or ").parse(&text[i..])
                 {
@@ -1030,8 +1039,12 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
     // activation cost (Infernal Spawn of Evil). Must precede the effect-parser
     // fallback, whose `EffectCost { PayCost(SayPhrase) }` wrapper is unpayable.
     if let Some((_, rest)) = nom_on_lower(text, &lower, |i| value((), tag("say ")).parse(i)) {
-        if let Ok((_, phrase)) = parse_say_phrase_payment(rest) {
-            return AbilityCost::SayPhrase { phrase };
+        if let Ok((_, (phrase, pace))) = parse_say_phrase_payment(rest) {
+            return AbilityCost::SayPhrase {
+                phrase,
+                pace,
+                repetitions: 1,
+            };
         }
     }
 
@@ -3044,6 +3057,52 @@ mod tests {
     use crate::types::counter::CounterMatch;
     use crate::types::mana::{ManaCost, ManaCostShard};
 
+    /// Toy Boat's printed cumulative upkeep cost is the spoken phrase alone:
+    /// `Say "Toy Boat" quickly.` It parses to one saying with its casing kept.
+    #[test]
+    fn printed_spoken_cost_keeps_phrase_casing() {
+        assert!(
+            matches!(
+                parse_oracle_cost("Say \"Toy Boat\" quickly"),
+                AbilityCost::SayPhrase { ref phrase, .. } if phrase == "Toy Boat"
+            ),
+            "Toy Boat's printed cost is one quick saying"
+        );
+    }
+
+    /// Synthetic, not printed: no card offers a spoken leg as an alternative.
+    /// The quoted phrase itself contains the ` or ` separator, so only quote
+    /// tracking selects the real separator outside the quotation; matching the
+    /// casing alone would split inside the phrase.
+    #[test]
+    fn alternative_splitter_skips_a_delimiter_inside_a_quotation() {
+        let AbilityCost::OneOf { costs } =
+            parse_oracle_cost("Say \"Red or Blue\" quickly or pay {2}")
+        else {
+            panic!("expected two alternative cost legs");
+        };
+        assert!(
+            matches!(&costs[0], AbilityCost::SayPhrase { phrase, .. } if phrase == "Red or Blue"),
+            "the spoken leg keeps its whole phrase and casing: {costs:?}"
+        );
+        assert!(
+            matches!(&costs[1], AbilityCost::Mana { .. }),
+            "the second leg is the mana alternative: {costs:?}"
+        );
+
+        // A delimiter that appears only inside a quotation is no separator:
+        // the top-level splitter tracks double quotes, so the alternative is
+        // found only at the outer ` or ` (and a quote-only text has none).
+        let parts = split_cost_parts("Say \"Red or Blue\" quickly");
+        assert_eq!(parts.alternative, None);
+        assert_eq!(parts.components, vec!["Say \"Red or Blue\" quickly"]);
+        let parts = split_cost_parts("Say \"Red or Blue\" quickly or pay {2}");
+        assert_eq!(
+            parts.alternative,
+            Some(("Say \"Red or Blue\" quickly", "pay {2}"))
+        );
+    }
+
     fn assert_sacrifice_type_list(cost: &AbilityCost, expected: &[TypeFilter]) {
         fn collect(filter: &TargetFilter, leaves: &mut Vec<TypeFilter>) {
             match filter {
@@ -3088,6 +3147,24 @@ mod tests {
             ),
             &[Artifact, Creature, Enchantment, Land, Planeswalker],
         );
+    }
+
+    /// Un-card (no CR entry): a spoken cost's double-quoted phrase is VERBATIM
+    /// speech, so an apostrophe in a possessive ("owner's hand") never masks an
+    /// outer cost separator.
+    #[test]
+    fn cost_separator_is_preserved_around_possessive_apostrophes() {
+        let text = "Return a land you control to its owner's hand and pay {2}";
+        assert_eq!(
+            split_cost_parts(text).components,
+            vec!["Return a land you control to its owner's hand", "pay {2}"]
+        );
+        let AbilityCost::Composite { costs } = parse_oracle_cost(text) else {
+            panic!("expected composite cost with return and mana legs: {text}");
+        };
+        assert_eq!(costs.len(), 2);
+        assert!(matches!(&costs[0], AbilityCost::ReturnToHand { .. }));
+        assert!(matches!(&costs[1], AbilityCost::Mana { .. }));
     }
 
     #[test]

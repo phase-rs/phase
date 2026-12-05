@@ -671,6 +671,9 @@ fn resolve_choice(
                 | GameAction::RespondToSpliceOffer { .. }
                 | GameAction::DecideOptionalEffectAndRemember { .. }
                 | GameAction::PayUnlessCost { .. }
+                // Un-card (no CR entry): a spoken-payment observation is noise
+                // for a Replicate election, exactly as its boolean sibling is.
+                | GameAction::SayPhrase { .. }
                 | GameAction::ChooseUnlessCostBranch { .. }
                 | GameAction::ChooseActivationCostBranch { .. }
                 | GameAction::PayCombatTax { .. }
