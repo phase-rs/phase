@@ -2616,6 +2616,7 @@ fn modification_rides_a_trick(modification: &ContinuousModification) -> bool {
             | ContinuousModification::AddSupertype { .. }
             | ContinuousModification::RemoveSupertype { .. }
             | ContinuousModification::AddCounterOnEnter { .. }
+            | ContinuousModification::AddCopiedCountersOnEnter
             | ContinuousModification::SetStartingLoyalty { .. }
             | ContinuousModification::RemoveManaCost => false,
         }
