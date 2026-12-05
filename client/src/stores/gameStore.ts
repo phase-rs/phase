@@ -15,6 +15,7 @@ import type {
   LocalGamePosition,
   LocalMutationCommand,
   LocalMutationResult,
+  LocalResumeExecution,
   LocalResumePreferences,
   ManaCost,
   MatchConfig,
@@ -392,9 +393,9 @@ interface GameStoreActions {
     matchConfig?: MatchConfig,
     firstPlayer?: number,
     initialSave?: "best-effort" | "strict",
-    setup?: object,
+    setup?: LocalGameSetup,
   ) => Promise<LocalInstallOutcome>;
-  resumeGame: (gameId: string, adapter: EngineAdapter, savedState: PersistedGameState, setup?: object) => Promise<LocalInstallOutcome>;
+  resumeGame: (gameId: string, adapter: EngineAdapter, savedState: PersistedGameState, setup?: LocalGameSetup) => Promise<LocalInstallOutcome>;
   /**
    * Resume a P2P host game. Distinct from `resumeGame` because the
    * adapter already loaded engine state internally via
@@ -473,6 +474,8 @@ interface GameStoreActions {
       extraState?: CommitExtraState;
       /** Prepared by commitLocalGameSnapshot for the accepted pair. */
       localInstall?: LocalGameBinding;
+      /** The exact saved resume being published by this commit. */
+      localResume?: LocalSavedResume;
       /** The in-flight local claim allowed to publish its own verified live pair. */
       localRecovery?: LocalInstallAttempt;
     },
@@ -498,15 +501,38 @@ export type GameStore = GameStoreState & GameStoreActions;
 
 export type LocalInstallOutcome = "installed" | "superseded";
 
+export interface LocalGameSetup {
+  savedResume?: LocalSavedResume;
+}
+
 interface LocalInstallAttempt {
   adapter: EngineAdapter;
-  setup: object;
+  setup: LocalGameSetup;
   importing?: boolean;
   recovering?: boolean;
   mayHaveInstalled?: boolean;
   retained?: LocalGameBinding;
   origin?: LocalImportOrigin;
 }
+
+interface LocalSavedResume {
+  claim: LocalInstallAttempt;
+  startupClaim: number;
+  admitted: boolean;
+  execution?: LocalResumeExecution;
+  publishedGameId?: string;
+  settleRetirement?: (execution: LocalResumeExecution) => void;
+}
+
+type LocalInstallationRetirement =
+  | { kind: "ordinary"; adapter: EngineAdapter }
+  | { kind: "published"; adapter: EngineAdapter; gameId: string }
+  | { kind: "superseded" }
+  | { kind: "unpublished"; backend?: {
+      ready: Promise<LocalResumeExecution>;
+      isCurrent: () => boolean;
+      finish: () => void;
+    } };
 
 type LocalImportOwner = Pick<GameStoreState, "gameId" | "gameSessionGeneration" | "rewindCount">;
 type LocalImportOrigin = LocalImportOwner & { installation: string };
@@ -1455,11 +1481,17 @@ export async function recoverLocalGame(
   }
 }
 
-export function claimLocalInstallation(adapter: EngineAdapter, setup?: object): () => boolean {
+function beginLocalInstallation(adapter: EngineAdapter, setup?: LocalGameSetup): LocalInstallAttempt {
   const previousSetup = currentLocalInstall?.adapter === adapter ? currentLocalInstall.setup : undefined;
   const attempt = { adapter, setup: setup ?? previousSetup ?? {} };
   retireLocalGameBinding();
+  if (setup) setup.savedResume = undefined;
   currentLocalInstall = attempt;
+  return attempt;
+}
+
+export function claimLocalInstallation(adapter: EngineAdapter, setup?: LocalGameSetup): () => boolean {
+  const attempt = beginLocalInstallation(adapter, setup);
   return () => currentLocalInstall === attempt;
 }
 
@@ -1590,13 +1622,32 @@ export function claimLocalImport(adapter: EngineAdapter) {
 }
 
 /** Invalidate only this setup, including a command waiting before publication. */
-export function retireLocalInstallation(setup: object): EngineAdapter | undefined {
-  if (currentLocalInstall?.setup !== setup) return undefined;
+export function retireLocalInstallation(setup: LocalGameSetup): LocalInstallationRetirement | undefined {
+  const resume = setup.savedResume;
+  if (resume && resume.publishedGameId === undefined) {
+    if (currentLocalInstall !== resume.claim) return { kind: "unpublished" };
+    currentLocalInstall = null;
+    if (resume.execution ? resume.execution.kind !== "installed" : !resume.admitted) {
+      return { kind: "unpublished" };
+    }
+    const ready = resume.execution
+      ? Promise.resolve(resume.execution)
+      : new Promise<LocalResumeExecution>((resolve) => { resume.settleRetirement = resolve; });
+    const isCurrent = () => setup.savedResume === resume && currentLocalInstall === null
+      && currentEngineClaim() === resume.startupClaim;
+    return { kind: "unpublished", backend: {
+      ready, isCurrent,
+      finish: () => { if (isCurrent()) setup.savedResume = undefined; },
+    } };
+  }
+  if (currentLocalInstall?.setup !== setup) return resume ? { kind: "superseded" } : undefined;
   const { adapter } = currentLocalInstall;
   currentLocalInstall = null;
   retireLocalGameBinding();
   if (expiredLocalRecovery?.adapter === adapter) expiredLocalRecovery = undefined;
-  return adapter;
+  return resume?.publishedGameId === undefined
+    ? { kind: "ordinary", adapter }
+    : { kind: "published", adapter, gameId: resume.publishedGameId };
 }
 
 export function hasLocalInstallation(): boolean {
@@ -1778,6 +1829,8 @@ export const useGameStore = create<GameStore>()(
       const previous = get();
       const installation = opts?.localInstall;
       if (installation && installation.claim !== currentLocalInstall) return false;
+      const resume = opts?.localResume;
+      if (resume && (currentLocalInstall !== resume.claim || resume.claim.setup.savedResume !== resume)) return false;
       const position = snapshot.localPosition;
       const expired = expiredLocalRecovery;
       if (expired && expired.adapter === (installation?.adapter ?? previous.adapter)
@@ -1854,6 +1907,9 @@ export const useGameStore = create<GameStore>()(
         installation.claim.importing = false;
         installation.claim.origin = undefined;
         localBinding = installation;
+      }
+      if (accepted && resume && opts?.extraState?.gameId != null) {
+        resume.publishedGameId = opts.extraState.gameId;
       }
       set((prev) => {
         // Seq-stamp incoming log entries against the CURRENT counter.
@@ -2003,9 +2059,14 @@ export const useGameStore = create<GameStore>()(
     },
 
     resumeGame: async (gameId, adapter, savedState, setup) => {
-      const admit = claimLocalInstallation(adapter, setup);
+      const attempt = beginLocalInstallation(adapter, setup);
+      const admit = () => currentLocalInstall === attempt;
       resetStackThroughput();
-      claimEngine();
+      const startupClaim = claimEngine();
+      const resume: LocalSavedResume | undefined = setup && adapter.resumeLocalGame
+        ? { claim: attempt, startupClaim, admitted: false }
+        : undefined;
+      if (setup && resume) setup.savedResume = resume;
       try {
         await adapter.initialize();
         if (!admit()) return "superseded";
@@ -2032,7 +2093,15 @@ export const useGameStore = create<GameStore>()(
           await saveAuthoritativeGame(gameId, adapter, snapshot.state);
           return admit() ? "installed" : "superseded";
         }
-        const outcome = await adapter.resumeLocalGame(savedState, savedCheckpoints, admit, undefined, readLocalResumePreferences);
+        const outcome = resume
+          ? await adapter.resumeLocalGame(savedState, savedCheckpoints, admit, undefined, readLocalResumePreferences, {
+              admitted: () => { resume.admitted = true; },
+              settled: (execution) => {
+                if (admit()) resume.execution = execution;
+                else resume.settleRetirement?.(execution);
+              },
+            })
+          : await adapter.resumeLocalGame(savedState, savedCheckpoints, admit, undefined, readLocalResumePreferences);
         if (!admit() || outcome.kind !== "installed") return "superseded";
 
         const { snapshot, eligible, persistence, presentation } = outcome.result;
@@ -2047,6 +2116,7 @@ export const useGameStore = create<GameStore>()(
           ? { kind: "captured" as const, state: persistence.captured, context: position }
           : undefined;
         const { accepted, binding } = commitLocalGameSnapshot(adapter, snapshot, {
+          ...(resume && { localResume: resume }),
           extraState: {
             gameId, adapter, gameSessionGeneration: generation,
             events: [], eventHistory: [], logHistory: [], nextLogSeq: 0,

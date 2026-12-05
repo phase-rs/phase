@@ -673,8 +673,12 @@ export class EngineWorkerClient {
   async resumeLocalGame(
     stateJson: string | null, checkpoints: string[], viewerId: number, recovery?: LocalRecoveryIntent,
     preferences?: LocalResumePreferences,
+    posted?: () => void,
   ): Promise<LocalResumeWireReply> {
-    return this.request<LocalResumeWireReply>({ type: "resumeLocalGame", stateJson, checkpoints, viewerId, recovery, preferences });
+    return this.request<LocalResumeWireReply>(
+      { type: "resumeLocalGame", stateJson, checkpoints, viewerId, recovery, preferences },
+      undefined, "notify", undefined, posted,
+    );
   }
 
   mutateLocal(
@@ -704,7 +708,12 @@ export class EngineWorkerClient {
     return this.request<RestoredWorkerResult>({ type: "resumeMultiplayerHostState", stateJson, viewerId });
   }
 
-  async resetGame(): Promise<void> {
+  resetGame(): Promise<void>;
+  resetGame(expectedInstallation: string): Promise<boolean>;
+  async resetGame(expectedInstallation?: string): Promise<void | boolean> {
+    if (expectedInstallation !== undefined) {
+      return this.request<boolean>({ type: "resetGame", expectedInstallation });
+    }
     await this.request<null>({ type: "resetGame" });
   }
 

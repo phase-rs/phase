@@ -18,6 +18,7 @@ const wasm = vi.hoisted(() => ({
   localPosition: vi.fn(),
   eligibleCheckpoints: vi.fn(),
   captureCheckpoint: vi.fn(),
+  clearGameState: vi.fn(),
 }));
 
 vi.mock("@wasm/engine", () => {
@@ -47,7 +48,6 @@ vi.mock("@wasm/engine", () => {
     "apply_seat_mutation",
     "project_seat_view",
     "export_game_state_json",
-    "clear_game_state",
     "set_multiplayer_mode",
     "deck_signals_for_deck",
     "has_replay_recording",
@@ -81,6 +81,7 @@ vi.mock("@wasm/engine", () => {
     local_game_position: wasm.localPosition,
     eligible_local_checkpoints: wasm.eligibleCheckpoints,
     capture_local_checkpoint: wasm.captureCheckpoint,
+    clear_game_state: wasm.clearGameState,
   };
 });
 
@@ -148,6 +149,31 @@ beforeEach(() => {
 
 describe("engine worker local checkpoints", () => {
   const context = { installation: "epoch", position: "position", scope: "scope", gameNumber: 2, turnNumber: 4, resumable: true };
+
+  it("clears only a matching local installation and keeps the original reset RPC", async () => {
+    const scope = installWorkerScope();
+    await loadWorker(scope);
+    const expectedInstallation = context.installation;
+    wasm.localPosition.mockReturnValueOnce({ ...context, installation: "successor" })
+      .mockImplementationOnce(() => { throw new Error("NOT_INITIALIZED: no game state"); })
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce(context);
+
+    for (const id of [30, 31, 32]) {
+      await dispatch(scope, { type: "resetGame", id, expectedInstallation });
+      expect(scope.postMessage).toHaveBeenLastCalledWith({ type: "result", id, data: false });
+      expect(wasm.clearGameState).not.toHaveBeenCalled();
+    }
+    await dispatch(scope, { type: "resetGame", id: 33, expectedInstallation });
+    expect(scope.postMessage).toHaveBeenLastCalledWith({ type: "result", id: 33, data: true });
+    expect(wasm.clearGameState).toHaveBeenCalledOnce();
+    expect(wasm.localPosition).toHaveBeenCalledTimes(4);
+
+    await dispatch(scope, { type: "resetGame", id: 34 });
+    expect(scope.postMessage).toHaveBeenLastCalledWith({ type: "result", id: 34, data: null });
+    expect(wasm.clearGameState).toHaveBeenCalledTimes(2);
+    expect(wasm.localPosition).toHaveBeenCalledTimes(4);
+  });
 
   it("returns the installed snapshot and exact trusted capture in the same request", async () => {
     const scope = installWorkerScope();

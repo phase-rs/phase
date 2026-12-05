@@ -108,7 +108,9 @@ import {
   nextGameSessionGeneration,
   saveActiveGame,
   useGameStore,
+  type LocalGameSetup,
 } from "../stores/gameStore";
+import { currentEngineClaim } from "../stores/engineRecoveryGate";
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { useMultiplayerStore } from "../stores/multiplayerStore";
 import { useMultiplayerDraftStore } from "../stores/multiplayerDraftStore";
@@ -771,6 +773,7 @@ const GameDispatchContext = createContext<(action: GameAction) => Promise<void>>
 // gameState to null and GameBoard flashes "Waiting for game..." before the
 // next initGame/resumeGame repopulates the store.
 let pendingStoreReset: ReturnType<typeof setTimeout> | null = null;
+let latestProviderSetup = 0;
 
 /**
  * Fire a browser notification that an opponent joined the host's game.
@@ -966,6 +969,7 @@ export function GameProvider({
   }, [mode, gameId, playerCount]);
 
   useEffect(() => {
+    const providerSetup = ++latestProviderSetup;
     // A prior cleanup may have deferred a store reset. Cancel it — this mount
     // is about to populate the store via initGame/resumeGame, and a fire from
     // the previous cleanup would null out the state we just wrote.
@@ -1872,7 +1876,7 @@ export function GameProvider({
     // Uses the shared singleton adapter so the WASM worker (and its V8 TurboFan-
     // optimized code, card database, and AI worker pool) persist across game sessions.
     // On cleanup, we clear the WASM game state but keep the worker alive.
-    const localSetup = {};
+    const localSetup: LocalGameSetup = {};
     const setupLocal = async (preparedDeckList?: DeckListPayload) => {
       if (cancelled) return;
       const adapter = getSharedAdapter();
@@ -2197,22 +2201,45 @@ export function GameProvider({
     const resetLocalStore = () => {
       // Clear store state but keep the shared WASM worker alive — its V8
       // TurboFan-compiled code, card database, and AI pool persist for reuse.
-      const localAdapter = retireLocalInstallation(localSetup);
-      if (!localAdapter && hasLocalInstallation()) return;
-      const adapter = localAdapter ?? useGameStore.getState().adapter;
+      const retirement = retireLocalInstallation(localSetup);
+      if (retirement?.kind === "superseded") return;
+      if (retirement?.kind === "unpublished") {
+        const backend = retirement.backend;
+        if (!backend) return;
+        const stillRetiring = () => providerSetup === latestProviderSetup && backend.isCurrent();
+        void backend.ready.then(async (execution) => {
+          if (execution.kind !== "installed" || !stillRetiring()) return;
+          if (await execution.clearIfCurrent() && stillRetiring()) backend.finish();
+        }).catch((error: unknown) => {
+          if (stillRetiring()) console.warn("Could not clear the unpublished saved game", error);
+        });
+        return;
+      }
+      if (!retirement && hasLocalInstallation()) return;
+      const owner = useGameStore.getState();
+      const adapter = retirement?.adapter ?? owner.adapter;
+      if (retirement?.kind === "published" && (providerSetup !== latestProviderSetup
+        || owner.adapter !== adapter || owner.gameId !== retirement.gameId)) return;
       if (adapter instanceof WasmAdapter) {
         // Not awaited (cleanup can't be async), but safe: resetGame is posted
         // to the same worker's FIFO message queue, so it executes before any
         // subsequent initializeGame call from the next game session.
         // Claims the engine too, so a recovery still reading its save cannot
         // restore the old game into the worker just cleared.
-        if (localAdapter) releaseEngineOnLeave(adapter);
+        if (retirement) releaseEngineOnLeave(adapter);
         else void adapter.resetGameState();
+        const cleanupClaim = currentEngineClaim();
         // Defer the store clear so a StrictMode remount or dep-change re-run
         // can cancel it before it fires. On real unmount (user navigates
         // away), the timeout fires on the next macrotask and clears the store.
         scheduleStoreReset(() => {
           if (hasLocalInstallation()) return;
+          if (retirement?.kind === "published") {
+            const current = useGameStore.getState();
+            if (providerSetup !== latestProviderSetup || currentEngineClaim() !== cleanupClaim
+              || current.adapter !== adapter || current.gameId !== retirement.gameId
+              || current.gameSessionGeneration !== owner.gameSessionGeneration) return;
+          }
           useGameStore.setState({
             gameId: null,
             gameState: null,

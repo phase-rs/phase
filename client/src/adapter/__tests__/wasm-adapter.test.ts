@@ -19,6 +19,7 @@ import type {
   AiDecisionDiagnosticReceipt,
   EngineAdapter,
   GameEvent,
+  LocalResumeExecution,
   LocalResumePreferences,
   SubmitResult,
 } from "../types";
@@ -1179,6 +1180,84 @@ describe("WasmAdapter", () => {
           eligible: [0], persistence: { kind: "captured", captured: saved },
         } });
       }
+    });
+
+    it("witnesses admission only when the queued fallback restore runs", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      let owns = true;
+      const admit = vi.fn(() => owns).mockImplementationOnce(() => {
+        queueMicrotask(() => { owns = false; });
+        return true;
+      });
+      const readPreferences = vi.fn((): LocalResumePreferences => ({ priorityPassingMode: "Standard", phaseStops: [] }));
+      const observer = { admitted: vi.fn(), settled: vi.fn() };
+
+      await expect(adapter.resumeLocalGame(state, [], admit, undefined, readPreferences, observer))
+        .resolves.toEqual({ kind: "superseded" });
+      expect(admit).toHaveBeenCalledTimes(3);
+      expect(readPreferences).not.toHaveBeenCalled();
+      expect(observer.admitted).not.toHaveBeenCalled();
+      expect(observer.settled).toHaveBeenCalledExactlyOnceWith({ kind: "unposted" });
+      expect(restoreGameStateJs).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])("witnesses a fallback busy restore even if publication closed: %s", async (cancelled) => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      let owns = true;
+      const trace: string[] = [];
+      const refusal = "restore_game_state refused: undo is disabled in multiplayer sessions";
+      const observer = { admitted: vi.fn(() => { trace.push("admitted"); }), settled: vi.fn() };
+      restoreGameStateJs.mockImplementationOnce(() => {
+        trace.push("restore");
+        owns = !cancelled;
+        throw refusal;
+      });
+
+      const result = adapter.resumeLocalGame(state, [], () => owns, undefined, () => {
+        trace.push("preferences");
+        return { priorityPassingMode: "Standard", phaseStops: [] };
+      }, observer);
+      if (cancelled) await expect(result).resolves.toEqual({ kind: "superseded" });
+      else await expect(result).rejects.toMatchObject({ code: AdapterErrorCode.ENGINE_OCCUPIED, message: refusal });
+      expect(trace).toEqual(["preferences", "admitted", "restore"]);
+      expect(observer.settled).toHaveBeenCalledExactlyOnceWith({ kind: "occupied" });
+      expect(clearGameStateJs).not.toHaveBeenCalled();
+    });
+
+    it("checks the proven fallback installation in the reset queue before clearing", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      const observer = { admitted: vi.fn(), settled: vi.fn<(execution: LocalResumeExecution) => void>() };
+      getGameStateJs.mockReturnValueOnce(state);
+      localGamePositionJs.mockReturnValueOnce({ ...localPosition, resumable: false });
+      getLegalActionsForViewerJs.mockReturnValueOnce(buildLegalActionsResult());
+      resumeRestoredGameState.mockReturnValueOnce(presentation);
+      eligibleLocalCheckpointsJs.mockReturnValueOnce([]);
+
+      await expect(adapter.resumeLocalGame(state, [], () => true, undefined, undefined, observer))
+        .resolves.toMatchObject({ kind: "installed" });
+      expect(observer.admitted).toHaveBeenCalledOnce();
+      const execution = observer.settled.mock.calls[0]?.[0];
+      if (execution?.kind !== "installed") throw new Error("No installed fallback proof");
+
+      let live = localPosition;
+      localGamePositionJs.mockImplementationOnce(() => live)
+        .mockImplementationOnce(() => { throw new Error("NOT_INITIALIZED: no game state"); })
+        .mockReturnValueOnce(null)
+        .mockReturnValueOnce(localPosition);
+      const staleReset = execution.clearIfCurrent();
+      expect(localGamePositionJs).toHaveBeenCalledOnce();
+      live = { ...localPosition, installation: "successor" };
+      await expect(staleReset).resolves.toBe(false);
+      await expect(execution.clearIfCurrent()).resolves.toBe(false);
+      await expect(execution.clearIfCurrent()).resolves.toBe(false);
+      expect(clearGameStateJs).not.toHaveBeenCalled();
+      await expect(execution.clearIfCurrent()).resolves.toBe(true);
+      expect(clearGameStateJs).toHaveBeenCalledExactlyOnceWith();
+      await expect(adapter.resetGameState()).resolves.toBeUndefined();
+      expect(clearGameStateJs).toHaveBeenCalledTimes(2);
     });
 
     it.each(["clears stale", "keeps matching"] as const)("%s non-default preferences during fallback recovery", async (scenario) => {

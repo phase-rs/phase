@@ -80,6 +80,7 @@ import * as engineWasm from "@wasm/engine";
 
 import {
   appliedSubmitResult,
+  clearLocalInstallationInline,
   isActionOutcome,
   type ActionRejection,
   type AiActionProposal,
@@ -223,7 +224,7 @@ type EngineRequest =
   | { type: "getCardRulings"; id: number; cardName: string }
   | { type: "canonicalCardNames"; id: number; names: string[] }
   | { type: "query"; id: number; name: EngineQueryName; args: unknown[] }
-  | { type: "resetGame"; id: number }
+  | { type: "resetGame"; id: number; expectedInstallation?: string }
   | { type: "setMultiplayerMode"; id: number; enabled: boolean }
   | { type: "ping"; id: number }
   | { type: "takeLastPanic"; id: number }
@@ -940,6 +941,14 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "resetGame": {
+        if (msg.expectedInstallation !== undefined) {
+          result(msg.id, clearLocalInstallationInline(
+            msg.expectedInstallation,
+            () => local_game_position() as LocalGamePosition | null,
+            clear_game_state,
+          ));
+          break;
+        }
         clear_game_state();
         result(msg.id, null);
         break;

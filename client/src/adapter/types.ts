@@ -5627,6 +5627,33 @@ export type LocalResumeInstall =
   | { kind: "superseded" }
   | { kind: "failed" };
 
+/** The physical result for one resume, independent of permission to publish it. */
+export type LocalResumeExecution =
+  | { kind: "unposted" | "occupied" | "unknown" }
+  | { kind: "installed"; clearIfCurrent: () => Promise<boolean> };
+
+export interface LocalResumeObserver {
+  admitted(): void;
+  settled(execution: LocalResumeExecution): void;
+}
+
+/** Check and clear the local installation within the caller's serialized backend turn. */
+export function clearLocalInstallationInline(
+  expectedInstallation: string,
+  position: () => LocalGamePosition | null,
+  clear: () => void,
+): boolean {
+  if (!expectedInstallation) return false;
+  try {
+    if (position()?.installation !== expectedInstallation) return false;
+  } catch (error) {
+    if (isStateLostMessage(mutationMessage(error))) return false;
+    throw error;
+  }
+  clear();
+  return true;
+}
+
 function installLocalResumePreferences(
   snapshot: LocalSnapshotPair,
   viewerId: PlayerId,
@@ -6666,6 +6693,7 @@ export interface EngineAdapter {
     admit: LocalInstallAdmission,
     recovery?: LocalRecoveryIntent,
     readPreferences?: () => LocalResumePreferences,
+    observer?: LocalResumeObserver,
   ): Promise<LocalResumeInstall>;
   mutateLocal?(
     request: LocalMutationRequest,

@@ -31,7 +31,9 @@ import type {
   LocalMutationRequest,
   LocalMutationResult,
   LocalMutationWire,
+  LocalResumeExecution,
   LocalResumeInstall,
+  LocalResumeObserver,
   LocalRecoveryIntent,
   LocalResumePreferences,
   LocalResumeWireReply,
@@ -78,7 +80,7 @@ import type { DeckSignals } from "../types/deckSignals";
 import { isDeckSignals } from "../types/deckSignals";
 import { boundedSleeveInput } from "./sleeve-input";
 import { EngineWorkerClient } from "./engine-worker-client";
-import { LocalInstallationSuperseded, resumeLocalGameInline, runLocalMutationInline } from "./types";
+import { clearLocalInstallationInline, LocalInstallationSuperseded, resumeLocalGameInline, runLocalMutationInline } from "./types";
 import {
   ENGINE_QUERIES,
   runEngineQuery,
@@ -1184,21 +1186,54 @@ export class WasmAdapter
     admit: LocalInstallAdmission,
     recovery?: LocalRecoveryIntent,
     readPreferences?: () => LocalResumePreferences,
+    observer?: LocalResumeObserver,
   ): Promise<LocalResumeInstall> {
     this.assertInitialized("resumeLocalGame");
+    let execution: LocalResumeExecution = { kind: "unposted" };
+    let admitted = false;
+    const onAdmitted = observer && (() => {
+      admitted = true;
+      execution = { kind: "unknown" };
+      observer.admitted();
+    });
     try {
       await this.requireCardDb();
       const json = saved === null ? null : JSON.stringify(saved);
       const stored = checkpoints.map((checkpoint) => JSON.stringify(checkpoint));
       if (!admit()) return { kind: "superseded" };
+      const engine = this.engine;
+      const fallback = engine ? undefined : this.fallback!;
       let resumed: LocalResumeWireReply;
-      if (this.engine) {
+      if (engine) {
         const preferences = readPreferences?.();
-        if (preferences) resumed = await this.engine.resumeLocalGame(json, stored, PLAYER_ID, recovery, preferences);
-        else if (recovery) resumed = await this.engine.resumeLocalGame(json, stored, PLAYER_ID, recovery);
-        else resumed = await this.engine.resumeLocalGame(json, stored, PLAYER_ID);
+        if (onAdmitted) {
+          if (!admit()) return { kind: "superseded" };
+          resumed = await engine.resumeLocalGame(json, stored, PLAYER_ID, recovery, preferences, onAdmitted);
+        } else if (preferences) resumed = await engine.resumeLocalGame(json, stored, PLAYER_ID, recovery, preferences);
+        else if (recovery) resumed = await engine.resumeLocalGame(json, stored, PLAYER_ID, recovery);
+        else resumed = await engine.resumeLocalGame(json, stored, PLAYER_ID);
+      } else if (onAdmitted) {
+        resumed = await fallback!.resumeLocalGame(json, stored, PLAYER_ID, admit, recovery, readPreferences, onAdmitted);
       } else {
-        resumed = await this.fallback!.resumeLocalGame(json, stored, PLAYER_ID, admit, recovery, readPreferences);
+        resumed = await fallback!.resumeLocalGame(json, stored, PLAYER_ID, admit, recovery, readPreferences);
+      }
+      if (admitted && !("kind" in resumed)) {
+        const pair = resumed.snapshot;
+        const position = pair?.localPosition;
+        const installation = position?.installation;
+        if (typeof installation === "string" && installation && typeof position?.position === "string"
+          && position.position && pair.state && pair.legalResult) {
+          execution = {
+            kind: "installed",
+            clearIfCurrent: async () => {
+              if (engine && this.engine === engine) return engine.resetGame(installation);
+              if (fallback && !this.engine && this.fallback === fallback) {
+                return await fallback.resetGameState(installation) === true;
+              }
+              return false;
+            },
+          };
+        }
       }
       if (!admit()) return { kind: "superseded" };
       if ("kind" in resumed) {
@@ -1223,8 +1258,16 @@ export class WasmAdapter
       }
       return { kind: "installed", result: { ...result, snapshot, persistence } };
     } catch (error) {
+      const normalized = normalizeRestoreError(error);
+      if (admitted && normalized instanceof AdapterError && normalized.code === AdapterErrorCode.ENGINE_OCCUPIED) {
+        execution = { kind: "occupied" };
+      }
       if (!admit()) return { kind: "superseded" };
-      throw normalizeRestoreError(await classifyEngineErrorAsync(error, this.takePanic));
+      const classified = await classifyEngineErrorAsync(normalized, this.takePanic);
+      if (!admit()) return { kind: "superseded" };
+      throw classified;
+    } finally {
+      observer?.settled(execution);
     }
   }
 
@@ -1979,7 +2022,7 @@ interface MainThreadFallback {
   captureLocalCheckpoint(expectedPosition?: string): Promise<LocalCaptureWire>;
   resumeLocalGame(
     stateJson: string | null, checkpoints: string[], viewerId: number, admit: LocalInstallAdmission,
-    recovery?: LocalRecoveryIntent, readPreferences?: () => LocalResumePreferences,
+    recovery?: LocalRecoveryIntent, readPreferences?: () => LocalResumePreferences, onAdmitted?: () => void,
   ): Promise<LocalResumeWireReply>;
   resumeMultiplayerHostState(
     stateJson: string,
@@ -1987,7 +2030,7 @@ interface MainThreadFallback {
     owner?: HostSessionOwner,
   ): Promise<RestoredFallbackResult>;
   setMultiplayerMode(enabled: boolean): Promise<void>;
-  resetGameState(): Promise<void>;
+  resetGameState(expectedInstallation?: string): Promise<void | boolean>;
   releaseHostSession(owner: HostSessionOwner): Promise<void>;
   applySeatMutation(stateJson: string, mutationJson: string): Promise<unknown>;
   projectSeatView(stateJson: string): Promise<unknown>;
@@ -2304,12 +2347,16 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
     captureLocalCheckpoint: (expectedPosition?: string) =>
       enqueue(() => wasm.capture_local_checkpoint(expectedPosition) as LocalCaptureWire),
 
-    resumeLocalGame: (stateJson, checkpoints, viewerId, admit, recovery, readPreferences) =>
+    resumeLocalGame: (stateJson, checkpoints, viewerId, admit, recovery, readPreferences, onAdmitted) =>
       enqueue(() => {
         if (!admit()) return { kind: "superseded" };
         const preferences = readPreferences?.();
+        if (onAdmitted && !admit()) return { kind: "superseded" };
         return resumeLocalGameInline(
-          () => wasm.restore_game_state(stateJson!),
+          () => {
+            onAdmitted?.();
+            wasm.restore_game_state(stateJson!);
+          },
           () => wasm.resume_restored_game_state() as RestoredStackAutomationPresentation,
           (position) => readLocalSnapshot(viewerId, position),
           () => wasm.eligible_local_checkpoints(checkpoints) as number[],
@@ -2368,10 +2415,17 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
         wasm.set_multiplayer_mode(enabled);
       }),
 
-    resetGameState: () => enqueue(() => {
+    resetGameState: (expectedInstallation) => enqueue(() => {
       // A host release owns the only path that may clear a live multiplayer
       // game. An unowned local reset must not erase a host that reused the
       // shared main-thread runtime.
+      if (expectedInstallation !== undefined) {
+        return runtime.hostOwner === null && clearLocalInstallationInline(
+          expectedInstallation,
+          () => wasm.local_game_position() as LocalGamePosition | null,
+          wasm.clear_game_state,
+        );
+      }
       if (runtime.hostOwner !== null) return;
       wasm.clear_game_state();
     }),
