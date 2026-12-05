@@ -41593,26 +41593,90 @@ mod x_in_mana_cost_filter {
         );
     }
 
+    fn is_rejected_selection(effect: &Effect, selection: &str) -> bool {
+        matches!(
+            effect,
+            Effect::Unimplemented { name, description: Some(description) }
+                if name == "dig_from_among_filter"
+                    && description.trim_end_matches('.').eq_ignore_ascii_case(selection)
+        )
+    }
+
     #[test]
-    fn dig_declines_unreadable_second_legs() {
-        // Synthetic second leg based on Paradox Surveyor.
-        let selection = "reveal a land card or a card with a striped border from among them and put it into your hand.";
-        let look = "Look at the top five cards of your library.";
-        for text in [
-            format!("{look} You may {selection}"),
-            "Mill five cards. You may put a land card or a card with a striped border from among the cards milled this way into your hand.".to_owned(),
-        ] {
-            let card = parse(&text, "Unreadable Selection", &[], &["Sorcery"], &[]);
-            assert!(parsed_has_unimplemented(&card), "{text}: {card:#?}");
-            let effects = collect_all_effects(&card);
-            assert!(effects.iter().any(|effect| matches!(effect,
-                Effect::Unimplemented { name, .. } if name == "dig_from_among_filter"
-            )), "{text}: {card:#?}");
-            let land = TargetFilter::Typed(TypedFilter::new(TypeFilter::Land));
-            assert!(!effects.iter().any(|effect| matches!(effect,
-                Effect::Dig { filter, .. } if *filter == land
-            )), "{text}: {card:#?}");
-        }
+    fn overgrown_pest_declines_unreadable_look_selection() {
+        // Overgrown Pest's printed enters ability.
+        let selection =
+            "You may reveal a land or double-faced card from among them and put that card into your hand";
+        let text = format!(
+            "When this creature enters, look at the top five cards of your library. {selection}. Put the rest on the bottom of your library in a random order."
+        );
+        let card = parse(&text, "Unreadable Selection", &[], &["Creature"], &[]);
+        let effects = collect_all_effects(&card);
+        assert!(
+            !effects.iter().any(|effect| matches!(
+                effect,
+                Effect::Dig { .. }
+                    if !matches!(effect, Effect::Dig {
+                        keep_count: Some(0),
+                        keep_count_expr: None,
+                        filter: TargetFilter::Any,
+                        destination: None,
+                        reveal: false,
+                        second_keep: None,
+                        ..
+                    })
+            ) || matches!(
+                effect,
+                Effect::ChangeZone {
+                    destination: Zone::Hand,
+                    ..
+                } | Effect::ChangeZoneAll {
+                    destination: Zone::Hand,
+                    ..
+                } | Effect::Bounce { .. }
+                    | Effect::ChooseFromZone { .. }
+            )),
+            "unreadable selection must not produce a Dig selection: {card:#?}"
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|effect| is_rejected_selection(effect, selection)),
+            "expected a marker for the rejected selection: {card:#?}"
+        );
+    }
+
+    #[test]
+    fn tazri_declines_unreadable_mill_selection() {
+        // Tazri, Stalwart Survivor's printed activated ability.
+        let selection =
+            "Put all creature cards with activated abilities that aren't mana abilities from among the milled cards into your hand";
+        let text = format!("{{W}}{{U}}{{B}}{{R}}{{G}}, {{T}}: Mill five cards. {selection}.");
+        let card = parse(&text, "Unreadable Selection", &[], &["Creature"], &[]);
+        let effects = collect_all_effects(&card);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Mill { .. })),
+            "{card:#?}"
+        );
+        assert!(
+            !effects.iter().any(|effect| matches!(
+                effect,
+                Effect::ChangeZone { .. }
+                    | Effect::ChangeZoneAll { .. }
+                    | Effect::Bounce { .. }
+                    | Effect::ChooseFromZone { .. }
+                    | Effect::Dig { .. }
+            )),
+            "unreadable selection must not move any milled cards: {card:#?}"
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|effect| is_rejected_selection(effect, selection)),
+            "expected a marker for the rejected selection: {card:#?}"
+        );
     }
 
     // CR 608.2c: The "instead" selection replaces the base selection when the condition holds.
@@ -41684,45 +41748,78 @@ mod x_in_mana_cost_filter {
                 ),
                 "{text}: {card:#?}"
             );
-
-            let text = format!(
-                "Look at the top five cards of your library. You may put a creature card from among them into your hand.{separator}If you control a creature, you may instead reveal a land card or a card with a striped border from among them and put it into your hand."
-            );
-            let card = parse(&text, "Unreadable Selection", &[], &["Sorcery"], &[]);
-            let (alternative, fallback) = dig_instead_branches(
-                &card,
-                separator,
-                AbilityCondition::QuantityCheck {
-                    lhs: QuantityExpr::Ref {
-                        qty: QuantityRef::ObjectCount {
-                            filter: TargetFilter::Typed(
-                                TypedFilter::new(TypeFilter::Creature)
-                                    .controller(ControllerRef::You)
-                                    .properties(vec![FilterProp::InZone {
-                                        zone: Zone::Battlefield,
-                                    }]),
-                            ),
-                        },
-                    },
-                    comparator: Comparator::GE,
-                    rhs: QuantityExpr::Fixed { value: 1 },
-                },
-            );
-            assert!(
-                matches!(
-                    alternative.effect.as_ref(),
-                    Effect::Unimplemented { name, .. } if name == "dig_from_among_filter"
-                ),
-                "{text}: {card:#?}"
-            );
-            assert!(
-                matches!(
-                    fallback.effect.as_ref(),
-                    Effect::Dig { keep_count: Some(1), up_to: true, filter, .. } if filter == &creature
-                ),
-                "{text}: {card:#?}"
-            );
         }
+    }
+
+    fn assert_unreadable_instead_selection(separator: &str) {
+        // Follow the Lumarets is the nearest printed analogue. This synthetic
+        // alternative gives its replacement selection an unreadable second leg.
+        let selection =
+            "reveal a land card or a card with a striped border from among them and put it into your hand";
+        let text = format!(
+            "Look at the top five cards of your library. You may put a creature card from among them into your hand.{separator}If you control a creature, you may instead {selection}."
+        );
+        let card = parse(&text, "Unreadable Selection", &[], &["Sorcery"], &[]);
+        let (alternative, fallback) = dig_instead_branches(
+            &card,
+            separator,
+            AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: TargetFilter::Typed(
+                            TypedFilter::new(TypeFilter::Creature)
+                                .controller(ControllerRef::You)
+                                .properties(vec![FilterProp::InZone {
+                                    zone: Zone::Battlefield,
+                                }]),
+                        ),
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            },
+        );
+        let creature = TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature));
+        let effects = collect_all_effects(&card);
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::Dig { .. }))
+                .count(),
+            1,
+            "only the base branch should select cards: {card:#?}"
+        );
+        assert!(
+            !effects.iter().any(|effect| matches!(
+                effect,
+                Effect::ChangeZone { .. }
+                    | Effect::ChangeZoneAll { .. }
+                    | Effect::Bounce { .. }
+                    | Effect::ChooseFromZone { .. }
+            )),
+            "unreadable selection must not move cards: {card:#?}"
+        );
+        assert!(
+            is_rejected_selection(&alternative.effect, selection),
+            "{text}: {card:#?}"
+        );
+        assert!(
+            matches!(
+                fallback.effect.as_ref(),
+                Effect::Dig { keep_count: Some(1), up_to: true, filter, .. } if filter == &creature
+            ),
+            "{text}: {card:#?}"
+        );
+    }
+
+    #[test]
+    fn inline_instead_declines_unreadable_selection() {
+        assert_unreadable_instead_selection(" ");
+    }
+
+    #[test]
+    fn cross_line_instead_declines_unreadable_selection() {
+        assert_unreadable_instead_selection("\n");
     }
 
     #[test]

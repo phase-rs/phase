@@ -277,10 +277,10 @@ When this creature enters, each card you own with {X} in its mana cost perpetual
 
         let mut scenario = GameScenario::new();
         let source = scenario.add_creature(P0, name, 2, 2).id();
-        let selected = scenario
-            .add_creature_to_graveyard(P0, "Artifact card", 1, 1)
-            .as_artifact_creature()
-            .id();
+        // An artifact card with {X} in its mana cost (CR 202.1), so Richlau's
+        // artifact target and Scalar Scholar's filter both select it.
+        let db = shared_card_db().expect("integration card fixture");
+        let selected = scenario.add_real_card(P0, "Walking Ballista", Zone::Graveyard, db);
         let mut runner = scenario.build();
         let targets = if name == "Richlau, Headmaster" {
             vec![TargetRef::Object(selected)]

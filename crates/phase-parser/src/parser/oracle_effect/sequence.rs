@@ -8645,8 +8645,10 @@ fn parse_dig_from_among_filter<'a>(
     }
 }
 
+pub(super) const UNREADABLE_DIG_FILTER: &str = "dig_from_among_filter";
+
 pub(super) fn unreadable_dig_filter(fragment: String) -> Effect {
-    Effect::unimplemented("dig_from_among_filter", fragment)
+    Effect::unimplemented(UNREADABLE_DIG_FILTER, fragment)
 }
 
 // Keep the ability and effect temporaries off the shared continuation frame.

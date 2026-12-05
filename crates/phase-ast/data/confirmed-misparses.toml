@@ -1590,6 +1590,7 @@ face = [
   { key = "panoptic projektor", class = "dropped_qualifier", clauses = ["{T}: The next face-down creature spell you cast this turn costs {3} less to cast.", "If turning a face-down permanent face up causes a triggered ability of a permanent you control to trigger, that ability triggers an additional time."] },
   { key = "panther pounce", class = "target_wrong", clauses = ["Target player investigates."] },
   { key = "paradise plume", class = "dropped_qualifier", clauses = ["Whenever a player casts a spell of the chosen color, you may gain 1 life."] },
+  { key = "paradox surveyor", class = "target_wrong", clauses = ["You may reveal a land card or a card with {X} in its mana cost from among them and put it into your hand."] },
   { key = "parallectric feedback", class = "target_wrong", clauses = ["Parallectric Feedback deals damage to target spell's controller equal to that spell's mana value."] },
   { key = "parallel thoughts", class = "wrong_object", clauses = ["When this enchantment enters, search your library for seven cards, exile them in a face-down pile, and shuffle that pile.", "If you would draw a card, you may instead put the top card of the pile you exiled into your hand."] },
   { key = "paranormal analyst", class = "dropped_qualifier", clauses = ["put a card you put into your graveyard this way into your hand."] },
