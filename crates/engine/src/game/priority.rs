@@ -2064,6 +2064,7 @@ mod tests {
                     library_position: None,
                     library_shuffle: crate::types::ability::LibraryShuffleMode::default(),
                     random_order: false,
+                    host_restriction: None,
                 },
                 vec![],
             );
