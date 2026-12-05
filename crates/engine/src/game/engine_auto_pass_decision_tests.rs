@@ -4898,7 +4898,7 @@ fn a_cancelled_spell_announcement_does_not_interrupt_an_opponents_standing_pass(
     // back (the announced stub entry, no paid facts, no cast occurrence) and no
     // latch, while P0's current preference is no longer the standing pass.
     use crate::game::stack::apply_resolved_stack_entry_finalize;
-    let predecessor = |state: &GameState| {
+    let predecessor = |state: &GameState, p0_mode: PriorityPassingMode| {
         let mut predecessor = state.clone();
         predecessor
             .stack
@@ -4921,12 +4921,10 @@ fn a_cancelled_spell_announcement_does_not_interrupt_an_opponents_standing_pass(
             .expect("the spell object exists")
             .cast_occurrence = finalize.expected_old_cast_occurrence;
         predecessor.priority_passing_interrupted.clear();
-        predecessor
-            .priority_passing_modes
-            .insert(P0, PriorityPassingMode::Standard);
+        predecessor.priority_passing_modes.insert(P0, p0_mode);
         predecessor
     };
-    let mut replay = predecessor(runner.state());
+    let mut replay = predecessor(runner.state(), PriorityPassingMode::Standard);
     apply_resolved_stack_entry_finalize(&mut replay, &finalize)
         .expect("the genuine record replays against its predecessor");
     assert_eq!(
@@ -4934,10 +4932,12 @@ fn a_cancelled_spell_announcement_does_not_interrupt_an_opponents_standing_pass(
         std::collections::BTreeSet::from([P0]),
         "replay restores the recorded interruption, whatever P0's preference is now"
     );
-    // A record that journaled no latch invents none.
+    // A record that journaled no latch invents none, even though P0's current
+    // preference is the standing pass and an opposing cast would interrupt it:
+    // replay never recomputes the actors from current preferences.
     let mut quiet = finalize.clone();
     quiet.interrupted_actors.clear();
-    let mut replay = predecessor(runner.state());
+    let mut replay = predecessor(runner.state(), PriorityPassingMode::AutoPass);
     apply_resolved_stack_entry_finalize(&mut replay, &quiet)
         .expect("a record without a latch replays");
     assert!(replay.priority_passing_interrupted.is_empty());
