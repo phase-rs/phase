@@ -5912,10 +5912,8 @@ fn starts_with_or_article_type_segment(text: &str) -> bool {
 
 /// True when `text` is an article-led BARE-card segment: "a/an card(s) …" with
 /// no type word before the "card" noun (e.g. "a card with disturb", Shipwreck
-/// Sifters). Such a disjunct is a keyword/predicate-membership branch folded at
-/// the trigger layer, NOT a card-*type* union like Overlord of the Balemurk's
-/// "a planeswalker card" (#5331) — so the type-disjunction splitter must not
-/// swallow it. `parse_card_or_cards_word` word-bounds "card"/"cards", so a typed
+/// Sifters). Callers decide whether a following qualifier belongs to this
+/// disjunct. `parse_card_or_cards_word` word-bounds "card"/"cards", so a typed
 /// lead ("a planeswalker card") returns false here.
 fn is_article_led_bare_card(text: &str) -> bool {
     alt((tag::<_, _, OracleError<'_>>("an "), tag("a ")))

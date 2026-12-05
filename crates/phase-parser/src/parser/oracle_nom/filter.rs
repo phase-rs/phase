@@ -48,7 +48,7 @@ pub(crate) fn parse_cost_slot(input: &str) -> OracleResult<'_, CostSlot> {
     .parse(input)
 }
 
-/// CR 107.3a + CR 202.1 / CR 602.1a: The single grammar for an `{X}` in a
+/// CR 107.3a + CR 202.1 / CR 602.1a: The shared filter grammar for an `{X}` in a
 /// spell's mana cost or in an ability's activation cost, after "with", in both
 /// printed forms: "(an) {x} in its/their <slot> cost(s)" (Brass Infiniscope,
 /// Magus Lucea Kane, Rosheen) and "a(n) <slot> cost that contains {x}"
