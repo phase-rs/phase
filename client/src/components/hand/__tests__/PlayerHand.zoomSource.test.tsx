@@ -14,7 +14,7 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: () => ({ src: "card.png", isLoading: false, isRotated: false, isFlip: false }),
 }));
 
-// jsdom cannot drive framer-motion's pan session, so the hand card's own
+// The test DOM cannot drive framer-motion's pan session, so the hand card's own
 // `onDragStart` handler is captured per object id and invoked directly. The
 // handler under test is production code; only the gesture that calls it is stubbed.
 const dragStarts = vi.hoisted(() => new Map<number, () => void>());
@@ -93,6 +93,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   useUiStore.setState({
     handZoomSourceId: null,
+    handZoomOwner: null,
     inspectedObjectId: null,
     previewSource: null,
     isDragging: false,
@@ -122,9 +123,13 @@ describe.each([2, 3, 4, 6])("PlayerHand zoom source, %i seats", (seats) => {
     for (const gone of ["hidden", "invisible", "w-0", "opacity-0", "pointer-events-none"]) {
       expect(kept).not.toHaveClass(gone);
     }
-    expect(getComputedStyle(kept).display).not.toBe("none");
-    expect(getComputedStyle(kept).visibility).not.toBe("hidden");
-    expect(getComputedStyle(kept).pointerEvents).not.toBe("none");
+    // No stylesheet is loaded here, so computed style cannot show "gone"; the
+    // class and inline-style checks above are the real ones. That the zoom still
+    // measures this element is proved by the integration tests below, where the
+    // zoom (which needs the source's rect and :hover) stays up while it is hidden.
+    expect(kept.style.display).toBe("");
+    expect(kept.style.visibility).toBe("");
+    expect(kept.style.pointerEvents).toBe("");
     expect(kept.getAttribute("data-hand-held-source")).toBeNull();
 
     act(() => useUiStore.setState({ handZoomSourceId: 403 }));
@@ -151,8 +156,10 @@ describe("PlayerHand zoom source with the real preview", () => {
     expect(face(container, 401)).not.toHaveClass("opacity-0");
     expect(face(container, 403)).not.toHaveClass("opacity-0");
 
-    // Dismiss synchronously (inspectObject(null) is deferred 50 ms): the zoom
-    // starts its exit, still owns the id, and the card stays hidden until it ends.
+    // Future-regression guard, not a red proof of a hunk in this diff (the old
+    // code also held the id through the exit). Dismiss synchronously
+    // (inspectObject(null) is deferred 50 ms): the zoom starts its exit, still
+    // owns the id, and the card stays hidden until it ends.
     act(() => useUiStore.getState().dismissPreview());
     expect(container.querySelector("[data-card-preview]")).not.toBeNull();
     expect(useUiStore.getState().handZoomSourceId).toBe(402);
@@ -163,7 +170,7 @@ describe("PlayerHand zoom source with the real preview", () => {
     expect(face(container, 402)).not.toHaveClass("opacity-0");
   });
 
-  it("keeps the cues the zoom does not draw on the zoomed card", async () => {
+  it("hides the cost pips with the face, and keeps the cues the zoom does not draw", async () => {
     setHand(2);
     const { container } = render(
       <>
@@ -171,19 +178,43 @@ describe("PlayerHand zoom source with the real preview", () => {
         <GameCardPreview />
       </>,
     );
-    // A chooser names the card the pointer is still resting on.
-    act(() => useUiStore.getState().setPendingAbilityChoice({
-      objectId: 402,
-      actions: [{ type: "CastSpell", data: { object_id: 402, card_id: 1, targets: [] } }],
-    }));
     hoverCard(container, 402);
     await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
 
+    // The zoom redraws the cost, so a pip left behind would ghost through it.
+    const pips = outer(container, 402).querySelector('[class*="@container"]');
+    expect(pips).not.toBeNull();
+    expect(face(container, 402).contains(pips)).toBe(true);
+    // The selection ring layer and the edge highlights are not inside the face.
+    const inner = face(container, 402).parentElement!;
+    expect(inner.className).toContain("rounded-lg");
+    expect(inner.className).not.toContain("opacity-0");
+  });
+
+  it("closes the zoom when the chooser opens for the hovered card, so its ring shows", async () => {
+    setHand(2);
+    const { container } = render(
+      <>
+        <PlayerHand />
+        <GameCardPreview />
+      </>,
+    );
+    hoverCard(container, 402);
+    await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
+
+    // What PlayerHand's play path does when a card has several actions.
+    act(() => {
+      useUiStore.getState().dismissPreview();
+      useUiStore.getState().setPendingAbilityChoice({
+        objectId: 402,
+        actions: [{ type: "CastSpell", data: { object_id: 402, card_id: 1, targets: [] } }],
+      });
+    });
+    await waitFor(() => expect(container.querySelector("[data-card-preview]")).toBeNull());
+    expect(face(container, 402)).not.toHaveClass("opacity-0");
     const ring = ringOf(container, 402);
     expect(ring).not.toBeNull();
-    // Not inside anything faded: the ring is a sibling of the hidden face.
     expect(ring!.closest(".opacity-0")).toBeNull();
-    expect(face(container, 402).contains(ring)).toBe(false);
     act(() => useUiStore.getState().setPendingAbilityChoice(null));
   });
 
@@ -229,5 +260,49 @@ describe("PlayerHand zoom source with the real preview", () => {
     await waitFor(() => expect(container.querySelector("[data-card-preview]")).toBeNull());
     expect(useUiStore.getState().handZoomSourceId).toBeNull();
     expect(face(container, 402)).not.toHaveClass("opacity-0");
+  });
+
+  it("re-claims the card when the same zoom is brought back after a drag-start release", async () => {
+    setHand(2);
+    const { container } = render(
+      <>
+        <PlayerHand />
+        <GameCardPreview />
+      </>,
+    );
+    hoverCard(container, 402);
+    await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
+    const firstOwner = useUiStore.getState().handZoomOwner;
+    expect(firstOwner).not.toBeNull();
+
+    act(() => {
+      useUiStore.getState().setDragging(true);
+      useUiStore.getState().dismissPreview();
+      dragStarts.get(402)!();
+    });
+    expect(useUiStore.getState().handZoomSourceId).toBeNull();
+
+    // Drag ends and the pointer is on the same card again before the old zoom
+    // has finished leaving: the zoom comes back and must claim the card anew.
+    act(() => {
+      useUiStore.getState().setDragging(false);
+      useUiStore.setState({ inspectedObjectId: 402, previewSource: "playerHand" });
+    });
+    await waitFor(() => expect(useUiStore.getState().handZoomSourceId).toBe(402));
+    expect(face(container, 402)).toHaveClass("opacity-0");
+  });
+});
+
+describe("hand zoom claim tokens", () => {
+  it("an old owner's release never clears a newer owner's claim (ABA)", () => {
+    const ui = useUiStore.getState();
+    ui.claimHandZoomSource(7, 1);
+    ui.setHandZoomSourceId(null); // drag-start release
+    ui.claimHandZoomSource(7, 2); // same card, new zoom
+    ui.releaseHandZoomSource(1); // the old zoom finally unmounts
+    expect(useUiStore.getState().handZoomSourceId).toBe(7);
+    expect(useUiStore.getState().handZoomOwner).toBe(2);
+    useUiStore.getState().releaseHandZoomSource(2);
+    expect(useUiStore.getState().handZoomSourceId).toBeNull();
   });
 });

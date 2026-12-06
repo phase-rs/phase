@@ -4,6 +4,7 @@ import {
   AnimatePresence,
   motion,
   useAnimationControls,
+  useIsPresent,
   useReducedMotion,
 } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -133,6 +134,12 @@ interface HandPreviewOrigin {
   centerX: number;
   rotation: number;
   width: number;
+}
+
+let handZoomTokenCounter = 0;
+function nextHandZoomToken(): number {
+  handZoomTokenCounter += 1;
+  return handZoomTokenCounter;
 }
 
 export function CardPreview({
@@ -835,20 +842,39 @@ function CardPreviewInner({
   // card. Published only while the hand-origin zoom is what is on screen, and
   // cleared on unmount, which AnimatePresence defers until the exit animation
   // has shrunk the zoom back onto the card.
-  const setHandZoomSourceId = useUiStore((s) => s.setHandZoomSourceId);
+  // This zoom instance's claim token: only the instance that claimed the id may
+  // release it, so an old exiting zoom never clears a newer zoom's claim.
+  const handZoomToken = useRef<number | null>(null);
+  if (handZoomToken.current == null) handZoomToken.current = nextHandZoomToken();
+  const claimHandZoomSource = useUiStore((s) => s.claimHandZoomSource);
+  const releaseHandZoomSource = useUiStore((s) => s.releaseHandZoomSource);
   const handZoomSourceId = handPreview ? handOrigin.objectId : null;
-  // Layout effect, like the geometry reset above: publish and clear land in the
-  // same commit as the zoom, so no frame shows the source card at the zoom's
-  // new position, or neither the card nor the zoom.
+  const handZoomOwner = useUiStore((s) => s.handZoomOwner);
+  // An exiting zoom (presence ended) keeps its claim but never renews it: a
+  // drag start releases the id on purpose while the zoom is still leaving.
+  const isPresent = useIsPresent();
+  // Layout effects, like the geometry reset above: claim and release land in the
+  // same commit as the zoom, so no frame shows the source card at the zoom's new
+  // position, or neither the card nor the zoom. Re-runs when the store's owner
+  // changes, so a zoom that is brought back (same key) re-claims after a release.
   useLayoutEffect(() => {
-    if (handZoomSourceId == null) return undefined;
-    setHandZoomSourceId(handZoomSourceId);
-    return () => {
-      if (useUiStore.getState().handZoomSourceId === handZoomSourceId) {
-        setHandZoomSourceId(null);
-      }
-    };
-  }, [handZoomSourceId, setHandZoomSourceId]);
+    const token = handZoomToken.current!;
+    if (handZoomSourceId == null) {
+      releaseHandZoomSource(token);
+      return;
+    }
+    if (!isPresent) return;
+    const state = useUiStore.getState();
+    if (state.handZoomOwner !== token || state.handZoomSourceId !== handZoomSourceId) {
+      claimHandZoomSource(handZoomSourceId, token);
+    }
+  }, [handZoomSourceId, handZoomOwner, isPresent, claimHandZoomSource, releaseHandZoomSource]);
+  // Released when this zoom finally unmounts, which AnimatePresence defers until
+  // the exit animation has shrunk the zoom back onto the card.
+  useLayoutEffect(() => {
+    const token = handZoomToken.current!;
+    return () => releaseHandZoomSource(token);
+  }, [releaseHandZoomSource]);
 
   // Generic mobile inspections use the blocking modal. A held hand card is the
   // exception: it uses the same bottom-anchored Arena animation as desktop so

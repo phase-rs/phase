@@ -54,7 +54,7 @@ afterEach(() => {
   useGameStore.setState({ gameState: null, spellCosts: {}, legalActionsByObject: {} });
   usePreferencesStore.setState({ animationSpeedMultiplier: 1, showCardPreviewFooter: true });
   useUiStore.getState().dismissPreview();
-  useUiStore.setState({ handZoomSourceId: null });
+  useUiStore.setState({ handZoomSourceId: null, handZoomOwner: null });
 });
 
 describe("CardPreview chosen attributes", () => {

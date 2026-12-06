@@ -276,13 +276,13 @@ interface UiStoreState {
   previewSticky: boolean;
   /** Object id of the hand card the on-screen hand zoom grew out of, or null.
    *  Published by the preview while it renders; the hand fan reads it to hide
-   *  that one card (its zoom replaces it) while neighbours stay visible.
-   *  Owner: the hand-zoom `CardPreview` publishes and clears it (layout
-   *  effect); only `GameCardPreview` passes a hand source today. The one other
-   *  writer is the hand card's drag start, which releases it early. Boundaries
-   *  must dismiss the preview, not write this: the owner clears it when the
-   *  exit ends. A second owner would need an owner token. */
+   *  that card's face (its zoom replaces it) while neighbours stay visible.
+   *  The zoom instance that claimed it is `handZoomOwner`: only that instance
+   *  may release it (`releaseHandZoomSource`), so an old exiting zoom can never
+   *  clear a newer zoom's claim. `setHandZoomSourceId(null)` is the unconditional
+   *  release (hand card drag start; a game boundary with no zoom mounted). */
   handZoomSourceId: ObjectId | null;
+  handZoomOwner: number | null;
   isDragging: boolean;
   showTurnBanner: boolean;
   turnBannerText: string;
@@ -436,6 +436,8 @@ interface UiStoreActions {
   setCombatClickHandler: (handler: ((id: ObjectId) => void) | null) => void;
   setPreviewSticky: (sticky: boolean) => void;
   setHandZoomSourceId: (id: ObjectId | null) => void;
+  claimHandZoomSource: (id: ObjectId, owner: number) => void;
+  releaseHandZoomSource: (owner: number) => void;
   setDragging: (dragging: boolean) => void;
   flashTurnBanner: (text: string, turnNumber: number, isYourTurn: boolean) => void;
   /** Show the dice-roll / coin-flip overlay for the engine's already-known
@@ -524,6 +526,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   combatClickHandler: null,
   previewSticky: false,
   handZoomSourceId: null,
+  handZoomOwner: null,
   isDragging: false,
   showTurnBanner: false,
   turnBannerText: "",
@@ -839,7 +842,10 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 
   setCombatClickHandler: (handler) => set({ combatClickHandler: handler }),
   setPreviewSticky: (sticky) => set({ previewSticky: sticky }),
-  setHandZoomSourceId: (id) => set({ handZoomSourceId: id }),
+  setHandZoomSourceId: (id) => set({ handZoomSourceId: id, handZoomOwner: null }),
+  claimHandZoomSource: (id, owner) => set({ handZoomSourceId: id, handZoomOwner: owner }),
+  releaseHandZoomSource: (owner) =>
+    set((s) => (s.handZoomOwner === owner ? { handZoomSourceId: null, handZoomOwner: null } : {})),
   setDragging: (dragging) => set({ isDragging: dragging }),
   flashTurnBanner: (text, turnNumber, isYourTurn) => {
     // Banner duration scales with both the global Animation Speed slider
