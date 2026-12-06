@@ -5666,9 +5666,10 @@ fn a_real_cast_does_not_interrupt_opposing_auto_pass_seats_at_three_seats() {
 
 /// CR 603.3 + CR 117.3d + CR 608.2: a trigger that appears because the Auto-pass
 /// seat's own pass resolved an opponent's creature spell is a fresh opposing stack
-/// object and does not hold that seat. P1 casts Elvish Visionary; P0 (Auto-pass)
-/// passes, the creature resolves, and P1's "draw a card" trigger goes on the stack.
-/// P0's standing pass answers over it too, and the trigger resolves.
+/// object and does not hold that seat. P1 (the turn owner) casts Elvish Visionary
+/// and passes; P0 (Auto-pass) passes, the creature resolves, and P1's "draw a card"
+/// trigger goes on the stack. P0's standing pass answers over it too, and the
+/// trigger resolves.
 #[test]
 fn a_trigger_made_by_the_auto_pass_seats_own_pass_does_not_hold_it() {
     use crate::game::scenario::{GameScenario, P0, P1};
@@ -5704,9 +5705,10 @@ fn a_trigger_made_by_the_auto_pass_seats_own_pass_does_not_hold_it() {
     let mut runner = scenario.build();
     {
         let state = runner.state_mut();
-        state.active_player = P0;
-        state.priority_player = P0;
-        state.waiting_for = WaitingFor::Priority { player: P0 };
+        // P1 is the turn owner (the creature is sorcery speed) and holds priority.
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
         state.priority_passes.clear();
         state.priority_pass_count = 0;
     }
@@ -5717,12 +5719,6 @@ fn a_trigger_made_by_the_auto_pass_seats_own_pass_does_not_hold_it() {
     );
     let hand_p1 = |runner: &crate::game::scenario::GameRunner| runner.state().players[1].hand.len();
 
-    // P0 passes; the chain stops at P1, which chose nothing.
-    apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { player } if player == P1
-    ));
     let _ = runner.cast(visionary).commit();
     assert_eq!(runner.stack_names(), ["Elvish Visionary"]);
     let hand_before = hand_p1(&runner);
@@ -5743,12 +5739,25 @@ fn a_trigger_made_by_the_auto_pass_seats_own_pass_does_not_hold_it() {
         runner.state().waiting_for
     );
     assert_eq!(
-        hand_p1(&runner),
-        hand_before + 1,
-        "reach guard: the trigger went on the stack and resolved (P1 drew), {:?}",
+        runner.stack_names().len(),
+        1,
+        "reach guard: the creature resolved and its trigger is on the stack, {:?}",
         runner.stack_names()
     );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "the window returns to the turn owner: {:?}",
+        runner.state().waiting_for
+    );
+
+    // P1 passes again: P0's standing pass answers over the trigger and it resolves.
+    apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes again");
     assert!(runner.stack_names().is_empty());
+    assert_eq!(hand_p1(&runner), hand_before + 1, "P1 drew from the trigger");
+    assert!(runner.state().priority_passing_interrupted.is_empty());
 }
 
 /// CR 117.3d + CR 400.2: every viewer's projection after an opposing put. The
