@@ -806,15 +806,26 @@ fn to_js<T: Serialize + ?Sized>(value: &T) -> JsValue {
 }
 
 #[wasm_bindgen]
-pub fn jumpstart_offer(seed: u32, bots: u8) -> Result<JsValue, JsValue> {
-    engine::game::jumpstart::offer(seed, bots)
+pub fn jumpstart_editions() -> JsValue {
+    to_js(&engine::game::jumpstart::editions())
+}
+
+#[wasm_bindgen]
+pub fn jumpstart_offer(seed: u32, bots: u8, edition: Option<String>) -> Result<JsValue, JsValue> {
+    engine::game::jumpstart::offer(seed, bots, edition.as_deref())
         .map(|offer| to_js(&offer))
         .map_err(JsValue::from_str)
 }
 
 #[wasm_bindgen]
-pub fn jumpstart_decks(seed: u32, bots: u8, first: u8, second: u8) -> Result<JsValue, JsValue> {
-    engine::game::jumpstart::decks(seed, bots, first, second)
+pub fn jumpstart_decks(
+    seed: u32,
+    bots: u8,
+    first: u8,
+    second: u8,
+    edition: Option<String>,
+) -> Result<JsValue, JsValue> {
+    engine::game::jumpstart::decks(seed, bots, first, second, edition.as_deref())
         .map(|decks| to_js(&decks))
         .map_err(JsValue::from_str)
 }

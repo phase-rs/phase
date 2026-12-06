@@ -36,9 +36,15 @@
     },
     "jumpstart": {
       "title": "Jumpstart Battle",
-      "description": "Combine two Foundations Jumpstart boosters into a 40-card deck and play against bots.",
+      "description": "Combine two Jumpstart boosters into a 40-card deck and play against bots.",
       "bots": "Number of bots",
-      "changeBots": "Change bot count",
+      "changeSetup": "Change match setup",
+      "edition": "Jumpstart edition",
+      "freeEdition": "Mixed editions",
+      "freeEditionHelp": "Each player gets three boosters from one randomly chosen edition.",
+      "loadingEditions": "Loading editions…",
+      "editionsFailed": "Could not load Jumpstart editions.",
+      "retryEditions": "Retry",
       "open": "Open boosters",
       "opening": "Opening boosters…",
       "chooseBoosters": "Choose two of the three theme cards to build your 40-card deck.",
@@ -53,7 +59,18 @@
         "Black": "Black",
         "Red": "Red",
         "Green": "Green",
-        "Multicolor": "Multicolor"
+        "Multicolor": "Multicolor",
+        "Colorless": "Colorless",
+        "Azorius": "White and blue",
+        "Dimir": "Blue and black",
+        "Rakdos": "Black and red",
+        "Gruul": "Red and green",
+        "Selesnya": "Green and white",
+        "Orzhov": "White and black",
+        "Izzet": "Blue and red",
+        "Golgari": "Black and green",
+        "Boros": "Red and white",
+        "Simic": "Green and blue"
       }
     },
     "online": {

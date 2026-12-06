@@ -47,11 +47,20 @@ export type EngineModule = typeof EngineWasm;
 
 export interface JumpstartThemeCard {
   name: string;
-  color: "White" | "Blue" | "Black" | "Red" | "Green" | "Multicolor";
-  image: string;
+  color: "White" | "Blue" | "Black" | "Red" | "Green" | "Colorless" | "Multicolor"
+    | "Azorius" | "Dimir" | "Rakdos" | "Gruul" | "Selesnya"
+    | "Orzhov" | "Izzet" | "Golgari" | "Boros" | "Simic";
+  image: string | null;
+}
+
+export interface JumpstartEdition {
+  id: string;
+  name: string;
+  source: string;
 }
 
 export interface JumpstartOffer {
+  edition: JumpstartEdition;
   themes: [JumpstartThemeCard, JumpstartThemeCard, JumpstartThemeCard];
   player_count: number;
 }
@@ -59,6 +68,7 @@ export interface JumpstartOffer {
 export interface JumpstartSelection {
   seed: number;
   bots: number;
+  edition?: string;
   picks: [number, number];
 }
 
@@ -78,15 +88,19 @@ interface EngineQuery {
 }
 
 export const ENGINE_QUERIES = {
+  jumpstartEditions: {
+    needsCardDb: false,
+    run: (engine: EngineModule): JumpstartEdition[] => engine.jumpstart_editions(),
+  },
   jumpstartOffer: {
     needsCardDb: false,
-    run: (engine: EngineModule, seed: number, bots: number): JumpstartOffer =>
-      engine.jumpstart_offer(seed, bots),
+    run: (engine: EngineModule, seed: number, bots: number, edition: string): JumpstartOffer =>
+      engine.jumpstart_offer(seed, bots, edition),
   },
   jumpstartDecks: {
     needsCardDb: false,
     run: (engine: EngineModule, selection: JumpstartSelection): JumpstartDecks =>
-      engine.jumpstart_decks(selection.seed, selection.bots, ...selection.picks),
+      engine.jumpstart_decks(selection.seed, selection.bots, ...selection.picks, selection.edition),
   },
   searchCards: {
     needsCardDb: true,

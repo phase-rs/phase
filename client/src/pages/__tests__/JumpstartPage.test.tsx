@@ -27,43 +27,53 @@ vi.mock("../../stores/gameStore", () => ({
 
 afterEach(cleanup);
 
-it("opens three themes for the requested table and starts with exactly the selected pair", async () => {
+it.each(["tle", "free"])("keeps the room's %s setting when submitting the selected pair", async (setting) => {
   const user = userEvent.setup();
-  const themes = [
-    { name: "Angels", color: "White", image: "https://example.test/angels.jpg" },
-    { name: "Ninjas", color: "Blue", image: "https://example.test/ninjas.jpg" },
-    { name: "Elves", color: "Green", image: "https://example.test/elves.jpg" },
+  const editions = [
+    { id: "j25", name: "Foundations Jumpstart", source: "https://example.test/foundations" },
+    { id: "tle", name: "Avatar: The Last Airbender", source: "https://example.test/avatar" },
   ];
-  mocks.query.mockResolvedValueOnce({ themes, player_count: 4 });
+  const themes = [
+    { name: "Aang", color: "White", image: "https://example.test/aang.jpg" },
+    { name: "Katara", color: "Blue", image: "https://example.test/katara.jpg" },
+    { name: "Toph", color: "Green", image: "https://example.test/toph.jpg" },
+  ];
+  mocks.query.mockReset();
+  mocks.query.mockResolvedValueOnce(editions);
+  mocks.query.mockResolvedValueOnce({ edition: editions[1], themes, player_count: 4 });
 
   render(<MemoryRouter><JumpstartPage /></MemoryRouter>);
+  await screen.findByRole("option", { name: "Avatar: The Last Airbender" });
+  await user.selectOptions(screen.getByRole("combobox", { name: "Jumpstart edition" }), setting);
   await user.selectOptions(screen.getByRole("combobox", { name: "Number of bots" }), "3");
   await user.click(screen.getByRole("button", { name: "Open boosters" }));
-  expect(mocks.query).toHaveBeenCalledWith("jumpstartOffer", expect.any(Number), 3);
-  const angels = await screen.findByRole("button", { name: "Angels White" });
-  const ninjas = screen.getByRole("button", { name: "Ninjas Blue" });
-  const elves = screen.getByRole("button", { name: "Elves Green" });
-  for (const [index, button] of [angels, ninjas, elves].entries()) {
+  expect(mocks.query).toHaveBeenCalledWith("jumpstartOffer", expect.any(Number), 3, setting);
+  const aang = await screen.findByRole("button", { name: "Aang White" });
+  expect(screen.getByText("Avatar: The Last Airbender")).toBeVisible();
+  const katara = screen.getByRole("button", { name: "Katara Blue" });
+  const toph = screen.getByRole("button", { name: "Toph Green" });
+  for (const [index, button] of [aang, katara, toph].entries()) {
     expect(button.querySelector("img")).toHaveAttribute("src", themes[index].image);
   }
   const start = screen.getByRole("button", { name: "Start match" });
 
   expect(start).toBeDisabled();
-  await user.click(angels);
+  await user.click(aang);
   expect(start).toBeDisabled();
-  await user.click(ninjas);
-  expect(elves).toBeDisabled();
-  await user.click(ninjas);
-  await user.click(elves);
+  await user.click(katara);
+  expect(toph).toBeDisabled();
+  await user.click(katara);
+  await user.click(toph);
   await user.click(start);
 
-  const seed = mocks.query.mock.calls[0][1];
+  const seed = mocks.query.mock.calls.find(([name]) => name === "jumpstartOffer")?.[1];
+  const jumpstart = { seed, bots: 3, edition: setting, picks: [0, 2] };
   expect(mocks.saveActiveGame).toHaveBeenCalledWith(expect.objectContaining({
     aiSeats: Array.from({ length: 3 }, () => ({ difficulty: "Medium", deckId: null })),
-    jumpstart: { seed, bots: 3, picks: [0, 2] },
+    jumpstart,
   }));
   expect(mocks.navigate).toHaveBeenCalledWith(
     expect.stringMatching(/\/game\/[^?]+\?mode=ai&format=Limited&players=4&source=jumpstart$/),
-    expect.objectContaining({ state: expect.objectContaining({ jumpstart: { seed, bots: 3, picks: [0, 2] } }) }),
+    expect.objectContaining({ state: expect.objectContaining({ jumpstart }) }),
   );
 });

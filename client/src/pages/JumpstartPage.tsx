@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router";
 
-import type { JumpstartOffer, JumpstartSelection } from "../adapter/engine-queries";
+import type { JumpstartEdition, JumpstartOffer, JumpstartSelection } from "../adapter/engine-queries";
 import { getSharedAdapter } from "../adapter/wasm-adapter";
 import { useAudioContext } from "../audio/useAudioContext";
 import { ScreenChrome } from "../components/chrome/ScreenChrome";
@@ -24,18 +24,37 @@ export function JumpstartPage() {
   useAudioContext("menu");
 
   const [bots, setBots] = useState(botCounts[0]);
-  const [dealt, setDealt] = useState<{ seed: number; offer: JumpstartOffer } | null>(null);
+  const [editions, setEditions] = useState<JumpstartEdition[]>([]);
+  const [editionOverride, setEditionOverride] = useState<string>();
+  const [editionFailed, setEditionFailed] = useState(false);
+  const [editionRequest, setEditionRequest] = useState(0);
+  const edition = editionOverride ?? editions[0]?.id ?? "";
+  const [dealt, setDealt] = useState<{ seed: number; edition: string; offer: JumpstartOffer } | null>(null);
   const [picks, setPicks] = useState<number[]>([]);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(location.state?.setupError ?? null);
 
+  useEffect(() => {
+    let cancelled = false;
+    getSharedAdapter().query("jumpstartEditions").then(
+      (catalog) => { if (!cancelled) setEditions(catalog); },
+      (cause: unknown) => {
+        if (cancelled) return;
+        console.error("Could not load Jumpstart editions:", cause);
+        setEditionFailed(true);
+      },
+    );
+    return () => { cancelled = true; };
+  }, [editionRequest]);
+
   async function openBoosters() {
+    if (!edition) return;
     setOpening(true);
     setError(null);
     try {
       const [seed] = crypto.getRandomValues(new Uint32Array(1));
-      const offer = await getSharedAdapter().query("jumpstartOffer", seed, bots);
-      setDealt({ seed, offer });
+      const offer = await getSharedAdapter().query("jumpstartOffer", seed, bots, edition);
+      setDealt({ seed, edition, offer });
     } catch (cause) {
       console.error("Could not open Jumpstart boosters:", cause);
       setError(t("openFailed"));
@@ -54,7 +73,12 @@ export function JumpstartPage() {
   function startGame() {
     if (!dealt || picks.length !== 2) return;
     const gameId = crypto.randomUUID();
-    const jumpstart: JumpstartSelection = { seed: dealt.seed, bots, picks: [picks[0], picks[1]] };
+    const jumpstart: JumpstartSelection = {
+      seed: dealt.seed,
+      bots,
+      edition: dealt.edition,
+      picks: [picks[0], picks[1]],
+    };
     const difficulty = "Medium";
     saveActiveGame({
       id: gameId,
@@ -86,6 +110,7 @@ export function JumpstartPage() {
       <div className="menu-scene__haze" />
       <MenuShell
         title={t("title")}
+        eyebrow={dealt?.offer.edition.name}
         description={dealt ? t("chooseBoosters") : t("description")}
         layout="stacked"
         contentWidthClass="max-w-4xl"
@@ -108,12 +133,17 @@ export function JumpstartPage() {
                     }`}
                   >
                     <div className="relative aspect-[5/7] overflow-hidden rounded-lg bg-slate-900">
-                      <img
-                        src={theme.image}
-                        alt=""
-                        className="h-full w-full object-contain"
-                        onError={(event) => { event.currentTarget.hidden = true; }}
-                      />
+                      <span aria-hidden="true" className="absolute inset-0 grid place-items-center bg-linear-to-br from-amber-950/25 to-slate-950 p-2 text-center font-semibold text-amber-100 sm:text-xl">
+                        {theme.name}
+                      </span>
+                      {theme.image && (
+                        <img
+                          src={theme.image}
+                          alt=""
+                          className="relative h-full w-full object-contain"
+                          onError={(event) => { event.currentTarget.hidden = true; }}
+                        />
+                      )}
                       {selected && (
                         <span aria-hidden="true" className="absolute right-1 top-1 rounded-full bg-amber-200 px-1.5 text-slate-950 sm:right-2 sm:top-2">
                           ✓
@@ -130,7 +160,7 @@ export function JumpstartPage() {
               <p aria-live="polite" className="text-sm text-slate-300">{t("picked", { count: picks.length })}</p>
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" onClick={goBack} className={menuButtonClass({ tone: "neutral", ghost: true })}>
-                  {t("changeBots")}
+                  {t("changeSetup")}
                 </button>
                 <button
                   type="button"
@@ -144,11 +174,28 @@ export function JumpstartPage() {
             </div>
           </>
         ) : (
-          <MenuPanel className="max-w-md">
+          <MenuPanel className="max-w-xl">
             <form className="flex flex-wrap items-end gap-4" onSubmit={(event) => {
               event.preventDefault();
               void openBoosters();
             }}>
+              <label className="grid basis-full gap-2 text-sm text-slate-200">
+                {t("edition")}
+                <select
+                  value={edition}
+                  onChange={(event) => setEditionOverride(event.target.value)}
+                  disabled={opening || editions.length === 0}
+                  className="min-h-11 w-full rounded-lg border border-white/15 bg-slate-900 px-3 text-white"
+                >
+                  {editions.length === 0 && <option value="">{t("loadingEditions")}</option>}
+                  {editions.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+                  {editions.length > 0 && <option value="free">{t("freeEdition")}</option>}
+                </select>
+                {edition === "free" && <span className="text-xs text-slate-300">{t("freeEditionHelp")}</span>}
+              </label>
+              {editionFailed && (
+                <p role="alert" className="basis-full text-sm text-red-200">{t("editionsFailed")}</p>
+              )}
               <label className="grid flex-1 gap-2 text-sm text-slate-200">
                 {t("bots")}
                 <select
@@ -160,9 +207,26 @@ export function JumpstartPage() {
                   {botCounts.map((count) => <option key={count} value={count}>{count}</option>)}
                 </select>
               </label>
-              <button type="submit" disabled={opening} className={menuButtonClass({ tone: "amber", disabled: opening })}>
-                {t(opening ? "opening" : "open")}
-              </button>
+              {editionFailed ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditionFailed(false);
+                    setEditionRequest((request) => request + 1);
+                  }}
+                  className={menuButtonClass({ tone: "amber" })}
+                >
+                  {t("retryEditions")}
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={opening || !edition}
+                  className={menuButtonClass({ tone: "amber", disabled: opening || !edition })}
+                >
+                  {t(opening ? "opening" : "open")}
+                </button>
+              )}
             </form>
           </MenuPanel>
         )}
