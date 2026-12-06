@@ -12393,7 +12393,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
         let (target, rem) = parse_each_damage_population(after_to_for_classification, ctx);
         // CR 608.2c: This exclusion requires the preceding choice's result.
         // Leave the clause for the chain rewrite instead of dropping the suffix.
-        if super::parse_not_chosen_this_way_suffix(rem).is_ok() {
+        if super::parse_not_chosen_this_way_suffix(&rem.to_ascii_lowercase()).is_ok() {
             return None;
         }
         // CR 119.2 + CR 120.3: Composite "each <object> and each <player>"

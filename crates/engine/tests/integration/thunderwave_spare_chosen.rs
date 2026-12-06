@@ -1,8 +1,7 @@
 use engine::database::mtgjson::{parse_mtgjson_mana_cost, AtomicCard};
 use engine::database::synthesis::build_oracle_face;
-use engine::game::deck_loading::create_object_from_card_face;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
-use engine::game::zones::{add_to_zone, remove_from_zone};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityCost, AttackDefenderMatch, ControllerRef, Effect, FilterProp, PlayerFilter,
     QuantityExpr, SubAbilityLink, TargetFilter, TargetRef, TypedFilter,
@@ -13,7 +12,6 @@ use engine::types::events::GameEvent;
 use engine::types::game_state::{GameRng, GameState, RandomDraw, WaitingFor};
 use engine::types::identifiers::{ObjectId, TrackedSetId};
 use engine::types::phase::Phase;
-use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use rand::Rng;
 use serde_json::json;
@@ -233,18 +231,6 @@ fn other_not_chosen_this_way_cards_keep_their_effect_structure() {
     ));
 }
 
-fn place_fixture(state: &mut GameState, player: PlayerId, name: &str) -> ObjectId {
-    let face = shared_card_db()
-        .expect("the integration card fixture loads")
-        .get_face_by_name(name)
-        .expect("printed card in the fixture");
-    let id = create_object_from_card_face(state, face, player);
-    remove_from_zone(state, id, Zone::Library, player);
-    add_to_zone(state, id, Zone::Battlefield, player);
-    state.objects.get_mut(&id).expect("placed object").zone = Zone::Battlefield;
-    id
-}
-
 struct Board {
     bears: ObjectId,
     wurm: ObjectId,
@@ -252,7 +238,8 @@ struct Board {
     corpse: ObjectId,
 }
 
-fn setup(cast_count: usize) -> (GameRunner, Board, Vec<ObjectId>) {
+fn thunderwave_scenario(cast_count: usize) -> (GameScenario, Vec<ObjectId>) {
+    let db = shared_card_db().expect("the integration card fixture loads");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let spells = (0..cast_count)
@@ -263,18 +250,22 @@ fn setup(cast_count: usize) -> (GameRunner, Board, Vec<ObjectId>) {
                 .id()
         })
         .collect();
-    let mut runner = scenario.build();
-    let state = runner.state_mut();
-    let board = Board {
-        bears: place_fixture(state, P0, "Grizzly Bears"),
-        wurm: place_fixture(state, P0, "Craw Wurm"),
-        giant: place_fixture(state, P1, "Hill Giant"),
-        corpse: place_fixture(state, P1, "Walking Corpse"),
-    };
     for _ in 0..4 * cast_count {
-        place_fixture(state, P0, "Mountain");
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
     }
-    (runner, board, spells)
+    (scenario, spells)
+}
+
+fn setup(cast_count: usize) -> (GameRunner, Board, Vec<ObjectId>) {
+    let db = shared_card_db().expect("the integration card fixture loads");
+    let (mut scenario, spells) = thunderwave_scenario(cast_count);
+    let board = Board {
+        bears: scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db),
+        wurm: scenario.add_real_card(P0, "Craw Wurm", Zone::Battlefield, db),
+        giant: scenario.add_real_card(P1, "Hill Giant", Zone::Battlefield, db),
+        corpse: scenario.add_real_card(P1, "Walking Corpse", Zone::Battlefield, db),
+    };
+    (scenario.build(), board, spells)
 }
 
 fn seed_for_face(face: u8) -> u64 {
@@ -333,7 +324,10 @@ fn assert_selection(outcome: &CastOutcome, expected: &[ObjectId]) {
             outcome.final_waiting_for()
         );
     };
-    assert_eq!((*player, *min, *max), (P0, 0, Some(1)));
+    assert_eq!(
+        (*player, *min, *max),
+        (P0, 0, Some(u32::from(!expected.is_empty())))
+    );
     assert_eq!(eligible.len(), expected.len());
     for object in expected {
         assert!(
@@ -399,6 +393,23 @@ fn assert_finished(runner: &GameRunner) {
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
+}
+
+#[test]
+fn thunderwave_middle_row_resolves_with_no_eligible_creatures() {
+    let (scenario, spells) = thunderwave_scenario(1);
+    let mut runner = scenario.build();
+    let outcome = cast_with_roll(&mut runner, spells[0], 10);
+    // CR 608.2d: Apply the optional choice with no legal creatures to choose.
+    assert_selection(&outcome, &[]);
+    let selection = runner
+        .act(GameAction::SelectTargets { targets: vec![] })
+        .expect("submit the empty creature selection");
+    assert!(!selection
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::DamageDealt { .. })));
+    assert_finished(&runner);
 }
 
 #[test]

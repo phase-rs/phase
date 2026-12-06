@@ -50769,13 +50769,9 @@ fn maybe_convert_choose_head_into_tracked_set(def: &mut AbilityDefinition) {
     def.multi_target = None;
 }
 
-const NOT_CHOSEN_THIS_WAY: &str = " not chosen this way";
-
-fn parse_not_chosen_this_way_suffix(
-    input: &str,
-) -> super::oracle_nom::error::OracleResult<'_, &str> {
+fn parse_not_chosen_this_way_suffix(input: &str) -> OracleResult<'_, &str> {
     all_consuming(terminated(
-        tag_no_case(NOT_CHOSEN_THIS_WAY),
+        preceded(tag(" "), nom_filter::parse_not_chosen_this_way),
         (opt(one_of(".;")), multispace0),
     ))
     .parse(input)
@@ -50784,15 +50780,17 @@ fn parse_not_chosen_this_way_suffix(
 /// CR 201.5: The normalized self-reference identifies the damage source.
 fn parse_self_damage_excluding_chosen(text: &str) -> Option<(QuantityExpr, TypedFilter)> {
     let lower = text.to_ascii_lowercase();
-    let (_, damage) = preceded(
-        peek(tag("~ deals ")),
-        terminated(
-            take_until(NOT_CHOSEN_THIS_WAY),
-            parse_not_chosen_this_way_suffix,
-        ),
-    )
-    .parse(lower.as_str())
-    .ok()?;
+    let (_, _) = tag::<_, _, OracleError<'_>>("~ deals ")
+        .parse(lower.as_str())
+        .ok()?;
+    // Find the first exclusion before checking that it ends the clause.
+    let (offset, _, _) = nom_primitives::scan_at_word_boundaries_with_offset(
+        &lower,
+        nom_filter::parse_not_chosen_this_way,
+    )?;
+    // allow-noncombinator: drops the separator before a word boundary the scanner located, not parsing dispatch.
+    let damage = lower[..offset].strip_suffix(' ')?;
+    parse_not_chosen_this_way_suffix(&lower[damage.len()..]).ok()?;
     let original_damage = &text[..damage.len()];
     // Reparse only a complete clause whose amount and audience fit the choice
     // binder. The source has already been established by the original text.
