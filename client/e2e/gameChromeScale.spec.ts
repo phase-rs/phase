@@ -218,7 +218,7 @@ const libraries = [0, 1, 2, 3].map((seat) => Array.from({ length: 20 }, (_, inde
 async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
-  attachmentZone = "lands", collapsedZone, summaryScale, railScale,
+  attachmentZone = "lands", collapsedZone, summaryScale, railScale, dismissedHints = [],
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
@@ -227,12 +227,14 @@ async function loadBoard(page: Page, {
   auraCount?: number;
   attachmentZone?: "lands" | "support"; collapsedZone?: "lands" | "support"; summaryScale?: number;
   railScale?: number;
+  /** First-run rail hints already dismissed, so a later hint in the chain is wanted. */
+  dismissedHints?: ReadonlyArray<"flow" | "sandbox">;
 } = {}) {
   await page.emulateMedia({ reducedMotion: motion === "normal" ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale }) => {
+  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
@@ -242,6 +244,8 @@ async function loadBoard(page: Page, {
         battlefieldCardDisplay: display, tapRotation,
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
         ...(scene ? { priorityPassingMode: "FullControl" } : {}),
+        ...(dismissedHints.includes("flow") ? { dismissedFlowHelpNudge: true } : {}),
+        ...(dismissedHints.includes("sandbox") ? { dismissedSandboxToolsNudge: true } : {}),
         ...(collapsedZone ? { [collapsedZone === "lands" ? "collapseLands" : "collapseSupport"]: "on" } : {}),
         ...(bands || summaryScale !== undefined || railScale !== undefined ? { flexLayout: {
           ...(bands ? { gridBands: bands } : {}),
@@ -252,7 +256,7 @@ async function loadBoard(page: Page, {
         } } : {}),
       },
     }));
-  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale });
+  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, withBattle, scene, auraCount, attachmentZone)));
@@ -1026,12 +1030,20 @@ async function dragRail(page: Page, dy: number) {
   await page.mouse.up();
 }
 
-for (const railScale of [1, 2] as const) {
-  test(`${railScale}x rail: a first-run hint yields while a dragged rail would cover an opponent's rows and returns with room`, async ({ page }) => {
+const railHintCases = [
+  { hint: "flow", railScale: 1, dismissedHints: [] },
+  { hint: "flow", railScale: 2, dismissedHints: [] },
+  { hint: "sandbox", railScale: 1, dismissedHints: ["flow"] },
+  { hint: "report", railScale: 1, dismissedHints: ["flow", "sandbox"] },
+] as const;
+for (const { hint: hintName, railScale, dismissedHints } of railHintCases) {
+  test(`${railScale}x rail, ${hintName} hint: a first-run hint yields while a dragged rail would cover an opponent's rows and returns with room`, async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1200 });
-    await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused", railScale });
+    await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused", railScale, dismissedHints });
     const rail = page.locator("[data-mobile-action-right]");
     const hint = rail.locator("[data-rail-nudge]");
+    // The chain's hint for these dismissals, and no other.
+    await expect(rail.locator(`[data-rail-nudge="${hintName}"]`)).toHaveCount(1);
     const rows = page.getByTestId("player-area-1").locator("[data-opponent-rows-scroller]").first();
     await expect(hint).toHaveCount(1);
     await page.getByRole("button", { name: "Game menu", exact: true }).click();
@@ -1073,6 +1085,47 @@ for (const railScale of [1, 2] as const) {
   });
 }
 
+test("a first-run hint follows a split/focused board switch: shown without opponent rows, yielded again over them", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const rows = page.locator("[data-opponent-rows-scroller]");
+  await expect(hint).toHaveCount(1);
+  await expect(rows.first()).toBeVisible();
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Visual", exact: true }).click();
+  await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+  // Park the rail so the shown hint would cross the lowest opponent rows by 2 px.
+  const lowestRowsBottom = Math.max(...await rows.evaluateAll((elements) =>
+    elements.map((element) => element.getBoundingClientRect().bottom)));
+  const hintBox = (await hint.boundingBox())!;
+  expect(hintBox.y).toBeGreaterThan(lowestRowsBottom + 40);
+  await dragRail(page, lowestRowsBottom - 2 - hintBox.y);
+  await expect(hint).toHaveCount(0);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(hint).toHaveCount(0);
+
+  // The menu item's name is its action followed by the current layout's status.
+  const toggleLayout = async (action: string) => {
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: new RegExp(`^${action}`) }).click();
+  };
+  // The split overview has no opponent rows scroller: nothing for the hint to cover.
+  await toggleLayout("Switch to split table view");
+  await expect(rows).toHaveCount(0);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the hint stays shown in split").toEqual(new Set([1]));
+  // Back to the focused board: its rows mount under the parked rail again.
+  await toggleLayout("Switch to legacy focused view");
+  await expect(rows.first()).toBeVisible();
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the hint yields again over the focused rows").toEqual(new Set([0]));
+});
+
 test("a first-run hint yields while the open game log carries the rail over an opponent's rows and returns when it closes", async ({ page }) => {
   // Mobile landscape: the log opens below the board, which shrinks and carries
   // the fixed rail up with it; the rail itself neither resizes nor restyles.
@@ -1085,7 +1138,8 @@ test("a first-run hint yields while the open game log carries the rail over an o
   await expect(hint).toHaveCount(1);
   await expect(log).toHaveCount(0);
   const hintBox = (await hint.boundingBox())!;
-  // The hint's share of the rail: its box plus the rail's 6 px column gap (gap-1.5).
+  // The hint's share of the rail: its box plus the rail's 6 px column gap
+  // (gap-1.5), at the default 1x rail scale this test runs at.
   const footprint = hintBox.height + 6;
   const toggleLog = async (name: "Open Game Log" | "Close Game Log") => {
     await page.getByRole("button", { name: "Game menu", exact: true }).click();

@@ -1617,7 +1617,7 @@ function GamePageContent({
       : showReportCardNudge
         ? "report"
         : null;
-  const railNudgeYields = useNudgeYieldsToOpponentRows(railNudge);
+  const railNudgeYields = useNudgeYieldsToOpponentRows(railNudge, effectiveMultiplayerBoardLayout);
 
   return (
     <div

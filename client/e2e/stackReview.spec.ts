@@ -531,11 +531,14 @@ async function clippedByPile(control: Locator) {
   return control.evaluate((element) => {
     const scroller = element.closest("[data-stack-pile-scroller]");
     if (!scroller) throw new Error("The control is not in the stack pile scroller");
-    // The scroller's client area: inside its borders, above a horizontal scrollbar.
-    const top = scroller.getBoundingClientRect().top + scroller.clientTop;
+    // The scroller's client area: inside its borders, clear of its scrollbars.
+    const port = scroller.getBoundingClientRect();
+    const top = port.top + scroller.clientTop;
     const bottom = top + scroller.clientHeight;
+    const left = port.left + scroller.clientLeft;
+    const right = left + scroller.clientWidth;
     const rect = element.getBoundingClientRect();
-    return Math.max(0, top - rect.top, rect.bottom - bottom);
+    return Math.max(0, top - rect.top, rect.bottom - bottom, left - rect.left, rect.right - right);
   });
 }
 
