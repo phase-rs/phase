@@ -2607,6 +2607,9 @@ pub(super) fn eligible_exile_cost_objects(
                 .filter(|o| {
                     o.zone == zone
                         && o.id != source
+                        // CR 118.3: a permanent held for another leg of this cast's
+                        // cost can't pay this one.
+                        && !super::casting::is_held_by_payment_probe(state, o.id)
                         && filter.is_none_or(|f| matches_target_filter(state, o.id, f, &ctx))
                 })
                 .map(|o| o.id)

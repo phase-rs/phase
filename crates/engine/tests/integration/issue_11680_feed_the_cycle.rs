@@ -5,6 +5,7 @@
 
 use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, Effect, EffectScope,
     ReplacementDefinition, TapStateChange, TargetFilter, TargetRef,
@@ -13,7 +14,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ConvokeMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -1288,4 +1289,758 @@ fn held_forage_cards_cannot_pay_a_mana_abilitys_exile_cost() {
         .all(|id| runner.state().objects[id].zone == Zone::Exile));
     assert_eq!(forage_event_count(&commit.events), 1);
     assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+}
+
+/// Verbatim Oracle text (Scryfall, `{3}{U}{U}` Instant).
+const FORCE_OF_WILL: &str = "You may pay 1 life and exile a blue card from your hand rather than pay this spell's mana cost.\nCounter target spell.";
+
+/// Verbatim Oracle text (Scryfall, `{3}` Artifact).
+const TRINISPHERE: &str = "As long as this artifact is untapped, each spell that would cost less than three mana to cast costs three mana to cast. (Additional mana in the cost may be paid with any color of mana or colorless mana. For example, a spell that would cost {1}{B} to cast costs {2}{B} to cast instead.)";
+
+/// Verbatim Oracle text (Scryfall, `{R}` Instant).
+const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+
+/// Verbatim Oracle text (Scryfall, `{U}{U}` Instant).
+const COUNTERSPELL: &str = "Counter target spell.";
+
+/// Verbatim Oracle text (Scryfall, `{1}{R}` Enchantment).
+const UNDERWORLD_BREACH: &str = "Each nonland card in your graveyard has escape. The escape cost is equal to the card's mana cost plus exile three other cards from your graveyard. (You may cast cards from your graveyard for their escape cost.)\nAt the beginning of the end step, sacrifice this enchantment.";
+
+/// Verbatim Oracle text (Scryfall, `{G}` Instant with Convoke).
+const GATHER_COURAGE_BODY: &str = "Target creature gets +2/+2 until end of turn.";
+
+fn find_json_paths_with_object_id(
+    value: &serde_json::Value,
+    target: ObjectId,
+    path: &str,
+    out: &mut Vec<String>,
+) {
+    match value {
+        serde_json::Value::Number(num) if num.as_u64() == Some(target.0) => {
+            out.push(path.to_string());
+        }
+        serde_json::Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                find_json_paths_with_object_id(item, target, &format!("{path}[{idx}]"), out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, item) in map {
+                find_json_paths_with_object_id(item, target, &format!("{path}.{key}"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn json_contains_object_id(value: &serde_json::Value, target: ObjectId) -> bool {
+    let mut paths = Vec::new();
+    find_json_paths_with_object_id(value, target, "$", &mut paths);
+    !paths.is_empty()
+}
+
+struct ForceOfWillBoard {
+    runner: GameRunner,
+    force: ObjectId,
+    bolt: ObjectId,
+    counterspell: ObjectId,
+    islands: Vec<ObjectId>,
+}
+
+/// Builds a two-player stack where P1 has cast Lightning Bolt targeting P0 and
+/// passed priority to P0. P0 holds Force of Will and Counterspell in hand,
+/// controls the requested number of untapped Islands, and optionally faces an
+/// untapped Trinisphere.
+fn force_of_will_board(
+    with_trinisphere: bool,
+    island_count: usize,
+    with_exile_replacements: bool,
+) -> ForceOfWillBoard {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    if with_trinisphere {
+        scenario
+            .add_artifact_from_oracle(P1, "Trinisphere", TRINISPHERE)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 3,
+                shards: vec![],
+            });
+    }
+    if with_exile_replacements {
+        for (name, tap_state) in [
+            ("Synthetic Exile Tap", TapStateChange::Tap),
+            ("Synthetic Exile Untap", TapStateChange::Untap),
+        ] {
+            scenario
+                .add_creature(P0, name, 0, 1)
+                .as_enchantment()
+                .with_replacement_definition(zone_tap_state_replacement(
+                    Zone::Exile,
+                    tap_state,
+                    "If a card would be exiled, modify that event.",
+                ));
+        }
+    }
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(P1, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Red],
+        })
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let force = scenario
+        .add_spell_to_hand_from_oracle(P0, "Force of Will", true, FORCE_OF_WILL)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 3,
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+        })
+        .with_color(vec![ManaColor::Blue])
+        .id();
+    let counterspell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Counterspell", true, COUNTERSPELL)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+        })
+        .with_color(vec![ManaColor::Blue])
+        .id();
+    // A second hidden card in P0's hand guarantees Counterspell's hand slot is
+    // not trivially the sole card in hand.
+    scenario.add_land_to_hand(P0, "Island");
+    let islands: Vec<ObjectId> = (0..island_count)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+    scenario.with_mana_pool(
+        P1,
+        mana(&[(ManaType::Red, if with_trinisphere { 3 } else { 1 })]),
+    );
+    let mut runner = scenario.build();
+
+    // Pass priority from P0 to P1 so P1 can cast Lightning Bolt.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority to P1");
+    let bolt_card_id = runner.state().objects[&bolt].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id: bolt_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 casts Lightning Bolt");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("P1 targets P0 with Lightning Bolt");
+    // P1 holds priority after casting Lightning Bolt; pass it to P0.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes priority to P0");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "P0 must hold priority with Lightning Bolt on the stack"
+    );
+
+    ForceOfWillBoard {
+        runner,
+        force,
+        bolt,
+        counterspell,
+        islands,
+    }
+}
+
+/// Begins a manual Force of Will pitch cast targeting `bolt` and selecting
+/// `counterspell` from hand, returning the resulting `WaitingFor`.
+fn start_manual_force_pitch(
+    runner: &mut GameRunner,
+    force: ObjectId,
+    bolt: ObjectId,
+    counterspell: ObjectId,
+) -> WaitingFor {
+    let force_card_id = runner.state().objects[&force].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: force,
+            card_id: force_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("announcing manual Force of Will must succeed");
+
+    // Step through target selection, alternative-cost choice, and pitch-card
+    // selection without skipping the final waiting state.
+    let mut selected_pitch = false;
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(bolt)),
+                    })
+                    .expect("Force of Will must target Lightning Bolt");
+            }
+            WaitingFor::OptionalCostChoice {
+                cost: AdditionalCost::Choice(branches),
+                ..
+            } => {
+                let alt_idx = branches
+                    .iter()
+                    .position(|branch| !matches!(branch, AbilityCost::Mana { .. }))
+                    .expect("Force of Will must offer its pitch alternative cost");
+                runner
+                    .act(GameAction::DecideOptionalCost { index: alt_idx })
+                    .expect("choosing Force of Will's pitch alternative cost must succeed");
+            }
+            WaitingFor::PayCost {
+                kind:
+                    PayCostKind::ExileFromZone {
+                        zone: ExileCostSourceZone::Hand,
+                    },
+                choices,
+                ..
+            } => {
+                assert!(
+                    choices.contains(&counterspell),
+                    "Counterspell must be offered as blue pitch card: {choices:?}"
+                );
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![counterspell],
+                    })
+                    .expect("selecting Counterspell from hand must succeed");
+                selected_pitch = true;
+                break;
+            }
+            other => panic!("unexpected prompt during manual Force of Will pitch: {other:?}"),
+        }
+    }
+    assert!(
+        selected_pitch,
+        "manual Force of Will pitch must prompt for a blue card in hand"
+    );
+    runner.state().waiting_for.clone()
+}
+
+/// CR 400.2 + CR 601.2g + CR 601.2h: While a pitched hand card waits for a
+/// deferred exile commit (Force of Will under Trinisphere), the card is still
+/// in hand (a hidden zone). Neither its ID nor its identity may appear in an
+/// opponent's (or spectator's) serialized projection, including if the caster
+/// cancels; completing the cast exiles it publicly.
+#[test]
+fn pitched_hand_card_stays_hidden_from_opponent_until_commit_and_on_cancel() {
+    // (1) Pause at Trinisphere's {3} ManaPayment, inspect opponent + spectator
+    // projections, then cancel the cast and re-verify.
+    {
+        let ForceOfWillBoard {
+            mut runner,
+            force,
+            bolt,
+            counterspell,
+            ..
+        } = force_of_will_board(true, 3, false);
+
+        let waiting = start_manual_force_pitch(&mut runner, force, bolt, counterspell);
+        assert!(
+            matches!(waiting, WaitingFor::ManaPayment { player: P0, .. }),
+            "Trinisphere's {{3}} floor must open ManaPayment for manual Force of Will, got {waiting:?}"
+        );
+        assert_eq!(
+            runner.state().objects[&counterspell].zone,
+            Zone::Hand,
+            "CR 601.2g: pitched Counterspell remains in hand until the commit"
+        );
+
+        for (label, projected) in [
+            ("opponent", filter_state_for_viewer(runner.state(), P1)),
+            (
+                "spectator",
+                filter_state_for_unseated_viewer(runner.state()),
+            ),
+        ] {
+            let full_json = serde_json::to_string(&projected).expect("serialize projection");
+            assert!(
+                !full_json.contains("Counterspell"),
+                "CR 400.2 ({label}): pitched card identity leaked while still in hand: {full_json}"
+            );
+            let pending_json = serde_json::to_value(&projected.pending_cast)
+                .expect("serialize projected pending_cast");
+            assert!(
+                !json_contains_object_id(&pending_json, counterspell),
+                "CR 400.2 ({label}): pitched card ID leaked in pending_cast: {pending_json}"
+            );
+            let waiting_json = serde_json::to_value(&projected.waiting_for)
+                .expect("serialize projected waiting_for");
+            assert!(
+                !json_contains_object_id(&waiting_json, counterspell),
+                "CR 400.2 ({label}): pitched card ID leaked in waiting_for: {waiting_json}"
+            );
+            let stack_json =
+                serde_json::to_value(&projected.stack).expect("serialize projected stack");
+            assert!(
+                !json_contains_object_id(&stack_json, counterspell),
+                "CR 400.2 ({label}): pitched card ID leaked on stack: {stack_json}"
+            );
+            if let Some(pending) = projected.pending_cast.as_deref() {
+                assert!(
+                    pending.ability.cost_paid_object.is_none()
+                        && pending.ability.cost_paid_objects.is_empty(),
+                    "CR 400.2 ({label}): deferred exile must not stamp cost_paid snapshots before commit"
+                );
+            }
+            // Exhaustive whole-state check: Counterspell's ObjectId must not
+            // appear anywhere in the projected state outside P0's redacted hand
+            // slot.
+            let mut stripped = serde_json::to_value(&projected).expect("projected value");
+            if let Some(root) = stripped.as_object_mut() {
+                // Exclude non-object-ID scalar counters / format constants that can
+                // coincidentally equal a small numeric ObjectId (e.g. 4).
+                root.remove("format_config");
+                root.remove("next_pip_id");
+            }
+            if let Some(players) = stripped.get_mut("players").and_then(|v| v.as_array_mut()) {
+                for p in players {
+                    if let Some(obj) = p.as_object_mut() {
+                        obj.remove("hand");
+                    }
+                }
+            }
+            if let Some(objects) = stripped.get_mut("objects").and_then(|v| v.as_object_mut()) {
+                if let Some(entry) = objects.remove(&counterspell.0.to_string()) {
+                    let name = entry.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    assert!(
+                        name.is_empty() || name == "Hidden Card",
+                        "CR 400.2 ({label}): hidden hand object must be redacted, got {entry}"
+                    );
+                }
+            }
+            let mut leak_paths = Vec::new();
+            find_json_paths_with_object_id(&stripped, counterspell, "$", &mut leak_paths);
+            assert!(
+                leak_paths.is_empty(),
+                "CR 400.2 ({label}): pitched card ID {} leaked at {leak_paths:?}",
+                counterspell.0
+            );
+        }
+
+        // Cancel the cast: Counterspell stays in P0's hand and remains hidden.
+        runner
+            .act(GameAction::CancelCast)
+            .expect("canceling Force of Will at ManaPayment must succeed");
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        assert_eq!(runner.state().objects[&force].zone, Zone::Hand);
+        assert_eq!(runner.state().objects[&counterspell].zone, Zone::Hand);
+
+        let opponent_after_cancel = filter_state_for_viewer(runner.state(), P1);
+        let cancel_json =
+            serde_json::to_string(&opponent_after_cancel).expect("serialize after cancel");
+        assert!(
+            !cancel_json.contains("Counterspell"),
+            "CR 400.2: canceled pitch card identity leaked to opponent"
+        );
+        assert!(opponent_after_cancel.pending_cast.is_none());
+    }
+
+    // (2) Completing the cast pays {3}, exiles Counterspell, and makes it public.
+    {
+        let ForceOfWillBoard {
+            mut runner,
+            force,
+            bolt,
+            counterspell,
+            islands,
+        } = force_of_will_board(true, 3, false);
+
+        let waiting = start_manual_force_pitch(&mut runner, force, bolt, counterspell);
+        assert!(matches!(
+            waiting,
+            WaitingFor::ManaPayment { player: P0, .. }
+        ));
+
+        for island in islands {
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: island,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("tapping Island for Trinisphere's {3} must succeed");
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("committing Force of Will with {3} paid must succeed");
+
+        assert_cast_committed(&runner, force);
+        assert_eq!(runner.state().objects[&counterspell].zone, Zone::Exile);
+
+        let opponent_after_commit = filter_state_for_viewer(runner.state(), P1);
+        let exiled = opponent_after_commit
+            .objects
+            .get(&counterspell)
+            .expect("exiled Counterspell must be visible to opponent");
+        assert_eq!(exiled.zone, Zone::Exile);
+        assert_eq!(exiled.name, "Counterspell");
+    }
+}
+
+/// CR 118.9d + CR 601.2h + CR 701.61a: Escaping Feed the Cycle via Underworld
+/// Breach with six Swamps in the graveyard, no Food, and {1}{B} floating owes
+/// both forage (exile 3) and escape (exile 3). The second exile prompt must
+/// offer only the three unreserved Swamps, reject any already-held Swamp, exile
+/// six distinct cards at commit, emit one Forage event, and commit the spell.
+#[test]
+fn escape_feed_the_cycle_reserves_first_three_cards_and_exiles_six_distinct() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    scenario
+        .add_enchantment_from_oracle(P0, "Underworld Breach", UNDERWORLD_BREACH)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Red],
+        });
+    let spell = scenario
+        .add_spell_to_graveyard(P0, "Feed the Cycle", true)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Black],
+        })
+        .with_color(vec![ManaColor::Black])
+        .from_oracle_text(FEED_THE_CYCLE)
+        .id();
+    let swamps: Vec<ObjectId> = (0..6)
+        .map(|i| {
+            scenario
+                .add_land_to_graveyard(P0, &format!("Swamp {i}"))
+                .id()
+        })
+        .collect();
+    scenario.with_mana_pool(P0, mana(&[(ManaType::Black, 2)]));
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&spell].card_id;
+    let mut events = runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("escaping Feed the Cycle must start")
+        .events;
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        events.extend(choose_target(&mut runner, bears));
+    }
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice { .. }
+    ) {
+        events.extend(
+            runner
+                .act(GameAction::DecideOptionalCost { index: 0 })
+                .expect("forage branch must be selectable")
+                .events,
+        );
+    }
+
+    // First exile prompt (forage): all 6 Swamps are eligible.
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::ExileFromZone {
+                zone: ExileCostSourceZone::Graveyard,
+            },
+        count: 3,
+        min_count: 3,
+        choices: first_choices,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected first 3-card graveyard exile prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(first_choices.len(), 6);
+    assert!(swamps.iter().all(|id| first_choices.contains(id)));
+
+    let first_three: Vec<ObjectId> = swamps[..3].to_vec();
+    let last_three: Vec<ObjectId> = swamps[3..].to_vec();
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: first_three.clone(),
+            })
+            .expect("selecting first three Swamps must succeed")
+            .events,
+    );
+
+    // Second exile prompt (escape): ONLY the three unreserved Swamps are offered.
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::ExileFromZone {
+                zone: ExileCostSourceZone::Graveyard,
+            },
+        count: 3,
+        min_count: 3,
+        choices: second_choices,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected second 3-card graveyard exile prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(
+        second_choices.len(),
+        3,
+        "CR 118.3 + CR 601.2h: second prompt must offer only the 3 unreserved cards, got {second_choices:?}"
+    );
+    assert!(
+        first_three.iter().all(|id| !second_choices.contains(id)),
+        "CR 118.3: already-held cards must not be re-offered: {second_choices:?}"
+    );
+    assert!(
+        last_three.iter().all(|id| second_choices.contains(id)),
+        "the 3 remaining Swamps must all be offered: {second_choices:?}"
+    );
+    assert!(
+        first_three
+            .iter()
+            .all(|id| runner.state().objects[id].zone == Zone::Graveyard),
+        "CR 601.2g: the first three Swamps remain held in the graveyard until commit"
+    );
+
+    // Attempting to submit the already-held Swamps must be rejected.
+    assert!(
+        runner
+            .act(GameAction::SelectCards {
+                cards: first_three.clone(),
+            })
+            .is_err(),
+        "CR 601.2h: re-submitting reserved cards for the second exile cost must fail"
+    );
+
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: last_three.clone(),
+            })
+            .expect("selecting the three unreserved Swamps must commit Feed the Cycle")
+            .events,
+    );
+
+    assert_cast_committed(&runner, spell);
+    assert!(
+        swamps
+            .iter()
+            .all(|id| runner.state().objects[id].zone == Zone::Exile),
+        "all six distinct Swamps must be exiled"
+    );
+    assert_eq!(
+        forage_event_count(&events),
+        1,
+        "CR 701.61a: escaping Feed the Cycle with forage publishes exactly one Forage event"
+    );
+
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "resolved Feed the Cycle must destroy Grizzly Bears"
+    );
+}
+
+/// CR 702.51a + CR 702.138a + CR 601.2g-h: Escaping Gather Courage via
+/// Underworld Breach carries a deferred exile selection into the payment step
+/// through the shared payment classifier, preserving `ConvokeMode::Convoke`.
+/// Tapping Grizzly Bears pays {G}, exiles the three escape cards at commit,
+/// leaves the Forest untapped, and resolves +2/+2 onto Grizzly Bears.
+#[test]
+fn escape_gather_courage_preserves_convoke_and_leaves_forest_untapped() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_enchantment_from_oracle(P0, "Underworld Breach", UNDERWORLD_BREACH)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Red],
+        });
+    let bears = scenario
+        .add_creature(P0, "Grizzly Bears", 2, 2)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let spell = scenario
+        .add_spell_to_graveyard(P0, "Gather Courage", true)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Green],
+        })
+        .with_color(vec![ManaColor::Green])
+        .from_oracle_text_with_keywords(&["Convoke"], GATHER_COURAGE_BODY)
+        .id();
+    let fodder: Vec<ObjectId> = (0..3)
+        .map(|i| {
+            scenario
+                .add_land_to_graveyard(P0, &format!("Swamp {i}"))
+                .id()
+        })
+        .collect();
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("escaping Gather Courage must start");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        choose_target(&mut runner, bears);
+    }
+
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::ExileFromZone {
+                zone: ExileCostSourceZone::Graveyard,
+            },
+        count: 3,
+        min_count: 3,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "expected escape 3-card exile prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    runner
+        .act(GameAction::SelectCards {
+            cards: fodder.clone(),
+        })
+        .expect("selecting three escape cards must advance to convoke payment");
+
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment {
+            player: P0,
+            convoke_mode: Some(ConvokeMode::Convoke),
+        },
+        "CR 702.51a: deferred-exile escape cast must preserve ConvokeMode::Convoke"
+    );
+    let convoke_action = GameAction::TapForConvoke {
+        object_id: bears,
+        mana_type: ManaType::Green,
+    };
+    assert!(
+        legal_actions(runner.state()).contains(&convoke_action),
+        "CR 702.51a: legal_actions must offer TapForConvoke for Grizzly Bears"
+    );
+    runner
+        .act(convoke_action)
+        .expect("tapping Grizzly Bears for convoke {G} must succeed");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("committing convoked escaped Gather Courage must succeed");
+
+    assert_cast_committed(&runner, spell);
+    assert!(
+        runner.state().objects[&bears].tapped,
+        "Grizzly Bears must be tapped for convoke"
+    );
+    assert!(
+        !runner.state().objects[&forest].tapped,
+        "CR 702.51a: Forest must remain untapped when convoke paid {{G}}"
+    );
+    assert!(
+        fodder
+            .iter()
+            .all(|id| runner.state().objects[id].zone == Zone::Exile),
+        "CR 702.138a: the three escape cards must be exiled at commit"
+    );
+
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&bears].power, Some(4));
+    assert_eq!(runner.state().objects[&bears].toughness, Some(4));
+}
+
+/// CR 601.2g + CR 118.5 + CR 616.1: A manual Force of Will pitch cast at {0}
+/// (no Trinisphere, untapped Island present) has no mana payment in its total
+/// cost, so it must commit directly without opening a `ManaPayment` window,
+/// while still preserving any competing replacement prompt on the exile move.
+#[test]
+fn manual_zero_mana_pitch_cast_commits_without_mana_payment_window() {
+    // (1) Unreplaced {0} pitch cast commits directly with Island untouched.
+    {
+        let ForceOfWillBoard {
+            mut runner,
+            force,
+            bolt,
+            counterspell,
+            islands,
+        } = force_of_will_board(false, 1, false);
+        let life_before = runner.state().players[0].life;
+
+        let waiting = start_manual_force_pitch(&mut runner, force, bolt, counterspell);
+        assert!(
+            !matches!(waiting, WaitingFor::ManaPayment { .. }),
+            "CR 601.2g: a {{0}} pitch cast must not open a ManaPayment window, got {waiting:?}"
+        );
+        assert_cast_committed(&runner, force);
+        assert_eq!(
+            runner.state().objects[&counterspell].zone,
+            Zone::Exile,
+            "Counterspell must be exiled by the direct commit"
+        );
+        assert_eq!(
+            runner.state().players[0].life,
+            life_before - 1,
+            "Force of Will's 1 life cost must be paid"
+        );
+        assert!(
+            !runner.state().objects[&islands[0]].tapped,
+            "untapped Island must remain untapped on a {{0}} cast"
+        );
+    }
+
+    // (2) Competing exile replacement effects on the {0} pitch cast pause at
+    // `ReplacementChoice` directly (still no `ManaPayment` window) and commit
+    // once ordered.
+    {
+        let ForceOfWillBoard {
+            mut runner,
+            force,
+            bolt,
+            counterspell,
+            islands,
+        } = force_of_will_board(false, 1, true);
+
+        let waiting = start_manual_force_pitch(&mut runner, force, bolt, counterspell);
+        assert!(
+            matches!(waiting, WaitingFor::ReplacementChoice { .. }),
+            "CR 601.2g + CR 616.1: competing exile replacements on a {{0}} pitch cast must pause at ReplacementChoice without ManaPayment, got {waiting:?}"
+        );
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("ordering competing exile replacements must commit Force of Will");
+        assert_cast_committed(&runner, force);
+        assert_eq!(runner.state().objects[&counterspell].zone, Zone::Exile);
+        assert!(!runner.state().objects[&islands[0]].tapped);
+    }
 }

@@ -34412,28 +34412,18 @@ fn escape_phyrexian_cost_deducts_life_after_exile() {
     )
     .expect("exile cost selection should succeed");
 
-    // CR 601.2g: the {U/P} is a mana payment, so the mana-ability window opens
-    // before costs are paid; the escape exile waits for the commit.
-    assert!(
-        matches!(waiting2, WaitingFor::ManaPayment { .. }),
-        "expected the mana-ability window, got {waiting2:?}"
-    );
+    // CR 107.4f + CR 601.2g + CR 601.2h: With empty pool and no mana sources,
+    // the Phyrexian {U/P} shard is `LifeOnly` (payable only with 2 life, not
+    // mana), so the Auto cast opens no `ManaPayment` window and pauses directly
+    // at `PhyrexianPayment` to let the caster confirm or cancel (issue #704).
+    // The three escape cards remain in the graveyard until the commit completes.
     assert!(
         chosen
             .iter()
             .all(|id| state.objects[id].zone == Zone::Graveyard),
-        "CR 601.2g: the escape exile is paid at the commit"
+        "CR 601.2h: the escape exile waits for the commit"
     );
-    state.waiting_for = waiting2;
-    let waiting3 =
-        super::casting_costs::finalize_mana_payment(&mut state, PlayerId(0), &mut events)
-            .expect("the payment commit should pause for the Phyrexian payment");
-
-    // CR 107.4f + CR 601.2h: At the commit the Phyrexian {U/P} shard is
-    // `LifeOnly` (empty pool, 20 life), so the engine pauses to let the caster
-    // confirm or cancel rather than silently deducting life (issue #704).
-    // Submitting `PayLife` finalizes the cast and deducts 2 life.
-    match waiting3 {
+    match waiting2 {
         WaitingFor::PhyrexianPayment { shards, .. } => {
             assert_eq!(shards.len(), 1);
             assert!(matches!(
