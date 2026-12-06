@@ -3936,6 +3936,34 @@ describe("WebSocketAdapter", () => {
       });
     });
 
+    it("settles a saying action from its own correlated ActionNoOp without disturbing a parked ordinary command", async () => {
+      const ordinary = trackRejection(subject.submitAction({ type: "PassPriority" }, 0));
+      const ordinaryCommandId = lastSubmissionCommandId(socket);
+      const sayingAction: GameAction = {
+        type: "SayPhrase",
+        data: { payment: 7, seq: 1, at_ms: 100, report: "Saying" },
+      };
+      const sayingOutcome = trackRejection(subject.submitAction(sayingAction, 0));
+      const sayingCommandId = lastSubmissionCommandId(socket);
+
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "ActionNoOp",
+        command_id: sayingCommandId,
+      }));
+      await expect(sayingOutcome()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], delivery: "no-op", is_saying: true },
+      });
+      await expect(Promise.race([ordinary(), Promise.resolve("pending")])).resolves.toBe("pending");
+
+      socket.dispatchSynthetic("message", JSON.stringify({
+        type: "ActionNoOp",
+        command_id: ordinaryCommandId,
+      }));
+      await expect(ordinary()).resolves.toEqual({
+        resolvedWith: { events: [], log_entries: [], delivery: "no-op" },
+      });
+    });
+
     it("does not mark a withheld notice that answered an ordinary command as a saying", async () => {
       deliverOwnershipStateUpdate(socket, "cached", 5);
       const events = vi.fn();

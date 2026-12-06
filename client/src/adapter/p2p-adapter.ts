@@ -5849,7 +5849,11 @@ export class P2PHostAdapter implements EngineAdapter {
         }
         let transition: BrowserTransition;
         let appliedAction: GameAction | null = null;
-        const ingress = this.beginSettlementEcho(pid, requestId, session);
+        // A spoken-payment action is answered by `saying_result`, never by a
+        // state publication's settlement echo.
+        const ingress = msg.action.type === "SayPhrase"
+          ? null
+          : this.beginSettlementEcho(pid, requestId, session);
         try {
           // CRITICAL: pass `pid` (the session-bound PlayerId), NEVER
           // `msg.senderPlayerId`. The envelope check above already guarantees
@@ -5964,26 +5968,44 @@ export class P2PHostAdapter implements EngineAdapter {
           this.abandonSettlementEcho(ingress);
           break;
         }
+        // Applied — classify at authoritative materialization via the bridge's
+        // is_saying flag (WASM) or server saying marker (native). The
+        // expired-opaque-choice path sacrifices Toy Boat without emitting
+        // PhraseSaid (CR 702.24a), so event-based classification fails for
+        // lapses. The bridge returns the authoritative classification from the
+        // engine's action type.
+        const isSaying = transition.result.is_saying ?? transition.result.events.some((e) => e.type === "PhraseSaid");
         if (this.nativeBridge) {
           const revision = this.nativeBridge.takeSettledCommandRevision(pid);
           if (revision !== undefined) {
-            this.claimSettlementEcho(ingress, revision);
+            if (isSaying) {
+              this.abandonSettlementEcho(ingress);
+            } else {
+              this.claimSettlementEcho(ingress, revision);
+            }
           } else {
             await this.send(session, { type: "action_noop", requestId });
             this.abandonSettlementEcho(ingress);
             break;
           }
+        } else if (isSaying) {
+          this.abandonSettlementEcho(ingress);
         }
-        // Applied — classify at authoritative materialization via the bridge's
-        // is_saying flag (WASM) or ActionNoOp response (native). The expired-opaque-
-        // choice path sacrifices Toy Boat without emitting PhraseSaid (CR 702.24a),
-        // so event-based classification fails for lapses. The bridge returns the
-        // authoritative classification from the engine's action type.
-        const isSaying = transition.result.is_saying ?? transition.result.events.some((e) => e.type === "PhraseSaid");
+        if (isSaying && ingress) {
+          // A saying interaction is settled by the explicit `action_noop`
+          // below rather than by a saying-marked state publication (whose guest
+          // ACK carries no completion receipt), so clear any echo that the
+          // native report hook claimed for this exact request.
+          const claimed = this.settlementEchoes.get(pid);
+          if (claimed && claimed.requestId === ingress.requestId && claimed.session === ingress.session) {
+            this.settlementEchoes.delete(pid);
+            this.scheduleTerminalDelivery(pid, ingress.session);
+          }
+        }
         // Applied — same delivery contract as the "action" case above (#7924).
         try {
           await this.publishHostSnapshot(transition.result);
-          await this.broadcastStateUpdate(transition, undefined, isSaying, ingress);
+          await this.broadcastStateUpdate(transition, undefined, isSaying, isSaying ? null : ingress);
           if (this.gameRunState === "running") {
             await this.runAiLoop(isSaying);
           } else {
@@ -7690,21 +7712,31 @@ export class P2PGuestAdapter implements EngineAdapter {
           && (msg.revision < this.cachedRevision
             || (msg.revision === this.cachedRevision && this.withheldState === null))
         ) {
-          // A dropped view only bookkeeps. It still answers a command whose board
-          // this guest was never handed, unless a delivered board already covers it.
-          this.settlePendingSubmission({
-            kind: "resolve",
-            result: this.droppedViewResult(msg.revision),
-          }, completedRequestId);
-          // Report the newer revision held, with only this frame's completion.
-          this.sendStateAck(completedRequestId);
+          // A saying-marked publication answers the saying lane only (its
+          // `saying_result` settles the observation), never the parked ordinary
+          // command — and its acknowledgement carries no completion receipt, so
+          // it cannot retire the ordinary reply's settlement echo either.
+          if (msg.saying) {
+            this.sendStateAck();
+          } else {
+            // A dropped view only bookkeeps. It still answers a command whose board
+            // this guest was never handed, unless a delivered board already covers it.
+            this.settlePendingSubmission({
+              kind: "resolve",
+              result: this.droppedViewResult(msg.revision),
+            }, completedRequestId);
+            // Report the newer revision held, with only this frame's completion.
+            this.sendStateAck(completedRequestId);
+          }
           return;
         }
         this.cachedRevision = msg.revision ?? null;
         this.deliveredRevision = msg.revision ?? null;
         const updateSnapshot = this.cacheSnapshot(msg.state, legalActionsFromWire(msg));
         // A saying-marked publication answers the saying lane only (its
-        // `saying_result` settles the observation), never a parked ordinary command.
+        // `saying_result` settles the observation), never the parked ordinary
+        // command — and its acknowledgement carries no completion receipt, so
+        // it cannot retire the ordinary reply's settlement echo either.
         const settled = msg.saying
           ? false
           : this.settlePendingSubmission({
@@ -7715,7 +7747,7 @@ export class P2PGuestAdapter implements EngineAdapter {
                 ? { events: [], log_entries: [], delivery: "advanced" }
                 : { events: msg.events, log_entries: msg.logEntries },
             }, completedRequestId);
-        this.sendStateAck(completedRequestId);
+        this.sendStateAck(msg.saying ? undefined : completedRequestId);
         this.settleWithheld();
         // Recovery settles the old command, not this transition's payload.
         if (!settled || msg.completedRequestId !== undefined) {

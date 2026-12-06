@@ -4818,23 +4818,27 @@ export class WebSocketAdapter implements EngineAdapter {
       }
 
       case "ActionNoOp": {
-        const commandId = typeof msg.command_id === "number" ? msg.command_id : undefined;
+        if (typeof msg.command_id === "number") {
+          const sayingPending = this.pendingSayingCommands.get(msg.command_id);
+          if (sayingPending) {
+            this.pendingSayingCommands.delete(msg.command_id);
+            sayingPending.resolve({
+              events: [],
+              log_entries: [],
+              delivery: "no-op",
+              is_saying: true,
+            });
+            break;
+          }
+        }
         const pending = this.submission.take(msg.command_id);
         if (pending) {
-          // Check if this was a saying command (direct SayPhrase action or SayPhrase interaction)
-          const sayingPending = commandId !== undefined ? this.pendingSayingCommands.get(commandId) : undefined;
-          const isSaying = Boolean(sayingPending);
-          if (sayingPending) {
-            this.pendingSayingCommands.delete(commandId!);
-          }
-          // A generic no-op stays neutral: the classification is only asserted
-          // when this command was actually a saying, so an ordinary no-op can
-          // never be misread as a spoken payment.
+          // A generic no-op stays neutral: an ordinary command is never
+          // misread as a spoken payment.
           pending.resolve({
             events: [],
             log_entries: [],
             delivery: "no-op",
-            ...(isSaying ? { is_saying: true } : {}),
           });
           this.emit({ type: "actionPendingChanged", pending: false });
         } else if (this.submission.unmatched(msg.command_id).releasesIndicator) {

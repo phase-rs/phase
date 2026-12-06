@@ -253,8 +253,9 @@ describe("P2P saying reply lane", () => {
     }));
     const ordinaryRequestId = sentAction?.requestId;
 
-    // A saying's state_update broadcast arrives (no echoed request id, so it
-    // cannot settle the parked ordinary command):
+    // A saying's fresh state_update broadcast arrives (even if carrying a
+    // completion receipt, it must neither settle the parked ordinary command
+    // nor echo completedRequestId in its state_ack):
     await conn.simulateData({
       type: "state_update",
       saying: true,
@@ -262,6 +263,19 @@ describe("P2P saying reply lane", () => {
       state: remoteState("saying-state"),
       events: [{ marker: "saying-applied" } as unknown as GameEvent],
       logEntries: [],
+      completedRequestId: ordinaryRequestId,
+    });
+    expect(ordinarySettled).toBe(false);
+
+    // A duplicate/stale saying state_update must uphold the same invariant:
+    await conn.simulateData({
+      type: "state_update",
+      saying: true,
+      revision: 2,
+      state: remoteState("saying-state"),
+      events: [{ marker: "saying-applied" } as unknown as GameEvent],
+      logEntries: [],
+      completedRequestId: ordinaryRequestId,
     });
     expect(ordinarySettled).toBe(false);
 
@@ -270,8 +284,23 @@ describe("P2P saying reply lane", () => {
       type: "state_withheld",
       saying: true,
       revision: 3,
+      completedRequestId: ordinaryRequestId,
     });
     expect(ordinarySettled).toBe(false);
+
+    // None of the saying publications' state_acks may carry completedRequestId,
+    // so the host cannot retire the ordinary command's settlement echo early:
+    const sayingAcks = (await conn.getSentMessages()).filter(
+      (m): m is { type: "state_ack"; revision: number; completedRequestId?: number } =>
+        typeof m === "object"
+        && m !== null
+        && (m as { type?: string }).type === "state_ack"
+        && ((m as { revision?: number }).revision ?? 0) >= 2,
+    );
+    expect(sayingAcks.length).toBeGreaterThanOrEqual(3);
+    for (const ack of sayingAcks) {
+      expect(ack.completedRequestId).toBeUndefined();
+    }
 
     // A saying_result arrives:
     await conn.simulateData({
@@ -1389,6 +1418,7 @@ describe("P2P saying reply lane", () => {
       send: (s: unknown, m: unknown) => Promise<boolean>;
       settlementIngress: Map<number, unknown>;
       settlementEchoes: Map<number, unknown>;
+      terminalResult: null;
       authenticatedGuestPlayerId: (s: unknown, m: unknown) => number | null;
       handlePendingTerminalReconnectFrame: (s: unknown, m: unknown) => boolean;
     };
@@ -1399,6 +1429,7 @@ describe("P2P saying reply lane", () => {
     host.gameRunState = "running";
     host.settlementIngress = new Map();
     host.settlementEchoes = new Map();
+    host.terminalResult = null;
     host.guestSessions = new Map([
       [1, session1],
       [2, session2],
@@ -1477,8 +1508,10 @@ describe("P2P saying reply lane", () => {
       1_730_000_000_100,
     );
 
-    // Guest 1's submission resolves!
+    // Guest 1's submission resolves via action_noop and leaves no unretirable echo:
     await expect(guest1Promise).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
+    expect(host.settlementIngress.has(1)).toBe(false);
+    expect(host.settlementEchoes.has(1)).toBe(false);
 
     // Host updates carry saying: true
     expect(hostBroadcasts.length).toBe(2);
@@ -1572,6 +1605,7 @@ describe("P2P saying reply lane", () => {
       send: (s: unknown, m: unknown) => Promise<boolean>;
       settlementIngress: Map<number, unknown>;
       settlementEchoes: Map<number, unknown>;
+      terminalResult: null;
       authenticatedGuestPlayerId: (s: unknown, m: unknown) => number | null;
       handlePendingTerminalReconnectFrame: (s: unknown, m: unknown) => boolean;
     };
@@ -1582,6 +1616,7 @@ describe("P2P saying reply lane", () => {
     host.gameRunState = "running";
     host.settlementIngress = new Map();
     host.settlementEchoes = new Map();
+    host.terminalResult = null;
     host.guestSessions = new Map([
       [1, session1],
       [2, session2],
@@ -1661,8 +1696,9 @@ describe("P2P saying reply lane", () => {
       1_730_000_000_200,
     );
 
-    // Guest 1 settles:
+    // Guest 1 settles via action_noop, and leaves no unretirable settlement echo:
     await expect(guest1Promise).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
+    expect(host.settlementEchoes.has(1)).toBe(false);
 
     // Host updates carry saying: true:
     expect(hostBroadcasts.length).toBe(2);
