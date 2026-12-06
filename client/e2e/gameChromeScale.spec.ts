@@ -26,8 +26,9 @@ const enchantLand = { Enchant: { type: "Typed", type_filters: ["Land"], controll
 const enchantOpponentArtifact = { Enchant: { type: "Typed", type_filters: ["Artifact"], controller: "Opponent", properties: [] } };
 // "stack-creature": the same Invasion trigger on the stack, targeting the last
 // opponent's Grizzly Bears instead of a Pithing Needle. "lands-only": each
-// opponent controls only its Forest.
-type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "tap-animation" | "citadel" | "empty" | "lands-only";
+// opponent controls only its Forest. "commanders": each opponent has only its
+// commander, Isamaru, Hound of Konda, in the command zone.
+type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -55,13 +56,13 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
   const trigger = scene === "stack-creature" ? { ...invasionTrigger, targets: [{ Object: 100 + seats }] } : invasionTrigger;
   const objects = [
     boardObject("forest", 1, 0, "Hand"),
-    ...Array.from({ length: scene === "empty" || scene === "lands-only" ? 1 : seats }, (_, seat) =>
+    ...Array.from({ length: scene === "empty" || scene === "lands-only" || scene === "commanders" ? 1 : seats }, (_, seat) =>
       boardObject("grizzly bears", 101 + seat, seat, "Battlefield", {
         ...(scene ? { entered_battlefield_turn: 0 } : {}),
         ...(scene && seat === 0 ? { tapped: true, counters: { Stun: 1 } } : {}),
         ...(scene === "combat" && seat === 1 ? { tapped: true } : {}),
       })),
-    ...(attachmentZone === "support" ? [] : opponents.map((seat) => boardObject(scene === "citadel" ? "darksteel citadel" : "forest", 110 + seat, seat, "Battlefield", {
+    ...(attachmentZone === "support" || scene === "commanders" ? [] : opponents.map((seat) => boardObject(scene === "citadel" ? "darksteel citadel" : "forest", 110 + seat, seat, "Battlefield", {
       ...(scene === "tapped" ? { tapped: true } : {}),
       attachments: attachmentZone === "lands" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
     }))),
@@ -69,7 +70,7 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
       boardObject(attachmentZone === "lands" ? "wild growth" : "relic bind", 150 + seat * 10 + index, attachmentZone === "lands" ? seat : 0, "Battlefield", {
         attached_to: { type: "Object", data: (attachmentZone === "lands" ? 110 : 120) + seat },
       }))),
-    ...((scene === "tapped" || scene === "tap-animation" || scene === "citadel" || scene === "lands-only") && !withBattle ? [] :
+    ...((scene === "tapped" || scene === "tap-animation" || scene === "citadel" || scene === "lands-only" || scene === "commanders") && !withBattle ? [] :
       opponents.map((seat) => boardObject("pithing needle", 120 + seat, seat, "Battlefield", {
         ...(scene ? { chosen_attributes: [{ type: "CardName", value: "Forest" }] } : {}),
         attachments: attachmentZone === "support" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
@@ -80,6 +81,9 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
     ...(onStack ? [boardObject("invasion of kamigawa", 140, 0, "Battlefield", {
       chosen_attributes: [{ type: "Player", value: 1 }],
     })] : []),
+    ...(scene === "commanders" ? opponents.map((seat) => boardObject("isamaru, hound of konda", 160 + seat, seat, "Command", {
+      is_commander: true,
+    })) : []),
     ...libraries.slice(0, seats).flat(),
   ];
   return {
@@ -91,6 +95,7 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
     seat_order: Array.from({ length: seats }, (_, id) => id),
     objects: Object.fromEntries(objects.map((object) => [object.id, object])),
     battlefield: objects.filter((object) => object.zone === "Battlefield").map((object) => object.id),
+    command_zone: objects.filter((object) => object.zone === "Command").map((object) => object.id),
     next_object_id: onStack ? 401 : Math.max(...objects.map((object) => object.id)) + 1,
     stack: onStack ? [{
       id: 400, source_id: 140, controller: 0,
@@ -154,6 +159,12 @@ const database = {
     oracle_text: "As this artifact enters, choose a card name.\nActivated abilities of sources with the chosen name can't be activated unless they're mana abilities.",
     abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
   },
+  "isamaru, hound of konda": {
+    name: "Isamaru, Hound of Konda", mana_cost: { type: "Cost", generic: 0, shards: ["White"] },
+    card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Dog"] },
+    power: "2", toughness: "2", loyalty: null, defense: null, oracle_text: null,
+    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+  },
   "invasion of kamigawa": {
     name: "Invasion of Kamigawa", mana_cost: { type: "Cost", generic: 3, shards: ["Blue"] },
     card_type: { supertypes: [], core_types: ["Battle"], subtypes: ["Siege"] },
@@ -187,11 +198,12 @@ const cardIdentities: Record<keyof typeof database, { cardId: number; color: str
   "wild growth": { cardId: 5, color: ["Green"] },
   "darksteel citadel": { cardId: 6, color: [] },
   "relic bind": { cardId: 7, color: ["Blue"] },
+  "isamaru, hound of konda": { cardId: 8, color: ["White"] },
 };
 
 function boardObject(
   key: keyof typeof database, id: number, owner: number,
-  zone: "Battlefield" | "Hand" | "Library" = "Battlefield",
+  zone: "Battlefield" | "Hand" | "Library" | "Command" = "Battlefield",
   overrides: Record<string, unknown> = {},
 ) {
   const card = database[key];
@@ -223,7 +235,7 @@ const libraries = [0, 1, 2, 3].map((seat) => Array.from({ length: 20 }, (_, inde
 async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
-  attachmentZone = "lands", collapsedZone, summaryScale, railScale, dismissedHints = [],
+  attachmentZone = "lands", collapsedZone, summaryScale, railScale, dismissedHints = [], commandZoneDisplay,
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
@@ -234,12 +246,13 @@ async function loadBoard(page: Page, {
   railScale?: number;
   /** First-run rail hints already dismissed, so a later hint in the chain is wanted. */
   dismissedHints?: ReadonlyArray<"flow" | "sandbox">;
+  commandZoneDisplay?: "inline" | "compact";
 } = {}) {
   await page.emulateMedia({ reducedMotion: motion === "normal" ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints }) => {
+  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
@@ -252,6 +265,7 @@ async function loadBoard(page: Page, {
         ...(dismissedHints.includes("flow") ? { dismissedFlowHelpNudge: true } : {}),
         ...(dismissedHints.includes("sandbox") ? { dismissedSandboxToolsNudge: true } : {}),
         ...(collapsedZone ? { [collapsedZone === "lands" ? "collapseLands" : "collapseSupport"]: "on" } : {}),
+        ...(commandZoneDisplay ? { commandZoneDisplay } : {}),
         ...(bands || summaryScale !== undefined || railScale !== undefined ? { flexLayout: {
           ...(bands ? { gridBands: bands } : {}),
           ...(summaryScale !== undefined || railScale !== undefined ? { scales: {
@@ -261,7 +275,7 @@ async function loadBoard(page: Page, {
         } } : {}),
       },
     }));
-  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints });
+  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, withBattle, scene, auraCount, attachmentZone)));
@@ -1098,17 +1112,39 @@ for (const { hint: hintName, railScale, dismissedHints } of railHintCases) {
 
 /**
  * The lowest edge, within `column`'s x range, of what a first-run hint keeps
- * clear of in an opponent's `area`: the rows viewport, and each card outside
- * it. Found by the board's own structure, not the marks under test.
+ * clear of in an opponent's `area`: the rows viewport, and everything painted
+ * outside it (each card, control, summary, command dock or group surface with
+ * every element inside it, as its scrollports show it), leaving out the HUD.
+ * Found by the board's own structure, not the row marks under test.
  */
 async function protectedBottom(area: Locator, column: { x: number; width: number }) {
   return area.evaluate((element, column) => {
-    const inColumn = (rect: DOMRect) => rect.right > column.x && rect.left < column.x + column.width;
+    const scrollports = "[data-stack-pile-scroller], [data-opponent-rows-scroller], [data-card-swing-clip]";
+    const roots = [
+      "[data-permanent-card]", "[data-grouped-ids]", "[data-object-id]", "[data-command-dock]",
+      "[data-board-surface]", "button", '[role="button"]', '[role="slider"]',
+    ].join(", ");
+    const shown = (inner: Element) => {
+      let rect = inner.getBoundingClientRect();
+      for (let port = inner.closest(scrollports); port; port = port.parentElement?.closest(scrollports) ?? null) {
+        const band = port.getBoundingClientRect();
+        const top = Math.min(Math.max(rect.top, band.top), band.bottom);
+        const bottom = Math.max(Math.min(rect.bottom, band.bottom), band.top);
+        rect = new DOMRect(rect.left, top, rect.width, bottom - top);
+      }
+      return rect;
+    };
+    const painted = new Set<Element>();
+    for (const root of Array.from(element.querySelectorAll(roots))) {
+      if (root.closest('[data-opponent-rows-scroller], [data-debug-label="HUD"]')) continue;
+      painted.add(root);
+      for (const inner of Array.from(root.querySelectorAll("*"))) painted.add(inner);
+    }
+    const inColumn = (rect: DOMRect) => rect.width > 0 && rect.height > 0
+      && rect.right > column.x && rect.left < column.x + column.width;
     const rects = [
       ...Array.from(element.querySelectorAll("[data-opponent-rows-scroller]"), (scroller) => scroller.getBoundingClientRect()),
-      ...Array.from(element.querySelectorAll("[data-permanent-card]"))
-        .filter((card) => !card.closest("[data-opponent-rows-scroller]"))
-        .map((card) => card.getBoundingClientRect()),
+      ...Array.from(painted, shown),
     ].filter(inColumn);
     return Math.max(...rects.map((rect) => rect.bottom));
   }, { x: column.x, width: column.width });
@@ -1215,14 +1251,17 @@ for (const { row, cardId } of splitRowCases) {
     expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
     expect(await cardTakesTapAtCentre(card), "the covered card takes a tap at its centre").toBe(true);
 
-    // Down until the hint clears the card by 8 px: it returns and stays.
+    // Down until the hint clears what the pane paints in its column (the card
+    // and its badges) by 8 px: it returns and stays.
     const parked = centre.y - 20;
-    await dragRail(page, cardBox.y + cardBox.height + 8 - parked);
+    const clear = await protectedBottom(page.getByTestId("player-area-3"), hintBox);
+    expect(clear).toBeGreaterThanOrEqual(cardBox.y + cardBox.height - 0.5);
+    await dragRail(page, clear + 8 - parked);
     await expect(hint).toHaveCount(1);
     expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
     const returned = (await hint.boundingBox())!;
-    expect(returned.y).toBeGreaterThanOrEqual(cardBox.y + cardBox.height);
-    expect(returned.y).toBeLessThan(cardBox.y + cardBox.height + 16);
+    expect(returned.y).toBeGreaterThanOrEqual(clear);
+    expect(returned.y).toBeLessThan(clear + 16);
     expect(await cardTakesTapAtCentre(card)).toBe(true);
   });
 }
@@ -1255,15 +1294,65 @@ test("4-seat split, collapsed lands: a first-run hint yields over an opponent's 
   expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
   expect(await cardTakesTapAtCentre(summary), "the covered summary takes a tap at its centre").toBe(true);
 
-  // Down until the hint clears the summary by 8 px: it returns and stays.
+  // Down until the hint clears what the pane paints in its column (the
+  // summary, and its resize grip while Customize Layout is open) by 8 px: it
+  // returns and stays.
   const parked = centre.y - 20;
-  await dragRail(page, summaryBox.y + summaryBox.height + 8 - parked);
+  const clear = await protectedBottom(area, hintBox);
+  expect(clear).toBeGreaterThanOrEqual(summaryBox.y + summaryBox.height - 0.5);
+  await dragRail(page, clear + 8 - parked);
   await expect(hint).toHaveCount(1);
   expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
   const returned = (await hint.boundingBox())!;
-  expect(returned.y).toBeGreaterThanOrEqual(summaryBox.y + summaryBox.height);
-  expect(returned.y).toBeLessThan(summaryBox.y + summaryBox.height + 16);
+  expect(returned.y).toBeGreaterThanOrEqual(clear);
+  expect(returned.y).toBeLessThan(clear + 16);
   expect(await cardTakesTapAtCentre(summary)).toBe(true);
+});
+
+// Each opponent has only its commander, shown inline as its card or compact as
+// the dock's button; seat 3's is found by the dock's structure.
+const commandDockCases = [
+  { dock: "inline", surface: '[data-command-dock="opponent"] [data-object-id="163"]' },
+  { dock: "compact", surface: '[data-command-dock="opponent"] > button' },
+] as const;
+for (const { dock, surface } of commandDockCases) test(`4-seat split, ${dock} command dock: a first-run hint yields over an opponent's commander, which stays tappable, and returns with room`, async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "commanders", layout: "split", commandZoneDisplay: dock });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const area = page.getByTestId("player-area-3");
+  const target = area.locator(surface);
+  await expect(hint).toHaveCount(1);
+  await expect(target).toBeVisible();
+  await expect(area.locator("[data-permanent-card]")).toHaveCount(0);
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const hintBox = (await hint.boundingBox())!;
+  const box = (await target.boundingBox())!;
+  const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  // Premises: the commander sits in the hint's column, above the hint.
+  expect(centre.x).toBeGreaterThan(hintBox.x + 8);
+  expect(centre.x).toBeLessThan(hintBox.x + hintBox.width - 8);
+  expect(hintBox.y).toBeGreaterThan(box.y + box.height + 40);
+
+  // Drag up until the shown hint would cover the commander's centre.
+  await dragRail(page, centre.y - 20 - hintBox.y);
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+  expect(await cardTakesTapAtCentre(target), "the covered commander takes a tap at its centre").toBe(true);
+
+  // Down until the hint clears what the pane paints in its column (the dock)
+  // by 8 px: it returns and stays.
+  const parked = centre.y - 20;
+  const clear = await protectedBottom(area, hintBox);
+  expect(clear).toBeGreaterThanOrEqual(box.y + box.height - 0.5);
+  await dragRail(page, clear + 8 - parked);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+  const returned = (await hint.boundingBox())!;
+  expect(returned.y).toBeGreaterThanOrEqual(clear);
+  expect(returned.y).toBeLessThan(clear + 16);
+  expect(await cardTakesTapAtCentre(target)).toBe(true);
 });
 
 test("4-seat split, normal motion: a first-run hint due as the last stack entry resolves is never painted over the opponent's creature that entry taps into its band", async ({ page }) => {

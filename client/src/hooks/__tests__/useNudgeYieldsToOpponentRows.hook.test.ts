@@ -190,6 +190,35 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     expect(result.current).toBe(true);
   });
 
+  for (const { dock, surface } of [
+    // The inline dock's commander card: a button carrying only the object id.
+    { dock: "inline", surface: { tag: "button", attributes: { "data-object-id": "163" } } },
+    // The compact dock: a plain button, with no object or group marker.
+    { dock: "compact", surface: { tag: "button", attributes: {} as Record<string, string> } },
+  ]) it(`counts a split pane's ${dock} command dock, and not the rest of the row`, () => {
+    rows.removeAttribute("data-opponent-rows");
+    rows.setAttribute("data-opponent-cards", "");
+    const commandDock = element({ "data-command-dock": "opponent" }, rows);
+    const button = document.createElement(surface.tag);
+    for (const [name, value] of Object.entries(surface.attributes)) button.setAttribute(name, value);
+    commandDock.appendChild(button);
+    // The dock hugs its button, at the right of a row that reaches into the
+    // hint's band.
+    const place = (top: number) => {
+      rects.set(commandDock, { left: 1500, right: 1548, top, bottom: top + 48 });
+      rects.set(button, { left: 1500, right: 1548, top, bottom: top + 48 });
+    };
+    place(60);
+    moveRows(210);
+    const first = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(first.result.current).toBe(false);
+    first.unmount();
+    // The dock under the hint does.
+    place(162);
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(result.current).toBe(true);
+  });
+
   it("remeasures when a scroller on the rows' path scrolls", () => {
     const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
     expect(result.current).toBe(false);
@@ -295,6 +324,38 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     // It untaps: clear again, and the hint returns.
     rects.set(card, { left: 1400, right: 1460, top: 112, bottom: 196 });
     card.setAttribute("style", "transform: none");
+    await flushMutations();
+    expect(result.current).toBe(false);
+  });
+
+  it("keeps clear of a decoration that mounts inside a card and reaches past it, with nothing resizing", async () => {
+    // A creature row's card, clear of the hint's band (y 200-250).
+    const creatures = element({ "data-opponent-cards": "" }, pane);
+    rects.set(creatures, { left: 0, right: 1600, top: 100, bottom: 190 });
+    const card = element({ "data-permanent-card": "card-1" }, creatures);
+    rects.set(card, { left: 1400, right: 1460, top: 100, bottom: 184 });
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
+    expect(result.current).toBe(false);
+    // An exile ghost mounts inside the card, 20 px below and right of it: no
+    // element resizes or restyles, and the ghost reaches into the band.
+    const ghost = document.createElement("div");
+    rects.set(ghost, { left: 1420, right: 1480, top: 120, bottom: 204 });
+    act(() => {
+      card.appendChild(ghost);
+    });
+    await flushMutations();
+    expect(result.current).toBe(true);
+    // An element that paints nothing (a hidden tooltip anchor) never counts.
+    act(() => {
+      ghost.remove();
+    });
+    await flushMutations();
+    expect(result.current).toBe(false);
+    const hidden = document.createElement("span");
+    rects.set(hidden, { left: 1420, right: 1420, top: 230, bottom: 230 });
+    act(() => {
+      card.appendChild(hidden);
+    });
     await flushMutations();
     expect(result.current).toBe(false);
   });

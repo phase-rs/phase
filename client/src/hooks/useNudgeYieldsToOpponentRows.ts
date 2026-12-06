@@ -71,10 +71,38 @@ const OPPONENT_ROWS_SELECTOR = "[data-opponent-rows]";
 /** An opponent's row outside that viewport: the hint keeps clear of its cards. */
 const OPPONENT_CARDS_SELECTOR = "[data-opponent-cards]";
 /**
- * What occupies a row: each card, and each element that stands in for a group
- * of objects (a collapsed lands or support summary, a command-zone chip).
+ * The roots of what a row paints: each card, each element that stands for one
+ * object or a group of them (a collapsed lands or support summary, a commander
+ * card, an emblem chip), each control, the command dock, and each surface
+ * marked `data-board-surface` (a card group with its badges, a summary tile
+ * with its grip, a creature-grid header chip). A root counts with everything
+ * inside it, so a card's exile ghosts, keyword strip, attachments, arrow and
+ * corner badges count even where they reach past the card.
  */
-const CARD_SELECTOR = "[data-permanent-card], [data-grouped-ids]";
+const SURFACE_ROOT_SELECTOR = [
+  "[data-permanent-card]", "[data-grouped-ids]", "[data-object-id]", "[data-command-dock]",
+  "[data-board-surface]", "button", '[role="button"]', '[role="slider"]',
+].join(", ");
+
+/**
+ * Every box an opponent row paints: each surface root and each element inside
+ * it, as much of it as its scrollports show. Boxes are kept apart (never one
+ * union), and empty ones are skipped, so a hidden element never stretches a box.
+ */
+function paintedBoxes(holder: Element): DOMRect[] {
+  const elements = new Set<Element>();
+  for (const root of Array.from(holder.querySelectorAll(SURFACE_ROOT_SELECTOR))) {
+    if (elements.has(root)) continue;
+    elements.add(root);
+    for (const inner of Array.from(root.querySelectorAll("*"))) elements.add(inner);
+  }
+  const boxes: DOMRect[] = [];
+  for (const element of elements) {
+    const box = visibleRect(element);
+    if (box.width > 0 && box.height > 0) boxes.push(box);
+  }
+  return boxes;
+}
 const BOARD_SELECTOR = ".contain-paint";
 
 /** The viewport size a footprint was measured at. */
@@ -116,14 +144,14 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
  *
  * What it keeps clear of, in every board layout: the focused opponent's rows
  * viewport (`data-opponent-rows`: other, lands, support and command) as a
- * whole, and every opponent card, each as its live rectangle as much as its
- * scrollports show (a tapped or attached card can reach past its row's box).
- * The cards are those in that viewport and in the rows marked
- * `data-opponent-cards`: each opponent's creatures (the row of cards, or the
- * crowded creature grid) and a split pane's other row and middle row. A
- * collapsed lands or support summary (`data-grouped-ids`) counts as a card:
- * it is the button that opens them. Those rows' empty space does not count, so
- * the hint still shows beside the cards.
+ * whole, and everything painted in the rows marked `data-opponent-cards`:
+ * each opponent's creatures (the row of cards, or the crowded creature grid)
+ * and a split pane's other row and middle row. What a row paints is each
+ * surface root (`SURFACE_ROOT_SELECTOR`) with every element inside it, each as
+ * its live rectangle as much as its scrollports show: a tapped or attached
+ * card, its decorations, a collapsed summary, the command dock, a group's
+ * badges. Those rows' empty space does not count, so the hint still shows
+ * beside them.
  *
  * The hints stay in their first-run order: a yielded hint is "not now", and
  * the next one still waits for it to be dismissed (deliberate).
@@ -140,10 +168,11 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
  * scale (the rail wrapper's transform), a band resize (the board grid's
  * `gridTemplateRows`), the game log opening (the board shrinks) and a row
  * mounting above another. A card turns (taps, untaps, lunges) by writing its
- * own `style` transform, so each protected row's subtree is observed for
- * `style` too; that measure runs as the card is written, before the frame is
- * painted, and applies its answer at once, so a turning card is never painted
- * under the hint.
+ * own `style` transform, and a decoration mounts or changes class without
+ * resizing anything, so each card row's subtree is observed for `style`,
+ * `class` and children too; that measure runs as the change is written, before
+ * the frame is painted, and applies its answer at once, so a turning card or a
+ * new decoration is never painted under the hint.
  */
 export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLayout: string): boolean {
   const [yields, setYields] = useState(false);
@@ -167,9 +196,11 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
     // A drag, a Flex Layout scale or a band resize moves the rail or a row by
     // writing an ancestor's style, without resizing the rail or the row.
     const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => measure());
-    // A card turns by writing its own transform. One observer per effect: a
-    // second observe() call on the same target with the path observer would
-    // replace that observer's options there.
+    // A card turns by writing its own transform, and a decoration (an attack
+    // arrow, an exile ghost, a badge) mounts or changes class without resizing
+    // anything, so each card row's subtree is watched for all three. One
+    // observer per effect: a second observe() call on the same target with the
+    // path observer would replace that observer's options there.
     const cardObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => measure());
     const cardRows = new Set<Element>();
     const observeSize = (element: Element) => {
@@ -213,19 +244,21 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
           viewport,
         });
       }
+      // The rows viewport counts whole (its cards are clipped to it); a card row
+      // counts as what it paints.
       const rows = Array.from(document.querySelectorAll<HTMLElement>(OPPONENT_ROWS_SELECTOR));
-      const cardHolders = [...rows, ...Array.from(document.querySelectorAll<HTMLElement>(OPPONENT_CARDS_SELECTOR))];
+      const cardHolders = Array.from(document.querySelectorAll<HTMLElement>(OPPONENT_CARDS_SELECTOR));
+      for (const holder of rows) observePath(holder);
       for (const holder of cardHolders) {
         observePath(holder);
         if (!cardRows.has(holder)) {
           cardRows.add(holder);
-          cardObserver?.observe(holder, { subtree: true, attributes: true, attributeFilter: ["style"] });
+          cardObserver?.observe(holder, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "class"] });
         }
       }
-      // Each card or summary as it is drawn now, as much of it as its scrollports show.
       const boxes = [
         ...rows.map((row) => row.getBoundingClientRect()),
-        ...cardHolders.flatMap((holder) => Array.from(holder.querySelectorAll(CARD_SELECTOR), (card) => visibleRect(card))),
+        ...cardHolders.flatMap(paintedBoxes),
       ];
       const next = nudgeWouldCoverOpponentRows(
         railRect, nudge !== null, rememberedFootprint(footprints.get(wantedNudge), viewport), scale, boxes);

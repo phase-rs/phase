@@ -293,15 +293,15 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: Creature
   return (
     <div className="flex h-full w-full flex-col gap-1" data-opponent-cards={opponentCards ? "" : undefined}>
       <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 px-2 pt-0.5">
-        <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-slate-200">
+        <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-slate-200" data-board-surface="">
           {t("battlefieldOverflow.creatures.label")}
         </span>
-        <span className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-black tabular-nums text-white">
+        <span className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-black tabular-nums text-white" data-board-surface="">
           {objectIds.length}
         </span>
         <CreatureSummary objects={objects} />
         {edges.bottom && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-cyan-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-cyan-200 ring-1 ring-cyan-300/40">
+          <span data-board-surface="" className="inline-flex items-center gap-1 rounded-full bg-cyan-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-cyan-200 ring-1 ring-cyan-300/40">
             <span aria-hidden className="animate-bounce">↓</span>
             {t("battlefieldOverflow.creatures.scrollHint")}
           </span>
@@ -511,6 +511,7 @@ function ZoneSummaryTile({
     // button — scales and moves WITH the tile. (transform is visual-only, so a
     // handle outside the scaled node would stay at the unscaled corner.)
     <span
+      data-board-surface=""
       className={`relative inline-flex flex-col gap-0.5 ${zone === "support" ? "items-end" : "items-start"}`}
       style={
         summaryScale !== 1
@@ -768,7 +769,7 @@ function CreatureSummary({ objects }: { objects: GameObject[] }) {
   );
 
   return (
-    <span className="group relative inline-flex h-5 items-center gap-1 rounded-full bg-black/45 px-2 text-[10px] font-black tabular-nums text-slate-100 ring-1 ring-white/12">
+    <span data-board-surface="" className="group relative inline-flex h-5 items-center gap-1 rounded-full bg-black/45 px-2 text-[10px] font-black tabular-nums text-slate-100 ring-1 ring-white/12">
       <span aria-hidden>⚔</span>
       <span>{`${power}/${toughness}`}</span>
       <GameplayTooltip className="left-0 right-auto w-52" touch="toggle">

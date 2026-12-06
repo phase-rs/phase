@@ -240,7 +240,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
     // members are currently visible), so a single-member pile must still show ∞.
     if (group.isUnboundedPile) {
       return (
-        <div className="relative">
+        <div className="relative" data-board-surface="">
           <PermanentCard objectId={group.ids[0]} />
           <span className="absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white ring-1 ring-gray-500">
             ∞
@@ -260,7 +260,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
 
   if (renderMode === "expanded") {
     return (
-      <div className="relative flex flex-wrap items-end gap-1">
+      <div className="relative flex flex-wrap items-end gap-1" data-board-surface="">
         {group.ids.map((id) => (
           <PermanentCard key={id} objectId={id} />
         ))}
@@ -282,7 +282,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
 
   if (renderMode === "collapsed") {
     return (
-      <div ref={collapsedAnchorRef} className={`relative ${canOpenPicker ? "z-40" : ""}`}>
+      <div ref={collapsedAnchorRef} className={`relative ${canOpenPicker ? "z-40" : ""}`} data-board-surface="">
         <div className={`relative rounded-lg ${aggregateRingClass}`}>
           <PermanentCard
             objectId={group.ids[0]}
@@ -355,6 +355,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   return (
     <div
       className="relative"
+      data-board-surface=""
       style={{
         // Reserve width for staggered cards beyond the first
         paddingRight: `${(group.count - 1) * staggerPx}px`,
