@@ -1249,7 +1249,6 @@ face = [
   { key = "life cloud", class = "wrong_count", clauses = ["returns X creatures from their graveyard to the battlefield", "then returns X lands from their graveyard to the battlefield."] },
   { key = "lifecraft engine", class = "dropped_qualifier", clauses = ["Vehicle creatures you control are the chosen creature type in addition to their other types."] },
   { key = "lifestream's blessing", class = "wrong_count", clauses = ["Draw X cards, where X is the greatest power among creatures you controlled as you cast this spell."] },
-  { key = "light-paws, emperor's voice", class = "dropped_qualifier", clauses = ["Whenever an Aura you control enters, if you cast it", "you may search your library for an Aura card with mana value less than or equal to that Aura and with a different name than each Aura you control", "put that card onto the battlefield attached to Light-Paws"] },
   { key = "lightform", class = "missing_effect", clauses = ["Manifest the top card of your library and attach this enchantment to it."] },
   { key = "lightmine field", class = "trigger_wrong", clauses = ["Whenever one or more creatures attack"] },
   { key = "lightning surge", class = "missing_effect", clauses = ["Threshold — If there are seven or more cards in your graveyard, instead Lightning Surge deals 6 damage to that permanent or player and the damage can't be prevented."] },

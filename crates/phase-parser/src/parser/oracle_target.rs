@@ -32,7 +32,7 @@ use super::oracle_effect::{
 use super::oracle_ir::ast::AnaphorNumber;
 use super::oracle_ir::context::{
     bind_controller_phrase, ChainPriorPublishers, ChosenColorQualifierScope, DeclaredSlotRegistry,
-    ParseContext, SpellAnaphorBinding, TriggerConditionObjects,
+    DemonstrativeObjectPin, ParseContext, SpellAnaphorBinding, TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
 use super::oracle_nom::condition::parse_apostrophe;
@@ -1399,7 +1399,12 @@ fn parse_target_with_referent<'a>(
             // Goliath Daydreamer) is a replacement clause whose demonstrative is
             // consumed by its own grammar, and binding it to the cast spell
             // reclassifies the clause into a silently swallowed replacement.
-            if let Some(pinned) = ctx.demonstrative_object_ref.clone() {
+            if let Some(pinned) = ctx
+                .demonstrative_object_ref
+                .as_deref()
+                .and_then(DemonstrativeObjectPin::object_filter)
+                .cloned()
+            {
                 return (pinned, rem, syntax);
             }
             // CR 608.2c + CR 701.21a: a gated "If you do," clause whose
@@ -8169,26 +8174,30 @@ fn resolve_relation_subject(
     kind: CombatClauseKind,
     ctx: &ParseContext,
 ) -> Option<CombatRelationSubject> {
-    let names_earlier_target = |pin: &Option<TargetFilter>| {
+    let names_earlier_target = |pin: Option<&TargetFilter>| {
         kind == CombatClauseKind::History && matches!(pin, Some(TargetFilter::ParentTarget))
     };
     match word {
         CombatRelationSubjectWord::SelfName => Some(CombatRelationSubject::Source),
-        CombatRelationSubjectWord::Pronoun if names_earlier_target(&ctx.object_pronoun_ref) => {
+        CombatRelationSubjectWord::Pronoun
+            if names_earlier_target(ctx.object_pronoun_ref.as_ref()) =>
+        {
             Some(CombatRelationSubject::AnaphoricTarget)
         }
         CombatRelationSubjectWord::Pronoun => {
             bare_pronoun_names_ability_source(ctx).then_some(CombatRelationSubject::Source)
         }
-        CombatRelationSubjectWord::Demonstrative => {
-            names_earlier_target(&ctx.demonstrative_object_ref)
-                .then_some(CombatRelationSubject::AnaphoricTarget)
-        }
+        CombatRelationSubjectWord::Demonstrative => names_earlier_target(
+            ctx.demonstrative_object_ref
+                .as_deref()
+                .and_then(DemonstrativeObjectPin::object_filter),
+        )
+        .then_some(CombatRelationSubject::AnaphoricTarget),
         // CR 608.2c + CR 601.2c: "those creatures" names the creatures the earlier
         // instruction announced as targets when they are the nearest antecedent;
         // the relation holds for any of them.
         CombatRelationSubjectWord::OneOfThose => {
-            names_earlier_target(&ctx.plural_demonstrative_object_ref)
+            names_earlier_target(ctx.plural_demonstrative_object_ref.as_ref())
                 .then_some(CombatRelationSubject::AnaphoricTarget)
         }
         CombatRelationSubjectWord::TargetCreature => Some(CombatRelationSubject::ParentTarget),
@@ -9059,8 +9068,10 @@ fn parse_mana_value_suffix_with_referent(
                                 | ObjectScope::Source,
                         },
                 },
-            ) = crate::parser::oracle_quantity::parse_event_context_quantity(phrase.trim())
-            {
+            ) = crate::parser::oracle_quantity::parse_event_context_quantity_with_context(
+                phrase.trim(),
+                ctx,
+            ) {
                 return Some((
                     FilterProp::Cmc {
                         comparator: Comparator::EQ,
@@ -9085,9 +9096,8 @@ fn parse_mana_value_suffix_with_referent(
 
     // CR 202.3 + CR 120.3: Dynamic comparisons referencing the triggering event.
     // "that damage" → `EventContextAmount` (damage amount captured at trigger).
-    // "that <type>" (e.g. "that creature", "that spell") →
-    // `ObjectManaValue { CostPaidObject }` (mana value of the triggering /
-    // cost-paid source object per CR 608.2k).
+    // "that <type>" reads the trigger event's object when the antecedent is
+    // established, with the legacy cost-paid binding for other contexts.
     // Staged checks: first detect "less than" / "greater than", then check for "or equal to".
     type Vbe<'a> = OracleError<'a>;
     let mut try_dynamic = |rest: &str, is_le: bool| -> Option<(FilterProp, usize)> {
@@ -9134,6 +9144,10 @@ fn parse_mana_value_suffix_with_referent(
             nom_primitives::peek_clause_terminator(after.trim_start()).is_ok()
                 || parse_zone_suffix(after.trim_start()).is_some()
         }) {
+            (qty, after)
+        } else if let Ok((after, (qty, _))) =
+            crate::parser::oracle_quantity::parse_event_context_mana_value(a, ctx)
+        {
             (qty, after)
         } else if let Ok((a2, _)) = tag::<_, _, Vbe>("that ").parse(a) {
             // CR 120.3: "that damage" — the damage amount captured by the trigger
@@ -9503,12 +9517,21 @@ fn parse_relative_mana_value_suffix<'a>(
     .parse(text)
     .ok()?;
 
+    let parse_reference = |input| {
+        if let Ok((rest, (qty, _))) =
+            crate::parser::oracle_quantity::parse_event_context_mana_value(input, ctx)
+        {
+            let expr = apply_mana_value_reference_offset(QuantityExpr::Ref { qty }, rest);
+            return Some((expr, consume_mana_value_reference_offset(rest)));
+        }
+        parse_mana_value_reference_expr(input)
+    };
     let rest = rest.trim_start();
     let (value, after) = if matches!(comparator, Comparator::EQ) {
         let (after_as, _) = tag::<_, _, Vbe>("as ").parse(rest).ok()?;
-        parse_mana_value_reference_expr(after_as)?
+        parse_reference(after_as)?
     } else if let Ok((after_than, _)) = tag::<_, _, Vbe>("than ").parse(rest) {
-        parse_mana_value_reference_expr(after_than)?
+        parse_reference(after_than)?
     } else {
         (
             QuantityExpr::Ref {
@@ -15646,7 +15669,9 @@ mod tests {
             ..Default::default()
         };
         let demonstrative_pin = || ParseContext {
-            demonstrative_object_ref: Some(TargetFilter::ParentTarget),
+            demonstrative_object_ref: Some(DemonstrativeObjectPin::object(
+                TargetFilter::ParentTarget,
+            )),
             ..Default::default()
         };
 
@@ -15731,7 +15756,9 @@ mod tests {
                     "TriggeringSource pin",
                     ParseContext {
                         object_pronoun_ref: Some(TargetFilter::TriggeringSource),
-                        demonstrative_object_ref: Some(TargetFilter::TriggeringSource),
+                        demonstrative_object_ref: Some(DemonstrativeObjectPin::object(
+                            TargetFilter::TriggeringSource,
+                        )),
                         ..Default::default()
                     },
                 ),
@@ -27635,6 +27662,132 @@ mod tests {
             }
         );
         assert_eq!(&input[consumed..], " from among the milled cards");
+    }
+
+    #[test]
+    fn hammerhead_tyrant_compares_its_target_to_the_cast_spell() {
+        let parsed = crate::parser::parse_oracle_text(
+            "Flying\nWhenever you cast a spell, return up to one target nonland permanent an opponent controls with mana value less than or equal to that spell's mana value to its owner's hand.",
+            "Hammerhead Tyrant",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        let bounce = parsed.triggers[0].execute.as_deref().expect("cast trigger");
+        let crate::types::ability::Effect::Bounce {
+            target: TargetFilter::Typed(filter),
+            ..
+        } = bounce.effect.as_ref()
+        else {
+            panic!(
+                "expected bounce with a filtered target, got {:?}",
+                bounce.effect
+            );
+        };
+        assert!(filter.properties.contains(&FilterProp::Cmc {
+            comparator: Comparator::LE,
+            value: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectManaValue {
+                    scope: ObjectScope::EventSource,
+                },
+            },
+        }));
+    }
+
+    #[test]
+    fn arni_metalbrow_compares_to_each_triggering_creature() {
+        use crate::types::ability::Effect;
+        use crate::types::triggers::TriggerMode;
+
+        let parsed = crate::parser::parse_oracle_text(
+            "Whenever a creature you control attacks or enters attacking, you may pay {1}{R}. If you do, you may put a creature card with mana value less than that creature's mana value from your hand onto the battlefield tapped and attacking.",
+            "Arni Metalbrow",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        assert_eq!(parsed.triggers.len(), 2);
+        for mode in [TriggerMode::Attacks, TriggerMode::ChangesZone] {
+            let trigger = parsed
+                .triggers
+                .iter()
+                .find(|trigger| trigger.mode == mode)
+                .unwrap_or_else(|| panic!("missing {mode:?} trigger"));
+            if mode == TriggerMode::ChangesZone {
+                assert_eq!(trigger.destination, Some(Zone::Battlefield));
+            }
+            let filter = std::iter::successors(trigger.execute.as_deref(), |node| {
+                node.sub_ability.as_deref()
+            })
+            .find_map(|node| match node.effect.as_ref() {
+                Effect::ChangeZone {
+                    origin: Some(Zone::Hand),
+                    destination: Zone::Battlefield,
+                    target: TargetFilter::Typed(filter),
+                    ..
+                } => Some(filter),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing filtered hand-to-battlefield effect for {mode:?}"));
+            // A strict upper bound on an integer mana value is encoded as <= MV - 1.
+            assert!(
+                filter.properties.contains(&FilterProp::Cmc {
+                    comparator: Comparator::LE,
+                    value: QuantityExpr::Offset {
+                        inner: Box::new(QuantityExpr::Ref {
+                            qty: QuantityRef::ObjectManaValue {
+                                scope: ObjectScope::EventSource,
+                            },
+                        }),
+                        offset: -1,
+                    },
+                }),
+                "{mode:?} must use the triggering creature's mana value as the exclusive upper bound: {:?}",
+                filter.properties
+            );
+        }
+    }
+
+    #[test]
+    fn nightmares_and_daydreams_delayed_mill_reads_the_cast_spell() {
+        use crate::types::ability::{DelayedTriggerCondition, Effect};
+        use crate::types::triggers::TriggerMode;
+
+        let parsed = crate::parser::parse_oracle_text(
+            "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after IV.)\nI, II, III — Until your next turn, whenever you cast an instant or sorcery spell, target player mills cards equal to that spell's mana value.\nIV — Draw a card. If a graveyard has twenty or more cards in it, draw three cards instead.",
+            "Nightmares and Daydreams",
+            &[],
+            &["Enchantment".to_string()],
+            &["Saga".to_string()],
+        );
+        let chapter = parsed.triggers[0].execute.as_deref().expect("chapter I");
+        let Effect::CreateDelayedTrigger {
+            condition: DelayedTriggerCondition::WheneverEvent { trigger, .. },
+            effect,
+            ..
+        } = chapter.effect.as_ref()
+        else {
+            panic!(
+                "expected the delayed cast trigger, got {:?}",
+                chapter.effect
+            );
+        };
+        assert_eq!(trigger.mode, TriggerMode::SpellCast);
+        assert!(
+            matches!(
+                effect.effect.as_ref(),
+                Effect::Mill {
+                    count: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectManaValue {
+                            scope: ObjectScope::EventSource
+                        }
+                    },
+                    ..
+                }
+            ),
+            "{:?}",
+            effect.effect
+        );
     }
 
     /// CR 202.3: guard — the fixed-parity head must not shadow the RELATIVE
