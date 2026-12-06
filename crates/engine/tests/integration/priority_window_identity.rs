@@ -961,8 +961,8 @@ fn arming_auto_pass_opens_one_window() {
 }
 
 /// A Hidden-information prompt (Opt: "Scry 1. Draw a card.") advances nothing; the Priority that
-/// follows it counts once. CR 117.3c: casting Opt opens a window; CR 117.3d: the passes hand
-/// priority on and the last resolves the spell into the Scry prompt.
+/// follows it counts once. CR 117.3c: casting Opt opens a window; CR 117.3d: each pass hands
+/// priority on; CR 117.4: when all players pass in succession, Opt resolves into the Scry prompt.
 #[test]
 fn hidden_information_prompt_advances_nothing_and_the_priority_after_it_counts_once() {
     let db = load_db().expect("integration card fixture must load");
