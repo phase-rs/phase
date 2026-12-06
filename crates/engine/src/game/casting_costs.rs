@@ -18113,31 +18113,25 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // CR 603.2h + CR 601.2i: capture the elected resolution cast's "Do this only once
     // each turn" limit BEFORE the stack move, whose zone-exit cleanup drops the
     // `ExileWithAltCost` permission carrying it. Spent below, once the spell is cast.
+    let resolution_cast_cleanup = super::casting::selected_resolution_cast_cleanup(
+        state,
+        object_id,
+        player,
+        casting_permission_index,
+    );
     let resolution_cast_indicated_action =
-        super::casting::selected_resolution_cast_indicated_action(
-            state,
-            object_id,
-            player,
-            casting_permission_index,
-        );
-    // CR 608.2g + CR 601.2i: The exact permission identifies the open cast
-    // window until the stack move clears it. Publish only after cast commit.
-    let resolution_cast_window_source = casting_permission_index.and_then(|index| {
-        let object = state.objects.get(&object_id)?;
-        match object.casting_permissions.get(index.0)? {
-            crate::types::ability::CastingPermission::ExileWithAltCost {
-                resolution_cleanup: Some(cleanup),
-                ..
-            } if matches!(
+        resolution_cast_cleanup.and_then(|cleanup| cleanup.indicated_action.clone());
+    // CR 608.2g + CR 601.2i: Only the elected permission identifies the open
+    // cast window. Publish only after cast commit.
+    let resolution_cast_window_source = casting_permission_index
+        .and(resolution_cast_cleanup)
+        .filter(|cleanup| {
+            matches!(
                 cleanup.success_action,
                 crate::types::ability::ResolutionCastSuccessAction::FreeCastOfferRemaining { .. }
-            ) =>
-            {
-                Some(cleanup.source_id)
-            }
-            _ => None,
-        }
-    });
+            )
+        })
+        .map(|cleanup| cleanup.source_id);
     // CR 601.2a + CR 601.2i: The spell was announced onto the stack earlier,
     // but the object's `zone` field stayed at its origin through cost payment
     // so continuous effects that granted castability ("cards in your graveyard

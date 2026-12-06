@@ -53542,26 +53542,37 @@ fn strip_chain_leading_conditional(
     strip_routed_leading_general_conditional(text, ctx)
 }
 
-fn parse_cast_window_owner_life_loss(input: &str) -> OracleResult<'_, ()> {
-    let (input, _) = (
-        tag("each player who owns "),
-        tag("a spell you cast this way "),
-    )
-        .parse(input)?;
-    let (input, _) = (tag("loses life"), tag(" equal to ")).parse(input)?;
-    let (input, _) = all_consuming(terminated(
-        verify(nom_quantity::parse_quantity_ref, |quantity| {
-            matches!(
-                quantity,
-                QuantityRef::ObjectManaValue {
-                    scope: ObjectScope::Recipient,
-                }
-            )
-        }),
-        opt(tag(".")),
-    ))
-    .parse(input)?;
-    Ok((input, ()))
+fn parse_cast_window_owner_life_loss(
+    input: &str,
+    lower: &str,
+    ctx: &mut ParseContext,
+) -> Option<Effect> {
+    let ((), body) = nom_on_lower(input, lower, |input| {
+        value(
+            (),
+            (
+                tag("each player who owns "),
+                tag("a spell you cast this way "),
+            ),
+        )
+        .parse(input)
+    })?;
+    let mut amount =
+        imperative::parse_life_loss_instruction(body, &body.to_ascii_lowercase(), ctx)?;
+    let QuantityExpr::Ref {
+        qty: QuantityRef::ObjectManaValue { scope },
+    } = &mut amount
+    else {
+        return None;
+    };
+    if *scope != ObjectScope::Anaphoric {
+        return None;
+    }
+    *scope = ObjectScope::Target;
+    Some(Effect::LoseLife {
+        amount,
+        target: Some(TargetFilter::ParentTargetOwner),
+    })
 }
 
 fn parse_effect_chain_ir_body(
@@ -54539,27 +54550,24 @@ fn parse_effect_chain_ir_body(
         let lower_check = normalized_text.to_lowercase();
         // CR 608.2g + CR 608.2h: The owner and mana value both refer to
         // each committed spell from the immediately preceding cast window.
-        if builder.clauses().last().is_some_and(|producer| {
-            matches!(
-                producer.parsed.effect,
-                Effect::CastFromZone {
-                    driver: CastFromZoneDriver::ResolutionWindow { .. },
-                    ..
-                }
-            )
-        }) && parse_cast_window_owner_life_loss(&lower_check).is_ok()
-        {
+        let cast_window_owner_rider = builder
+            .clauses()
+            .last()
+            .filter(|producer| {
+                matches!(
+                    producer.parsed.effect,
+                    Effect::CastFromZone {
+                        driver: CastFromZoneDriver::ResolutionWindow { .. },
+                        ..
+                    }
+                )
+            })
+            .and_then(|_| parse_cast_window_owner_life_loss(normalized_text, &lower_check, ctx));
+        if let Some(effect) = cast_window_owner_rider {
             builder
                 .clause(
                     normalized_text,
-                    parsed_clause(Effect::LoseLife {
-                        amount: QuantityExpr::Ref {
-                            qty: QuantityRef::ObjectManaValue {
-                                scope: ObjectScope::Target,
-                            },
-                        },
-                        target: Some(TargetFilter::ParentTargetOwner),
-                    }),
+                    parsed_clause(effect),
                     chunk.boundary_after,
                     ClauseDisposition::Emit {
                         followup: None,

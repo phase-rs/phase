@@ -16,8 +16,9 @@ use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastOfferKind, WaitingFor};
+use engine::types::game_state::{CastOfferKind, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -159,11 +160,12 @@ fn kefka_exiles_one_random_card_from_each_opponents_graveyard() {
             WaitingFor::DeclareAttackers { .. } => {
                 runner.declare_attackers(&[]).expect("skip combat");
             }
-            _ => {
+            WaitingFor::Priority { .. } => {
                 runner
                     .act(GameAction::PassPriority)
                     .expect("advance to next Kefka trigger");
             }
+            ref other => panic!("unexpected prompt: {other:?}"),
         }
     }
     assert!(
@@ -198,6 +200,110 @@ fn kefka_exiles_one_random_card_from_each_opponents_graveyard() {
     );
     settle(&mut runner);
     assert_eq!(zone_of(&runner, second_cast), Zone::Battlefield);
+}
+
+/// CR 707.10: the copied trigger resolves above a spell unrelated to its window.
+#[test]
+fn kefka_copied_trigger_ignores_unrelated_spell_on_stack() {
+    let db = crate::support::shared_card_db().expect("committed card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    let kefka = scenario.add_real_card(P0, "Kefka, Dancing Mad", Zone::Battlefield, db);
+    let resonator = scenario.add_real_card(P0, "Strionic Resonator", Zone::Battlefield, db);
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P1, "Island", Zone::Battlefield, db);
+    let opt = scenario.add_real_card(P1, "Opt", Zone::Hand, db);
+    let candidate = scenario.add_real_card(P1, "Divination", Zone::Graveyard, db);
+    let mut runner = scenario.build();
+    let before = runner.life(P1);
+
+    runner.advance_to_end_step();
+    let original = runner.state().stack.back().expect("Kefka trigger");
+    assert_eq!(original.source_id, kefka);
+    let original = original.id;
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("give P1 priority");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    runner.cast(opt).commit();
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("give P0 priority");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: resonator,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Strionic Resonator");
+    let activation = runner.state().stack.back().expect("Resonator activation");
+    assert_eq!(runner.state().stack.len(), 3);
+    assert_eq!(activation.source_id, resonator);
+    assert_eq!(
+        activation.ability().expect("activated ability").targets,
+        [TargetRef::Object(original)]
+    );
+    for _ in 0..2 {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        runner
+            .act(GameAction::PassPriority)
+            .expect("resolve Resonator activation");
+    }
+
+    let copy = runner.state().stack.back().expect("copied Kefka trigger");
+    assert_eq!(runner.state().stack.len(), 3);
+    assert_eq!(copy.source_id, kefka);
+    assert_ne!(copy.id, original);
+    assert_eq!(runner.state().stack[1].source_id, opt);
+    runner.resolve_top();
+    assert!(
+        matches!(&runner.state().waiting_for,
+            WaitingFor::CastOffer {
+                player: P0,
+                kind: CastOfferKind::FreeCastWindow { candidates, .. },
+            } if *candidates == [candidate]
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::FreeCastWindowChoice { selection: None })
+        .expect("decline the copied trigger's cast offer");
+
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().stack.len(), 2);
+    assert_eq!(runner.state().stack[0].id, original);
+    assert_eq!(runner.state().stack[1].source_id, opt);
+    assert_eq!(zone_of(&runner, opt), Zone::Stack);
+    assert_eq!(
+        runner.life(P1),
+        before,
+        "Opt was cast outside the copied trigger's window"
+    );
 }
 
 /// CR 202.3d + CR 107.3b: a split spell uses only the chosen half's mana
