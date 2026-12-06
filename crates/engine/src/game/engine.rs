@@ -11757,6 +11757,13 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
         }
     }
     let mut skipped = 0usize;
+    // Only a member on a standing `AutoPass` is driven past a Full Control member's
+    // window. A teammate's bounded request (`SetAutoPass`) still waits for the
+    // holder to hand priority on, so the holder's Full Control keeps the whole
+    // team's window for it.
+    let teammate_on_standing_auto_pass = candidates
+        .iter()
+        .any(|member| standing_auto_pass_passes(state, *member));
     for candidate in candidates {
         if paused_representative == Some(candidate) && !standing_auto_pass_passes(state, candidate)
         {
@@ -11778,7 +11785,10 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
             }
             // The same member with a stale bounded request: drop that request (the
             // Full Control preference outranks it) and keep scanning.
-            AutoPassDecision::Finish if priority::holds_full_control(state, candidate) => {
+            AutoPassDecision::Finish
+                if teammate_on_standing_auto_pass
+                    && priority::holds_full_control(state, candidate) =>
+            {
                 scrub_seat_auto_pass(state, candidate);
             }
             AutoPassDecision::Finish => {
@@ -11788,7 +11798,9 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
             // CR 117.1 + CR 805.5b: a member on Full Control keeps its own window and
             // never passes, but that is its own preference only; a teammate on a
             // standing preference is still driven from its own setting.
-            AutoPassDecision::Break if priority::holds_full_control(state, candidate) => {}
+            AutoPassDecision::Break
+                if teammate_on_standing_auto_pass
+                    && priority::holds_full_control(state, candidate) => {}
             AutoPassDecision::Break => return AutoPassDrive::Stop,
             AutoPassDecision::Exit => {}
         }

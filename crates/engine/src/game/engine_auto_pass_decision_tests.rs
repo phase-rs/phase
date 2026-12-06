@@ -4530,6 +4530,32 @@ fn a_full_control_member_with_a_stale_bounded_request_does_not_block_its_teammat
     );
 }
 
+/// CR 117.1 + CR 805.5b: the boundary of the Full Control carve-out. A teammate's
+/// bounded request (`SetAutoPass`, not the standing Auto-pass mode) armed under the
+/// holder's Full Control does NOT pass: the holder keeps the team's window until it
+/// hands priority on. This is the state entry 11's
+/// `teammate_arming_auto_pass_under_full_control_keeps_the_identity` pins (there on
+/// the whole action path); here at the runner decision.
+#[test]
+fn a_teammates_bounded_request_still_waits_for_a_full_control_holder() {
+    let mut state = two_headed_giant_priority_state();
+    state
+        .priority_passing_modes
+        .insert(PlayerId(0), PriorityPassingMode::FullControl);
+    state.auto_pass.insert(
+        PlayerId(1),
+        AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    );
+    assert!(!priority::holds_auto_pass(&state, PlayerId(1)));
+    assert!(matches!(
+        select_auto_pass_drive(&mut state, PlayerId(0)),
+        AutoPassDrive::Stop
+    ));
+    assert!(state.priority_passes.is_empty());
+}
+
 /// CR 732.2c + CR 117.3d: a standing Auto-pass never passes through a CR 732.2c
 /// pre-cast copy shortcut that must diverge, whatever sessions are live: the
 /// window stays the player's until it meaningfully diverges.
