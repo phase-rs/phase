@@ -1033,7 +1033,11 @@ fn rebind_counter_quantity_scope(count: QuantityExpr, scope: ObjectScope) -> Qua
             qty: match qty {
                 QuantityRef::Power {
                     scope: ObjectScope::Source | ObjectScope::CostPaidObject,
-                } => QuantityRef::Power { scope },
+                    ..
+                } => QuantityRef::Power {
+                    scope,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
+                },
                 QuantityRef::Toughness {
                     scope: ObjectScope::Source | ObjectScope::CostPaidObject,
                 } => QuantityRef::Toughness { scope },
@@ -3815,7 +3819,8 @@ mod tests {
                 count,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: crate::types::ability::ObjectScope::Source
+                        scope: crate::types::ability::ObjectScope::Source,
+                        ..
                     }
                 }
             ),
@@ -3888,7 +3893,8 @@ mod tests {
                 count,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Target
+                        scope: ObjectScope::Target,
+                        ..
                     }
                 }
             ),
@@ -3919,7 +3925,8 @@ mod tests {
                 count,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::EventSource
+                        scope: ObjectScope::EventSource,
+                        ..
                     }
                 }
             ),
@@ -3949,7 +3956,8 @@ mod tests {
                 count,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::EventSource
+                        scope: ObjectScope::EventSource,
+                        ..
                     }
                 }
             ),

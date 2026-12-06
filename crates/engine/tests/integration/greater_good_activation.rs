@@ -421,6 +421,7 @@ fn multi_sacrifice_cost_count_is_honored() {
             count: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             target: TargetFilter::Controller,
@@ -510,6 +511,7 @@ fn multi_sacrifice_cost_resolves_through_pipeline() {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::CostPaidObject,
+                        target_slot: engine::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Controller,
@@ -629,6 +631,7 @@ fn sacrifice_cost_selects_target_before_cost_paid_object_exists() {
             count: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             target: TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature)),

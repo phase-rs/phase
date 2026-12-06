@@ -1300,6 +1300,7 @@ fn creature() -> TargetFilter {
 fn power_src() -> QuantityRef {
     QuantityRef::Power {
         scope: ObjectScope::Source,
+        target_slot: crate::types::ability::PowerTargetSlot::Derived,
     }
 }
 fn put_counter_all(count: QuantityExpr) -> Effect {
@@ -1405,6 +1406,7 @@ fn empty_state() -> GameState {
 fn power_event() -> QuantityRef {
     QuantityRef::Power {
         scope: ObjectScope::EventSource,
+        target_slot: crate::types::ability::PowerTargetSlot::Derived,
     }
 }
 /// R4: write the SHARED event object (`TriggeringSource` ⇒ `writes_event_object`):
@@ -2684,6 +2686,7 @@ fn b5_event_live_read_freeze_placement() {
     let ev_read = || {
         with_count(qref(QuantityRef::Power {
             scope: ObjectScope::EventSource,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         }))
     };
     let neg = vec![

@@ -13,7 +13,7 @@ use crate::types::ability::{
     AdditionalCostOrigin, AdditionalCostPaymentSource, BlockPairDirection, ChooseOneOfKind,
     CoinFlipRun, CombatRelation, CombatRelationSubject, CopyRecipient, CountScope,
     CounterAdjustment, DamageKindFilter, DoorLockOp, PlayerRelation,
-    SpellStackToGraveyardReplacement, SubAbilityLink, TargetReadOrigin,
+    SpellStackToGraveyardReplacement, SubAbilityLink, TargetReadOrigin, TriggerConstraint,
 };
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::identifiers::TrackedSetId;
@@ -5727,6 +5727,7 @@ fn exuberant_wolfbear_full_oracle_attack_trigger_targets_human_and_sets_dynamic_
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             },
@@ -17947,7 +17948,8 @@ fn phthisis_destroy_then_lose_life_power_plus_toughness() {
                     exprs[0],
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: ObjectScope::Anaphoric
+                            scope: ObjectScope::Anaphoric,
+                            ..
                         }
                     }
                 ),
@@ -22067,7 +22069,7 @@ fn duggan_private_detective_full_kit_parses() {
                         if matches!(
                             inner.as_ref(),
                             QuantityExpr::Ref {
-                                qty: QuantityRef::Power { scope: ObjectScope::Source }
+                                qty: QuantityRef::Power { scope: ObjectScope::Source, .. }
                             }
                         )
                 ),
@@ -31177,6 +31179,7 @@ fn drizzt_dies_trigger_puts_difference_counters_gated_by_power_comparison() {
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::EventSource,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 "left operand is the dying creature's (LKI) power"
@@ -31186,6 +31189,7 @@ fn drizzt_dies_trigger_puts_difference_counters_gated_by_power_comparison() {
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 "right operand is the source's power"
@@ -31220,6 +31224,7 @@ fn drizzt_dies_trigger_puts_difference_counters_gated_by_power_comparison() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::EventSource,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         }
     );
@@ -31228,6 +31233,7 @@ fn drizzt_dies_trigger_puts_difference_counters_gated_by_power_comparison() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         }
     );
@@ -31527,7 +31533,14 @@ fn conformer_shuriken_binds_difference_to_the_clause_comparison() {
         &["Artifact"],
         &["Equipment"],
     );
-    assert_comparative_difference_chain(&r, |scope| QuantityRef::Power { scope }, Comparator::GT);
+    assert_comparative_difference_chain(
+        &r,
+        |scope| QuantityRef::Power {
+            scope,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
+        },
+        Comparator::GT,
+    );
 }
 
 /// CR 208.1 + CR 608.2c: every shape the comparative gate accepts,
@@ -31536,7 +31549,10 @@ fn conformer_shuriken_binds_difference_to_the_clause_comparison() {
 /// printed).
 #[test]
 fn comparative_pt_gate_accepted_shapes_bind_the_difference() {
-    let power: fn(ObjectScope) -> QuantityRef = |scope| QuantityRef::Power { scope };
+    let power: fn(ObjectScope) -> QuantityRef = |scope| QuantityRef::Power {
+        scope,
+        target_slot: crate::types::ability::PowerTargetSlot::Derived,
+    };
     let toughness: fn(ObjectScope) -> QuantityRef = |scope| QuantityRef::Toughness { scope };
     for (phrase, stat, comparator) in [
         ("greater power", power, Comparator::GT),
@@ -31674,7 +31690,10 @@ fn comparative_gate_after_a_non_announcing_producer_fails_closed() {
     );
     assert_comparative_difference_chain(
         &control,
-        |scope| QuantityRef::Power { scope },
+        |scope| QuantityRef::Power {
+            scope,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
+        },
         Comparator::GT,
     );
 }
@@ -36922,6 +36941,7 @@ fn cyclops_gladiator_if_you_do_damage_back_reads_targets_power_not_sources() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         },
         "the first sentence's 'its power' is the attacking Cyclops's OWN power"
@@ -36950,6 +36970,7 @@ fn cyclops_gladiator_if_you_do_damage_back_reads_targets_power_not_sources() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Anaphoric,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         },
         "the damage-back amount must read the TARGET creature's ('that \
@@ -40857,6 +40878,7 @@ fn fling_damage_equal_to_sacrificed_power() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         }
     );
@@ -43042,5 +43064,43 @@ fn put_there_this_turn_preserves_history_without_effect_duration() {
             "{name}: expected {history:?} in {target:?}"
         );
         assert_eq!(ability.duration, None, "{name}");
+    }
+}
+
+/// CR 603.2b + CR 102.2: The Theorist, Jace Beleren — the first line is a
+/// beginning-of-each-opponent's-draw-step trigger that draws for the controller.
+/// The full-card parse must keep it as a Phase trigger (not drop it into a
+/// loyalty ability or a static).
+#[test]
+fn theorist_jace_beleren_parses_opponents_draw_step_trigger() {
+    let text = "At the beginning of each opponent's draw step, you draw a card.\n\
++1: Create a 1/1 blue Illusion creature token.\n\
+\u{2212}2: For each opponent, return up to one target artifact or creature that player controls to its owner's hand.\n\
+\u{2212}6: Draw three cards. Then put X +1/+1 counters on each creature you control, where X is the number of cards in your hand.";
+    let parsed = parse_oracle_text(
+        text,
+        "The Theorist, Jace Beleren",
+        &[],
+        &["Legendary".to_string(), "Planeswalker".to_string()],
+        &["Jace".to_string()],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::Phase && t.phase == Some(Phase::Draw))
+        .unwrap_or_else(|| {
+            panic!(
+                "expected an opponent's-draw-step trigger, got {:?}",
+                parsed.triggers
+            )
+        });
+    assert_eq!(
+        trigger.constraint,
+        Some(TriggerConstraint::OnlyDuringOpponentsTurn)
+    );
+    assert_eq!(trigger.valid_target, Some(TargetFilter::Opponent));
+    match trigger.execute.as_ref().map(|a| a.effect.as_ref()) {
+        Some(Effect::Draw { target, .. }) => assert_eq!(target, &TargetFilter::Controller),
+        other => panic!("expected a controller Draw, got {other:?}"),
     }
 }

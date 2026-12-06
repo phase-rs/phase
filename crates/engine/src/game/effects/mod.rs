@@ -5306,7 +5306,7 @@ fn effect_reads_instruction_referent(effect: &Effect) -> bool {
         reads |= quantity.any_ref(&mut |qty| {
             matches!(
                 qty,
-                QuantityRef::Power { scope }
+                QuantityRef::Power { scope, .. }
                 | QuantityRef::Toughness { scope }
                 | QuantityRef::ObjectManaValue { scope }
                     if matches!(scope, ObjectScope::Demonstrative | ObjectScope::Anaphoric)
@@ -6143,7 +6143,7 @@ fn try_materialize_reflexive_trigger_inner(
             damage_source: Some(crate::types::ability::DamageSource::Referent { object }),
             amount:
                 QuantityExpr::Ref {
-                    qty: QuantityRef::Power { scope },
+                    qty: QuantityRef::Power { scope, .. },
                 },
             ..
         } = &mut pinned.effect
@@ -10235,7 +10235,10 @@ fn declined_search_quantity_ref_dependency(
     }
     match reference {
         QuantityRef::CountersOn { scope, .. }
-        | QuantityRef::Power { scope }
+        | QuantityRef::Power {
+            scope,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
+        }
         | QuantityRef::BasePower { scope }
         | QuantityRef::Intensity { scope }
         | QuantityRef::Toughness { scope }
@@ -10257,7 +10260,11 @@ fn declined_search_quantity_ref_dependency(
         | QuantityRef::FilteredTrackedSetSize {
             caused_by: None, ..
         } => true,
-        QuantityRef::TargetObjectManaValue { filter } => {
+        QuantityRef::Power {
+            target_slot: crate::types::ability::PowerTargetSlot::Announces(filter),
+            ..
+        }
+        | QuantityRef::TargetObjectManaValue { filter } => {
             !information || declined_search_filter_dependency(state, filter, information, context)
         }
         QuantityRef::TargetControllerCounter { .. } => !context
@@ -15932,7 +15939,7 @@ fn quantity_ref_references_demonstrative(qty: &QuantityRef) -> bool {
     let scope = match qty {
         QuantityRef::ObjectManaValue { scope }
         | QuantityRef::BasePower { scope }
-        | QuantityRef::Power { scope }
+        | QuantityRef::Power { scope, .. }
         | QuantityRef::Toughness { scope }
         | QuantityRef::CountersOn { scope, .. }
         | QuantityRef::ObjectColorCount { scope }
@@ -16700,7 +16707,7 @@ fn collect_clause_minimum_refs<'a>(expr: &'a QuantityExpr, out: &mut Vec<&'a Qua
         QuantityExpr::Ref { qty } => {
             if matches!(
                 qty,
-                QuantityRef::Power { scope: ObjectScope::RingBearer }
+                QuantityRef::Power { scope: ObjectScope::RingBearer, .. }
                     | QuantityRef::ControlledByEachPlayer { .. }
                     | QuantityRef::HandSize {
                         player: PlayerScope::AllPlayers { .. }
@@ -53272,6 +53279,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::CostPaidObject,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Controller,
@@ -53285,6 +53293,7 @@ mod tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::CostPaidObject,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 player: TargetFilter::Controller,
@@ -68308,6 +68317,7 @@ mod tests {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
             comparator: Comparator::GE,
@@ -79187,6 +79197,7 @@ mod tests {
                     amount: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::BatchSource,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     },
                     recipient: EachDamageRecipient::Shared(TargetFilter::Typed(

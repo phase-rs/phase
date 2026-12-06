@@ -34,6 +34,7 @@ fn power_gt_source() -> FilterProp {
         value: QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: engine::types::ability::PowerTargetSlot::Derived,
             },
         },
     }
