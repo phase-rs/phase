@@ -1421,3 +1421,76 @@ fn pass_turn_survives_a_replacement_choice_inside_a_mana_ability_cost() {
     );
     assert_kept(&runner);
 }
+
+/// CR 117.3d + CR 605.3a: preparing mana never gives away the held window, even
+/// when that mana leaves no response. P0's second blue source for Counterspell is
+/// Springleaf Drum ("{T}, Tap an untapped creature you control: Add one mana of
+/// any color."); taking red from it leaves Counterspell unpayable.
+#[test]
+fn pass_turn_keeps_the_held_window_when_mana_removes_the_response() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    let drum = scenario.add_real_card(P0, "Springleaf Drum", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Counterspell", Zone::Hand, db);
+    scenario.add_basic_land(P1, ManaColor::Red);
+    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    fill_libraries(&mut scenario, db, &[P0, P1]);
+    let mut runner = scenario.build();
+    fewer_stops_p0(&mut runner);
+    install_then_opposing_bolt(&mut runner, bolt, armed());
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "reach guard: held for the response"
+    );
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: drum,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("P0 activates Springleaf Drum");
+    for _ in 0..4 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => break,
+            WaitingFor::ChooseManaColor { .. } => {
+                runner
+                    .act(GameAction::ChooseManaColor {
+                        choice: ManaChoice::SingleColor(ManaType::Red),
+                        count: 1,
+                    })
+                    .expect("P0 chooses red");
+            }
+            other => {
+                let pick = engine::ai_support::legal_actions(runner.state())
+                    .into_iter()
+                    .find(|action| {
+                        !matches!(action, GameAction::CancelCast | GameAction::PassPriority)
+                    })
+                    .unwrap_or_else(|| panic!("no way forward at {other:?}"));
+                runner.act(pick).expect("answering Drum's cost");
+            }
+        }
+    }
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Red),
+        1,
+        "reach guard: the mana ability completed with red"
+    );
+
+    assert_eq!(runner.life(P0), 20, "Bolt has not resolved");
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(waiting_player(&runner), P0, "the window stays P0's");
+    let view = view_of(&mut runner, P0);
+    assert!(!view.auto_pass_recommended, "no automatic pass is advised");
+    assert_eq!(view.pass_turn_response_to, Some(bolt.0));
+
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    assert_eq!(runner.life(P0), 17, "P0's own pass resolves Bolt");
+}

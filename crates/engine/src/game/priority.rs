@@ -452,6 +452,7 @@ pub(crate) fn record_pass_turn_shortcut(
             installer,
             mode,
             consumed_step: None,
+            held_for: None,
         },
     );
 }

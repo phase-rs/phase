@@ -10743,6 +10743,9 @@ fn reaction_aware_turn_boundary_decision(
     shortcut: &PassTurnShortcut,
 ) -> (AutoPassDecision, Option<ObjectId>) {
     if let Some(top) = state.stack.last() {
+        if shortcut.held_for == Some(top.id) {
+            return (AutoPassDecision::Break, Some(top.id));
+        }
         match priority::standing_priority_pass(state, player, Some(top)) {
             // The seat's own object whose resolution would waste a mana
             // activation keeps the window, as it does for every request.
@@ -13842,6 +13845,22 @@ fn apply_action(
         .is_some()
         && (crate::ai_support::activates_mana_ability(state, &action)
             || mana_ability_activation_continues(state));
+    // CR 117.3d + CR 605.3a: starting a mana ability in a window the request is
+    // not passing keeps that window. Without this the runner would re-decide
+    // after the ability and could pass it for a seat whose new mana no longer
+    // pays for the response.
+    if keeps_pass_turn_for_mana
+        && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && matches!(
+            auto_pass_decision_detail(state, session_preference_owner).0,
+            AutoPassDecision::Break
+        )
+    {
+        let top = state.stack.back().map(|entry| entry.id);
+        if let Some(record) = state.pass_turn_shortcuts.get_mut(&session_preference_owner) {
+            record.held_for = top;
+        }
+    }
     match &action {
         GameAction::SetAutoPass { .. }
         | GameAction::PassPriority

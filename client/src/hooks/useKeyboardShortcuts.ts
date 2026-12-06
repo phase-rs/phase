@@ -130,7 +130,14 @@ export function useKeyboardShortcuts({
       // would withdraw a turn-boundary request (its own, or one it installed
       // for a seat it controls). The viewer's filtered `auto_pass` carries only
       // its own entry, so it cannot answer that for a controller.
-      const canCancelPassTurn = (viewerInteraction?.passTurnCancelSeats?.length ?? 0) > 0;
+      // That list covers turn-boundary requests only: the seat's own Resolve All
+      // (`UntilStackEmpty`) is always its own to cancel, and with no interaction
+      // published the seat's own entry answers, as before.
+      const ownAutoPass = gameState?.auto_pass?.[getPlayerId()];
+      const canCancelAutoPass = viewerInteraction
+        ? (viewerInteraction.passTurnCancelSeats?.length ?? 0) > 0
+          || ownAutoPass?.type === "UntilStackEmpty"
+        : ownAutoPass != null;
       // `SetAutoPass` is not a preference action: the engine accepts it only
       // from an authorized submitter of the window. The viewer's interaction
       // carries that fact (`canSubmit` + `authorizedSubmitters`, as the pass
@@ -202,7 +209,7 @@ export function useKeyboardShortcuts({
           // Toggle auto-pass: if the engine says a request can be cancelled,
           // cancel it; otherwise set an UntilTurnBoundary session ending at the
           // current turn's end.
-          if (canCancelPassTurn) {
+          if (canCancelAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
           } else if (mayArmPassTurn) {
             dispatchAction({
@@ -266,7 +273,7 @@ export function useKeyboardShortcuts({
         case "Escape": {
           e.preventDefault();
           // The same engine-published answer as Enter.
-          if (canCancelPassTurn) {
+          if (canCancelAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
           } else if (waitingFor?.type === "ManaPayment") {
             dispatch({ type: "CancelCast" });

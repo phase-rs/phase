@@ -9889,6 +9889,7 @@ mod tests {
                 until: TurnBoundary::EndOfCurrentTurn,
             },
             consumed_step: None,
+            held_for: None,
         };
         let mut state = GameState::new(FormatConfig::standard(), 3, 42);
         // Seat 0 installed its own request; seat 1's request was installed by

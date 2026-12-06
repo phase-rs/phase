@@ -213,3 +213,22 @@ describe("Enter and Escape follow the engine's cancel answer (its real envelopes
     expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
   });
 });
+
+// The engine publishes `passTurnCancelSeats` for turn-boundary requests only; a
+// seat's own Resolve All stays cancellable by both keys, in every mode.
+describe("an armed Resolve All is still cancelled by Enter and Escape", () => {
+  it.each([
+    ["Enter", pressEnterOnBoard],
+    ["Escape", pressEscapeOnBoard],
+  ] as const)("%s cancels it when the engine publishes no Pass turn to cancel", (_key, press) => {
+    mountSeat(
+      0,
+      seatState(0, { auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 1 } } }),
+      recommendedPassView("t"),
+    );
+
+    press();
+
+    expect(vi.mocked(dispatchAction).mock.calls).toEqual([[{ type: "CancelAutoPass" }]]);
+  });
+});

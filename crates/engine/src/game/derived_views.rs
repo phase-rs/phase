@@ -10768,6 +10768,7 @@ mod tests {
                     until: TurnBoundary::EndOfCurrentTurn,
                 },
                 consumed_step: None,
+                held_for: None,
             },
         );
         let trusted = serde_json::to_value(&state).expect("serialize trusted state");
