@@ -19,11 +19,17 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { readIntegrationCards } from "../../../test/helpers/integrationCards.ts";
 
 /*
+ * Doomskar: "Destroy all creatures.
+Foretell {1}{W}{W} (During your turn, you
+ * may pay {2} and exile this card from your hand face down. Cast it on a later
+ * turn for its foretell cost.)"
+ *
  * CR 702.143b + CR 117.3c: foretelling a card is a special action that does not
  * use the stack; the player receives priority afterward. No published state
- * field changes, so the pause clock tells the window apart by the interaction
- * id the engine mints at each action boundary. A preference-only write leaves
- * that id alone. Real compiled engine, real adapter, real action sequence.
+ * field changes, so the pause clock tells the window apart by the engine's
+ * window identity (`derived.priority_window_identity`), which every viewer
+ * receives. A hand reorder (CR 402.3) and a preference-only write keep it. Real
+ * compiled engine, real adapter, real action sequence, each viewer's own projection.
  *
  * Integration lane: needs `./scripts/build-wasm.sh wasm-dev` first, then
  * `pnpm exec vitest run --config vitest.integration.config.ts <this file>`.
@@ -75,7 +81,7 @@ afterAll(() => {
 });
 
 describe("the priority pause clock across a real special action", () => {
-  it("restarts after Foretell and keeps the elapsed pause through a preference-only write", async () => {
+  it("restarts after Foretell on both viewers and keeps the elapsed pause through a hand reorder and a preference-only write", async () => {
     const deck = { main_deck: [...Array<string>(30).fill("Doomskar"), ...Array<string>(30).fill("Plains")] };
     let found = false;
     for (let seed = 1; seed <= 300 && !found; seed++) {
@@ -121,25 +127,44 @@ describe("the priority pause clock across a real special action", () => {
     expect(before.waiting_for).toEqual({ type: "Priority", data: { player: SEAT } });
     const doomskar = inHand(before, "Doomskar")[0];
 
-    // The engine session stays the same across the whole sequence, so its ids
-    // are comparable: the viewer's projection comes from the live engine.
-    const seatKey = async () => {
-      const { viewerInteraction } = await adapter.getLegalActionsForViewer(SEAT);
-      return priorityPauseClockKey(SEAT, 0, engineState(), viewerInteraction ?? null);
+    // Each viewer's key comes from that viewer's own projection of the live engine
+    // (the per-viewer snapshot the P2P host sends each guest), never from the raw
+    // state: the opponent (seat 1) holds no opportunity and sees only `derived`.
+    const OPPONENT: PlayerId = 1;
+    const keyFor = async (viewer: PlayerId) => {
+      const { state } = await adapter.getViewerSnapshot(viewer);
+      return priorityPauseClockKey(SEAT, 0, state);
     };
+    const keys = async () => [await keyFor(SEAT), await keyFor(OPPONENT)];
 
-    const first = await seatKey();
-    // A preference-only write keeps the window.
+    const first = await keys();
+    // The engine publishes a window identity for both viewers here.
+    for (const viewer of [SEAT, OPPONENT]) {
+      expect((await adapter.getViewerSnapshot(viewer)).state.derived?.priority_window_identity).toBeTruthy();
+    }
+
+    // A preference-only write keeps the window for both viewers.
     apply(SEAT, { type: "SetPriorityPassingMode", data: { mode: "FullControl" } });
-    expect(await seatKey()).toBe(first);
+    expect(await keys()).toEqual(first);
 
-    // CR 702.143b: the Foretell action pays {2}, exiles the card, and returns priority to the same seat.
+    // CR 402.3: reordering the hand keeps the window for both viewers, though the
+    // engine rotates the acting seat's interaction id (its indexed choices move).
+    const idBefore = (await adapter.getLegalActionsForViewer(SEAT)).viewerInteraction?.opportunities[0]?.interactionId;
+    apply(SEAT, { type: "ReorderHand", data: { order: [...engineState().players[SEAT].hand].reverse() } });
+    const idAfter = (await adapter.getLegalActionsForViewer(SEAT)).viewerInteraction?.opportunities[0]?.interactionId;
+    expect(idAfter).not.toBe(idBefore);
+    expect(await keys()).toEqual(first);
+
+    // CR 702.143b: the Foretell action pays {2}, exiles the card, and returns
+    // priority to the same seat (CR 117.3c). Both viewers' keys change.
     apply(SEAT, { type: "Foretell", data: { object_id: doomskar, card_id: before.objects[doomskar].card_id } });
     const after = engineState();
     expect(after.waiting_for).toEqual({ type: "Priority", data: { player: SEAT } });
     expect(after.stack).toHaveLength(0);
     expect(after.turn_number).toBe(before.turn_number);
     expect(after.phase).toBe(before.phase);
-    expect(await seatKey()).not.toBe(first);
+    const second = await keys();
+    expect(second[0]).not.toBe(first[0]);
+    expect(second[1]).not.toBe(first[1]);
   }, 120_000);
 });

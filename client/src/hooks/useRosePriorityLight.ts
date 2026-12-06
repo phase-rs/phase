@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
-import type { GameState, ViewerInteraction } from "../adapter/types.ts";
+import type { GameState } from "../adapter/types.ts";
 import { windowIdentity, windowKey } from "../game/priorityAttention.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import {
@@ -225,7 +225,7 @@ export function usePriorityPause(
 /**
  * The clock key for one wait: the session that owns it, the engine seat, and
  * the priority window itself (`windowKey`: turn, step occurrence, seat and
- * stack identity, all engine-published). Two successive windows of the same
+ * stack identity, plus the engine's window identity when published). Two successive windows of the same
  * seat, such as an upkeep and the draw step after it, are different waits even
  * when no snapshot between them waits on nothing; updates inside one window
  * (a life change, a new snapshot object) keep the key and so the elapsed
@@ -236,16 +236,15 @@ export function priorityPauseClockKey(
   prioritySeat: number | null,
   sessionGeneration: number,
   gameState: GameState | null,
-  viewerInteraction: ViewerInteraction | null = null,
 ): string | null {
   if (prioritySeat === null || gameState === null) return null;
-  return `${sessionGeneration}:priority:${prioritySeat}:${windowKey(gameState, prioritySeat)}:${windowIdentity(viewerInteraction)}`;
+  return `${sessionGeneration}:priority:${prioritySeat}:${windowKey(gameState, prioritySeat)}:${windowIdentity(gameState)}`;
 }
 
 /** The pause the authoritative store names right now. */
 function currentPauseKey(): string | null {
-  const { waitingFor, gameState, gameSessionGeneration, viewerInteraction } = useGameStore.getState();
-  return priorityPauseClockKey(priorityWaitSeat(waitingFor), gameSessionGeneration, gameState, viewerInteraction);
+  const { waitingFor, gameState, gameSessionGeneration } = useGameStore.getState();
+  return priorityPauseClockKey(priorityWaitSeat(waitingFor), gameSessionGeneration, gameState);
 }
 
 /**

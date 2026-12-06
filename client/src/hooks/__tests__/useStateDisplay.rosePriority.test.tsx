@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ViewerInteraction, WaitingFor } from "../../adapter/types.ts";
+import type { WaitingFor } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import {
@@ -570,42 +570,57 @@ describe("the shared priority pause", () => {
     expect(result.current.priorityPauseLit).toBe(true);
   });
 
-  it("restarts the pause for the window after a special action, told apart by the engine's interaction id", () => {
+  // The engine publishes one window identity for every viewer of the same state
+  // (derived_views.rs `priority_window_identity`, pinned by the engine test
+  // priority_window_identity.rs `identical_for_every_viewer`), so every viewer's
+  // clock follows it: the acting seat, an opponent, a third seat of four and a
+  // spectator.
+  it.each([
+    { viewer: "the acting seat", seat: 0, spectator: false },
+    { viewer: "an opponent", seat: 1, spectator: false },
+    { viewer: "a third seat of four", seat: 2, spectator: false },
+    { viewer: "a spectator", seat: 0, spectator: true },
+  ])("follows the engine's window identity for $viewer: a special action restarts the pause, a display-only write keeps it", ({ seat, spectator }) => {
     // CR 702.143b + CR 117.3c: Foretell uses no stack and returns priority to the
-    // same player, so no published state field changes. The engine mints a new
-    // interaction id for the window that follows.
-    const pass = (id: string) => ({
-      waitingForKind: { code: "priority" }, authorizedSubmitters: [0], canSubmit: true,
-      autoPassRecommended: false, attachmentFans: {}, attachmentViews: {},
-      availability: { type: "inputRequired" },
-      opportunities: [{ interactionId: id, response: { type: "exactChoices", data: { choices: [] } }, surfaces: [], progress: { selected: 0, minimum: 0, maximum: null, aggregate: null, confirmable: false } }],
-    }) as unknown as ViewerInteraction;
+    // same player, so no published state field changes but the window identity.
+    useMultiplayerStore.setState({ activePlayerId: seat, isSpectator: spectator });
+    const wait = buildPriorityWaitingFor({ data: { player: 0 } });
+    const at = (identity: number, extra: Parameters<typeof buildGameState>[0] = {}) =>
+      setWait(wait, { phase: "PreCombatMain", derived: { priority_window_identity: identity }, ...extra });
+    at(1);
+    const { result } = renderHook(() => useStateDisplay());
+    act(() => {
+      vi.advanceTimersByTime(PRIORITY_PAUSE_MS);
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+
+    // A hand reorder (CR 402.3) or a preference write: a new snapshot, the same window.
+    act(() => at(1, { priority_passing_modes: { 0: "FullControl" } }));
+    expect(result.current.priorityPauseLit).toBe(true);
+
+    // The special action: every state field the same, the engine's window new.
+    act(() => at(2, { priority_passing_modes: { 0: "FullControl" } }));
+    expect(result.current.priorityPauseLit).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(PRIORITY_PAUSE_MS);
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+  });
+
+  it("falls back to the state-field key when the engine publishes no window identity", () => {
+    // An older server, or a state without an interaction session, omits the field.
     const wait = buildPriorityWaitingFor({ data: { player: 0 } });
     setWait(wait, { phase: "PreCombatMain" });
-    useGameStore.setState({ viewerInteraction: pass("session.1.10") });
     const { result } = renderHook(() => useStateDisplay());
     act(() => {
       vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS);
     });
     expect(result.current.priorityPauseLit).toBe(true);
-
-    // A preference-only write: a new snapshot, the same interaction id.
-    act(() => {
-      setWait(wait, { phase: "PreCombatMain", priority_passing_modes: { 0: "FullControl" } });
-      useGameStore.setState({ viewerInteraction: pass("session.1.10") });
-    });
+    act(() => setWait(wait, { phase: "PreCombatMain", priority_passing_modes: { 0: "FullControl" } }));
     expect(result.current.priorityPauseLit).toBe(true);
-
-    // The special action: the same state fields, a newly minted id.
-    act(() => {
-      setWait(wait, { phase: "PreCombatMain", priority_passing_modes: { 0: "FullControl" } });
-      useGameStore.setState({ viewerInteraction: pass("session.1.11") });
-    });
+    // The fallback still separates windows by its own fields (a land play).
+    act(() => setWait(wait, { phase: "PreCombatMain", lands_played_this_turn: 1 }));
     expect(result.current.priorityPauseLit).toBe(false);
-    act(() => {
-      vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS);
-    });
-    expect(result.current.priorityPauseLit).toBe(true);
   });
 
   it("keeps the elapsed pause through a preference-only update after a land", () => {

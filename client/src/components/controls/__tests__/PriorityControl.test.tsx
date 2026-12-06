@@ -173,6 +173,10 @@ describe("PriorityControl", () => {
       );
       expect(segment.className).toContain("min-h-8");
     });
-    expect(buttons[buttons.length - 1].className).toContain("after:-top-7");
+    // The badge's target grows only to the right: the status row sits directly
+    // above it and the mode tiles below and to its left (pointer coordinates are
+    // checked in e2e/priorityControlTargets.spec.ts).
+    expect(buttons[buttons.length - 1].className).toContain("after:-right-7");
+    expect(buttons[buttons.length - 1].className).toContain("after:top-0");
   });
 });

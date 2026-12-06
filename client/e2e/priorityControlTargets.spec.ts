@@ -13,14 +13,34 @@ if (!envelope || typeof envelope !== "object" || !("data" in envelope)
 }
 const native = envelope.data.state as { players: Array<Record<string, unknown>> } & Record<string, unknown>;
 const template = native.players[0];
+const objectContract: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/game_object.json", import.meta.url), "utf8"));
+if (!objectContract || typeof objectContract !== "object" || Array.isArray(objectContract)) {
+  throw new Error("GameObject contract fixture is not an object");
+}
+// A nonempty hand, so the Hand button (HandBadge returns null for an empty hand)
+// mounts in the status row directly above the control: the neighbour the badge's
+// target must not cover.
+const FOREST = 1;
+const forestCard = { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] };
+const handForest = {
+  ...objectContract,
+  id: FOREST, card_id: 1, owner: 0, controller: 0, zone: "Hand",
+  name: "Forest", base_name: "Forest",
+  card_types: forestCard, base_card_types: forestCard,
+  mana_cost: { type: "NoCost" }, base_mana_cost: { type: "NoCost" },
+  power: null, base_power: null, toughness: null, base_toughness: null, loyalty: null, base_loyalty: null,
+  color: [], base_color: [], keywords: [], base_keywords: [], abilities: [], base_abilities: [],
+  trigger_definitions: [], base_trigger_definitions: [], static_definitions: [], base_static_definitions: [],
+  replacement_definitions: [], base_replacement_definitions: [], counters: {}, timestamp: 1,
+};
 const state = {
   ...native,
   turn_number: 2,
   active_player: 0,
   phase: "PreCombatMain",
-  players: [0, 1].map((id) => ({ ...template, id, library: [], hand: [], graveyard: [] })),
+  players: [0, 1].map((id) => ({ ...template, id, library: [], hand: id === 0 ? [FOREST] : [], graveyard: [] })),
   seat_order: [0, 1],
-  objects: {}, battlefield: [], stack: [], exile: [], command_zone: [], next_object_id: 1,
+  objects: { [FOREST]: handForest }, battlefield: [], stack: [], exile: [], command_zone: [], next_object_id: 2,
   priority_player: 0,
   waiting_for: { type: "Priority", data: { player: 0 } },
 };
@@ -98,17 +118,39 @@ for (const layout of LAYOUTS) {
     await expect(topRight).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("priority-control-info")).toHaveCount(0);
 
-    // The badge itself opens help; Escape closes it; the part of its target above
-    // the badge, outside the control, opens it too (to the right it can be covered by
-    // the game log, so only the part above is asserted).
+    // The badge itself opens help, and so does the part of its target to its
+    // right (the target grows only rightward: 44 px wide, 16 px tall).
     const badgeBox = await badge.boundingBox();
     if (!badgeBox) throw new Error("badge has no box");
+    const helpAt = async (x: number, y: number) => page.evaluate(([px, py]) =>
+      document.elementFromPoint(px, py)?.closest("button")?.getAttribute("aria-label") ?? null, [x, y]);
     await page.mouse.click(badgeBox.x + badgeBox.width / 2, badgeBox.y + badgeBox.height / 2);
     await expect(page.getByTestId("priority-control-info")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("priority-control-info")).toHaveCount(0);
-    await page.mouse.move(10, 10);
-    await page.mouse.click(badgeBox.x + badgeBox.width / 2, badgeBox.y - 12);
-    await expect(page.getByTestId("priority-control-info")).toBeVisible();
+    expect(await helpAt(badgeBox.x + badgeBox.width + 8, badgeBox.y + badgeBox.height / 2)).toBe("What the priority modes do");
+
+    // Nothing above the badge is its target: the status row sits there.
+    for (const dy of [4, 12, 24]) {
+      expect(await helpAt(badgeBox.x + badgeBox.width / 2, badgeBox.y - dy), `${dy}px above the badge`)
+        .not.toBe("What the priority modes do");
+    }
+
+    // With the hand mounted, a tap on the Hand button's right strip, the part the
+    // badge target used to cover, opens the hand and leaves help closed.
+    const handButton = page.getByRole("button", { name: /full hand/i });
+    // At desktop width the row, and so the Hand button, must be mounted, or this check is vacuous.
+    if (layout.columns === 4) await expect(handButton).toBeVisible();
+    if (await handButton.isVisible()) {
+      const handBox = await handButton.boundingBox();
+      if (!handBox) throw new Error("hand button has no box");
+      await page.mouse.move(10, 10);
+      await page.mouse.click(handBox.x + handBox.width - 3, handBox.y + handBox.height - 3);
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await expect(page.getByTestId("priority-control-info")).toHaveCount(0);
+    } else {
+      // The status row is desktop-only (lg); below it the hand opens elsewhere.
+      expect(layout.columns).toBe(2);
+    }
   });
 }
