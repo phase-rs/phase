@@ -551,14 +551,11 @@ fn declaration_offerable_reserving(
     // CR 601.2h: objects this cast already holds for a deferred tap or exile cost
     // can't pay the declaration too. Before payment the in-hand pending carries
     // the reservation, so the checks below run with it published.
-    let reserved_root_state = (!pending.deferred_tapped_permanents.is_empty()
-        || !pending.deferred_exiled_objects.is_empty()
-        || pending.unpaid_replicate_energy != 0)
-        .then(|| {
-            let mut scratch = state.clone();
-            scratch.pending_cast = Some(Box::new(pending.clone()));
-            scratch
-        });
+    let reserved_root_state = pending.holds_payment_reservations().then(|| {
+        let mut scratch = state.clone();
+        scratch.pending_cast = Some(Box::new(pending.clone()));
+        scratch
+    });
     let state = reserved_root_state.as_ref().unwrap_or(state);
     declaration_offerable_with_payment_root(state, player, pending, cost, reserved_life)
 }
@@ -601,7 +598,8 @@ fn declaration_offerable_with_payment_root(
             return Ok(false);
         }
         if let AbilityCost::Sacrifice(cost) = residual {
-            if !pending.deferred_sacrificed_permanents.is_empty()
+            if (!pending.deferred_sacrificed_permanents.is_empty()
+                || !pending.deferred_exiled_objects.is_empty())
                 && !matches!(cost.target, TargetFilter::SelfRef)
             {
                 let eligible =
@@ -3740,7 +3738,15 @@ pub(crate) fn finish_pending_cost_or_cast(
 
     if pending.additional_cost_flow.is_none() {
         if let Some(req_cost) = pending.deferred_required_additional_cost.take() {
-            if !req_cost.is_payable_for_spell(state, player, pending.object_id) {
+            // CR 118.3 + CR 601.2h + CR 732.1: judge the remaining required cost
+            // with this cast's already-held deferred reservations published so
+            // overlapping fodder (e.g. Forage + Escape with only 5 graveyard
+            // cards) triggers a clean cast reversal instead of trapping the
+            // prompt on an unpayable selection.
+            let payable = with_payment_root(state, pending.payment_reservation_root(), |state| {
+                req_cost.is_payable_for_spell(state, player, pending.object_id)
+            });
+            if !payable {
                 return Err(EngineError::SpellCastReversed {
                     player,
                     pending: Box::new(pending),
@@ -3859,7 +3865,10 @@ pub(crate) fn finish_pending_cost_or_cast(
     // CR 601.2b: If a Required additional cost was deferred while an optional cost
     // (e.g., Casualty) was offered first (Village Rites + Casualty), pay it now.
     if let Some(AdditionalCost::Required(req_cost)) = pending.additional_cost_flow.take() {
-        if !req_cost.is_payable_for_spell(state, player, pending.object_id) {
+        let payable = with_payment_root(state, pending.payment_reservation_root(), |state| {
+            req_cost.is_payable_for_spell(state, player, pending.object_id)
+        });
+        if !payable {
             return Err(EngineError::ActionNotAllowed(
                 "Cannot pay required additional cost".to_string(),
             ));
@@ -5060,13 +5069,15 @@ fn pay_deferred_hand_discard_cost(
     let Some(deferred) = pending.deferred_hand_discard_cost.take() else {
         return Ok(None);
     };
-    let eligible = super::casting::find_eligible_discard_targets(
-        state,
-        player,
-        pending.object_id,
-        pending.ability.context.granting_object,
-        None,
-    );
+    let eligible = with_payment_root(state, pending.payment_reservation_root(), |state| {
+        super::casting::find_eligible_discard_targets(
+            state,
+            player,
+            pending.object_id,
+            pending.ability.context.granting_object,
+            None,
+        )
+    });
     let count = match deferred {
         DeferredHandDiscardCost::Random { count } => {
             if eligible.len() < count {
@@ -14741,19 +14752,15 @@ fn pay_additional_cost_with_source(
             let count =
                 super::quantity::resolve_quantity_with_targets(state, count, &pending.ability)
                     .max(0) as usize;
-            let eligible = with_payment_root(
-                state,
-                (!pending.deferred_exiled_objects.is_empty()).then_some(&pending),
-                |state| {
-                    super::casting::find_eligible_discard_targets(
-                        state,
-                        player,
-                        pending.object_id,
-                        pending.ability.context.granting_object,
-                        None,
-                    )
-                },
-            );
+            let eligible = with_payment_root(state, pending.payment_reservation_root(), |state| {
+                super::casting::find_eligible_discard_targets(
+                    state,
+                    player,
+                    pending.object_id,
+                    pending.ability.context.granting_object,
+                    None,
+                )
+            });
             if eligible.len() < count {
                 return Err(EngineError::ActionNotAllowed(
                     "Not enough cards in hand to discard at random".to_string(),
@@ -14782,20 +14789,16 @@ fn pay_additional_cost_with_source(
     // caster to select any subset. New parses take the typed
     // `AbilityCost::Exile` arm below instead.
     if let Some((zone, filter)) = exile_any_number_effect_cost_parts(&cost) {
-        let eligible = with_payment_root(
-            state,
-            (!pending.deferred_exiled_objects.is_empty()).then_some(&pending),
-            |state| {
-                super::casting::find_eligible_exile_for_cost_targets(
-                    state,
-                    player,
-                    pending.object_id,
-                    pending.ability.context.granting_object,
-                    zone,
-                    Some(filter),
-                )
-            },
-        );
+        let eligible = with_payment_root(state, pending.payment_reservation_root(), |state| {
+            super::casting::find_eligible_exile_for_cost_targets(
+                state,
+                player,
+                pending.object_id,
+                pending.ability.context.granting_object,
+                zone,
+                Some(filter),
+            )
+        });
         return Ok(WaitingFor::PayCost {
             player,
             kind: PayCostKind::ExileFromZone { zone },
@@ -15011,19 +15014,15 @@ fn pay_additional_cost_with_source(
                 return finish_pending_cost_or_cast(state, player, pending, events);
             }
             // CR 601.2b: Discard requires interactive card selection — return a WaitingFor.
-            let eligible = with_payment_root(
-                state,
-                (!pending.deferred_exiled_objects.is_empty()).then_some(&pending),
-                |state| {
-                    super::casting::find_eligible_discard_targets(
-                        state,
-                        player,
-                        pending.object_id,
-                        pending.ability.context.granting_object,
-                        filter.as_ref(),
-                    )
-                },
-            );
+            let eligible = with_payment_root(state, pending.payment_reservation_root(), |state| {
+                super::casting::find_eligible_discard_targets(
+                    state,
+                    player,
+                    pending.object_id,
+                    pending.ability.context.granting_object,
+                    filter.as_ref(),
+                )
+            });
             // CR 601.2b: Defense-in-depth — empty hand means no legal choice.
             if eligible.len() < count {
                 return Err(EngineError::ActionNotAllowed(
@@ -15407,20 +15406,16 @@ fn pay_additional_cost_with_source(
             // CR 118.3 + CR 601.2h: publish the active cast's reservations so
             // `is_held_by_payment_probe` excludes cards already chosen for an
             // earlier deferred exile payment (e.g. Forage + Escape).
-            let eligible = with_payment_root(
-                state,
-                (!pending.deferred_exiled_objects.is_empty()).then_some(&pending),
-                |state| {
-                    super::casting::find_eligible_exile_for_cost_targets(
-                        state,
-                        player,
-                        pending.object_id,
-                        pending.ability.context.granting_object,
-                        narrow_zone,
-                        filter.as_ref(),
-                    )
-                },
-            );
+            let eligible = with_payment_root(state, pending.payment_reservation_root(), |state| {
+                super::casting::find_eligible_exile_for_cost_targets(
+                    state,
+                    player,
+                    pending.object_id,
+                    pending.ability.context.granting_object,
+                    narrow_zone,
+                    filter.as_ref(),
+                )
+            });
             let (min_count, maximum) = exile_from_zone_cost_bounds(count, eligible.len());
             if eligible.len() < min_count {
                 return Err(EngineError::ActionNotAllowed(format!(
@@ -15441,7 +15436,7 @@ fn pay_additional_cost_with_source(
             });
         }
         AbilityCost::CollectEvidence { amount } => {
-            let root = (!pending.deferred_exiled_objects.is_empty()).then(|| pending.clone());
+            let root = pending.payment_reservation_root().cloned();
             return with_payment_root(state, root.as_ref(), |state| {
                 super::effects::collect_evidence::begin_cost_payment(
                     state,
@@ -17178,6 +17173,15 @@ pub(super) struct CostLockInput {
 }
 
 impl CostLockInput {
+    /// CR 118.3 + CR 601.2h: whether the cast this lock carries holds a payment
+    /// reservation, so its payment decisions run with its root published.
+    /// Mirrors `PendingCast::holds_payment_reservations` over the carried fields.
+    fn holds_payment_reservations(&self) -> bool {
+        !self.deferred_tapped_permanents.is_empty()
+            || !self.deferred_exiled_objects.is_empty()
+            || self.unpaid_replicate_energy != 0
+    }
+
     /// Carry a live cast's cost-determination state into the seam. Use this in
     /// preference to building the struct field-by-field: it is the single place
     /// a newly added `PendingCast` cost input has to be wired up.
@@ -17334,9 +17338,9 @@ pub(super) fn pay_and_push_with_lock(
         if has_generic {
             // CR 601.2h: the scan reads the payment reservation, so a cast
             // holding a deferred tap or exile cost runs it with its root published.
-            let root = (!lock.deferred_tapped_permanents.is_empty()
-                || !lock.deferred_exiled_objects.is_empty())
-            .then(|| build_pending(cost));
+            let root = lock
+                .holds_payment_reservations()
+                .then(|| build_pending(cost));
             let eligible: Vec<ObjectId> = with_payment_root(state, root.as_ref(), |state| {
                 state
                     .objects
@@ -17499,9 +17503,7 @@ pub(super) fn pay_and_push_adventure(
     // and delve readers see the reservation (`with_payment_root`). The scope
     // only decides; publication and payment happen after it has restored the
     // previous holder.
-    let root = (!lock.deferred_tapped_permanents.is_empty()
-        || !lock.deferred_exiled_objects.is_empty())
-    .then(|| {
+    let root = lock.holds_payment_reservations().then(|| {
         let mut root = PendingCast::new(object_id, card_id, ability.clone(), cost.clone());
         root.base_cost = base_cost.clone();
         root.casting_variant = casting_variant;

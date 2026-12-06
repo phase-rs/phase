@@ -15035,6 +15035,26 @@ impl PendingCast {
             .any(|exile| exile.object_ids.contains(&id))
     }
 
+    /// CR 118.3 + CR 601.2h: this cast as the payment root, when it holds
+    /// anything that cost authorities read through `GameState::pending_cast`:
+    /// a deferred tap (`holds_tap_reservation`), a deferred exile
+    /// (`holds_deferred_exile`) or replicate energy. While a cast is processed
+    /// it is not the published `pending_cast`, so every payability probe and
+    /// cost prompt in that window publishes this root first; otherwise an
+    /// object or resource already chosen for one cost is offered to another.
+    /// `None` when nothing is held, so the state is read as is.
+    pub(crate) fn payment_reservation_root(&self) -> Option<&Self> {
+        self.holds_payment_reservations().then_some(self)
+    }
+
+    /// Whether this cast holds a payment reservation that cost authorities
+    /// read through `GameState::pending_cast` (see `payment_reservation_root`).
+    pub(crate) fn holds_payment_reservations(&self) -> bool {
+        !self.deferred_tapped_permanents.is_empty()
+            || !self.deferred_exiled_objects.is_empty()
+            || self.unpaid_replicate_energy != 0
+    }
+
     /// CR 601.2g + CR 601.2h: whether a non-mana cost selected earlier is paid
     /// at the commit, after the mana-ability window: a deferred sacrifice,
     /// exile, hand discard or tap.

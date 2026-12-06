@@ -1367,6 +1367,10 @@ fn force_of_will_board(
             });
     }
     if with_exile_replacements {
+        // No printed pair produces two competing CR 616.1 replacement effects
+        // on a Hand -> Exile cost move (nearest printed competing replacement
+        // pair: two Rest in Peace enchantments on a Battlefield -> Graveyard
+        // cost move, exercised in `feed_the_cycle_forage_publishes_after_replacement_choices`).
         for (name, tap_state) in [
             ("Synthetic Exile Tap", TapStateChange::Tap),
             ("Synthetic Exile Untap", TapStateChange::Untap),
@@ -1859,6 +1863,113 @@ fn escape_feed_the_cycle_reserves_first_three_cards_and_exiles_six_distinct() {
         Zone::Graveyard,
         "resolved Feed the Cycle must destroy Grizzly Bears"
     );
+}
+
+/// CR 118.9d + CR 601.2h + CR 732.1: Escaping Feed the Cycle via Underworld
+/// Breach with only five Swamps in the graveyard (no Food, {1}{B} floating)
+/// cannot pay both forage (exile 3) and escape (exile 3). Once three Swamps are
+/// reserved for forage, `finish_pending_cost_or_cast` must judge escape against
+/// the two unreserved Swamps and cleanly reverse the illegal cast back to
+/// Priority with Feed the Cycle and all five Swamps in the graveyard.
+#[test]
+fn escape_feed_the_cycle_with_five_graveyard_cards_reverses_cast() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    scenario
+        .add_enchantment_from_oracle(P0, "Underworld Breach", UNDERWORLD_BREACH)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Red],
+        });
+    let spell = scenario
+        .add_spell_to_graveyard(P0, "Feed the Cycle", true)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Black],
+        })
+        .with_color(vec![ManaColor::Black])
+        .from_oracle_text(FEED_THE_CYCLE)
+        .id();
+    let swamps: Vec<ObjectId> = (0..5)
+        .map(|i| {
+            scenario
+                .add_land_to_graveyard(P0, &format!("Swamp {i}"))
+                .id()
+        })
+        .collect();
+    scenario.with_mana_pool(P0, mana(&[(ManaType::Black, 2)]));
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("escaping Feed the Cycle begins");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        choose_target(&mut runner, bears);
+    }
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice { .. }
+    ) {
+        runner
+            .act(GameAction::DecideOptionalCost { index: 0 })
+            .expect("forage branch selected");
+    }
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::ExileFromZone {
+                zone: ExileCostSourceZone::Graveyard,
+            },
+        count: 3,
+        min_count: 3,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "expected forage 3-card graveyard exile prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+
+    // Selecting 3 of the 5 Swamps leaves only 2 unreserved for escape (which
+    // needs 3), so the illegal cast reverses cleanly back to Priority instead
+    // of trapping the player on an unpayable PayCost prompt.
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: swamps[..3].to_vec(),
+        })
+        .expect("unpayable escape residual must cleanly reverse the cast");
+    assert_eq!(
+        result.waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "CR 732.1: illegal cast must return to Priority, got {:?}",
+        result.waiting_for
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "reversed cast must not remain on the stack"
+    );
+    assert_eq!(
+        runner.state().objects[&spell].zone,
+        Zone::Graveyard,
+        "reversed escaped Feed the Cycle must return to graveyard"
+    );
+    assert!(
+        swamps
+            .iter()
+            .all(|id| runner.state().objects[id].zone == Zone::Graveyard),
+        "CR 732.1: all five Swamps must remain in the graveyard after reversal"
+    );
+    assert_eq!(forage_event_count(&result.events), 0);
 }
 
 /// CR 702.51a + CR 702.138a + CR 601.2g-h: Escaping Gather Courage via
