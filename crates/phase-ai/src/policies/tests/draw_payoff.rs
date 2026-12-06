@@ -11,8 +11,8 @@ use engine::game::zones::create_object;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, CastVariantPaid, DrawReplacementScope, Effect, ModalChoice,
     QuantityExpr, QuantityModification, QuantityRef, ReplacementCondition, ReplacementDefinition,
-    ReplacementMode, StaticDefinition, TargetFilter, TriggerCondition, TriggerConstraint,
-    TriggerDefinition, TriggerLimitSpend,
+    ReplacementMode, SharedQualityRelation, StaticDefinition, TargetFilter, TriggerCondition,
+    TriggerConstraint, TriggerDefinition, TriggerLimitSpend,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -1716,7 +1716,9 @@ fn constrained_two_target_engine(state: &mut GameState) -> ObjectId {
             target_b: creature_filter(),
         },
     );
-    execute.target_constraints = vec![TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }];
+    execute.target_constraints = vec![TargetSelectionConstraint::ObjectControllers {
+        relation: SharedQualityRelation::DoesNotShare,
+    }];
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Enchantment);
     obj.trigger_definitions

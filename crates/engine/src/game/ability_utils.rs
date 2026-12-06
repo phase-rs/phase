@@ -13413,6 +13413,34 @@ fn assign_selected_slots_after_deferred_effect(
     assign_selected_slots_recursive(state, sub_ability, selected_slots, next_slot, announced)
 }
 
+/// CR 115.7a + CR 115.7d + CR 601.2c: re-validate the declaration's group
+/// restrictions (`target_constraints`, e.g. "controlled by the same player")
+/// over the FINAL target set of a retarget. The per-slot pools only know each
+/// slot's own filter, so a change that is legal slot-by-slot can still break
+/// the group restriction announced with the spell.
+pub(crate) fn retarget_final_targets_satisfy_constraints(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    written: &[RetargetSlotAddress],
+) -> bool {
+    let targets: Vec<TargetRef> = written
+        .iter()
+        .filter_map(|address| {
+            node_at(ability, &address.path)?
+                .targets
+                .get(address.slot)
+                .cloned()
+        })
+        .collect();
+    validate_target_constraints(
+        Some(state),
+        &targets,
+        &ability.target_constraints,
+        Some(ability),
+    )
+    .is_ok()
+}
+
 /// CR 115.3: Validate targeting constraints — e.g., different target players must be distinct.
 ///
 /// `ability` is `Some` only on the `_for_ability` validation family (resolution-time
@@ -13446,7 +13474,9 @@ fn validate_target_constraints(
                     ));
                 }
             }
-            TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare } => {
+            TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            } => {
                 let Some(state) = state else {
                     continue;
                 };
@@ -13470,7 +13500,9 @@ fn validate_target_constraints(
                     }
                 }
             }
-            TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::Shares } => {
+            TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::Shares,
+            } => {
                 let Some(state) = state else {
                     continue;
                 };
@@ -13490,8 +13522,7 @@ fn validate_target_constraints(
                 }
                 if controllers.len() > 1 {
                     return Err(EngineError::InvalidAction(
-                        "Selected object targets must be controlled by the same player"
-                            .to_string(),
+                        "Selected object targets must be controlled by the same player".to_string(),
                     ));
                 }
             }
@@ -18574,7 +18605,9 @@ mod tests {
         assert_eq!(slots.len(), 2, "root and child each declare a slot");
         assert!(slots[0].optional);
         assert!(!slots[1].optional);
-        let constraints = [TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }];
+        let constraints = [TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        }];
         let child_only = vec![None, Some(TargetRef::Object(opponent_creature))];
         validate_selected_slots_with_specs(
             &state,
@@ -23230,7 +23263,9 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }],
         )
         .expect("selection starts");
 
@@ -23238,7 +23273,9 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }],
             &progress,
             Some(TargetRef::Object(p0_a)),
         )
@@ -24220,7 +24257,9 @@ mod tests {
         let p1_creature = create_creature(&mut state, PlayerId(1), CardId(3), "Opp");
 
         let mut ability = up_to_n_target_creatures(source, PlayerId(0), 3);
-        ability.target_constraints = vec![TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }];
+        ability.target_constraints = vec![TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        }];
         let target_slots = build_target_slots(&state, &ability).expect("target slots");
         let constraints = ability.target_constraints.clone();
 
@@ -30789,7 +30828,9 @@ mod tests {
                 &specs,
                 &target_slots,
                 &same_controller,
-                &[TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }],
+                &[TargetSelectionConstraint::ObjectControllers {
+                    relation: SharedQualityRelation::DoesNotShare
+                }],
             )
             .is_err(),
             "DifferentObjectControllers must still reject two P0-controlled objects"
@@ -33626,12 +33667,43 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare
+            }],
         ));
         assert!(
             EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before,
             "the existence walk must be compared with its reference"
         );
+    }
+
+    /// CR 115.7a + CR 601.2c: a retarget's final target set is re-checked
+    /// against the announced group restriction, for both relations.
+    #[test]
+    fn retarget_final_targets_honor_object_controller_constraints() {
+        let (state, creatures) = completion_walk_board(3, 2);
+        let (p0_a, p0_b, p1_a) = (creatures[0], creatures[1], creatures[3]);
+        let written = [
+            RetargetSlotAddress {
+                path: Vec::new(),
+                slot: 0,
+            },
+            RetargetSlotAddress {
+                path: Vec::new(),
+                slot: 1,
+            },
+        ];
+        let check = |relation, first, second| {
+            let mut ability = completion_walk_ability(2, 2);
+            ability.targets = vec![TargetRef::Object(first), TargetRef::Object(second)];
+            ability.target_constraints =
+                vec![TargetSelectionConstraint::ObjectControllers { relation }];
+            retarget_final_targets_satisfy_constraints(&state, &ability, &written)
+        };
+        assert!(check(SharedQualityRelation::Shares, p0_a, p0_b));
+        assert!(!check(SharedQualityRelation::Shares, p0_a, p1_a));
+        assert!(check(SharedQualityRelation::DoesNotShare, p0_a, p1_a));
+        assert!(!check(SharedQualityRelation::DoesNotShare, p0_a, p0_b));
     }
 
     /// Known answers on small boards, then every visitor against the
@@ -33640,7 +33712,9 @@ mod tests {
     fn completion_walk_agrees_with_brute_force_on_small_boards() {
         let (state, creatures) = completion_walk_board(3, 2);
         let (p0_a, p1_a) = (creatures[0], creatures[3]);
-        let differ = [TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }];
+        let differ = [TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        }];
 
         // Known Accepted: two targets with different controllers, one of them
         // player 0's first creature.
@@ -33759,7 +33833,9 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }],
             &mut visitor,
             u32::MAX,
         );

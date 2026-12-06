@@ -18897,7 +18897,8 @@ mod where_x_tests {
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, Comparator, ContinuousModification, ControllerRef,
         DigSource, Duration, Effect, FilterProp, ObjectScope, PlayerScope, PtValue, QuantityExpr,
-        QuantityRef, StaticDefinition, TargetFilter, TriggerDefinition, TypeFilter, TypedFilter,
+        QuantityRef, SharedQualityRelation, StaticDefinition, TargetFilter, TriggerDefinition,
+        TypeFilter, TypedFilter,
     };
     use crate::types::counter::CounterType;
     use crate::types::triggers::TriggerMode;
@@ -19933,7 +19934,9 @@ mod where_x_tests {
     fn apply_where_x_to_target_constraint_leaves_non_quantity_unchanged() {
         use crate::types::game_state_kinds::TargetSelectionConstraint;
 
-        let mut constraint = TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare };
+        let mut constraint = TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        };
         let mut unbound = None;
         super::apply_where_x_to_target_constraint(
             &mut constraint,
@@ -19942,7 +19945,9 @@ mod where_x_tests {
         );
         assert_eq!(
             constraint,
-            TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }
+            TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare
+            }
         );
     }
 

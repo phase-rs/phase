@@ -33412,21 +33412,19 @@ fn rebind_reanimate_animation_until_leaves(def: &mut AbilityDefinition) {
 /// during-resolution cast (CR 608.2g). The `parent_target_is_chosen` bool is the
 /// `.is_some()` of this result.
 fn chain_prior_chosen_target(clauses: &[ClauseIr]) -> Option<&TargetFilter> {
-    match &chain_prior_chosen_target_clause(clauses)?.parsed.effect {
-        Effect::TargetOnly { target } => Some(target),
-        _ => None,
-    }
+    chain_prior_chosen_target_clause(clauses).map(|(_, target)| target)
 }
 
 /// The `Effect::TargetOnly` clause `chain_prior_chosen_target` reads its filter
-/// from, for callers that also need the clause's declared target count.
-fn chain_prior_chosen_target_clause(clauses: &[ClauseIr]) -> Option<&ClauseIr> {
+/// from, paired with that filter, for callers that also need the clause's
+/// declared target count.
+fn chain_prior_chosen_target_clause(clauses: &[ClauseIr]) -> Option<(&ClauseIr, &TargetFilter)> {
     for prev in clauses.iter().rev() {
         if prev.condition.is_some() {
             return None;
         }
-        if let Effect::TargetOnly { .. } = &prev.parsed.effect {
-            return Some(prev);
+        if let Effect::TargetOnly { target } = &prev.parsed.effect {
+            return Some((prev, target));
         }
         if has_typed_target_widened(&prev.parsed.effect) {
             // A typed referent that is not a bare target selection (an exile/
@@ -33483,7 +33481,7 @@ enum CountedGroupPool {
 /// "<count> of those" names a strict subset of them. A graveyard/exile target
 /// filter or an "up to" count is not proof of that pool.
 fn chain_announces_battlefield_targets_beyond(clauses: &[ClauseIr], count: u32) -> bool {
-    let Some(announcing) = chain_prior_chosen_target_clause(clauses) else {
+    let Some((announcing, _)) = chain_prior_chosen_target_clause(clauses) else {
         return false;
     };
     let Effect::TargetOnly { target } = &announcing.parsed.effect else {
@@ -33492,10 +33490,9 @@ fn chain_announces_battlefield_targets_beyond(clauses: &[ClauseIr], count: u32) 
     if !matches!(target.extract_in_zone(), None | Some(Zone::Battlefield)) {
         return false;
     }
-    extract_exact_target_multi_target(announcing.source.fragment().unwrap_or_default())
-        .is_some_and(|spec| {
-            matches!(spec.min, QuantityExpr::Fixed { value } if value > count as i32)
-        })
+    extract_exact_target_multi_target(announcing.source.fragment().unwrap_or_default()).is_some_and(
+        |spec| matches!(spec.min, QuantityExpr::Fixed { value } if value > count as i32),
+    )
 }
 
 /// CR 115.1 + CR 608.2c: a prior `TargetOnly` naming an object controlled

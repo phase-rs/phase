@@ -63,15 +63,28 @@ use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 
 /// Resolve Cannibalize through the production cast pipeline, exiling `exile_first`
 /// (true: the first target; false: the second).
 fn resolve_cannibalize(exile_first: bool) {
+    resolve_cannibalize_with(exile_first, |scenario| {
+        let a = scenario.add_creature(P1, "Bear A", 2, 2).id();
+        let b = scenario.add_creature(P1, "Bear B", 2, 2).id();
+        (a, b)
+    });
+}
+
+const CANNIBALIZE_ORACLE: &str = "Choose two target creatures controlled by the same player. Exile one of those creatures and put two +1/+1 counters on the other.";
+
+fn resolve_cannibalize_with(
+    exile_first: bool,
+    setup: impl FnOnce(&mut GameScenario) -> (ObjectId, ObjectId),
+) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let a = scenario.add_creature(P1, "Bear A", 2, 2).id();
-    let b = scenario.add_creature(P1, "Bear B", 2, 2).id();
+    let (a, b) = setup(&mut scenario);
     let spell = scenario
         .add_spell_to_hand_from_oracle(
             P0,
@@ -117,11 +130,55 @@ fn resolve_cannibalize(exile_first: bool) {
         "the other target receives the counters"
     );
     // spell finished resolving
-    assert!(runner.state().stack.is_empty(), "stack empty after resolution");
+    assert!(
+        runner.state().stack.is_empty(),
+        "stack empty after resolution"
+    );
 }
 
 #[test]
 fn cannibalize_exiles_pick_and_counters_the_other() {
     resolve_cannibalize(true);
     resolve_cannibalize(false);
+}
+
+/// CR 115.1 + CR 601.2c: "controlled by the same player" reads CONTROLLERS, so
+/// two creatures with the same owner but different controllers are rejected at
+/// announcement.
+#[test]
+fn cannibalize_rejects_targets_with_different_controllers() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let a = scenario.add_creature(P1, "Bear A", 2, 2).id();
+    // Same owner as A, but controlled by P0.
+    let b = scenario
+        .add_creature(P1, "Bear B", 2, 2)
+        .controlled_by(P0)
+        .id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Cannibalize", false, CANNIBALIZE_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    assert!(
+        runner
+            .cast(spell)
+            .target_objects(&[a, b])
+            .try_resolve()
+            .is_err(),
+        "targets with different controllers must be rejected"
+    );
+}
+
+/// The converse: different OWNERS but the same controller satisfies the
+/// restriction, and the full exile + counters resolution still works.
+#[test]
+fn cannibalize_accepts_same_controller_with_different_owners() {
+    resolve_cannibalize_with(true, |scenario| {
+        let a = scenario
+            .add_creature(P1, "Bear A", 2, 2)
+            .controlled_by(P0)
+            .id();
+        let b = scenario.add_creature(P0, "Bear B", 2, 2).id();
+        (a, b)
+    });
 }
