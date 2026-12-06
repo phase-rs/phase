@@ -13246,6 +13246,23 @@ pub enum DeferredSpellSacrifice {
     All { filter: TargetFilter },
 }
 
+/// CR 601.2g + CR 601.2h: one spell exile-cost payment ("exile three cards from
+/// your graveyard", "exile a creature you control", the forage branch) whose
+/// objects were chosen while costs were announced but which move to exile only
+/// at the payment commit, after the mana-ability window. `source_zone` and
+/// `filter` are what the commit revalidates each object against.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeferredSpellExile {
+    pub object_ids: Vec<ObjectId>,
+    pub source_zone: Zone,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<TargetFilter>,
+    /// CR 701.61a + CR 118.11: Keyword action this exile pays (Forage),
+    /// published once every object of this payment has settled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_action: Option<PlayerActionKind>,
+}
+
 /// CR 601.2b + CR 601.2h: a spell tap cost selected before the spell's targets
 /// and tapped at the payment commit. `cost` is the tap cost being paid; the
 /// commit revalidates the selection against it.
@@ -13694,6 +13711,14 @@ pub struct PendingCast {
     /// payment commit so mana abilities can be activated first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred_sacrificed_permanents: Vec<DeferredSpellSacrifice>,
+    /// CR 601.2g + CR 601.2h: Spell exile-cost selections whose moves wait for
+    /// the payment commit so mana abilities can be activated first (Crypt of
+    /// Agadeem counting the creature cards a forage will exile). Each entry is
+    /// one payment; its objects are held for it (`holds_deferred_exile`).
+    // Boxed behind one pointer: rarely populated, and `PendingCast` is
+    // threaded by value (the `game_state_size` budget).
+    #[serde(default, skip_serializing_if = "LazyBoxedVec::is_empty")]
+    pub deferred_exiled_objects: LazyBoxedVec<DeferredSpellExile>,
     /// CR 601.2b + CR 601.2h: Permanents selected, before this spell's targets
     /// were chosen, to pay one of its tap costs (conspire, teamwork). They are
     /// tapped at the payment commit, after the mana-ability window, and are
@@ -13914,6 +13939,15 @@ pub enum PendingCostMoveCompletion {
     FinalizeDelvedCast {
         phyrexian_choices: Option<Vec<ShardChoice>>,
         /// `None` when the first pass had not reached the pre-payment checks.
+        pre_payment_checks: Option<Box<FinalizePrePaymentChecks>>,
+    },
+    /// CR 601.2g + CR 601.2h: The cast's mana is already paid and `pending`
+    /// carries that payment; once one deferred exile-cost payment
+    /// (`PendingCast::deferred_exiled_objects`) settles, re-enter the inner
+    /// finalizer, which pays the next one. Unlike delve, these moves record the
+    /// cost's per-turn exile link rather than tracking by source.
+    FinalizeDeferredExileCast {
+        phyrexian_choices: Option<Vec<ShardChoice>>,
         pre_payment_checks: Option<Box<FinalizePrePaymentChecks>>,
     },
 }
@@ -14895,6 +14929,7 @@ impl PendingCast {
             convoked_creatures: Vec::new(),
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
+            deferred_exiled_objects: Default::default(),
             deferred_tapped_permanents: Vec::new(),
             unpaid_replicate_energy: 0,
             pinned_pool_units: Vec::new(),
@@ -14989,11 +15024,23 @@ impl PendingCast {
             .flat_map(|tap| tap.object_ids.iter().copied())
     }
 
+    /// CR 118.3 + CR 601.2h: whether `id` is held for one of this spell's
+    /// deferred exile payments. One object can't pay two costs, so a held object
+    /// is offered to no other cost while the cast is pending: a later exile
+    /// prompt, a mana ability's own exile cost (`is_held_by_payment_probe`), or
+    /// a delve selection. It is still in its zone for anything that only reads it.
+    pub fn holds_deferred_exile(&self, id: ObjectId) -> bool {
+        self.deferred_exiled_objects
+            .iter()
+            .any(|exile| exile.object_ids.contains(&id))
+    }
+
     /// CR 601.2g + CR 601.2h: whether a non-mana cost selected earlier is paid
     /// at the commit, after the mana-ability window: a deferred sacrifice,
-    /// hand discard or tap.
+    /// exile, hand discard or tap.
     pub(crate) fn has_commit_time_costs(&self) -> bool {
         !self.deferred_sacrificed_permanents.is_empty()
+            || !self.deferred_exiled_objects.is_empty()
             || self.deferred_hand_discard_cost.is_some()
             || !self.deferred_tapped_permanents.is_empty()
             || self.unpaid_replicate_energy != 0
@@ -37527,6 +37574,9 @@ fn visit_cost_move_completion_chains<'a>(
             }),
         PendingCostMoveCompletion::FinalizeDelvedCast {
             pre_payment_checks, ..
+        }
+        | PendingCostMoveCompletion::FinalizeDeferredExileCast {
+            pre_payment_checks, ..
         } => pre_payment_checks
             .as_deref()
             .map_or(Ok(()), |checks| visit_pre_payment_checks_chains(checks, f)),
@@ -44240,6 +44290,9 @@ impl GameState {
             Some(pending) => {
                 self.is_delve_fuel_for(player, pending.object_id, object_id)
                     && !pending.delved_cards.contains(&object_id)
+                    // CR 118.3: a card held for this cast's exile cost can't
+                    // also pay its generic mana.
+                    && !pending.holds_deferred_exile(object_id)
             }
             None => self
                 .objects
@@ -73366,6 +73419,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 convoked_creatures: Vec::new(),
                 delved_cards: Vec::new(),
                 deferred_sacrificed_permanents: Vec::new(),
+                deferred_exiled_objects: Default::default(),
                 deferred_tapped_permanents: Vec::new(),
                 unpaid_replicate_energy: 0,
                 pinned_pool_units: Vec::new(),
@@ -74126,6 +74180,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             convoked_creatures: Vec::new(),
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
+            deferred_exiled_objects: Default::default(),
             deferred_tapped_permanents: Vec::new(),
             unpaid_replicate_energy: 0,
             pinned_pool_units: Vec::new(),

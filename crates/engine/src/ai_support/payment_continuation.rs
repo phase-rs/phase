@@ -1146,11 +1146,14 @@ fn classify_parked_cost_move_root(state: &GameState) -> PaymentContinuationState
             destination: Zone::Exile, chosen, ..
         } if chosen.as_slice() == [pending.object_id] && pending_suspend(pending, *player).is_some() =>
             PaymentContinuationState::Affiliated(root_from_pending_cast(pending, *player)),
-        // CR 601.2h: a Delve commit parked mid-exile still owns the cast's payment root.
+        // CR 601.2h: a Delve or deferred exile-cost commit parked mid-exile still
+        // owns the cast's payment root.
         PendingCostMoveResume::Cast {
             pending: Some(pending),
             player,
-            completion: PendingCostMoveCompletion::FinalizeDelvedCast { .. },
+            completion:
+                PendingCostMoveCompletion::FinalizeDelvedCast { .. }
+                | PendingCostMoveCompletion::FinalizeDeferredExileCast { .. },
             ..
         } => PaymentContinuationState::Affiliated(root_from_pending_cast(pending, *player)),
         // CR 602.2b: The parked mill leg retains the announced activation's

@@ -30965,11 +30965,14 @@ pub(crate) fn is_spell_being_cast(state: &GameState, object_id: ObjectId) -> boo
 /// chosen to pay any other cost; it hasn't been paid yet (mana abilities are
 /// activated before costs are paid), so it is still in its zone for everything
 /// that only reads it. Consulted beside [`is_spell_being_cast`] by the hand and
-/// graveyard cost-fodder enumerations, including the live Suspend reservation.
+/// graveyard cost-fodder enumerations, including the live Suspend reservation
+/// and the live cast's deferred exile selections (`PendingCast::deferred_exiled_objects`,
+/// chosen for one exile cost and exiled at the payment commit).
 pub(crate) fn is_held_by_payment_probe(state: &GameState, object_id: ObjectId) -> bool {
     state.pending_cast.as_deref().is_some_and(|pending| {
-        pending.object_id == object_id
-            && reserved_suspend_card(state, pending.ability.controller) == Some(object_id)
+        (pending.object_id == object_id
+            && reserved_suspend_card(state, pending.ability.controller) == Some(object_id))
+            || pending.holds_deferred_exile(object_id)
     }) || state
         .players
         .iter()
@@ -31121,6 +31124,9 @@ pub(crate) fn find_eligible_exile_for_cost_targets(
                         .copied()
                         .filter(|&id| {
                             id != source
+                                // CR 118.3: a card committed to another leg of a
+                                // cost being paid can't pay this one.
+                                && !is_held_by_payment_probe(state, id)
                                 && filter_ref.is_none_or(|f| {
                                     super::filter::matches_target_filter(state, id, f, &ctx)
                                 })

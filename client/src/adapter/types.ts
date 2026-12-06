@@ -2671,6 +2671,14 @@ export interface PendingCast {
   activation_ability_index?: number;
   target_constraints?: Array<{ type: string }>;
   deferred_sacrificed_permanents?: DeferredSpellSacrifice[];
+  // CR 601.2g + CR 601.2h: exile-cost selections moved at the payment commit,
+  // after the mana-ability window. Absent when none.
+  deferred_exiled_objects?: {
+    object_ids: ObjectId[];
+    source_zone: string;
+    filter?: TargetFilter;
+    completed_action?: PlayerActionKind;
+  }[];
   // CR 601.2b + CR 601.2h: creatures selected before targets for a spell tap
   // cost, tapped at the payment commit. Absent when none.
   deferred_tapped_permanents?: { object_ids: ObjectId[]; cost: SerializedAbilityCost; replicate_ordinal?: number }[];

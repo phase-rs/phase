@@ -5357,6 +5357,11 @@ fn redact_pending_cast_payment(
     redact_ability_payment(&mut pending.ability, hidden_ids);
     pending.linked_exile.clear();
     pending.prepaid_finalization = None;
+    // CR 400.2: a hand card held for a deferred exile cost is still in a hidden
+    // zone until the commit exiles it; the viewer learns of it then.
+    for exile in pending.deferred_exiled_objects.iter_mut() {
+        exile.object_ids.retain(|id| !hidden_ids.contains(id));
+    }
 }
 
 /// A paused mana ability keeps the ability it pays for in its resume cursors. Its
@@ -9901,6 +9906,7 @@ mod tests {
             convoked_creatures: Vec::new(),
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
+            deferred_exiled_objects: Default::default(),
             deferred_tapped_permanents: Vec::new(),
             unpaid_replicate_energy: 0,
             pinned_pool_units: Vec::new(),

@@ -34410,13 +34410,30 @@ fn escape_phyrexian_cost_deducts_life_after_exile() {
         None,
         &mut events,
     )
-    .expect("exile cost payment should succeed");
+    .expect("exile cost selection should succeed");
 
-    // CR 107.4f + CR 601.2h: After the exile portion is paid, the Phyrexian
-    // {U/P} shard is `LifeOnly` (empty pool, 20 life), so the engine pauses to
-    // let the caster confirm or cancel rather than silently deducting life
-    // (issue #704). Submitting `PayLife` finalizes the cast and deducts 2 life.
-    match waiting2 {
+    // CR 601.2g: the {U/P} is a mana payment, so the mana-ability window opens
+    // before costs are paid; the escape exile waits for the commit.
+    assert!(
+        matches!(waiting2, WaitingFor::ManaPayment { .. }),
+        "expected the mana-ability window, got {waiting2:?}"
+    );
+    assert!(
+        chosen
+            .iter()
+            .all(|id| state.objects[id].zone == Zone::Graveyard),
+        "CR 601.2g: the escape exile is paid at the commit"
+    );
+    state.waiting_for = waiting2;
+    let waiting3 =
+        super::casting_costs::finalize_mana_payment(&mut state, PlayerId(0), &mut events)
+            .expect("the payment commit should pause for the Phyrexian payment");
+
+    // CR 107.4f + CR 601.2h: At the commit the Phyrexian {U/P} shard is
+    // `LifeOnly` (empty pool, 20 life), so the engine pauses to let the caster
+    // confirm or cancel rather than silently deducting life (issue #704).
+    // Submitting `PayLife` finalizes the cast and deducts 2 life.
+    match waiting3 {
         WaitingFor::PhyrexianPayment { shards, .. } => {
             assert_eq!(shards.len(), 1);
             assert!(matches!(
@@ -34455,6 +34472,12 @@ fn escape_phyrexian_cost_deducts_life_after_exile() {
             } if *player_id == PlayerId(0)
         )),
         "must emit LifeChanged -2 for Phyrexian life payment"
+    );
+    assert!(
+        chosen
+            .iter()
+            .all(|id| state.objects[id].zone == Zone::Exile),
+        "CR 702.138a: the three escape cards are exiled when the cost is paid"
     );
 }
 
