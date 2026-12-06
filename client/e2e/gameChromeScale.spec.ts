@@ -1321,7 +1321,17 @@ for (const seats of [2, 4] as const) {
         await expect(support).toBeVisible();
         // Strict painted growth, not merely an inherited CSS token. The
         // reviewed subtree override leaves both widths constant and fails.
-        await expect.poll(async () => (await land.boundingBox())?.width ?? 0).toBeGreaterThan(previousLandWidth * 1.2);
+        // A band too short for the chosen size shrinks the lands row to fit it
+        // (OpponentPaintRow) instead of cutting it: it must still outgrow the
+        // previous size, but by the fitted amount, not the full step.
+        await expect.poll(async () => {
+          const width = (await land.boundingBox())?.width ?? 0;
+          const fitted = await land.evaluate((element) => {
+            const row = element.closest('[data-opponent-paint-row="lands"]');
+            return row instanceof HTMLElement && Number(row.style.zoom) < 1;
+          });
+          return width / previousLandWidth >= (fitted ? 1.05 : 1.2);
+        }).toBe(true);
         await expect.poll(async () => (await support.boundingBox())?.width ?? 0).toBeGreaterThan(previousSupportWidth * 1.2);
         const landBox = (await land.boundingBox())!;
         const supportBox = (await support.boundingBox())!;
