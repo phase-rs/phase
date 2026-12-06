@@ -1865,7 +1865,7 @@ fn escape_feed_the_cycle_reserves_first_three_cards_and_exiles_six_distinct() {
     );
 }
 
-/// CR 118.9d + CR 601.2h + CR 732.1: Escaping Feed the Cycle via Underworld
+/// CR 118.9d + CR 601.2h + CR 733.1: Escaping Feed the Cycle via Underworld
 /// Breach with only five Swamps in the graveyard (no Food, {1}{B} floating)
 /// cannot pay both forage (exile 3) and escape (exile 3). Once three Swamps are
 /// reserved for forage, `finish_pending_cost_or_cast` must judge escape against
@@ -1951,7 +1951,7 @@ fn escape_feed_the_cycle_with_five_graveyard_cards_reverses_cast() {
     assert_eq!(
         result.waiting_for,
         WaitingFor::Priority { player: P0 },
-        "CR 732.1: illegal cast must return to Priority, got {:?}",
+        "CR 733.1: illegal cast must return to Priority, got {:?}",
         result.waiting_for
     );
     assert!(
@@ -1967,7 +1967,7 @@ fn escape_feed_the_cycle_with_five_graveyard_cards_reverses_cast() {
         swamps
             .iter()
             .all(|id| runner.state().objects[id].zone == Zone::Graveyard),
-        "CR 732.1: all five Swamps must remain in the graveyard after reversal"
+        "CR 733.1: all five Swamps must remain in the graveyard after reversal"
     );
     assert_eq!(forage_event_count(&result.events), 0);
 }

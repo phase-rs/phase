@@ -4112,7 +4112,7 @@ pub(crate) fn finish_pending_cost_or_cast(
 
     if pending.additional_cost_flow.is_none() {
         if let Some(req_cost) = pending.deferred_required_additional_cost.take() {
-            // CR 118.3 + CR 601.2h + CR 732.1: judge the remaining required cost
+            // CR 118.3 + CR 601.2h + CR 733.1: judge the remaining required cost
             // with this cast's already-held deferred reservations published so
             // overlapping fodder (e.g. Forage + Escape with only 5 graveyard
             // cards) triggers a clean cast reversal instead of trapping the
