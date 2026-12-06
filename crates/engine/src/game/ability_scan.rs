@@ -6895,6 +6895,17 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             history: HistoryReads::NONE,
             that_player: true,
         },
+        // Engine classification: the twin of `TargetFilter::TriggeringSourceController`
+        // (same axes). It reads the event object's controller, not the "that
+        // player" of a per-player instance, so `that_player` stays false.
+        PlayerFilter::TriggeringSourceController => Axes {
+            event: true,
+            sibling: SiblingReads::None,
+            projected: false,
+            source_counters: false,
+            history: HistoryReads::NONE,
+            that_player: false,
+        },
         PlayerFilter::OpponentOtherThanTriggering => Axes {
             event: true,
             sibling: SiblingReads::None,
