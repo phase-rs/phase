@@ -241,6 +241,41 @@ describe("a stack entry leaving the stack", () => {
       });
     });
 
+    // Sol, 2026-12-06 (fifth round): a card leaving the stack beside entries still there is
+    // out of reach: nothing it is asked opens a preview or takes focus, and focus leaves it.
+    it("opens nothing from a click, focus, hover or hold while another entry stays", () => {
+      const { rerender } = render(pile([ability, other]));
+      act(() => row(79).focus());
+      expect(useUiStore.getState().inspectedObjectId).toBe(43);
+      rerender(pile([other]));
+      const leaving = row(77);
+      expect(leaving).not.toBeNull();
+      expect(leaving).toHaveAttribute("inert");
+      expect(leaving).toHaveAttribute("aria-hidden", "true");
+      expect(leaving.style.pointerEvents).toBe("none");
+      fireEvent.click(leaving);
+      expect(useUiStore.getState().inspectedObjectId).toBe(43);
+      act(() => leaving.focus());
+      expect(useUiStore.getState().inspectedObjectId).toBe(43);
+      fireEvent.mouseOver(leaving);
+      act(() => vi.advanceTimersByTime(300));
+      expect(useUiStore.getState().inspectedObjectId).toBe(43);
+      fireEvent.pointerDown(leaving, { pointerType: "touch", pointerId: 1, isPrimary: true, button: 0 });
+      act(() => vi.advanceTimersByTime(600));
+      expect(useUiStore.getState().inspectedObjectId).toBe(43);
+      expect(useUiStore.getState().previewSticky).toBe(false);
+    });
+
+    it("moves focus off a focused card that leaves", () => {
+      const { rerender } = render(pile([ability, other]));
+      act(() => row(77).focus());
+      expect(document.activeElement).toBe(row(77));
+      rerender(pile([other]));
+      expect(row(77)).not.toBeNull();
+      expect(row(77).contains(document.activeElement)).toBe(false);
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+
     // The same for focus leaving a card: it closes the preview it opened, not one opened since.
     it("leaves another entry's preview when focus leaves it", () => {
       render(pile([ability, other]));

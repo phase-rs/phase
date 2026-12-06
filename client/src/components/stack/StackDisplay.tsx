@@ -420,6 +420,9 @@ export function StackDisplay({
   // focus (from outside the entry and its bubble) from focus moving inside them.
   const focusedEntryRef = useRef<ObjectId | null>(null);
   const handleStackEntryFocus = useCallback((entryId: ObjectId, focused: boolean) => {
+    // Focus reaching a card that has left the stack (it is inert, so only by script) changes
+    // nothing; focus leaving one still clears it.
+    if (focused && !liveEntryIds.current.has(entryId)) return;
     const arriving = focused && focusedEntryRef.current !== entryId;
     const current = focusedEntryRef.current;
     focusedEntryRef.current = focused ? entryId : current === entryId ? null : current;
@@ -758,12 +761,15 @@ export function StackDisplay({
           transition={{ type: "spring", stiffness: 340, damping: 34 }}
           onAnimationComplete={measureCalloutFit}
           data-testid="stack-panel"
+          // Takes focus (by script only) from a focused card that leaves the stack, so a
+          // keyboard user stays in the panel without opening another card's preview.
+          tabIndex={-1}
           onKeyDown={(event) => {
             if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
               event.stopPropagation();
             }
           }}
-          className="relative"
+          className="relative outline-none"
           style={{ width: panelWidth, height: panelHeight }}
         >
           {isCollapsed ? (

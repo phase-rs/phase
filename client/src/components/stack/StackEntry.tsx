@@ -151,12 +151,17 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // entry by that id.
   const flightHidden = useFlightVeil(entry.id);
 
-  // False once the entry has left the stack, while its exit still plays under the pointer.
+  // Live while the entry is on the stack. It is not once it has left (its own exit plays under
+  // the pointer, beside entries still there) or once the stack has emptied (it leaves with the
+  // panel, whose exit its own presence never sees). A card that is not live is inert: nothing
+  // reaches it, focus leaves it, and it closes the preview it opened.
   const isPresent = useIsPresent();
-  const isPresentRef = useRef(isPresent);
+  const panelLeaving = useContext(StackPanelLeavingContext);
+  const isLive = isPresent && !panelLeaving;
+  const isLiveRef = useRef(isLive);
   const askCalloutRef = useRef(onAskCallout);
   useLayoutEffect(() => {
-    isPresentRef.current = isPresent;
+    isLiveRef.current = isLive;
     askCalloutRef.current = onAskCallout;
   });
   // Every card preview this entry opens (hover, click, keyboard focus, long-press) is the
@@ -165,6 +170,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // preview, nor one of the same card opened elsewhere (a trigger's source on the battlefield).
   const previewOwner = useRef<object>({});
   const openPreview = useCallback(() => {
+    // Defence behind inertness: a card that is not live opens nothing.
+    if (!isLiveRef.current) return;
     claimStackPreview(previewOwner.current);
     inspectObject(entry.source_id, undefined, undefined, undefined, "stack");
   }, [inspectObject, entry.source_id]);
@@ -176,9 +183,20 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     inspectObject(null);
     return true;
   }, [inspectObject]);
-  useEffect(() => {
-    if (!isPresent) releaseStackPreview(previewOwner.current);
-  }, [isPresent]);
+  // Ceasing to be live: close the preview it opened, and move focus off it (to its panel, which
+  // takes focus without opening any card's preview or bubble), before inertness drops focus to
+  // the page. With the panel leaving too, focus just leaves.
+  useLayoutEffect(() => {
+    if (isLive) return;
+    releaseStackPreview(previewOwner.current);
+    const card = cardRef.current;
+    const active = document.activeElement;
+    if (!card || !(active instanceof HTMLElement)) return;
+    if (!card.contains(active) && !calloutRef.current?.contains(active)) return;
+    const panel = card.closest<HTMLElement>('[data-testid="stack-panel"]');
+    if (panel && !panel.closest("[inert]") && !panelLeaving) panel.focus({ preventScroll: true });
+    else active.blur();
+  }, [isLive, panelLeaving]);
   useEffect(() => {
     const owner = previewOwner.current;
     return () => releaseStackPreview(owner);
@@ -191,7 +209,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // the stack opens nothing and closes the preview it opened.
   useEffect(() => {
     const card = cardRef.current;
-    if (isMobile || !card || !isPresent) return;
+    if (isMobile || !card || !isLive) return;
     let onSurface = false;
     let pending: ReturnType<typeof setTimeout> | null = null;
     const cancelPending = () => {
@@ -227,7 +245,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       card.removeEventListener("mouseover", over);
       card.removeEventListener("mouseleave", leave);
     };
-  }, [isMobile, isPresent, closeOwnPreview, openPreview]);
+  }, [isMobile, isLive, closeOwnPreview, openPreview]);
 
   const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
   const priorityYields = useGameStore((s) => s.gameState?.priority_yields);
@@ -240,8 +258,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     handlers: { onPointerDown: onLongPressPointerDown, ...longPressHandlers },
     firedRef: longPressFired,
   } = useLongPress(() => {
-    // A hold that began before the entry left the stack opens nothing.
-    if (!isPresentRef.current) return;
+    // A hold that began before the entry left the stack (or the stack emptied) opens nothing.
+    if (!isLiveRef.current) return;
     openPreview();
     setPreviewSticky(true);
     onHoverChange?.(true);
@@ -431,7 +449,6 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   };
   // When the stack empties, the bubble fades out with the panel rather than staying whole
   // until the panel is gone.
-  const panelLeaving = useContext(StackPanelLeavingContext);
   const showCallout = calloutOpen && !isSpell && !panelLeaving;
   // The bolt tab shut the bubble: it shrinks back into its card (StackCallout's exit) rather
   // than only fading. Any later opening clears it.
@@ -728,13 +745,21 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
               duration: pacingMultiplier === 0 ? 0 : undefined,
             }
       }
-      style={flightHidden ? { ...style, visibility: "hidden" } : style}
+      style={{
+        ...style,
+        ...(flightHidden ? { visibility: "hidden" as const } : {}),
+        // A card leaving the stack takes no pointer: what is under it does.
+        ...(isLive ? {} : { pointerEvents: "none" as const }),
+      }}
       ref={cardRef}
+      // A card leaving the stack is out of reach: no focus, no events, not announced.
+      inert={!isLive}
+      aria-hidden={isLive ? undefined : true}
       data-stack-entry={entry.id}
       data-object-id={entry.id}
       data-grouped-ids={groupedObjectIds && groupedObjectIds.length > 1 ? groupedObjectIds.join(" ") : undefined}
       // A card leaving the stack is no longer one the preview may stay open for.
-      data-card-hover={isPresent ? true : undefined}
+      data-card-hover={isLive ? true : undefined}
       role="group"
       tabIndex={0}
       aria-label={accessibleEntryName}
