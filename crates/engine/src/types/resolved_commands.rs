@@ -1436,8 +1436,9 @@ pub struct ResolvedStackPushCommand {
     pub origin: ResolvedStackPushOrigin,
     /// Zero-based index the entry occupies after the push (CR 405.2).
     pub resulting_position: usize,
-    /// New private interruption latches installed by this push. Selective
-    /// replay must not consult later preferences or turn-control assignments.
+    /// Legacy: private interruption latches installed by this push. New records
+    /// install none; replay applies what an older record carries and never
+    /// consults later preferences or turn-control assignments.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) interrupted_actors: Vec<PlayerId>,
     /// CR 601.2a + CR 707.10: the identity minted for a spell put onto the
@@ -1517,8 +1518,9 @@ pub struct ResolvedStackEntryFinalizeCommand {
     pub resulting_cast_occurrence: Option<CastOccurrence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resulting_cycling_occurrence: Option<CyclingOccurrence>,
-    /// CR 117.3d + CR 601.2i: the interruption latches installed when the
-    /// spell became cast. Selective replay must not consult later preferences.
+    /// Legacy (CR 117.3d + CR 601.2i): interruption latches installed when the
+    /// spell became cast. New records install none; replay applies what an older
+    /// record carries and never consults later preferences.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) interrupted_actors: Vec<PlayerId>,
     pub cause: RulesExecutionNodeRef,

@@ -10657,14 +10657,25 @@ fn priority_auto_pass_decision(state: &GameState, player: PlayerId) -> AutoPassD
     // interruption latch or a CR 732.2c precast shortcut (`Holds`) keeps the
     // window, as an older bounded session already could not acknowledge an object
     // a legacy latch recorded. Explicit consent clears the latch at action ingress.
+    // A phase stop still ends the player's own turn-boundary request (`Finish`
+    // drops it): a request that outlived its stop would go on to submit an empty
+    // attack declaration for the player.
     if let Some(standing) = priority::auto_pass_standing(state, player) {
         return match standing {
+            priority::StandingAutoPass::Passes
+                if matches!(
+                    state.auto_pass.get(&player),
+                    Some(AutoPassMode::UntilTurnBoundary { .. })
+                ) && state.phase_stop_hit(player) =>
+            {
+                AutoPassDecision::Finish
+            }
             priority::StandingAutoPass::Passes => AutoPassDecision::Pass,
             priority::StandingAutoPass::Holds => AutoPassDecision::Break,
         };
     }
     let Some(mode) = state.auto_pass.get(&player) else {
-        return standing_auto_pass_decision(state, player);
+        return AutoPassDecision::Exit;
     };
     match mode {
         AutoPassMode::UntilStackEmpty {
@@ -10703,23 +10714,6 @@ fn priority_auto_pass_decision(state: &GameState, player: PlayerId) -> AutoPassD
                 AutoPassDecision::Pass
             }
         }
-    }
-}
-
-/// The standing `PriorityPassingMode::AutoPass` answer for a window with no
-/// auto-pass session of the player's own. Reached only after Full Control and
-/// any live stack-resolution session have been consulted, so it neither
-/// outranks them nor reads another seat's consent.
-///
-/// CR 117.3d: the pass is an ordinary priority pass, decided by
-/// `priority::auto_pass_standing`, the authority the engine's recommendation
-/// shares. Any mode other than `AutoPass` falls through to `Exit`, the
-/// no-session answer.
-fn standing_auto_pass_decision(state: &GameState, player: PlayerId) -> AutoPassDecision {
-    match priority::auto_pass_standing(state, player) {
-        None => AutoPassDecision::Exit,
-        Some(priority::StandingAutoPass::Passes) => AutoPassDecision::Pass,
-        Some(priority::StandingAutoPass::Holds) => AutoPassDecision::Break,
     }
 }
 
@@ -11328,8 +11322,8 @@ pub(crate) fn automatic_pass_authorization(state: &GameState, owner: PlayerId) -
 }
 
 /// CR 117.1 + CR 117.3d: what a bounded request that is not passing this window
-/// leaves to decide it. Full Control and a latched or paused AutoPass keep
-/// the window for the player's answer. Other modes still use their ordinary
+/// leaves to decide it. Full Control, and an AutoPass held by a legacy latch or
+/// a CR 732.2c shortcut, keep the window for the player's answer. Other modes still use their ordinary
 /// recommendation; stopping a bounded runner is not a refusal of that pass.
 fn stopped_request_authorization(state: &GameState, owner: PlayerId) -> Option<bool> {
     if priority::holds_full_control(state, owner) {
@@ -11438,8 +11432,8 @@ fn stack_resolution_session_participant_authorizes_pass(
                 && super::topology::team_members(state, participant)
                     .into_iter()
                     .all(|member| {
-                        // CR 117.3d: an interrupted member's older consent does not
-                        // cover the new opposing object.
+                        // CR 117.3d: a member holding a legacy latch: its older consent
+                        // does not cover the object the latch recorded.
                         if priority::auto_pass_interrupted(state, member) {
                             return false;
                         }
@@ -11809,6 +11803,7 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
     for candidate in candidates {
         if paused_representative == Some(candidate) && !standing_auto_pass_passes(state, candidate)
         {
+            behind_full_control |= priority::holds_full_control(state, candidate);
             continue;
         }
         if super::precast_copy_shortcut::blocks_pass(state, candidate) {

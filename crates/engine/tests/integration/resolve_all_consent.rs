@@ -2954,7 +2954,7 @@ fn standard_resync_after_restore_releases_an_interrupted_lone_mana_window() {
 }
 
 #[test]
-fn interrupted_ai_recheck_needs_a_new_pass_after_checked_restore() {
+fn an_auto_pass_seat_is_recommended_over_an_ai_recheck_after_checked_restore() {
     use engine::ai_support::{auto_pass_recommended_for_viewer, legal_actions_full};
     let mut state = gain_stack(20, 0, &[GainItem::FeederLife]);
     bind_interaction_authority(&mut state, InteractionSessionId("feeder-recheck".into())).unwrap();

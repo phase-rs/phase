@@ -4837,6 +4837,124 @@ fn a_full_control_member_behind_the_holder_leaves_its_request_alone() {
     }
 }
 
+/// CR 117.1 + CR 805.5b: a Full Control representative paused by a live session
+/// still holds back the requests behind it, and the Auto-pass member is still
+/// driven, whether the bounded member would stop here or pass.
+#[test]
+fn a_paused_full_control_representative_still_holds_back_requests_behind_it() {
+    for request in [
+        AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+        AutoPassMode::UntilStackEmpty {
+            initial_stack_len: 1,
+            policy: StackResolutionPolicy::Committed,
+        },
+    ] {
+        let mut state = GameState::new(crate::types::format::FormatConfig::archenemy(), 4, 42);
+        state.turn_number = 1;
+        state.phase = Phase::PreCombatMain;
+        state.active_player = PlayerId(1);
+        state.priority_player = PlayerId(1);
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(1),
+        };
+        state
+            .priority_passing_modes
+            .insert(PlayerId(1), PriorityPassingMode::FullControl);
+        state
+            .priority_passing_modes
+            .insert(PlayerId(3), PriorityPassingMode::AutoPass);
+        state.auto_pass.insert(PlayerId(2), request);
+        push_spell(
+            &mut state,
+            ObjectId(40_700),
+            PlayerId(0),
+            draw_ability(ObjectId(40_700), PlayerId(0)),
+        );
+        assert_eq!(
+            crate::game::topology::priority_pass_representative(&state, PlayerId(1)),
+            PlayerId(1),
+            "reach guard: P1 represents the heroes"
+        );
+        install_stack_resolution_session(
+            &mut state,
+            [PlayerId(1)].into_iter().collect(),
+            StackResolutionBudget::Unlimited,
+            StackResolutionPolicy::Committed,
+            BTreeMap::new(),
+        );
+        assert!(state.stack_resolution_session.is_some(), "reach guard");
+        assert_eq!(
+            automatic_pass_authorization(&state, PlayerId(2)),
+            Some(false)
+        );
+        assert!(matches!(
+            select_auto_pass_drive(&mut state, PlayerId(1)),
+            AutoPassDrive::Drive {
+                seat: PlayerId(3),
+                limit: None
+            }
+        ));
+    }
+}
+
+/// CR 508.1a: a phase stop still ends an Auto-pass player's Pass turn request, so
+/// the player is asked for attackers instead of having none declared for them.
+#[test]
+fn a_phase_stop_ends_an_auto_pass_seats_pass_turn_request_before_attacks() {
+    let mut state = priority_state();
+    add_untapped_creature(&mut state, PlayerId(0), 940);
+    apply(
+        &mut state,
+        PlayerId(0),
+        GameAction::SetPhaseStops {
+            stops: vec![stop(Phase::BeginCombat, PhaseStopScope::AllTurns)],
+        },
+    )
+    .expect("P0 sets a stop at beginning of combat");
+    apply(
+        &mut state,
+        PlayerId(0),
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::AutoPass,
+        },
+    )
+    .expect("P0 selects Auto-pass");
+    apply(
+        &mut state,
+        PlayerId(0),
+        GameAction::SetAutoPass {
+            mode: AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            },
+        },
+    )
+    .expect("P0 presses Pass turn");
+    for _ in 0..8 {
+        let WaitingFor::Priority { player } = state.waiting_for else {
+            break;
+        };
+        if state.phase == Phase::PostCombatMain {
+            break;
+        }
+        apply(&mut state, player, GameAction::PassPriority).expect("the holder passes");
+    }
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::DeclareAttackers {
+                player: PlayerId(0),
+                ..
+            }
+        ),
+        "phase {:?}, waiting {:?}",
+        state.phase,
+        state.waiting_for
+    );
+    assert!(!state.auto_pass.contains_key(&PlayerId(0)));
+}
+
 /// Ingress only. P0 selects Full Control, then teammate P1 arms a bounded
 /// `SetAutoPass` on the team's window: the request is stored, nothing is passed at
 /// ingress, and the window stays P0's.

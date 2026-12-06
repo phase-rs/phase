@@ -23428,7 +23428,7 @@ fn announce_spell_on_stack(
     ) {
         super::layers::mark_layers_full(state);
     }
-    stack::push_announced_spell_to_stack(
+    stack::push_to_stack(
         state,
         StackEntry {
             id: prepared.object_id,
