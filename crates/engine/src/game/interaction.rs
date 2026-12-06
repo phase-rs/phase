@@ -969,8 +969,9 @@ pub(crate) fn semantic_owner_for_actor(state: &GameState, actor: PlayerId) -> Op
 /// when it was submitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InteractionContinuity {
-    /// A new decision: ids rebound; opens a new Priority window if it ends in one and applied
-    /// something.
+    /// A new decision: ids rebound; opens a new Priority window if it ends in one and published a
+    /// decision (a private SetAutoPass that moves nothing publishes none even though it applied a
+    /// preference).
     Fresh,
     /// Same Priority window, ids rotate (legal-action indices may move, CR 402.3 hand order):
     /// rebound, no new window.

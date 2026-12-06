@@ -817,9 +817,10 @@ pub struct DerivedViews {
     /// Serialization failure omits this field, selecting the client's legacy fallback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for_identity: Option<CanonicalDigest>,
-    /// Identity of the current ordinary Priority window: one increment per Fresh boundary that applied
-    /// something and ends at ordinary Priority (a fresh game state starts at 0; an auto-pass boundary
-    /// that crosses several windows increments once), published only while
+    /// Identity of the current ordinary Priority window: one increment per applied boundary that
+    /// opens a new ordinary Priority decision (a private write such as SetAutoPass counts only
+    /// through the pass it causes; a fresh game state starts at 0; an auto-pass boundary that
+    /// crosses several windows increments once), published only while
     /// `waiting_for` is ordinary Priority, identical for every viewer and spectator. Discloses
     /// only that a new Priority window opened, which every seat observes; never an interaction
     /// id, session, serial, action kind or actor, and nothing about prompts that are not
@@ -827,9 +828,10 @@ pub struct DerivedViews {
     /// counts once). Unlike `state_revision` (which also bumps on preference writes) it stays
     /// put for display preferences and for boundaries that applied nothing, so a client can key
     /// its priority pause on it. Runtime-only: restarts at 0 for a restored game; clients key
-    /// it with their session generation. Accepted disclosure: a private non-preference action
-    /// that opens a window (arming Auto-pass, a Priority-time TouchObject, a Debug action) is
-    /// observable as "a window opened".
+    /// it with their session generation. Accepted disclosure: arming Auto-pass from the holder's
+    /// own window (its pass moves the decision), a Priority-time TouchObject and a Debug action
+    /// are observable as "a window opened"; a teammate's Auto-pass write while the holder keeps
+    /// the window (Full Control) stays private.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority_window_identity: Option<u64>,
     /// Existing authoritative transition count, for equality comparisons only.

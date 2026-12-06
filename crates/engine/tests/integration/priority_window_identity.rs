@@ -3,7 +3,8 @@
 //! open a window are CR 117.3c (after a cast, activation or special action), CR 117.3d (after a
 //! pass) and CR 800.4a (a departing player who held priority). An applied action that ends at ordinary Priority opens a
 //! new window for EVERY viewer, spectator, teammate and controlled seat; a preference or
-//! capability write keeps the window; a boundary that applied nothing opens none.
+//! capability write that moves no decision keeps the window; a boundary that applied nothing
+//! opens none.
 //!
 //! The counter (`GameState::priority_windows_opened`) is `serde(skip)`, so every test reads it from
 //! the in-process `GameState`, and reads the published value as JSON through

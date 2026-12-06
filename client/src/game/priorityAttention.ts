@@ -81,7 +81,7 @@ export function windowKey(gameState: GameState, seat: PlayerId): string {
  * applied action boundary that ends at ordinary priority (a special action such
  * as Foretell returns priority to the same player, CR 117.3c) and keeps it
  * through display-only actions (a hand reorder, CR 402.3, and preference
- * writes), so it separates windows that no published state field does. When
+ * writes that move no decision), so it separates windows that no published state field does. When
  * present it alone keys the pause; the state-field `windowKey` keys it only for
  * a frame that omits it. The count restarts at 0 for a restored game or an undo
  * to a checkpoint; the clock key also carries the session generation and the
