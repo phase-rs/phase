@@ -104787,6 +104787,8 @@ fn count_slot_effects(text: &str) -> Vec<Effect> {
 
 #[test]
 fn monstrosity_rejects_an_unbound_where_x_population() {
+    // Maester Seymour is the closest printed analogue. Its Monstrosity count
+    // reads counters among creatures you control, which supplies the controller.
     let effects =
         count_slot_effects("Monstrosity X, where X is the number of creatures they control.");
     assert!(effects.iter().any(is_gap), "{effects:?}");

@@ -23333,7 +23333,11 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
     let base_tp = base_tp.trim_end();
     let for_each_clause = &tp.lower[for_each_idx + "for each ".len()..];
     let (base_no_duration, base_duration) = strip_trailing_duration(base_tp.original);
-    let quantity_ctx = for_each_quantity_context(base_no_duration, ctx);
+    let numeric_base_storage = subject::strip_subject_clause(base_no_duration);
+    let numeric_base = numeric_base_storage.as_deref().unwrap_or(base_no_duration);
+    let numeric_base_lower = numeric_base.to_lowercase();
+    let numeric_ast = imperative::parse_numeric_imperative_ast(numeric_base, &numeric_base_lower);
+    let quantity_ctx = for_each_quantity_context(base_no_duration, numeric_ast.as_ref(), ctx);
 
     // Parse the "for each" clause into a QuantityExpr. Try the full clause
     // before stripping duration-like suffixes: "this turn" is part of
@@ -23388,10 +23392,6 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
     // → "gets +2/+0" with duration=UntilEndOfTurn). Duration often appears between
     // the base effect and the "for each" clause.
     let duration = base_duration.or(for_each_duration);
-    let numeric_base_storage = subject::strip_subject_clause(base_no_duration);
-    let numeric_base = numeric_base_storage.as_deref().unwrap_or(base_no_duration);
-    let numeric_base_lower = numeric_base.to_lowercase();
-
     if let Some(effect) = parse_energy_gain_base(&numeric_base_lower, quantity.clone()) {
         return Some(ParsedEffectClause {
             history: Vec::new(),
@@ -23414,7 +23414,7 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
     // Delegate to parse_numeric_imperative_ast — it already handles draw, gain/lose life,
     // pump, scry, surveil, mill. Replace fixed counts with the for-each quantity, then
     // thread subject through for effects that carry a target.
-    if let Some(ast) = imperative::parse_numeric_imperative_ast(numeric_base, &numeric_base_lower) {
+    if let Some(ast) = numeric_ast {
         let effect = imperative::lower_numeric_imperative_ast(ast.with_for_each_quantity(quantity));
         let effect = thread_for_each_subject(effect, base_no_duration, ctx);
         let mut clause = parsed_for_each_quantity_effect(effect, duration, reference_target);
@@ -24091,17 +24091,31 @@ fn for_each_subject_application(
     parse_subject_application(subject_text, ctx)
 }
 
-fn for_each_quantity_context(original: &str, ctx: &ParseContext) -> ParseContext {
+fn for_each_quantity_context(
+    original: &str,
+    numeric: Option<&NumericImperativeAst>,
+    ctx: &ParseContext,
+) -> ParseContext {
     // Both are throwaways (`ChosenColorQualifierScope` rule 1) — the caller
     // reads `quantity_ctx` only through a shared `&ParseContext` and never
     // merges either back.
     let mut quantity_ctx = ctx.clone_throwaway();
     let mut subject_ctx = ctx.clone_throwaway();
-    if quantity_ctx.player_antecedents().third_person.is_none()
-        && for_each_subject_application(original, &mut subject_ctx)
-            .is_some_and(|app| app.target.is_some() && is_player_filter(&app.affected))
-    {
-        quantity_ctx.relative_player_scope = Some(ControllerRef::TargetPlayer);
+    if let Some(app) = for_each_subject_application(original, &mut subject_ctx) {
+        // CR 508.5: the defending-player life-loss subject is the local
+        // recipient. Its amount is evaluated with that recipient in scope.
+        if matches!(numeric, Some(NumericImperativeAst::LoseLife { .. }))
+            && matches!(app.affected, TargetFilter::DefendingPlayer { .. })
+        {
+            quantity_ctx.relative_player_scope = Some(ControllerRef::ScopedPlayer);
+            quantity_ctx.declared_player_scope = None;
+            quantity_ctx.prior_player_declaration = false;
+        } else if quantity_ctx.player_antecedents().third_person.is_none()
+            && app.target.is_some()
+            && is_player_filter(&app.affected)
+        {
+            quantity_ctx.relative_player_scope = Some(ControllerRef::TargetPlayer);
+        }
     }
     quantity_ctx
 }

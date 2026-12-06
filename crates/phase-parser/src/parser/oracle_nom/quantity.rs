@@ -2790,6 +2790,7 @@ fn parse_number_of_inner(input: &str) -> OracleResult<'_, QuantityRef> {
             // CR 402.1: "cards in the hand of the {player|opponent} with the
             // {most|fewest} cards in hand" (Adamaro P/T CDA class).
             parse_number_of_cards_in_hand_of_extremum_player,
+            parse_number_of_cards_in_target_zone,
             parse_number_of_cards_in_all_players_hands,
             parse_number_of_cards_in_zone,
         )),
@@ -3386,6 +3387,28 @@ fn parse_number_of_cards_in_zone(input: &str) -> OracleResult<'_, QuantityRef> {
     parse_zone_card_count(input)
 }
 
+/// CR 109.4 + CR 115.7: Parse "cards in their <zone>" / "cards in that player's <zone>"
+/// into `QuantityRef::TargetZoneCardCount`. The possessive refers to the enclosing
+/// effect's player target (e.g., Sword of War and Peace's "deals damage to that
+/// player equal to the number of cards in their hand"), so the count must resolve
+/// against the first `TargetRef::Player` in `ability.targets`, not against a
+/// zone-wide `InZone` filter.
+///
+/// Mirrors `parse_their_tail` but is reachable after a leading `"cards in "`
+/// prefix — the compound form used by "the number of cards in ..." expressions.
+fn parse_number_of_cards_in_target_zone(input: &str) -> OracleResult<'_, QuantityRef> {
+    let (rest, _) = tag("cards in ").parse(input)?;
+    let (rest, _) = alt((tag("their "), tag("that player's "))).parse(rest)?;
+    map(parse_zone_ref_singular, |zone| {
+        QuantityRef::TargetZoneCardCount {
+            zone,
+            scope: ControllerRef::TargetPlayer,
+            binding: CountBinding::Anaphoric,
+        }
+    })
+    .parse(rest)
+}
+
 fn parse_number_of_cards_in_all_players_hands(input: &str) -> OracleResult<'_, QuantityRef> {
     let (rest, _) = alt((tag("cards"), tag("card"))).parse(input)?;
     let (rest, _) = tag(" in all players' hand").parse(rest)?;
@@ -3942,20 +3965,17 @@ pub(crate) fn parse_contextual_zone_card_count<'a>(
     Ok((rest, qty))
 }
 
+/// Preserve the direct mill representation after the caller proves that
+/// the quantity and mill recipient refer to the same player declaration.
 pub(crate) fn legacy_anaphoric_target_zone_count(expression: &str) -> Option<QuantityRef> {
     let lower = expression.trim().trim_end_matches('.').to_ascii_lowercase();
-    let (_, count) = all_consuming(preceded(tag("the number of "), parse_zone_card_count))
-        .parse(lower.as_str())
-        .ok()?;
-    matches!(
-        count,
-        QuantityRef::TargetZoneCardCount {
-            scope: ControllerRef::TargetPlayer,
-            binding: CountBinding::Anaphoric,
-            ..
-        }
-    )
-    .then_some(count)
+    let (_, count) = all_consuming(preceded(
+        tag("the number of "),
+        parse_number_of_cards_in_target_zone,
+    ))
+    .parse(lower.as_str())
+    .ok()?;
+    Some(count)
 }
 
 fn parse_zone_card_anaphor(input: &str) -> OracleResult<'_, PlayerAnaphor> {
@@ -4068,20 +4088,6 @@ fn parse_zone_card_population<'a>(
         }
     }
     if base_filter.is_none() && card_types.is_empty() {
-        if matches!(context, ZoneCardPopulationContext::ContextFree) {
-            if let Ok((rest, zone)) =
-                preceded(parse_zone_card_anaphor, parse_zone_ref_singular).parse(rest)
-            {
-                return Ok((
-                    rest,
-                    Ok(QuantityRef::TargetZoneCardCount {
-                        zone,
-                        scope: ControllerRef::TargetPlayer,
-                        binding: CountBinding::Anaphoric,
-                    }),
-                ));
-            }
-        }
         if let Ok((after_zone, q)) = parse_target_player_possessive_zone(rest) {
             return Ok((after_zone, Ok(q)));
         }
@@ -13802,6 +13808,20 @@ mod tests {
             }
         );
         assert_eq!(rest, " and");
+    }
+
+    #[test]
+    fn relative_zone_card_count_cannot_declare_a_player_target() {
+        for phrase in [
+            "cards in their graveyard",
+            "cards in that player's graveyard",
+        ] {
+            assert!(parse_zone_card_count(phrase).is_err(), "{phrase}");
+            assert!(
+                parse_contextual_zone_card_count(phrase, &PlayerAntecedents::default()).is_err(),
+                "{phrase}"
+            );
+        }
     }
 
     #[test]

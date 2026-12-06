@@ -1,4 +1,5 @@
 use crate::support::shared_card_db;
+use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::static_abilities::player_has_hexproof;
@@ -667,4 +668,64 @@ fn one_ring_chapter_three_counts_each_opponents_own_graveyard() {
     assert_eq!(runner.state().players[1].life, 18);
     assert_eq!(runner.state().players[2].life, 17);
     assert!(!runner.state().battlefield.contains(&saga));
+}
+
+// CR 508.5 + CR 115.10a: The defender supplies the graveyard and needs no target.
+#[test]
+fn guiltfeeder_counts_the_defending_players_graveyard_without_targeting() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P1, mana(&[ManaType::Blue]));
+    let draw = printed(&mut scenario, P1, "Island", Zone::Library);
+    let opt = printed(&mut scenario, P1, "Opt", Zone::Hand);
+    let attacker = scenario.add_creature(P0, "Guiltfeeder", 0, 4)
+        .from_oracle_text("Fear (This creature can't be blocked except by artifact creatures and/or black creatures.)\nWhenever this creature attacks and isn't blocked, defending player loses 1 life for each card in their graveyard.")
+        .id();
+    let mut runner = scenario.build();
+
+    runner.pass_holding_team().expect("give P1 priority");
+    start_cast(&mut runner, opt);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ScryChoice { player: P1, .. }
+    ));
+    runner
+        .act(GameAction::SelectCards { cards: vec![draw] })
+        .expect("keep the card on top");
+    finish(&mut runner);
+    assert!(runner.state().players[1].hand.contains(&draw));
+    assert_eq!(runner.state().players[1].graveyard.len(), 1);
+    assert_eq!(runner.state().players[1].graveyard[0], opt);
+    assert!(runner.state().players[0].graveyard.is_empty());
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .expect("attack P1 with Guiltfeeder");
+    for _ in 0..8 {
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("advance combat");
+            }
+            WaitingFor::DeclareBlockers { player: P1, .. } => {
+                runner
+                    .declare_blockers(&[])
+                    .expect("leave Guiltfeeder unblocked");
+            }
+            ref prompt => panic!("unexpected combat prompt: {prompt:?}"),
+        }
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, attacker);
+    assert!(runner.state().stack[0]
+        .ability()
+        .expect("unblocked trigger")
+        .targets
+        .is_empty());
+    finish(&mut runner);
+    assert_eq!(runner.life(P0), 20);
+    assert_eq!(runner.life(P1), 19);
 }
