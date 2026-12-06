@@ -631,14 +631,34 @@ fn the_basic_land_board_opens_the_basins_window_in_manual() {
 /// Sunken Ruins with an Island and a Swamp tapped for mana ({U}{B} floating),
 /// its {U}{U} ability tapped in Manual: the Ruins' window is open, nothing paid.
 fn manual_sunken_ruins_window() -> (GameRunner, ObjectId) {
+    manual_sunken_ruins_window_with_islands(1)
+}
+
+/// Every floating unit of `color` in P0's pool.
+fn pips_of(runner: &GameRunner, color: ManaType) -> Vec<ManaPipId> {
+    runner.state().players[P0.0 as usize]
+        .mana_pool
+        .units()
+        .filter(|unit| unit.color == color)
+        .map(|unit| unit.pip_id)
+        .collect()
+}
+
+/// Sunken Ruins with `islands` Islands and a Swamp tapped for mana, its {U}{U}
+/// ability tapped in Manual: the Ruins' window is open, nothing paid.
+fn manual_sunken_ruins_window_with_islands(islands: usize) -> (GameRunner, ObjectId) {
     let mut scenario = scenario_at_main();
     let ruins = add(&mut scenario, P0, "Sunken Ruins", Zone::Battlefield);
-    let island = add(&mut scenario, P0, "Island", Zone::Battlefield);
+    let island_ids: Vec<ObjectId> = (0..islands)
+        .map(|_| add(&mut scenario, P0, "Island", Zone::Battlefield))
+        .collect();
     let swamp = add(&mut scenario, P0, "Swamp", Zone::Battlefield);
     let mut runner = build(scenario);
-    float(&mut runner, island);
+    for island in island_ids {
+        float(&mut runner, island);
+    }
     float(&mut runner, swamp);
-    assert_eq!(pool(&runner), mana(&[(U, 1), (B, 1)]), "reach guard");
+    assert_eq!(pool(&runner), mana(&[(U, islands), (B, 1)]), "reach guard");
 
     let tap = offered_taps(&runner, ruins)
         .into_iter()
@@ -708,6 +728,75 @@ fn a_manual_filter_land_without_a_pin_asks_which_half_pays() {
         mana(&[(B, 1), (U, 2)]),
         "the {{U}} paid {{U/B}}"
     );
+}
+
+/// CR 107.4e + CR 118.3a via CR 601.2h + CR 602.2b: pinning more units than
+/// `{U/B}` spends (the client's fill gesture pins a whole color group) still
+/// answers which half pays. With {U}{U}{B} floating and both {U} pinned, the
+/// {U} half is the only one that spends a pin, so no prompt asks again and a
+/// pinned {U} pays: {B} + one {U} stay, the Ruins add {U}{U}.
+#[test]
+fn a_manual_filter_land_with_a_pinned_color_group_pays_with_that_color() {
+    let (mut runner, ruins) = manual_sunken_ruins_window_with_islands(2);
+    let blues = pips_of(&runner, U);
+    assert_eq!(blues.len(), 2, "reach guard: two floating {{U}}");
+    for pip in blues {
+        let waiting_for = pin(&mut runner, pip);
+        assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
+    }
+
+    let waiting_for = pass(&mut runner);
+    assert!(
+        !matches!(waiting_for, WaitingFor::PayManaAbilityMana { .. }),
+        "the pinned {{U}} group already chose the half that pays {{U/B}}: {waiting_for:?}"
+    );
+    assert!(is_priority(&waiting_for), "{waiting_for:?}");
+    assert!(tapped(&runner, ruins), "the Ruins paid {{T}}");
+    assert_eq!(
+        pool(&runner),
+        mana(&[(B, 1), (U, 3)]),
+        "a pinned {{U}} paid {{U/B}}; the unpinned {{B}} stays"
+    );
+}
+
+/// CR 107.4e: pins naming both halves of `{U/B}` (the {U} and the {B} of a
+/// {U}{B} pool) don't answer which half pays, so the player is asked, and the
+/// answer is the unit spent.
+#[test]
+fn a_manual_filter_land_with_both_halves_pinned_asks_which_half_pays() {
+    for (answer, left) in [(U, mana(&[(B, 1), (U, 2)])), (B, mana(&[(U, 3)]))] {
+        let (mut runner, ruins) = manual_sunken_ruins_window();
+        for color in [U, B] {
+            let pip = pip_of(&runner, color);
+            let waiting_for = pin(&mut runner, pip);
+            assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
+        }
+
+        let waiting_for = pass(&mut runner);
+        let WaitingFor::PayManaAbilityMana {
+            player, options, ..
+        } = &waiting_for
+        else {
+            panic!("CR 107.4e: both pinned halves can pay {{U/B}}, got {waiting_for:?}");
+        };
+        assert_eq!(*player, P0);
+        let mut sorted = options.clone();
+        sorted.sort();
+        let mut expected = vec![vec![U], vec![B]];
+        expected.sort();
+        assert_eq!(sorted, expected, "both halves are offered: {options:?}");
+        assert!(!tapped(&runner, ruins), "nothing is paid before the answer");
+
+        let waiting_for = act(
+            &mut runner,
+            GameAction::PayManaAbilityMana {
+                payment: vec![answer],
+            },
+        );
+        assert!(is_priority(&waiting_for), "{answer:?}: {waiting_for:?}");
+        assert!(tapped(&runner, ruins), "the Ruins paid {{T}}");
+        assert_eq!(pool(&runner), left, "the answered {answer:?} paid {{U/B}}");
+    }
 }
 
 /// CR 605.1b + CR 605.4a + CR 603.2: Wild Growth's "Whenever enchanted land is

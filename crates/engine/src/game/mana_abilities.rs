@@ -3440,7 +3440,7 @@ pub(crate) fn confirm_manual_mana_ability_payment(
             "The mana pool does not cover this mana ability's cost".to_string(),
         ));
     }
-    let plans = plans_spending_every_pin(
+    let plans = plans_spending_most_pins(
         pool,
         &sub_cost,
         &activation_ctx,
@@ -3452,10 +3452,13 @@ pub(crate) fn confirm_manual_mana_ability_payment(
 
 /// CR 107.4e + CR 118.3a via CR 601.2h + CR 602.2b: in a manual window the
 /// player's pins direct which pool mana pays, so they also answer which half
-/// pays a hybrid shard. Of the payable hybrid assignments, keep those whose
-/// payment spends every pinned unit; when none does (a pin this cost can't
-/// spend), every payable assignment stays and the player is asked.
-fn plans_spending_every_pin(
+/// pays a hybrid shard. The player may pin more units than the cost spends
+/// (a whole color group at once), so of the payable hybrid assignments keep
+/// those whose payment spends the most pinned units. When several spend
+/// equally many (the pins name both halves, or no pin is spent), every tied
+/// assignment stays and the player is asked. With no pins every assignment
+/// stays; a non-empty list never comes back empty.
+fn plans_spending_most_pins(
     pool: &ManaPool,
     cost: &ManaCost,
     ctx: &PaymentContext<'_>,
@@ -3465,21 +3468,26 @@ fn plans_spending_every_pin(
     if pins.is_empty() {
         return plans;
     }
-    let spending_every_pin: Vec<Vec<ManaType>> = plans
+    let pins_spent: Vec<usize> = plans
         .iter()
-        .filter(|plan| {
-            select_cost_with_plan(pool, cost, plan, Some(ctx), pins).is_ok_and(|spent| {
-                pins.iter()
-                    .all(|pin| spent.iter().any(|unit| unit.pip_id == *pin))
+        .map(|plan| {
+            select_cost_with_plan(pool, cost, plan, Some(ctx), pins).map_or(0, |spent| {
+                spent
+                    .iter()
+                    .filter(|unit| pins.contains(&unit.pip_id))
+                    .count()
             })
         })
-        .cloned()
         .collect();
-    if spending_every_pin.is_empty() {
-        plans
-    } else {
-        spending_every_pin
-    }
+    let Some(&most) = pins_spent.iter().max() else {
+        return plans;
+    };
+    plans
+        .into_iter()
+        .zip(pins_spent)
+        .filter(|&(_, spent)| spent == most)
+        .map(|(plan, _)| plan)
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
