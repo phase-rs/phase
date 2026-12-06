@@ -205,6 +205,13 @@ fn kefka_exiles_one_random_card_from_each_opponents_graveyard() {
 /// CR 707.10: the copied trigger resolves above a spell unrelated to its window.
 #[test]
 fn kefka_copied_trigger_ignores_unrelated_spell_on_stack() {
+    check_kefka_copied_trigger("Divination", true);
+    // CR 601.2c: Doom Blade needs a nonblack creature. Kefka is the only
+    // creature on the battlefield and is black.
+    check_kefka_copied_trigger("Doom Blade", false);
+}
+
+fn check_kefka_copied_trigger(candidate_name: &str, expect_cast_offer: bool) {
     let db = crate::support::shared_card_db().expect("committed card fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PostCombatMain);
@@ -215,7 +222,7 @@ fn kefka_copied_trigger_ignores_unrelated_spell_on_stack() {
     }
     scenario.add_real_card(P1, "Island", Zone::Battlefield, db);
     let opt = scenario.add_real_card(P1, "Opt", Zone::Hand, db);
-    let candidate = scenario.add_real_card(P1, "Divination", Zone::Graveyard, db);
+    let candidate = scenario.add_real_card(P1, candidate_name, Zone::Graveyard, db);
     let mut runner = scenario.build();
     let before = runner.life(P1);
 
@@ -277,32 +284,36 @@ fn kefka_copied_trigger_ignores_unrelated_spell_on_stack() {
     assert_ne!(copy.id, original);
     assert_eq!(runner.state().stack[1].source_id, opt);
     runner.resolve_top();
+    if expect_cast_offer {
+        assert!(
+            matches!(&runner.state().waiting_for,
+                WaitingFor::CastOffer {
+                    player: P0,
+                    kind: CastOfferKind::FreeCastWindow { candidates, .. },
+                } if *candidates == [candidate]
+            ),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::FreeCastWindowChoice { selection: None })
+            .expect("decline the copied trigger's cast offer");
+    }
+
     assert!(
-        matches!(&runner.state().waiting_for,
-            WaitingFor::CastOffer {
-                player: P0,
-                kind: CastOfferKind::FreeCastWindow { candidates, .. },
-            } if *candidates == [candidate]
-        ),
-        "{:?}",
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "expected priority after resolving the copy with {candidate_name} exiled, got {:?}",
         runner.state().waiting_for
     );
-    runner
-        .act(GameAction::FreeCastWindowChoice { selection: None })
-        .expect("decline the copied trigger's cast offer");
-
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { .. }
-    ));
     assert_eq!(runner.state().stack.len(), 2);
     assert_eq!(runner.state().stack[0].id, original);
     assert_eq!(runner.state().stack[1].source_id, opt);
     assert_eq!(zone_of(&runner, opt), Zone::Stack);
+    assert_eq!(zone_of(&runner, candidate), Zone::Exile);
     assert_eq!(
         runner.life(P1),
         before,
-        "Opt was cast outside the copied trigger's window"
+        "Opt was cast outside the copied trigger's window with {candidate_name} exiled"
     );
 }
 
