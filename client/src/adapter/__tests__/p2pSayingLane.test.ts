@@ -2471,6 +2471,147 @@ describe("P2P saying reply lane", () => {
     },
   );
 
+  it("preserves browserMutationGeneration in dispose() terminal handoffs so recovered sayings stay classified as advanced", async () => {
+    const conn = new FakeDataConnection();
+    const guest = await authenticatedGuest(conn, 1);
+    try {
+      const sentFrames: P2PMessage[] = [];
+      const session = {
+        send: vi.fn(async (msg: P2PMessage) => {
+          sentFrames.push(msg);
+          await conn.simulateData(msg);
+          return true;
+        }),
+        drain: vi.fn(async () => {}),
+        latencyMs: 10,
+      } as unknown as PeerSession;
+
+      const host = Object.create(P2PHostAdapter.prototype) as unknown as {
+        disposed: boolean;
+        nativeBridge: null;
+        ownsAuthority: () => boolean;
+        disconnectedSeats: Set<number>;
+        guestSessions: Map<number, PeerSession>;
+        pendingReconnectSessions: Map<number, PeerSession>;
+        pendingTerminalReconnectAcks: Map<number, unknown>;
+        playerTokens: Map<number, string>;
+        guestAckedRevisions: Map<number, number>;
+        browserPublishedViews: Map<number, unknown>;
+        browserTerminalHandoffs: Map<number, Promise<{ revision: number; snapshot: unknown; generation?: number }>>;
+        nativeDeliveredViews: Map<number, unknown>;
+        nativeWithheldSeats: Map<number, unknown>;
+        sayingRevisions: Set<number>;
+        settlementIngress: Map<number, unknown>;
+        settlementEchoes: Map<number, unknown>;
+        sayingIngress: Map<number, unknown>;
+        sayingEchoes: Map<number, Map<string, { pid: number; payment: number; seq: number; session: PeerSession; revision: number; overtaken: boolean; browserGeneration?: number }>>;
+        authoritativeRevision: number;
+        browserMutationGeneration: number;
+        terminalResult: {
+          revision: number;
+          terminalId: string;
+          display: { winner: number | null; reason: string };
+        };
+        terminalDisposal: { recipients: Set<number>; timer: ReturnType<typeof setTimeout> } | null;
+        terminalResultReceipts: Set<number>;
+        wasmHostOwner: null;
+        engineClaim: symbol;
+        listeners: unknown[];
+        wasm: {
+          getViewerSnapshot: (viewer: number) => Promise<{
+            state: GameState;
+            actions: GameAction[];
+            autoPassRecommended: boolean;
+          }>;
+          releaseHostSession: () => Promise<void>;
+        };
+        disarmSayPhraseExpiry: () => void;
+        unsubscribeHostConnections: () => void;
+        disarmHostPublicationRetry: () => void;
+        send: (s: PeerSession, m: P2PMessage) => Promise<boolean>;
+        terminalResultForRecipient: () => Promise<unknown>;
+        sendTerminalResult: () => Promise<boolean>;
+      };
+      host.disposed = false;
+      host.nativeBridge = null;
+      host.ownsAuthority = () => true;
+      host.disconnectedSeats = new Set();
+      host.guestSessions = new Map([[1, session]]);
+      host.pendingReconnectSessions = new Map();
+      host.pendingTerminalReconnectAcks = new Map();
+      host.playerTokens = new Map([[1, "tok-1"]]);
+      host.guestAckedRevisions = new Map([[1, 1]]);
+      host.browserPublishedViews = new Map();
+      host.browserTerminalHandoffs = new Map();
+      host.nativeDeliveredViews = new Map();
+      host.nativeWithheldSeats = new Map();
+      host.sayingRevisions = new Set([2]);
+      host.settlementIngress = new Map();
+      host.settlementEchoes = new Map();
+      host.sayingIngress = new Map();
+      host.sayingEchoes = new Map([[1, new Map([["19:1", {
+        pid: 1,
+        payment: 19,
+        seq: 1,
+        session,
+        revision: 2,
+        overtaken: false,
+        browserGeneration: 1,
+      }]])]]);
+      host.authoritativeRevision = 2;
+      // Another mutation bumped generation to 2 before dispose() captured the terminal handoff.
+      host.browserMutationGeneration = 2;
+      host.terminalResult = {
+        revision: 2,
+        terminalId: "term-1",
+        display: { winner: 0, reason: "Game complete" },
+      };
+      host.terminalDisposal = null;
+      host.terminalResultReceipts = new Set();
+      host.wasmHostOwner = null;
+      host.engineClaim = Symbol("test-claim");
+      host.listeners = [];
+      host.disarmSayPhraseExpiry = vi.fn();
+      host.unsubscribeHostConnections = vi.fn();
+      host.disarmHostPublicationRetry = vi.fn();
+      host.send = vi.fn(async (s: PeerSession, m: P2PMessage) => s.send(m));
+      host.terminalResultForRecipient = vi.fn(async () => ({}));
+      host.sendTerminalResult = vi.fn(async () => false);
+      host.wasm = {
+        getViewerSnapshot: vi.fn(async () => ({
+          state: remoteState("terminal-gen-2"),
+          ...EMPTY_LEGAL_ACTIONS,
+        })),
+        releaseHostSession: vi.fn(async () => {}),
+      };
+
+      const sayingPromise = guest.submitAction(
+        { type: "SayPhrase", data: { payment: 19, seq: 1, at_ms: 100, report: "Saying" } },
+        1,
+      );
+
+      P2PHostAdapter.prototype.dispose.call(host);
+      try {
+        await P2PHostAdapter.prototype["redeliverGuestState"].call(host, 1);
+        await expect(sayingPromise).resolves.toEqual({
+          events: [],
+          log_entries: [],
+          delivery: "advanced",
+        });
+        expect(sentFrames).toContainEqual(expect.objectContaining({
+          type: "state_update",
+          revision: 2,
+          completedSayings: [{ payment: 19, seq: 1, delivery: "advanced" }],
+        }));
+      } finally {
+        const disposal = (host as { terminalDisposal: { timer: ReturnType<typeof setTimeout> } | null }).terminalDisposal;
+        if (disposal) clearTimeout(disposal.timer);
+      }
+    } finally {
+      guest.dispose();
+    }
+  });
+
   // A saying is classified against every later board; an ordinary command keeps
   // `main`'s AI-only contract, so the saying lane never reclassifies it.
   it.each(["saying", "ordinary"] as const)(

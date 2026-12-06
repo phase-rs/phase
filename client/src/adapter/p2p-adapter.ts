@@ -5862,6 +5862,7 @@ export class P2PHostAdapter implements EngineAdapter {
     this.disarmHostPublicationRetry();
     if (!this.nativeBridge && this.terminalResult !== null && this.ownsAuthority()) {
       const revision = this.terminalResult.revision;
+      const generation = this.browserMutationGeneration;
       // Cover attached, disconnected and pending-reconnect recipients, not just
       // the seat currently holding the delivery FIFO. Each call posts its read
       // synchronously, ahead of releaseHostSession's flag-clear/reset posts.
@@ -5871,6 +5872,7 @@ export class P2PHostAdapter implements EngineAdapter {
         if (pid === 0 || this.browserPublishedViews.get(pid)?.revision === revision) continue;
         const handoff = this.wasm.getViewerSnapshot(pid).then((viewer) => ({
           revision,
+          generation,
           snapshot: { state: viewer.state, legalResult: viewer, seq: nextSnapshotSeq() },
         }));
         this.browserTerminalHandoffs.set(pid, handoff);

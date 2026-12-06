@@ -13923,6 +13923,113 @@ describe("P2P takeback transport", () => {
     },
   );
 
+  it("does not let a prior withheld saying's revision falsely claim a back-to-back native saying on replacement StateUpdate", async () => {
+    const t = await nativeTable(true);
+    const conn = new FakeDataConnection();
+    const guest = new P2PGuestAdapter(
+      { player: { main_deck: [], sideboard: [] } },
+      createFakePeer().peer as unknown as Peer,
+      "host-peer",
+      conn as unknown as DataConnection,
+    );
+    try {
+      await guest.initialize();
+      const setup = (await t.p1.getSentMessages()).find((frame) => (frame as P2PMessage).type === "game_setup");
+      expect(setup).toBeDefined();
+      await conn.simulateData(setup);
+      await guest.initializeGame();
+      t.p1.stopAcking();
+      for (const frame of (await conn.getSentMessages()) as P2PMessage[]) {
+        if (frame.type === "state_ack") await t.p1.simulateData(frame);
+      }
+      conn.sent.length = 0;
+      t.p1.sent.length = 0;
+
+      const firstPromise = guest.submitAction(
+        { type: "SayPhrase", data: { payment: 12, seq: 1, at_ms: 100, report: "Saying" } },
+        1,
+      );
+      const secondPromise = guest.submitAction(
+        { type: "SayPhrase", data: { payment: 12, seq: 2, at_ms: 200, report: "Saying" } },
+        1,
+      );
+      const secondRejected = vi.fn();
+      const secondResolved = vi.fn();
+      void secondPromise.then(secondResolved, secondRejected);
+
+      const outbound = await vi.waitFor(async () => {
+        const frames = ((await conn.getSentMessages()) as P2PMessage[])
+          .filter((frame) => frame.type === "action" && frame.action.type === "SayPhrase");
+        expect(frames).toHaveLength(2);
+        return frames;
+      });
+      const [firstFrame, secondFrame] = outbound;
+      const sendingFirst = t.p1.simulateData(firstFrame);
+      const sendingSecond = t.p1.simulateData(secondFrame);
+
+      const submitting = AuditSocket.sockets[1];
+      const commands = () => submitting.sent.filter((frame) => frame.type === "Action");
+      await vi.waitFor(() => expect(commands()).toHaveLength(1));
+      const firstCmd = commands()[0];
+      if (typeof firstCmd.command_id !== "number") throw new Error("Missing first command id");
+
+      // Saying #1 settles on StateWithheld(rev=2); seat 1's cachedStateRevision stays 1.
+      submitting.frame("StateWithheld", {
+        state_revision: 2,
+        withheld: { type: "StateUpdate" },
+        reason: "too large",
+        full_key: t.fullKey,
+      }, firstCmd.command_id);
+      for (const socket of [AuditSocket.sockets[0], AuditSocket.sockets[2]]) {
+        t.stateUpdate(socket, 2, remoteState("rev2"));
+      }
+      await sendingFirst;
+
+      // Immediately deliver a replacement StateUpdate(rev=2) on seat 1 while saying #2
+      // is entering handleGuestMessage / awaiting its own command reply. Because
+      // lastSettledSayingRevision was cleared synchronously after StateWithheld's emit,
+      // this ambient rev-2 view must NOT falsely claim saying #2 into sayingEchoes.
+      submitting.frame("StateUpdate", {
+        state_revision: 2,
+        state: remoteState("rev2-replacement"),
+        events: [],
+        full_key: t.fullKey,
+      });
+
+      await vi.waitFor(() => expect(commands()).toHaveLength(2));
+      const secondCmd = commands()[1];
+      if (typeof secondCmd.command_id !== "number") throw new Error("Missing second command id");
+
+      // Server rejects saying #2.
+      submitting.frame("ActionRejected", {
+        rejection: {
+          code: "action_not_allowed",
+          disposition: "unavailable",
+          message: "Payment already expired",
+          related_object_ids: [],
+        },
+        full_key: t.fullKey,
+      }, secondCmd.command_id);
+      await sendingSecond;
+
+      const sentToGuest = [...(await t.p1.getSentMessages())] as P2PMessage[];
+      // Saying #2 must NOT appear in any state_update/state_withheld completedSayings.
+      for (const frame of sentToGuest) {
+        if (frame.type === "state_update" || frame.type === "state_withheld") {
+          expect(frame.completedSayings ?? []).not.toContainEqual(expect.objectContaining({ payment: 12, seq: 2 }));
+        }
+      }
+      for (const frame of sentToGuest) await conn.simulateData(frame);
+
+      await expect(firstPromise).resolves.toEqual({ events: [], log_entries: [], delivery: "withheld" });
+      await vi.waitFor(() => expect(secondRejected).toHaveBeenCalledOnce());
+      expect(secondResolved).not.toHaveBeenCalled();
+    } finally {
+      guest.dispose();
+      t.adapter.dispose();
+    }
+  });
+
   it(
     "classifies a stale native guest saying interaction as advanced instead of action_noop while keeping an unrelated guest command parked",
     async () => {

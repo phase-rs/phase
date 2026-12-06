@@ -3151,7 +3151,6 @@ export class WebSocketAdapter implements EngineAdapter {
       }
       const commandId = this.submission.claimCommandId();
       return new Promise<SubmitResult>((resolve, reject) => {
-        this.settledSayingRevisionValue = null;
         this.pendingSayingCommands.set(commandId, { resolve, reject });
         if (!this.send({ type: "Action", data: { action }, command_id: commandId })) {
           this.pendingSayingCommands.delete(commandId);
@@ -4663,7 +4662,6 @@ export class WebSocketAdapter implements EngineAdapter {
               log_entries: data.log_entries,
               is_saying: true,
             };
-            this.settledSayingRevisionValue = data.state_revision;
             this.sayingResultRevisions.set(result, data.state_revision);
             sayingPending.resolve(result);
             isSaying = true;
@@ -4688,15 +4686,22 @@ export class WebSocketAdapter implements EngineAdapter {
           this.emit({ type: "actionPendingChanged", pending: false });
         }
         if (!resolvedAction || this.options.nativePregame) {
-          this.emit({
-            type: "stateChanged",
-            snapshot: updateSnapshot,
-            events: data.events,
-            logEntries: data.log_entries,
-            serverRevision: data.state_revision,
-            rewindTargets: data.rewind_targets ?? [],
-            ...(isSaying ? { saying: true } : {}),
-          });
+          if (sayingPendingResolved) {
+            this.settledSayingRevisionValue = data.state_revision;
+          }
+          try {
+            this.emit({
+              type: "stateChanged",
+              snapshot: updateSnapshot,
+              events: data.events,
+              logEntries: data.log_entries,
+              serverRevision: data.state_revision,
+              rewindTargets: data.rewind_targets ?? [],
+              ...(isSaying ? { saying: true } : {}),
+            });
+          } finally {
+            this.settledSayingRevisionValue = null;
+          }
         }
         return true;
       }
@@ -4787,6 +4792,7 @@ export class WebSocketAdapter implements EngineAdapter {
         }
         if (!this.acceptFollowUpFullSessionKey(data.full_key)) break;
         let withheldSaying = Boolean((data as { saying?: boolean }).saying);
+        let sayingPendingResolved = false;
         if (data.withheld.type === "GameStarted") {
           try {
             this.emit({ type: "bootstrapDelivered" });
@@ -4807,10 +4813,10 @@ export class WebSocketAdapter implements EngineAdapter {
                 ...(staleNotice ? {} : { delivery: "withheld" as const }),
                 is_saying: true,
               };
-              this.settledSayingRevisionValue = data.state_revision;
               this.sayingResultRevisions.set(result, data.state_revision);
               sayingPending.resolve(result);
               withheldSaying = true;
+              sayingPendingResolved = true;
             }
           }
           const pending = withheldSaying && msg.command_id === undefined ? null : this.submission.take(msg.command_id);
@@ -4833,11 +4839,18 @@ export class WebSocketAdapter implements EngineAdapter {
         // A stale notice still answers its command but must not report a newer board as withheld.
         if (this.cachedStateRevision !== null && data.state_revision < this.cachedStateRevision) break;
         this.withheldState = { revision: data.state_revision, reason: data.reason };
-        this.emit({
-          type: "stateDelivery",
-          withheld: this.withheldState,
-          ...(withheldSaying ? { saying: true } : {}),
-        });
+        if (sayingPendingResolved) {
+          this.settledSayingRevisionValue = data.state_revision;
+        }
+        try {
+          this.emit({
+            type: "stateDelivery",
+            withheld: this.withheldState,
+            ...(withheldSaying ? { saying: true } : {}),
+          });
+        } finally {
+          this.settledSayingRevisionValue = null;
+        }
         break;
       }
 
