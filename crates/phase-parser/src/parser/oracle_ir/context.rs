@@ -191,16 +191,25 @@ pub(crate) fn bind_controller_phrase(
 ) -> Option<ControllerRef> {
     match &phrase.subject {
         ControllerSubject::Direct(controller) => Some(controller.clone()),
+        ControllerSubject::Anaphoric(anaphor) => bind_player_anaphor(*anaphor, antecedents),
+    }
+}
+
+pub(crate) fn bind_player_anaphor(
+    anaphor: PlayerAnaphor,
+    antecedents: &PlayerAntecedents,
+) -> Option<ControllerRef> {
+    match anaphor {
         // CR 608.2c: a player declared by the chain is nearer than a
         // third-person antecedent introduced elsewhere in the ability.
-        ControllerSubject::Anaphoric(PlayerAnaphor::ThatPlayer) => antecedents
+        PlayerAnaphor::ThatPlayer => antecedents
             .declared_that_player
             .clone()
             .or_else(|| antecedents.third_person.clone()),
         // An undeclared TargetPlayer can be the speculative seat used by
         // the per-player target fanout reader. "That opponent" needs an
         // established player and cannot make that probe into a declaration.
-        ControllerSubject::Anaphoric(PlayerAnaphor::ThatOpponent) => antecedents
+        PlayerAnaphor::ThatOpponent => antecedents
             .declared_that_player
             .clone()
             .or_else(|| {
@@ -215,13 +224,11 @@ pub(crate) fn bind_controller_phrase(
                     .relative_opponent
                     .map(RelativeOpponent::controller)
             }),
-        ControllerSubject::Anaphoric(PlayerAnaphor::They) => antecedents
+        PlayerAnaphor::They => antecedents
             .declared_they
             .clone()
             .or_else(|| antecedents.third_person.clone()),
-        ControllerSubject::Anaphoric(PlayerAnaphor::ItsController) => {
-            antecedents.object_controller.clone()
-        }
+        PlayerAnaphor::ItsController => antecedents.object_controller.clone(),
     }
 }
 

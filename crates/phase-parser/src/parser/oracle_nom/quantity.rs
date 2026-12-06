@@ -29,8 +29,8 @@ use super::target::{
 };
 use crate::parser::oracle_ir::ast::AnaphorNumber;
 use crate::parser::oracle_ir::context::{
-    bind_controller_phrase, BareCardAggregateBinding, BlockItSubject, PlayerAntecedents,
-    PopulationControllerBinding,
+    bind_controller_phrase, bind_player_anaphor, BareCardAggregateBinding, BlockItSubject,
+    PlayerAntecedents, PopulationControllerBinding,
 };
 use crate::parser::oracle_target::{
     owned_zone_props, parse_counter_suffix, parse_demonstrative_player_possessive,
@@ -3260,7 +3260,12 @@ pub(crate) fn bind_where_x_player_population(
             tag("the number of "),
             alt((
                 |input| parse_qualified_controlled_population(input, Some(antecedents)),
-                |input| parse_zone_card_population(input, Some(antecedents)),
+                |input| {
+                    parse_zone_card_population(
+                        input,
+                        ZoneCardPopulationContext::WhereX(antecedents),
+                    )
+                },
             )),
         ),
     ))
@@ -3911,7 +3916,7 @@ pub(crate) fn has_opponents_zone_card_count_scope(input: &str) -> bool {
 }
 
 fn parse_zone_card_count(input: &str) -> OracleResult<'_, QuantityRef> {
-    parse_zone_card_population(input, None).map(|(rest, qty)| {
+    parse_zone_card_population(input, ZoneCardPopulationContext::ContextFree).map(|(rest, qty)| {
         (
             rest,
             qty.expect("context-free zone count has no binding step"),
@@ -3919,14 +3924,32 @@ fn parse_zone_card_count(input: &str) -> OracleResult<'_, QuantityRef> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum ZoneCardPopulationContext<'a> {
+    ContextFree,
+    WhereX(&'a PlayerAntecedents),
+    ForEach(&'a PlayerAntecedents),
+}
+
+fn parse_zone_card_anaphor(input: &str) -> OracleResult<'_, PlayerAnaphor> {
+    alt((
+        value(PlayerAnaphor::They, tag("their ")),
+        value(
+            PlayerAnaphor::ThatPlayer,
+            parse_demonstrative_player_possessive,
+        ),
+    ))
+    .parse(input)
+}
+
 fn parse_zone_card_population<'a>(
     input: &'a str,
-    antecedents: Option<&PlayerAntecedents>,
+    context: ZoneCardPopulationContext<'_>,
 ) -> OracleResult<'a, BoundPopulation<QuantityRef>> {
     let qualified_card = |input| {
         let (rest, noun) = terminated(take_until(" card"), parse_card_word).parse(input)?;
         let (filter, remainder) = parse_type_phrase_folding(noun);
-        let admissible = if antecedents.is_some() {
+        let admissible = if matches!(context, ZoneCardPopulationContext::WhereX(_)) {
             quantity_filter_has_meaningful_content(&filter)
         } else {
             matches!(&filter, TargetFilter::Typed(TypedFilter { properties, .. })
@@ -3949,18 +3972,37 @@ fn parse_zone_card_population<'a>(
     ))
     .parse(input)?;
     let (rest, _) = tag(" in ").parse(rest)?;
-    if let Some(antecedents) = antecedents {
-        let (rest, zone) = all_consuming(preceded(
-            parse_demonstrative_player_possessive,
-            verify(parse_zone_ref_singular, |zone: &ZoneRef| {
-                zone.zone().is_per_player()
-            }),
-        ))
+    let relative_zone = |input| {
+        let (rest, anaphor) = match context {
+            ZoneCardPopulationContext::WhereX(_) => value(
+                PlayerAnaphor::ThatPlayer,
+                parse_demonstrative_player_possessive,
+            )
+            .parse(input)?,
+            ZoneCardPopulationContext::ForEach(_) => parse_zone_card_anaphor(input)?,
+            ZoneCardPopulationContext::ContextFree => return Err(oracle_err(input)),
+        };
+        let (rest, zone) = verify(parse_zone_ref_singular, |zone: &ZoneRef| {
+            zone.zone().is_per_player()
+        })
         .parse(rest)?;
-        let bound = antecedents
-            .declared_that_player
-            .clone()
-            .ok_or(InvalidWhereXPlayerPopulation);
+        Ok((rest, (anaphor, zone)))
+    };
+    let relative = match context {
+        ZoneCardPopulationContext::WhereX(antecedents) => {
+            let (rest, (anaphor, zone)) = all_consuming(relative_zone).parse(rest)?;
+            Some((rest, anaphor, zone, antecedents))
+        }
+        ZoneCardPopulationContext::ForEach(antecedents) => all_consuming(relative_zone)
+            .parse(rest)
+            .ok()
+            .map(|(rest, (anaphor, zone))| (rest, anaphor, zone, antecedents)),
+        ZoneCardPopulationContext::ContextFree => None,
+    };
+    if let Some((rest, anaphor, zone, antecedents)) = relative {
+        // CR 608.2c: resolve possessives against the same antecedents as
+        // subject pronouns before building the owned population.
+        let bound = bind_player_anaphor(anaphor, antecedents).ok_or(InvalidWhereXPlayerPopulation);
         return Ok((
             rest,
             bound.map(|owner| {
@@ -3997,23 +4039,19 @@ fn parse_zone_card_population<'a>(
         }
     }
     if base_filter.is_none() && card_types.is_empty() {
-        if let Ok((rest, zone)) = preceded(
-            alt((
-                value((), tag("their ")),
-                parse_demonstrative_player_possessive,
-            )),
-            parse_zone_ref_singular,
-        )
-        .parse(rest)
-        {
-            return Ok((
-                rest,
-                Ok(QuantityRef::TargetZoneCardCount {
-                    zone,
-                    scope: ControllerRef::TargetPlayer,
-                    binding: CountBinding::Anaphoric,
-                }),
-            ));
+        if matches!(context, ZoneCardPopulationContext::ContextFree) {
+            if let Ok((rest, zone)) =
+                preceded(parse_zone_card_anaphor, parse_zone_ref_singular).parse(rest)
+            {
+                return Ok((
+                    rest,
+                    Ok(QuantityRef::TargetZoneCardCount {
+                        zone,
+                        scope: ControllerRef::TargetPlayer,
+                        binding: CountBinding::Anaphoric,
+                    }),
+                ));
+            }
         }
         if let Ok((after_zone, q)) = parse_target_player_possessive_zone(rest) {
             return Ok((after_zone, Ok(q)));
@@ -7108,7 +7146,16 @@ fn parse_for_each_clause_ref_with_they_controller<'a>(
                 parse_foretold_cards_owned_in_exile,
                 parse_for_each_owned_cards_in_zones,
             )),
-            parse_zone_card_count,
+            |input| {
+                let (rest, bound) = parse_zone_card_population(
+                    input,
+                    ZoneCardPopulationContext::ForEach(antecedents),
+                )?;
+                let qty = bound.map_err(|_| {
+                    nom::Err::Failure(OracleError::new(input, nom::error::ErrorKind::Verify))
+                })?;
+                Ok((rest, qty))
+            },
             parse_for_each_attached_to_source,
             // CR 201.2: "for each differently named <type>" — distinct-by-name
             // iteration. Must precede generic type-filter arm.
