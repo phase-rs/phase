@@ -719,6 +719,98 @@ fn precast_shorten_requires_meaningful_divergence_before_manual_or_auto_pass() {
         .expect("the owner may pass after a meaningful divergence");
 }
 
+/// CR 732.2c + CR 117.3d: a standing Auto-pass never passes a shortened shortcut's
+/// boundary. P1 reaches the shortened boundary, then selects Auto-pass (a
+/// preference action, allowed there): nothing is passed for P1, the manual pass is
+/// still refused, and the window stays P1's. A real different cast discharges the
+/// obligation, after which the standing pass resumes and answers P1's windows.
+#[test]
+fn a_standing_auto_pass_waits_for_a_meaningful_divergence_at_a_shortened_boundary() {
+    use engine::types::ability::TargetRef;
+    use engine::types::game_state::PriorityPassingMode;
+
+    let (mut runner, chain, _) = setup_shortcut(2);
+    let bolt = runner
+        .state()
+        .players
+        .iter()
+        .find(|player| player.id == P1)
+        .and_then(|player| player.hand.front().copied())
+        .expect("P1 has an alternate instant");
+    let epoch = cast_to_offer(&mut runner, chain);
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+        })
+        .expect("declare shortcut");
+    let breakpoint = match runner.state().waiting_for.clone() {
+        WaitingFor::RespondToPrecastCopyShortcut { breakpoint_ids, .. } => breakpoint_ids[0],
+        other => panic!("expected responder window, got {other:?}"),
+    };
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Shorten {
+                breakpoint_id: breakpoint,
+            },
+        })
+        .expect("shorten at the issued boundary");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
+
+    // P1 selects the standing Auto-pass at the shortened boundary.
+    runner
+        .act(GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::AutoPass,
+        })
+        .expect("a preference action is allowed at the shortened boundary");
+    assert_eq!(
+        runner.state().priority_passing_mode(P1),
+        PriorityPassingMode::AutoPass
+    );
+    let stack_before = runner.state().stack.len();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "the standing pass does not pass the shortened boundary: {:?}",
+        runner.state().waiting_for
+    );
+    assert!(!runner.state().priority_passes.contains(&P1));
+    assert!(runner.act(GameAction::PassPriority).is_err());
+    assert_eq!(runner.state().stack.len(), stack_before);
+
+    // A real different cast is the meaningful divergence.
+    let card_id = runner.state().objects[&bolt].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("a different instant is a meaningful divergence");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("complete the ordinary Bolt cast");
+    // Automation resumes: the standing pass answers P1's window after the cast.
+    assert!(
+        runner.state().priority_passes.contains(&P1)
+            || !matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player } if player == P1
+            ),
+        "after the divergence the standing pass is not held: {:?}",
+        runner.state().waiting_for
+    );
+}
+
 /// CR 732.2c + CR 117.4: the engine offers a pass only where the pass is legal.
 /// After a shortened shortcut the player who now has priority must make a
 /// different game choice, so no pass destination and no pass submission is
