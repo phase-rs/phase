@@ -178,6 +178,81 @@ describe("a stack entry leaving the stack", () => {
       expect(useUiStore.getState().previewSticky).toBe(true);
     });
 
+    // Sol, 2026-12-06 (fourth round): the pointer leaving a card (or the card leaving from under
+    // it) closed whatever preview was open, past the owner token.
+    describe("with the pointer resting on the leaving entry", () => {
+      const hoverOpen = () => {
+        fireEvent.mouseOver(row(77));
+        act(() => vi.advanceTimersByTime(300));
+        expect(useUiStore.getState().inspectedObjectId).toBe(42);
+      };
+
+      it("leaves the preview keyboard focus opened on another entry", () => {
+        const { rerender } = render(pile([ability, other]));
+        hoverOpen();
+        act(() => row(79).focus());
+        expect(useUiStore.getState().inspectedObjectId).toBe(43);
+        rerender(pile([other]));
+        act(() => vi.advanceTimersByTime(1000));
+        expect(useUiStore.getState().inspectedObjectId).toBe(43);
+      });
+
+      it("leaves another entry's preview still waiting out the hover delay", () => {
+        const matchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
+        const preferences = usePreferencesStore.getState();
+        try {
+          const { rerender } = render(pile([ability, other]));
+          hoverOpen();
+          act(() => useUiStore.getState().dismissPreview());
+          Object.defineProperty(window, "matchMedia", {
+            configurable: true,
+            writable: true,
+            value: (query: string) => ({ matches: query === "(hover: hover)", media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }),
+          });
+          usePreferencesStore.setState({ cardPreviewHoverDelayMs: 300 });
+          act(() => row(79).focus());
+          expect(useUiStore.getState().inspectedObjectId).toBeNull();
+          rerender(pile([other]));
+          act(() => vi.advanceTimersByTime(400));
+          expect(useUiStore.getState().inspectedObjectId).toBe(43);
+        } finally {
+          usePreferencesStore.setState(preferences);
+          if (matchMedia) Object.defineProperty(window, "matchMedia", matchMedia);
+          else Reflect.deleteProperty(window, "matchMedia");
+        }
+      });
+
+      it("leaves a battlefield preview that replaced its own", () => {
+        const { rerender } = render(pile([ability, other]));
+        hoverOpen();
+        act(() => useUiStore.getState().inspectObject(42, undefined, "immediate"));
+        rerender(pile([other]));
+        act(() => vi.advanceTimersByTime(1000));
+        expect(useUiStore.getState().inspectedObjectId).toBe(42);
+      });
+
+      it("leaves another entry's preview when the pointer moves off it", () => {
+        render(pile([ability, other]));
+        hoverOpen();
+        act(() => row(79).focus());
+        fireEvent.mouseLeave(row(77));
+        act(() => vi.advanceTimersByTime(1000));
+        expect(useUiStore.getState().inspectedObjectId).toBe(43);
+      });
+    });
+
+    // The same for focus leaving a card: it closes the preview it opened, not one opened since.
+    it("leaves another entry's preview when focus leaves it", () => {
+      render(pile([ability, other]));
+      act(() => row(77).focus());
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
+      fireEvent.mouseOver(row(79));
+      expect(useUiStore.getState().inspectedObjectId).toBe(43);
+      act(() => row(77).blur());
+      act(() => vi.advanceTimersByTime(1000));
+      expect(useUiStore.getState().inspectedObjectId).toBe(43);
+    });
+
     it("leaves another entry's preview still waiting out the hover delay", () => {
       const matchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
       const preferences = usePreferencesStore.getState();

@@ -298,7 +298,13 @@ export function StackDisplay({
   // shows ahead of the focused or hovered entry's until another entry is asked for (hovered,
   // focused, tapped), its own bubble is shut, or a press lands off the stack.
   const [claimedStackEntryId, setClaimedStackEntryId] = useState<ObjectId | null>(null);
+  // The entries drawn now. A card that has left the stack still plays its exit under the
+  // pointer with its last props; what it asks for (hover, focus, tap, its bolt tab) no longer
+  // takes the selection from the entries still there.
+  const liveEntryIds = useRef<ReadonlySet<ObjectId>>(new Set());
+  const isLiveEntry = (entryId: ObjectId) => liveEntryIds.current.has(entryId);
   const releaseClaimFor = useCallback((entryId: ObjectId) => {
+    if (!liveEntryIds.current.has(entryId)) return;
     setClaimedStackEntryId((current) => current === null || current === entryId ? current : null);
   }, []);
   // The entry whose bubble Escape shut. It stays shut, also as the default bubble, until that
@@ -352,9 +358,18 @@ export function StackDisplay({
   // runs beside the bolt tab of the card over it, and selecting it at once would raise it
   // whole over that tab while the pointer crosses the strip to reach the tab.
   const hoverEnterTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverEnterEntry = useRef<ObjectId | null>(null);
+  const cancelHoverEnter = useCallback(() => {
+    if (hoverEnterTimer.current !== null) clearTimeout(hoverEnterTimer.current);
+    hoverEnterTimer.current = null;
+    hoverEnterEntry.current = null;
+  }, []);
   const hoverTarget = useRef<ObjectId | null>(null);
   const handleStackEntryHover = useCallback((entryId: ObjectId, hovered: boolean, calloutOpen: boolean, drawnOnTop: boolean) => {
+    // A card that has left the stack takes no hover (its exit may still play under the pointer).
+    if (hovered && !liveEntryIds.current.has(entryId)) return;
     const takeHover = () => {
+      if (!liveEntryIds.current.has(entryId)) return;
       if (hoverLeaveTimer.current !== null) {
         clearTimeout(hoverLeaveTimer.current);
         hoverLeaveTimer.current = null;
@@ -365,17 +380,16 @@ export function StackDisplay({
       setHoveredStackEntryId(entryId);
       releaseClaimFor(entryId);
     };
-    if (hoverEnterTimer.current !== null) {
-      clearTimeout(hoverEnterTimer.current);
-      hoverEnterTimer.current = null;
-    }
+    cancelHoverEnter();
     if (hovered) {
       if (drawnOnTop) {
         takeHover();
         return;
       }
+      hoverEnterEntry.current = entryId;
       hoverEnterTimer.current = setTimeout(() => {
         hoverEnterTimer.current = null;
+        hoverEnterEntry.current = null;
         takeHover();
       }, STACK_COVERED_HOVER_REST_MS);
       return;
@@ -396,11 +410,11 @@ export function StackDisplay({
       hoverLeaveTimer.current = null;
       setHoveredStackEntryId((current) => current === entryId ? null : current);
     }, STACK_CALLOUT_HOVER_GRACE_MS);
-  }, [releaseClaimFor]);
+  }, [cancelHoverEnter, releaseClaimFor]);
   useEffect(() => () => {
     if (hoverLeaveTimer.current !== null) clearTimeout(hoverLeaveTimer.current);
-    if (hoverEnterTimer.current !== null) clearTimeout(hoverEnterTimer.current);
-  }, []);
+    cancelHoverEnter();
+  }, [cancelHoverEnter]);
 
   // The entry focus is in now, kept beside the state so a focus event can tell arriving
   // focus (from outside the entry and its bubble) from focus moving inside them.
@@ -474,6 +488,13 @@ export function StackDisplay({
     }
   }
   const displayStack = groupedStack.map((g) => g.entry);
+  const displayIdsKey = displayStack.map((entry) => entry.id).join(" ");
+  useLayoutEffect(() => {
+    const ids = new Set(displayIdsKey === "" ? [] : displayIdsKey.split(" ").map(Number));
+    liveEntryIds.current = ids;
+    // A covered card that leaves while the pointer rests on it never takes the hover.
+    if (hoverEnterEntry.current !== null && !ids.has(hoverEnterEntry.current)) cancelHoverEnter();
+  }, [displayIdsKey, cancelHoverEnter]);
   const pinnedEntry = displayStack.find((entry) => entry.id === pinnedStackEntryId);
   useEffect(() => {
     if (pinnedStackEntryId !== null && !pinnedEntry) setPinnedStackEntryId(null);
@@ -862,11 +883,13 @@ export function StackDisplay({
                         onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered, calloutOpen, entry.id === drawnOnTopId)}
                         onFocusChange={(focused) => handleStackEntryFocus(entry.id, focused)}
                         onTap={() => {
+                          if (!isLiveEntry(entry.id)) return;
                           setPinnedStackEntryId(entry.id);
                           releaseClaimFor(entry.id);
                         }}
                         onAskCallout={() => clearCalloutDismissal(entry.id)}
                         onClaimCallout={() => {
+                          if (!isLiveEntry(entry.id)) return;
                           clearCalloutDismissal(entry.id);
                           setClaimedStackEntryId(entry.id);
                         }}

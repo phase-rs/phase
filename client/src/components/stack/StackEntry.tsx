@@ -110,6 +110,9 @@ let stackPreviewOwner: object | null = null;
 function claimStackPreview(owner: object) {
   stackPreviewOwner = owner;
 }
+function ownsStackPreview(owner: object) {
+  return stackPreviewOwner === owner && useUiStore.getState().previewSource === "stack";
+}
 function releaseStackPreview(owner: object) {
   if (stackPreviewOwner !== owner) return;
   stackPreviewOwner = null;
@@ -165,6 +168,14 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     claimStackPreview(previewOwner.current);
     inspectObject(entry.source_id, undefined, undefined, undefined, "stack");
   }, [inspectObject, entry.source_id]);
+  // Every other close this entry makes (the pointer leaving its card, focus leaving it, a menu
+  // of its bubble opening) closes only a preview it still owns: the stack's latest request,
+  // shown or still waiting out the hover delay, and not since replaced by another surface's.
+  const closeOwnPreview = useCallback(() => {
+    if (!ownsStackPreview(previewOwner.current)) return false;
+    inspectObject(null);
+    return true;
+  }, [inspectObject]);
   useEffect(() => {
     if (!isPresent) releaseStackPreview(previewOwner.current);
   }, [isPresent]);
@@ -192,7 +203,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       onSurface = on;
       cancelPending();
       if (!on) {
-        inspectObject(null);
+        closeOwnPreview();
         return;
       }
       askCalloutRef.current?.();
@@ -212,11 +223,11 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     card.addEventListener("mouseleave", leave);
     return () => {
       cancelPending();
-      if (onSurface) inspectObject(null);
+      if (onSurface) closeOwnPreview();
       card.removeEventListener("mouseover", over);
       card.removeEventListener("mouseleave", leave);
     };
-  }, [isMobile, isPresent, inspectObject, openPreview]);
+  }, [isMobile, isPresent, closeOwnPreview, openPreview]);
 
   const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
   const priorityYields = useGameStore((s) => s.gameState?.priority_yields);
@@ -491,8 +502,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const handleCalloutMenuChange = (open: boolean) => {
     if (open) {
       openCalloutMenus.current += 1;
-      inspectObject(null);
-      setPreviewSticky(false);
+      if (closeOwnPreview()) setPreviewSticky(false);
       onFocusChange?.(true);
       return;
     }
@@ -509,7 +519,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     if (event.relatedTarget instanceof Node && (
       event.currentTarget.contains(event.relatedTarget) || calloutRef.current?.contains(event.relatedTarget)
     )) return;
-    inspectObject(null);
+    closeOwnPreview();
     onFocusChange?.(false);
   };
 

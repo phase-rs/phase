@@ -78,6 +78,45 @@ describe("StackDisplay revealed cards", () => {
     expect(shown()).toEqual(["Revealed: Three Drop"]);
   });
 
+  // Sol, 2026-12-06 (fourth round): a covered card that leaves the stack while the pointer
+  // rests on it takes no hover once the rest is over, and so takes no claim away.
+  it("keeps a bolt tab's claim when the covered card the pointer rests on leaves first", () => {
+    const ability = (id: number, name: string) =>
+      buildStackEntry({
+        id,
+        source_id: id,
+        controller: 0,
+        kind: { type: "TriggeredAbility", data: { source_id: id, ability: { targets: [] }, source_name: name } },
+      });
+    const entries = [ability(5, "Mossborn Hydra"), ability(6, "Sazh's Chocobo"), ability(7, "Genemorph Imago")];
+    const state = (stack: typeof entries) => buildGameState({
+      objects: {},
+      stack,
+      derived: { stack_revealed_cards: { "5": ["One Drop"], "6": ["Two Drop"], "7": ["Three Drop"] } },
+    });
+    act(() => {
+      const gameState = state(entries);
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const shown = () => within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+    const row = (id: number) => document.querySelector<HTMLElement>(`[data-stack-entry="${id}"]`)!;
+
+    // Focus on the front card; the middle card's bolt tab claims its bubble ahead of it.
+    act(() => row(7).focus());
+    fireEvent.click(within(row(6)).getByTestId("stack-callout-toggle"));
+    expect(shown()).toEqual(["Revealed: Two Drop"]);
+    // The pointer comes to rest on the bottom card, which resolves before the rest is over.
+    fireEvent.mouseEnter(row(5));
+    act(() => vi.advanceTimersByTime(60));
+    act(() => {
+      const gameState = state(entries.slice(1));
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    act(() => vi.advanceTimersByTime(1000));
+    expect(shown()).toEqual(["Revealed: Two Drop"]);
+  });
+
   // Howard, 2026-12-06: crossing the covered card's strip to reach the front card's bolt tab
   // took the hover, and raised the covered card whole over that tab.
   it("lets the pointer cross a covered card's strip to the front card's bolt tab", () => {
