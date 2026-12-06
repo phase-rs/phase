@@ -1093,6 +1093,89 @@ pub(crate) fn object_cost_legs_jointly_payable(
         && object_legs_jointly_payable(&legs, payment)
 }
 
+/// CR 118.3 + CR 118.10 + CR 601.2h: whether all object-using legs across
+/// `costs` (each required for the same spell cast, such as an additional-cost
+/// branch alongside a cast-variant residual like Escape's graveyard exile)
+/// admit a disjoint assignment of distinct objects.
+///
+/// Unlike [`object_cost_legs_jointly_payable`] under [`ObjectLegPayment::Unguided`],
+/// which fails closed whenever two legs share any candidate, this asks only
+/// whether *some* valid disjoint assignment exists across the complete total
+/// (e.g., 6 Swamps cover Forage's 3 + Escape's 3, while 5 Swamps do not).
+/// Any `OneOf` inside `costs` is satisfied if at least one of its branches
+/// admits a disjoint assignment with the rest.
+pub(crate) fn spell_costs_have_disjoint_object_assignment(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    costs: &[&AbilityCost],
+) -> bool {
+    let mut leaves = Vec::new();
+    expand_spell_cost_disjunctions(costs, &mut leaves, &mut |flat| {
+        if !flat
+            .iter()
+            .all(|leaf| leaf.is_payable_for_spell(state, player, source))
+        {
+            return false;
+        }
+        let mut legs = Vec::new();
+        for leaf in flat {
+            collect_object_cost_legs(
+                state,
+                player,
+                source,
+                None,
+                leaf,
+                CostSourceRole::SpellBeingCast,
+                ExileCostPopulation::PayerZones,
+                &mut legs,
+            );
+        }
+        if let Some(pending) = state.pending_cast.as_deref() {
+            if !pending.deferred_sacrificed_permanents.is_empty()
+                || !pending.deferred_exiled_objects.is_empty()
+            {
+                for leg in &mut legs {
+                    leg.candidates.retain(|&id| {
+                        !pending.holds_deferred_sacrifice(id) && !pending.holds_deferred_exile(id)
+                    });
+                }
+            }
+        }
+        object_legs_have_joint_assignment(&legs)
+    })
+}
+
+fn expand_spell_cost_disjunctions<'a>(
+    pending: &[&'a AbilityCost],
+    acc: &mut Vec<&'a AbilityCost>,
+    check: &mut impl FnMut(&[&'a AbilityCost]) -> bool,
+) -> bool {
+    let Some((&first, rest)) = pending.split_first() else {
+        return check(acc);
+    };
+    match first {
+        AbilityCost::OneOf { costs: branches } => branches.iter().any(|branch| {
+            let mut next = Vec::with_capacity(1 + rest.len());
+            next.push(branch);
+            next.extend_from_slice(rest);
+            expand_spell_cost_disjunctions(&next, acc, check)
+        }),
+        AbilityCost::Composite { costs: children } => {
+            let mut next = Vec::with_capacity(children.len() + rest.len());
+            next.extend(children.iter());
+            next.extend_from_slice(rest);
+            expand_spell_cost_disjunctions(&next, acc, check)
+        }
+        leaf => {
+            acc.push(leaf);
+            let ok = expand_spell_cost_disjunctions(rest, acc, check);
+            acc.pop();
+            ok
+        }
+    }
+}
+
 /// CR 118.3 + CR 601.2h + CR 602.2b: Whether an activation's unpaid residual
 /// cost can still be paid in full with distinct objects. The guided dispatcher
 /// checks this before every prompt, so a selection that would leave a later leg

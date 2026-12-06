@@ -15024,6 +15024,14 @@ impl PendingCast {
             .flat_map(|tap| tap.object_ids.iter().copied())
     }
 
+    /// CR 118.10 + CR 601.2g-h: whether `id` is held for one of this spell's
+    /// deferred sacrifice payments.
+    pub fn holds_deferred_sacrifice(&self, id: ObjectId) -> bool {
+        self.deferred_sacrificed_permanents
+            .iter()
+            .any(|selection| selection.selected_object() == Some(id))
+    }
+
     /// CR 118.3 + CR 601.2h: whether `id` is held for one of this spell's
     /// deferred exile payments. One object can't pay two costs, so a held object
     /// is offered to no other cost while the cast is pending: a later exile
@@ -15033,6 +15041,15 @@ impl PendingCast {
         self.deferred_exiled_objects
             .iter()
             .any(|exile| exile.object_ids.contains(&id))
+    }
+
+    /// CR 118.10 + CR 601.2g-h: whether `id` is held for one of this spell's
+    /// deferred commit-time object payments (sacrifice, exile, or tap), so a
+    /// mana ability activated during payment cannot remove it from its zone.
+    pub(crate) fn holds_deferred_object_reservation(&self, id: ObjectId) -> bool {
+        self.holds_tap_reservation(id)
+            || self.holds_deferred_sacrifice(id)
+            || self.holds_deferred_exile(id)
     }
 
     /// CR 118.3 + CR 601.2h: this cast as the payment root, when it holds
@@ -15051,6 +15068,7 @@ impl PendingCast {
     /// read through `GameState::pending_cast` (see `payment_reservation_root`).
     pub(crate) fn holds_payment_reservations(&self) -> bool {
         !self.deferred_tapped_permanents.is_empty()
+            || !self.deferred_sacrificed_permanents.is_empty()
             || !self.deferred_exiled_objects.is_empty()
             || self.unpaid_replicate_energy != 0
     }

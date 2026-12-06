@@ -898,19 +898,22 @@ pub(crate) fn additional_cost_declaration_is_offerable(
     pending: &PendingCast,
     cost: AbilityCost,
 ) -> Result<bool, EngineError> {
-    declaration_offerable_reserving(state, player, pending, cost, 0)
+    declaration_offerable_reserving(state, player, pending, cost, None, 0)
 }
 
-/// [`additional_cost_declaration_is_offerable`] with `reserved_life` more life
-/// the cast's other unpaid costs pay beside the declaration (CR 119.4 +
-/// CR 601.2h): the mana is probed with it, and the declared residual's own
-/// life, spoken for.
+/// [`additional_cost_declaration_is_offerable`] judged alongside any unpaid
+/// `companion` cost (such as Escape's graveyard exile residual) and
+/// `extra_reserved_life` more life paid beside the declaration (CR 118.3 +
+/// CR 118.9d + CR 119.4 + CR 601.2h): both the object legs and the life/mana
+/// obligations are judged across the complete total, including any deferred
+/// required cost already carried on `pending`.
 fn declaration_offerable_reserving(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
     cost: AbilityCost,
-    reserved_life: u32,
+    companion: Option<&AbilityCost>,
+    extra_reserved_life: u32,
 ) -> Result<bool, EngineError> {
     // CR 601.2h: "Unpayable costs can't be paid." A cost the parser could not
     // read has no payment procedure at all, so it can never be declared — a
@@ -931,7 +934,29 @@ fn declaration_offerable_reserving(
         scratch
     });
     let state = reserved_root_state.as_ref().unwrap_or(state);
-    declaration_offerable_with_payment_root(state, player, pending, cost, reserved_life)
+    let mut companions: Vec<&AbilityCost> = Vec::new();
+    if let Some(c) = companion {
+        companions.push(c);
+    }
+    if let Some(c) = pending.deferred_required_additional_cost.as_ref() {
+        companions.push(c);
+    }
+    if let Some(AdditionalCost::Required(c)) = pending.additional_cost_flow.as_ref() {
+        companions.push(c);
+    }
+    let reserved_life = extra_reserved_life
+        + companions
+            .iter()
+            .map(|c| cost_life_payment(state, player, pending.object_id, c))
+            .sum::<u32>();
+    declaration_offerable_with_payment_root(
+        state,
+        player,
+        pending,
+        cost,
+        &companions,
+        reserved_life,
+    )
 }
 
 fn declaration_offerable_with_payment_root(
@@ -939,6 +964,7 @@ fn declaration_offerable_with_payment_root(
     player: PlayerId,
     pending: &PendingCast,
     cost: AbilityCost,
+    companions: &[&AbilityCost],
     reserved_life: u32,
 ) -> Result<bool, EngineError> {
     // CR 601.2b + CR 118.3: a disjunctive cost is payable when any branch is
@@ -953,6 +979,7 @@ fn declaration_offerable_with_payment_root(
                 player,
                 pending,
                 branch,
+                companions,
                 reserved_life,
             )? {
                 return Ok(true);
@@ -988,6 +1015,31 @@ fn declaration_offerable_with_payment_root(
                     }
                 }
             }
+        }
+    }
+    // CR 118.3 + CR 118.9d + CR 118.10 + CR 601.2h: when this cast also carries
+    // unpaid companion required costs (such as Escape's graveyard exile residual
+    // or an imposed required cost), every companion must be payable and the
+    // branch's object payments plus those companions must admit a disjoint
+    // object assignment so one card is never counted for two costs.
+    let mut joint_costs: Vec<&AbilityCost> = Vec::with_capacity(1 + companions.len());
+    if let Some(residual) = split.residual.as_ref() {
+        joint_costs.push(residual);
+    }
+    if !companions.is_empty() {
+        for &companion in companions {
+            if !companion.is_payable_for_spell(state, player, pending.object_id) {
+                return Ok(false);
+            }
+            joint_costs.push(companion);
+        }
+        if !super::cost_payability::spell_costs_have_disjoint_object_assignment(
+            state,
+            player,
+            pending.object_id,
+            &joint_costs,
+        ) {
+            return Ok(false);
         }
     }
     let mut pending = pending.clone();
@@ -1077,9 +1129,11 @@ fn declaration_offerable_with_payment_root(
     // 601.2g: mana abilities are activated before costs are paid, so the held
     // cards must survive them. Where a mana ability could spend the declared
     // cost's cards, the mana is judged with each assignment of them held.
-    let contended = split.residual.as_ref().and_then(|residual| {
-        contended_declaration_legs(state, player, pending.object_id, residual)
-    });
+    let contended = (!joint_costs.is_empty())
+        .then(|| {
+            contended_declaration_legs_for_costs(state, player, pending.object_id, &joint_costs)
+        })
+        .flatten();
     let Some((legs, fodder)) = contended else {
         return Ok(payable(life_state.as_ref().unwrap_or(state)));
     };
@@ -1140,7 +1194,7 @@ pub(super) fn cost_contends_with_mana_abilities(
 ///
 /// Battlefield legs aren't held here. CR 601.2g-h: the engine lets a cast with
 /// a sacrifice leg reach its mana-ability window before the sacrifice is paid,
-/// and `mana_abilities::deferred_spell_sacrifice_reserved` refuses a mana
+/// and `mana_abilities::deferred_spell_object_reserved` refuses a mana
 /// ability that would use up the reserved permanent there; a tap leg is
 /// published by the cast's `deferred_tapped_permanents`.
 fn contended_declaration_legs(
@@ -1152,13 +1206,28 @@ fn contended_declaration_legs(
     Vec<super::cost_payability::ReservableLeg>,
     HashSet<ObjectId>,
 )> {
+    contended_declaration_legs_for_costs(state, player, object_id, &[cost])
+}
+
+fn contended_declaration_legs_for_costs(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    costs: &[&AbilityCost],
+) -> Option<(
+    Vec<super::cost_payability::ReservableLeg>,
+    HashSet<ObjectId>,
+)> {
     let fodder = mana_sources::mana_ability_card_fodder(state, player);
-    let legs = match cost {
-        AbilityCost::Composite { costs } => costs.as_slice(),
-        leaf => std::slice::from_ref(leaf),
-    };
+    let mut flat_legs: Vec<AbilityCost> = Vec::new();
+    for &cost in costs {
+        match cost {
+            AbilityCost::Composite { costs: inner } => flat_legs.extend(inner.iter().cloned()),
+            leaf => flat_legs.push(leaf.clone()),
+        }
+    }
     let legs =
-        super::cost_payability::reservable_card_legs(state, player, object_id, legs, &fodder);
+        super::cost_payability::reservable_card_legs(state, player, object_id, &flat_legs, &fodder);
     (!legs.is_empty()).then_some((legs, fodder))
 }
 
@@ -3531,6 +3600,7 @@ fn replicate_tap_choices(
             AbilityCost::Mana {
                 cost: ManaCost::NoCost,
             },
+            &[],
             0,
         );
         scratch
@@ -4322,14 +4392,12 @@ pub(crate) fn finish_pending_cost_or_cast(
                 }
             }
         }
-        state.pending_cast = Some(Box::new(pending));
-        return enter_payment_step(state, player, None, events);
+        return enter_locked_deferred_payment_step(state, player, pending, events);
     }
-    // CR 601.2g + CR 601.2h: a deferred commit-time cost needs the payment commit,
-    // which only the payment step reaches.
+    // CR 601.2g + CR 601.2h: a deferred commit-time hand discard needs the
+    // payment commit, opening the mana-ability window only when mana is owed.
     if pending.deferred_hand_discard_cost.is_some() {
-        state.pending_cast = Some(Box::new(pending));
-        return enter_payment_step(state, player, None, events);
+        return enter_locked_deferred_payment_step(state, player, pending, events);
     }
     // CR 118.9d + CR 601.2f: a life-gain alternative cost goes through the same total-cost
     // lock as every other alternative cost, so the increases and reductions that
@@ -4357,17 +4425,7 @@ pub(crate) fn finish_pending_cost_or_cast(
                 });
             }
         }
-        // CR 601.2g: the mana-ability window exists only when the total cost includes a
-        // mana payment. A locked {0} (CR 107.4d + CR 118.5) or no mana component
-        // leaves nothing to pay, so no window opens and the life is paid at the
-        // commit (CR 601.2h).
-        let owes_mana = pending.cost.mana_value() > 0;
-        state.pending_cast = Some(Box::new(pending));
-        return if owes_mana {
-            enter_payment_step(state, player, None, events)
-        } else {
-            finalize_automatic_mana_payment(state, player, events)
-        };
+        return enter_locked_deferred_payment_step(state, player, pending, events);
     }
     // CR 601.2f: carry this cast's declared additional mana costs and any
     // reduction the caster already accepted into the lock seam — the seam
@@ -4390,6 +4448,46 @@ pub(crate) fn finish_pending_cost_or_cast(
         lock,
         events,
     )
+}
+
+/// CR 601.2g + CR 601.2h: A cast whose total cost is already locked and that
+/// carries a deferred commit-time non-mana cost (sacrifice, hand discard, or
+/// life gain) opens the mana-ability window only when the locked total still
+/// includes a mana payment (or an unchosen `{X}`, or a tapped replicate
+/// reservation that may untap during payment). A locked `{0}` (CR 107.4d +
+/// CR 118.5) or `NoCost` commits directly through
+/// `finalize_automatic_mana_payment`, preserving any replacement continuation
+/// if a commit-time move pauses.
+fn enter_locked_deferred_payment_step(
+    state: &mut GameState,
+    player: PlayerId,
+    pending: PendingCast,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let owes_mana = cost_has_x(&pending.cost)
+        || pending.cost.mana_value() > 0
+        || has_tapped_replicate_reservation(state, &pending);
+    let convoke_mode = if owes_mana {
+        with_payment_root(state, Some(&pending), |state| {
+            classify_payment_route(
+                state,
+                player,
+                pending.object_id,
+                &pending.cost,
+                pending.casting_variant,
+                pending.payment_mode,
+            )
+            .convoke_mode
+        })
+    } else {
+        None
+    };
+    state.pending_cast = Some(Box::new(pending));
+    if owes_mana {
+        enter_payment_step(state, player, convoke_mode, events)
+    } else {
+        finalize_automatic_mana_payment(state, player, events)
+    }
 }
 
 /// CR 601.2c + CR 115.1: Find the next "of an opponent's choice" slot group — an
@@ -13800,11 +13898,13 @@ fn check_additional_cost_or_pay_with_kept_cost(
                 // CR 601.2b: If the optional additional cost requires a choice
                 // of object and no legal object exists, skip the prompt and
                 // proceed as if the player declined to pay.
-                if !additional_cost_declaration_is_offerable(
+                if !declaration_offerable_reserving(
                     state,
                     player,
                     &pending,
                     opt_cost.clone(),
+                    residual.as_ref(),
+                    0,
                 )? {
                     return continue_cost_declarations(
                         state,
@@ -14294,7 +14394,7 @@ fn encode_declaration_exit(
 ///
 /// An announced keyword instance (`alternative_cost_keyword`) that can't be
 /// read is an error, never "no residual": that would waive the cost.
-fn cast_variant_cost_residual(
+pub(super) fn cast_variant_cost_residual(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
@@ -14351,12 +14451,13 @@ pub(super) fn choice_branch_offerable_under_alternative(
     pending: &PendingCast,
     alternative: &AbilityCost,
     branches: &[AbilityCost],
+    variant_residual: Option<&AbilityCost>,
 ) -> Result<bool, EngineError> {
     let Some(priced) = pending_priced_with_mana_alternative(state, pending, alternative)? else {
         return Ok(false);
     };
     for branch in branches {
-        if required_declaration_offerable(state, player, &priced, branch, None)? {
+        if required_declaration_offerable(state, player, &priced, branch, variant_residual)? {
             return Ok(true);
         }
     }
@@ -14401,9 +14502,10 @@ pub(super) fn required_declaration_offerable_under_alternative(
     pending: &PendingCast,
     alternative: &AbilityCost,
     required: &AbilityCost,
+    variant_residual: Option<&AbilityCost>,
 ) -> Result<bool, EngineError> {
     if let Some(priced) = pending_priced_with_mana_alternative(state, pending, alternative)? {
-        return required_declaration_offerable(state, player, &priced, required, None);
+        return required_declaration_offerable(state, player, &priced, required, variant_residual);
     }
     // The required cost's mana isn't priced beside an alternative's objects.
     let split =
@@ -14411,9 +14513,26 @@ pub(super) fn required_declaration_offerable_under_alternative(
     if !split.declared.is_empty() || split.payment_mode.is_some() {
         return Ok(false);
     }
-    let Some(residual) = split.residual.as_ref() else {
+    let mut joint_costs: Vec<&AbilityCost> = Vec::new();
+    if let Some(residual) = split.residual.as_ref() {
+        joint_costs.push(residual);
+    }
+    if let Some(variant) = variant_residual {
+        joint_costs.push(variant);
+    }
+    if joint_costs.is_empty() {
         return Ok(true);
-    };
+    }
+    if variant_residual.is_some()
+        && !super::cost_payability::spell_costs_have_disjoint_object_assignment(
+            state,
+            player,
+            pending.object_id,
+            &joint_costs,
+        )
+    {
+        return Ok(false);
+    }
     // The cards either the alternative or a mana ability could also spend.
     let mut contended = mana_sources::mana_ability_card_fodder(state, player);
     contended.extend(super::cost_payability::object_cost_candidates(
@@ -14422,15 +14541,18 @@ pub(super) fn required_declaration_offerable_under_alternative(
         pending.object_id,
         alternative,
     ));
-    let legs = match residual {
-        AbilityCost::Composite { costs } => costs.as_slice(),
-        leaf => std::slice::from_ref(leaf),
-    };
+    let mut flat_legs: Vec<AbilityCost> = Vec::new();
+    for cost in &joint_costs {
+        match cost {
+            AbilityCost::Composite { costs } => flat_legs.extend(costs.iter().cloned()),
+            leaf => flat_legs.push((*leaf).clone()),
+        }
+    }
     let legs = super::cost_payability::reservable_card_legs(
         state,
         player,
         pending.object_id,
-        legs,
+        &flat_legs,
         &contended,
     );
     // The same alternative, not another one the held cards leave payable.
@@ -14474,11 +14596,10 @@ pub(super) fn required_declaration_offerable(
     required: &AbilityCost,
     residual: Option<&AbilityCost>,
 ) -> Result<bool, EngineError> {
-    // CR 119.4 + CR 601.2h: the cast's other unpaid life is paid beside it.
-    let residual_life = residual.map_or(0, |residual| {
-        cost_life_payment(state, player, pending.object_id, residual)
-    });
-    if declaration_offerable_reserving(state, player, pending, required.clone(), residual_life)? {
+    // CR 118.3 + CR 118.9d + CR 119.4 + CR 601.2h: judge the declared cost
+    // alongside the cast's unpaid residual (both its object payments and its
+    // life payment).
+    if declaration_offerable_reserving(state, player, pending, required.clone(), residual, 0)? {
         return Ok(true);
     }
     let Some(defiler) = defiler_offer_alongside(
@@ -14506,7 +14627,8 @@ pub(super) fn required_declaration_offerable(
         player,
         &credited,
         required.clone(),
-        residual_life + defiler.life_cost,
+        residual,
+        defiler.life_cost,
     )
 }
 

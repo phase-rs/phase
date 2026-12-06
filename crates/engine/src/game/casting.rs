@@ -26028,14 +26028,30 @@ fn can_cast_prepared_now_with_probe(
         // discard beside Thrill of Possibility), the two are judged together
         // by the declaration-time authority. The contention gate keeps every
         // other spell, and every battlefield leg, on the checks above.
+        let variant_residual = casting_costs::cast_variant_cost_residual(
+            state,
+            player,
+            prepared.object_id,
+            prepared.casting_variant,
+            prepared.alternative_cost_keyword.as_ref(),
+        )
+        .ok()
+        .flatten();
         if casting_costs::cost_contends_with_mana_abilities(state, player, prepared.object_id, cost)
+            || variant_residual.is_some()
         {
             let pending = prepared_declaration_pending(prepared, player);
             // CR 118.9d: additional costs apply to an alternative cost, which
             // replaces the mana cost judged first. A payable granted one keeps
             // the cast on offer when the cost can be paid beside it.
-            if !casting_costs::required_declaration_offerable(state, player, &pending, cost, None)
-                .unwrap_or(false)
+            if !casting_costs::required_declaration_offerable(
+                state,
+                player,
+                &pending,
+                cost,
+                variant_residual.as_ref(),
+            )
+            .unwrap_or(false)
                 && !granted_alternative_cost(state, player, prepared).is_some_and(|alternative| {
                     casting_costs::required_declaration_offerable_under_alternative(
                         state,
@@ -26043,6 +26059,7 @@ fn can_cast_prepared_now_with_probe(
                         &pending,
                         &alternative.cost,
                         cost,
+                        variant_residual.as_ref(),
                     )
                     .unwrap_or(false)
                 })
@@ -26065,9 +26082,24 @@ fn can_cast_prepared_now_with_probe(
         .and_then(|o| o.additional_cost.as_ref())
     {
         let pending = prepared_declaration_pending(prepared, player);
+        let variant_residual = casting_costs::cast_variant_cost_residual(
+            state,
+            player,
+            prepared.object_id,
+            prepared.casting_variant,
+            prepared.alternative_cost_keyword.as_ref(),
+        )
+        .ok()
+        .flatten();
         let branch_is_offerable = |cost: &AbilityCost| {
-            casting_costs::required_declaration_offerable(state, player, &pending, cost, None)
-                .unwrap_or(false)
+            casting_costs::required_declaration_offerable(
+                state,
+                player,
+                &pending,
+                cost,
+                variant_residual.as_ref(),
+            )
+            .unwrap_or(false)
         };
         // CR 118.9d: additional costs apply to an alternative cost, which
         // replaces the mana cost the branches are judged with above. A payable
@@ -26081,6 +26113,7 @@ fn can_cast_prepared_now_with_probe(
                     &pending,
                     &alternative.cost,
                     costs,
+                    variant_residual.as_ref(),
                 )
                 .unwrap_or(false)
             })

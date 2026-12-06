@@ -1865,17 +1865,17 @@ fn escape_feed_the_cycle_reserves_first_three_cards_and_exiles_six_distinct() {
     );
 }
 
-/// CR 118.9d + CR 601.2h + CR 733.1: Escaping Feed the Cycle via Underworld
-/// Breach with only five Swamps in the graveyard (no Food, {1}{B} floating)
-/// cannot pay both forage (exile 3) and escape (exile 3). Once three Swamps are
-/// reserved for forage, `finish_pending_cost_or_cast` must judge escape against
-/// the two unreserved Swamps and cleanly reverse the illegal cast back to
-/// Priority with Feed the Cycle and all five Swamps in the graveyard.
+/// CR 118.3 + CR 118.9d + CR 601.2b + CR 601.2h: Escaping Feed the Cycle via
+/// Underworld Breach with only five Swamps in the graveyard (no Food, `{B}{B}`
+/// floating) cannot complete either branch alongside escape: forage+escape
+/// requires six distinct graveyard cards, and paying `{B}` requires `{1}{B}{B}`.
+/// Branch preview therefore rejects the cast upfront (and `legal_actions` does
+/// not offer it) instead of opening a doomed forage prompt.
 #[test]
-fn escape_feed_the_cycle_with_five_graveyard_cards_reverses_cast() {
+fn escape_feed_the_cycle_with_five_graveyard_cards_and_two_mana_is_uncastable() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let _bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
     scenario
         .add_enchantment_from_oracle(P0, "Underworld Breach", UNDERWORLD_BREACH)
         .with_mana_cost(ManaCost::Cost {
@@ -1901,75 +1901,33 @@ fn escape_feed_the_cycle_with_five_graveyard_cards_reverses_cast() {
     scenario.with_mana_pool(P0, mana(&[(ManaType::Black, 2)]));
     let mut runner = scenario.build();
 
+    assert!(
+        !legal_actions(runner.state()).iter().any(|action| matches!(
+            action,
+            GameAction::CastSpell { object_id, .. } if *object_id == spell
+        )),
+        "CR 118.3 + CR 118.9d: escaping Feed the Cycle with 5 Swamps, no Food, and only 2 mana must not be offered"
+    );
     let card_id = runner.state().objects[&spell].card_id;
-    runner
-        .act(GameAction::CastSpell {
-            object_id: spell,
-            card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("escaping Feed the Cycle begins");
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::TargetSelection { .. }
-    ) {
-        choose_target(&mut runner, bears);
-    }
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::OptionalCostChoice { .. }
-    ) {
-        runner
-            .act(GameAction::DecideOptionalCost { index: 0 })
-            .expect("forage branch selected");
-    }
-    let WaitingFor::PayCost {
-        kind:
-            PayCostKind::ExileFromZone {
-                zone: ExileCostSourceZone::Graveyard,
-            },
-        count: 3,
-        min_count: 3,
-        ..
-    } = runner.state().waiting_for
-    else {
-        panic!(
-            "expected forage 3-card graveyard exile prompt, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-
-    // Selecting 3 of the 5 Swamps leaves only 2 unreserved for escape (which
-    // needs 3), so the illegal cast reverses cleanly back to Priority instead
-    // of trapping the player on an unpayable PayCost prompt.
-    let result = runner
-        .act(GameAction::SelectCards {
-            cards: swamps[..3].to_vec(),
-        })
-        .expect("unpayable escape residual must cleanly reverse the cast");
-    assert_eq!(
-        result.waiting_for,
-        WaitingFor::Priority { player: P0 },
-        "CR 733.1: illegal cast must return to Priority, got {:?}",
-        result.waiting_for
-    );
+    let err = runner.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    });
     assert!(
-        runner.state().stack.is_empty(),
-        "reversed cast must not remain on the stack"
+        err.is_err(),
+        "CR 118.3 + CR 118.9d: direct CastSpell with neither branch payable alongside escape must be rejected"
     );
     assert_eq!(
-        runner.state().objects[&spell].zone,
-        Zone::Graveyard,
-        "reversed escaped Feed the Cycle must return to graveyard"
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
     );
-    assert!(
-        swamps
-            .iter()
-            .all(|id| runner.state().objects[id].zone == Zone::Graveyard),
-        "CR 733.1: all five Swamps must remain in the graveyard after reversal"
-    );
-    assert_eq!(forage_event_count(&result.events), 0);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    assert!(swamps
+        .iter()
+        .all(|id| runner.state().objects[id].zone == Zone::Graveyard));
 }
 
 /// CR 702.51a + CR 702.138a + CR 601.2g-h: Escaping Gather Courage via
@@ -2153,5 +2111,681 @@ fn manual_zero_mana_pitch_cast_commits_without_mana_payment_window() {
         assert_cast_committed(&runner, force);
         assert_eq!(runner.state().objects[&counterspell].zone, Zone::Exile);
         assert!(!runner.state().objects[&islands[0]].tapped);
+    }
+}
+
+/// Verbatim Oracle text (Scryfall, `{R/G}` 1/1 Creature — Human Druid).
+const WILD_CANTOR: &str = "Sacrifice this creature: Add one mana of any color.";
+
+/// Verbatim Oracle text (Scryfall, `{3}` Artifact).
+const PHYREXIAN_ALTAR: &str = "Sacrifice a creature: Add one mana of any color.";
+
+/// Verbatim Oracle text (Scryfall, `{7}{U}{U}{U}` Enchantment).
+const OMNISCIENCE: &str = "You may cast spells from your hand without paying their mana costs.";
+
+/// CR 118.10 + CR 601.2g + CR 601.2h: A creature held for Necrotic Fumes's
+/// deferred exile cost cannot be sacrificed to its own mana ability (Wild
+/// Cantor) during the mana-ability window. Rejecting the sacrifice leaves Wild
+/// Cantor on the battlefield so Necrotic Fumes commits by exiling it.
+#[test]
+fn held_creature_cannot_be_sacrificed_for_mana_ability_during_necrotic_fumes() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Necrotic Fumes", false, NECROTIC_FUMES)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+        })
+        .id();
+    let cantor = scenario
+        .add_creature_from_oracle(P0, "Wild Cantor", 1, 1, WILD_CANTOR)
+        .id();
+    scenario.with_mana_pool(P0, mana(&[(ManaType::Black, 3)]));
+    let mut runner = scenario.build();
+
+    manual_cast(&mut runner, spell);
+    choose_target(&mut runner, bears);
+    let WaitingFor::PayCost {
+        kind: PayCostKind::ExilePermanent { .. },
+        ref choices,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "expected exile-a-creature prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(choices.contains(&cantor));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![cantor],
+        })
+        .expect("choosing Wild Cantor for Necrotic Fumes must succeed");
+
+    assert_in_mana_payment(&runner, "after choosing Wild Cantor");
+    assert_eq!(
+        runner.state().objects[&cantor].zone,
+        Zone::Battlefield,
+        "CR 601.2g: Wild Cantor stays on the battlefield until commit"
+    );
+    let sac_cantor = GameAction::ActivateAbility {
+        source_id: cantor,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    };
+    assert!(
+        !legal_actions(runner.state()).contains(&sac_cantor),
+        "CR 118.10: legal_actions must not offer sacrificing the held Wild Cantor"
+    );
+    assert!(
+        runner.act(sac_cantor).is_err(),
+        "CR 118.10: activating Wild Cantor's sacrifice mana ability while held for exile must be rejected"
+    );
+    assert_eq!(
+        runner.state().objects[&cantor].zone,
+        Zone::Battlefield,
+        "rejected sacrifice must leave Wild Cantor on the battlefield"
+    );
+    assert_in_mana_payment(&runner, "after rejected Wild Cantor sacrifice");
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("committing Necrotic Fumes with the reserved Wild Cantor must succeed");
+    assert_cast_committed(&runner, spell);
+    assert_eq!(
+        runner.state().objects[&cantor].zone,
+        Zone::Exile,
+        "CR 601.2h: commit must exile the reserved Wild Cantor"
+    );
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+}
+
+/// CR 118.10 + CR 601.2g + CR 601.2h: Sibling non-self sacrifice prompt
+/// (Phyrexian Altar) during Necrotic Fumes's mana window must exclude the
+/// creature held for deferred exile and reject direct submission of it, while
+/// still allowing an unreserved creature to be sacrificed for mana.
+#[test]
+fn held_creature_excluded_from_non_self_sacrifice_mana_ability_prompt() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Necrotic Fumes", false, NECROTIC_FUMES)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+        })
+        .id();
+    let altar = scenario
+        .add_artifact_from_oracle(P0, "Phyrexian Altar", PHYREXIAN_ALTAR)
+        .id();
+    let held = scenario.add_creature(P0, "Held Bear", 2, 2).id();
+    let spare = scenario.add_creature(P0, "Spare Bear", 2, 2).id();
+    scenario.with_mana_pool(P0, mana(&[(ManaType::Black, 2)]));
+    let mut runner = scenario.build();
+
+    manual_cast(&mut runner, spell);
+    choose_target(&mut runner, bears);
+    runner
+        .act(GameAction::SelectCards { cards: vec![held] })
+        .expect("choosing Held Bear for Necrotic Fumes must succeed");
+    assert_in_mana_payment(&runner, "after choosing Held Bear");
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activating Phyrexian Altar with a spare creature must succeed");
+    let WaitingFor::PayCost { ref choices, .. } = runner.state().waiting_for else {
+        panic!(
+            "expected Phyrexian Altar sacrifice prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(
+        !choices.contains(&held),
+        "CR 118.10: Phyrexian Altar must not offer the creature held for exile: {choices:?}"
+    );
+    assert_eq!(choices, &vec![spare]);
+    assert!(
+        runner
+            .act(GameAction::SelectCards { cards: vec![held] })
+            .is_err(),
+        "CR 118.10: directly submitting the held creature to Phyrexian Altar must be rejected"
+    );
+    runner
+        .act(GameAction::SelectCards { cards: vec![spare] })
+        .expect("sacrificing Spare Bear to Phyrexian Altar must succeed");
+    // Answer Phyrexian Altar's "one mana of any color" choice if prompted.
+    while !matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        let next = legal_actions(runner.state())
+            .into_iter()
+            .next()
+            .expect("color choice has a legal action");
+        runner
+            .act(next)
+            .expect("answer Phyrexian Altar color prompt");
+    }
+    assert_eq!(runner.state().objects[&spare].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&held].zone, Zone::Battlefield);
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("committing Necrotic Fumes with mana from Phyrexian Altar must succeed");
+    assert_cast_committed(&runner, spell);
+    assert_eq!(runner.state().objects[&held].zone, Zone::Exile);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+}
+
+/// CR 118.9d + CR 118.10 + CR 601.2b + CR 601.2h: Escaping Feed the Cycle via
+/// Underworld Breach with five Swamps in graveyard, three black mana floating,
+/// and no Food cannot complete forage alongside escape (3 + 3 = 6 > 5 Swamps).
+/// Branch preview therefore skips the unpayable forage branch, commits through
+/// the sole payable `{B}` branch without prompting, exiles three Swamps for
+/// escape, and publishes zero Forage events.
+#[test]
+fn escape_feed_the_cycle_with_five_swamps_and_three_black_uses_sole_pay_branch() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_enchantment_from_oracle(P0, "Underworld Breach", UNDERWORLD_BREACH)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Red],
+        });
+    let cultivator = scenario
+        .add_creature_from_oracle(P0, "Corpseberry Cultivator", 2, 3, CORPSEBERRY_CULTIVATOR)
+        .id();
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let spell = scenario
+        .add_spell_to_graveyard(P0, "Feed the Cycle", true)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Black],
+        })
+        .from_oracle_text(FEED_THE_CYCLE)
+        .id();
+    let swamps: Vec<ObjectId> = (0..5)
+        .map(|i| {
+            scenario
+                .add_land_to_graveyard(P0, &format!("Swamp {i}"))
+                .id()
+        })
+        .collect();
+    scenario.with_mana_pool(P0, mana(&[(ManaType::Black, 3)]));
+    let mut runner = scenario.build();
+
+    let mut events = Vec::new();
+    let card_id = runner.state().objects[&spell].card_id;
+    events.extend(
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("escaping Feed the Cycle via {B} must begin")
+            .events,
+    );
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        events.extend(choose_target(&mut runner, bears));
+    }
+
+    // CR 118.9d + CR 601.2b: Forage cannot coexist with escape on 5 Swamps and
+    // no Food, so the engine must NOT open OptionalCostChoice — it applies the
+    // sole payable `{B}` branch directly and prompts for escape's 3-card exile.
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::ExileFromZone {
+                zone: ExileCostSourceZone::Graveyard,
+            },
+        count: 3,
+        min_count: 3,
+        ref choices,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "CR 118.9d: expected escape 3-card exile prompt directly (sole {{B}} branch), got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(choices.len(), 5, "all five Swamps are eligible for escape");
+
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: swamps[..3].to_vec(),
+            })
+            .expect("selecting three Swamps for escape must commit Feed the Cycle")
+            .events,
+    );
+
+    assert_cast_committed(&runner, spell);
+    assert_eq!(
+        forage_event_count(&events),
+        0,
+        "paying the {{B}} branch must publish zero Forage events"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "{{1}}{{B}} + {{B}} must spend all three black mana"
+    );
+    assert_eq!(
+        swamps
+            .iter()
+            .filter(|id| runner.state().objects[id].zone == Zone::Exile)
+            .count(),
+        3,
+        "exactly three Swamps must be exiled for escape"
+    );
+    assert_eq!(
+        swamps
+            .iter()
+            .filter(|id| runner.state().objects[id].zone == Zone::Graveyard)
+            .count(),
+        2
+    );
+
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
+    assert_eq!(plus_one_counters(&runner, cultivator), 0);
+}
+
+/// CR 118.9d + CR 118.10 + CR 701.61a: Sibling inner `OneOf` branch filtering —
+/// escaping Feed the Cycle with five Swamps, a Food (Gingerbrute), and only
+/// `{B}{B}` (two mana) makes `{B}` unaffordable and makes exile-three-forage
+/// incompatible with escape's three-card exile, leaving Food-sacrifice as the
+/// sole playable forage mode. The engine must go straight to the Food sacrifice
+/// prompt (never offering the doomed exile-three mode), then prompt escape's
+/// three Swamps, and commit with one Forage event.
+#[test]
+fn escape_feed_the_cycle_with_five_swamps_and_food_selects_food_forage_only() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_enchantment_from_oracle(P0, "Underworld Breach", UNDERWORLD_BREACH)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Red],
+        });
+    let food = scenario
+        .add_creature(P0, "Gingerbrute", 1, 1)
+        .as_artifact_creature()
+        .with_subtypes(vec!["Food", "Golem"])
+        .id();
+    let cultivator = scenario
+        .add_creature_from_oracle(P0, "Corpseberry Cultivator", 2, 3, CORPSEBERRY_CULTIVATOR)
+        .id();
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let spell = scenario
+        .add_spell_to_graveyard(P0, "Feed the Cycle", true)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Black],
+        })
+        .from_oracle_text(FEED_THE_CYCLE)
+        .id();
+    let swamps: Vec<ObjectId> = (0..5)
+        .map(|i| {
+            scenario
+                .add_land_to_graveyard(P0, &format!("Swamp {i}"))
+                .id()
+        })
+        .collect();
+    scenario.with_mana_pool(P0, mana(&[(ManaType::Black, 2)]));
+    let mut runner = scenario.build();
+
+    let mut events = Vec::new();
+    let card_id = runner.state().objects[&spell].card_id;
+    events.extend(
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("escaping Feed the Cycle via Food forage must begin")
+            .events,
+    );
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        events.extend(choose_target(&mut runner, bears));
+    }
+
+    // Neither outer Choice nor inner forage OneOf should prompt: Food sacrifice
+    // is the sole mode that leaves 3 Swamps for escape.
+    let WaitingFor::PayCost {
+        kind: PayCostKind::Sacrifice,
+        ref choices,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "CR 118.9d + CR 701.61a: expected direct Food sacrifice prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(choices, &vec![food]);
+    events.extend(
+        runner
+            .act(GameAction::SelectCards { cards: vec![food] })
+            .expect("selecting Gingerbrute for Food forage must succeed")
+            .events,
+    );
+
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::ExileFromZone {
+                zone: ExileCostSourceZone::Graveyard,
+            },
+        count: 3,
+        min_count: 3,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "expected escape 3-card exile prompt after Food selection, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: swamps[..3].to_vec(),
+            })
+            .expect("selecting three Swamps for escape must commit")
+            .events,
+    );
+
+    assert_cast_committed(&runner, spell);
+    assert_eq!(runner.state().objects[&food].zone, Zone::Graveyard);
+    assert_eq!(
+        swamps
+            .iter()
+            .filter(|id| runner.state().objects[id].zone == Zone::Exile)
+            .count(),
+        3
+    );
+    assert_eq!(forage_event_count(&events), 1);
+    runner.advance_until_stack_empty();
+    assert_eq!(plus_one_counters(&runner, cultivator), 1);
+}
+
+/// CR 601.2g + CR 118.5 + CR 616.1 + CR 701.61a: Casting Feed the Cycle via
+/// Omniscience (`{0}`) in manual mana mode and foraging by sacrificing
+/// Gingerbrute has no mana payment in its locked total cost. It must commit
+/// directly after the Food selection (no `ManaPayment` prompt, untapped Swamp
+/// untouched, one Forage event), and when competing replacements apply to the
+/// sacrifice it must pause directly at `ReplacementChoice` and publish one
+/// Forage event once settled.
+#[test]
+fn manual_zero_mana_food_forage_commits_without_mana_payment_window() {
+    let build_board = |with_competing_replacements: bool| {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario
+            .add_enchantment_from_oracle(P0, "Omniscience", OMNISCIENCE)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 7,
+                shards: vec![
+                    ManaCostShard::Blue,
+                    ManaCostShard::Blue,
+                    ManaCostShard::Blue,
+                ],
+            });
+        let gingerbrute = scenario
+            .add_creature(P0, "Gingerbrute", 1, 1)
+            .as_artifact_creature()
+            .with_subtypes(vec!["Food", "Golem"])
+            .id();
+        let swamp = scenario.add_basic_land(P0, ManaColor::Black);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Feed the Cycle", true, FEED_THE_CYCLE)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Black],
+            })
+            .id();
+        if with_competing_replacements {
+            for _ in 0..2 {
+                scenario.add_enchantment_from_oracle(P0, "Rest in Peace", REST_IN_PEACE);
+            }
+        }
+        (scenario.build(), spell, gingerbrute, swamp)
+    };
+
+    let drive_to_food_selection =
+        |runner: &mut GameRunner, spell: ObjectId, gingerbrute: ObjectId| -> Vec<GameEvent> {
+            let mut events = manual_cast(runner, spell);
+            let mut guard = 0;
+            while !matches!(
+                runner.state().waiting_for,
+                WaitingFor::PayCost {
+                    kind: PayCostKind::Sacrifice,
+                    ..
+                }
+            ) {
+                guard += 1;
+                assert!(
+                    guard < 10,
+                    "unexpected prompt {:?}",
+                    runner.state().waiting_for
+                );
+                let action = match &runner.state().waiting_for {
+                    // Omniscience free-cast alternative or Feed's forage-vs-{B} choice:
+                    // option 0 elects Omniscience (`{0}`) and option 0 elects forage.
+                    WaitingFor::OptionalCostChoice { .. } => {
+                        GameAction::DecideOptionalCost { index: 0 }
+                    }
+                    WaitingFor::TargetSelection { .. } => {
+                        events.extend(choose_target(runner, gingerbrute));
+                        continue;
+                    }
+                    other => panic!("unexpected prompt before Food sacrifice: {other:?}"),
+                };
+                events.extend(runner.act(action).expect("advance cast prompt").events);
+            }
+            events.extend(
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![gingerbrute],
+                    })
+                    .expect("selecting Gingerbrute for Food forage must succeed")
+                    .events,
+            );
+            events
+        };
+
+    // (1) Unreplaced {0} Food forage commits directly with no ManaPayment window.
+    {
+        let (mut runner, spell, gingerbrute, swamp) = build_board(false);
+        let events = drive_to_food_selection(&mut runner, spell, gingerbrute);
+        assert!(
+            !matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+            "CR 601.2g: zero-mana Food forage must not open a ManaPayment prompt, got {:?}",
+            runner.state().waiting_for
+        );
+        assert_cast_committed(&runner, spell);
+        assert_eq!(
+            runner.state().objects[&gingerbrute].zone,
+            Zone::Graveyard,
+            "Gingerbrute must be sacrificed at commit"
+        );
+        assert!(
+            !runner.state().objects[&swamp].tapped,
+            "untapped Swamp must remain untapped on a {{0}} cast"
+        );
+        assert_eq!(forage_event_count(&events), 1);
+    }
+
+    // (2) Competing Rest in Peace replacements on the {0} Food sacrifice pause
+    // directly at ReplacementChoice (still no ManaPayment window), publish zero
+    // Forage events while paused, and commit with one Forage event once ordered.
+    {
+        let (mut runner, spell, gingerbrute, swamp) = build_board(true);
+        let mut events = drive_to_food_selection(&mut runner, spell, gingerbrute);
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { .. }
+            ),
+            "CR 601.2g + CR 616.1: competing replacements on {{0}} Food forage must pause at ReplacementChoice without ManaPayment, got {:?}",
+            runner.state().waiting_for
+        );
+        assert_eq!(
+            forage_event_count(&events),
+            0,
+            "Forage must not publish before the replacement settles"
+        );
+        assert!(!runner.state().objects[&swamp].tapped);
+
+        events.extend(
+            runner
+                .act(GameAction::ChooseReplacement { index: 0 })
+                .expect("ordering Rest in Peace replacements must commit Feed the Cycle")
+                .events,
+        );
+        assert_cast_committed(&runner, spell);
+        assert_eq!(runner.state().objects[&gingerbrute].zone, Zone::Exile);
+        assert!(!runner.state().objects[&swamp].tapped);
+        assert_eq!(forage_event_count(&events), 1);
+    }
+}
+
+/// CR 118.10 + CR 601.2g + CR 601.2h: A Wild Cantor held for Necrotic Fumes's
+/// deferred exile must also be excluded from auto-tap planning (`Auto` mode)
+/// and from bulk-mana sibling batching (`batch_eligible_siblings`) when a
+/// second Wild Cantor is activated during `ManaPayment`.
+#[test]
+fn held_cantor_excluded_from_auto_tap_and_bulk_mana_siblings() {
+    // (1) Auto-tap with two Swamps and two Wild Cantors: holding the lower-ID
+    // Wild Cantor #1 for Necrotic Fumes's exile must auto-sacrifice Wild Cantor
+    // #2 for the generic {1} and commit by exiling Wild Cantor #1.
+    {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Necrotic Fumes", false, NECROTIC_FUMES)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            })
+            .id();
+        let cantor1 = scenario
+            .add_creature_from_oracle(P0, "Wild Cantor", 1, 1, WILD_CANTOR)
+            .id();
+        let cantor2 = scenario
+            .add_creature_from_oracle(P0, "Wild Cantor", 1, 1, WILD_CANTOR)
+            .id();
+        let _swamp1 = scenario.add_basic_land(P0, ManaColor::Black);
+        let _swamp2 = scenario.add_basic_land(P0, ManaColor::Black);
+        let mut runner = scenario.build();
+
+        cast(&mut runner, spell);
+        choose_target(&mut runner, bears);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![cantor1],
+            })
+            .expect("auto-paying Necrotic Fumes must sacrifice Wild Cantor #2 and exile #1");
+
+        assert_cast_committed(&runner, spell);
+        assert_eq!(
+            runner.state().objects[&cantor1].zone,
+            Zone::Exile,
+            "held Wild Cantor #1 must be exiled for Necrotic Fumes"
+        );
+        assert_eq!(
+            runner.state().objects[&cantor2].zone,
+            Zone::Graveyard,
+            "unreserved Wild Cantor #2 must be sacrificed by auto-tap"
+        );
+    }
+
+    // (2) Manual mode bulk-mana sibling batching: holding Wild Cantor #1 for
+    // Necrotic Fumes and activating Wild Cantor #2 during `ManaPayment` must
+    // exclude Wild Cantor #1 from `ChooseManaColor`'s `batch_siblings`.
+    {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Necrotic Fumes", false, NECROTIC_FUMES)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            })
+            .id();
+        let cantor1 = scenario
+            .add_creature_from_oracle(P0, "Wild Cantor", 1, 1, WILD_CANTOR)
+            .id();
+        let cantor2 = scenario
+            .add_creature_from_oracle(P0, "Wild Cantor", 1, 1, WILD_CANTOR)
+            .id();
+        scenario.with_mana_pool(P0, mana(&[(ManaType::Black, 2)]));
+        let mut runner = scenario.build();
+
+        manual_cast(&mut runner, spell);
+        choose_target(&mut runner, bears);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![cantor1],
+            })
+            .expect("choosing Wild Cantor #1 must enter ManaPayment");
+        assert_in_mana_payment(&runner, "before activating Wild Cantor #2");
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: cantor2,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activating unreserved Wild Cantor #2 must prompt for color");
+        let WaitingFor::ChooseManaColor {
+            context: engine::types::game_state::ManaChoiceContext::ManaAbility(ref pending),
+            ..
+        } = runner.state().waiting_for
+        else {
+            panic!(
+                "expected ChooseManaColor for Wild Cantor #2, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert!(
+            !pending.batch_siblings.contains(&cantor1),
+            "CR 118.10: held Wild Cantor #1 must not appear in bulk batch_siblings: {:?}",
+            pending.batch_siblings
+        );
+
+        let choose_color = legal_actions(runner.state())
+            .into_iter()
+            .next()
+            .expect("color choice has a legal action");
+        runner
+            .act(choose_color)
+            .expect("completing Wild Cantor #2 mana ability must return to ManaPayment");
+        assert_eq!(runner.state().objects[&cantor2].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&cantor1].zone, Zone::Battlefield);
+
+        runner
+            .act(GameAction::PassPriority)
+            .expect("committing Necrotic Fumes must exile Wild Cantor #1");
+        assert_cast_committed(&runner, spell);
+        assert_eq!(runner.state().objects[&cantor1].zone, Zone::Exile);
     }
 }
