@@ -253,9 +253,8 @@ describe("P2P saying reply lane", () => {
     }));
     const ordinaryRequestId = sentAction?.requestId;
 
-    // A saying's fresh state_update broadcast arrives (even if carrying a
-    // completion receipt, it must neither settle the parked ordinary command
-    // nor echo completedRequestId in its state_ack):
+    // A saying's fresh state_update broadcast without a matching receipt leaves
+    // the parked ordinary command waiting and sends no completedRequestId ACK:
     await conn.simulateData({
       type: "state_update",
       saying: true,
@@ -263,11 +262,11 @@ describe("P2P saying reply lane", () => {
       state: remoteState("saying-state"),
       events: [{ marker: "saying-applied" } as unknown as GameEvent],
       logEntries: [],
-      completedRequestId: ordinaryRequestId,
     });
     expect(ordinarySettled).toBe(false);
 
-    // A duplicate/stale saying state_update must uphold the same invariant:
+    // A duplicate/stale saying state_update without a matching receipt (or with
+    // a foreign receipt id) upholds the same invariant:
     await conn.simulateData({
       type: "state_update",
       saying: true,
@@ -275,32 +274,29 @@ describe("P2P saying reply lane", () => {
       state: remoteState("saying-state"),
       events: [{ marker: "saying-applied" } as unknown as GameEvent],
       logEntries: [],
-      completedRequestId: ordinaryRequestId,
+      completedRequestId: (ordinaryRequestId ?? 0) + 999,
     });
     expect(ordinarySettled).toBe(false);
 
-    // A saying's state_withheld broadcast arrives:
+    // A saying's state_withheld broadcast without a matching receipt arrives:
     await conn.simulateData({
       type: "state_withheld",
       saying: true,
       revision: 3,
-      completedRequestId: ordinaryRequestId,
     });
     expect(ordinarySettled).toBe(false);
 
-    // None of the saying publications' state_acks may carry completedRequestId,
-    // so the host cannot retire the ordinary command's settlement echo early:
-    const sayingAcks = (await conn.getSentMessages()).filter(
+    // None of the unmatched saying publications settled the ordinary command,
+    // and the unreceipted saying ACKs carry no completedRequestId:
+    const unreceiptedAcks = (await conn.getSentMessages()).filter(
       (m): m is { type: "state_ack"; revision: number; completedRequestId?: number } =>
         typeof m === "object"
         && m !== null
         && (m as { type?: string }).type === "state_ack"
         && ((m as { revision?: number }).revision ?? 0) >= 2,
     );
-    expect(sayingAcks.length).toBeGreaterThanOrEqual(3);
-    for (const ack of sayingAcks) {
-      expect(ack.completedRequestId).toBeUndefined();
-    }
+    expect(unreceiptedAcks.length).toBeGreaterThanOrEqual(3);
+    expect(unreceiptedAcks.some((ack) => ack.completedRequestId === ordinaryRequestId)).toBe(false);
 
     // A saying_result arrives:
     await conn.simulateData({
@@ -327,6 +323,149 @@ describe("P2P saying reply lane", () => {
     });
     expect(ordinarySettled).toBe(true);
     guest.dispose();
+  });
+
+  it("settles a parked ordinary command once as advanced or withheld when its recovery receipt arrives on a saying frame", async () => {
+    // 1. Fresh saying state_update carrying a matching completedRequestId settles
+    //    the ordinary command once as `advanced`, keeps the saying frame's own
+    //    events on `stateChanged`, and echoes completedRequestId on `state_ack`
+    //    even if no later unmarked revision arrives.
+    const updateConn = new FakeDataConnection();
+    const updateGuest = await authenticatedGuest(updateConn);
+    try {
+      const stateChanges: Array<{ events: unknown[] }> = [];
+      updateGuest.onEvent((event) => {
+        if (event.type === "stateChanged") stateChanges.push({ events: event.events });
+      });
+      const prefPromise = updateGuest.submitAction(
+        { type: "SetPhaseStops", data: { stops: [] } },
+        1,
+      );
+      const resolved = vi.fn();
+      void prefPromise.then(resolved);
+      const sentAction = await vi.waitFor(async () => {
+        const sent = (await updateConn.getSentMessages()).find(
+          (m) => (m as { type?: string }).type === "action",
+        );
+        expect(sent).toBeDefined();
+        return sent as { requestId: number };
+      });
+      const ordinaryRequestId = sentAction.requestId;
+
+      const sayingEvent = { type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent;
+      await updateConn.simulateData({
+        type: "state_update",
+        saying: true,
+        revision: 3,
+        state: remoteState("saying-after-pref"),
+        events: [sayingEvent],
+        logEntries: [],
+        completedRequestId: ordinaryRequestId,
+      });
+      await expect(prefPromise).resolves.toEqual({
+        events: [],
+        log_entries: [],
+        delivery: "advanced",
+      });
+      expect(resolved).toHaveBeenCalledTimes(1);
+      // Saying frame's events remain on the stateChanged publication.
+      expect(stateChanges).toEqual([{ events: [sayingEvent] }]);
+      expect(await updateConn.getSentMessages()).toContainEqual({
+        type: "state_ack",
+        revision: 3,
+        completedRequestId: ordinaryRequestId,
+      });
+
+      // A redelivered duplicate saying frame with the same receipt does not double-settle
+      // or replay events, and still ACKs the receipt.
+      await updateConn.simulateData({
+        type: "state_update",
+        saying: true,
+        revision: 3,
+        state: remoteState("saying-after-pref"),
+        events: [sayingEvent],
+        logEntries: [],
+        completedRequestId: ordinaryRequestId,
+      });
+      expect(resolved).toHaveBeenCalledTimes(1);
+      expect(stateChanges).toHaveLength(1);
+
+      // A duplicate/equal-revision saying state_update carrying a recovery receipt for
+      // a second parked command also settles as `advanced` (never as delivered).
+      const secondPref = updateGuest.submitAction(
+        { type: "SetPhaseStops", data: { stops: [] } },
+        1,
+      );
+      const secondId = await vi.waitFor(async () => {
+        const actions = (await updateConn.getSentMessages()).filter(
+          (m) => (m as { type?: string }).type === "action",
+        ) as Array<{ requestId: number }>;
+        expect(actions.length).toBeGreaterThanOrEqual(2);
+        return actions[actions.length - 1].requestId;
+      });
+      await updateConn.simulateData({
+        type: "state_update",
+        saying: true,
+        revision: 3,
+        state: remoteState("saying-after-pref"),
+        events: [],
+        logEntries: [],
+        completedRequestId: secondId,
+      });
+      await expect(secondPref).resolves.toEqual({
+        events: [],
+        log_entries: [],
+        delivery: "advanced",
+      });
+      expect(await updateConn.getSentMessages()).toContainEqual({
+        type: "state_ack",
+        revision: 3,
+        completedRequestId: secondId,
+      });
+    } finally {
+      updateGuest.dispose();
+    }
+
+    // 2. Saying state_withheld carrying a matching completedRequestId settles the
+    //    ordinary command once as `withheld` and echoes completedRequestId on `state_ack`.
+    const withheldConn = new FakeDataConnection();
+    const withheldGuest = await authenticatedGuest(withheldConn);
+    try {
+      const prefPromise = withheldGuest.submitAction(
+        { type: "SetPhaseStops", data: { stops: [] } },
+        1,
+      );
+      const resolved = vi.fn();
+      void prefPromise.then(resolved);
+      const sentAction = await vi.waitFor(async () => {
+        const sent = (await withheldConn.getSentMessages()).find(
+          (m) => (m as { type?: string }).type === "action",
+        );
+        expect(sent).toBeDefined();
+        return sent as { requestId: number };
+      });
+      const ordinaryRequestId = sentAction.requestId;
+
+      await withheldConn.simulateData({
+        type: "state_withheld",
+        saying: true,
+        revision: 3,
+        completedRequestId: ordinaryRequestId,
+      });
+      await expect(prefPromise).resolves.toEqual({
+        events: [],
+        log_entries: [],
+        delivery: "withheld",
+      });
+      expect(resolved).toHaveBeenCalledTimes(1);
+      expect(await withheldConn.getSentMessages()).toContainEqual({
+        type: "state_ack",
+        revision: 3,
+        completedRequestId: ordinaryRequestId,
+      });
+    } finally {
+      withheldGuest.dispose();
+    }
   });
 
   it("forwards a native rejection through host to guest as a failed saying_result", async () => {
@@ -1369,6 +1508,11 @@ describe("P2P saying reply lane", () => {
     const guest1 = await authenticatedGuest(conn1, 1);
     const guest2 = await authenticatedGuest(conn2, 2);
 
+    const guest1StateChanges: Array<{ events: unknown[] }> = [];
+    guest1.onEvent((event) => {
+      if (event.type === "stateChanged") guest1StateChanges.push({ events: event.events });
+    });
+
     const session1 = {
       send: vi.fn(async (msg) => {
         await conn1.simulateData(msg as P2PMessage);
@@ -1399,26 +1543,31 @@ describe("P2P saying reply lane", () => {
       () => { guest2Settled = true; },
     );
 
-    const hostBroadcasts: Array<{ saying?: boolean }> = [];
+    const hostBroadcasts: Array<{ saying?: boolean; revision: number }> = [];
+    let dropNextGuest1Update = false;
     const host = Object.create(P2PHostAdapter.prototype) as unknown as {
       disposed: boolean;
       ownsAuthority: () => boolean;
       concedingSeats: Set<number>;
       eliminatedSeats: Set<number>;
       gameRunState: string;
-      guestSessions: Map<number, unknown>;
+      guestSessions: Map<number, PeerSession>;
+      guestAckedRevisions: Map<number, number>;
+      authoritativeRevision: number;
+      sayingRevisions: Set<number>;
       wasm: {
         submitInteraction: (submission: unknown, player: number, atMs?: number) => Promise<SubmitResult>;
       };
       applyBrowserMutation: <T>(fn: () => Promise<T>) => Promise<{ result: T }>;
       publishHostSnapshot: (result: SubmitResult) => Promise<boolean>;
-      broadcastStateUpdate: (transition: unknown, terminalReason?: string, saying?: boolean) => Promise<void>;
-      runAiLoop: (saying?: boolean) => Promise<void>;
+      broadcastStateUpdate: (transition: { result: SubmitResult }, terminalReason?: string, saying?: boolean, answered?: unknown) => Promise<void>;
+      runAiLoop: (saying?: boolean) => Promise<boolean>;
       persistAuthoritativeState: () => void;
-      send: (s: unknown, m: unknown) => Promise<boolean>;
+      send: (s: PeerSession, m: P2PMessage) => Promise<boolean>;
       settlementIngress: Map<number, unknown>;
       settlementEchoes: Map<number, unknown>;
       terminalResult: null;
+      terminalResultReceipts: Set<number>;
       authenticatedGuestPlayerId: (s: unknown, m: unknown) => number | null;
       handlePendingTerminalReconnectFrame: (s: unknown, m: unknown) => boolean;
     };
@@ -1430,59 +1579,90 @@ describe("P2P saying reply lane", () => {
     host.settlementIngress = new Map();
     host.settlementEchoes = new Map();
     host.terminalResult = null;
+    host.terminalResultReceipts = new Set();
+    host.authoritativeRevision = 1;
+    host.sayingRevisions = new Set();
+    host.guestAckedRevisions = new Map([[1, 1], [2, 1]]);
     host.guestSessions = new Map([
       [1, session1],
       [2, session2],
     ]);
-    host.authenticatedGuestPlayerId = (_s, m: unknown) => (m as { senderPlayerId?: number }).senderPlayerId ?? null;
+    host.authenticatedGuestPlayerId = (s, m: unknown) => {
+      if (s === session1) return 1;
+      if (s === session2) return 2;
+      return (m as { senderPlayerId?: number }).senderPlayerId ?? null;
+    };
     host.handlePendingTerminalReconnectFrame = () => false;
     host.applyBrowserMutation = async (fn) => ({ result: await fn() });
     host.publishHostSnapshot = vi.fn(async () => true);
     host.persistAuthoritativeState = vi.fn();
-    host.send = vi.fn(async (s: unknown, m: unknown) => {
-      const sess = s as PeerSession;
-      return sess.send(m as P2PMessage);
+    host.send = vi.fn(async (s: PeerSession, m: P2PMessage) => {
+      if (s === session1 && dropNextGuest1Update && m.type === "state_update") {
+        dropNextGuest1Update = false;
+        return false;
+      }
+      return s.send(m);
     });
 
-    host.broadcastStateUpdate = vi.fn(async (_transition, _terminalReason, saying) => {
-      hostBroadcasts.push({ saying });
-      const updateMsg: P2PMessage = {
-        type: "state_update",
-        revision: hostBroadcasts.length + 1,
-        saying,
-        state: remoteState("after-saying"),
-        events: [{ type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent],
+    const deliverGuestAcksToHost = async (conn: FakeDataConnection, session: PeerSession) => {
+      const acks = (await conn.getSentMessages()).filter(
+        (m): m is Extract<P2PMessage, { type: "state_ack" }> =>
+          typeof m === "object" && m !== null && (m as { type?: string }).type === "state_ack",
+      );
+      for (const ack of acks) {
+        P2PHostAdapter.prototype["handleGuestStateAck"].call(host, session, ack);
+      }
+    };
+
+    const saidEvent = { type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent;
+    host.broadcastStateUpdate = vi.fn(async (_transition, _terminalReason, saying, answered) => {
+      const revision = ++host.authoritativeRevision;
+      if (saying) host.sayingRevisions.add(revision);
+      P2PHostAdapter.prototype["claimSettlementEcho"].call(host, answered, revision);
+      hostBroadcasts.push({ saying, revision });
+      const baseMsg = {
+        type: "state_update" as const,
+        revision,
+        ...(saying ? { saying: true } : {}),
+        state: remoteState(`after-saying-${revision}`),
+        events: [saidEvent],
         logEntries: [],
         legalActions: [],
         ...EMPTY_LEGAL_ACTIONS,
       };
-      await conn1.simulateData(updateMsg);
-      await conn2.simulateData(updateMsg);
+      await P2PHostAdapter.prototype["sendStatePublication"].call(host, 1, session1, baseMsg);
+      await P2PHostAdapter.prototype["sendStatePublication"].call(host, 2, session2, baseMsg);
     });
     host.runAiLoop = vi.fn(async (saying) => {
-      hostBroadcasts.push({ saying });
-      const aiMsg: P2PMessage = {
-        type: "state_update",
-        revision: hostBroadcasts.length + 1,
-        saying,
-        state: remoteState("ai-followup"),
-        events: [],
+      const revision = ++host.authoritativeRevision;
+      if (saying) host.sayingRevisions.add(revision);
+      hostBroadcasts.push({ saying, revision });
+      const aiMsg = {
+        type: "state_update" as const,
+        revision,
+        ...(saying ? { saying: true } : {}),
+        state: remoteState(`ai-followup-${revision}`),
+        events: [{ marker: `ai-${revision}` } as unknown as GameEvent],
         logEntries: [],
         legalActions: [],
         ...EMPTY_LEGAL_ACTIONS,
       };
-      await conn1.simulateData(aiMsg);
-      await conn2.simulateData(aiMsg);
+      await P2PHostAdapter.prototype["sendStatePublication"].call(host, 1, session1, aiMsg);
+      await P2PHostAdapter.prototype["sendStatePublication"].call(host, 2, session2, aiMsg);
+      return true;
     });
 
     host.wasm = {
       submitInteraction: vi.fn(async (_sub, _player, _atMs) => ({
-        events: [{ type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent],
+        events: [saidEvent],
         log_entries: [],
         is_saying: true,
       })),
     };
 
+    // 1. Delivered saying interaction: Guest 1 receives its own revision (with
+    //    requestId) and settles as delivered (no `delivery: "no-op"`), with
+    //    events presented once, then receives the AI follow-up on stateChanged.
     const submission: InteractionSubmission = {
       interactionId: "say-boat-1" as InteractionId,
       response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
@@ -1508,17 +1688,75 @@ describe("P2P saying reply lane", () => {
       1_730_000_000_100,
     );
 
-    // Guest 1's submission resolves via action_noop and leaves no unretirable echo:
-    await expect(guest1Promise).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
+    await expect(guest1Promise).resolves.toEqual({ events: [saidEvent], log_entries: [] });
+    // Saying revision settled the promise (no duplicate stateChanged); AI follow-up emitted once.
+    expect(guest1StateChanges).toEqual([{ events: [{ marker: "ai-3" }] }]);
+    await deliverGuestAcksToHost(conn1, session1);
     expect(host.settlementIngress.has(1)).toBe(false);
     expect(host.settlementEchoes.has(1)).toBe(false);
 
     // Host updates carry saying: true
-    expect(hostBroadcasts.length).toBe(2);
-    expect(hostBroadcasts[0].saying).toBe(true);
-    expect(hostBroadcasts[1].saying).toBe(true);
+    expect(hostBroadcasts).toEqual([
+      { saying: true, revision: 2 },
+      { saying: true, revision: 3 },
+    ]);
 
-    // Guest 2's parked command remains parked!
+    // 2. Overtaken saying interaction (first reply misses delivery, later AI
+    //    follow-up delivers completedRequestId): settles as `delivery: "advanced"`
+    //    and keeps the AI follow-up's events on stateChanged.
+    guest1StateChanges.length = 0;
+    dropNextGuest1Update = true;
+    const secondSubmission: InteractionSubmission = {
+      interactionId: "say-boat-2" as InteractionId,
+      response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
+    };
+    const overtakenPromise = guest1.submitInteraction(secondSubmission, 1);
+    const secondRequestId = await vi.waitFor(async () => {
+      const interactions = (await conn1.getSentMessages()).filter(
+        (m) => (m as { type?: string }).type === "interaction",
+      ) as Array<{ requestId: number }>;
+      expect(interactions.length).toBeGreaterThanOrEqual(2);
+      return interactions[interactions.length - 1].requestId;
+    });
+
+    await P2PHostAdapter.prototype["handleGuestMessage"].call(
+      host,
+      session1,
+      {
+        type: "interaction",
+        senderPlayerId: 1,
+        submission: secondSubmission,
+        requestId: secondRequestId,
+      },
+      1_730_000_000_200,
+    );
+
+    await expect(overtakenPromise).resolves.toEqual({
+      events: [],
+      log_entries: [],
+      delivery: "advanced",
+    });
+    expect(guest1StateChanges).toEqual([{ events: [{ marker: "ai-5" }] }]);
+    await deliverGuestAcksToHost(conn1, session1);
+    expect(host.settlementEchoes.has(1)).toBe(false);
+
+    // 3. Genuine `action_noop` remains distinct (`delivery: "no-op"`).
+    const noopPromise = guest1.submitInteraction(secondSubmission, 1);
+    const noopRequestId = await vi.waitFor(async () => {
+      const interactions = (await conn1.getSentMessages()).filter(
+        (m) => (m as { type?: string }).type === "interaction",
+      ) as Array<{ requestId: number }>;
+      expect(interactions.length).toBeGreaterThanOrEqual(3);
+      return interactions[interactions.length - 1].requestId;
+    });
+    await conn1.simulateData({ type: "action_noop", requestId: noopRequestId });
+    await expect(noopPromise).resolves.toEqual({
+      events: [],
+      log_entries: [],
+      delivery: "no-op",
+    });
+
+    // Guest 2's parked command remains parked through every saying broadcast!
     expect(guest2Settled).toBe(false);
 
     // Deliver ordinary state update to Guest 2, echoing its parked command's
@@ -1585,27 +1823,32 @@ describe("P2P saying reply lane", () => {
       () => { guest2Settled = true; },
     );
 
-    const hostBroadcasts: Array<{ saying?: boolean }> = [];
+    const hostBroadcasts: Array<{ saying?: boolean; revision: number; kind: "view" | "withheld" }> = [];
+    let dropNextGuest1Update = false;
     const host = Object.create(P2PHostAdapter.prototype) as unknown as {
       disposed: boolean;
       ownsAuthority: () => boolean;
       concedingSeats: Set<number>;
       eliminatedSeats: Set<number>;
       gameRunState: string;
-      guestSessions: Map<number, unknown>;
+      guestSessions: Map<number, PeerSession>;
+      guestAckedRevisions: Map<number, number>;
+      authoritativeRevision: number;
+      sayingRevisions: Set<number>;
       nativeBridge: {
         submitInteraction: (submission: unknown, player: number, atMs?: number) => Promise<SubmitResult>;
         takeSettledCommandRevision: (player: number) => number | undefined;
       };
       applyBrowserMutation: <T>(fn: () => Promise<T>) => Promise<{ result: T }>;
       publishHostSnapshot: (result: SubmitResult) => Promise<boolean>;
-      broadcastStateUpdate: (transition: unknown, terminalReason?: string, saying?: boolean) => Promise<void>;
-      runAiLoop: (saying?: boolean) => Promise<void>;
+      broadcastStateUpdate: (transition: unknown, terminalReason?: string, saying?: boolean, answered?: unknown) => Promise<void>;
+      runAiLoop: (saying?: boolean) => Promise<boolean>;
       persistAuthoritativeState: () => void;
-      send: (s: unknown, m: unknown) => Promise<boolean>;
+      send: (s: PeerSession, m: P2PMessage) => Promise<boolean>;
       settlementIngress: Map<number, unknown>;
       settlementEchoes: Map<number, unknown>;
       terminalResult: null;
+      terminalResultReceipts: Set<number>;
       authenticatedGuestPlayerId: (s: unknown, m: unknown) => number | null;
       handlePendingTerminalReconnectFrame: (s: unknown, m: unknown) => boolean;
     };
@@ -1617,95 +1860,169 @@ describe("P2P saying reply lane", () => {
     host.settlementIngress = new Map();
     host.settlementEchoes = new Map();
     host.terminalResult = null;
+    host.terminalResultReceipts = new Set();
+    host.authoritativeRevision = 1;
+    host.sayingRevisions = new Set();
+    host.guestAckedRevisions = new Map([[1, 1], [2, 1]]);
     host.guestSessions = new Map([
       [1, session1],
       [2, session2],
     ]);
-    host.authenticatedGuestPlayerId = (_s, m: unknown) => (m as { senderPlayerId?: number }).senderPlayerId ?? null;
+    host.authenticatedGuestPlayerId = (s, m: unknown) => {
+      if (s === session1) return 1;
+      if (s === session2) return 2;
+      return (m as { senderPlayerId?: number }).senderPlayerId ?? null;
+    };
     host.handlePendingTerminalReconnectFrame = () => false;
     host.applyBrowserMutation = async (fn) => ({ result: await fn() });
     host.publishHostSnapshot = vi.fn(async () => true);
+    host.broadcastStateUpdate = vi.fn(async () => {});
+    host.runAiLoop = vi.fn(async () => false);
     host.persistAuthoritativeState = vi.fn();
-    host.send = vi.fn(async (s: unknown, m: unknown) => {
-      const sess = s as PeerSession;
-      return sess.send(m as P2PMessage);
+    host.send = vi.fn(async (s: PeerSession, m: P2PMessage) => {
+      if (s === session1 && dropNextGuest1Update && m.type === "state_update") {
+        dropNextGuest1Update = false;
+        return false;
+      }
+      return s.send(m);
     });
 
-    host.broadcastStateUpdate = vi.fn(async (_transition, _terminalReason, saying) => {
-      hostBroadcasts.push({ saying });
-      const updateMsg: P2PMessage = {
-        type: "state_update",
-        revision: hostBroadcasts.length + 1,
-        saying,
-        state: remoteState("after-native-saying"),
-        events: [{ type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent],
-        logEntries: [],
-        legalActions: [],
-        ...EMPTY_LEGAL_ACTIONS,
-      };
-      await conn1.simulateData(updateMsg);
-      await conn2.simulateData(updateMsg);
-    });
-    host.runAiLoop = vi.fn(async (saying) => {
-      hostBroadcasts.push({ saying });
-      const aiMsg: P2PMessage = {
-        type: "state_update",
-        revision: hostBroadcasts.length + 1,
-        saying,
-        state: remoteState("native-ai-followup"),
-        events: [],
-        logEntries: [],
-        legalActions: [],
-        ...EMPTY_LEGAL_ACTIONS,
-      };
-      await conn1.simulateData(aiMsg);
-      await conn2.simulateData(aiMsg);
-    });
-
-    host.nativeBridge = {
-      takeSettledCommandRevision: () => 2,
-      submitInteraction: vi.fn(async (_sub, _player, _atMs) => ({
-        events: [{ type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent],
-        log_entries: [],
-        is_saying: true,
-      })),
-    };
-
-    const submission: InteractionSubmission = {
-      interactionId: "say-boat-native" as InteractionId,
-      response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
-    };
-    const guest1Promise = guest1.submitInteraction(submission, 1);
-    const guest1RequestId = await vi.waitFor(async () => {
-      const sent = (await conn1.getSentMessages()).find(
-        (m) => (m as { type?: string }).type === "interaction",
+    const deliverGuestAcksToHost = async (conn: FakeDataConnection, session: PeerSession) => {
+      const acks = (await conn.getSentMessages()).filter(
+        (m): m is Extract<P2PMessage, { type: "state_ack" }> =>
+          typeof m === "object" && m !== null && (m as { type?: string }).type === "state_ack",
       );
-      expect(sent).toBeDefined();
-      return (sent as { requestId?: number }).requestId;
-    });
+      for (const ack of acks) {
+        P2PHostAdapter.prototype["handleGuestStateAck"].call(host, session, ack);
+      }
+    };
 
-    await P2PHostAdapter.prototype["handleGuestMessage"].call(
-      host,
-      session1,
-      {
-        type: "interaction",
-        senderPlayerId: 1,
-        submission,
-        requestId: guest1RequestId,
+    const emitNativeRevision = async (
+      revision: number,
+      saying: boolean,
+      kind: "view" | "withheld",
+      events: GameEvent[],
+      label: string,
+    ) => {
+      host.authoritativeRevision = revision;
+      if (saying) host.sayingRevisions.add(revision);
+      hostBroadcasts.push({ saying, revision, kind });
+      const msg: Extract<P2PMessage, { type: "state_update" | "state_withheld" }> & { revision: number } =
+        kind === "withheld"
+          ? { type: "state_withheld", revision, ...(saying ? { saying: true } : {}) }
+          : {
+            type: "state_update",
+            revision,
+            ...(saying ? { saying: true } : {}),
+            state: remoteState(label),
+            events,
+            logEntries: [],
+            legalActions: [],
+            ...EMPTY_LEGAL_ACTIONS,
+          };
+      await P2PHostAdapter.prototype["sendStatePublication"].call(host, 1, session1, msg);
+      await P2PHostAdapter.prototype["sendStatePublication"].call(host, 2, session2, msg);
+    };
+
+    const saidEvent = { type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent;
+    let nextNativeMode: "delivered" | "withheld" | "overtaken" | "noop" = "delivered";
+    let settledRevision: number | undefined;
+    host.nativeBridge = {
+      takeSettledCommandRevision: () => {
+        const rev = settledRevision;
+        settledRevision = undefined;
+        return rev;
       },
-      1_730_000_000_200,
-    );
+      submitInteraction: vi.fn(async (_sub, player, _atMs): Promise<SubmitResult> => {
+        if (nextNativeMode === "noop") {
+          settledRevision = undefined;
+          return { events: [], log_entries: [], delivery: "no-op" };
+        }
+        const revision = host.authoritativeRevision + 1;
+        settledRevision = revision;
+        // Exercise the production native report hook (`onCommandSettled` ->
+        // `claimSettlementEchoFromReport`) before the bridge fans out the revision.
+        P2PHostAdapter.prototype["claimSettlementEchoFromReport"].call(host, player, revision);
+        if (nextNativeMode === "delivered") {
+          await emitNativeRevision(revision, true, "view", [saidEvent], "after-native-saying");
+          await emitNativeRevision(revision + 1, true, "view", [], "native-ai-followup");
+          return { events: [saidEvent], log_entries: [], is_saying: true };
+        }
+        if (nextNativeMode === "withheld") {
+          await emitNativeRevision(revision, true, "withheld", [], "native-withheld");
+          return { events: [], log_entries: [], delivery: "withheld", is_saying: true };
+        }
+        // Overtaken: the saying's own revision drops and the AI follow-up arrives first.
+        dropNextGuest1Update = true;
+        await emitNativeRevision(revision, true, "view", [saidEvent], "dropped-native-saying");
+        await emitNativeRevision(revision + 1, true, "view", [], "native-ai-overtake");
+        return { events: [saidEvent], log_entries: [], is_saying: true };
+      }),
+    };
 
-    // Guest 1 settles via action_noop, and leaves no unretirable settlement echo:
-    await expect(guest1Promise).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
+    const submitAndRunGuest1 = async (
+      mode: "delivered" | "withheld" | "overtaken" | "noop",
+      id: string,
+    ) => {
+      nextNativeMode = mode;
+      const submission: InteractionSubmission = {
+        interactionId: id as InteractionId,
+        response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
+      };
+      const priorCount = (await conn1.getSentMessages()).filter(
+        (m) => (m as { type?: string }).type === "interaction",
+      ).length;
+      const promise = guest1.submitInteraction(submission, 1);
+      const reqId = await vi.waitFor(async () => {
+        const sent = (await conn1.getSentMessages()).filter(
+          (m) => (m as { type?: string }).type === "interaction",
+        ) as Array<{ requestId: number }>;
+        expect(sent.length).toBeGreaterThan(priorCount);
+        return sent[sent.length - 1].requestId;
+      });
+      await P2PHostAdapter.prototype["handleGuestMessage"].call(
+        host,
+        session1,
+        {
+          type: "interaction",
+          senderPlayerId: 1,
+          submission,
+          requestId: reqId,
+        },
+        1_730_000_000_200,
+      );
+      return promise;
+    };
+
+    // 1. Delivered saying interaction: settles with its own events (not `no-op`),
+    //    and ACK retires the host's echo claimed by the native report hook.
+    const deliveredResult = await submitAndRunGuest1("delivered", "say-boat-native-1");
+    expect(deliveredResult).toEqual({ events: [saidEvent], log_entries: [] });
+    await deliverGuestAcksToHost(conn1, session1);
+    expect(host.settlementIngress.has(1)).toBe(false);
     expect(host.settlementEchoes.has(1)).toBe(false);
 
-    // Host updates carry saying: true:
-    expect(hostBroadcasts.length).toBe(2);
-    expect(hostBroadcasts[0].saying).toBe(true);
-    expect(hostBroadcasts[1].saying).toBe(true);
+    // 2. Withheld saying interaction: settles as `delivery: "withheld"`.
+    const withheldResult = await submitAndRunGuest1("withheld", "say-boat-native-2");
+    expect(withheldResult).toEqual({ events: [], log_entries: [], delivery: "withheld" });
+    await deliverGuestAcksToHost(conn1, session1);
+    expect(host.settlementEchoes.has(1)).toBe(false);
 
-    // Guest 2's parked command remains parked:
+    // 3. Overtaken saying interaction: settles as `delivery: "advanced"`.
+    const overtakenResult = await submitAndRunGuest1("overtaken", "say-boat-native-3");
+    expect(overtakenResult).toEqual({ events: [], log_entries: [], delivery: "advanced" });
+    await deliverGuestAcksToHost(conn1, session1);
+    expect(host.settlementEchoes.has(1)).toBe(false);
+
+    // 4. Genuine native `ActionNoOp` interaction: settles as `delivery: "no-op"`.
+    const noopResult = await submitAndRunGuest1("noop", "say-boat-native-4");
+    expect(noopResult).toEqual({ events: [], log_entries: [], delivery: "no-op" });
+    expect(host.settlementEchoes.has(1)).toBe(false);
+
+    // Saying publications all carried `saying: true`:
+    expect(hostBroadcasts.every((b) => b.saying === true)).toBe(true);
+
+    // Guest 2's parked command remains parked through every saying broadcast:
     expect(guest2Settled).toBe(false);
 
     // Deliver ordinary state update to guest 2, echoing its parked command's
@@ -2176,7 +2493,13 @@ describe("P2P saying reply lane", () => {
       expect(host.runAiLoop).not.toHaveBeenCalled();
       expect(host.aiFollowUpOwedAfterPublication).toBe(true);
       expect(host.aiFollowUpSaying).toBe(true);
-      expect(session.send).toHaveBeenCalledWith(expect.objectContaining({ type: "action_noop", requestId: 9 }));
+      expect(host.broadcastStateUpdate).toHaveBeenCalledWith(
+        expect.anything(),
+        undefined,
+        true,
+        expect.objectContaining({ pid: 1, requestId: 9, session }),
+      );
+      expect(session.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "action_noop" }));
 
       host.gameRunState = "running";
       await host.settleOwedHostPublication();

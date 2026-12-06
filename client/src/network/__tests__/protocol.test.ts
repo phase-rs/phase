@@ -636,6 +636,26 @@ describe("encodeWireMessage / decodeWireMessage", () => {
       .toThrow(/Invalid message type/);
   });
 
+  it("validates saying_result delivery values and rejects unknown ones", () => {
+    for (const delivery of [undefined, "withheld", "no-op", "advanced"] as const) {
+      const msg = {
+        type: "saying_result",
+        payment: 1,
+        seq: 1,
+        accepted: true,
+        ...(delivery !== undefined ? { delivery } : {}),
+      };
+      expect(validateMessage(msg)).toEqual(msg);
+    }
+    expect(() => validateMessage({
+      type: "saying_result",
+      payment: 1,
+      seq: 1,
+      accepted: true,
+      delivery: "applied",
+    })).toThrow(/saying_result delivery/);
+  });
+
   it("accepts the durable terminal receipt tag and rejects a near miss", () => {
     const result = {
       key: "session-key",

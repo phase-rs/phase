@@ -483,7 +483,12 @@ export class NativeP2PBridge {
     const client = this.clientFor(playerId);
     this.settledCommandRevisions.delete(playerId);
     const result = await client.submitAction(action, playerId);
-    this.rememberSettledRevision(playerId, client);
+    // Direct sayings settle on the WebSocket adapter's dedicated saying lane
+    // and never update `client.lastSettledRevision`; reading it here could pick
+    // up a stale revision left by an earlier ordinary command on the same seat.
+    if (action.type !== "SayPhrase") {
+      this.rememberSettledRevision(playerId, client);
+    }
     return result;
   }
 
@@ -3678,8 +3683,14 @@ export class P2PHostAdapter implements EngineAdapter {
       // view through the native revision barrier (`handleNativeRevision`),
       // which presents its events and log to the host and fans the revision out
       // to the guests. That barrier is the saying's one presenter: returning the
-      // same events here would commit them to the host's history twice.
-      return { events: [], log_entries: [] };
+      // same events here would commit them to the host's history twice, while
+      // carrying the sidecar's delivery disposition tells dispatch whether the
+      // board was delivered, withheld, overtaken, or a no-op.
+      return {
+        events: [],
+        log_entries: [],
+        ...(transition.result.delivery !== undefined ? { delivery: transition.result.delivery } : {}),
+      };
     }
     // The AI's own boards are published to this host's screen as they happen, so the
     // snapshot the caller reads after this returns is the follow-up's, not this one's.
@@ -5876,24 +5887,24 @@ export class P2PHostAdapter implements EngineAdapter {
         }
         if (this.nativeBridge) {
           const revision = this.nativeBridge.takeSettledCommandRevision(pid);
-          if (revision !== undefined) {
-            this.claimSettlementEcho(ingress, revision);
-          } else if (msg.action.type === "SayPhrase") {
-            // The native server settles a saying through its own
+          if (msg.action.type === "SayPhrase") {
+            // The native server settles a direct saying through its own
             // pendingSayingCommands lane, which records no settled revision,
-            // so there is nothing to claim and the ordinary action_noop stop
-            // would leave the guest waiting on saying_result forever. The
-            // saying applied (a refusal threw above), so answer the guest's
-            // parked saying now; its state still fans out through the
-            // bridge's revision reports.
+            // so answer the guest's parked saying now with the sidecar's
+            // delivery disposition; its state/events still fan out once through
+            // the bridge's revision reports.
             await this.send(session, {
               type: "saying_result",
               payment: msg.action.data.payment,
               seq: msg.action.data.seq,
               accepted: true,
+              ...(transition.result.delivery !== undefined ? { delivery: transition.result.delivery } : {}),
             });
             this.abandonSettlementEcho(ingress);
             break;
+          }
+          if (revision !== undefined) {
+            this.claimSettlementEcho(ingress, revision);
           } else {
             await this.send(session, { type: "action_noop", requestId });
             this.abandonSettlementEcho(ingress);
@@ -5904,6 +5915,7 @@ export class P2PHostAdapter implements EngineAdapter {
         // bookkeeping, so a throw must not reach the guest as an action
         // failure — that reports an applied action as failed and the guest's
         // screen then disagrees with the authoritative engine (#7924).
+        let advanced = false;
         try {
           if (isZeroCountDebugCreate(msg.action)) {
             await this.send(session, { type: "action_noop", requestId });
@@ -5918,7 +5930,7 @@ export class P2PHostAdapter implements EngineAdapter {
           // shifted to an AI seat — without this, the AI never gets a turn
           // and the game stalls (same pattern as concedePlayer/host submit).
           if (this.gameRunState === "running") {
-            await this.runAiLoop(isSaying);
+            advanced = Boolean(await this.runAiLoop(isSaying));
           } else {
             // The action committed while the game was paused, so the loop
             // could not run: the AI continuation it may have created is owed.
@@ -5938,6 +5950,7 @@ export class P2PHostAdapter implements EngineAdapter {
             payment: appliedAction.data.payment,
             seq: appliedAction.data.seq,
             accepted: true,
+            ...(advanced ? { delivery: "advanced" } : {}),
           });
         }
         break;
@@ -5978,34 +5991,21 @@ export class P2PHostAdapter implements EngineAdapter {
         if (this.nativeBridge) {
           const revision = this.nativeBridge.takeSettledCommandRevision(pid);
           if (revision !== undefined) {
-            if (isSaying) {
-              this.abandonSettlementEcho(ingress);
-            } else {
-              this.claimSettlementEcho(ingress, revision);
-            }
+            this.claimSettlementEcho(ingress, revision);
           } else {
             await this.send(session, { type: "action_noop", requestId });
             this.abandonSettlementEcho(ingress);
             break;
           }
-        } else if (isSaying) {
-          this.abandonSettlementEcho(ingress);
-        }
-        if (isSaying && ingress) {
-          // A saying interaction is settled by the explicit `action_noop`
-          // below rather than by a saying-marked state publication (whose guest
-          // ACK carries no completion receipt), so clear any echo that the
-          // native report hook claimed for this exact request.
-          const claimed = this.settlementEchoes.get(pid);
-          if (claimed && claimed.requestId === ingress.requestId && claimed.session === ingress.session) {
-            this.settlementEchoes.delete(pid);
-            this.scheduleTerminalDelivery(pid, ingress.session);
-          }
         }
         // Applied — same delivery contract as the "action" case above (#7924).
+        // A saying interaction settles through its own correlated state
+        // publication (`requestId` on its own revision, or `completedRequestId`
+        // if overtaken by a later revision), preserving its actual delivery
+        // status while leaving every other guest's parked submission untouched.
         try {
           await this.publishHostSnapshot(transition.result);
-          await this.broadcastStateUpdate(transition, undefined, isSaying, isSaying ? null : ingress);
+          await this.broadcastStateUpdate(transition, undefined, isSaying, ingress);
           if (this.gameRunState === "running") {
             await this.runAiLoop(isSaying);
           } else {
@@ -6018,13 +6018,6 @@ export class P2PHostAdapter implements EngineAdapter {
           void this.persistAuthoritativeState();
         } catch (err) {
           console.error("[P2PHost] delivery after an applied guest interaction failed:", err);
-        }
-        if (isSaying) {
-          // Sent after the state fan-out (FIFO), so the guest's authoritative
-          // progress is already in hand when its saying settles. The echoed
-          // request id settles exactly this guest's parked command.
-          const session = this.guestSessions.get(pid);
-          if (session) void this.send(session, { type: "action_noop", requestId: msg.requestId });
         }
         break;
       }
@@ -7265,7 +7258,11 @@ export class P2PGuestAdapter implements EngineAdapter {
     }
     this.pendingSayings.delete(key);
     clearTimeout(pending.timer);
-    pending.resolve({ events: [], log_entries: [] });
+    pending.resolve({
+      events: [],
+      log_entries: [],
+      ...(result.delivery !== undefined ? { delivery: result.delivery } : {}),
+    });
   }
 
   /** A lost session leaves each in-flight saying in doubt unless its
@@ -7408,12 +7405,19 @@ export class P2PGuestAdapter implements EngineAdapter {
   /**
    * The answer to a command whose own view was dropped as older than the cached
    * revision. Its own board is shown only when the delivered board is that very
-   * revision; a newer delivered board is a later pair, and when no delivered
-   * board reaches the revision the guest was never handed it.
+   * revision (never for a `completedRequestId` recovery receipt, whose command
+   * completed at an earlier revision than `revision`); a newer delivered board
+   * is a later pair, and when no delivered board reaches the revision the guest
+   * was never handed it.
    */
-  private droppedViewResult(revision: number): SubmitResult {
-    if (this.deliveredRevision !== null && revision === this.deliveredRevision) return { events: [], log_entries: [] };
-    if (this.deliveredRevision !== null && revision < this.deliveredRevision) {
+  private droppedViewResult(revision: number, isRecoveryReceipt = false): SubmitResult {
+    if (!isRecoveryReceipt && this.deliveredRevision !== null && revision === this.deliveredRevision) {
+      return { events: [], log_entries: [] };
+    }
+    if (
+      this.deliveredRevision !== null
+      && (isRecoveryReceipt ? revision <= this.deliveredRevision : revision < this.deliveredRevision)
+    ) {
       return { events: [], log_entries: [], delivery: "advanced" };
     }
     return { events: [], log_entries: [], delivery: "withheld" };
@@ -7706,48 +7710,37 @@ export class P2PGuestAdapter implements EngineAdapter {
         // Duplicate/stale views still carry completion receipts, but must not
         // replay events or logs. A Full replacement for a withheld revision is
         // not a duplicate: the guest has never received that revision's board.
+        // Settle any matching receipt independently of `msg.saying`: stamped
+        // submissions settle only on their own id, so an uncorrelated saying
+        // broadcast still leaves parked commands untouched.
         if (
           msg.revision !== undefined
           && this.cachedRevision !== null
           && (msg.revision < this.cachedRevision
             || (msg.revision === this.cachedRevision && this.withheldState === null))
         ) {
-          // A saying-marked publication answers the saying lane only (its
-          // `saying_result` settles the observation), never the parked ordinary
-          // command — and its acknowledgement carries no completion receipt, so
-          // it cannot retire the ordinary reply's settlement echo either.
-          if (msg.saying) {
-            this.sendStateAck();
-          } else {
-            // A dropped view only bookkeeps. It still answers a command whose board
-            // this guest was never handed, unless a delivered board already covers it.
-            this.settlePendingSubmission({
-              kind: "resolve",
-              result: this.droppedViewResult(msg.revision),
-            }, completedRequestId);
-            // Report the newer revision held, with only this frame's completion.
-            this.sendStateAck(completedRequestId);
-          }
+          // A dropped view only bookkeeps. It still answers a command whose board
+          // this guest was never handed, unless a delivered board already covers it.
+          this.settlePendingSubmission({
+            kind: "resolve",
+            result: this.droppedViewResult(msg.revision, msg.completedRequestId !== undefined),
+          }, completedRequestId);
+          // Report the newer revision held, with only this frame's completion.
+          this.sendStateAck(completedRequestId);
           return;
         }
         this.cachedRevision = msg.revision ?? null;
         this.deliveredRevision = msg.revision ?? null;
         const updateSnapshot = this.cacheSnapshot(msg.state, legalActionsFromWire(msg));
-        // A saying-marked publication answers the saying lane only (its
-        // `saying_result` settles the observation), never the parked ordinary
-        // command — and its acknowledgement carries no completion receipt, so
-        // it cannot retire the ordinary reply's settlement echo either.
-        const settled = msg.saying
-          ? false
-          : this.settlePendingSubmission({
-              kind: "resolve",
-              // A frame that completes an earlier request carries a later board than
-              // that request's own, so its caller must not take it as its pair.
-              result: msg.completedRequestId !== undefined
-                ? { events: [], log_entries: [], delivery: "advanced" }
-                : { events: msg.events, log_entries: msg.logEntries },
-            }, completedRequestId);
-        this.sendStateAck(msg.saying ? undefined : completedRequestId);
+        const settled = this.settlePendingSubmission({
+          kind: "resolve",
+          // A frame that completes an earlier request carries a later board than
+          // that request's own, so its caller must not take it as its pair.
+          result: msg.completedRequestId !== undefined
+            ? { events: [], log_entries: [], delivery: "advanced" }
+            : { events: msg.events, log_entries: msg.logEntries },
+        }, completedRequestId);
+        this.sendStateAck(completedRequestId);
         this.settleWithheld();
         // Recovery settles the old command, not this transition's payload.
         if (!settled || msg.completedRequestId !== undefined) {
@@ -7762,37 +7755,25 @@ export class P2PGuestAdapter implements EngineAdapter {
       }
       case "state_withheld": {
         const completedRequestId = msg.completedRequestId ?? msg.requestId;
-        // A saying-marked publication answers the saying lane only (its
-        // `saying_result` settles the observation), never the parked ordinary
-        // command — and its acknowledgement carries no completion receipt, so
-        // it cannot retire the ordinary reply's settlement echo either.
         if (this.cachedRevision !== null && msg.revision <= this.cachedRevision) {
-          if (msg.saying) {
-            this.sendStateAck();
-          } else {
-            // An older notice only bookkeeps. It still answers a command whose board
-            // this guest was never handed, unless a delivered board already covers it.
-            const covered = this.deliveredRevision !== null && msg.revision <= this.deliveredRevision;
-            this.settlePendingSubmission({
-              kind: "resolve",
-              result: covered ? { events: [], log_entries: [] } : { events: [], log_entries: [], delivery: "withheld" },
-            }, completedRequestId);
-            this.sendStateAck(completedRequestId);
-          }
+          // An older notice only bookkeeps. It still answers a command whose board
+          // this guest was never handed, unless a delivered board already covers it.
+          const covered = this.deliveredRevision !== null && msg.revision <= this.deliveredRevision;
+          this.settlePendingSubmission({
+            kind: "resolve",
+            result: covered ? { events: [], log_entries: [] } : { events: [], log_entries: [], delivery: "withheld" },
+          }, completedRequestId);
+          this.sendStateAck(completedRequestId);
           return;
         }
         this.cachedRevision = msg.revision;
         this.withheldState = { revision: msg.revision, reason: i18n.t("multiplayer:p2pStateWithheld") };
         // Withheld means applied: settle before ACK or any subscriber emit.
-        if (msg.saying) {
-          this.sendStateAck();
-        } else {
-          this.settlePendingSubmission({
-            kind: "resolve",
-            result: { events: [], log_entries: [], delivery: "withheld" },
-          }, completedRequestId);
-          this.sendStateAck(completedRequestId);
-        }
+        this.settlePendingSubmission({
+          kind: "resolve",
+          result: { events: [], log_entries: [], delivery: "withheld" },
+        }, completedRequestId);
+        this.sendStateAck(completedRequestId);
         this.emit({ type: "stateDelivery", withheld: this.withheldState });
         break;
       }

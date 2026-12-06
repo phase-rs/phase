@@ -3953,7 +3953,7 @@ describe("WebSocketAdapter", () => {
       await expect(sayingOutcome()).resolves.toEqual({
         resolvedWith: { events: [], log_entries: [], delivery: "no-op", is_saying: true },
       });
-      await expect(Promise.race([ordinary(), Promise.resolve("pending")])).resolves.toBe("pending");
+      expect(await ordinary()).toBe("never settled");
 
       socket.dispatchSynthetic("message", JSON.stringify({
         type: "ActionNoOp",

@@ -11,6 +11,7 @@ import type {
   ObjectId,
   ObjectAction,
   ActionRejection,
+  SubmitResult,
   TakebackEvent,
   TakebackResolution,
 } from "../adapter/types";
@@ -827,6 +828,8 @@ export type P2PMessage = P2PAuthorityWire & (
       payment: number;
       seq: number;
       accepted: boolean;
+      /** Delivery disposition of the applied saying's board (`undefined` = delivered). */
+      delivery?: SubmitResult["delivery"];
       message?: string;
       /** The engine's structured verdict when it refused the saying itself.
        *  Present only on a definitive refusal (nothing was applied); its
@@ -1047,6 +1050,18 @@ export function validateMessage(raw: unknown): P2PMessage {
         }
       }
       break;
+    case "saying_result": {
+      const delivery = (raw as { delivery?: unknown }).delivery;
+      if (
+        delivery !== undefined
+        && delivery !== "withheld"
+        && delivery !== "no-op"
+        && delivery !== "advanced"
+      ) {
+        throw new Error("Invalid message: saying_result delivery must be withheld, no-op, or advanced");
+      }
+      break;
+    }
   }
   return raw as P2PMessage;
 }

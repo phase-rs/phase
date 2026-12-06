@@ -13522,9 +13522,9 @@ describe("P2P takeback transport", () => {
     }
   });
 
-  it.each(["StateUpdate", "StateWithheld"] as const)(
-    "answers a guest's raw saying applied through the native bridge with saying_result (%s)",
-    async (completion) => {
+  it.each(["delivered", "withheld", "overtaken"] as const)(
+    "answers a guest's raw saying applied through the native bridge with saying_result preserving delivery (%s)",
+    async (mode) => {
       const t = await nativeTable(true);
       const conn = new FakeDataConnection();
       const guest = new P2PGuestAdapter(
@@ -13541,6 +13541,9 @@ describe("P2P takeback transport", () => {
         await guest.initializeGame();
         t.p1.sent.length = 0;
         t.p2.sent.length = 0;
+
+        const guestEvents: P2PAdapterEvent[] = [];
+        guest.onEvent((event) => guestEvents.push(event));
 
         const saying: GameAction = {
           type: "SayPhrase",
@@ -13569,26 +13572,94 @@ describe("P2P takeback transport", () => {
         const sayingCommand = commands()[0];
         if (typeof sayingCommand.command_id !== "number") throw new Error("Missing loopback command id");
 
-        // The native server settles a saying through its pendingSayingCommands
-        // lane, which records no settled revision — the guest must still hear
-        // an accepted saying_result, not the ordinary action_noop stop.
-        for (const socket of [AuditSocket.sockets[0], AuditSocket.sockets[2]]) {
-          t.stateUpdate(socket, 2, remoteState("said"));
+        const saidEvent = { type: "PhraseSaid", data: { player: 1, phrase: "Toy Boat" } } as unknown as GameEvent;
+        const saidLog = debugLogEntry("said-toy-boat");
+
+        if (mode === "overtaken") {
+          // A newer board arrives on every seat before the saying's stale
+          // correlated reply lands on seat 1.
+          for (const socket of AuditSocket.sockets) {
+            t.stateUpdate(socket, 3, remoteState("newer-board"));
+          }
+          await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+            type: "state_update", revision: 3,
+          })));
+          for (const frame of await t.p1.getSentMessages()) await conn.simulateData(frame);
+          t.p1.sent.length = 0;
+          guestEvents.length = 0;
+          submitting.frame("StateUpdate", {
+            state_revision: 2,
+            state: remoteState("stale-said"),
+            events: [saidEvent],
+            log_entries: [saidLog],
+            full_key: t.fullKey,
+          }, sayingCommand.command_id);
+        } else {
+          for (const socket of [AuditSocket.sockets[0], AuditSocket.sockets[2]]) {
+            t.stateUpdate(socket, 2, remoteState("said"));
+          }
+          submitting.frame(mode === "delivered" ? "StateUpdate" : "StateWithheld", mode === "delivered"
+            ? {
+              state_revision: 2,
+              state: remoteState("said"),
+              events: [saidEvent],
+              log_entries: [saidLog],
+              full_key: t.fullKey,
+            }
+            : { state_revision: 2, withheld: { type: "StateUpdate" }, reason: "too large", full_key: t.fullKey },
+          sayingCommand.command_id);
         }
-        submitting.frame(completion, completion === "StateUpdate"
-          ? { state_revision: 2, state: remoteState("said"), events: [], full_key: t.fullKey }
-          : { state_revision: 2, withheld: { type: "StateUpdate" }, reason: "too large", full_key: t.fullKey },
-        sayingCommand.command_id);
+
         await sendingSaying;
+        const expectedDelivery = mode === "delivered"
+          ? undefined
+          : mode === "withheld"
+            ? "withheld"
+            : "advanced";
         await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
-          type: "saying_result", payment: 7, seq: 1, accepted: true,
+          type: "saying_result",
+          payment: 7,
+          seq: 1,
+          accepted: true,
+          ...(expectedDelivery !== undefined ? { delivery: expectedDelivery } : {}),
         })));
+        if (mode === "delivered") {
+          const sayingResultFrame = ((await t.p1.getSentMessages()) as P2PMessage[]).find(
+            (frame): frame is Extract<P2PMessage, { type: "saying_result" }> => frame.type === "saying_result",
+          );
+          expect(sayingResultFrame?.delivery).toBeUndefined();
+        }
         expect(await t.p1.getSentMessages()).not.toContainEqual(expect.objectContaining({ type: "action_noop" }));
         expect(await t.p1.getSentMessages()).not.toContainEqual(expect.objectContaining({ requestId }));
         for (const frame of await t.p1.getSentMessages()) await conn.simulateData(frame);
         t.p1.sent.length = 0;
-        await vi.waitFor(() => expect(sayingResolved).toHaveBeenCalledExactlyOnceWith({ events: [], log_entries: [] }));
+
+        await vi.waitFor(() => expect(sayingResolved).toHaveBeenCalledExactlyOnceWith({
+          events: [],
+          log_entries: [],
+          ...(expectedDelivery !== undefined ? { delivery: expectedDelivery } : {}),
+        }));
         expect(sayingRejected).not.toHaveBeenCalled();
+
+        // Events travel exclusively on the revision publication path, presented once:
+        const stateChanges = guestEvents.filter((event) => event.type === "stateChanged");
+        if (mode === "delivered") {
+          expect(stateChanges).toEqual([expect.objectContaining({
+            type: "stateChanged",
+            events: [saidEvent],
+            logEntries: [saidLog],
+          })]);
+        } else if (mode === "withheld") {
+          expect(stateChanges).toEqual([]);
+          expect(guestEvents).toContainEqual(expect.objectContaining({
+            type: "stateDelivery",
+            withheld: expect.objectContaining({ revision: 2 }),
+          }));
+        } else {
+          expect(stateChanges).toEqual([]);
+          expect(await guest.getState()).toEqual(remoteState("newer-board"));
+        }
+
         // The saying's reply and its revision's fan-out left the ordinary
         // command waiting for its own reply.
         await flushPromises(20);
@@ -13596,19 +13667,20 @@ describe("P2P takeback transport", () => {
         expect(ordinaryRejected).not.toHaveBeenCalled();
 
         // The host now forwards the ordinary command; its own reply settles it.
+        const ordinaryRev = mode === "overtaken" ? 4 : 3;
         await vi.waitFor(() => expect(commands()).toHaveLength(2));
         const ordinaryCommand = commands()[1];
         if (typeof ordinaryCommand.command_id !== "number") throw new Error("Missing loopback command id");
         for (const socket of [AuditSocket.sockets[0], AuditSocket.sockets[2]]) {
-          t.stateUpdate(socket, 3, remoteState("passed"));
+          t.stateUpdate(socket, ordinaryRev, remoteState("passed"));
         }
-        submitting.frame(completion, completion === "StateUpdate"
-          ? { state_revision: 3, state: remoteState("passed"), events: [], full_key: t.fullKey }
-          : { state_revision: 3, withheld: { type: "StateUpdate" }, reason: "too large", full_key: t.fullKey },
+        submitting.frame(mode === "withheld" ? "StateWithheld" : "StateUpdate", mode === "withheld"
+          ? { state_revision: ordinaryRev, withheld: { type: "StateUpdate" }, reason: "too large", full_key: t.fullKey }
+          : { state_revision: ordinaryRev, state: remoteState("passed"), events: [], full_key: t.fullKey },
         ordinaryCommand.command_id);
         await sendingOrdinary;
         await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
-          revision: 3, requestId,
+          revision: ordinaryRev, requestId,
         })));
         for (const frame of await t.p1.getSentMessages()) await conn.simulateData(frame);
         await vi.waitFor(() => expect(ordinaryResolved).toHaveBeenCalledOnce());
@@ -13616,6 +13688,93 @@ describe("P2P takeback transport", () => {
         expect(sayingResolved).toHaveBeenCalledOnce();
       } finally {
         guest.dispose();
+        t.adapter.dispose();
+      }
+    },
+  );
+
+  it.each(["delivered", "withheld", "overtaken"] as const)(
+    "preserves the sidecar's delivery disposition on a native host's direct saying with events presented once (%s)",
+    async (mode) => {
+      const t = await nativeTable(true);
+      try {
+        const hostEvents: P2PAdapterEvent[] = [];
+        t.adapter.onEvent((event) => hostEvents.push(event));
+
+        const saying: GameAction = {
+          type: "SayPhrase",
+          data: { payment: 9, seq: 1, at_ms: 250, report: "Saying" },
+        };
+        const hostSocket = AuditSocket.sockets[0];
+        const submitPromise = t.adapter.submitAction(saying, 0);
+        await vi.waitFor(() => expect(hostSocket.sent.some((frame) => frame.type === "Action")).toBe(true));
+        const sayingCommand = hostSocket.sent.find((frame) => frame.type === "Action");
+        if (typeof sayingCommand?.command_id !== "number") throw new Error("Missing host loopback command id");
+
+        const saidEvent = { type: "PhraseSaid", data: { player: 0, phrase: "Toy Boat" } } as unknown as GameEvent;
+        const saidLog = debugLogEntry("host-said-toy-boat");
+
+        if (mode === "overtaken") {
+          for (const socket of AuditSocket.sockets) {
+            t.stateUpdate(socket, 3, remoteState("host-newer-board"));
+          }
+          await vi.waitFor(() => expect(hostEvents).toContainEqual(expect.objectContaining({
+            type: "stateChanged",
+          })));
+          hostEvents.length = 0;
+          hostSocket.frame("StateUpdate", {
+            state_revision: 2,
+            state: remoteState("host-stale-said"),
+            events: [saidEvent],
+            log_entries: [saidLog],
+            full_key: t.fullKey,
+          }, sayingCommand.command_id);
+        } else {
+          for (const socket of [AuditSocket.sockets[1], AuditSocket.sockets[2]]) {
+            t.stateUpdate(socket, 2, remoteState("host-said"));
+          }
+          hostSocket.frame(mode === "delivered" ? "StateUpdate" : "StateWithheld", mode === "delivered"
+            ? {
+              state_revision: 2,
+              state: remoteState("host-said"),
+              events: [saidEvent],
+              log_entries: [saidLog],
+              full_key: t.fullKey,
+            }
+            : { state_revision: 2, withheld: { type: "StateUpdate" }, reason: "too large", full_key: t.fullKey },
+          sayingCommand.command_id);
+        }
+
+        const expectedDelivery = mode === "delivered"
+          ? undefined
+          : mode === "withheld"
+            ? "withheld"
+            : "advanced";
+        await expect(submitPromise).resolves.toEqual({
+          events: [],
+          log_entries: [],
+          ...(expectedDelivery !== undefined ? { delivery: expectedDelivery } : {}),
+        });
+
+        await flushPromises(20);
+        const stateChanges = hostEvents.filter((event) => event.type === "stateChanged");
+        if (mode === "delivered") {
+          expect(stateChanges).toEqual([expect.objectContaining({
+            type: "stateChanged",
+            events: [saidEvent],
+            logEntries: [saidLog],
+          })]);
+        } else if (mode === "withheld") {
+          expect(stateChanges).toEqual([]);
+          expect(hostEvents).toContainEqual(expect.objectContaining({
+            type: "stateDelivery",
+            withheld: expect.objectContaining({ revision: 2 }),
+          }));
+        } else {
+          expect(stateChanges).toEqual([]);
+          expect(await t.adapter.getState()).toEqual(remoteState("host-newer-board"));
+        }
+      } finally {
         t.adapter.dispose();
       }
     },
