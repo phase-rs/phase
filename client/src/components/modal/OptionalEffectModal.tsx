@@ -34,15 +34,23 @@ export function OptionalEffectModalContent({
   }, [waitingFor]);
 
   const sourceObj = objects?.[waitingFor.data.source_id];
-  const sourceName = sourceObj?.name ?? t("optionalEffect.sourceFallback");
+  // The engine's captured trigger source (CR 603.10a) is authoritative: a copied
+  // trigger can outlive its source's copied name (a Clone in the graveyard is
+  // named Clone again), while the prompt still belongs to the card it copied.
+  const sourceName =
+    waitingFor.data.source_display_name ??
+    sourceObj?.name ??
+    t("optionalEffect.sourceFallback");
   const decisionSubjectObj =
     waitingFor.data.decision_subject_id == null
       ? undefined
       : objects?.[waitingFor.data.decision_subject_id];
   const previewObj = decisionSubjectObj ?? sourceObj;
   const rawDescription = waitingFor.data.description;
+  const descriptionSourceName =
+    waitingFor.data.source_display_name ?? sourceObj?.name ?? "this";
   const description = rawDescription
-    ? renderDescription(rawDescription, sourceObj?.name ?? "this")
+    ? renderDescription(rawDescription, descriptionSourceName)
     : undefined;
   const canRemember =
     waitingFor.type === "OptionalEffectChoice" && waitingFor.data.may_trigger_key != null;

@@ -20252,10 +20252,17 @@ pub(super) fn begin_pending_trigger_target_selection(
                         }
                     }
                 }
+                let source_display_name = Some(super::triggers::trigger_source_display_name(
+                    state,
+                    source_id,
+                    &trigger.ability,
+                    trigger_description.as_deref(),
+                ));
                 return Ok(Some(WaitingFor::OptionalEffectChoice {
                     player,
                     decision_subject_id: None,
                     source_id,
+                    source_display_name,
                     description: trigger_description,
                     may_trigger_key,
                     same_card_may_trigger_choice_available,
@@ -26255,10 +26262,10 @@ mod stage2_injector_tests {
         assert_eq!(
             producers,
             vec![
-                "game/effects/mod.rs::offer_repeated_payment {player,decision_subject_id:None,source_id:payment_unit.source_id,description:payment_unit.description.clone(),may_trigger_key:None,same_card_may_trigger_choice_available:false}".to_string(),
-                "game/effects/mod.rs::resolve_chain_body {player:prompt_player,decision_subject_id,source_id:ability.source_id,description,may_trigger_key,same_card_may_trigger_choice_available}".to_string(),
-                "game/effects/scoped_library_search.rs::advance_acceptance {player,decision_subject_id:None,source_id,description,may_trigger_key:None,same_card_may_trigger_choice_available:false}".to_string(),
-                "game/engine.rs::begin_pending_trigger_target_selection {player,decision_subject_id:None,source_id,description:trigger_description,may_trigger_key,same_card_may_trigger_choice_available}".to_string(),
+                "game/effects/mod.rs::offer_repeated_payment {player,decision_subject_id:None,source_id:payment_unit.source_id,source_display_name:Some(crate::game::triggers::trigger_source_display_name(state,payment_unit.source_id,payment_unit,payment_unit.description.as_deref(),)),description:payment_unit.description.clone(),may_trigger_key:None,same_card_may_trigger_choice_available:false}".to_string(),
+                "game/effects/mod.rs::resolve_chain_body {player:prompt_player,decision_subject_id,source_id:ability.source_id,source_display_name,description,may_trigger_key,same_card_may_trigger_choice_available}".to_string(),
+                "game/effects/scoped_library_search.rs::advance_acceptance {player,decision_subject_id:None,source_id,source_display_name,description,may_trigger_key:None,same_card_may_trigger_choice_available:false}".to_string(),
+                "game/engine.rs::begin_pending_trigger_target_selection {player,decision_subject_id:None,source_id,source_display_name,description:trigger_description,may_trigger_key,same_card_may_trigger_choice_available}".to_string(),
             ],
             "the four production producers, each keyed by its ENCLOSING FUNCTION and the \
              CONSTRUCTION it mints, compared as a sorted MULTISET, so a fifth mint inside one \
@@ -26737,6 +26744,7 @@ mod stage2_injector_tests {
             player: asked,
             decision_subject_id: None,
             source_id: src,
+            source_display_name: None,
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,

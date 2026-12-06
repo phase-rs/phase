@@ -465,6 +465,7 @@ fn handle_opponent_may_choice_inner(
         remaining,
         decision_subject_id,
         source_id,
+        source_display_name,
         description,
     } = waiting_for
     else {
@@ -635,6 +636,7 @@ fn handle_opponent_may_choice_inner(
                                     player: next,
                                     decision_subject_id,
                                     source_id,
+                                    source_display_name,
                                     description,
                                     remaining: rest,
                                 },
@@ -654,6 +656,7 @@ fn handle_opponent_may_choice_inner(
                         remaining: rest.to_vec(),
                         decision_subject_id,
                         source_id,
+                        source_display_name,
                         description,
                     }));
                     state
@@ -693,6 +696,25 @@ fn advance_opponent_may_offer(
     events: &mut Vec<GameEvent>,
     events_before: usize,
 ) -> Result<WaitingFor, EngineError> {
+    // Re-derive from the parked frame, the same authority the first offer used.
+    // A missing frame falls back to the live object, as the prompt did before
+    // the captured name was carried.
+    let source_display_name = state
+        .active_optional_effect_frame()
+        .map(|frame| {
+            super::triggers::trigger_source_display_name(
+                state,
+                source_id,
+                &frame.ability,
+                description.as_deref(),
+            )
+        })
+        .or_else(|| {
+            state
+                .objects
+                .get(&source_id)
+                .map(|object| object.name.clone())
+        });
     let next = match state.active_optional_effect_frame() {
         Some(frame) => effects::next_offerable_seat(state, &frame.ability, remaining),
         // No producer leaves an `OpponentMayChoice` without its frame; with no
@@ -706,6 +728,7 @@ fn advance_opponent_may_offer(
             player: next,
             decision_subject_id,
             source_id,
+            source_display_name,
             description,
             remaining: rest,
         };
@@ -808,6 +831,7 @@ pub(crate) fn arm_parked_opponent_may_poll(
         player: next,
         decision_subject_id: poll.decision_subject_id,
         source_id: poll.source_id,
+        source_display_name: poll.source_display_name,
         description: poll.description,
         remaining: rest,
     };
@@ -3381,6 +3405,7 @@ fn optional_effect_payment_resume(
         player,
         decision_subject_id,
         source_id,
+        source_display_name,
         description,
         may_trigger_key,
         same_card_may_trigger_choice_available,
@@ -3396,6 +3421,7 @@ fn optional_effect_payment_resume(
             player,
             decision_subject_id,
             source_id,
+            source_display_name,
             description,
             may_trigger_key,
             same_card_may_trigger_choice_available,
@@ -7359,6 +7385,7 @@ mod tests {
             player: PlayerId(0),
             decision_subject_id: Some(ObjectId(44)),
             source_id: ObjectId(100),
+            source_display_name: None,
             description: Some("optional test effect".to_string()),
             remaining,
         };
@@ -7768,6 +7795,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(100),
+            source_display_name: None,
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -7806,6 +7834,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(100),
+            source_display_name: None,
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -7850,6 +7879,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(100),
+            source_display_name: None,
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -7891,6 +7921,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(100),
+            source_display_name: None,
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -7930,6 +7961,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(100),
+            source_display_name: None,
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -7968,6 +8000,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(100),
+            source_display_name: None,
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -8006,6 +8039,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id,
+            source_display_name: None,
             decision_subject_id: None,
             description: None,
             may_trigger_key: Some(key.clone()),
@@ -8018,6 +8052,7 @@ mod tests {
             WaitingFor::OptionalEffectChoice {
                 player: PlayerId(0),
                 source_id,
+                source_display_name: None,
                 decision_subject_id: None,
                 description: None,
                 may_trigger_key: Some(key.clone()),
@@ -8044,6 +8079,7 @@ mod tests {
             WaitingFor::OptionalEffectChoice {
                 player: PlayerId(0),
                 source_id: ObjectId(100),
+                source_display_name: None,
                 decision_subject_id: None,
                 description: None,
                 may_trigger_key: None,

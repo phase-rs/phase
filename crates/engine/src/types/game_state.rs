@@ -15890,6 +15890,8 @@ pub enum ManaAbilityResume {
         decision_subject_id: Option<ObjectId>,
         source_id: ObjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_display_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         may_trigger_key: Option<MayTriggerAutoChoiceKey>,
@@ -27558,6 +27560,12 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision_subject_id: Option<ObjectId>,
         source_id: ObjectId,
+        /// Engine-provided display name of the ability's captured source
+        /// (CR 603.10a). A live object can have reverted to its printed name
+        /// (a Clone in the graveyard), so the display layer must format this
+        /// prompt with the captured name rather than re-deriving one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_display_name: Option<String>,
         /// Human-readable description of the effect (e.g. "draw a card").
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
@@ -27616,6 +27624,10 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision_subject_id: Option<ObjectId>,
         source_id: ObjectId,
+        /// Engine-provided display name of the ability's captured source
+        /// (CR 603.10a), as `OptionalEffectChoice` carries it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_display_name: Option<String>,
         /// Human-readable description of the effect.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
@@ -79798,6 +79810,7 @@ mod restored_exact_attack_authority_tests {
                     state.waiting_for = WaitingFor::OptionalEffectChoice {
                         player: P0,
                         source_id: entry.source_id,
+                        source_display_name: None,
                         decision_subject_id: None,
                         description: None,
                         may_trigger_key: None,
@@ -80069,6 +80082,7 @@ mod restored_exact_attack_authority_tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: P0,
             source_id,
+            source_display_name: None,
             decision_subject_id: None,
             description: Some("test".to_string()),
             may_trigger_key: None,
@@ -80150,6 +80164,7 @@ mod restored_exact_attack_authority_tests {
             state.waiting_for = WaitingFor::OptionalEffectChoice {
                 player: P0,
                 source_id: attacker,
+                source_display_name: None,
                 decision_subject_id: None,
                 description: None,
                 may_trigger_key: None,
@@ -82108,6 +82123,7 @@ mod announcement_in_flight_recipient_tests {
                 player: P1,
                 decision_subject_id: None,
                 source_id: ObjectId(1),
+                source_display_name: None,
                 description: None,
                 may_trigger_key: None,
                 same_card_may_trigger_choice_available: false,
@@ -82116,6 +82132,7 @@ mod announcement_in_flight_recipient_tests {
                 player: P1,
                 decision_subject_id: None,
                 source_id: ObjectId(1),
+                source_display_name: None,
                 description: None,
                 remaining: Vec::new(),
             },
@@ -82152,6 +82169,7 @@ mod announcement_in_flight_recipient_tests {
             player: P1,
             decision_subject_id: None,
             source_id: ObjectId(1),
+            source_display_name: None,
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,
@@ -82196,6 +82214,7 @@ mod announcement_in_flight_recipient_tests {
             player: P1,
             decision_subject_id: None,
             source_id: ObjectId(1),
+            source_display_name: None,
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,

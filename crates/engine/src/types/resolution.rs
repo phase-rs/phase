@@ -116,6 +116,10 @@ pub struct ParkedOpponentMayPoll {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_subject_id: Option<ObjectId>,
     pub source_id: ObjectId,
+    /// Captured source display name, preserved so the re-offer names the same
+    /// source the first offer did (CR 603.10a).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
@@ -10982,6 +10986,7 @@ mod tests {
             player: PlayerId(0),
             decision_subject_id: None,
             source_id: ObjectId(7),
+            source_display_name: None,
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,
@@ -11053,6 +11058,7 @@ mod tests {
         let waiting = WaitingFor::OpponentMayChoice {
             player: PlayerId(1),
             source_id: ObjectId(6),
+            source_display_name: None,
             decision_subject_id: None,
             description: None,
             remaining: Vec::new(),
@@ -11909,6 +11915,7 @@ mod tests {
             .validate(&WaitingFor::OpponentMayChoice {
                 player: PlayerId(1),
                 source_id: ObjectId(6),
+                source_display_name: None,
                 decision_subject_id: None,
                 description: None,
                 remaining: Vec::new(),
@@ -11919,6 +11926,7 @@ mod tests {
             optional_effect.validate(&WaitingFor::OpponentMayChoice {
                 player: PlayerId(1),
                 source_id: ObjectId(6),
+                source_display_name: None,
                 decision_subject_id: None,
                 description: None,
                 remaining: Vec::new(),
@@ -12094,6 +12102,7 @@ mod tests {
         WaitingFor::OpponentMayChoice {
             player: PlayerId(1),
             source_id: ObjectId(7),
+            source_display_name: None,
             decision_subject_id: None,
             description: None,
             remaining: Vec::new(),
@@ -12665,6 +12674,7 @@ mod tests {
         let opponent_may = WaitingFor::OpponentMayChoice {
             player: PlayerId(1),
             source_id: ObjectId(81),
+            source_display_name: None,
             decision_subject_id: None,
             description: None,
             remaining: Vec::new(),
@@ -12750,6 +12760,7 @@ mod tests {
         repeated.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(100),
+            source_display_name: None,
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -12778,6 +12789,7 @@ mod tests {
         optional.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(102),
+            source_display_name: None,
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -14225,6 +14237,7 @@ mod tests {
         buried_optional.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(151),
+            source_display_name: None,
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,

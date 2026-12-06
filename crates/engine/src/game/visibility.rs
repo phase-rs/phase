@@ -15167,6 +15167,7 @@ mod tests {
                         player: PlayerId(0),
                         decision_subject_id: Some(subject),
                         source_id: source,
+                        source_display_name: None,
                         description: None,
                         remaining: vec![PlayerId(1)],
                     }
@@ -15175,6 +15176,7 @@ mod tests {
                         player: PlayerId(0),
                         decision_subject_id: Some(subject),
                         source_id: source,
+                        source_display_name: None,
                         description: None,
                         may_trigger_key: None,
                         same_card_may_trigger_choice_available: false,
@@ -15280,6 +15282,7 @@ mod tests {
             player: PlayerId(0),
             decision_subject_id: None,
             source_id: hidden,
+            source_display_name: None,
             description: Some("Accepted triggered mana may".to_string()),
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,
