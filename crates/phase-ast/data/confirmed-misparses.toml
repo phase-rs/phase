@@ -643,7 +643,6 @@ face = [
   { key = "errant, street artist", class = "dropped_qualifier", clauses = ["{1}{U}, {T}: Copy target spell you control that wasn't cast."] },
   { key = "errantry", class = "missing_effect", clauses = ["and can only attack alone."] },
   { key = "eruth, tormented prophet", class = "dropped_qualifier", clauses = ["If you would draw a card, exile the top two cards of your library instead."] },
-  { key = "esper origins", class = "wrong_player", clauses = ["If this spell was cast from a graveyard, exile it, then put it onto the battlefield transformed under its owner's control with a finality counter on it."] },
   { key = "essence filter", class = "missing_effect", clauses = ["Destroy all enchantments or all nonwhite enchantments."] },
   { key = "establishing shot", class = "condition_wrong", clauses = ["If this is the first spell you've cast this game, it deals 3 damage instead."] },
   { key = "estrid's invocation", class = "missing_effect", clauses = ["You may have this enchantment enter as a copy of an enchantment you control"] },

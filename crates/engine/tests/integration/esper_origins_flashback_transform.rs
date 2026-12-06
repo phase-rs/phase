@@ -13,10 +13,11 @@
 //! pipeline (`runner.cast(..).casting_variant(CastingVariant::Flashback)`.
 
 use engine::game::game_object::BackFaceData;
-use engine::game::scenario::{GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
-use engine::types::game_state::CastingVariant;
+use engine::types::game_state::{CastingVariant, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -33,8 +34,7 @@ Then exile it.)";
 /// Flashback from the Oracle text), its back face (Summon: Esper Maduin, a
 /// 4/4 Enchantment Creature — Saga Elemental), and a pool able to pay the
 /// Flashback cost {3}{G}.
-fn stage_esper_origins_in_graveyard() -> (engine::game::scenario::GameRunner, ObjectId) {
-    let mut scenario = GameScenario::new();
+fn stage_esper_origins_in_graveyard(mut scenario: GameScenario) -> (GameRunner, ObjectId) {
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario
         .add_spell_to_graveyard(P0, "Esper Origins", false)
@@ -98,7 +98,7 @@ fn stage_esper_origins_in_graveyard() -> (engine::game::scenario::GameRunner, Ob
 /// finality counter.
 #[test]
 fn esper_origins_flashback_cast_enters_transformed_with_finality_counter() {
-    let (mut runner, spell) = stage_esper_origins_in_graveyard();
+    let (mut runner, spell) = stage_esper_origins_in_graveyard(GameScenario::new());
 
     let outcome = runner
         .cast(spell)
@@ -131,6 +131,79 @@ fn esper_origins_flashback_cast_enters_transformed_with_finality_counter() {
         ),
         "resolution must complete back to a priority window"
     );
+}
+
+/// CR 608.2c and CR 110.2a: the spell's new controller follows its
+/// instructions, including the return under its owner's control.
+#[test]
+fn stolen_esper_origins_returns_under_its_owners_control() {
+    const SUDDEN_SUBSTITUTION: &str = "Split second (As long as this spell is on the stack, \
+        players can't cast spells or activate abilities that aren't mana abilities.)\nExchange \
+        control of target noncreature spell and target creature. Then the spell's controller may \
+        choose new targets for it.";
+
+    let mut scenario = GameScenario::new();
+    let exchange = scenario
+        .add_spell_to_hand(P0, "Sudden Substitution", true)
+        .from_oracle_text_with_keywords(&["Split second"], SUDDEN_SUBSTITUTION)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue; 2],
+            generic: 2,
+        })
+        .id();
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let second = scenario.add_land_to_library_top(P1, "Island").id();
+    let first = scenario.add_land_to_library_top(P1, "Forest").id();
+    let (mut runner, origins) = stage_esper_origins_in_graveyard(scenario);
+    for _ in 0..4 {
+        runner.state_mut().add_mana_to_pool(
+            P0,
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+        );
+    }
+
+    runner
+        .cast(origins)
+        .casting_variant(CastingVariant::Flashback)
+        .commit();
+    let spell = runner
+        .state()
+        .stack
+        .back()
+        .expect("Esper Origins on stack")
+        .id;
+    runner
+        .cast(exchange)
+        .target_objects(&[spell, bears])
+        .commit();
+    runner.resolve_top();
+
+    assert_eq!(runner.state().objects[&exchange].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bears].controller, P0);
+    assert_eq!(runner.state().objects[&origins].zone, Zone::Stack);
+    assert_eq!(runner.state().objects[&origins].controller, P1);
+
+    runner.resolve_top();
+    let WaitingFor::SurveilChoice { player, cards } = &runner.state().waiting_for else {
+        panic!("expected Surveil 2, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(cards.as_slice(), [first, second]);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![first, second],
+        })
+        .expect("P1 keeps both cards on top");
+
+    let maduin = &runner.state().objects[&origins];
+    assert_eq!(maduin.zone, Zone::Battlefield);
+    assert_eq!(maduin.name, "Summon: Esper Maduin");
+    assert!(maduin.transformed);
+    assert_eq!(maduin.owner, P0);
+    assert_eq!(maduin.controller, P0);
+    assert_eq!(maduin.counters.get(&CounterType::Finality), Some(&1));
+    assert_eq!(runner.life(P0), 20);
+    assert_eq!(runner.life(P1), 22);
 }
 
 /// Positive control for the same staged board: a spell with NO cast-from-zone
