@@ -48,6 +48,11 @@ interface PopoverMenuProps {
   /** Notified when the menu opens/closes — e.g. to dismiss a hover preview
    *  that would otherwise sit behind the portaled menu. */
   onOpenChange?: (open: boolean) => void;
+  /** While true the menu closes and stays closed — e.g. its host is leaving and has gone inert. */
+  dismissed?: boolean;
+  /** Where focus goes from the menu when the trigger cannot take it back (disconnected, inert,
+   *  or the whole menu unmounting with focus inside). Without it focus falls to the page. */
+  returnFocus?: () => void;
   /** Render the menu items; call `close` after an action runs. `focusTrigger`
    *  provides a stable return target before an action opens another surface. */
   children: (close: () => void, focusTrigger: () => void) => ReactNode;
@@ -68,6 +73,8 @@ export function PopoverMenu({
   triggerClassName,
   renderTrigger,
   onOpenChange,
+  dismissed = false,
+  returnFocus,
   children,
 }: PopoverMenuProps) {
   const [open, setOpen] = useState(false);
@@ -95,17 +102,47 @@ export function PopoverMenu({
     if (variant === "dialog") restoreFocusAfterCloseRef.current = true;
     changeOpen(false);
   }, [changeOpen, variant]);
+  // The latest fallback, read by the effects below and by the unmount cleanup.
+  const returnFocusRef = useRef(returnFocus);
+  useLayoutEffect(() => {
+    returnFocusRef.current = returnFocus;
+  });
   const focusTrigger = useCallback(() => {
-    if (triggerRef.current?.isConnected) triggerRef.current.focus();
+    const trigger = triggerRef.current;
+    if (trigger?.isConnected && !trigger.closest("[inert]")) {
+      trigger.focus();
+      if (document.activeElement === trigger) return;
+    }
+    returnFocusRef.current?.();
   }, []);
   const toggle = useCallback(
     (event: MouseEvent) => {
       event.stopPropagation();
       if (open) close();
-      else changeOpen(true);
+      else if (!dismissed) changeOpen(true);
     },
-    [changeOpen, close, open],
+    [changeOpen, close, dismissed, open],
   );
+
+  // Dismissed while open: close, and if focus was in the menu, hand it back (to the trigger
+  // when it can take it, else to the fallback) rather than letting it fall to the page.
+  useLayoutEffect(() => {
+    if (!dismissed || !open) return;
+    const hadFocus = menuRef.current?.contains(document.activeElement) ?? false;
+    restoreFocusAfterCloseRef.current = false;
+    changeOpen(false);
+    if (hadFocus) focusTrigger();
+  }, [changeOpen, dismissed, focusTrigger, open]);
+
+  // Unmounting with focus inside the open menu (its host went away with it): straight to the
+  // fallback, since the trigger leaves too. Layout cleanups run before the portal leaves the
+  // DOM, so focus is still inside it here.
+  useLayoutEffect(() => {
+    const menu = menuRef;
+    return () => {
+      if (menu.current?.contains(document.activeElement)) returnFocusRef.current?.();
+    };
+  }, []);
 
   const position = useCallback(() => {
     const trigger = triggerRef.current;

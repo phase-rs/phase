@@ -183,9 +183,33 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     inspectObject(null);
     return true;
   }, [inspectObject]);
+  // The panel this card sits in, kept for the moment the card is already gone (a menu of its
+  // bubble unmounting with focus inside it).
+  const stackPanelRef = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const panel = cardRef.current?.closest<HTMLElement>('[data-testid="stack-panel"]');
+    if (panel) stackPanelRef.current = panel;
+  });
+  // The one place focus goes from this entry when it, or the trigger of one of its menus, can no
+  // longer hold it: the stack panel while it stays, else nowhere (focus just leaves).
+  const moveFocusToPanel = useCallback(() => {
+    const panel = cardRef.current?.closest<HTMLElement>('[data-testid="stack-panel"]') ?? stackPanelRef.current;
+    if (panel?.isConnected && !panel.closest("[inert]") && !panelLeaving) {
+      panel.focus({ preventScroll: true });
+      return;
+    }
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+  }, [panelLeaving]);
+  // This entry left a stack that stays. Its portaled menus and dialogs (targets, ability text,
+  // auto-pass) close with it and hand focus to the panel, so nothing stale stays open to act on
+  // a departed entry. When the whole stack empties they stay readable and closable through the
+  // panel's exit (#11537), and closing one then lets focus leave.
+  const entryDeparted = !isPresent;
   // Ceasing to be live: close the preview it opened, and move focus off it (to its panel, which
   // takes focus without opening any card's preview or bubble), before inertness drops focus to
-  // the page. With the panel leaving too, focus just leaves.
+  // the page. With the panel leaving too, focus just leaves. Focus in one of its menus was
+  // already handed back by the menu, whose layout effects run before this one.
   useLayoutEffect(() => {
     if (isLive) return;
     releaseStackPreview(previewOwner.current);
@@ -193,10 +217,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     const active = document.activeElement;
     if (!card || !(active instanceof HTMLElement)) return;
     if (!card.contains(active) && !calloutRef.current?.contains(active)) return;
-    const panel = card.closest<HTMLElement>('[data-testid="stack-panel"]');
-    if (panel && !panel.closest("[inert]") && !panelLeaving) panel.focus({ preventScroll: true });
-    else active.blur();
-  }, [isLive, panelLeaving]);
+    moveFocusToPanel();
+  }, [isLive, moveFocusToPanel]);
   useEffect(() => {
     const owner = previewOwner.current;
     return () => releaseStackPreview(owner);
@@ -454,6 +476,19 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // than only fading. Any later opening clears it.
   const [shrinkExit, setShrinkExit] = useState(false);
   if (showCallout && shrinkExit) setShrinkExit(false);
+  // The bubble's presence is mounted only while a bubble shows or still plays its exit. A
+  // `propagate` presence holds its card's exit until its own children have left, and one with no
+  // child never reports that, so mounted empty (a spell, a shut bubble) it kept every departed
+  // card in the page, invisible, for good.
+  const [calloutPresenceMounted, setCalloutPresenceMounted] = useState(showCallout);
+  if (showCallout && !calloutPresenceMounted) setCalloutPresenceMounted(true);
+  const showCalloutRef = useRef(showCallout);
+  useLayoutEffect(() => {
+    showCalloutRef.current = showCallout;
+  });
+  const handleCalloutExitComplete = useCallback(() => {
+    if (!showCalloutRef.current) setCalloutPresenceMounted(false);
+  }, []);
   // The callout's circles: visible at the chip text's size plus room, inside 44px buttons.
   const calloutIconPx = Math.min(34, stackCalloutFontPx(cardSize.height) + 15);
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -558,6 +593,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         variant="dialog"
         menuWidthPx={240}
         onOpenChange={isSpell ? undefined : handleCalloutMenuChange}
+        dismissed={entryDeparted}
+        returnFocus={moveFocusToPanel}
         renderTrigger={({ ref, open, toggle }) => (
           <button
             ref={ref}
@@ -973,7 +1010,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           It shows for the entry that resolves next, or the one hovered, focused or tapped,
           and fades in and out (StackCallout's own enter and exit), also when its entry leaves
           the stack (propagate: the card's exit plays the bubble's). */}
-      <AnimatePresence propagate custom={shrinkExit}>
+      {calloutPresenceMounted && (
+      <AnimatePresence propagate custom={shrinkExit} onExitComplete={handleCalloutExitComplete}>
       {showCallout && (
         <StackCallout
           key="callout"
@@ -1008,6 +1046,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
                 variant="dialog"
                 menuWidthPx={360}
                 onOpenChange={handleCalloutMenuChange}
+                dismissed={entryDeparted}
+                returnFocus={moveFocusToPanel}
                 renderTrigger={({ ref, open, toggle }) => (
                   // A small circle inside a transparent 44px button.
                   <button
@@ -1066,6 +1106,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
                 menuWidthPx={248}
                 // Drops any hover or sticky card preview while the player reads the options.
                 onOpenChange={handleCalloutMenuChange}
+                dismissed={entryDeparted}
+                returnFocus={moveFocusToPanel}
                 renderTrigger={({ ref, open, toggle }) => {
                   // A standing yield turns the circle amber.
                   const active = matchingYield != null;
@@ -1175,6 +1217,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         </StackCallout>
       )}
       </AnimatePresence>
+      )}
       {showControllerName && (
         <span role="tooltip" className="pointer-events-none absolute bottom-2 left-2 z-40 max-w-[calc(100%-8px)] break-words rounded-md bg-slate-950/95 px-2 py-1 text-[10px] font-semibold text-white shadow-lg ring-1 ring-white/20">
           {controllerName}

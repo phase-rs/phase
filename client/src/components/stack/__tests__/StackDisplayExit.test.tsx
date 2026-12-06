@@ -203,6 +203,111 @@ it.each(["click", "Enter", "Space"] as const)("keeps the portaled targets dialog
   }
 });
 
+// Found under Sol's sixth round: a card leaving a stack that stays never left the page when it
+// had no bubble showing (a spell, or an ability whose bubble was shut). Its bubble's presence,
+// mounted empty, held the card's exit open, so it stayed there, invisible, for good.
+it.each([
+  ["a spell", "spell", false],
+  ["an ability with its bubble shut", "ability", false],
+  ["an ability with its bubble open", "ability", true],
+] as const)("removes %s from the page once it leaves a stack that stays", async (_name, kind, bubbleOpen) => {
+  const preferences = usePreferencesStore.getState();
+  browser.preference.matches = false;
+  act(() => { for (const listener of browser.listeners) listener(); });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  try {
+    const build = (id: number) => buildStackEntry({ id, source_id: id, controller: 0,
+      kind: kind === "spell"
+        ? { type: "Spell", data: { card_id: id, actual_mana_spent: 0 } }
+        : { type: "TriggeredAbility", data: { source_id: id, ability: { targets: [] }, source_name: `Source ${id}` } } });
+    const leaving = build(10);
+    const staying = build(11);
+    // The last entry resolves next and shows its bubble.
+    const before = bubbleOpen ? [staying, leaving] : [leaving, staying];
+    setGameStoreForTest({ gameState: gameStateFactory.withStack(...before).build() });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    // Reach guard: the leaving card's bubble is open or shut as named.
+    const leavingCallout = () => document.querySelector('[data-stack-entry="10"]')
+      ?.getAttribute("aria-describedby");
+    expect(screen.queryAllByTestId("stack-callout").length).toBe(kind === "ability" ? 1 : 0);
+    if (kind === "ability") expect(Boolean(leavingCallout())).toBe(bubbleOpen);
+    setGameStoreForTest({ gameState: gameStateFactory.withStack(staying).build() });
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    // Reach guard: it is leaving, not gone at once.
+    expect(document.querySelector('[data-stack-entry="10"]')).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(document.querySelector('[data-stack-entry="10"]')).toBeNull();
+    expect(document.querySelector('[data-stack-entry="11"]')).not.toBeNull();
+  } finally {
+    usePreferencesStore.setState(preferences);
+  }
+});
+
+// Sol, 2026-12-06 (sixth round): an entry that resolves while another stays takes its open
+// targets dialog with it, and focus in that dialog goes to the stack panel, not the page. Tab
+// then reaches a surviving control without reopening the departed card's preview.
+it("closes a departing entry's keyboard-opened targets dialog and hands focus to the panel", async () => {
+  const preferences = usePreferencesStore.getState();
+  const ui = useUiStore.getState();
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  vi.stubGlobal("jest", { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) });
+  browser.preference.matches = false;
+  act(() => { for (const listener of browser.listeners) listener(); });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  try {
+    useUiStore.getState().dismissPreview();
+    const leaving = buildStackEntry({ id: 10, source_id: 10, controller: 0,
+      kind: { type: "Spell", data: { card_id: 1, actual_mana_spent: 0 } } });
+    const staying = buildStackEntry({ id: 11, source_id: 11, controller: 0,
+      kind: { type: "Spell", data: { card_id: 2, actual_mana_spent: 0 } } });
+    const details = {
+      "10": {
+        source_name: "Leaving spell", kind_label: "Spell", controller: 0,
+        targets: [
+          { target: { Player: 0 }, label: "You" },
+          { target: { Player: 1 }, label: "Opponent" },
+          { target: { Object: 90 }, label: "Target creature" },
+        ],
+      },
+      "11": { source_name: "Staying spell", kind_label: "Spell", controller: 0, targets: [] },
+    };
+    setGameStoreForTest({ gameState: gameStateFactory.withStack(leaving, staying)
+      .params({ derived: { stack_entry_details: details } }).build() });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    const panel = screen.getByTestId("stack-panel");
+    const opener = screen.getByRole("button", { name: "+1 more" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    // Reach guard: the dialog is open and holds focus.
+    expect(screen.getByRole("dialog", { name: "All targets" })).toHaveFocus();
+    useUiStore.getState().dismissPreview();
+
+    setGameStoreForTest({ gameState: gameStateFactory.withStack(staying)
+      .params({ derived: { stack_entry_details: details } }).build() });
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    // During the departed entry's exit: it is still drawn, its dialog is gone, focus is on the panel.
+    expect(document.querySelector('[data-stack-entry="10"]')).not.toBeNull();
+    expect(screen.queryByRole("dialog", { name: "All targets" })).not.toBeInTheDocument();
+    expect(panel).toHaveFocus();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    // After it unmounts: still on the panel.
+    expect(document.querySelector('[data-stack-entry="10"]')).toBeNull();
+    expect(panel).toHaveFocus();
+    await user.tab();
+    const active = document.activeElement as HTMLElement;
+    expect(panel.contains(active)).toBe(true);
+    expect(active).not.toBe(panel);
+    expect(useUiStore.getState().inspectedObjectId).not.toBe(10);
+  } finally {
+    vi.unstubAllGlobals();
+    usePreferencesStore.setState(preferences);
+    useUiStore.setState(ui);
+    useUiStore.getState().dismissPreview();
+  }
+});
+
 // Howard, 2026-12-06: when the stack emptied, the open ability bubble (drawn in the board layer,
 // outside the panel) stayed whole while the panel faded, then vanished at once.
 it("fades the open ability bubble out with the panel when the stack empties", async () => {

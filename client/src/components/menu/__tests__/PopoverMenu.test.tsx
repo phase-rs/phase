@@ -225,6 +225,79 @@ describe("PopoverMenu", () => {
     expect(trigger).toHaveFocus();
   });
 
+  // Sol, 2026-12-06 (sixth round): a host that goes inert or away must not drop the menu's focus
+  // to the page. `returnFocus` takes it when the trigger cannot.
+  describe("focus handback when the trigger cannot take focus", () => {
+    function HostHarness({ inert = false, dismissed = false, mounted = true }: {
+      inert?: boolean; dismissed?: boolean; mounted?: boolean;
+    }) {
+      return (
+        <>
+          <button type="button">Fallback target</button>
+          <div inert={inert}>
+            {mounted && (
+              <PopoverMenu
+                ariaLabel="Host menu"
+                variant="dialog"
+                dismissed={dismissed}
+                returnFocus={() => screen.getByRole("button", { name: "Fallback target" }).focus()}
+              >
+                {(close) => <button type="button" onClick={close}>Done</button>}
+              </PopoverMenu>
+            )}
+          </div>
+        </>
+      );
+    }
+
+    it("hands focus to the fallback when the dialog closes behind an inert trigger", () => {
+      const { rerender } = render(<HostHarness />);
+      fireEvent.click(screen.getByRole("button", { name: "Host menu" }));
+      const done = screen.getByRole("button", { name: "Done" });
+      done.focus();
+      rerender(<HostHarness inert />);
+      fireEvent.click(done);
+      expect(screen.queryByRole("dialog", { name: "Host menu" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Fallback target" })).toHaveFocus();
+    });
+
+    it("closes when dismissed and hands its focus back", () => {
+      const { rerender } = render(<HostHarness />);
+      fireEvent.click(screen.getByRole("button", { name: "Host menu" }));
+      expect(screen.getByRole("dialog", { name: "Host menu" })).toHaveFocus();
+      rerender(<HostHarness inert dismissed />);
+      expect(screen.queryByRole("dialog", { name: "Host menu" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Fallback target" })).toHaveFocus();
+      // Dismissed, it stays closed.
+      fireEvent.click(screen.getByRole("button", { name: "Host menu", hidden: true }));
+      expect(screen.queryByRole("dialog", { name: "Host menu" })).not.toBeInTheDocument();
+    });
+
+    it("leaves focus where it is when dismissed while focus is elsewhere", () => {
+      const { rerender } = render(<HostHarness />);
+      fireEvent.click(screen.getByRole("button", { name: "Host menu" }));
+      const outside = document.createElement("button");
+      document.body.appendChild(outside);
+      try {
+        outside.focus();
+        rerender(<HostHarness inert dismissed />);
+        expect(screen.queryByRole("dialog", { name: "Host menu" })).not.toBeInTheDocument();
+        expect(outside).toHaveFocus();
+      } finally {
+        outside.remove();
+      }
+    });
+
+    it("hands focus to the fallback when it unmounts with focus inside", () => {
+      const { rerender } = render(<HostHarness />);
+      fireEvent.click(screen.getByRole("button", { name: "Host menu" }));
+      screen.getByRole("button", { name: "Done" }).focus();
+      rerender(<HostHarness mounted={false} />);
+      expect(screen.queryByRole("dialog", { name: "Host menu" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Fallback target" })).toHaveFocus();
+    });
+  });
+
   it("does not leak menu-item pointer/click events to the ancestor that rendered it", () => {
     // The menu portals to <body>, but React synthetic events bubble through the
     // *component* tree — so without sealing them, an interaction inside the menu
