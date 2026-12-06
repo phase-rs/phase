@@ -349,6 +349,7 @@ mod conditional_instead_mana;
 mod confirmed_misparse_coverage;
 mod connecting_the_dots_return_exiled_with;
 mod connive_draw_pause_tail_completion;
+mod connive_payoff_event_subject_referent;
 mod connive_trigger_msh_wave1;
 mod connive_zero_no_op_701_50e;
 mod conquest_mission_borg_tokens;
