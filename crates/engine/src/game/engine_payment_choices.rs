@@ -168,6 +168,7 @@ fn handle_optional_effect_choice_inner(
                 trigger_event: pending_event,
                 trigger_events: pending_events,
                 trigger_match_count: pending_count,
+                damage_total: pending_damage_total,
                 return_result_occurrence,
                 replacement_action,
                 // A parked poll cursor owns no prompt, so it cannot be the frame
@@ -205,6 +206,10 @@ fn handle_optional_effect_choice_inner(
             // resolution would have observed.
             let previous_trigger_match_count = state.current_trigger_match_count;
             state.current_trigger_match_count = pending_count;
+            let previous_damage_total = std::mem::replace(
+                &mut state.current_trigger_damage_total,
+                pending_damage_total,
+            );
             // CR 608.2c: this choice resumes the same resolving instruction,
             // including its named-result frame. A nested resolution may have
             // its own selector; restore that exact prior value afterwards.
@@ -225,6 +230,7 @@ fn handle_optional_effect_choice_inner(
             state.current_trigger_event = previous_trigger_event;
             state.current_trigger_events = previous_trigger_events;
             state.current_trigger_match_count = previous_trigger_match_count;
+            state.current_trigger_damage_total = previous_damage_total;
             result.map_err(|e| EngineError::InvalidAction(format!("{e:?}")))?;
         } else if state.pending_trigger.as_ref().is_some_and(|t| {
             t.ability.optional
@@ -7344,6 +7350,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
             prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
@@ -7753,6 +7760,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
             prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
@@ -7790,6 +7798,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
             prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
@@ -7833,6 +7842,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
             prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
@@ -7873,6 +7883,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
             prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
@@ -7911,6 +7922,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
             prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
@@ -7948,6 +7960,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
             prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
@@ -7985,6 +7998,7 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
             prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,

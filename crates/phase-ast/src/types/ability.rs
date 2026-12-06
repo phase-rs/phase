@@ -44829,9 +44829,14 @@ pub enum DamageReceivedGrouping {
     /// CR 603.2c: A collective recipient ("one or more opponents") fires once
     /// for the simultaneous batch.
     WholeBatch,
-    /// CR 603.2c: A singular player recipient with a quantified source fires
-    /// once for each matching damaged player.
-    PerPlayerRecipient,
+    /// CR 603.2c + CR 510.2: One occurrence per damaged recipient. A
+    /// recipient-led `DamageReceived` trigger ("<recipient> is dealt damage")
+    /// groups each player or object's damage from one combat damage step and
+    /// reads each noncombat record on its own. A source-led batched damage
+    /// trigger ("one or more creatures you control deal combat damage to a
+    /// player") fires once for each damaged player.
+    #[serde(alias = "PerPlayerRecipient")]
+    PerRecipient,
 }
 
 impl DamageReceivedGrouping {
@@ -55990,7 +55995,7 @@ mod modal_ability_tests {
     fn damage_received_grouping_migrates_legacy_batching() {
         use serde_json::json;
 
-        use DamageReceivedGrouping::{PerEvent, PerPlayerRecipient, WholeBatch};
+        use DamageReceivedGrouping::{PerEvent, PerRecipient, WholeBatch};
 
         let omitted: TriggerDefinition =
             serde_json::from_value(json!({ "mode": "DamageReceived" })).unwrap();
@@ -56002,7 +56007,7 @@ mod modal_ability_tests {
             (None, None, PerEvent),
             (None, Some(PerEvent), PerEvent),
             (Some(true), Some(PerEvent), PerEvent),
-            (Some(true), Some(PerPlayerRecipient), PerPlayerRecipient),
+            (Some(true), Some(PerRecipient), PerRecipient),
         ] {
             let mut input = json!({ "mode": "DamageReceived" });
             if let Some(batched) = legacy_batched {
@@ -56029,6 +56034,17 @@ mod modal_ability_tests {
                 definition
             );
         }
+
+        let alias: TriggerDefinition = serde_json::from_value(json!({
+            "mode": "DamageReceived",
+            "damage_received_grouping": "PerPlayerRecipient",
+        }))
+        .unwrap();
+        assert_eq!(alias.damage_received_grouping, PerRecipient);
+        assert_eq!(
+            serde_json::to_value(&alias).unwrap()["damage_received_grouping"],
+            "PerRecipient"
+        );
 
         let other: TriggerDefinition =
             serde_json::from_value(json!({ "mode": "ChangesZone", "batched": true })).unwrap();

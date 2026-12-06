@@ -6952,7 +6952,7 @@ pub(crate) fn parse_for_each_population_union(input: &str) -> OracleResult<'_, Q
 /// filter. A zone count scoped to "your <zone>" ranges over cards you own in
 /// that zone (CR 400.3: a card in a hand, library, or graveyard is in its
 /// owner's zone). Counts that are not a population of objects return `None`.
-fn population_count_filter(qty: &QuantityRef) -> Option<TargetFilter> {
+pub(crate) fn population_count_filter(qty: &QuantityRef) -> Option<TargetFilter> {
     match qty {
         QuantityRef::ObjectCount { filter } => Some(filter.clone()),
         QuantityRef::ZoneCardCount {
