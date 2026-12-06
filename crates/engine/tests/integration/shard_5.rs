@@ -87,6 +87,7 @@ mod sacrifice_them_whole_set;
 mod sacrificial_mana_choice;
 mod saddle_become_effect;
 mod saddle_state_model;
+mod saga_chapterless_lore_turn_based_action;
 mod sages_reverie;
 mod sakashima_of_a_thousand_faces_retains_other_abilities;
 mod same_is_true_type_statics;
