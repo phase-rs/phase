@@ -4,9 +4,10 @@
 //! deployed app uses (serialization → deserialization round-trip).
 
 use super::support::shared_card_db;
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -162,4 +163,142 @@ fn springheart_realdb_unattached_no_prompt_makes_insect() {
         "unattached → insect fallback token"
     );
     assert_eq!(grizzly_copies(&runner), 0, "no copy when unattached");
+}
+
+#[test]
+fn springheart_realdb_same_landfall_order_changes_champion_counters() {
+    let db = shared_card_db().expect("integration card fixture");
+    for (champion_first, expected_counters) in [(true, 1), (false, 0)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let champion = scenario.add_real_card(P0, "Champion of the Parish", Zone::Battlefield, db);
+        let vanguard = scenario.add_real_card(P0, "Elite Vanguard", Zone::Battlefield, db);
+        let champion_aura =
+            scenario.add_real_card(P0, "Springheart Nantuko", Zone::Battlefield, db);
+        let vanguard_aura =
+            scenario.add_real_card(P0, "Springheart Nantuko", Zone::Battlefield, db);
+        let forest = scenario.add_land_to_hand(P0, "Forest").id();
+        let mana = [
+            ManaType::Green,
+            ManaType::Colorless,
+            ManaType::Green,
+            ManaType::Colorless,
+        ];
+        scenario.with_mana_pool(
+            P0,
+            mana.into_iter()
+                .map(|ty| ManaUnit::new(ty, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+        runner.attach_as_bestowed_aura(champion_aura, champion);
+        runner.attach_as_bestowed_aura(vanguard_aura, vanguard);
+        let card_id = runner.state().objects[&forest].card_id;
+        runner
+            .act(GameAction::PlayLand {
+                object_id: forest,
+                card_id,
+            })
+            .expect("P0 plays one Forest");
+
+        let WaitingFor::OrderTriggers {
+            player: P0,
+            triggers,
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected P0 to order two Nantuko triggers, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(triggers.len(), 2);
+        assert_eq!(
+            runner.state().objects[&champion_aura].attached_to,
+            Some(champion.into())
+        );
+        assert_eq!(
+            runner.state().objects[&vanguard_aura].attached_to,
+            Some(vanguard.into())
+        );
+
+        // CR 603.3b and CR 405.5: submit bottom to top, then resolve top first.
+        let placement = if champion_first {
+            [vanguard_aura, champion_aura]
+        } else {
+            [champion_aura, vanguard_aura]
+        };
+        let order = placement
+            .iter()
+            .map(|source| {
+                triggers
+                    .iter()
+                    .position(|trigger| trigger.source_id == *source)
+                    .expect("each Nantuko is listed in the prompt")
+            })
+            .collect();
+        runner
+            .act(GameAction::OrderTriggers { order })
+            .expect("choose the Landfall order");
+
+        let mut payments = placement.into_iter().rev();
+        // At most five resolutions: two Landfall abilities and up to three Champion triggers.
+        for _ in 0..12 {
+            let action = match &runner.state().waiting_for {
+                WaitingFor::Priority { player: P0 | P1 } if !runner.state().stack.is_empty() => {
+                    GameAction::PassPriority
+                }
+                WaitingFor::Priority { player: P0 } => break,
+                WaitingFor::OptionalEffectChoice {
+                    player: P0,
+                    source_id,
+                    ..
+                } => {
+                    assert_eq!(Some(*source_id), payments.next(), "pay in the chosen order");
+                    GameAction::DecideOptionalEffect { accept: true }
+                }
+                unexpected => panic!("unexpected prompt during ordered Landfall: {unexpected:?}"),
+            };
+            runner
+                .act(action)
+                .expect("resolve Landfall and Champion triggers");
+        }
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert_eq!(payments.next(), None, "both optional payments were offered");
+        assert_eq!(
+            runner.state().players[0].mana_pool.total(),
+            0,
+            "both payments succeeded"
+        );
+        assert_eq!(insect_tokens(&runner), 0);
+
+        for (name, counters) in [
+            ("Champion of the Parish", expected_counters),
+            ("Elite Vanguard", 0),
+        ] {
+            let mut copies = runner
+                .state()
+                .objects
+                .values()
+                .filter(|o| o.is_token && o.zone == Zone::Battlefield && o.name == name);
+            let copy = copies
+                .next()
+                .expect("each attachment produced a named token");
+            assert!(copies.next().is_none(), "expected exactly one {name} token");
+            assert_eq!((copy.owner, copy.controller), (P0, P0));
+            assert_eq!(
+                copy.counters
+                    .get(&CounterType::Plus1Plus1)
+                    .copied()
+                    .unwrap_or(0),
+                counters,
+                "{name} copy, Champion resolves first: {champion_first}"
+            );
+        }
+    }
 }

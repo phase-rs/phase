@@ -129,6 +129,9 @@ const CATEGORY_1_ROWS: &[&str] = &[
     // "each creature without a rope counter" census then matches every creature —
     // which creatures are exiled depends on order (CR 603.3b + CR 608.2h).
     "fraying line",
+    // Springheart Nantuko: a copied Champion of the Parish only gets a counter
+    // from the other Nantuko's Human copy if Champion enters first (CR 603.3b + CR 603.6a).
+    "springheart nantuko",
 ];
 
 /// §7 documented-conservative over-prompts: cards whose sweep decision-diff is a
@@ -1242,6 +1245,7 @@ fn ordering_parity_sweep() {
             "promise of tomorrow",
             "sidequest: hunt the mark",
             "spawn of mayhem",
+            "springheart nantuko",
         ]
         .iter()
         .map(|s| s.to_string())
