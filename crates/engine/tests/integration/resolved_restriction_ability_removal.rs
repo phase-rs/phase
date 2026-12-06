@@ -277,10 +277,14 @@ When this creature enters, each card you own with {X} in its mana cost perpetual
 
         let mut scenario = GameScenario::new();
         let source = scenario.add_creature(P0, name, 2, 2).id();
-        let selected = scenario
-            .add_creature_to_graveyard(P0, "Artifact card", 1, 1)
-            .as_artifact_creature()
-            .id();
+        let db = shared_card_db().expect("integration card fixture");
+        // Richlau's target: an artifact card in your graveyard.
+        let selected = scenario.add_real_card(P0, "Walking Ballista", Zone::Graveyard, db);
+        // CR 202.1: a card you own with {X} in its mana cost, for Scalar
+        // Scholar's broadcast. The broadcast scans only the battlefield for an
+        // unzoned card population, so Scholar's off-battlefield cards are
+        // separate work; this permanent keeps the grant's dispatch observable.
+        let owned_x_card = scenario.add_real_card(P0, "Walking Ballista", Zone::Battlefield, db);
         let mut runner = scenario.build();
         let targets = if name == "Richlau, Headmaster" {
             vec![TargetRef::Object(selected)]
@@ -306,6 +310,13 @@ When this creature enters, each card you own with {X} in its mana cost perpetual
                 effect.source_id == source && effect.modifications.as_slice() == expected
             })
             .unwrap_or_else(|| panic!("{name}: parsed cost modifications must reach registration"));
+        if name == "Scalar Scholar" {
+            // The {X} filter selects the Ballista, not the X-less source.
+            assert_eq!(
+                registered.affected,
+                TargetFilter::SpecificObject { id: owned_x_card }
+            );
+        }
         let [ContinuousModification::GrantStaticAbility { definition }] =
             registered.modifications.as_slice()
         else {
