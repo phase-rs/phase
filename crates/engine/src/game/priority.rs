@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use crate::game::engine::EngineError;
 use crate::game::filter::{matches_target_filter, FilterContext};
+use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     battlefield_departure_slot, extract_target_filter_from_effect, Effect, EffectScope,
     ResolvedAbility, TapStateChange, TargetChoiceTiming, TargetFilter, TargetRef,
