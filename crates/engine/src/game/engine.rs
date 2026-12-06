@@ -11718,11 +11718,19 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
                     limit: Some(limit),
                 };
             }
-            // CR 117.3d: a representative on a standing `AutoPass` is not stopped
-            // by a session that would pause it; the per-seat scan below drives it.
+            // CR 117.3d + CR 805.5b: a session that would pause the representative
+            // does not stop a member on a standing `AutoPass`, the representative
+            // itself or an unpassed teammate. The per-seat scan below drives that
+            // member from its own preference alone and never passes the paused
+            // representative on the session's behalf.
             StackResolutionSessionPriorityDecision::Pause
             | StackResolutionSessionPriorityDecision::PauseRetained
-                if standing_auto_pass_passes(state, representative) => {}
+                if super::topology::team_members(state, representative)
+                    .into_iter()
+                    .any(|member| {
+                        !state.priority_passes.contains(&member)
+                            && standing_auto_pass_passes(state, member)
+                    }) => {}
             StackResolutionSessionPriorityDecision::Pause
             | StackResolutionSessionPriorityDecision::PauseRetained => {
                 return AutoPassDrive::Stop;

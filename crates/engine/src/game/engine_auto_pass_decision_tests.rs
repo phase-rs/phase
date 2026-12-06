@@ -4248,12 +4248,33 @@ fn session_over_an_opposing_spell(
 ) -> GameState {
     let mut state = priority_state();
     state.priority_passing_modes.insert(PlayerId(0), mode);
+    // The consented cohort is never empty: P1's first spell is on the stack before
+    // the session exists. The spell under test is a second opposing spell, put on
+    // the stack through the real writer (`push_to_stack`), before the consent
+    // exists (inside the fence) or after it (outside the fence).
+    push_spell(
+        &mut state,
+        ObjectId(40_099),
+        PlayerId(1),
+        draw_ability(ObjectId(40_099), PlayerId(1)),
+    );
     let push = |state: &mut GameState| {
-        push_spell(
+        let id = ObjectId(40_100);
+        let mut events = Vec::new();
+        crate::game::stack::push_to_stack(
             state,
-            ObjectId(40_100),
-            PlayerId(1),
-            draw_ability(ObjectId(40_100), PlayerId(1)),
+            StackEntry {
+                id,
+                source_id: id,
+                controller: PlayerId(1),
+                kind: StackEntryKind::Spell {
+                    card_id: CardId(id.0),
+                    ability: Some(Box::new(draw_ability(id, PlayerId(1)))),
+                    casting_variant: CastingVariant::Normal,
+                    actual_mana_spent: 0,
+                },
+            },
+            &mut events,
         );
     };
     if matches!(kind, SessionKind::CommittedNonRepresentative) {
@@ -4353,6 +4374,93 @@ fn auto_pass_outranks_every_session_that_would_hold_its_window() {
             );
         }
     }
+}
+
+/// CR 805.5b + CR 117.3d: on a shared team turn a live rechecking session that
+/// would pause the Normal representative does not stop a teammate on a standing
+/// Auto-pass. P0 (the representative) is Normal, P1 is Auto-pass, both unpassed,
+/// an opposing spell on top and a rechecking session with no verified pass for P0.
+/// The runner drives P1 alone and records only P1's pass; the recommendation for P1
+/// is the same pass; P0 is never passed on the session's behalf.
+#[test]
+fn a_paused_representative_does_not_block_its_auto_pass_teammate() {
+    let mut state = two_headed_giant_priority_state();
+    state
+        .priority_passing_modes
+        .insert(PlayerId(1), PriorityPassingMode::AutoPass);
+    push_spell(
+        &mut state,
+        ObjectId(40_200),
+        PlayerId(2),
+        draw_ability(ObjectId(40_200), PlayerId(2)),
+    );
+    let representative = crate::game::topology::priority_pass_representative(&state, PlayerId(0));
+    install_stack_resolution_session(
+        &mut state,
+        [representative].into_iter().collect(),
+        StackResolutionBudget::Unlimited,
+        StackResolutionPolicy::RecheckNoMeaningfulPriorityAction,
+        BTreeMap::new(),
+    );
+    assert!(state.stack_resolution_session.is_some(), "reach guard");
+    assert!(!priority::holds_auto_pass(&state, PlayerId(0)));
+
+    // Recommendation equals execution: P1 is passed, P0 is not.
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(1)),
+        Some(true)
+    );
+    assert_ne!(
+        automatic_pass_authorization(&state, PlayerId(0)),
+        Some(true)
+    );
+    assert!(matches!(
+        select_auto_pass_drive(&mut state.clone(), PlayerId(0)),
+        AutoPassDrive::Drive {
+            seat: PlayerId(1),
+            limit: None
+        }
+    ));
+
+    // The drive itself records only P1's pass.
+    let waiting_for = state.waiting_for.clone();
+    let mut result = ActionResult::applied(Vec::new(), waiting_for);
+    run_auto_pass_loop(&mut state, &mut result).expect("the drive is representable");
+    assert!(state.priority_passes.contains(&PlayerId(1)));
+    assert!(!state.priority_passes.contains(&PlayerId(0)));
+}
+
+/// CR 732.2c + CR 117.3d: a standing Auto-pass never passes through a CR 732.2c
+/// pre-cast copy shortcut that must diverge, whatever sessions are live: the
+/// window stays the player's until it meaningfully diverges.
+#[test]
+fn auto_pass_does_not_pass_a_shortcut_that_must_diverge() {
+    let mut state = priority_state();
+    state
+        .priority_passing_modes
+        .insert(PlayerId(0), PriorityPassingMode::AutoPass);
+    push_spell(
+        &mut state,
+        ObjectId(40_300),
+        PlayerId(1),
+        draw_ability(ObjectId(40_300), PlayerId(1)),
+    );
+    // Reach guard: an unobstructed Auto-pass seat passes this window.
+    assert!(is_pass(&priority_auto_pass_decision(&state, PlayerId(0))));
+    state.precast_shortcut_runtime.must_diverge = Some(PlayerId(0));
+    assert!(crate::game::precast_copy_shortcut::blocks_pass(
+        &state,
+        PlayerId(0)
+    ));
+    assert!(is_break(&priority_auto_pass_decision(&state, PlayerId(0))));
+    assert_ne!(
+        automatic_pass_authorization(&state, PlayerId(0)),
+        Some(true)
+    );
+    assert!(matches!(
+        select_auto_pass_drive(&mut state.clone(), PlayerId(0)),
+        AutoPassDrive::Stop
+    ));
 }
 
 /// CR 117.3d: the engine's recommendation never passes through an interrupted
