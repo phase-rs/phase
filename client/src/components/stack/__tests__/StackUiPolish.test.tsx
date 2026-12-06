@@ -399,7 +399,11 @@ describe("one fan step for every row", () => {
     vi.useFakeTimers();
     render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
     const imago = document.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
+    // The pointer rests on the card a moment (250ms) before its preview opens.
+    const rest = () => act(() => vi.advanceTimersByTime(260));
     fireEvent.mouseEnter(imago);
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    rest();
     expect(useUiStore.getState().inspectedObjectId).toBe(1020);
     // Off the card onto its bubble: the preview closes (its clear waits 50ms), the bubble stays.
     const callout = screen.getByTestId("stack-callout");
@@ -413,16 +417,27 @@ describe("one fan step for every row", () => {
     fireEvent.mouseEnter(callout);
     act(() => vi.advanceTimersByTime(100));
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
-    // Back onto the card: the preview opens again.
+    // Back onto the card: the preview opens again once the pointer rests.
     fireEvent.mouseEnter(imago, { relatedTarget: callout });
+    rest();
     expect(useUiStore.getState().inspectedObjectId).toBe(1020);
-    // Onto the card's bolt tab, a control of its own: the preview closes; off it, it opens.
+    // Onto the card's bolt tab, a control of its own: the preview closes; resting off it, it opens.
     const tab = within(imago).getByTestId("stack-callout-toggle");
     fireEvent.mouseOver(tab);
     act(() => vi.advanceTimersByTime(100));
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
     fireEvent.mouseOver(imago);
+    rest();
     expect(useUiStore.getState().inspectedObjectId).toBe(1020);
+    // Crossing the card to its tab, quicker than the rest, opens no preview at all.
+    fireEvent.mouseLeave(imago);
+    act(() => vi.advanceTimersByTime(100));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    fireEvent.mouseEnter(imago);
+    act(() => vi.advanceTimersByTime(120));
+    fireEvent.mouseOver(tab);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
   });
 });
 

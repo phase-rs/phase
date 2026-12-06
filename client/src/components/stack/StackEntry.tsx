@@ -1,4 +1,5 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
+import { CARD_HOVER_EXEMPT_ATTRIBUTE, elementInCardHover } from "../../utils/cardHoverProbe.ts";
 import {
   useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode,
 } from "react";
@@ -93,6 +94,9 @@ interface StackEntryProps {
 /** The bolt tab peeking from an ability card's board-side edge (the mock-up's 18x26 tab). */
 const STACK_CALLOUT_TOGGLE_WIDTH_PX = 18;
 const STACK_CALLOUT_TOGGLE_HEIGHT_PX = 26;
+/** How long the pointer rests on a stack card before its preview first opens: long enough to
+ *  cross the card to its bolt tab without opening it. */
+const STACK_HOVER_PREVIEW_DELAY_MS = 250;
 
 export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout }: StackEntryProps) {
   const { t } = useTranslation(["game", "common"]);
@@ -123,22 +127,39 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
 
   // The card preview opens while the pointer is on the card itself: not on its bubble (native
   // mouse events follow the DOM, where the bubble is portaled outside the card), and not on its
-  // bolt tab, a control of its own.
+  // bolt tab, a control of its own. The pointer must rest on the card a moment first, so passing
+  // over it on the way to the tab opens nothing; with a preview already open it switches at once.
   useEffect(() => {
     const card = cardRef.current;
     if (isMobile || !card) return;
     let previewing = false;
+    let pending: ReturnType<typeof setTimeout> | null = null;
+    const cancelPending = () => {
+      if (pending !== null) clearTimeout(pending);
+      pending = null;
+    };
     const preview = (on: boolean) => {
       if (on === previewing) return;
       previewing = on;
-      inspectObject(on ? entry.source_id : null);
+      cancelPending();
+      if (!on) {
+        inspectObject(null);
+      } else if (useUiStore.getState().inspectedObjectId !== null) {
+        inspectObject(entry.source_id);
+      } else {
+        pending = setTimeout(() => {
+          pending = null;
+          inspectObject(entry.source_id);
+        }, STACK_HOVER_PREVIEW_DELAY_MS);
+      }
     };
     const over = (event: MouseEvent) =>
-      preview(!(event.target instanceof Element && event.target.closest('[data-testid="stack-callout-toggle"]')));
+      preview(event.target instanceof Element && elementInCardHover(event.target));
     const leave = () => preview(false);
     card.addEventListener("mouseover", over);
     card.addEventListener("mouseleave", leave);
     return () => {
+      cancelPending();
       card.removeEventListener("mouseover", over);
       card.removeEventListener("mouseleave", leave);
     };
@@ -755,6 +776,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         <button
           type="button"
           data-testid="stack-callout-toggle"
+          // Its own target, not the card: the pointer on it keeps no card preview open.
+          {...{ [CARD_HOVER_EXEMPT_ATTRIBUTE]: true }}
           aria-label={t(showCallout ? "stack.hideAbilityText" : "stack.showAbilityText")}
           aria-expanded={showCallout}
           aria-controls={showCallout ? calloutId : undefined}

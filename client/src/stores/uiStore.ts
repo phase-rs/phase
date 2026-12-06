@@ -12,6 +12,7 @@ import {
   TURN_BANNER_DURATION_MS,
 } from "../animation/types";
 import { usePreferencesStore } from "./preferencesStore";
+import { pointerOverCardHover } from "../utils/cardHoverProbe";
 import type { FilterKey } from "../components/modal/cardChoice/gridSelection";
 
 /**
@@ -642,7 +643,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         // hover delay, where the re-show is deferred rather than instant).
         // `:hover` is the engine's continuous hit-test, correct with no
         // pointermove event at all.
-        if (document.querySelector("[data-card-hover]:hover") != null) {
+        // A control of its own inside a card (`data-card-hover-exempt`) is not the card.
+        if (pointerOverCardHover()) {
           flushPendingShow();
           return;
         }
