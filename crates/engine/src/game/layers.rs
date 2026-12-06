@@ -4772,6 +4772,7 @@ fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
             | PlayerFilter::PerformedActionThisWay { .. }
             | PlayerFilter::OwnersOfCardsExiledBySource
             | PlayerFilter::TriggeringPlayer
+            | PlayerFilter::TriggeringSourceController
             | PlayerFilter::OpponentOtherThanTriggering
             | PlayerFilter::OpponentOfTriggeringPlayer
             | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -5517,6 +5518,7 @@ fn player_filter_reads_life(pf: &PlayerFilter) -> bool {
         | PlayerFilter::PerformedActionThisWay { .. }
         | PlayerFilter::OwnersOfCardsExiledBySource
         | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
