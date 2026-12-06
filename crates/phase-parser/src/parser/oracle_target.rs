@@ -10644,6 +10644,28 @@ enum ProvenanceTime {
     Required,
 }
 
+/// CR 608.2c: whether the clause ends in a zone-qualified population whose
+/// "that was put there from <zone> this turn" history owns the trailing
+/// "this turn", read with the same zone-suffix and provenance grammar
+/// `fold_type_phrase_zone` applies, so the duration stripper leaves it there.
+pub(crate) fn zone_provenance_suffix_at_end(lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(lower, |suffix| {
+        let (history, (props, _, _)) =
+            parse_zone_suffix_nom(suffix, NounPhraseOwnership::Unestablished)?;
+        let zone = zone_for_scope(&props).ok_or_else(|| oracle_err(suffix))?;
+        let consumed = if zone == Zone::Graveyard {
+            parse_graveyard_pool_provenance_suffix(history, Some(zone))
+                .map(|(_, consumed)| consumed)
+        } else {
+            parse_zone_changed_this_turn_suffix(history, Some(zone)).map(|(_, consumed)| consumed)
+        }
+        .ok_or_else(|| oracle_err(history))?;
+        all_consuming((multispace0, opt(alt((tag("."), tag(",")))), multispace0))
+            .parse(&history[consumed..])
+    })
+    .is_some()
+}
+
 fn fold_type_phrase_zone(
     input: &str,
     properties: &mut Vec<FilterProp>,
@@ -10726,6 +10748,9 @@ fn parse_zone_change_origin_zone(input: &str) -> nom::IResult<&str, Zone, Oracle
         value(Zone::Hand, tag("hand")),
         value(Zone::Library, tag("a library")),
         value(Zone::Library, tag("your library")),
+        // CR 400.3 + CR 400.7: The owner's library is the only library the
+        // card can have come from before entering that owner's graveyard.
+        value(Zone::Library, tag("their library")),
         value(Zone::Library, tag("library")),
     ))
     .parse(input)
