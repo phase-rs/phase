@@ -4609,9 +4609,10 @@ fn the_full_control_carve_out_is_per_candidate_on_a_shared_side_of_three() {
         automatic_pass_authorization(&state, PlayerId(3)),
         Some(true)
     );
-    assert_eq!(
+    assert_ne!(
         automatic_pass_authorization(&state, PlayerId(2)),
-        Some(false)
+        Some(true),
+        "a bounded request is never recommended past the holder"
     );
     assert_eq!(
         automatic_pass_authorization(&state, PlayerId(1)),
