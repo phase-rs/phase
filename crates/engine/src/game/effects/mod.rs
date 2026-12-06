@@ -25630,7 +25630,9 @@ fn settle_discard_result(state: &mut GameState, source: ObjectId, events: &[Game
             | GameEvent::DebugPermissionRevoked { .. } => {}
         }
     }
-    state.settled_discards_this_way = Some(results);
+    state.settled_discards_this_way = Some(Box::new(
+        crate::types::game_state::SettledDiscardReceipt(results),
+    ));
 }
 
 /// CR 608.2c + CR 701.9a: the staged cohort publishes its result after all

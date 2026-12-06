@@ -200,7 +200,7 @@ fn deliver_scoped_discards(
         .map(|(_, pin)| pin.object_id)
         .collect();
     if cards.is_empty() {
-        state.settled_discards_this_way = Some(Vec::new());
+        state.settled_discards_this_way = Some(Box::default());
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::DiscardCard,
             source_id: template.source_id,

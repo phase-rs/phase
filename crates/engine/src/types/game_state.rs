@@ -2328,6 +2328,21 @@ pub struct SettledDiscard {
     pub public_departure: Option<Box<ZoneChangeRecord>>,
 }
 
+/// CR 608.2c: the settled result of one discard instruction, read by its later
+/// clauses. Held boxed because it is populated only within one resolution and
+/// `GameState`'s stack budget (`game_state_size.rs`) has no room for it inline.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SettledDiscardReceipt(pub Vec<SettledDiscard>);
+
+impl std::ops::Deref for SettledDiscardReceipt {
+    type Target = [SettledDiscard];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 /// CR 400.7: Snapshot of an object's properties at the time of a zone change,
 /// enabling data-driven filtered counting at resolution time and event-time
 /// trigger-filter evaluation (CR 603.10) after the object has moved zones.
@@ -35322,7 +35337,7 @@ declare_game_state! {
 
     /// CR 608.2c: The settled discard instruction read by its later clauses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub settled_discards_this_way: Option<Vec<SettledDiscard>>,
+    pub settled_discards_this_way: Option<Box<SettledDiscardReceipt>>,
 
     /// CR 608.2c: Numeric result from the preceding effect in a sub_ability chain.
     /// Set after resolve_effect for effects producing a numeric result (life loss,
@@ -39168,7 +39183,7 @@ pub struct PostReplacementDrain {
     /// CR 608.2c + CR 614.6: the enclosing instruction's settled discard
     /// receipt, returned only after this replacement's paused work completes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enclosing_discard_receipt: Option<Vec<SettledDiscard>>,
+    pub enclosing_discard_receipt: Option<Box<SettledDiscardReceipt>>,
 
     /// CR 603.6d + CR 614.12a: the entrants whose entry this paused continuation
     /// parked. Empty for every other drain. The binding dies with its drain
