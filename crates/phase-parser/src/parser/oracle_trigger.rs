@@ -1420,9 +1420,9 @@ enum YouAttackTail {
     Bare,
     /// CR 508.3e: "a player" / "the monarch", optionally narrowed by an
     /// attacker rider — "with one or more <filtered creatures>" — carried as
-    /// the per-attacker gate (Bitter Work, Akiri, Fearless Voyager). The rider
-    /// is CR 603.2c: one filter applies to every attacker contributing to the
-    /// attacked-player occurrence.
+    /// the per-attacker gate (Bitter Work, Akiri, Fearless Voyager). A declared
+    /// attacker must satisfy the Oracle rider to qualify its defender.
+    /// CR 603.2c: each qualifying attacked-player occurrence fires once.
     AttackedPlayer {
         target: AttackTargetFilter,
         attacker_filter: Option<TargetFilter>,
