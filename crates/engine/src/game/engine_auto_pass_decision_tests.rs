@@ -4885,7 +4885,11 @@ fn an_auto_pass_seat_is_still_asked_for_its_own_copy_retarget() {
         WaitingFor::CopyRetarget { player, .. } => {
             assert_eq!(*player, P0, "the Auto-pass seat is asked, not skipped")
         }
-        other => panic!("expected P0's copy retarget choice, got {other:?}"),
+        other => panic!(
+            "expected P0's copy retarget choice, got {other:?}; stack {:?}; hand0 {}",
+            runner.stack_names(),
+            runner.state().players[0].hand.len()
+        ),
     }
     assert_eq!(
         runner.stack_names().len(),
