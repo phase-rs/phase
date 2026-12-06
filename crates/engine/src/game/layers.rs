@@ -12316,7 +12316,25 @@ fn filter_references_type(filter: &TargetFilter) -> bool {
 /// CR 613.8a: Whether a `TargetFilter` tests an object's subtypes (used for
 /// dependency ordering against subtype-only changes). An opaque `Other`
 /// property counts, so a filter the engine can't read keeps the dependency.
+/// CR 700.6: historic reads the Saga subtype.
 fn filter_references_subtype(filter: &TargetFilter) -> bool {
+    fn prop_references_subtype(property: &FilterProp) -> bool {
+        match property {
+            FilterProp::IsChosenCreatureType
+            | FilterProp::MostPrevalentCreatureTypeIn { .. }
+            | FilterProp::SharesCreatureTypeWithCommander
+            | FilterProp::SharesQuality {
+                quality: SharedQuality::CreatureType | SharedQuality::LandType,
+                ..
+            }
+            | FilterProp::Historic
+            | FilterProp::NotHistoric
+            | FilterProp::Other { .. } => true,
+            FilterProp::AnyOf { props } => props.iter().any(prop_references_subtype),
+            FilterProp::Not { prop } => prop_references_subtype(prop),
+            _ => false,
+        }
+    }
     match filter {
         TargetFilter::Typed(TypedFilter {
             type_filters,
@@ -12324,19 +12342,7 @@ fn filter_references_subtype(filter: &TargetFilter) -> bool {
             ..
         }) => {
             type_filters.iter().any(type_filter_references_subtype)
-                || properties.iter().any(|property| {
-                    matches!(
-                        property,
-                        FilterProp::IsChosenCreatureType
-                            | FilterProp::MostPrevalentCreatureTypeIn { .. }
-                            | FilterProp::SharesCreatureTypeWithCommander
-                            | FilterProp::SharesQuality {
-                                quality: SharedQuality::CreatureType,
-                                ..
-                            }
-                            | FilterProp::Other { .. }
-                    )
-                })
+                || properties.iter().any(prop_references_subtype)
         }
         TargetFilter::And { filters } | TargetFilter::Or { filters } => {
             filters.iter().any(filter_references_subtype)
@@ -12349,12 +12355,15 @@ fn filter_references_subtype(filter: &TargetFilter) -> bool {
 /// CR 205.2a + CR 613.8a: Whether a `TargetFilter` tests an object's card
 /// types ("creature", "permanent", "noncreature"), as distinct from a filter
 /// whose type constraints name only subtypes ("Merfolk"). An opaque `Other`
-/// property counts, as for subtypes.
+/// property counts, as for subtypes. CR 700.6: historic reads the artifact
+/// card type.
 fn filter_references_card_type(filter: &TargetFilter) -> bool {
     fn prop_references_card_type(property: &FilterProp) -> bool {
         match property {
             FilterProp::CardTypeCount { .. }
             | FilterProp::IsChosenCardType
+            | FilterProp::Historic
+            | FilterProp::NotHistoric
             | FilterProp::SharesQuality {
                 quality: SharedQuality::CardType | SharedQuality::PermanentType,
                 ..
@@ -12403,11 +12412,14 @@ fn filter_references_card_type(filter: &TargetFilter) -> bool {
 /// CR 205.4 + CR 613.8a: Whether a `TargetFilter` tests an object's
 /// supertypes ("legendary", "nonbasic"), so a supertype change can change what
 /// it applies to. An opaque `Other` property counts, as for subtypes.
+/// CR 700.6: historic reads the legendary supertype.
 fn filter_references_supertype(filter: &TargetFilter) -> bool {
     fn prop_references_supertype(property: &FilterProp) -> bool {
         match property {
             FilterProp::HasSupertype { .. }
             | FilterProp::NotSupertype { .. }
+            | FilterProp::Historic
+            | FilterProp::NotHistoric
             | FilterProp::Other { .. } => true,
             FilterProp::AnyOf { props } => props.iter().any(prop_references_supertype),
             FilterProp::Not { prop } => prop_references_supertype(prop),
@@ -31516,9 +31528,11 @@ mod tests {
             is_every_creature_type(runner.state(), forest),
             "the animated Forest joins the Nexuses' affected sets"
         );
-        assert!(
-            creature_type_grant_preview_count() > 0,
-            "reach: Nature's Revolt adds a card type the Nexus filter reads and is previewed"
+        assert_eq!(
+            creature_type_grant_preview_count(),
+            2,
+            "reach: only Nature's Revolt, which adds a card type the Nexus filter reads, \
+             is previewed, once per Nexus grant; the Nexus pair is not"
         );
     }
 
@@ -31538,6 +31552,10 @@ mod tests {
         let chosen_card_type = TargetFilter::Typed(
             TypedFilter::default().properties(vec![FilterProp::IsChosenCardType]),
         );
+        // CR 700.6: historic reads the artifact card type, the legendary
+        // supertype and the Saga subtype.
+        let historic =
+            TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Historic]));
         let add_creature = ContinuousModification::AddType {
             core_type: CoreType::Creature,
         };
@@ -31559,6 +31577,9 @@ mod tests {
             (&remove_creature, &merfolk, true),
             (&add_legendary, &creatures, false),
             (&add_legendary, &legendary, true),
+            (&add_creature, &historic, true),
+            (&all_types, &historic, true),
+            (&add_legendary, &historic, true),
         ] {
             assert_eq!(
                 type_change_can_change_selection(modification, filter),
