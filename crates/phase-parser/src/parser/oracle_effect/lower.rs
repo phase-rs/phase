@@ -10020,6 +10020,7 @@ pub(crate) fn extract_verb_up_to_multi_target(text: &str) -> Option<MultiTargetS
 /// stripper (`strip_controlled_by_different_players` →
 /// `try_parse_exchange_control_targets`).
 pub(crate) const CONTROLLED_BY_DIFFERENT_PLAYERS: &str = " controlled by different players";
+pub(crate) const CONTROLLED_BY_SAME_PLAYER: &str = " controlled by the same player";
 
 /// Locate the `CONTROLLED_BY_DIFFERENT_PLAYERS` constraint with a `take_until`
 /// combinator and return the span BEFORE it (trimmed). Returns `None` when the
@@ -10037,6 +10038,15 @@ pub(super) fn parse_controlled_by_different_players_target_constraint(text: &str
     let mut parser = preceded(
         take_until::<_, _, OracleError<'_>>(CONTROLLED_BY_DIFFERENT_PLAYERS),
         tag(CONTROLLED_BY_DIFFERENT_PLAYERS),
+    );
+    parser.parse(lower.as_str()).is_ok()
+}
+
+pub(super) fn parse_controlled_by_same_player_target_constraint(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let mut parser = preceded(
+        take_until::<_, _, OracleError<'_>>(CONTROLLED_BY_SAME_PLAYER),
+        tag(CONTROLLED_BY_SAME_PLAYER),
     );
     parser.parse(lower.as_str()).is_ok()
 }
@@ -19923,7 +19933,7 @@ mod where_x_tests {
     fn apply_where_x_to_target_constraint_leaves_non_quantity_unchanged() {
         use crate::types::game_state_kinds::TargetSelectionConstraint;
 
-        let mut constraint = TargetSelectionConstraint::DifferentObjectControllers;
+        let mut constraint = TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare };
         let mut unbound = None;
         super::apply_where_x_to_target_constraint(
             &mut constraint,
@@ -19932,7 +19942,7 @@ mod where_x_tests {
         );
         assert_eq!(
             constraint,
-            TargetSelectionConstraint::DifferentObjectControllers
+            TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }
         );
     }
 

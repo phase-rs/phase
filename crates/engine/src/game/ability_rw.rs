@@ -2002,7 +2002,7 @@ fn legacy_target_constraint(c: &TargetSelectionConstraint) -> bool {
     match c {
         TargetSelectionConstraint::TotalManaValue { value, .. } => legacy_quantity_expr(value),
         TargetSelectionConstraint::DifferentTargetPlayers
-        | TargetSelectionConstraint::DifferentObjectControllers
+        | TargetSelectionConstraint::ObjectControllers { relation: _ }
         | TargetSelectionConstraint::SameZoneOwner { .. } => false,
     }
 }
@@ -5168,7 +5168,7 @@ fn rw_repeat_continuation(r: &RepeatContinuation) -> RwProfile {
 fn rw_target_constraint(c: &TargetSelectionConstraint) -> RwProfile {
     match c {
         TargetSelectionConstraint::DifferentTargetPlayers => RwProfile::empty(),
-        TargetSelectionConstraint::DifferentObjectControllers => RwProfile::empty(),
+        TargetSelectionConstraint::ObjectControllers { relation: _ } => RwProfile::empty(),
         TargetSelectionConstraint::SameZoneOwner { zone: _ } => RwProfile::empty(),
         TargetSelectionConstraint::TotalManaValue {
             value,

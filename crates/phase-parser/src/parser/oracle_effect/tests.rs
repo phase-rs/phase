@@ -50832,7 +50832,7 @@ fn choose_two_target_creatures_controlled_by_different_players_sets_target_const
     assert_eq!(def.multi_target, Some(MultiTargetSpec::fixed(2, 2)));
     assert_eq!(
         def.target_constraints,
-        vec![TargetSelectionConstraint::DifferentObjectControllers]
+        vec![TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }]
     );
     assert!(matches!(&*def.effect, Effect::TargetOnly { .. }));
     assert!(matches!(

@@ -882,7 +882,7 @@ fn cost_x_sibling_slot_still_unbound(def: &crate::types::ability::AbilityDefinit
             // Carry no `QuantityExpr`. Exhaustive on purpose: a future constraint that carries
             // one must be handled here or the build breaks — it cannot silently fabricate.
             TargetSelectionConstraint::DifferentTargetPlayers
-            | TargetSelectionConstraint::DifferentObjectControllers
+            | TargetSelectionConstraint::ObjectControllers { relation: _ }
             | TargetSelectionConstraint::SameZoneOwner { .. } => {}
         }
     }

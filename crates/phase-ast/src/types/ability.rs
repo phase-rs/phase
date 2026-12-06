@@ -7555,8 +7555,9 @@ pub enum SharedQuality {
     PermanentType,
 }
 
-/// Relationship required by `FilterProp::SharesQuality` and
-/// `SearchSelectionConstraint::SharesQualities`.
+/// Relationship required by `FilterProp::SharesQuality`,
+/// `SearchSelectionConstraint::SharesQualities` and
+/// `TargetSelectionConstraint::ObjectControllers`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SharedQualityRelation {
     #[default]

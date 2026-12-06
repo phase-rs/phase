@@ -83,15 +83,14 @@ fn resolve_cannibalize(exile_first: bool) {
     let mut runner = scenario.build();
     let (exiled, kept) = if exile_first { (a, b) } else { (b, a) };
     runner.cast(spell).target_objects(&[a, b]).resolve();
-    // CR 608.2d: the controller is offered exactly the two announced targets.
-    assert!(
-        matches!(
-            &runner.state().waiting_for,
-            WaitingFor::ChooseFromZoneChoice { cards, .. } if cards.len() == 2
-        ),
-        "got {:?}",
-        runner.state().waiting_for
-    );
+    // CR 608.2d: P0 (the caster) is offered exactly the two announced targets.
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
+            assert_eq!(*player, P0, "prompt must go to caster, not P1");
+            assert_eq!(cards.len(), 2, "exactly two candidates");
+        }
+        other => panic!("expected ChooseFromZoneChoice, got {:?}", other),
+    }
     runner
         .act(GameAction::SelectCards {
             cards: vec![exiled],
@@ -117,6 +116,8 @@ fn resolve_cannibalize(exile_first: bool) {
         2,
         "the other target receives the counters"
     );
+    // spell finished resolving
+    assert!(runner.state().stack.is_empty(), "stack empty after resolution");
 }
 
 #[test]

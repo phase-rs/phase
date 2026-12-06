@@ -1716,7 +1716,7 @@ fn constrained_two_target_engine(state: &mut GameState) -> ObjectId {
             target_b: creature_filter(),
         },
     );
-    execute.target_constraints = vec![TargetSelectionConstraint::DifferentObjectControllers];
+    execute.target_constraints = vec![TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }];
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Enchantment);
     obj.trigger_definitions

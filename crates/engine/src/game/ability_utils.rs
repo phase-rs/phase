@@ -13446,7 +13446,7 @@ fn validate_target_constraints(
                     ));
                 }
             }
-            TargetSelectionConstraint::DifferentObjectControllers => {
+            TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare } => {
                 let Some(state) = state else {
                     continue;
                 };
@@ -13468,6 +13468,31 @@ fn validate_target_constraints(
                                 .to_string(),
                         ));
                     }
+                }
+            }
+            TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::Shares } => {
+                let Some(state) = state else {
+                    continue;
+                };
+                let mut controllers = std::collections::HashSet::new();
+                for target in targets {
+                    let TargetRef::Object(object_id) = target else {
+                        continue;
+                    };
+                    let controller = state
+                        .objects
+                        .get(object_id)
+                        .ok_or_else(|| {
+                            EngineError::InvalidAction("Selected object target is missing".into())
+                        })?
+                        .controller;
+                    controllers.insert(controller);
+                }
+                if controllers.len() > 1 {
+                    return Err(EngineError::InvalidAction(
+                        "Selected object targets must be controlled by the same player"
+                            .to_string(),
+                    ));
                 }
             }
             TargetSelectionConstraint::SameZoneOwner { zone } => {
@@ -18549,7 +18574,7 @@ mod tests {
         assert_eq!(slots.len(), 2, "root and child each declare a slot");
         assert!(slots[0].optional);
         assert!(!slots[1].optional);
-        let constraints = [TargetSelectionConstraint::DifferentObjectControllers];
+        let constraints = [TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }];
         let child_only = vec![None, Some(TargetRef::Object(opponent_creature))];
         validate_selected_slots_with_specs(
             &state,
@@ -23205,7 +23230,7 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }],
         )
         .expect("selection starts");
 
@@ -23213,7 +23238,7 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }],
             &progress,
             Some(TargetRef::Object(p0_a)),
         )
@@ -24195,7 +24220,7 @@ mod tests {
         let p1_creature = create_creature(&mut state, PlayerId(1), CardId(3), "Opp");
 
         let mut ability = up_to_n_target_creatures(source, PlayerId(0), 3);
-        ability.target_constraints = vec![TargetSelectionConstraint::DifferentObjectControllers];
+        ability.target_constraints = vec![TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }];
         let target_slots = build_target_slots(&state, &ability).expect("target slots");
         let constraints = ability.target_constraints.clone();
 
@@ -30764,7 +30789,7 @@ mod tests {
                 &specs,
                 &target_slots,
                 &same_controller,
-                &[TargetSelectionConstraint::DifferentObjectControllers],
+                &[TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }],
             )
             .is_err(),
             "DifferentObjectControllers must still reject two P0-controlled objects"
@@ -33601,7 +33626,7 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }],
         ));
         assert!(
             EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before,
@@ -33615,7 +33640,7 @@ mod tests {
     fn completion_walk_agrees_with_brute_force_on_small_boards() {
         let (state, creatures) = completion_walk_board(3, 2);
         let (p0_a, p1_a) = (creatures[0], creatures[3]);
-        let differ = [TargetSelectionConstraint::DifferentObjectControllers];
+        let differ = [TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }];
 
         // Known Accepted: two targets with different controllers, one of them
         // player 0's first creature.
@@ -33734,7 +33759,7 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }],
             &mut visitor,
             u32::MAX,
         );

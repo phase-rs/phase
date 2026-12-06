@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::ability::{Comparator, QuantityExpr, TargetRef};
+use super::ability::{Comparator, QuantityExpr, SharedQualityRelation, TargetRef};
 use super::identifiers::ObjectId;
 use super::keywords::{Keyword, KeywordKind};
 use super::player::PlayerId;
@@ -37,8 +37,18 @@ pub enum TargetSelectionConstraint {
     /// player"), where distinctness spans the ability's modes rather than one
     /// instance of the word "target".
     DifferentTargetPlayers,
-    /// CR 115.1 + CR 601.2c: Object targets must be controlled by different players.
-    DifferentObjectControllers,
+    /// CR 115.1 + CR 601.2c: how the controllers of the chosen object targets
+    /// relate. `DoesNotShare`: each is controlled by a different player
+    /// ("controlled by different players"). `Shares`: one player controls them
+    /// all ("controlled by the same player").
+    ///
+    /// Backward compat: deserializes the legacy `DifferentObjectControllers`
+    /// tag, whose missing `relation` means `DoesNotShare`.
+    #[serde(alias = "DifferentObjectControllers")]
+    ObjectControllers {
+        #[serde(default = "default_legacy_object_controllers_relation")]
+        relation: SharedQualityRelation,
+    },
     /// CR 115.1 + CR 601.2c + CR 400.1: Object targets must come from the same
     /// player-owned zone of the given kind, e.g. "from a single graveyard".
     SameZoneOwner { zone: Zone },
@@ -53,6 +63,10 @@ pub enum TargetSelectionConstraint {
         comparator: Comparator,
         value: QuantityExpr,
     },
+}
+
+fn default_legacy_object_controllers_relation() -> SharedQualityRelation {
+    SharedQualityRelation::DoesNotShare
 }
 
 /// CR 601.2d: What is being distributed (damage, counters, life).

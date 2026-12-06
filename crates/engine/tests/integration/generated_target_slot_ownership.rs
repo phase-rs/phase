@@ -29,7 +29,7 @@ fn generated_ability(root: TargetFilter, child: TargetFilter) -> AbilityDefiniti
         },
     )
     .multi_target(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }))
-    .target_constraint(TargetSelectionConstraint::DifferentObjectControllers)
+    .target_constraint(TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare })
     .sub_ability(AbilityDefinition::new(
         AbilityKind::Database,
         Effect::Destroy {
