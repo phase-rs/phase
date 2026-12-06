@@ -955,8 +955,9 @@ fn a_reveal_then_mana_ability_leaves_an_activation_discard_forced() {
     assert_eq!(zone(&runner, card), Zone::Graveyard);
 }
 
-/// CR 605.3a + CR 605.3b: Skirge Familiar's discard is paid after its own mana
-/// window, so it stays forced beside Metalworker.
+/// CR 605.3a: activating Skirge Familiar requires no mana payment, so no mana
+/// ability can be activated while its discard is paid, and the discard stays
+/// forced beside Metalworker.
 #[test]
 fn a_reveal_then_mana_ability_leaves_a_mana_ability_discard_forced() {
     let mut scenario = main_phase();
