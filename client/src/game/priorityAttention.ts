@@ -76,13 +76,15 @@ export function windowKey(gameState: GameState, seat: PlayerId): string {
 /**
  * The engine's identity of the live ordinary priority window
  * (`derived.priority_window_identity`), the same for every viewer and
- * spectator, or `""` when the engine did not publish one (no interaction
- * session, or an older server). The engine opens a new window at every action
- * boundary after which priority returns (a special action such as Foretell
- * returns priority to the same player, CR 117.3c) and keeps it through
- * display-only actions (a hand reorder, CR 402.3, and preference writes), so it
- * separates windows that no published state field does. Without it the
- * state-field `windowKey` alone keys the pause.
+ * spectator, or `""` when the engine did not publish one (outside an ordinary
+ * priority window, or an older server). The engine opens a new window at every
+ * applied action boundary that ends at ordinary priority (a special action such
+ * as Foretell returns priority to the same player, CR 117.3c) and keeps it
+ * through display-only actions (a hand reorder, CR 402.3, and preference
+ * writes), so it separates windows that no published state field does. The
+ * count restarts at 0 for a restored game; the clock key's session generation
+ * keeps that from repeating a key. Without it the state-field `windowKey` alone
+ * keys the pause.
  */
 export function windowIdentity(gameState: GameState | null | undefined): string {
   const identity = gameState?.derived?.priority_window_identity;
