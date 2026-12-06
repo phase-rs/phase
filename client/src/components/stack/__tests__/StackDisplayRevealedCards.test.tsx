@@ -349,4 +349,118 @@ describe("StackDisplay revealed cards", () => {
       expect(useUiStore.getState().previewSticky).toBe(false);
     });
   }
+
+  // Sol, 2026-12-06: the tab leaves focus where it was, so with focus in another entry (its name
+  // tag, which a tap focuses) the tab's own bubble must still be the one that opens.
+  for (const pointerType of ["mouse", "touch", "pen"] as const) {
+    it(`opens its own bubble from a bolt tab by ${pointerType} while another entry has focus`, () => {
+      const reflexive = (id: number) =>
+        buildStackEntry({
+          id,
+          source_id: 0,
+          controller: 0,
+          kind: {
+            type: "TriggeredAbility",
+            data: { source_id: 0, ability: { targets: [] }, source_name: "Calibrated Blast" },
+          },
+        });
+      const gameState = buildGameState({
+        objects: {},
+        stack: [reflexive(6), reflexive(7)],
+        derived: {
+          stack_display_groups: [
+            { representative: 6, count: 1, member_ids: [6] },
+            { representative: 7, count: 1, member_ids: [7] },
+          ],
+          stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] },
+        },
+      });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+
+      const shown = () => screen.queryByTestId("stack-callout") === null
+        ? []
+        : within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+      const top = document.querySelector<HTMLElement>('[data-stack-entry="7"]')!;
+      const covered = document.querySelector<HTMLElement>('[data-stack-entry="6"]')!;
+      const nameTag = within(top).getByTestId("stack-controller-name");
+      act(() => nameTag.focus());
+      expect(shown()).toEqual(["Revealed: Three Drop"]);
+
+      const tab = within(covered).getByTestId("stack-callout-toggle");
+      fireEvent.pointerDown(tab, { pointerType });
+      fireEvent.mouseDown(tab);
+      fireEvent.click(tab);
+      expect(shown()).toEqual(["Revealed: Two Drop"]);
+      expect(tab).toHaveAttribute("aria-expanded", "true");
+      expect(nameTag).toHaveFocus();
+
+      // Shut again from its tab, the focused entry's bubble returns.
+      fireEvent.pointerDown(tab, { pointerType });
+      fireEvent.click(tab);
+      expect(shown()).toEqual(["Revealed: Three Drop"]);
+    });
+  }
+
+  // Sol, 2026-12-06: shut by its tab, then the pointer goes to the board and comes back onto
+  // the tab to reopen it. Reaching the tab is not asking for the bubble, so the click opens it
+  // rather than finding it already open and shutting it.
+  it("reopens a bubble shut by its tab when the mouse comes back onto the tab and clicks", () => {
+    const reflexive = (id: number) =>
+      buildStackEntry({
+        id,
+        source_id: 0,
+        controller: 0,
+        kind: {
+          type: "TriggeredAbility",
+          data: { source_id: 0, ability: { targets: [] }, source_name: "Calibrated Blast" },
+        },
+      });
+    const gameState = buildGameState({
+      objects: {},
+      stack: [reflexive(6), reflexive(7)],
+      derived: {
+        stack_display_groups: [
+          { representative: 6, count: 1, member_ids: [6] },
+          { representative: 7, count: 1, member_ids: [7] },
+        ],
+        stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] },
+      },
+    });
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+
+    const shown = () => screen.queryByTestId("stack-callout") === null
+      ? []
+      : within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+    const top = document.querySelector<HTMLElement>('[data-stack-entry="7"]')!;
+    const tab = within(top).getByTestId("stack-callout-toggle");
+    const click = () => {
+      fireEvent.pointerDown(tab, { pointerType: "mouse" });
+      fireEvent.mouseDown(tab);
+      fireEvent.click(tab);
+    };
+
+    fireEvent.mouseEnter(tab);
+    click();
+    expect(shown()).toEqual([]);
+    // Off to the board, then back onto the tab.
+    fireEvent.mouseLeave(top);
+    act(() => vi.advanceTimersByTime(300));
+    fireEvent.mouseEnter(tab);
+    expect(shown()).toEqual([]);
+    click();
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+    expect(tab).toHaveAttribute("aria-expanded", "true");
+
+    // The card itself still asks for it: shut again, then the pointer on the card reopens it.
+    click();
+    expect(shown()).toEqual([]);
+    fireEvent.mouseOver(top);
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+  });
 });

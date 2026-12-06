@@ -209,6 +209,35 @@ describe("StackCallout placement", () => {
     expect(screen.getByTestId("stack-callout-leaving").style.visibility).toBe("hidden");
   });
 
+  // Sol, 2026-12-06: the bubble that replaced it shutting during its exit must not bring the
+  // replaced one back on screen.
+  it("keeps a replaced bubble hidden when its replacement shuts before its exit ends", () => {
+    setViewport(1440, 900);
+    panelRect = new DOMRect(1200, 60, 200, 700);
+    cardRect = new DOMRect(1216, 300, 168, 232);
+    const { rerender } = render(<>
+      <Harness id="resolving" side="left" cardHeight={232} />
+      <Harness id="next" side="left" cardHeight={232} open={false} />
+    </>);
+    placed();
+    rerender(<>
+      <Harness id="resolving" side="left" cardHeight={232} open={false} />
+      <Harness id="next" side="left" cardHeight={232} />
+    </>);
+    placed();
+    rerender(<>
+      <Harness id="resolving" side="left" cardHeight={232} open={false} />
+      <Harness id="next" side="left" cardHeight={232} open={false} />
+    </>);
+    act(() => vi.advanceTimersByTime(16 * 40));
+    const leaving = screen.getAllByTestId("stack-callout-leaving");
+    const resolving = leaving.find((bubble) => bubble.id === "resolving");
+    expect(resolving).toBeDefined();
+    expect(resolving!.style.visibility).toBe("hidden");
+    // The one that shut with nothing to replace it fades out on screen.
+    expect(leaving.find((bubble) => bubble.id === "next")!.style.visibility).toBe("visible");
+  });
+
   // The open game log takes the lower half of a landscape screen, or a column beside the
   // board, and paints above the board: the bubble stays on the board, clear of it.
   it("stays above a game log open under the board", () => {

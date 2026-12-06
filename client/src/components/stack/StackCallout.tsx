@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { motion, useIsPresent, useReducedMotion } from "framer-motion";
 
 import { stackCalloutArea, stackCalloutSideRoom } from "./stackCalloutArea.ts";
+import { stackCalloutVariants } from "./stackCalloutMotion.ts";
 import { STACK_CALLOUT_GAP_PX, STACK_CALLOUT_MIN_WIDTH_PX } from "./stackLayout.ts";
 const TAIL_INSET_PX = 14;
 /** Frames the placement must hold before the follow loop rests (about half a second). */
@@ -109,11 +110,15 @@ export function StackCallout({
     return () => setCalloutOpen(id, false);
   }, [id, isPresent]);
   // Leaving while another bubble is open: replaced, so hidden at once (it still unmounts when
-  // its exit ends). Leaving with none open, it fades out.
-  const replaced = useSyncExternalStore(
+  // its exit ends). Leaving with none open, it fades out. Once replaced it stays hidden for the
+  // rest of its exit, even if the bubble that replaced it shuts in the meantime.
+  const anotherOpen = useSyncExternalStore(
     subscribeOpenCallouts,
     () => !isPresent && [...openCallouts].some((open) => open !== id),
   );
+  const [replaced, setReplaced] = useState(false);
+  if (anotherOpen && !replaced) setReplaced(true);
+  if (isPresent && replaced) setReplaced(false);
 
   useLayoutEffect(() => {
     let frame = 0;
@@ -233,18 +238,8 @@ export function StackCallout({
       onFocus={onFocus}
       onMouseLeave={onMouseLeave}
       className={`fixed z-[36] rounded-[10px] border border-violet-300/55 bg-slate-900/[0.97] shadow-[0_6px_18px_rgba(0,0,0,0.6)] ${isPresent ? "" : "pointer-events-none"}`}
-      // Appears and disappears like the board's other hover bubbles (AvatarHoverPreview):
-      // a short fade with a slight scale, growing from its tail; reduced motion only fades.
-      // Shut by its card's bolt tab (AnimatePresence's `custom`), it shrinks back into the
-      // card, toward its tail.
-      variants={{
-        hidden: { opacity: 0, scale: shouldReduceMotion ? 1 : 0.94 },
-        shown: { opacity: 1, scale: 1 },
-        gone: (shrink: boolean | undefined) => ({
-          opacity: 0,
-          scale: shouldReduceMotion ? 1 : shrink ? 0.2 : 0.96,
-        }),
-      }}
+      // Appears and disappears like the board's other hover bubbles (AvatarHoverPreview).
+      variants={stackCalloutVariants(Boolean(shouldReduceMotion))}
       initial="hidden"
       animate="shown"
       exit="gone"

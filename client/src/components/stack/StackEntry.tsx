@@ -4,7 +4,7 @@ import {
   useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode,
 } from "react";
 
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useIsPresent } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
@@ -87,8 +87,16 @@ interface StackEntryProps {
   onTap?: () => void;
   /** Escape on the card or in its bubble: shut the bubble until it is asked for again. */
   onDismissCallout?: () => void;
-  /** A click or tap on the card, by any pointer: asks for its bubble again after Escape. */
+  /**
+   * A click or tap on the card, by any pointer, or the mouse arriving on the card itself (not
+   * on its bolt tab): asks for its bubble again after Escape.
+   */
   onAskCallout?: () => void;
+  /**
+   * The bolt tab opened this entry's bubble: it shows ahead of the focused or hovered entry's
+   * until another entry is asked for, without moving focus.
+   */
+  onClaimCallout?: () => void;
 }
 
 /** The bolt tab peeking from an ability card's board-side edge (the mock-up's 18x26 tab). */
@@ -98,7 +106,7 @@ const STACK_CALLOUT_TOGGLE_HEIGHT_PX = 26;
  *  cross the card to its bolt tab without opening it. */
 const STACK_HOVER_PREVIEW_DELAY_MS = 250;
 
-export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout }: StackEntryProps) {
+export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout, onClaimCallout }: StackEntryProps) {
   const { t } = useTranslation(["game", "common"]);
   const isMobile = useIsMobile();
   const playerId = usePlayerId();
@@ -125,26 +133,37 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // entry by that id.
   const flightHidden = useFlightVeil(entry.id);
 
-  // The card preview opens while the pointer is on the card itself: not on its bubble (native
-  // mouse events follow the DOM, where the bubble is portaled outside the card), and not on its
-  // bolt tab, a control of its own. The pointer must rest on the card a moment first, so passing
-  // over it on the way to the tab opens nothing; with a preview already open it switches at once.
+  // False once the entry has left the stack, while its exit still plays under the pointer.
+  const isPresent = useIsPresent();
+  const askCalloutRef = useRef(onAskCallout);
+  useLayoutEffect(() => {
+    askCalloutRef.current = onAskCallout;
+  });
+  // The pointer on the card itself: not on its bubble (native mouse events follow the DOM,
+  // where the bubble is portaled outside the card), and not on its bolt tab, a control of its
+  // own. Arriving there asks for the bubble again (after Escape) and opens the card preview. The
+  // preview waits for the pointer to rest a moment, so passing over the card on the way to the
+  // tab opens nothing; with a preview already open it switches at once. An entry that has left
+  // the stack opens nothing and closes the preview it opened.
   useEffect(() => {
     const card = cardRef.current;
-    if (isMobile || !card) return;
-    let previewing = false;
+    if (isMobile || !card || !isPresent) return;
+    let onSurface = false;
     let pending: ReturnType<typeof setTimeout> | null = null;
     const cancelPending = () => {
       if (pending !== null) clearTimeout(pending);
       pending = null;
     };
-    const preview = (on: boolean) => {
-      if (on === previewing) return;
-      previewing = on;
+    const setOnSurface = (on: boolean) => {
+      if (on === onSurface) return;
+      onSurface = on;
       cancelPending();
       if (!on) {
         inspectObject(null);
-      } else if (useUiStore.getState().inspectedObjectId !== null) {
+        return;
+      }
+      askCalloutRef.current?.();
+      if (useUiStore.getState().inspectedObjectId !== null) {
         inspectObject(entry.source_id);
       } else {
         pending = setTimeout(() => {
@@ -154,16 +173,17 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       }
     };
     const over = (event: MouseEvent) =>
-      preview(event.target instanceof Element && elementInCardHover(event.target));
-    const leave = () => preview(false);
+      setOnSurface(event.target instanceof Element && elementInCardHover(event.target));
+    const leave = () => setOnSurface(false);
     card.addEventListener("mouseover", over);
     card.addEventListener("mouseleave", leave);
     return () => {
       cancelPending();
+      if (onSurface) inspectObject(null);
       card.removeEventListener("mouseover", over);
       card.removeEventListener("mouseleave", leave);
     };
-  }, [isMobile, entry.source_id, inspectObject]);
+  }, [isMobile, isPresent, entry.source_id, inspectObject]);
 
   const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
   const priorityYields = useGameStore((s) => s.gameState?.priority_yields);
@@ -665,7 +685,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       data-stack-entry={entry.id}
       data-object-id={entry.id}
       data-grouped-ids={groupedObjectIds && groupedObjectIds.length > 1 ? groupedObjectIds.join(" ") : undefined}
-      data-card-hover
+      // A card leaving the stack is no longer one the preview may stay open for.
+      data-card-hover={isPresent ? true : undefined}
       role="group"
       tabIndex={0}
       aria-label={accessibleEntryName}
@@ -792,20 +813,18 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           }}
           // Its own control: never the card's inspect, target choice or long-press. A mouse or
           // tap leaves focus where it was, so the press is not also focus arriving at the
-          // entry (which asks for its bubble again).
+          // entry; opening claims the bubble for this entry instead, ahead of the focused or
+          // hovered one. Its keys are the card's: Enter and Space stay on it, others reach the
+          // game's shortcuts.
           onPointerDown={(event) => event.stopPropagation()}
           onMouseDown={(event) => event.preventDefault()}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape") event.stopPropagation();
-          }}
           onClick={(event) => {
             event.stopPropagation();
             if (showCallout) {
               setShrinkExit(true);
               onDismissCallout?.();
             } else {
-              onAskCallout?.();
-              onTap?.();
+              onClaimCallout?.();
             }
           }}
         >

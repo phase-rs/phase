@@ -1832,6 +1832,12 @@ for (const size of [{ width: 1440, height: 900 }, { width: 820, height: 1180 }])
       return hit === null ? null : Boolean(hit.closest("[data-stack-callout], [data-stack-entry]"));
     }, { x: where.x + where.width / 2, y: where.y + where.height / 2 });
     expect(under).toBe(false);
+    // With a mouse, use the freed board, then come back onto the tab: reaching the tab does not
+    // reopen the bubble, so the click opens it rather than shutting it again.
+    if (size.width >= 1024) {
+      await page.mouse.move(where.x + where.width / 2, where.y + where.height / 2);
+      await expect(page.locator("[data-stack-callout]")).toHaveCount(0);
+    }
     await press();
     await expect(shownCallout(page)).toContainText(triggerText);
     await expect(toggle).toHaveAttribute("aria-expanded", "true");

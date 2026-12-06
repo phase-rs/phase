@@ -218,7 +218,7 @@ describe("StackEntry", () => {
         data: { source_id: 42, ability: { targets: [], source_card_id: 7 }, source_name: "Ophiomancer" },
       },
     });
-    const mount = (calloutOpen: boolean, handlers: { onTap?: () => void; onDismissCallout?: () => void; onAskCallout?: () => void } = {}) => {
+    const mount = (calloutOpen: boolean, handlers: { onTap?: () => void; onDismissCallout?: () => void; onAskCallout?: () => void; onClaimCallout?: () => void } = {}) => {
       const gameState = createGameState({ objects: {}, stack: [ability] });
       act(() => {
         useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
@@ -253,27 +253,47 @@ describe("StackEntry", () => {
 
     // Howard, 2026-12-06: the mock-up's bolt tab on the card shrinks its bubble back into the
     // card and opens it again.
-    it("has a bolt tab that shuts its open bubble and asks for a shut one", () => {
+    it("has a bolt tab that shuts its open bubble and claims a shut one", () => {
       const onDismissCallout = vi.fn();
       const onAskCallout = vi.fn();
+      const onClaimCallout = vi.fn();
       const onTap = vi.fn();
-      const { rerender } = mount(false, { onDismissCallout, onAskCallout, onTap });
+      const { rerender } = mount(false, { onDismissCallout, onAskCallout, onClaimCallout, onTap });
       const tab = () => screen.getByTestId("stack-callout-toggle");
       expect(tab()).toHaveAccessibleName("Show ability text");
       expect(tab()).toHaveAttribute("aria-expanded", "false");
       fireEvent.click(tab());
-      expect(onAskCallout).toHaveBeenCalledTimes(1);
-      expect(onTap).toHaveBeenCalledTimes(1);
+      expect(onClaimCallout).toHaveBeenCalledTimes(1);
       expect(onDismissCallout).not.toHaveBeenCalled();
-      rerender(<StackEntry calloutOpen entry={ability} index={0} isTop={false} cardSize={{ width: 112, height: 156 }} onDismissCallout={onDismissCallout} onAskCallout={onAskCallout} onTap={onTap} />);
+      rerender(<StackEntry calloutOpen entry={ability} index={0} isTop={false} cardSize={{ width: 112, height: 156 }} onDismissCallout={onDismissCallout} onAskCallout={onAskCallout} onClaimCallout={onClaimCallout} onTap={onTap} />);
       expect(tab()).toHaveAccessibleName("Hide ability text");
       expect(tab()).toHaveAttribute("aria-expanded", "true");
       expect(tab()).toHaveAttribute("aria-controls", screen.getByTestId("stack-callout").id);
       fireEvent.click(tab());
       expect(onDismissCallout).toHaveBeenCalledTimes(1);
-      expect(onAskCallout).toHaveBeenCalledTimes(1);
-      // Its own press: the card's inspect never runs.
+      expect(onClaimCallout).toHaveBeenCalledTimes(1);
+      // Its own press: not the card's click, inspect or tap.
+      expect(onAskCallout).not.toHaveBeenCalled();
+      expect(onTap).not.toHaveBeenCalled();
       expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+
+    // Sol, 2026-12-06: focus on the tab must not swallow the game's shortcuts. Its keys are
+    // the card's: Enter and Space stay on it (the card keeps a nested control's activation
+    // keys), every other key reaches the window's shortcuts.
+    it("lets keys other than Enter and Space reach the game's shortcuts from its bolt tab", () => {
+      mount(true);
+      const tab = screen.getByTestId("stack-callout-toggle");
+      const reached: string[] = [];
+      const onWindowKey = (event: KeyboardEvent) => reached.push(event.key);
+      window.addEventListener("keydown", onWindowKey);
+      try {
+        act(() => tab.focus());
+        for (const key of ["?", "f", "z", "Enter", " "]) fireEvent.keyDown(tab, { key });
+      } finally {
+        window.removeEventListener("keydown", onWindowKey);
+      }
+      expect(reached).toEqual(["?", "f", "z"]);
     });
 
     it("shuts its bubble on Escape from the card, or from inside the bubble back to the card", async () => {

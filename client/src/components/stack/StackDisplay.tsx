@@ -291,6 +291,13 @@ export function StackDisplay({
   const [hoveredStackEntryId, setHoveredStackEntryId] = useState<ObjectId | null>(null);
   const [focusedStackEntryId, setFocusedStackEntryId] = useState<ObjectId | null>(null);
   const [pinnedStackEntryId, setPinnedStackEntryId] = useState<ObjectId | null>(null);
+  // The entry whose bubble its bolt tab opened. The tab leaves focus where it was, so this
+  // shows ahead of the focused or hovered entry's until another entry is asked for (hovered,
+  // focused, tapped), its own bubble is shut, or a press lands off the stack.
+  const [claimedStackEntryId, setClaimedStackEntryId] = useState<ObjectId | null>(null);
+  const releaseClaimFor = useCallback((entryId: ObjectId) => {
+    setClaimedStackEntryId((current) => current === null || current === entryId ? current : null);
+  }, []);
   // The entry whose bubble Escape shut. It stays shut, also as the default bubble, until that
   // entry itself is asked for again (hovered, clicked or tapped, or focus arriving at it); focus or hover
   // leaving, or another entry asked for, does not reopen it.
@@ -344,8 +351,10 @@ export function StackDisplay({
       hoverLeaveTimer.current = null;
     }
     if (hovered) {
+      // Hovering selects; the card itself (not its bolt tab) asks for a shut bubble again
+      // through onAskCallout, so returning to the tab to reopen does not reopen it first.
       setHoveredStackEntryId(entryId);
-      clearCalloutDismissal(entryId);
+      releaseClaimFor(entryId);
       return;
     }
     if (!calloutOpen) {
@@ -356,7 +365,7 @@ export function StackDisplay({
       hoverLeaveTimer.current = null;
       setHoveredStackEntryId((current) => current === entryId ? null : current);
     }, STACK_CALLOUT_HOVER_GRACE_MS);
-  }, [clearCalloutDismissal]);
+  }, [releaseClaimFor]);
   useEffect(() => () => {
     if (hoverLeaveTimer.current !== null) clearTimeout(hoverLeaveTimer.current);
   }, []);
@@ -372,23 +381,28 @@ export function StackDisplay({
     // Focus arriving at the shut bubble's own entry asks for it again (as hovering, clicking
     // or tapping it does). Focus leaving, or moving inside the entry and its bubble (Escape inside a bubble
     // focuses its card first), keeps it shut.
-    if (arriving) clearCalloutDismissal(entryId);
-  }, [clearCalloutDismissal]);
+    if (arriving) {
+      clearCalloutDismissal(entryId);
+      releaseClaimFor(entryId);
+    }
+  }, [clearCalloutDismissal, releaseClaimFor]);
 
   useEffect(() => {
     if (hasStack) setPanelExited(false);
   }, [hasStack]);
 
+  const holdsSelection = pinnedStackEntryId !== null || claimedStackEntryId !== null;
   useEffect(() => {
-    if (pinnedStackEntryId === null) return;
+    if (!holdsSelection) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (target instanceof Element && target.closest("[data-stack-entry], [data-stack-callout]")) return;
       setPinnedStackEntryId(null);
+      setClaimedStackEntryId(null);
     };
     window.addEventListener("pointerdown", onPointerDown, true);
     return () => window.removeEventListener("pointerdown", onPointerDown, true);
-  }, [pinnedStackEntryId]);
+  }, [holdsSelection]);
 
   // Engine groups remain authoritative. One display-only split decision governs
   // both the drawn entries and the DOM representatives used by target arcs.
@@ -432,6 +446,10 @@ export function StackDisplay({
   useEffect(() => {
     if (pinnedStackEntryId !== null && !pinnedEntry) setPinnedStackEntryId(null);
   }, [pinnedStackEntryId, pinnedEntry]);
+  const claimedEntry = displayStack.find((entry) => entry.id === claimedStackEntryId);
+  useEffect(() => {
+    if (claimedStackEntryId !== null && !claimedEntry) setClaimedStackEntryId(null);
+  }, [claimedStackEntryId, claimedEntry]);
   // Target arcs key on the drawn (representative) entry id, so the active id is
   // resolved through the same map: the raw stack's last entry belongs to the
   // top display group, whose representative is what is drawn there. Comparing
@@ -440,7 +458,7 @@ export function StackDisplay({
   const hoveredEntry = displayStack.find((entry) => entry.id === hoveredStackEntryId);
   const focusedEntry = displayStack.find((entry) => entry.id === focusedStackEntryId);
   const inspectedEntryId = focusedEntry?.id ?? hoveredEntry?.id;
-  const askedEntry = inspectedEntryId ?? pinnedEntry?.id;
+  const askedEntry = claimedEntry?.id ?? inspectedEntryId ?? pinnedEntry?.id;
   const activeEntry = askedEntry ?? stack[stack.length - 1]?.id;
   const activeStackEntryId = activeEntry === undefined
     ? null
@@ -791,11 +809,19 @@ export function StackDisplay({
                         cardSize={cardSize}
                         onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered, calloutOpen)}
                         onFocusChange={(focused) => handleStackEntryFocus(entry.id, focused)}
-                        onTap={() => setPinnedStackEntryId(entry.id)}
+                        onTap={() => {
+                          setPinnedStackEntryId(entry.id);
+                          releaseClaimFor(entry.id);
+                        }}
                         onAskCallout={() => clearCalloutDismissal(entry.id)}
+                        onClaimCallout={() => {
+                          clearCalloutDismissal(entry.id);
+                          setClaimedStackEntryId(entry.id);
+                        }}
                         onDismissCallout={() => {
                           setDismissedCalloutEntryId(entry.id);
                           setPinnedStackEntryId((current) => current === entry.id ? null : current);
+                          setClaimedStackEntryId((current) => current === entry.id ? null : current);
                         }}
                         style={entryStyles[index]}
                         pacingMultiplier={pacing}
