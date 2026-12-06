@@ -1304,8 +1304,8 @@ pub fn target_constraints_from_modal(modal: &ModalChoice) -> Vec<TargetSelection
             ModalSelectionConstraint::DifferentTargetPlayers => {
                 Some(TargetSelectionConstraint::DifferentTargetPlayers)
             }
-            // ConditionalMaxChoices/NoRepeatThisTurn/NoRepeatThisGame are mode-selection
-            // constraints, not target constraints.
+            // ConditionalMaxChoices/ConditionalSelection/NoRepeatThisTurn/NoRepeatThisGame
+            // are mode-selection constraints, not target constraints.
             _ => None,
         })
         .collect()
@@ -1320,20 +1320,33 @@ pub fn modal_choice_for_player(
 ) -> ModalChoice {
     let mut effective = modal.clone();
     for constraint in &modal.constraints {
-        if let ModalSelectionConstraint::ConditionalMaxChoices {
-            condition,
-            max_choices,
-            otherwise_max_choices,
-        } = constraint
-        {
-            let cap = if modal_selection_condition_matches(
-                state, player, source_id, condition, context,
-            ) {
-                *max_choices
-            } else {
-                *otherwise_max_choices
-            };
-            effective.max_choices = cap;
+        match constraint {
+            ModalSelectionConstraint::ConditionalMaxChoices {
+                condition,
+                max_choices,
+                otherwise_max_choices,
+            } => {
+                let cap = if modal_selection_condition_matches(
+                    state, player, source_id, condition, context,
+                ) {
+                    *max_choices
+                } else {
+                    *otherwise_max_choices
+                };
+                effective.max_choices = cap;
+            }
+            // CR 700.2b + CR 603.3c: the selection override is read when the modes are chosen (as a modal trigger is put on the stack); the outcome is latched in the chosen mode.
+            ModalSelectionConstraint::ConditionalSelection {
+                condition,
+                selection,
+            } => {
+                if super::layers::evaluate_condition(state, condition, player, source_id) {
+                    effective.selection = *selection;
+                }
+            }
+            ModalSelectionConstraint::DifferentTargetPlayers
+            | ModalSelectionConstraint::NoRepeatThisTurn
+            | ModalSelectionConstraint::NoRepeatThisGame => {}
         }
     }
     // CR 107.3m + CR 700.2d: dynamic modal max ("choose up to X") resolves the
@@ -1437,7 +1450,8 @@ pub fn compute_unavailable_modes(
                     }
                 }
             }
-            ModalSelectionConstraint::ConditionalMaxChoices { .. } => {}
+            ModalSelectionConstraint::ConditionalMaxChoices { .. }
+            | ModalSelectionConstraint::ConditionalSelection { .. } => {}
             _ => {} // Other constraints (e.g. DifferentTargetPlayers) are handled elsewhere
         }
     }
@@ -1712,14 +1726,25 @@ pub(super) enum ModalPlacementFailure {
     NoLegalTarget,
 }
 
+/// Why `prepare_trigger_modal` placed no offer, with the effective selection it
+/// computed, so the caller never evaluates it again.
+pub(super) struct ModalPlacementRefusal {
+    pub(super) reason: ModalPlacementFailure,
+    pub(super) selection: crate::types::ability::TargetSelectionMode,
+}
+
 /// CR 603.3c-d: a trigger with no choosable mode is removed. Report target absence
 /// only when every otherwise valid selection is impossible for that reason.
+///
+/// CR 700.2b: the effective modal is read in the trigger's own occurrence
+/// context. This is the single authority for whether a modal trigger's modes
+/// are chosen or drawn at random.
 pub(super) fn prepare_trigger_modal(
     state: &mut GameState,
     trigger: &super::triggers::PendingTrigger,
     trigger_events: &[crate::types::events::GameEvent],
     modal: &ModalChoice,
-) -> Result<(ModalChoice, Vec<usize>), ModalPlacementFailure> {
+) -> Result<(ModalChoice, Vec<usize>), ModalPlacementRefusal> {
     let install_context = |state: &mut GameState| {
         super::triggers::push_trigger_event_context(
             state,
@@ -1752,6 +1777,8 @@ pub(super) fn prepare_trigger_modal(
         |index, result| assignments[index] = Some(result),
     );
     super::triggers::restore_trigger_event_context(state, snapshot);
+    let selection = modal.selection;
+    let refuse = |reason| ModalPlacementRefusal { reason, selection };
     if let Some(offer) = modal_choice_with_target_assignment_limit(
         state,
         source,
@@ -1765,24 +1792,24 @@ pub(super) fn prepare_trigger_modal(
         }
     }
     if modal.min_choices == 0 {
-        return Err(ModalPlacementFailure::NoLegalMode);
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
     }
     let eligible: Vec<_> = (0..modal.mode_count)
         .filter(|&i| assignments[i].is_some())
         .collect();
     if !modal_allows_minimum_from(&modal, &eligible) {
-        return Err(ModalPlacementFailure::NoLegalMode);
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
     }
     let viable: Vec<_> = eligible
         .into_iter()
         .filter(|&i| assignments[i] != Some(ModalTargetAssignment::MissingRequiredTarget))
         .collect();
     if !modal_allows_minimum_from(&modal, &viable) {
-        return Err(ModalPlacementFailure::NoLegalTarget);
+        return Err(refuse(ModalPlacementFailure::NoLegalTarget));
     }
     let constraints = target_constraints_from_modal(&modal);
     if constraints.is_empty() {
-        return Err(ModalPlacementFailure::NoLegalMode);
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
     }
     // CR 700.2c: with a cross-mode target constraint even individually available
     // modes can lack a combined assignment. Evaluate only on the drop path in
@@ -1810,7 +1837,7 @@ pub(super) fn prepare_trigger_modal(
         }
     }
     super::triggers::restore_trigger_event_context(state, snapshot);
-    Err(reason)
+    Err(refuse(reason))
 }
 
 /// CR 700.2a-b + CR 115.1: Cap a modal choice by the largest mode set whose
@@ -18830,6 +18857,83 @@ mod tests {
             effective.max_choices, 2,
             "fixed cap is unaffected by source cost X"
         );
+    }
+
+    /// CR 700.2b + CR 603.3c: a `ConditionalSelection` override flips the
+    /// effective selection only while its condition holds for the choosing
+    /// player, and never changes the mode count ("choose one at random. If you
+    /// discarded a card this turn, you choose one instead").
+    #[test]
+    fn modal_choice_for_player_applies_conditional_selection() {
+        use crate::types::ability::{PlayerScope, StaticCondition, TargetSelectionMode};
+
+        let modal = ModalChoice {
+            min_choices: 1,
+            max_choices: 1,
+            mode_count: 3,
+            selection: TargetSelectionMode::Random,
+            constraints: vec![ModalSelectionConstraint::ConditionalSelection {
+                condition: StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::CardsDiscardedThisTurn {
+                            player: PlayerScope::Controller,
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 1 },
+                },
+                selection: TargetSelectionMode::Chosen,
+            }],
+            ..Default::default()
+        };
+
+        // The choosing player discarded a card this turn → controller chooses.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        state
+            .cards_discarded_this_turn_by_player
+            .insert(PlayerId(0), 1);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Chosen);
+        assert_eq!(
+            effective.max_choices, 1,
+            "the selection flip keeps the count"
+        );
+
+        // Only the opponent discarded → the printed random selection stands.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        state
+            .cards_discarded_this_turn_by_player
+            .insert(PlayerId(1), 1);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Random);
+        assert_eq!(effective.max_choices, 1);
+
+        // Nobody discarded → random.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Random);
+        assert_eq!(effective.max_choices, 1);
     }
 
     #[test]
