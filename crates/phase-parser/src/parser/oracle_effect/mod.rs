@@ -36178,7 +36178,8 @@ fn clause_where_x_names_player_population(clause: &str) -> bool {
         .is_some_and(super::oracle_nom::quantity::where_x_names_player_population)
 }
 
-/// CR 608.2c + CR 115.1a: bind the population to the slot this subject declares.
+/// CR 608.2c + CR 115.1a / CR 115.1c / CR 115.1d: bind the population to the
+/// target slot this subject declares, on a spell, activated or triggered ability.
 #[inline(never)]
 fn lower_where_x_declaring_player(
     subject: SubjectPhraseAst,

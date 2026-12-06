@@ -1104,9 +1104,9 @@ pub(crate) fn parse_count_slot<'a>(text: &'a str, ctx: &mut ParseContext) -> Opt
         // CR 107.3c: the where-X clause defines X. The where-X authority binds X
         // inside any composite ("X plus 1"); a bare X falls back to the cda
         // grammar, as the token where-X binder does ("the number of times …").
-        // CR 608.2c + CR 608.2k: player populations read the player antecedents.
-        // Other count slots keep the characteristic rung, so "its power" in a
-        // trigger whose "it" names the event object still reads that object.
+        // CR 608.2c: player populations read the player antecedents. Other count
+        // slots keep the characteristic rung, so "its power" in a trigger whose
+        // "it" names the event object still reads that object (CR 608.2k).
         CountBinder::WhereX => {
             let CountHead::VariableX(count) = head else {
                 return None;
