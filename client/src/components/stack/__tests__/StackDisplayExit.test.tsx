@@ -308,6 +308,58 @@ it("closes a departing entry's keyboard-opened targets dialog and hands focus to
   }
 });
 
+// The same for a menu in the departing ability's open bubble, which leaves through the bubble's
+// own exit: the auto-pass menu closes during the exit, and focus in it goes to the panel.
+it("closes the auto-pass menu in a departing ability's bubble and hands focus to the panel", async () => {
+  const preferences = usePreferencesStore.getState();
+  const ui = useUiStore.getState();
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  vi.stubGlobal("jest", { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) });
+  browser.preference.matches = false;
+  act(() => { for (const listener of browser.listeners) listener(); });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  try {
+    useUiStore.getState().dismissPreview();
+    const build = (id: number) => buildStackEntry({ id, source_id: id, controller: 0,
+      kind: { type: "TriggeredAbility", data: { source_id: id, ability: { targets: [] }, source_name: `Source ${id}` } } });
+    const leaving = build(10);
+    const staying = build(11);
+    // The last entry resolves next and shows its bubble.
+    setGameStoreForTest({ gameState: gameStateFactory.withStack(staying, leaving).build() });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    const panel = screen.getByTestId("stack-panel");
+    const bubble = screen.getByTestId("stack-callout");
+    // Reach guard: the open bubble is the leaving entry's.
+    expect(document.querySelector('[data-stack-entry="10"]')).toHaveAttribute("aria-describedby", bubble.id);
+    const opener = within(bubble).getByRole("button", { name: /auto-pass/i });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const menu = screen.getByRole("menu");
+    const item = within(menu).getAllByRole("menuitem")[0];
+    act(() => item.focus());
+    // Reach guard: focus is inside the portaled menu.
+    expect(menu.contains(document.activeElement)).toBe(true);
+    useUiStore.getState().dismissPreview();
+
+    setGameStoreForTest({ gameState: gameStateFactory.withStack(staying).build() });
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    // During the exit: the card is still drawn, the menu is gone, focus is on the panel.
+    expect(document.querySelector('[data-stack-entry="10"]')).not.toBeNull();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(panel).toHaveFocus();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(document.querySelector('[data-stack-entry="10"]')).toBeNull();
+    expect(panel).toHaveFocus();
+    expect(useUiStore.getState().inspectedObjectId).not.toBe(10);
+  } finally {
+    vi.unstubAllGlobals();
+    usePreferencesStore.setState(preferences);
+    useUiStore.setState(ui);
+    useUiStore.getState().dismissPreview();
+  }
+});
+
 // Howard, 2026-12-06: when the stack emptied, the open ability bubble (drawn in the board layer,
 // outside the panel) stayed whole while the panel faded, then vanished at once.
 it("fades the open ability bubble out with the panel when the stack empties", async () => {
