@@ -65,28 +65,36 @@ describe("a stack entry leaving the stack", () => {
   });
 
   // Sol, 2026-12-06: the preview's rest timer must not open a resolved entry's preview.
-  it("opens no card preview once it has left, though the pointer rested on it", () => {
+  // Each case runs with the entry staying too: that control opens the preview, so the leaving
+  // case's empty preview comes from the departure, not from a rest or hold that never fired.
+  it.each([
+    { leaves: false, preview: 42 },
+    { leaves: true, preview: null },
+  ])("opens a card preview after the pointer rests on it only while it stays (leaves: $leaves)", ({ leaves, preview }) => {
     const { rerender } = render(view());
     fireEvent.mouseOver(card());
     act(() => vi.advanceTimersByTime(100));
-    presence.present = false;
+    presence.present = !leaves;
     rerender(view());
     act(() => vi.advanceTimersByTime(1000));
-    expect(useUiStore.getState().inspectedObjectId).toBeNull();
-    // Nor is it a card the preview may stay open for.
-    expect(card()).not.toHaveAttribute("data-card-hover");
+    expect(useUiStore.getState().inspectedObjectId).toBe(preview);
+    // Once it has left, it is not a card the preview may stay open for.
+    if (leaves) expect(card()).not.toHaveAttribute("data-card-hover");
   });
 
   // Sol, 2026-12-06 (second round): the other preview paths too.
-  it("opens no sticky preview from a touch hold that began before it left", () => {
+  it.each([
+    { leaves: false, preview: 42, sticky: true },
+    { leaves: true, preview: null, sticky: false },
+  ])("opens a sticky preview from a touch hold only while it stays (leaves: $leaves)", ({ leaves, preview, sticky }) => {
     const { rerender } = render(view());
     fireEvent.pointerDown(card(), { pointerType: "touch", pointerId: 1, isPrimary: true, button: 0 });
     act(() => vi.advanceTimersByTime(200));
-    presence.present = false;
+    presence.present = !leaves;
     rerender(view());
     act(() => vi.advanceTimersByTime(1000));
-    expect(useUiStore.getState().inspectedObjectId).toBeNull();
-    expect(useUiStore.getState().previewSticky).toBe(false);
+    expect(useUiStore.getState().inspectedObjectId).toBe(preview);
+    expect(useUiStore.getState().previewSticky).toBe(sticky);
   });
 
   it("closes a preview opened by keyboard focus when it leaves", () => {
@@ -143,7 +151,7 @@ describe("a stack entry leaving the stack", () => {
       controller: 0,
       kind: {
         type: "TriggeredAbility",
-        data: { source_id: 43, ability: { targets: [], source_card_id: 8 }, source_name: "Llanowar Elves" },
+        data: { source_id: 43, ability: { targets: [], source_card_id: 8 }, source_name: "Source 43" },
       },
     });
     const pile = (entries: StackEntryType[]) => (

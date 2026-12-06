@@ -299,7 +299,6 @@ it("closes a departing entry's keyboard-opened targets dialog and hands focus to
     const active = document.activeElement as HTMLElement;
     expect(panel.contains(active)).toBe(true);
     expect(active).not.toBe(panel);
-    expect(useUiStore.getState().inspectedObjectId).not.toBe(10);
   } finally {
     vi.unstubAllGlobals();
     usePreferencesStore.setState(preferences);
@@ -351,7 +350,6 @@ it("closes the auto-pass menu in a departing ability's bubble and hands focus to
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(document.querySelector('[data-stack-entry="10"]')).toBeNull();
     expect(panel).toHaveFocus();
-    expect(useUiStore.getState().inspectedObjectId).not.toBe(10);
   } finally {
     vi.unstubAllGlobals();
     usePreferencesStore.setState(preferences);

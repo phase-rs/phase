@@ -460,6 +460,69 @@ describe("StackDisplay revealed cards", () => {
     });
   }
 
+  // A bubble held open only by its bolt tab (or a tap) keeps holding while its own portaled menu is
+  // used. Safari and iOS do not focus a button on a click or tap, so nothing else holds it.
+  for (const pointerType of ["mouse", "touch", "pen"] as const) {
+    it(`keeps a bolt tab's bubble open while its menu is pressed by ${pointerType}, with focus elsewhere`, () => {
+      const reflexive = (id: number) =>
+        buildStackEntry({
+          id,
+          source_id: 0,
+          controller: 0,
+          kind: {
+            type: "TriggeredAbility",
+            data: { source_id: 0, ability: { targets: [] }, source_name: "Calibrated Blast" },
+          },
+        });
+      const gameState = buildGameState({
+        objects: {},
+        stack: [reflexive(6), reflexive(7)],
+        derived: {
+          stack_display_groups: [
+            { representative: 6, count: 1, member_ids: [6] },
+            { representative: 7, count: 1, member_ids: [7] },
+          ],
+          stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] },
+        },
+      });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+      useUiStore.setState({ inspectedObjectId: null });
+      render(
+        <>
+          <button type="button">Elsewhere</button>
+          <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+        </>,
+      );
+      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      act(() => elsewhere.focus());
+      const shown = () => screen.queryByTestId("stack-callout") === null
+        ? []
+        : within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+      const covered = document.querySelector<HTMLElement>('[data-stack-entry="6"]')!;
+      // A press that moves no focus, as Safari's click and iOS's tap on a button.
+      const press = (button: HTMLElement) => {
+        fireEvent.pointerDown(button, { pointerType });
+        fireEvent.click(button);
+      };
+
+      press(within(covered).getByTestId("stack-callout-toggle"));
+      // Reach guard: the covered row's bubble is the one shown, held by its tab alone.
+      expect(shown()).toEqual(["Revealed: Two Drop"]);
+      expect(elsewhere).toHaveFocus();
+      press(within(screen.getByTestId("stack-callout")).getByRole("button", { name: /auto-pass/i }));
+      const menu = screen.getByRole("menu");
+      const option = within(menu).getAllByRole("menuitem")[0];
+
+      fireEvent.pointerDown(option, { pointerType });
+      act(() => vi.advanceTimersByTime(600));
+      expect(shown()).toEqual(["Revealed: Two Drop"]);
+      expect(screen.getByRole("menu")).toBe(menu);
+      expect(option.closest("[inert]")).toBeNull();
+    });
+  }
+
   // Sol, 2026-12-06: the tab leaves focus where it was, so with focus in another entry (its name
   // tag, which a tap focuses) the tab's own bubble must still be the one that opens.
   for (const pointerType of ["mouse", "touch", "pen"] as const) {

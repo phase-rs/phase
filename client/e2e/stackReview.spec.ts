@@ -1924,6 +1924,34 @@ test("bolt tab: a covered card raised by a tap never covers the tabs of the card
   await expect(tab).toHaveAttribute("aria-expanded", "true");
 });
 
+// A touch screen 1024px wide or more (an iPad in landscape) takes hover from a mouse only. A tap's
+// emulated mouse events must not open the card preview after the hover rest: the first tap on a
+// shut ability opens its bubble alone, as on narrower touch screens.
+test("a tap on a covered ability's strip opens its bubble without the inspector on a wide touch screen", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 820 });
+  await loadBoard(page, { scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+  await waitForStill(page.getByTestId("stack-panel"));
+  const entries = [200, 201, 202].map((id) => page.locator(`[data-stack-entry="${id}"]`));
+  const covered = [];
+  for (const entry of entries) {
+    if (await entry.getByTestId("stack-next-badge").count() === 0) covered.push(entry);
+  }
+  expect(covered.length).toBeGreaterThan(0);
+  const entry = covered[0];
+  const point = await stripPoint(entry);
+  await page.touchscreen.tap(point.x, point.y);
+  const bubble = shownCallout(page);
+  await expect(bubble).toContainText(hellkiteTrigger);
+  await expect(entry).toHaveAttribute("aria-describedby", await bubble.getAttribute("id") ?? "");
+  // Past the hover rest (250ms), still no inspector.
+  await page.waitForTimeout(600);
+  await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+  // The next tap inspects, as before.
+  const again = await stripPoint(entry);
+  await page.touchscreen.tap(again.x, again.y);
+  await expect(page.locator("[data-card-preview]").first()).toBeVisible();
+});
+
 /** Open Flex Layout's editor from the game menu; returns its Done button. */
 async function customizeLayout(page: Page) {
   await page.getByRole("button", { name: "Game menu", exact: true }).click();
