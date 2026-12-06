@@ -6569,6 +6569,7 @@ pub(crate) mod tests {
             trigger_match_count: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: engine::types::OptionalEffectPromptOwner::Frame,
         });
         state.stack.push_back(StackEntry {
             id: ObjectId(600),

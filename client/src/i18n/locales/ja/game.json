@@ -938,6 +938,7 @@
     "revealedCards": "公開中: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}}マナ",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}}色",
     "paidKicked": "キック済み",
     "paidKickedTimes": "キック{{count}}回",

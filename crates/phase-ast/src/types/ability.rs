@@ -5390,7 +5390,12 @@ impl<'de> Deserialize<'de> for CastCostModifier {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum CastingPermission {
-    /// CR 715.3d: After Adventure resolves to exile, creature face castable from exile.
+    /// CR 715.3d: An Adventure that resolved to exile; for as long as the card
+    /// remains exiled the spell's controller may play it (CR 715.3d "that
+    /// player"; the engine grants its owner, since this unit variant records no
+    /// controller) — cast its permanent face, or play a land face as a land
+    /// (CR 116.2a). The name predates land-front
+    /// Adventures and is serialized, so it is kept.
     AdventureCreature,
     /// Card may be cast from exile for the specified cost by its owner.
     /// Building block for Airbending, Suspend, and similar "cast from exile" mechanics.
@@ -14795,21 +14800,12 @@ fn quantity_ref_from_value<E: serde::de::Error>(
                 .map(QuantityRef::PropertyAggregate)
                 .map_err(E::custom)
         }
-        // LEGACY_SPELLS_CAST_LAST_TURN_2026Q4: the pre-window unit variant
-        // `SpellsCastLastTurn` was the table-wide "spells cast last turn"
-        // total, which is exactly `SpellsCast { All, None, LastTurn }`.
-        // CR 601.2i + CR 500: same quantity, now one window of the per-player
-        // spell count. See `docs/LEGACY-COMPAT.md`.
-        "SpellsCastLastTurn" => Ok(QuantityRef::SpellsCast {
-            scope: CountScope::All,
-            filter: None,
-            window: TurnWindow::LastTurn,
-        }),
         _ => serde_json::from_value(value).map_err(E::custom),
     }
 }
 
-/// const fn version-component parser for `LEGACY_SPELLS_CAST_LAST_TURN_2026Q4`.
+/// const fn version-component parser for the compile-time legacy tripwires
+/// (`LEGACY_TAP_COUNT_X_2026Q4`).
 /// `env!` yields a `&'static str` at compile time; this consumes ASCII digits.
 const fn parse_version_component(s: &str) -> u32 {
     let bytes = s.as_bytes();
@@ -14823,27 +14819,6 @@ const fn parse_version_component(s: &str) -> u32 {
     }
     out
 }
-
-/// Tripwire for the legacy `SpellsCastLastTurn` tag arm in
-/// `quantity_ref_from_value` (and the `SpellsCastThisTurn` / `LifeLostThisTurn`
-/// serde aliases on `QuantityRef`): added at workspace version 0.127 and
-/// scheduled for removal once a release past 0.140 ships. Fails to compile at
-/// that boundary, forcing the maintainer to remove the compat or push the
-/// deadline.
-///
-/// Grep token: `LEGACY_SPELLS_CAST_LAST_TURN_2026Q4`. See `docs/LEGACY-COMPAT.md`.
-#[allow(dead_code)]
-const _LEGACY_SPELLS_CAST_LAST_TURN_2026Q4: () = {
-    const MAJOR: u32 = parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
-    const MINOR: u32 = parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
-    assert!(
-        MAJOR == 0 && MINOR <= 140,
-        "LEGACY_SPELLS_CAST_LAST_TURN_2026Q4: remove the SpellsCastLastTurn tag arm in \
-         quantity_ref_from_value, the SpellsCastThisTurn / LifeLostThisTurn serde \
-         aliases on QuantityRef, and this tripwire once we ship past 0.140. See \
-         docs/LEGACY-COMPAT.md."
-    );
-};
 
 /// CR 115.1 + CR 601.2c: Whether a target-bound player zone count declares
 /// its own target announcement or rides another announcement.
@@ -15423,7 +15398,6 @@ pub enum QuantityRef {
     /// `Player.life_lost_this_turn`, `LastTurn` reads the latched
     /// `Player.life_lost_last_turn`. No parser path emits `LastTurn` yet, so a
     /// deserialized `LastTurn` payload is classified unsupported by coverage.
-    #[serde(alias = "LifeLostThisTurn")]
     LifeLost {
         player: PlayerScope,
         #[serde(default, skip_serializing_if = "TurnWindow::is_this_turn")]
@@ -15502,7 +15476,6 @@ pub enum QuantityRef {
     /// `filter` is unsupported. The pre-window table-wide "spells cast last
     /// turn" total is exactly `SpellsCast { scope: All, filter: None, window:
     /// LastTurn }`.
-    #[serde(alias = "SpellsCastThisTurn")]
     SpellsCast {
         scope: CountScope,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -22854,6 +22827,7 @@ where
 }
 
 // LEGACY_TAP_COUNT_X_2026Q4: the count was shared by two distinct timings.
+#[allow(dead_code)]
 const _LEGACY_TAP_COUNT_X_2026Q4: () = {
     let major = parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
     let minor = parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
@@ -50264,131 +50238,63 @@ mod tests {
         }
     }
 
-    /// C1 (LEGACY_SPELLS_CAST_LAST_TURN_2026Q4): the pre-window unit tag `SpellsCastLastTurn` (the
-    /// table-wide "spells cast last turn" total) loads as `SpellsCast { All, None, LastTurn }` at
-    /// the seven serialized `QuantityRef` positions of this file; the three `StaticMode` carriers
-    /// are pinned in `types::statics`. Each position is checked with the legacy tag AND with the
-    /// canonical new shape, so a hook missing at one position fails exactly that position.
+    /// `SpellsCast` / `LifeLost` payloads without a `window` read as `ThisTurn`; the pre-window
+    /// tags (`SpellsCastThisTurn`, `LifeLostThisTurn`, and `SpellsCastLastTurn` at a compat
+    /// position) are refused; the tags round-trip with their window and `ThisTurn` is omitted.
     #[test]
-    fn legacy_spells_cast_last_turn_tag_loads_at_every_quantity_ref_position() {
-        let legacy = serde_json::json!({ "type": "SpellsCastLastTurn" });
-        let expected = QuantityRef::SpellsCast {
-            scope: CountScope::All,
-            filter: None,
-            window: TurnWindow::LastTurn,
-        };
-        let canonical = serde_json::to_value(&expected).unwrap();
-        assert_eq!(
-            canonical,
-            serde_json::json!({ "type": "SpellsCast", "scope": "All", "window": "LastTurn" }),
-            "the new tag serializes with its window and no empty filter"
-        );
-
-        for wire_attr in [legacy.clone(), canonical.clone()] {
-            // 1. PlayerFilter::PlayerAttribute.attr
-            let mut wire = serde_json::to_value(PlayerFilter::PlayerAttribute {
-                relation: PlayerRelation::All,
-                attr: Box::new(QuantityRef::LifeTotal {
-                    player: PlayerScope::ScopedPlayer,
-                }),
-                comparator: Comparator::GE,
-                value: Box::new(QuantityExpr::Fixed { value: 1 }),
-            })
-            .unwrap();
-            wire["attr"] = wire_attr.clone();
-            match serde_json::from_value::<PlayerFilter>(wire).unwrap() {
-                PlayerFilter::PlayerAttribute { attr, .. } => assert_eq!(*attr, expected),
-                other => panic!("expected PlayerAttribute, got {other:?}"),
-            }
-
-            // 2. QuantityExpr::Ref.qty (the hand-written Deserialize mirror)
-            let wire = serde_json::json!({ "type": "Ref", "qty": wire_attr.clone() });
-            assert_eq!(
-                serde_json::from_value::<QuantityExpr>(wire).unwrap(),
-                QuantityExpr::Ref {
-                    qty: expected.clone()
-                }
-            );
-
-            // 3-5. the three quantity-bearing UnlessPayScaling variants
-            for scaling in [
-                UnlessPayScaling::PerQuantityRef {
-                    quantity: QuantityRef::LifeAboveStarting,
-                },
-                UnlessPayScaling::PerAffectedAndQuantityRef {
-                    quantity: QuantityRef::LifeAboveStarting,
-                },
-                UnlessPayScaling::PerAffectedWithRef {
-                    quantity: QuantityRef::LifeAboveStarting,
-                },
-            ] {
-                let mut wire = serde_json::to_value(scaling).unwrap();
-                wire["data"]["quantity"] = wire_attr.clone();
-                let loaded: UnlessPayScaling = serde_json::from_value(wire).unwrap();
-                match loaded {
-                    UnlessPayScaling::PerQuantityRef { quantity }
-                    | UnlessPayScaling::PerAffectedAndQuantityRef { quantity }
-                    | UnlessPayScaling::PerAffectedWithRef { quantity } => {
-                        assert_eq!(quantity, expected)
-                    }
-                    other => panic!("expected a quantity scaling, got {other:?}"),
-                }
-            }
-
-            // 6-7. both sides of ParsedCondition::QuantityVsEachOpponent
-            for field in ["lhs", "rhs"] {
-                let mut wire = serde_json::to_value(ParsedCondition::QuantityVsEachOpponent {
-                    lhs: QuantityRef::LifeTotal {
-                        player: PlayerScope::Controller,
-                    },
-                    comparator: Comparator::GE,
-                    rhs: QuantityRef::LifeTotal {
-                        player: PlayerScope::Opponent {
-                            aggregate: AggregateFunction::Max,
-                        },
-                    },
-                })
-                .unwrap();
-                wire[field] = wire_attr.clone();
-                match serde_json::from_value::<ParsedCondition>(wire).unwrap() {
-                    ParsedCondition::QuantityVsEachOpponent { lhs, rhs, .. } => {
-                        assert_eq!(if field == "lhs" { lhs } else { rhs }, expected)
-                    }
-                    other => panic!("expected QuantityVsEachOpponent, got {other:?}"),
-                }
-            }
-        }
-    }
-
-    /// C2 + C3 + C4: the renamed tags. Payloads written before the window existed
-    /// (`SpellsCastThisTurn`, `LifeLostThisTurn`, no `window`) read as `ThisTurn` through the serde
-    /// aliases; the new tags round-trip with their window; `ThisTurn` is omitted so existing
-    /// card data keeps its shape apart from the tag name.
-    #[test]
-    fn renamed_history_tags_read_legacy_payloads_and_round_trip() {
-        let old_spells = serde_json::json!({
-            "type": "SpellsCastThisTurn", "scope": "Controller",
+    fn history_tags_default_their_window_and_refuse_the_pre_window_tags() {
+        let windowless_spells = serde_json::json!({
+            "type": "SpellsCast", "scope": "Controller",
             "filter": { "type": "Typed", "type_filters": ["Creature"], "properties": [] }
         });
-        let spells: QuantityRef = serde_json::from_value(old_spells).unwrap();
+        let spells: QuantityRef = serde_json::from_value(windowless_spells).unwrap();
         match &spells {
             QuantityRef::SpellsCast {
                 scope: CountScope::Controller,
                 filter: Some(_),
                 window: TurnWindow::ThisTurn,
             } => {}
-            other => panic!("legacy SpellsCastThisTurn must read as ThisTurn, got {other:?}"),
+            other => panic!("a windowless SpellsCast must read as ThisTurn, got {other:?}"),
         }
-        let old_life = serde_json::json!({
-            "type": "LifeLostThisTurn", "player": { "type": "Controller" }
+        let windowless_life = serde_json::json!({
+            "type": "LifeLost", "player": { "type": "Controller" }
         });
         assert_eq!(
-            serde_json::from_value::<QuantityRef>(old_life).unwrap(),
+            serde_json::from_value::<QuantityRef>(windowless_life).unwrap(),
             QuantityRef::LifeLost {
                 player: PlayerScope::Controller,
                 window: TurnWindow::ThisTurn,
             }
         );
+        for pre_window in [
+            serde_json::json!({ "type": "SpellsCastThisTurn", "scope": "Controller" }),
+            serde_json::json!({ "type": "LifeLostThisTurn", "player": { "type": "Controller" } }),
+        ] {
+            assert!(
+                serde_json::from_value::<QuantityRef>(pre_window.clone()).is_err(),
+                "{pre_window}"
+            );
+        }
+        // Through a compat position (the `QuantityExpr::Ref` mirror → `quantity_ref_from_value`):
+        // the canonical last-turn shape loads, the pre-window unit tag does not.
+        let last_turn = QuantityRef::SpellsCast {
+            scope: CountScope::All,
+            filter: None,
+            window: TurnWindow::LastTurn,
+        };
+        assert_eq!(
+            serde_json::from_value::<QuantityExpr>(serde_json::json!({
+                "type": "Ref",
+                "qty": { "type": "SpellsCast", "scope": "All", "window": "LastTurn" }
+            }))
+            .unwrap(),
+            QuantityExpr::Ref { qty: last_turn }
+        );
+        assert!(serde_json::from_value::<QuantityExpr>(serde_json::json!({
+            "type": "Ref",
+            "qty": { "type": "SpellsCastLastTurn" }
+        }))
+        .is_err());
 
         for qty in [
             spells,
