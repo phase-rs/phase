@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
-import { tapSweepHalfExtents, tapSweepOrbit } from "../components/board/tapGeometry.ts";
 import { observeViewportSize } from "../utils/screenScale.ts";
 import { visibleRect } from "../utils/visibleRect.ts";
 
@@ -66,8 +66,10 @@ export function nudgeWouldCoverOpponentRows(
 
 const RAIL_SELECTOR = "[data-mobile-action-right]";
 const NUDGE_SELECTOR = "[data-rail-nudge]";
-/** Every opponent battlefield row band the hint must not cover, in any board layout. */
+/** The focused opponent's rows viewport: the hint keeps clear of all of it. */
 const OPPONENT_ROWS_SELECTOR = "[data-opponent-rows]";
+/** An opponent's row outside that viewport: the hint keeps clear of its cards. */
+const OPPONENT_CARDS_SELECTOR = "[data-opponent-cards]";
 const CARD_SELECTOR = "[data-permanent-card]";
 const BOARD_SELECTOR = ".contain-paint";
 
@@ -99,43 +101,6 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
 }
 
 /**
- * The box a card can paint while it taps or untaps, so a card caught mid-turn,
- * or starting to turn after this measurement, stays inside it. `scale` is the
- * board's scale (viewport pixels per layout pixel).
- *
- * A card on its own turns only through its own tap angle (`data-tap-sweep`):
- * its untransformed size swept through that angle about its center. A card
- * attached to another card is drawn inside its host, so it turns with each
- * host as well as by itself, to angles their sweeps add up to: it counts as
- * the circle round its corners, which holds it at every angle; and its
- * center rides each host round, so the box grows by how far that center can
- * swing about each host's center.
- */
-export function sweptCardBox(card: HTMLElement, scale: RailScale): DOMRect {
-  const rect = card.getBoundingClientRect();
-  const center = { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 };
-  const width = card.offsetWidth * scale.x;
-  const height = card.offsetHeight * scale.y;
-  let swing = 0;
-  let attached = false;
-  for (let host = card.parentElement?.closest<HTMLElement>(CARD_SELECTOR); host; host = host.parentElement?.closest<HTMLElement>(CARD_SELECTOR)) {
-    attached = true;
-    const hostRect = host.getBoundingClientRect();
-    const distance = Math.hypot(center.x - (hostRect.left + hostRect.right) / 2, center.y - (hostRect.top + hostRect.bottom) / 2);
-    swing += tapSweepOrbit(distance, tapSweep(host));
-  }
-  const corner = Math.hypot(width, height) / 2;
-  const reach = attached ? { inline: corner, block: corner } : tapSweepHalfExtents(width, height, tapSweep(card));
-  const halfWidth = Math.max(reach.inline + swing, rect.width / 2);
-  const halfHeight = Math.max(reach.block + swing, rect.height / 2);
-  return new DOMRect(center.x - halfWidth, center.y - halfHeight, halfWidth * 2, halfHeight * 2);
-}
-
-function tapSweep(card: Element): number {
-  return Number.parseFloat(card.getAttribute("data-tap-sweep") ?? "") || 0;
-}
-
-/**
  * A first-run hint in the action rail (Learn Flow, then Sandbox tools, then
  * Report a card) yields (is not drawn) only while drawing it would put it over
  * an opponent's battlefield rows, so a land or an attached card there is never
@@ -145,14 +110,14 @@ function tapSweep(card: Element): number {
  * in effect, since switching between the split and focused multiplayer boards
  * remounts the opponent rows.
  *
- * The rows are every element marked `data-opponent-rows`, in every board
- * layout: each opponent's creatures (the row of cards, or the crowded creature
- * grid), and the rows above them (other, lands, support and command): the
- * focused opponent's rows viewport, or a split pane's other row and middle row.
- * Each card in them counts too, as the box it fills through its whole tap or
- * untap (`sweptCardBox`), as much as its scrollports show: a tapped or attached
- * card can reach past its row's box, and a card turns by a transform that no
- * observer reports, so the box already holds every angle it can turn to.
+ * What it keeps clear of, in every board layout: the focused opponent's rows
+ * viewport (`data-opponent-rows`: other, lands, support and command) as a
+ * whole, and every opponent card, each as its live rectangle as much as its
+ * scrollports show (a tapped or attached card can reach past its row's box).
+ * The cards are those in that viewport and in the rows marked
+ * `data-opponent-cards`: each opponent's creatures (the row of cards, or the
+ * crowded creature grid) and a split pane's other row and middle row. Those
+ * rows' empty space does not count, so the hint still shows beside the cards.
  *
  * The hints stay in their first-run order: a yielded hint is "not now", and
  * the next one still waits for it to be dismissed (deliberate).
@@ -168,7 +133,11 @@ function tapSweep(card: Element): number {
  * for size, and scrolling remeasures. That covers a Customize Layout drag or
  * scale (the rail wrapper's transform), a band resize (the board grid's
  * `gridTemplateRows`), the game log opening (the board shrinks) and a row
- * mounting above another.
+ * mounting above another. A card turns (taps, untaps, lunges) by writing its
+ * own `style` transform, so each protected row's subtree is observed for
+ * `style` too; that measure runs as the card is written, before the frame is
+ * painted, and applies its answer at once, so a turning card is never painted
+ * under the hint.
  */
 export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLayout: string): boolean {
   const [yields, setYields] = useState(false);
@@ -180,6 +149,10 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
       return;
     }
     const footprints = (footprintsRef.current ??= new Map());
+    // Observer callbacks apply a changed answer at once (`flushSync`); measures
+    // inside this effect need not, and must not.
+    let applyNow = false;
+    let current: boolean | null = null;
     // Kept apart: an element first observed for size, as a sibling on one path,
     // still gets its mutation subscription when it lies on another path.
     const sized = new Set<Element>();
@@ -188,6 +161,11 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
     // A drag, a Flex Layout scale or a band resize moves the rail or a row by
     // writing an ancestor's style, without resizing the rail or the row.
     const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => measure());
+    // A card turns by writing its own transform. One observer per effect: a
+    // second observe() call on the same target with the path observer would
+    // replace that observer's options there.
+    const cardObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => measure());
+    const cardRows = new Set<Element>();
     const observeSize = (element: Element) => {
       if (sized.has(element)) return;
       sized.add(element);
@@ -230,31 +208,35 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
         });
       }
       const rows = Array.from(document.querySelectorAll<HTMLElement>(OPPONENT_ROWS_SELECTOR));
-      for (const row of rows) observePath(row);
-      // A tapped or attached card can reach past its row's box, and turns
-      // without resizing anything: count each card's swept box too, as much of
-      // it as its scrollports show.
-      const boxes = rows.flatMap((row) => {
-        const rowRect = row.getBoundingClientRect();
-        const boardScale: RailScale = {
-          x: row.offsetWidth > 0 ? rowRect.width / row.offsetWidth : 1,
-          y: row.offsetHeight > 0 ? rowRect.height / row.offsetHeight : 1,
-        };
-        return [
-          rowRect,
-          ...Array.from(row.querySelectorAll<HTMLElement>(CARD_SELECTOR), (card) =>
-            visibleRect(card, sweptCardBox(card, boardScale))),
-        ];
-      });
-      setYields(nudgeWouldCoverOpponentRows(
-        railRect, nudge !== null, rememberedFootprint(footprints.get(wantedNudge), viewport), scale, boxes));
+      const cardHolders = [...rows, ...Array.from(document.querySelectorAll<HTMLElement>(OPPONENT_CARDS_SELECTOR))];
+      for (const holder of cardHolders) {
+        observePath(holder);
+        if (!cardRows.has(holder)) {
+          cardRows.add(holder);
+          cardObserver?.observe(holder, { subtree: true, attributes: true, attributeFilter: ["style"] });
+        }
+      }
+      // Each card as it is drawn now, as much of it as its scrollports show.
+      const boxes = [
+        ...rows.map((row) => row.getBoundingClientRect()),
+        ...cardHolders.flatMap((holder) => Array.from(holder.querySelectorAll(CARD_SELECTOR), (card) => visibleRect(card))),
+      ];
+      const next = nudgeWouldCoverOpponentRows(
+        railRect, nudge !== null, rememberedFootprint(footprints.get(wantedNudge), viewport), scale, boxes);
+      // From an observer, apply a change before the frame is painted.
+      if (next !== current && applyNow) flushSync(() => setYields(next));
+      else setYields(next);
+      current = next;
     };
     measure();
     const stopViewport = observeViewportSize(measure);
+    // The measures above ran in this layout effect, already before paint.
+    applyNow = true;
     document.addEventListener("scroll", measure, { capture: true, passive: true });
     return () => {
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
+      cardObserver?.disconnect();
       stopViewport();
       document.removeEventListener("scroll", measure, { capture: true });
     };

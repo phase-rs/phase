@@ -555,9 +555,9 @@ export function PlayerArea({
       <div
         className={middleRowClass}
         data-debug-label="Middle Row"
-        // A split pane's opponent rows have no rows viewport: mark the row itself
-        // (the focused viewport carries the mark there).
-        data-opponent-rows={isMirrored && !constrainOpponentRows ? "" : undefined}
+        // A split pane's opponent rows have no rows viewport: the hint keeps clear
+        // of the cards in this row (the focused viewport is protected whole).
+        data-opponent-cards={isMirrored && !constrainOpponentRows ? "" : undefined}
       >
         {middleOrder.map((key) => {
           const cell = middleCells[key];
@@ -631,7 +631,7 @@ export function PlayerArea({
       >
         {isMirrored ? (
           <>
-            {!constrainOpponentRows && <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" opponentRows />}
+            {!constrainOpponentRows && <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" opponentCards />}
             <div
               className={`relative ${constrainOpponentRows ? "flex min-h-0 flex-col" : isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}
               style={constrainOpponentRows ? { maxHeight: `${opponentRowsHeightFraction * 100}%` } : undefined}
@@ -658,7 +658,7 @@ export function PlayerArea({
                 side="left"
                 className="w-full"
                 splitOverview={splitOverview}
-                opponentRows
+                opponentCards
               />
             </div>
           </>

@@ -37,9 +37,9 @@ interface BattlefieldRowProps {
    *  above; a lower floor lets the measure-based fit actually fit. */
   splitOverview?: boolean;
   /** An opponent's row outside a rows viewport (creatures; other in a split
-   *  pane): marked `data-opponent-rows` so the action rail's first-run hint
-   *  never covers it. */
-  opponentRows?: boolean;
+   *  pane): marked `data-opponent-cards` so the action rail's first-run hint
+   *  never covers a card in it. */
+  opponentCards?: boolean;
 }
 
 const ROW_JUSTIFY: Record<string, string> = {
@@ -85,7 +85,7 @@ export function BattlefieldRow({
   dividerBeforeIndex,
   fixedSize = false,
   splitOverview = false,
-  opponentRows = false,
+  opponentCards = false,
 }: BattlefieldRowProps) {
   const { t } = useTranslation("game");
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
@@ -271,7 +271,7 @@ export function BattlefieldRow({
   return (
     <div
       ref={containerRef}
-      data-opponent-rows={opponentRows ? "" : undefined}
+      data-opponent-cards={opponentCards ? "" : undefined}
       className={`relative flex ${minH} ${rowType === "creatures" ? `${creatureClass} ${creatureWrap ? "gap-x-2 gap-y-3" : "gap-2"}` : nonCreatureClass} ${ROW_JUSTIFY[rowType]} ${className ?? ""}`}
       style={rowStyle}
     >

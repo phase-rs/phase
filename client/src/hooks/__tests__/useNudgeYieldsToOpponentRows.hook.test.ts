@@ -154,10 +154,20 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     expect(result.current).toBe(true);
   });
 
-  it("counts a split pane's rows, which have no rows viewport", () => {
-    // Marked rows only: no data-opponent-rows-scroller anywhere.
-    expect(document.querySelector("[data-opponent-rows-scroller]")).toBeNull();
+  it("counts a split pane's cards, which have no rows viewport, and not the rest of their row", () => {
+    // A split pane's row: marked for its cards only; no rows viewport anywhere.
+    rows.removeAttribute("data-opponent-rows");
+    rows.setAttribute("data-opponent-cards", "");
+    expect(document.querySelector("[data-opponent-rows], [data-opponent-rows-scroller]")).toBeNull();
+    const card = element({ "data-permanent-card": "7" }, rows);
+    rects.set(card, { left: 100, right: 160, top: 60, bottom: 144 });
+    // The row reaches into the hint's band; its card, at the left, does not.
     moveRows(210);
+    const first = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(first.result.current).toBe(false);
+    first.unmount();
+    // A card under the hint does.
+    rects.set(card, { left: 1400, right: 1460, top: 126, bottom: 210 });
     const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
     expect(result.current).toBe(true);
   });
@@ -245,18 +255,30 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     expect(result.current).toBe(true);
   });
 
-  it("counts a card's whole tap sweep, before it turns and with no observer firing as it turns", () => {
-    // An untapped 60 x 84 card that taps to 17 degrees, inside its row's box and
-    // clear of the hint (bottom 194, hint top 200). Its tap overshoots and
-    // sweeps its corners about 7 px lower, over the hint.
-    const card = element({ "data-permanent-card": "card-1", "data-tap-sweep": "17" }, rows);
-    rects.set(card, { left: 1400, right: 1460, top: 110, bottom: 194 });
+  it("keeps clear of a creature row's cards, not its empty space, and follows a card as it turns", async () => {
+    // The opponent's creature row spans the board and reaches into the hint's
+    // band (y 200-250); its one card sits far to the left.
+    const creatures = element({ "data-opponent-cards": "" }, pane);
+    rects.set(creatures, { left: 0, right: 1600, top: 150, bottom: 240 });
+    const card = element({ "data-permanent-card": "card-1" }, creatures);
+    rects.set(card, { left: 100, right: 160, top: 150, bottom: 234 });
     const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
+    expect(result.current).toBe(false);
+    // A card in the hint's column, clear of it: bottom 196.
+    rects.set(card, { left: 1400, right: 1460, top: 112, bottom: 196 });
+    reportResize(creatures);
+    expect(result.current).toBe(false);
+    // It taps: only its own transform is written; nothing resizes. Turned, its
+    // corners reach y 205, over the hint.
+    rects.set(card, { left: 1392, right: 1468, top: 103, bottom: 205 });
+    card.setAttribute("style", "transform: rotate(17deg)");
+    await flushMutations();
     expect(result.current).toBe(true);
-    // The same card on a board that never taps past 0 degrees fits.
-    card.setAttribute("data-tap-sweep", "0");
-    const { result: still } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
-    expect(still.current).toBe(false);
+    // It untaps: clear again, and the hint returns.
+    rects.set(card, { left: 1400, right: 1460, top: 112, bottom: 196 });
+    card.setAttribute("style", "transform: none");
+    await flushMutations();
+    expect(result.current).toBe(false);
   });
 
   it("measures afresh when the board layout switches, before any observer fires", () => {

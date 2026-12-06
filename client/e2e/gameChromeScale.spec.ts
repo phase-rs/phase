@@ -1056,13 +1056,16 @@ for (const { hint: hintName, railScale, dismissedHints } of railHintCases) {
     await settings.getByRole("button", { name: "Visual", exact: true }).click();
     await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
     await expect(settings).toHaveCount(0);
-    // Premise: the hint starts clear of the opponent's rows, which span the rail's column.
+    // Premise: the hint starts clear of the opponent's rows (which span the
+    // rail's column) and of every opponent card in its column. At 2x its
+    // column takes in the opponent's creature, just above it.
     await expect(hint).toHaveCount(1);
     const rowsBox = (await rows.boundingBox())!;
     const hintBox = (await hint.boundingBox())!;
     const railBox = (await rail.boundingBox())!;
-    const rowsBottom = rowsBox.y + rowsBox.height;
-    expect(hintBox.y).toBeGreaterThan(rowsBottom + 40);
+    const rowsBottom = await protectedBottom(page.getByTestId("player-area-1"), hintBox);
+    expect(rowsBottom).toBeGreaterThanOrEqual(rowsBox.y + rowsBox.height);
+    expect(hintBox.y).toBeGreaterThanOrEqual(rowsBottom);
     expect(rowsBox.x).toBeLessThan(railBox.x);
     expect(rowsBox.x + rowsBox.width).toBeGreaterThan(railBox.x + railBox.width / 2);
     if (railScale !== 1) {
@@ -1073,9 +1076,12 @@ for (const { hint: hintName, railScale, dismissedHints } of railHintCases) {
       expect(scale).toBeCloseTo(railScale, 1);
     }
 
-    // Drag up until the shown hint would cross the rows' bottom edge by 2 px.
-    // Only the rail's translate changes: no resize and no game action.
-    await dragRail(page, rowsBottom - 2 - hintBox.y);
+    // Drag up until the shown hint would cross that edge by 42 px, then back
+    // down to 2 px over it. Only the rail's translate changes: no resize and
+    // no game action.
+    await dragRail(page, rowsBottom - 42 - hintBox.y);
+    await expect(hint).toHaveCount(0);
+    await dragRail(page, 40);
     await expect(hint).toHaveCount(0);
     expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
 
@@ -1087,6 +1093,24 @@ for (const { hint: hintName, railScale, dismissedHints } of railHintCases) {
     expect(returned.y).toBeGreaterThanOrEqual(rowsBottom);
     expect(returned.y).toBeLessThan(rowsBottom + 12);
   });
+}
+
+/**
+ * The lowest edge, within `column`'s x range, of what a first-run hint keeps
+ * clear of in an opponent's `area`: the rows viewport, and each card outside
+ * it. Found by the board's own structure, not the marks under test.
+ */
+async function protectedBottom(area: Locator, column: { x: number; width: number }) {
+  return area.evaluate((element, column) => {
+    const inColumn = (rect: DOMRect) => rect.right > column.x && rect.left < column.x + column.width;
+    const rects = [
+      ...Array.from(element.querySelectorAll("[data-opponent-rows-scroller]"), (scroller) => scroller.getBoundingClientRect()),
+      ...Array.from(element.querySelectorAll("[data-permanent-card]"))
+        .filter((card) => !card.closest("[data-opponent-rows-scroller]"))
+        .map((card) => card.getBoundingClientRect()),
+    ].filter(inColumn);
+    return Math.max(...rects.map((rect) => rect.bottom));
+  }, { x: column.x, width: column.width });
 }
 
 /** Opens Customize Layout from the game menu (Settings, Visual). */
@@ -1109,38 +1133,50 @@ async function cardTakesTapAtCentre(card: Locator) {
 }
 
 /**
- * The lowest edge `card` reaches untapped or turned to the angle it taps to
- * (`data-tap-sweep`), from its untransformed size about its center: plain
- * rotation geometry, without the spring's overshoot.
+ * Starts recording, for every frame until `stopHintFrames`, whether a first-run
+ * hint is drawn in the rail and whether it overlaps the card `cardSelector`.
+ * Each frame is read after its animation callbacks and layout, before paint
+ * (a ResizeObserver on a probe resized every frame), so it is what is painted.
  */
-async function tappedBottom(card: Locator) {
-  return card.evaluate((element) => {
-    if (!(element instanceof HTMLElement)) throw new Error("Not a card");
-    const rect = element.getBoundingClientRect();
-    const angle = Number(element.getAttribute("data-tap-sweep") ?? "0") * Math.PI / 180;
-    const half = (element.offsetWidth * Math.sin(angle) + element.offsetHeight * Math.cos(angle)) / 2;
-    return Math.max(rect.bottom, (rect.top + rect.bottom) / 2 + half);
-  });
-}
-
-/** Starts counting the first-run hints in the rail on every animation frame, until `stopHintFrames`. */
-async function startHintFrames(page: Page) {
-  await page.evaluate(() => {
-    const record = { counts: [] as number[], running: true };
+async function startHintFrames(page: Page, cardSelector: string) {
+  await page.evaluate((cardSelector) => {
+    const record = { frames: [] as { drawn: boolean; overlap: boolean }[], running: true };
     Object.assign(window, { __hintFrames: record });
+    const probe = document.createElement("div");
+    probe.style.cssText = "position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none";
+    document.body.appendChild(probe);
+    const sample = new ResizeObserver(() => {
+      const hint = document.querySelector("[data-mobile-action-right] [data-rail-nudge]");
+      const card = document.querySelector(cardSelector);
+      let overlap = false;
+      if (hint && card) {
+        const a = hint.getBoundingClientRect();
+        const b = card.getBoundingClientRect();
+        overlap = a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom;
+      }
+      record.frames.push({ drawn: hint !== null, overlap });
+    });
+    sample.observe(probe);
+    let wide = false;
     const tick = () => {
-      record.counts.push(document.querySelectorAll("[data-mobile-action-right] [data-rail-nudge]").length);
-      if (record.running) requestAnimationFrame(tick);
+      if (!record.running) {
+        sample.disconnect();
+        probe.remove();
+        return;
+      }
+      wide = !wide;
+      probe.style.width = wide ? "2px" : "1px";
+      requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
-  });
+  }, cardSelector);
 }
 
 async function stopHintFrames(page: Page) {
   return page.evaluate(() => {
-    const record = (window as unknown as { __hintFrames: { counts: number[]; running: boolean } }).__hintFrames;
+    const record = (window as unknown as { __hintFrames: { frames: { drawn: boolean; overlap: boolean }[]; running: boolean } }).__hintFrames;
     record.running = false;
-    return record.counts;
+    return record.frames;
   });
 }
 
@@ -1178,22 +1214,19 @@ for (const { row, cardId } of splitRowCases) {
     expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
     expect(await cardTakesTapAtCentre(card), "the covered card takes a tap at its centre").toBe(true);
 
-    // Down until the hint clears the card's tapped box by 8 px (the creature is
-    // untapped; its tap would reach lower): it returns and stays.
+    // Down until the hint clears the card by 8 px: it returns and stays.
     const parked = centre.y - 20;
-    const reach = await tappedBottom(card);
-    expect(reach).toBeGreaterThanOrEqual(cardBox.y + cardBox.height - 0.5);
-    await dragRail(page, reach + 8 - parked);
+    await dragRail(page, cardBox.y + cardBox.height + 8 - parked);
     await expect(hint).toHaveCount(1);
     expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
     const returned = (await hint.boundingBox())!;
-    expect(returned.y).toBeGreaterThanOrEqual(reach);
-    expect(returned.y).toBeLessThan(reach + 16);
+    expect(returned.y).toBeGreaterThanOrEqual(cardBox.y + cardBox.height);
+    expect(returned.y).toBeLessThan(cardBox.y + cardBox.height + 16);
     expect(await cardTakesTapAtCentre(card)).toBe(true);
   });
 }
 
-test("4-seat split, normal motion: a first-run hint due as the last stack entry resolves stays yielded while that entry taps an opponent's creature into its band", async ({ page }) => {
+test("4-seat split, normal motion: a first-run hint due as the last stack entry resolves is never painted over the opponent's creature that entry taps into its band", async ({ page }) => {
   const viewport = { width: 1600, height: 1200 };
   // The hint's footprint at this size, from a board where it shows (the same
   // saved preferences; the rail is the same with an empty stack).
@@ -1221,10 +1254,9 @@ test("4-seat split, normal motion: a first-run hint due as the last stack entry 
   await expect(hint).toHaveCount(0);
 
   // Park the rail so the hint, when it is due, would start 4 px below the
-  // untapped Bears: clear of them as they stand, inside their tapped box.
+  // untapped Bears: clear of them as they stand, inside their tapped picture.
   const untapped = (await bears.boundingBox())!;
   const untappedBottom = untapped.y + untapped.height;
-  const reach = await tappedBottom(bears);
   const railBox = (await rail.boundingBox())!;
   await openCustomizeLayout(page);
   await dragRail(page, untappedBottom + 4 + footprint.height - railBox.y);
@@ -1235,29 +1267,31 @@ test("4-seat split, normal motion: a first-run hint due as the last stack entry 
     right: parkedRail.x + parkedRail.width,
     top: parkedRail.y - footprint.height,
   };
-  // Premises: the band starts below the untapped Bears and above their tapped
-  // bottom, and the Bears' center lies in the band's column.
+  // Premises: the band starts below the untapped Bears, and the Bears' center
+  // lies in the band's column.
   expect(band.top).toBeGreaterThan(untappedBottom);
-  expect(band.top).toBeLessThan(reach - 4);
   expect(untapped.x + untapped.width / 2).toBeGreaterThan(band.left + 8);
   expect(untapped.x + untapped.width / 2).toBeLessThan(band.right - 8);
 
   // Resolve: the stack empties (the hint is due) as the Bears start to turn.
-  await startHintFrames(page);
+  await startHintFrames(page, '[data-testid="player-area-3"] [data-permanent-card="104"]');
   await page.getByRole("button", { name: "Resolve", exact: true }).click();
   await expect(bears).toHaveAttribute("data-tap-angle", "17");
   await expect.poll(() => bears.evaluate((element) => {
     const { a, b } = new DOMMatrixReadOnly(getComputedStyle(element).transform);
     return Math.atan2(b, a) * 180 / Math.PI;
   })).toBeCloseTo(17, 0);
-  // Settled and a while longer: the hint never drew.
+  // Settled and a while longer.
   await railHintCountsOverFrames(page, 30);
   const frames = await stopHintFrames(page);
   expect(frames.length).toBeGreaterThan(30);
-  expect(new Set(frames), "the hint never draws over the turning Bears").toEqual(new Set([0]));
-  // Premise: the tapped Bears do reach into the band.
+  // No painted frame shows the hint over the turning Bears, and once they rest
+  // tapped (reaching into its band) it stays yielded.
+  expect(frames.filter((frame) => frame.overlap), "frames with the hint over the Bears").toEqual([]);
+  expect(new Set(frames.slice(-30).map((frame) => frame.drawn)), "yielded over the tapped Bears").toEqual(new Set([false]));
+  // Premise: the tapped Bears do reach 4 px or more into the band.
   const tapped = (await bears.boundingBox())!;
-  expect(tapped.y + tapped.height).toBeGreaterThan(band.top);
+  expect(tapped.y + tapped.height).toBeGreaterThan(band.top + 4);
 
   // On the same board, moved 8 px clear of the tapped Bears, the hint draws.
   await openCustomizeLayout(page);
@@ -1330,13 +1364,14 @@ for (const { change, landscape } of orientationCases) test(`a first-run hint mea
   const portrait = { width: 700, height: 740 };
   const rail = page.locator("[data-mobile-action-right]");
   const hint = rail.locator("[data-rail-nudge]");
-  const rows = page.getByTestId("player-area-1").locator("[data-opponent-rows-scroller]").first();
+  // The lowest protected edge in the hint's column: the rows viewport, and
+  // each opponent card outside it.
   const measure = async () => {
     await expect(hint).toHaveCount(1);
     const hintBox = (await hint.boundingBox())!;
-    const rowsBox = (await rows.boundingBox())!;
+    const rowsBottom = await protectedBottom(page.getByTestId("player-area-1"), hintBox);
     const gap = await rail.evaluate((element) => Number.parseFloat(getComputedStyle(element).rowGap) || 0);
-    return { top: hintBox.y, height: hintBox.height, rowsBottom: rowsBox.y + rowsBox.height, gap };
+    return { top: hintBox.y, height: hintBox.height, rowsBottom, gap };
   };
   await page.setViewportSize(landscape);
   await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused" });

@@ -139,40 +139,12 @@ function tapOffsetSweep(offset: number, angle: number) {
   };
 }
 
-/** The farthest a tap or untap of `angle` degrees turns a card, overshoot included,
- * capped at a quarter turn (past it a centered card's box shrinks again). */
-function sweptTapAngle(angle: number): number {
-  return Math.min(Math.PI / 2, angle * Math.PI / 180 * SWEEP_MULTIPLIER);
-}
-
-/** Half the width and height of the box a centered `width` x `height` card fills
- * at any point of a tap or untap of `angle` degrees: the union of its untapped
- * and tapped boxes and every box between, overshoot included. Same peaks as
- * `tapSweepClearance`, in pixels. */
-export function tapSweepHalfExtents(width: number, height: number, angle: number): { inline: number; block: number } {
-  const sweep = sweptTapAngle(angle);
-  const blockPeak = Math.min(sweep, Math.atan2(width, height));
-  const inlinePeak = Math.min(sweep, Math.atan2(height, width));
-  return {
-    inline: (height * Math.sin(inlinePeak) + width * Math.cos(inlinePeak)) / 2,
-    block: (width * Math.sin(blockPeak) + height * Math.cos(blockPeak)) / 2,
-  };
-}
-
-/** How far a point `distance` from a host card's center can move while the host
- * taps or untaps through `angle` degrees (an attachment rides its host round):
- * the chord of the swept arc, overshoot included, at most the diameter. */
-export function tapSweepOrbit(distance: number, angle: number): number {
-  const sweep = Math.min(Math.PI, angle * Math.PI / 180 * SWEEP_MULTIPLIER);
-  return 2 * distance * Math.sin(sweep / 2);
-}
-
 /** Maximum centered-rotation overhang, resolved in each row's CSS size context.
  * `angle` includes any independently rotating attachment descendants; the
  * fixed-pixel paint outset is added by the caller, outside face-size scaling.
  */
 export function tapSweepClearance(face: "--card" | "--art-crop", angle: number) {
-  const sweep = sweptTapAngle(angle);
+  const sweep = Math.min(Math.PI / 2, angle * Math.PI / 180 * SWEEP_MULTIPLIER);
   const width = `var(${face}-w)`;
   const height = `var(${face}-h)`;
   // w*sin(a) + h*cos(a) peaks at atan2(w,h), not necessarily at the
