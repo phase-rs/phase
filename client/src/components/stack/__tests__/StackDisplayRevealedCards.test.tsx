@@ -168,7 +168,8 @@ describe("StackDisplay revealed cards", () => {
   });
 
   // Escape shuts the bubble that opened unasked, and it stays shut when focus leaves or
-  // another entry is asked for; only asking for that entry again reopens it.
+  // another entry is asked for; asking for that entry again (focus arriving at it, or a
+  // click on it while it already has focus) reopens it.
   it("keeps an Escaped bubble shut until its own entry is asked for again", () => {
     const reflexive = (id: number) =>
       buildStackEntry({
@@ -223,6 +224,15 @@ describe("StackDisplay revealed cards", () => {
 
     // Asking for it again (focus arriving at it) reopens it.
     act(() => top.focus());
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+
+    // Escape leaves focus on the card, so a mouse click on it fires no focus or hover:
+    // the click itself asks for the bubble again.
+    fireEvent.keyDown(top, { key: "Escape" });
+    expect(shown()).toEqual([]);
+    expect(top).toHaveFocus();
+    fireEvent.pointerDown(top, { pointerType: "mouse" });
+    fireEvent.click(top);
     expect(shown()).toEqual(["Revealed: Three Drop"]);
   });
 });

@@ -106,8 +106,11 @@ interface StackBoardBounds {
 }
 
 /** Measure the paint-contained board, not the window: the log can take either
- * dimension. Rail and prompt coordinates are converted to that same space. */
-function useStackBoardBounds(panel: HTMLElement | null): StackBoardBounds | null {
+ * dimension. Rail and prompt coordinates are converted to that same space.
+ * `onChange` runs too whenever the panel, board, rail or menu changes size or style,
+ * including each frame of a drag, which moves the panel by its widget's transform and
+ * re-renders nothing (the bounds here can stay the same). */
+function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): StackBoardBounds | null {
   const [bounds, setBounds] = useState<StackBoardBounds | null>(null);
   const measure = useCallback(() => {
     if (!panel) return;
@@ -159,12 +162,16 @@ function useStackBoardBounds(panel: HTMLElement | null): StackBoardBounds | null
     const rail = document.querySelector<HTMLElement>(ACTION_RAIL_SELECTOR);
     const board = panel.closest<HTMLElement>(".contain-paint");
     const menu = board?.querySelector<HTMLElement>("[data-game-menu-anchor]");
-    const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    const changed = () => {
+      measure();
+      onChange?.();
+    };
+    const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(changed);
     // Observe the board even when the rail is absent or sits beside the stack.
     for (const element of new Set([panel, board, rail, rail?.parentElement, menu])) {
       if (element) resizeObserver?.observe(element);
     }
-    const styleObserver = new MutationObserver(measure);
+    const styleObserver = new MutationObserver(changed);
     for (const element of [panel, board, rail, menu]) {
       if (element) styleObserver.observe(element, { attributes: true, attributeFilter: ["style"] });
     }
@@ -172,7 +179,7 @@ function useStackBoardBounds(panel: HTMLElement | null): StackBoardBounds | null
       resizeObserver?.disconnect();
       styleObserver.disconnect();
     };
-  }, [panel, measure]);
+  }, [panel, measure, onChange]);
   return bounds;
 }
 
@@ -285,14 +292,15 @@ export function StackDisplay({
   const [focusedStackEntryId, setFocusedStackEntryId] = useState<ObjectId | null>(null);
   const [pinnedStackEntryId, setPinnedStackEntryId] = useState<ObjectId | null>(null);
   // The entry whose bubble Escape shut. It stays shut, also as the default bubble, until that
-  // entry itself is asked for again (hovered, tapped, or focus arriving at it); focus or hover
+  // entry itself is asked for again (hovered, clicked or tapped, or focus arriving at it); focus or hover
   // leaving, or another entry asked for, does not reopen it.
   const [dismissedCalloutEntryId, setDismissedCalloutEntryId] = useState<ObjectId | null>(null);
   const clearCalloutDismissal = useCallback((entryId: ObjectId) => {
     setDismissedCalloutEntryId((current) => current === entryId ? null : current);
   }, []);
   // Whether an ability callout fits beside the panel, measured after every render (resize,
-  // dock, drag and scale all re-render) and when the panel's slide-in or collapse settles.
+  // dock and scale all re-render), on each frame of a drag (see useStackBoardBounds), and
+  // when the panel's slide-in or collapse settles.
   const stackPanelRef = useRef<HTMLDivElement>(null);
   const [calloutFitsBeside, setCalloutFitsBeside] = useState(true);
   const measureCalloutFit = useCallback(() => {
@@ -317,37 +325,14 @@ export function StackDisplay({
   const attachPanel = useCallback((container: HTMLDivElement | null) => {
     setPanelAnchor(container?.closest<HTMLElement>(`[data-flex-zone="${STACK_PANEL_ZONE}"]`) ?? null);
   }, []);
-  const boardBounds = useStackBoardBounds(panelAnchor);
+  // The bubble room is re-measured on every render (a resize re-renders through
+  // observeViewportSize below) and, through the board observers, on each frame of a drag,
+  // so the bubble that opens unasked follows where the panel is now.
+  const boardBounds = useStackBoardBounds(panelAnchor, measureCalloutFit);
   const actionRailTopPx = boardBounds?.railTop ?? null;
   const anchorWidth = boardBounds?.anchorWidth || null;
 
   useEffect(() => observeViewportSize(() => setViewport(getViewportSize())), []);
-
-  // A drag moves the panel by its Flex Layout widget's transform, which re-renders nothing
-  // here, and a resize can leave the panel's own size unchanged: re-measure the bubble room
-  // on each (once a frame), so the bubble that opens unasked follows where the panel is now,
-  // during the drag and after its release.
-  useEffect(() => {
-    if (!panelAnchor) return;
-    let frame: number | null = null;
-    const schedule = () => {
-      if (frame !== null) return;
-      frame = requestAnimationFrame(() => {
-        frame = null;
-        measureCalloutFit();
-      });
-    };
-    const styleObserver = new MutationObserver(schedule);
-    styleObserver.observe(panelAnchor, { attributes: true, attributeFilter: ["style"] });
-    window.addEventListener("resize", schedule);
-    window.addEventListener("pointerup", schedule, true);
-    return () => {
-      styleObserver.disconnect();
-      window.removeEventListener("resize", schedule);
-      window.removeEventListener("pointerup", schedule, true);
-      if (frame !== null) cancelAnimationFrame(frame);
-    };
-  }, [panelAnchor, measureCalloutFit]);
 
   // Leaving a card whose callout is open keeps it hovered for a moment, so the pointer can cross
   // the gap to the callout beside the panel; entering the callout (a child of the card in React)
@@ -384,8 +369,8 @@ export function StackDisplay({
     const current = focusedEntryRef.current;
     focusedEntryRef.current = focused ? entryId : current === entryId ? null : current;
     setFocusedStackEntryId(focusedEntryRef.current);
-    // Only asking for the shut bubble's own entry again (focus arriving at it) reopens it.
-    // Focus leaving, or moving inside the entry and its bubble (Escape inside a bubble
+    // Focus arriving at the shut bubble's own entry asks for it again (as hovering, clicking
+    // or tapping it does). Focus leaving, or moving inside the entry and its bubble (Escape inside a bubble
     // focuses its card first), keeps it shut.
     if (arriving) clearCalloutDismissal(entryId);
   }, [clearCalloutDismissal]);
@@ -806,10 +791,8 @@ export function StackDisplay({
                         cardSize={cardSize}
                         onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered, calloutOpen)}
                         onFocusChange={(focused) => handleStackEntryFocus(entry.id, focused)}
-                        onTap={() => {
-                          setPinnedStackEntryId(entry.id);
-                          clearCalloutDismissal(entry.id);
-                        }}
+                        onTap={() => setPinnedStackEntryId(entry.id)}
+                        onAskCallout={() => clearCalloutDismissal(entry.id)}
                         onDismissCallout={() => {
                           setDismissedCalloutEntryId(entry.id);
                           setPinnedStackEntryId((current) => current === entry.id ? null : current);

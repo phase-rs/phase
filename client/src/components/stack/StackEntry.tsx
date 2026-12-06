@@ -86,9 +86,11 @@ interface StackEntryProps {
   onTap?: () => void;
   /** Escape on the card or in its bubble: shut the bubble until it is asked for again. */
   onDismissCallout?: () => void;
+  /** A click or tap on the card, by any pointer: asks for its bubble again after Escape. */
+  onAskCallout?: () => void;
 }
 
-export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout }: StackEntryProps) {
+export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout }: StackEntryProps) {
   const { t } = useTranslation(["game", "common"]);
   const isMobile = useIsMobile();
   const playerId = usePlayerId();
@@ -288,6 +290,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const handleClick = () => {
     touchFocusPending.current = false;
     if (longPressFired.current) { longPressFired.current = false; return; }
+    // A mouse click on a card already focused (Escape leaves focus there) fires no focus or
+    // hover, so the click itself asks for the bubble again, as a tap does.
+    onAskCallout?.();
     if (lastPointerType.current === "touch" || lastPointerType.current === "pen") {
       onTap?.();
       // A tap on an ability whose bubble is shut (a covered row's visible strip, say) opens

@@ -209,6 +209,10 @@ describe("StackCallout placement", () => {
     const box = placed();
     expect(box.beside).toBe(true);
     expect(box.right).toBeLessThanOrEqual(panelRect.left - STACK_CALLOUT_GAP_PX + 0.5);
+    // Uncapped, its content neither scrolls nor adds a tab stop.
+    const content = box.bubble.querySelector<HTMLElement>("p")!.parentElement!;
+    expect(content.style.maxHeight).toBe("");
+    expect(content).not.toHaveAttribute("tabindex");
   });
 
   // The board clips the bubble (it is drawn in the board's layer, under the board's menus), so
@@ -224,6 +228,9 @@ describe("StackCallout placement", () => {
     const content = box.bubble.querySelector<HTMLElement>("p")!.parentElement!;
     expect(content).toHaveClass("overflow-y-auto");
     expect(content.style.maxHeight).not.toBe("");
+    // It scrolls, so the keyboard must reach it: a tab stop (a browser need not make a
+    // scroller focusable by itself; Safari does not).
+    expect(content).toHaveAttribute("tabindex", "0");
     expect(box.bubble.querySelector("span[aria-hidden]")!.parentElement).toBe(box.bubble);
   });
 

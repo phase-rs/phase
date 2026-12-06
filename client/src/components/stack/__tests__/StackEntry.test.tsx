@@ -378,6 +378,47 @@ describe("StackEntry", () => {
     }
   });
 
+  // A board shorter than the bubble caps the bubble's content, which then scrolls: the card's
+  // Tab bridge stops on that content first, before its text and controls.
+  it("puts a bubble capped by a short board in the Tab bridge, before its controls", async () => {
+    const rects = vi.spyOn(Element.prototype, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+    // Far taller than the screen, so no board holds it.
+    const offsetHeight = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === "stack-callout" ? 5000 : 0;
+    });
+    try {
+      const entry: StackEntryType = buildStackEntry({
+        id: 79,
+        source_id: 44,
+        controller: 0,
+        kind: {
+          type: "TriggeredAbility",
+          data: { source_id: 44, ability: { targets: [], source_card_id: 8 }, source_name: "Ophiomancer", description: "At the beginning of each upkeep, if you control no Snakes, create a 1/1 black Snake creature token with deathtouch." },
+        },
+      });
+      const gameState = createGameState({ objects: {}, stack: [entry] });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+      render(<StackEntry calloutOpen entry={entry} index={0} isTop isPending cardSize={{ width: 120, height: 168 }} />);
+      await screen.findByRole("button", { name: /auto-pass/i });
+      const content = await screen.findByTestId("stack-callout-content");
+      await vi.waitFor(() => expect(content).toHaveAttribute("tabindex", "0"));
+      expect(content.style.maxHeight).not.toBe("");
+      expect(screen.getByTestId("stack-callout-description")).not.toHaveAttribute("tabindex");
+      const card = document.querySelector<HTMLElement>('[data-stack-entry="79"]')!;
+      const tabbable = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+      const inCard = [card, ...card.querySelectorAll<HTMLElement>(tabbable)];
+      const lastInCard = inCard[inCard.length - 1];
+      act(() => lastInCard.focus());
+      fireEvent.keyDown(lastInCard, { key: "Tab" });
+      expect(document.activeElement).toBe(content);
+    } finally {
+      rects.mockRestore();
+      offsetHeight.mockRestore();
+    }
+  });
+
   it("labels a sourceless rule ability with the engine's name and invents nothing", () => {
     // CR 113.7 defines an ability's source; the rules for these engine-modeled
     // inherent abilities (CR 725.2 monarch, CR 726.2 initiative, CR 728.1 rad
