@@ -13504,10 +13504,7 @@ pub fn parse_you_put_counters_on_type_this_way_condition(
     ))
     .parse(rest)?;
     let (rest, _) = tag("on ").parse(rest)?;
-    let (count_expr, rest) =
-        crate::parser::oracle_util::parse_count_expr(rest).ok_or_else(|| {
-            nom::Err::Error(nom::error::Error::new(input, nom::error::ErrorKind::Fail))
-        })?;
+    let (rest, count_expr) = crate::parser::oracle_util::parse_count_expr_combinator(rest)?;
     let threshold = match count_expr {
         QuantityExpr::Fixed { value } => value,
         _ => {

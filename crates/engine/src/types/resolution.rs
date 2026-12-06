@@ -18,9 +18,9 @@ use frame_vec::{FrameSlot, FrameVec};
 
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
-    AbilityDefinition, ContinuousEffectOnset, DieResultBranch, DieRollIgnoreRule, DieRollModifier,
-    DiscardedCardResult, EffectKind, ForwardedResultContext, ParentTargetMissingReason,
-    ResolvedAbility, TargetRef,
+    AbilityDefinition, ChosenGroupId, ContinuousEffectOnset, DieResultBranch, DieRollIgnoreRule,
+    DieRollModifier, DiscardedCardResult, EffectKind, ForwardedResultContext,
+    ParentTargetMissingReason, ResolvedAbility, TargetRef,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
@@ -534,6 +534,9 @@ pub struct CapturedDeclarationPayload {
     /// authority.
     #[serde(default)]
     pub ahead: usize,
+    /// CR 608.2b + CR 608.2c: legally announced players by group at suspension.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_players: Vec<(ChosenGroupId, PlayerId)>,
 }
 
 /// The dice have all been rolled (`results` holds their NATURAL values) but no
