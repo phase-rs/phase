@@ -290,6 +290,38 @@ describe("StackDisplay real grouped surfaces", () => {
     expect(useGameStore.getState().gameState).toBe(state);
   });
 
+  // Sol, 2026-12-06: a bubble shut on a member of a split group stays shut while owner
+  // printings fold that member into its group and unfold it again: it never left the stack.
+  it("keeps a split member's shut bubble shut through hiding and showing owner printings", () => {
+    seed({ sourceKind: "emblem" });
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+      </>,
+    );
+    expect(renderedIds()).toEqual([10, 11, 12]);
+    const expanded = () => renderedIds().filter((id) =>
+      row(id).querySelector('[data-testid="stack-callout-toggle"]')?.getAttribute("aria-expanded") === "true");
+    // Reach guard: the default bubble belongs to a member that is not the group's representative.
+    const [shut] = expanded();
+    expect(shut).toBeDefined();
+    expect(shut).not.toBe(10);
+    act(() => row(shut).focus());
+    fireEvent.keyDown(row(shut), { key: "Escape" });
+    act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+    expect(expanded()).toEqual([]);
+
+    act(() => usePreferencesStore.getState().setShowOwnerPrintings(false));
+    expect(renderedIds()).toEqual([10]);
+    act(() => usePreferencesStore.getState().setShowOwnerPrintings(true));
+    expect(renderedIds()).toEqual([10, 11, 12]);
+    expect(expanded()).toEqual([]);
+    // Asked for again, it opens.
+    act(() => row(shut).focus());
+    expect(expanded()).toEqual([shut]);
+  });
+
   it.each([
     ["equal captured pairs", [printingA, { ...printingA }], [10]],
     ["absent captured pairs", [null, undefined], [10]],

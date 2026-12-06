@@ -502,12 +502,18 @@ export function StackDisplay({
     liveEntryIds.current = ids;
     // A covered card that leaves while the pointer rests on it never takes the hover.
     if (hoverEnterEntry.current !== null && !ids.has(hoverEnterEntry.current)) cancelHoverEnter();
-    // A shut bubble's card that has left the stack is never asked for again: forget it.
+  }, [displayIdsKey, cancelHoverEnter]);
+  // A shut bubble's card that has left the stack is never asked for again: forget it. This
+  // follows the stack itself, not the drawn entries: a member folded into its group (owner
+  // printings turned off) is still on the stack, and keeps its dismissal for when it is drawn again.
+  const stackIdsKey = stack.map((entry) => entry.id).join(" ");
+  useLayoutEffect(() => {
+    const ids = new Set(stackIdsKey === "" ? [] : stackIdsKey.split(" ").map(Number));
     setDismissedCalloutEntryIds((current) => {
       if (Array.from(current).every((entryId) => ids.has(entryId))) return current;
       return new Set(Array.from(current).filter((entryId) => ids.has(entryId)));
     });
-  }, [displayIdsKey, cancelHoverEnter]);
+  }, [stackIdsKey]);
   const pinnedEntry = displayStack.find((entry) => entry.id === pinnedStackEntryId);
   useEffect(() => {
     if (pinnedStackEntryId !== null && !pinnedEntry) setPinnedStackEntryId(null);
