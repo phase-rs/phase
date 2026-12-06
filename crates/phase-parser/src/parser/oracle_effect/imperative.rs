@@ -3067,6 +3067,7 @@ pub(super) fn parse_targeted_action_ast(
                     ctx.prior_zone_choice_partition,
                     Some(PriorZoneChoicePartition {
                         candidate_source: ZoneChoiceCandidateSource::CostPaidObjects,
+                        zone: Zone::Exile,
                     })
                 );
                 let is_cost_paid_complement = follows_cost_paid_partition

@@ -25371,6 +25371,10 @@ fn lower_imperative_clause(
         return clause;
     }
 
+    if let Some(clause) = try_parse_exile_one_of_those_targets(text, ctx) {
+        return clause;
+    }
+
     // CR 106.1 + CR 109.1: "For each color among [X], add one mana of that color"
     // (Faeburrow Elder). Must run before the generic for-each-prefix strip path,
     // because "that color" anaphors a per-iteration color rather than the
@@ -25754,6 +25758,77 @@ fn try_parse_put_one_exiled_card_into_hand(
             origin: Some(Zone::Exile),
             destination: Zone::Hand,
             target: TargetFilter::Any,
+            owner_library: false,
+            library_shuffle: Default::default(),
+            enter_transformed: false,
+            enters_under: None,
+            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            enters_attacking: false,
+            up_to: false,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            face_down_profile: None,
+            enters_modified_if: None,
+        },
+    )));
+    Some(clause)
+}
+
+/// CR 608.2c + CR 608.2d: "Exile one of those creatures" after an instruction
+/// that announced several targets (Cannibalize: "Choose two target creatures
+/// controlled by the same player. Exile one of those creatures and put two
+/// +1/+1 counters on the other."). The resolving player picks ONE of the
+/// announced targets still on the battlefield, so the exile must not take the
+/// whole target set. The pick is a single-card `ChooseFromZone` over the parent
+/// targets; the exile acts on the pick, and the runtime forwards the unchosen
+/// complement to the exile's own `sub_ability` — the referent of a following
+/// "the other" (`parse_target_with_referent`).
+fn try_parse_exile_one_of_those_targets(
+    text: &str,
+    ctx: &ParseContext,
+) -> Option<ParsedEffectClause> {
+    if !ctx.parent_target_is_chosen {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    (
+        multispace0::<_, OracleError<'_>>,
+        tag("exile one of those "),
+        alt((
+            tag("creatures"),
+            tag("permanents"),
+            tag("artifacts"),
+            tag("enchantments"),
+            tag("lands"),
+            tag("planeswalkers"),
+        )),
+        opt(tag(".")),
+        multispace0,
+        eof,
+    )
+        .parse(lower.as_str())
+        .ok()?;
+    let mut clause = parsed_clause(Effect::ChooseFromZone {
+        count: 1,
+        zone: Zone::Battlefield,
+        additional_zones: Vec::new(),
+        zone_owner: ZoneOwner::Controller,
+        filter: None,
+        chooser: crate::types::ability::Chooser::Controller.into(),
+        candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+        reciprocal_role: None,
+        gather_role: None,
+        up_to: false,
+        selection: crate::types::ability::CardSelectionMode::Chosen,
+        constraint: None,
+    });
+    clause.sub_ability = Some(Box::new(AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::ChangeZone {
+            actor: crate::types::ability::LibraryInstructionActor::Controller,
+            origin: Some(Zone::Battlefield),
+            destination: Zone::Exile,
+            target: TargetFilter::ParentTarget,
             owner_library: false,
             library_shuffle: Default::default(),
             enter_transformed: false,
@@ -46385,14 +46460,18 @@ fn chain_prior_zone_choice_partition(clauses: &[ClauseIr]) -> Option<PriorZoneCh
         .iter()
         .rev()
         .find_map(|clause| match &clause.parsed.effect {
+            // CR 608.2c + CR 608.2d: a single-card partition of an exile pile, or
+            // of the battlefield targets the preceding instruction announced
+            // (Cannibalize's "Exile one of those creatures").
             Effect::ChooseFromZone {
                 count: 1,
-                zone: Zone::Exile,
+                zone: zone @ (Zone::Exile | Zone::Battlefield),
                 candidate_source,
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 ..
             } => Some(Some(PriorZoneChoicePartition {
                 candidate_source: *candidate_source,
+                zone: *zone,
             })),
             Effect::ChooseFromZone { .. } => Some(None),
             _ => None,

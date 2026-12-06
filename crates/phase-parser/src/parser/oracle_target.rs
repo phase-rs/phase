@@ -17,6 +17,7 @@ use crate::types::ability::{
     ParitySource, PlayerFilter, PlayerRelation, PropertyAggregate, ProtectionSourceRead, PtStat,
     PtValueScope, QuantityExpr, QuantityRef, SeatDirection, SharedQuality, SharedQualityRelation,
     TargetFilter, TargetSelectionMode, ThisWayCause, TypeFilter, TypedFilter,
+    ZoneChoiceCandidateSource,
 };
 use crate::types::card_type::{noncreature_subtype_set, SubtypeSet, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
@@ -32,7 +33,8 @@ use super::oracle_effect::{
 use super::oracle_ir::ast::AnaphorNumber;
 use super::oracle_ir::context::{
     bind_controller_phrase, ChainPriorPublishers, ChosenColorQualifierScope, DeclaredSlotRegistry,
-    DemonstrativeObjectPin, ParseContext, SpellAnaphorBinding, TriggerConditionObjects,
+    DemonstrativeObjectPin, ParseContext, PriorZoneChoicePartition, SpellAnaphorBinding,
+    TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
 use super::oracle_nom::condition::parse_apostrophe;
@@ -1849,6 +1851,33 @@ fn parse_target_with_referent<'a>(
         .parse(input)
     }) {
         return (filter, rest, syntax);
+    }
+
+    // CR 608.2c + CR 608.2d: "the other" after a single-card pick among the
+    // targets the preceding instruction announced (Cannibalize: "Exile one of
+    // those creatures and put two +1/+1 counters on the other") is the target
+    // NOT picked. The pick publishes the unchosen complement on the
+    // continuation's immediate `sub_ability` targets (`ParentTarget`); the
+    // bare tracked-set reading below would name the picked (exiled) object.
+    if matches!(
+        ctx.prior_zone_choice_partition,
+        Some(PriorZoneChoicePartition {
+            candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+            zone: Zone::Battlefield,
+        })
+    ) {
+        if let Some((filter, rest)) = nom_on_lower(text, &lower, |input| {
+            value(
+                TargetFilter::ParentTarget,
+                terminated(
+                    tag::<_, _, OracleError<'_>>("the other"),
+                    not(satisfy(|c: char| c.is_alphanumeric())),
+                ),
+            )
+            .parse(input)
+        }) {
+            return (filter, rest, syntax);
+        }
     }
 
     // CR 603.7: Anaphoric tracked-set pronouns
