@@ -769,6 +769,11 @@ fn accepting_the_route_with_an_auto_pass_responder_replays_the_transcript() {
     let plain = play(false);
     let seeded = play(true);
     assert!(matches!(plain.0, WaitingFor::Priority { .. }));
+    // Control only, not a proof of the replay hold: the route returns after the stack
+    // empties (passes cleared) and an extra pass equals the pass the route makes next, so
+    // the end state is the same with or without the hold. The hold itself is asserted by
+    // `a_standing_auto_pass_holds_only_while_a_shortcut_transcript_is_replayed` and by the
+    // shortened-boundary test above.
     assert_eq!(
         seeded, plain,
         "an Auto-pass responder changes nothing in the replay"
