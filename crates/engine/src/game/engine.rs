@@ -11132,9 +11132,10 @@ pub(crate) fn resume_stack_resolution_session_runner(
             PublicFinalizeMode::Immediate,
         );
         interaction::ensure_interaction_authority(state);
-        // CR 117.4 + CR 117.3b: the explicit resume's passes resolved the top object (or ended
-        // the step) and handed priority on, so a settled ordinary Priority is a new decision. A
-        // blocked resume (the loop advanced nothing) publishes none.
+        // CR 117.3d / CR 117.4 + CR 117.3b: the explicit resume's drive advanced (a pass handed
+        // priority to the next player, the top object resolved, or the step ended), so a settled
+        // ordinary Priority is a new decision. A blocked resume (the loop advanced nothing)
+        // publishes none.
         if advanced {
             public_state::advance_priority_window(state);
         }

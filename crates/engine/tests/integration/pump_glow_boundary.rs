@@ -1379,8 +1379,9 @@ fn ready_prefix_publishes_per_applied_boundary_and_a_refusal_publishes_none() {
     windows_agree(&state);
 
     // AutoPassRemainder after a refused proof. Bolting Doomed Traveler puts its dies trigger on
-    // the stack, so the proof refuses that item and publishes nothing itself (CR 603.3b); the
-    // installed Auto-pass remainder then resolves the Bolt and owes exactly one window.
+    // the stack (CR 603.3), so the engine's proof guard refuses that item and publishes nothing
+    // itself; the installed Auto-pass remainder then resolves the Bolt and owes exactly one
+    // window.
     // Doomed Traveler: "When this creature dies, create a 1/1 white Spirit creature token with flying."
     let mut s = scenario();
     let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
@@ -1451,8 +1452,8 @@ fn ready_prefix_with_accepted_items_owes_one_extra_window_only_if_the_remainder_
     // Doomed Traveler: "When this creature dies, create a 1/1 white Spirit creature token with flying."
 
     // (a) Accepted prefix, then a remainder that advances. Giant Growth (top of the stack) is
-    // proven and resolved by the prefix; the Bolt on Doomed Traveler then queues a dies trigger,
-    // so the proof refuses it (CR 603.3b) and the Auto-pass remainder resolves it.
+    // proven and resolved by the prefix; the Bolt on Doomed Traveler then queues a dies trigger
+    // (CR 603.3), so the engine's proof guard refuses it and the Auto-pass remainder resolves it.
     let mut s = scenario();
     let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
     let traveler = s.add_real_card(P0, "Doomed Traveler", Zone::Battlefield, db());

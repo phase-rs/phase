@@ -387,9 +387,9 @@ fn resolve_all_ready_prefix_with_inner(
     }
     finalize_display_state(state);
     interaction::ensure_interaction_authority(state);
-    // CR 117.4 + CR 117.3b: the remainder's passes resolved further objects (or ended the step)
-    // and handed priority on, so a settled ordinary Priority is a new decision. A refused
-    // prefix or a latch repair publishes none.
+    // CR 117.3d / CR 117.4 + CR 117.3b: the remainder's drive advanced (a pass handed priority
+    // to the next player, a further object resolved, or the step ended), so a settled ordinary
+    // Priority is a new decision. A refused prefix or a latch repair publishes none.
     if resumed_advanced {
         advance_priority_window(state);
     }
