@@ -1464,11 +1464,8 @@ fn exact_companion_fixture(
     residual: &[Option<CardPrinting>],
     alternate: bool,
 ) -> GameRunner {
-    static CARDS: std::sync::OnceLock<CardDatabase> = std::sync::OnceLock::new();
-    let db = CARDS
-        .get_or_init(|| CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap());
-    let entry =
-        |name, count| DeckEntry::from_resolved_face(db, db.get_face_by_name(name).unwrap(), count);
+    let db = exact_limited_fixture_db();
+    let entry = |name, count| exact_limited_entry(db, name, count);
     let mut player = PlayerDeckPayload {
         // Four Forests guarantee three Wishes in every seven-card opener.
         main_deck: vec![entry("Forest", 4), entry("Living Wish", 36)],
@@ -1500,6 +1497,23 @@ fn exact_companion_fixture(
                 },
             })
         });
+    start_exact_limited_bo3(db, player, positions)
+}
+
+fn exact_limited_fixture_db() -> &'static CardDatabase {
+    static CARDS: std::sync::OnceLock<CardDatabase> = std::sync::OnceLock::new();
+    CARDS.get_or_init(|| CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap())
+}
+
+fn exact_limited_entry(db: &CardDatabase, name: &str, count: u32) -> DeckEntry {
+    DeckEntry::from_resolved_face(db, db.get_face_by_name(name).unwrap(), count)
+}
+
+fn start_exact_limited_bo3(
+    db: &CardDatabase,
+    mut player: PlayerDeckPayload,
+    positions: impl IntoIterator<Item = TrustedPrintingPosition>,
+) -> GameRunner {
     let format = FormatConfig::limited();
     bind_trusted_deck_printings(db, &mut player, format.companion_slot(), positions).unwrap();
 
@@ -1510,7 +1524,7 @@ fn exact_companion_fixture(
         &DeckPayload {
             player,
             opponent: PlayerDeckPayload {
-                main_deck: vec![entry("Forest", 40)],
+                main_deck: vec![exact_limited_entry(db, "Forest", 40)],
                 ..Default::default()
             },
             ..Default::default()
@@ -1599,18 +1613,26 @@ fn assert_main_priority(runner: &GameRunner) {
 }
 
 fn gyruda_in_hand(runner: &GameRunner) -> Vec<ObjectId> {
+    named_cards_in_hand(runner, GYRUDA_NAME)
+}
+
+fn named_cards_in_hand(runner: &GameRunner, name: &str) -> Vec<ObjectId> {
     runner
         .state()
         .objects
         .iter()
         .filter_map(|(id, obj)| {
-            (obj.owner == P0 && obj.zone == Zone::Hand && obj.name == GYRUDA_NAME).then_some(*id)
+            (obj.owner == P0 && obj.zone == Zone::Hand && obj.name == name).then_some(*id)
         })
         .collect()
 }
 
 fn wish_for_gyruda(runner: &mut GameRunner, expected_count: u32) -> ObjectId {
-    let before = gyruda_in_hand(runner);
+    wish_for_sideboard_card(runner, GYRUDA_NAME, expected_count)
+}
+
+fn wish_for_sideboard_card(runner: &mut GameRunner, name: &str, expected_count: u32) -> ObjectId {
+    let before = named_cards_in_hand(runner, name);
     let wish = runner
         .state()
         .objects
@@ -1629,10 +1651,7 @@ fn wish_for_gyruda(runner: &mut GameRunner, expected_count: u32) -> ObjectId {
         player: P0, source_id, destination: Zone::Hand, ..
     } if source_id == wish)
     );
-    let offered = choices
-        .iter()
-        .find(|choice| choice.name == GYRUDA_NAME)
-        .unwrap();
+    let offered = choices.iter().find(|choice| choice.name == name).unwrap();
     // CR 400.11a + CR 400.11b: Wish can bring an available sideboard copy into hand.
     assert_eq!(offered.count, expected_count);
     let OutsideGameChoiceSource::Sideboard {
@@ -1640,7 +1659,7 @@ fn wish_for_gyruda(runner: &mut GameRunner, expected_count: u32) -> ObjectId {
     } = offered.source
     else {
         panic!(
-            "Gyruda must come from the sideboard, got {:?}",
+            "{name} must come from the sideboard, got {:?}",
             offered.source
         );
     };
@@ -1651,7 +1670,7 @@ fn wish_for_gyruda(runner: &mut GameRunner, expected_count: u32) -> ObjectId {
         .unwrap();
     assert_main_priority(runner);
     assert_eq!(runner.state().objects[&wish].zone, Zone::Exile);
-    let after = gyruda_in_hand(runner);
+    let after = named_cards_in_hand(runner, name);
     assert_eq!(after.len(), before.len() + 1);
     *after.iter().find(|id| !before.contains(id)).unwrap()
 }
@@ -1793,6 +1812,57 @@ fn buy_exact_gyruda(runner: &mut GameRunner) -> ObjectId {
     let after = gyruda_in_hand(runner);
     assert_eq!(after.len(), before.len() + 1);
     *after.iter().find(|id| !before.contains(id)).unwrap()
+}
+
+#[test]
+fn traditional_bo3_wishes_keep_unstamped_sideboard_twin_first() {
+    const LIONS: &str = "Savannah Lions";
+    let db = exact_limited_fixture_db();
+    let mut retro = CardPrinting::owner("dmr", "270");
+    retro.finish = Some(serde_json::json!(STANDARD_FOIL));
+    let player = PlayerDeckPayload {
+        // Four Forests guarantee enough Wishes in each opener.
+        main_deck: vec![
+            exact_limited_entry(db, "Forest", 4),
+            exact_limited_entry(db, "Living Wish", 36),
+        ],
+        sideboard: vec![exact_limited_entry(db, LIONS, 2)],
+        ..Default::default()
+    };
+    // The regular DMR #24 copy has no printing stamp. The retro #270
+    // copy is the second trusted sideboard occurrence.
+    let positions = [TrustedPrintingPosition {
+        entry_index: 0,
+        ordinal: 1,
+        row: DeckPrinting {
+            section: DeckSection::Sideboard,
+            name: LIONS.into(),
+            count: 1,
+            printing: retro.clone(),
+        },
+    }];
+    let mut runner = start_exact_limited_bo3(db, player, positions);
+    for game in [1, 2] {
+        assert_eq!(runner.state().game_number, game);
+        keep_exact_openers(&mut runner);
+        let materialized = [2, 1].map(|available| {
+            let id = wish_for_sideboard_card(&mut runner, LIONS, available);
+            runner.state().objects[&id]
+                .printing
+                .get()
+                .as_deref()
+                .cloned()
+        });
+        assert_eq!(
+            materialized,
+            [None, Some(retro.clone())],
+            "game {game}: Living Wish materialized Savannah Lions in the wrong printing and finish order"
+        );
+        assert_standard_foil(materialized[1].as_ref().unwrap());
+        if game == 1 {
+            next_exact_game(&mut runner, P1, None);
+        }
+    }
 }
 
 #[test]

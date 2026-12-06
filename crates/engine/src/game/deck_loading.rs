@@ -778,16 +778,18 @@ fn allocate_playable_printings<'a>(
         let Some(name) = record.unambiguous_lookup_name(section, face) else {
             continue;
         };
-        let positioned = (section == DeckSection::Sideboard
-            && record
-                .positioned_face(DeckSection::Companion, face)
-                .is_some())
-        .then(|| record.positioned_rows(section, face))
-        .flatten();
+        let positioned = (section == DeckSection::Sideboard)
+            .then(|| record.positioned_rows(section, face))
+            .flatten();
         // Trusted sideboard positions were bound against the inclusive sideboard.
         // The dedicated occurrence leaves one trailing spare slot in that binding.
         let positional_spans = positioned.into_iter().flat_map(|placement| {
-            (0..placement.rows.len().saturating_sub(1) as u32).map(|ordinal| PrintingSpan {
+            let spare = usize::from(
+                record
+                    .positioned_face(DeckSection::Companion, face)
+                    .is_some(),
+            );
+            (0..placement.rows.len().saturating_sub(spare) as u32).map(|ordinal| PrintingSpan {
                 count: 1,
                 printing: record.printing_of(section, face, ordinal),
             })
