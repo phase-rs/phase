@@ -31377,7 +31377,7 @@ mod tests {
                     relation: crate::types::ability::SharedQualityRelation::Shares,
                 },
             ]));
-        // CR 701.15b: an unbounded read is every kind.
+        // `Goaded` exercises the classifier's conservative fallback: an unbounded read is every kind.
         let goaded =
             TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Goaded]));
         let add_creature = ContinuousModification::AddType {

@@ -71,7 +71,7 @@ use crate::types::zones::{CastProvenance, Zone};
 ///   AND supertype. It is the union of three part kinds, one per part of the
 ///   type line (CR 205.1): [`Self::CORE_TYPES`] (CR 205.2), [`Self::SUBTYPES`]
 ///   (CR 205.3) and [`Self::SUPERTYPES`] (CR 205.4). CR 613.1d is one
-///   sublayer, so a caller that only needs layer precision tests the union; a
+///   layer, so a caller that only needs layer precision tests the union; a
 ///   caller deciding whether one type change can change what another effect
 ///   applies to (CR 613.8a) intersects the parts, since a type change that
 ///   writes only subtypes can't change a selection that reads only card types.
