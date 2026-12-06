@@ -1323,14 +1323,19 @@ for (const seats of [2, 4] as const) {
         // reviewed subtree override leaves both widths constant and fails.
         // A band too short for the chosen size shrinks the lands and support rows
         // to fit it (OpponentPaintRow) instead of cutting them: each must still
-        // outgrow the previous size, but by the fitted amount, not the full step.
+        // outgrow the previous size, but by the fitted amount, not the full 20%
+        // step. Measured at 4 seats, 1920x1080, Large: the band is 166px, Large
+        // lands need 186px (fit zoom 0.89, growth x1.17) and Large support
+        // needs 227px (fit zoom 0.73, growth x1.15). The 20% step assumed a
+        // band tall enough for the largest size; 10% still fails a row that
+        // ignores Card Size.
         await expect.poll(async () => {
           const width = (await land.boundingBox())?.width ?? 0;
           const fitted = await land.evaluate((element) => {
             const row = element.closest('[data-opponent-paint-row="lands"]');
             return row instanceof HTMLElement && Number(row.style.zoom) < 1;
           });
-          return width / previousLandWidth >= (fitted ? 1.05 : 1.2);
+          return width / previousLandWidth >= (fitted ? 1.1 : 1.2);
         }).toBe(true);
         await expect.poll(async () => {
           const width = (await support.boundingBox())?.width ?? 0;
@@ -1338,7 +1343,7 @@ for (const seats of [2, 4] as const) {
             const row = element.closest('[data-opponent-paint-row="support"]');
             return row instanceof HTMLElement && Number(row.style.zoom) < 1;
           });
-          return width / previousSupportWidth >= (fitted ? 1.05 : 1.2);
+          return width / previousSupportWidth >= (fitted ? 1.1 : 1.2);
         }).toBe(true);
         const landBox = (await land.boundingBox())!;
         const supportBox = (await support.boundingBox())!;
