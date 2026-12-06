@@ -4,21 +4,24 @@ use engine::ai_support::legal_actions;
 use engine::database::CardDatabase;
 use engine::game::companion::can_activate_companion;
 use engine::game::deck_loading::{
-    load_deck_into_state, resolve_deck_list, DeckEntry, DeckList, DeckPayload, PlayerDeckList,
-    PlayerDeckPayload,
+    bind_trusted_deck_printings, load_deck_into_state, resolve_deck_list, DeckEntry, DeckList,
+    DeckPayload, PlayerDeckList, PlayerDeckPayload, TrustedPrintingPosition,
 };
 use engine::game::deck_validation::{evaluate_deck_compatibility, DeckCompatibilityRequest};
 use engine::game::match_flow::{handle_choose_play_draw, handle_submit_sideboard};
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::{apply, start_game_with_starting_player};
-use engine::types::actions::GameAction;
+use engine::types::actions::{GameAction, MulliganChoice, OutsideGameSelection};
 use engine::types::card::CardFace;
+use engine::types::card_printing::{
+    CardFinish, CardPrinting, DeckPrinting, DeckSection, FoilTreatment,
+};
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastPaymentMode, CompanionChoiceSource, CompanionDeclaration, CompanionRevealChoice, GameState,
-    WaitingFor,
+    OutsideGameChoiceSource, WaitingFor,
 };
 use engine::types::keywords::{CompanionCondition, Keyword};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -1113,6 +1116,7 @@ fn test_two_drafted_copies_bo3_one_in_main_one_outside_preserves_companion() {
         reveal_g2.is_ok(),
         "Game 2 Gyruda reveal must succeed for 2-copy pool"
     );
+    assert_exact_bo3_companion_reservation();
 }
 
 /// Test that state with declared companion cleanly serializes/deserializes (replay/reload).
@@ -1435,6 +1439,546 @@ fn limited_game_two_offers_an_eligible_sideboard_companion_when_the_designation_
 
 /// Living Wish's printed Oracle text (verified against Scryfall).
 const LIVING_WISH: &str = "You may reveal a creature or land card you own from outside the game and put it into your hand. Exile Living Wish.";
+
+const GYRUDA_NAME: &str = "Gyruda, Doom of Depths";
+const LURRUS_NAME: &str = "Lurrus of the Dream-Den";
+const STANDARD_FOIL: CardFinish = CardFinish::Foil(FoilTreatment::Standard);
+fn gyruda_printing(finish: CardFinish) -> CardPrinting {
+    let mut printing = CardPrinting::owner("IKO", "221");
+    printing.finish = match finish {
+        CardFinish::Nonfoil => None,
+        CardFinish::Etched | CardFinish::Foil(_) => Some(serde_json::json!(finish)),
+    };
+    printing
+}
+
+fn assert_standard_foil(printing: &CardPrinting) {
+    assert_eq!(
+        serde_json::to_value(printing).unwrap()["resolved_finish"],
+        serde_json::json!(STANDARD_FOIL)
+    );
+}
+
+fn exact_companion_fixture(
+    designated: Option<CardPrinting>,
+    residual: &[Option<CardPrinting>],
+    alternate: bool,
+) -> GameRunner {
+    let db = exact_limited_fixture_db();
+    let entry = |name, count| exact_limited_entry(db, name, count);
+    let mut player = PlayerDeckPayload {
+        // Four Forests guarantee three Wishes in every seven-card opener.
+        main_deck: vec![entry("Forest", 4), entry("Living Wish", 36)],
+        sideboard: vec![entry(GYRUDA_NAME, 1 + residual.len() as u32)],
+        companion: vec![entry(GYRUDA_NAME, 1)],
+        ..Default::default()
+    };
+    if alternate {
+        player.sideboard.push(entry(LURRUS_NAME, 1));
+    }
+    let positions = [(DeckSection::Companion, 0, designated)]
+        .into_iter()
+        .chain(
+            residual
+                .iter()
+                .cloned()
+                .enumerate()
+                .map(|(ordinal, printing)| (DeckSection::Sideboard, ordinal, printing)),
+        )
+        .filter_map(|(section, ordinal, printing)| {
+            Some(TrustedPrintingPosition {
+                entry_index: 0,
+                ordinal,
+                row: DeckPrinting {
+                    section,
+                    name: GYRUDA_NAME.into(),
+                    count: 1,
+                    printing: printing?,
+                },
+            })
+        });
+    start_exact_limited_bo3(db, player, positions)
+}
+
+fn exact_limited_fixture_db() -> &'static CardDatabase {
+    static CARDS: std::sync::OnceLock<CardDatabase> = std::sync::OnceLock::new();
+    CARDS.get_or_init(|| CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap())
+}
+
+fn exact_limited_entry(db: &CardDatabase, name: &str, count: u32) -> DeckEntry {
+    DeckEntry::from_resolved_face(db, db.get_face_by_name(name).unwrap(), count)
+}
+
+fn start_exact_limited_bo3(
+    db: &CardDatabase,
+    mut player: PlayerDeckPayload,
+    positions: impl IntoIterator<Item = TrustedPrintingPosition>,
+) -> GameRunner {
+    let format = FormatConfig::limited();
+    bind_trusted_deck_printings(db, &mut player, format.companion_slot(), positions).unwrap();
+
+    let mut state = GameState::new(format, 2, 42);
+    state.match_config.match_type = MatchType::Bo3;
+    load_deck_into_state(
+        &mut state,
+        &DeckPayload {
+            player,
+            opponent: PlayerDeckPayload {
+                main_deck: vec![exact_limited_entry(db, "Forest", 40)],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    state.waiting_for = start_game_with_starting_player(&mut state, P0).waiting_for;
+    GameRunner::from_state(state)
+}
+
+fn finish_exact_companion_pregame(runner: &mut GameRunner, reveal: Option<&str>) {
+    finish_gyruda_offer(runner, reveal, true);
+}
+
+fn finish_gyruda_offer(runner: &mut GameRunner, reveal: Option<&str>, dedicated: bool) {
+    let WaitingFor::CompanionReveal {
+        player,
+        eligible_companions,
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected the Limited companion offer");
+    };
+    assert_eq!(*player, P0);
+    let gyruda = eligible_companions
+        .iter()
+        .find(|choice| choice.name == GYRUDA_NAME)
+        .expect("Gyruda must be offered before the opening hand");
+    if dedicated {
+        assert_eq!(gyruda.source, CompanionChoiceSource::Dedicated);
+    } else {
+        assert!(matches!(
+            gyruda.source,
+            CompanionChoiceSource::Sideboard { .. }
+        ));
+    }
+    assert_eq!(
+        eligible_companions
+            .iter()
+            .filter(|choice| choice.name == GYRUDA_NAME)
+            .count(),
+        1
+    );
+    let choice = match reveal {
+        Some(GYRUDA_NAME) => CompanionDeclaration::Reveal(gyruda.clone()),
+        Some(name) => {
+            let offered = eligible_companions
+                .iter()
+                .find(|choice| choice.name == name)
+                .unwrap();
+            assert!(matches!(
+                offered.source,
+                CompanionChoiceSource::Sideboard { .. }
+            ));
+            CompanionDeclaration::Reveal(offered.clone())
+        }
+        None => CompanionDeclaration::Decline,
+    };
+    runner.act(GameAction::DeclareCompanion { choice }).unwrap();
+    keep_exact_openers(runner);
+}
+
+fn keep_exact_openers(runner: &mut GameRunner) {
+    for player in [P0, P1] {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::MulliganDecision { ref pending, .. } if pending.iter().any(|entry| entry.player == player))
+        );
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::MulliganDecision {
+                choice: MulliganChoice::Keep,
+            },
+        )
+        .unwrap();
+    }
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_main_priority(runner);
+}
+
+fn assert_main_priority(runner: &GameRunner) {
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(runner.state().stack.is_empty());
+}
+
+fn gyruda_in_hand(runner: &GameRunner) -> Vec<ObjectId> {
+    named_cards_in_hand(runner, GYRUDA_NAME)
+}
+
+fn named_cards_in_hand(runner: &GameRunner, name: &str) -> Vec<ObjectId> {
+    runner
+        .state()
+        .objects
+        .iter()
+        .filter_map(|(id, obj)| {
+            (obj.owner == P0 && obj.zone == Zone::Hand && obj.name == name).then_some(*id)
+        })
+        .collect()
+}
+
+fn wish_for_gyruda(runner: &mut GameRunner, expected_count: u32) -> ObjectId {
+    wish_for_sideboard_card(runner, GYRUDA_NAME, expected_count)
+}
+
+fn wish_for_sideboard_card(runner: &mut GameRunner, name: &str, expected_count: u32) -> ObjectId {
+    let before = named_cards_in_hand(runner, name);
+    let wish = runner
+        .state()
+        .objects
+        .iter()
+        .find_map(|(id, obj)| {
+            (obj.owner == P0 && obj.zone == Zone::Hand && obj.name == "Living Wish").then_some(*id)
+        })
+        .expect("Living Wish in the opener");
+    let pool = &mut runner.state_mut().players[P0.0 as usize].mana_pool;
+    for color in [ManaType::White, ManaType::Green] {
+        pool.add(ManaUnit::new(color, ObjectId(999), false, vec![]));
+    }
+    let choices = cast_living_wish_to_choice(runner, wish);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::OutsideGameChoice {
+        player: P0, source_id, destination: Zone::Hand, ..
+    } if source_id == wish)
+    );
+    let offered = choices.iter().find(|choice| choice.name == name).unwrap();
+    // CR 400.11a + CR 400.11b: Wish can bring an available sideboard copy into hand.
+    assert_eq!(offered.count, expected_count);
+    let OutsideGameChoiceSource::Sideboard {
+        sideboard_index, ..
+    } = offered.source
+    else {
+        panic!(
+            "{name} must come from the sideboard, got {:?}",
+            offered.source
+        );
+    };
+    runner
+        .act(GameAction::ChooseOutsideGameCards {
+            selections: vec![OutsideGameSelection::Sideboard { sideboard_index }],
+        })
+        .unwrap();
+    assert_main_priority(runner);
+    assert_eq!(runner.state().objects[&wish].zone, Zone::Exile);
+    let after = named_cards_in_hand(runner, name);
+    assert_eq!(after.len(), before.len() + 1);
+    *after.iter().find(|id| !before.contains(id)).unwrap()
+}
+
+#[test]
+fn exact_limited_companion_materializes_the_bound_gyruda_finish() {
+    let foil = gyruda_printing(STANDARD_FOIL);
+    let nonfoil = gyruda_printing(CardFinish::Nonfoil);
+    let mut runner = exact_companion_fixture(Some(foil.clone()), &[Some(nonfoil.clone())], false);
+    finish_exact_companion_pregame(&mut runner, Some(GYRUDA_NAME));
+    assert!(gyruda_in_hand(&runner).is_empty());
+    assert!(runner.state().players[0]
+        .companion
+        .as_ref()
+        .is_some_and(|companion| !companion.used));
+    add_white_mana(&mut runner, 3);
+    assert!(can_activate_companion(runner.state(), P0));
+    let result = runner.act(GameAction::CompanionToHand).unwrap();
+    assert_main_priority(&runner);
+    assert!(result
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::CompanionMovedToHand {
+        player: P0, card_name
+    } if card_name == GYRUDA_NAME)));
+    let ids = gyruda_in_hand(&runner);
+    assert_eq!(ids.len(), 1);
+    let printing = runner.state().objects[&ids[0]].printing.get();
+    assert_eq!(printing.as_deref(), Some(&foil));
+    assert_standard_foil(printing.as_deref().unwrap());
+    let residual = wish_for_gyruda(&mut runner, 1);
+    assert_eq!(
+        runner.state().objects[&residual].printing.get().as_deref(),
+        Some(&nonfoil)
+    );
+}
+
+#[test]
+fn declined_exact_companion_returns_both_gyruda_printings_to_wishes() {
+    let foil = gyruda_printing(STANDARD_FOIL);
+    let nonfoil = gyruda_printing(CardFinish::Nonfoil);
+    for (residual, designated) in [
+        (Some(&nonfoil), Some(&foil)),
+        (None, Some(&foil)),
+        (Some(&nonfoil), None),
+    ] {
+        let mut runner = exact_companion_fixture(designated.cloned(), &[residual.cloned()], false);
+        finish_exact_companion_pregame(&mut runner, None);
+        assert!(runner.state().players[0].companion.is_none());
+        let first = wish_for_gyruda(&mut runner, 2);
+        assert_eq!(
+            runner.state().objects[&first].printing.get().as_deref(),
+            residual
+        );
+        let second = wish_for_gyruda(&mut runner, 1);
+        let printing = runner.state().objects[&second].printing.get();
+        assert_eq!(printing.as_deref(), designated);
+        if designated.is_some() {
+            assert_standard_foil(printing.as_deref().unwrap());
+        }
+    }
+}
+
+#[test]
+fn sideboard_reveal_then_dedicated_release_keeps_next_copy_ordinal() {
+    let foil = gyruda_printing(STANDARD_FOIL);
+    let mut runner = exact_companion_fixture(Some(foil.clone()), &[], true);
+    finish_exact_companion_pregame(&mut runner, Some(LURRUS_NAME));
+    assert!(runner.state().players[0]
+        .companion
+        .as_ref()
+        .is_some_and(|companion| { !companion.used && companion.card.card.name == LURRUS_NAME }));
+    assert!(!runner.state().deck_pools[0]
+        .current_sideboard
+        .iter()
+        .any(|entry| entry.card.name == LURRUS_NAME));
+    let released = wish_for_gyruda(&mut runner, 1);
+    let printing = runner.state().objects[&released].printing.get();
+    assert_eq!(printing.as_deref(), Some(&foil));
+    assert_standard_foil(printing.as_deref().unwrap());
+}
+
+fn next_exact_game(runner: &mut GameRunner, loser: PlayerId, swap: Option<(&str, &str)>) {
+    let next_game = runner.state().game_number + 1;
+    apply(
+        runner.state_mut(),
+        loser,
+        GameAction::Concede { player_id: loser },
+    )
+    .unwrap();
+    assert_eq!(runner.state().match_phase, MatchPhase::BetweenGames);
+    for player in [P0, P1] {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::BetweenGamesSideboard { player: actor, .. } if actor == player)
+        );
+        let mut submission = published_submission(runner.state(), player);
+        if let (
+            P0,
+            Some((to_main, to_sideboard)),
+            GameAction::SubmitSideboard { main, sideboard },
+        ) = (player, swap, &mut submission)
+        {
+            move_one(sideboard, main, to_main);
+            move_one(main, sideboard, to_sideboard);
+        }
+        runner.act(submission).unwrap();
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::BetweenGamesChoosePlayDraw { player, .. } if player == loser)
+    );
+    runner
+        .act(GameAction::ChoosePlayDraw {
+            play_first: loser == P0,
+        })
+        .unwrap();
+    assert_eq!(runner.state().game_number, next_game);
+}
+
+fn assert_exact_gyruda(runner: &GameRunner, id: ObjectId, expected: Option<&CardPrinting>) {
+    let actual = runner.state().objects[&id].printing.get().as_deref();
+    assert_eq!(
+        actual.map(|printing| serde_json::to_value(printing).unwrap()["resolved_finish"].clone()),
+        expected.map(|printing| if printing.finish.is_some() {
+            serde_json::json!(STANDARD_FOIL)
+        } else {
+            serde_json::Value::Null
+        }),
+        "materialized Gyruda finish"
+    );
+    assert_eq!(actual, expected);
+}
+
+fn buy_exact_gyruda(runner: &mut GameRunner) -> ObjectId {
+    let before = gyruda_in_hand(runner);
+    add_white_mana(runner, 3);
+    assert!(can_activate_companion(runner.state(), P0));
+    runner.act(GameAction::CompanionToHand).unwrap();
+    assert_main_priority(runner);
+    let after = gyruda_in_hand(runner);
+    assert_eq!(after.len(), before.len() + 1);
+    *after.iter().find(|id| !before.contains(id)).unwrap()
+}
+
+#[test]
+fn traditional_bo3_wishes_keep_unstamped_sideboard_twin_first() {
+    const LIONS: &str = "Savannah Lions";
+    let db = exact_limited_fixture_db();
+    let mut retro = CardPrinting::owner("dmr", "270");
+    retro.finish = Some(serde_json::json!(STANDARD_FOIL));
+    let player = PlayerDeckPayload {
+        // Four Forests guarantee enough Wishes in each opener.
+        main_deck: vec![
+            exact_limited_entry(db, "Forest", 4),
+            exact_limited_entry(db, "Living Wish", 36),
+        ],
+        sideboard: vec![exact_limited_entry(db, LIONS, 2)],
+        ..Default::default()
+    };
+    // The regular DMR #24 copy has no printing stamp. The retro #270
+    // copy is the second trusted sideboard occurrence.
+    let positions = [TrustedPrintingPosition {
+        entry_index: 0,
+        ordinal: 1,
+        row: DeckPrinting {
+            section: DeckSection::Sideboard,
+            name: LIONS.into(),
+            count: 1,
+            printing: retro.clone(),
+        },
+    }];
+    let mut runner = start_exact_limited_bo3(db, player, positions);
+    for game in [1, 2] {
+        assert_eq!(runner.state().game_number, game);
+        keep_exact_openers(&mut runner);
+        let materialized = [2, 1].map(|available| {
+            let id = wish_for_sideboard_card(&mut runner, LIONS, available);
+            runner.state().objects[&id]
+                .printing
+                .get()
+                .as_deref()
+                .cloned()
+        });
+        assert_eq!(
+            materialized,
+            [None, Some(retro.clone())],
+            "game {game}: Living Wish materialized Savannah Lions in the wrong printing and finish order"
+        );
+        assert_standard_foil(materialized[1].as_ref().unwrap());
+        if game == 1 {
+            next_exact_game(&mut runner, P1, None);
+        }
+    }
+}
+
+#[test]
+fn traditional_bo3_declined_designation_keeps_foil_through_living_wish() {
+    let foil = gyruda_printing(STANDARD_FOIL);
+    let nonfoil = gyruda_printing(CardFinish::Nonfoil);
+    for (designated, residual) in [
+        (Some(foil.clone()), vec![Some(nonfoil.clone())]),
+        (Some(foil.clone()), vec![None, Some(nonfoil.clone())]),
+        (None, vec![Some(nonfoil.clone())]),
+    ] {
+        let mut runner = exact_companion_fixture(designated.clone(), &residual, false);
+        finish_exact_companion_pregame(&mut runner, Some(GYRUDA_NAME));
+        next_exact_game(&mut runner, P0, None);
+        finish_exact_companion_pregame(&mut runner, None);
+        let count = residual.len() + 1;
+        for (index, expected) in residual
+            .iter()
+            .chain(std::iter::once(&designated))
+            .enumerate()
+        {
+            let id = wish_for_gyruda(&mut runner, (count - index) as u32);
+            assert_exact_gyruda(&runner, id, expected.as_ref());
+        }
+    }
+}
+
+#[test]
+fn traditional_bo3_clears_the_previous_games_companion_release() {
+    let foil = gyruda_printing(STANDARD_FOIL);
+    let nonfoil = gyruda_printing(CardFinish::Nonfoil);
+    let mut runner = exact_companion_fixture(Some(foil.clone()), &[Some(nonfoil.clone())], false);
+    finish_exact_companion_pregame(&mut runner, None);
+    next_exact_game(&mut runner, P0, None);
+    finish_exact_companion_pregame(&mut runner, Some(GYRUDA_NAME));
+    let bought = buy_exact_gyruda(&mut runner);
+    assert_exact_gyruda(&runner, bought, Some(&foil));
+    let wished = wish_for_gyruda(&mut runner, 1);
+    assert_exact_gyruda(&runner, wished, Some(&nonfoil));
+}
+
+#[test]
+fn traditional_bo3_moves_designated_foil_into_main_and_back_to_sideboard() {
+    let foil = gyruda_printing(STANDARD_FOIL);
+    let mut runner = exact_companion_fixture(Some(foil.clone()), &[], false);
+    finish_exact_companion_pregame(&mut runner, Some(GYRUDA_NAME));
+    next_exact_game(&mut runner, P0, Some((GYRUDA_NAME, "Forest")));
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::MulliganDecision { ref pending, .. } if pending.iter().any(|entry| entry.player == P0)
+    ));
+    let main: Vec<_> = runner
+        .state()
+        .objects
+        .iter()
+        .filter(|(_, object)| {
+            object.owner == P0
+                && object.name == GYRUDA_NAME
+                && matches!(object.zone, Zone::Hand | Zone::Library)
+        })
+        .collect();
+    assert_eq!(main.len(), 1);
+    assert_exact_gyruda(&runner, *main[0].0, Some(&foil));
+    let pool = &runner.state().deck_pools[0];
+    assert!(pool
+        .registered_sideboard
+        .iter()
+        .chain(pool.registered_companion.iter())
+        .all(|entry| entry.card.name != GYRUDA_NAME));
+    keep_exact_openers(&mut runner);
+    next_exact_game(&mut runner, P1, Some(("Forest", GYRUDA_NAME)));
+    let pool = &runner.state().deck_pools[0];
+    assert!(pool.registered_companion.is_empty());
+    assert_eq!(
+        pool.registered_sideboard
+            .iter()
+            .filter(|entry| entry.card.name == GYRUDA_NAME)
+            .map(|entry| entry.count)
+            .sum::<u32>(),
+        1
+    );
+    finish_gyruda_offer(&mut runner, None, false);
+    assert!(gyruda_in_hand(&runner).is_empty());
+    let wished = wish_for_gyruda(&mut runner, 1);
+    assert_exact_gyruda(&runner, wished, Some(&foil));
+}
+
+fn assert_exact_bo3_companion_reservation() {
+    let foil = gyruda_printing(STANDARD_FOIL);
+    let nonfoil = gyruda_printing(CardFinish::Nonfoil);
+    let mut runner = exact_companion_fixture(Some(foil.clone()), &[Some(nonfoil.clone())], false);
+    finish_exact_companion_pregame(&mut runner, Some(GYRUDA_NAME));
+    next_exact_game(&mut runner, P0, Some((GYRUDA_NAME, "Forest")));
+    let main: Vec<_> = runner
+        .state()
+        .objects
+        .iter()
+        .filter(|(_, object)| {
+            object.owner == P0
+                && object.name == GYRUDA_NAME
+                && matches!(object.zone, Zone::Hand | Zone::Library)
+        })
+        .collect();
+    assert_eq!(main.len(), 1);
+    finish_exact_companion_pregame(&mut runner, Some(GYRUDA_NAME));
+    let bought = buy_exact_gyruda(&mut runner);
+    assert_exact_gyruda(&runner, bought, Some(&foil));
+    let main = runner
+        .state()
+        .objects
+        .iter()
+        .find(|(id, object)| **id != bought && object.owner == P0 && object.name == GYRUDA_NAME)
+        .unwrap()
+        .0;
+    assert_exact_gyruda(&runner, *main, Some(&nonfoil));
+}
 
 /// Casts Living Wish for P0 against `pools` and returns the names it offers from outside
 /// the game.

@@ -41,6 +41,7 @@ import i18n from "i18next";
 import { isValidWebSocketUrl } from "../services/serverDetection";
 import { captureSubmissionArtPreferences, submitDeckList } from "../services/deckSubmission";
 import type {
+  DraftDeckCopySelection,
   DraftPlayerView,
   DraftSelectionPolicy,
   FifoPromptId,
@@ -924,7 +925,12 @@ export class ServerDraftAdapter implements EngineAdapter {
    * frame is written, so no result can settle it before then; once sent it
    * settles only on its own result.
    */
-  async submitDeck(mainDeck: string[], commanders: string[], companion?: string | null): Promise<DraftPlayerView> {
+  async submitDeck(
+    mainDeck: string[],
+    commanders: string[],
+    companion?: string | null,
+    copySelection?: DraftDeckCopySelection,
+  ): Promise<DraftPlayerView> {
     if (this.seatIndex === null || this.draftCode === null) {
       throw new AdapterError("PHASE_ERROR", "Not in a draft session", false);
     }
@@ -938,6 +944,7 @@ export class ServerDraftAdapter implements EngineAdapter {
       const prepare = async () => {
         const capturedMain = [...mainDeck];
         const capturedCommanders = [...commanders];
+        const capturedCopies = copySelection === undefined ? undefined : [...copySelection];
         const snapshot = captureSubmissionArtPreferences();
         const deck = await submitDeckList({ main_deck: capturedMain, sideboard: [] }, snapshot);
         if (this.draftResolve !== resolve || this.draftReject !== reject) return;
@@ -951,11 +958,11 @@ export class ServerDraftAdapter implements EngineAdapter {
         this.sendDraftAction(draftCode, {
           type: "SubmitDeck",
           // Key order matches the Rust carrier (`seat`, `main_deck`,
-          // `commanders`, `companion`, `printings`); absent companion and
-          // art keep old bytes, and the frame's `request_id` follows `action`.
+          // `commanders`, `companion`, `copy_selection`, `printings`).
           data: {
             seat, main_deck: deck.main_deck, commanders: capturedCommanders,
             ...(companion !== undefined ? { companion } : {}),
+            ...(capturedCopies !== undefined ? { copy_selection: capturedCopies } : {}),
             ...(deck.printings?.length ? { printings: deck.printings } : {}),
           },
         });

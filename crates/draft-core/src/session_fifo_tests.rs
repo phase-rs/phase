@@ -6427,7 +6427,18 @@ fn winston_set_boosters_keep_the_revealed_copy_and_hide_other_piles() {
 fn explicit_main_deck_copies_replace_atomically_and_stay_owner_only() {
     use engine::types::card_printing::{CardPrinting, DeckPrinting, DeckSection};
 
-    let source = walking_corpse_boosters();
+    struct WithUnannotatedCorpse(crate::pack_generator::PackGenerator);
+    impl PackSource for WithUnannotatedCorpse {
+        fn generate_pack(&self, rng: &mut dyn rand::RngCore, seat: u8, round: u8) -> DraftPack {
+            let mut pack = self.0.generate_pack(rng, seat, round);
+            if seat == 0 && round == 5 {
+                pack.0[0].printing = None;
+            }
+            pack
+        }
+    }
+
+    let source = WithUnannotatedCorpse(walking_corpse_boosters());
     let mut cfg = opened_printing_config(DraftKind::Sealed);
     cfg.pod_size = 2;
     cfg.pack_count = 6;
@@ -6446,6 +6457,11 @@ fn explicit_main_deck_copies_replace_atomically_and_stay_owner_only() {
         extra_foil.clone(),
     );
     let foreign = session.pools[1][0].instance_id.clone();
+    let unannotated = session.pools[0]
+        .iter()
+        .find(|card| card.printing.is_none())
+        .expect("one opened corpse has no printing annotation")
+        .clone();
     let slots = |ids: &[&str]| {
         let mut slots: Vec<_> = ids.iter().map(|id| Some((*id).to_owned())).collect();
         slots.resize(40, None);
@@ -6477,14 +6493,54 @@ fn explicit_main_deck_copies_replace_atomically_and_stay_owner_only() {
         }
     };
     for (now, selected) in [(1200, &foil), (1201, &ordinary)] {
-        let deltas = apply_at(
-            &mut session,
-            action(0, Some(slots(&[&selected.instance_id])), 1),
-            None,
-            now,
-        )
-        .unwrap();
+        let mut submit = action(
+            0,
+            Some(slots(&[&selected.instance_id, &unannotated.instance_id])),
+            2,
+        );
+        let DraftAction::SubmitDeck {
+            main_deck,
+            copy_selection: Some(selection),
+            ..
+        } = &mut submit
+        else {
+            unreachable!();
+        };
+        main_deck.swap(1, 2);
+        selection.swap(1, 2);
+        let deltas = apply_at(&mut session, submit, None, now).unwrap();
         assert!(deltas.contains(&DraftDelta::DeckSubmitted { seat: 0 }));
+        let partition = session.submitted_decks[&PlayerId(0)]
+            .accepted_copy_partition
+            .as_ref()
+            .unwrap();
+        assert_eq!(partition.main_slots.len(), 40);
+        assert_eq!(
+            partition.main_slots[0],
+            Some(AcceptedPhysicalCopy::from(selected))
+        );
+        assert!(partition.main_slots[1].is_none());
+        assert_eq!(
+            partition.main_slots[2],
+            Some(AcceptedPhysicalCopy {
+                instance_id: unannotated.instance_id.clone(),
+                name: "Walking Corpse".into(),
+                printing: None,
+            })
+        );
+        assert!(partition.main_slots[3..].iter().all(Option::is_none));
+        assert_eq!(
+            partition.sideboard,
+            session.pools[0]
+                .iter()
+                .filter(|card| {
+                    card.instance_id != selected.instance_id
+                        && card.instance_id != unannotated.instance_id
+                })
+                .map(AcceptedPhysicalCopy::from)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(partition.companion_index, None);
         let owner = filter_for_player(&session, 0);
         let names = owner.submitted_main_deck.unwrap();
         assert_eq!(names[0], "Walking Corpse");
@@ -6499,9 +6555,12 @@ fn explicit_main_deck_copies_replace_atomically_and_stay_owner_only() {
             }]
         );
         let legacy_rows = &session.submitted_decks[&PlayerId(0)].printings;
-        assert_eq!(legacy_rows.len(), 1);
-        assert_eq!(legacy_rows[0].name, "Swamp");
-        assert_eq!(legacy_rows[0].count, 39);
+        assert_eq!(legacy_rows.len(), 2);
+        assert_eq!(legacy_rows[0].name, "Walking Corpse");
+        assert_eq!(legacy_rows[0].count, 1);
+        assert_eq!(legacy_rows[0].printing.finish, None);
+        assert_eq!(legacy_rows[1].name, "Swamp");
+        assert_eq!(legacy_rows[1].count, 38);
     }
 
     let before = session.clone();
@@ -6555,6 +6614,20 @@ fn explicit_main_deck_copies_replace_atomically_and_stay_owner_only() {
 
     let saved = serde_json::to_string(&session).unwrap();
     let restored: DraftSession = serde_json::from_str(&saved).unwrap();
+    assert_eq!(restored.submitted_decks, session.submitted_decks);
+    let owner = serde_json::to_value(filter_for_player(&restored, 0)).unwrap();
+    assert!(!owner.to_string().contains("accepted_copy_partition"));
+    let mut historical = serde_json::to_value(&session).unwrap();
+    let old_row = historical["submitted_decks"]["0"].as_object_mut().unwrap();
+    assert!(old_row.remove("accepted_copy_partition").is_some());
+    let historical: DraftSession = serde_json::from_value(historical).unwrap();
+    assert!(historical.submitted_decks[&PlayerId(0)]
+        .accepted_copy_partition
+        .is_none());
+    assert_eq!(
+        filter_for_player(&historical, 0).submitted_main_printings,
+        Some(rows.clone())
+    );
     assert_eq!(
         filter_for_player(&restored, 0).submitted_main_printings,
         Some(rows)
@@ -6563,21 +6636,142 @@ fn explicit_main_deck_copies_replace_atomically_and_stay_owner_only() {
     assert_eq!(other["seats"][0]["has_submitted_deck"], true);
     assert!(other.get("submitted_main_deck").is_none());
     assert!(other.get("submitted_main_printings").is_none());
+    assert!(!other.to_string().contains("accepted_copy_partition"));
     for visibility in [SpectatorVisibility::Public, SpectatorVisibility::Omniscient] {
         let spectator = serde_json::to_value(filter_for_spectator(&restored, visibility)).unwrap();
         assert_eq!(spectator["seats"][0]["has_submitted_deck"], true);
         assert!(spectator.get("submitted_main_deck").is_none());
         assert!(spectator.get("submitted_main_printings").is_none());
+        assert!(!spectator.to_string().contains("accepted_copy_partition"));
     }
 
     apply_at(&mut session, action(0, None, 1), None, 1204).unwrap();
     let owner = filter_for_player(&session, 0);
     assert_eq!(owner.submitted_main_deck.unwrap()[0], "Walking Corpse");
     assert!(owner.submitted_main_printings.is_none());
+    let row = &session.submitted_decks[&PlayerId(0)];
+    assert!(row.accepted_copy_partition.is_none());
+    assert!(serde_json::to_value(row)
+        .unwrap()
+        .get("accepted_copy_partition")
+        .is_none());
     assert_eq!(
         session.submitted_decks[&PlayerId(0)].printings[0]
             .printing
             .finish,
         None
     );
+}
+
+#[test]
+fn exact_partition_keeps_virtual_forest_and_binds_outside_gyruda() {
+    use engine::types::card_printing::{CardFinish, CardPrinting, FoilTreatment};
+
+    const GYRUDA: &str = "Gyruda, Doom of Depths";
+    const FOIL: CardFinish = CardFinish::Foil(FoilTreatment::Standard);
+    struct MixedBoosters {
+        corpses: crate::pack_generator::PackGenerator,
+        gyruda_finishes: [CardFinish; 2],
+    }
+    impl PackSource for MixedBoosters {
+        fn generate_pack(&self, rng: &mut dyn rand::RngCore, seat: u8, round: u8) -> DraftPack {
+            let card = |name: &str, set: &str, number: &str, finish: CardFinish| {
+                let mut printing = CardPrinting::owner(set, number);
+                printing.finish = Some(serde_json::json!(finish));
+                DraftCardInstance {
+                    instance_id: format!("{seat}-{round}-{finish:?}"),
+                    name: name.into(),
+                    set_code: set.into(),
+                    collector_number: number.into(),
+                    rarity: if name == GYRUDA { "rare" } else { "common" }.into(),
+                    printing: Some(printing),
+                    colors: if name == GYRUDA {
+                        vec!["U".into(), "B".into()]
+                    } else {
+                        vec![]
+                    },
+                    cmc: if name == GYRUDA { 6 } else { 0 },
+                    type_line: if name == GYRUDA {
+                        "Legendary Creature — Demon Kraken"
+                    } else {
+                        "Basic Land — Forest"
+                    }
+                    .into(),
+                    draft_effect: None,
+                }
+            };
+            match round {
+                0 => DraftPack(vec![card("Forest", "OTJ", "276", FOIL)]),
+                1 => DraftPack(
+                    self.gyruda_finishes
+                        .into_iter()
+                        .map(|finish| card(GYRUDA, "IKO", "221", finish))
+                        .collect(),
+                ),
+                _ => self.corpses.generate_pack(rng, seat, round),
+            }
+        }
+    }
+
+    for gyruda_finishes in [[FOIL, CardFinish::Nonfoil], [CardFinish::Nonfoil, FOIL]] {
+        let source = MixedBoosters {
+            corpses: walking_corpse_boosters(),
+            gyruda_finishes,
+        };
+        let mut cfg = opened_printing_config(DraftKind::Sealed);
+        cfg.pack_count = SEALED_PACK_COUNT;
+        cfg.clock_policy = DraftClockPolicy::default();
+        cfg.source = DraftSource::Set {
+            layout: SetLayout::UniformByRound {
+                codes: vec!["OTJ".into(), "IKO".into(), "ISD".into()],
+            },
+        };
+        cfg.set_code = cfg.source.set_code();
+        let mut session = lobby(cfg);
+        apply_at(&mut session, DraftAction::StartDraft, Some(&source), 1000).unwrap();
+
+        let pool = session.pools[0].clone();
+        let [forest, first, second, corpse, ..] = &pool[..] else {
+            panic!("expected Forest, Gyruda twins, and Walking Corpse");
+        };
+        assert_eq!(forest.name, "Forest");
+        assert_eq!(first.name, GYRUDA);
+        assert_eq!(second.name, GYRUDA);
+        assert_ne!(first.printing, second.printing);
+        assert_eq!(corpse.name, "Walking Corpse");
+        let mut names = vec!["Forest".to_owned(); 40];
+        names[1] = corpse.name.clone();
+        let mut slots = vec![None; 40];
+        slots[1] = Some(corpse.instance_id.clone());
+        let deltas = apply_at(
+            &mut session,
+            DraftAction::SubmitDeck {
+                seat: 0,
+                main_deck: names,
+                commanders: vec![],
+                companion: Some(GYRUDA.into()),
+                copy_selection: Some(slots),
+                printings: vec![],
+            },
+            None,
+            1200,
+        )
+        .unwrap();
+        assert!(deltas.contains(&DraftDelta::DeckSubmitted { seat: 0 }));
+        let row = &session.submitted_decks[&PlayerId(0)];
+        assert_eq!(row.companion.as_deref(), Some(GYRUDA));
+        let partition = row.accepted_copy_partition.as_ref().unwrap();
+        assert_eq!(partition.main_slots[0], None);
+        assert_eq!(
+            partition.main_slots[1],
+            Some(AcceptedPhysicalCopy::from(corpse))
+        );
+        assert_eq!(partition.sideboard[0], AcceptedPhysicalCopy::from(forest));
+        assert_eq!(partition.sideboard[1], AcceptedPhysicalCopy::from(first));
+        assert_eq!(partition.sideboard[2], AcceptedPhysicalCopy::from(second));
+        assert_eq!(partition.companion_index, Some(1));
+        let designated = &partition.sideboard[partition.companion_index.unwrap()];
+        assert_eq!(designated.instance_id, first.instance_id);
+        assert_eq!(designated.printing, first.printing);
+    }
 }

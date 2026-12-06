@@ -15,7 +15,7 @@ use lobby_broker::validation::{
     validate_required_label, validate_token, MAX_DISPLAY_NAME_LEN, MAX_TOKEN_LEN,
 };
 
-pub(crate) fn refuse_native_copy_selection(
+pub(crate) fn validate_native_copy_selection(
     selection: Option<&[Option<String>]>,
 ) -> Result<(), String> {
     if let Some(selection) = selection {
@@ -24,7 +24,6 @@ pub(crate) fn refuse_native_copy_selection(
             draft_core::types::MAX_DECK_COPY_SELECTION,
         )
         .map_err(str::to_owned)?;
-        return Err("SubmitDeck.copy_selection is available only for local drafts".into());
     }
     Ok(())
 }
@@ -133,7 +132,7 @@ pub fn guard_draft_action_payload(action: &DraftAction) -> Result<(), String> {
             copy_selection,
             ..
         } => {
-            refuse_native_copy_selection(copy_selection.as_deref())?;
+            validate_native_copy_selection(copy_selection.as_deref())?;
             validate_deck_list("SubmitDeck.main_deck", main_deck, MAX_MAIN_DECK_ENTRIES)?;
             // CR 702.124g: a client-controlled, otherwise unbounded
             // `Vec<String>` reaching the clone-heavy reducer is exactly the

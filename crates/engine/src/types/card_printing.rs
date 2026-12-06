@@ -823,11 +823,24 @@ impl DeckFaceLookupName {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PositionedDeckFacePrintings {
+    pub(crate) face: DeckFaceLookupName,
+    pub(crate) rows: Vec<Option<usize>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ReleasedCompanionPrinting {
+    pub(crate) face: DeckFaceLookupName,
+    pub(crate) count: u32,
+    pub(crate) printing: Option<CardPrinting>,
+}
+
 /// CR 203.1 + CR 206.1: a seat's owner-chosen printings, retained beside its deck pool so
 /// an object created from a pool entry after load (a companion put into hand, a sideboard
 /// card brought in from outside the game) can carry the owner's printing. Display-only:
-/// no rules or AI path reads it. Never written after load: fields are private, the pool
-/// holds it behind an `Arc`, and only visibility redaction replaces it (in filtered copies).
+/// no rules or AI path reads it. The registration is immutable. A game-local
+/// companion release updates only the private outside-game allocation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckPrintingRecord {
     /// The match's first-loaded payload's normalized rows, unchanged (round-trip names,
@@ -835,11 +848,73 @@ pub struct DeckPrintingRecord {
     rows: Vec<DeckPrinting>,
     /// One entry per distinct (section, face identity, lookup key), in first-seen order.
     lookup_names: Vec<DeckFaceLookupName>,
+    /// Private original registration ordinals for copies registered outside the game.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    outside_positions: Vec<PositionedDeckFacePrintings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    released_companion: Option<ReleasedCompanionPrinting>,
 }
 
 impl DeckPrintingRecord {
     pub(crate) fn new(rows: Vec<DeckPrinting>, lookup_names: Vec<DeckFaceLookupName>) -> Self {
-        Self { rows, lookup_names }
+        Self {
+            rows,
+            lookup_names,
+            outside_positions: Vec::new(),
+            released_companion: None,
+        }
+    }
+
+    pub(crate) fn with_outside_positions(
+        mut self,
+        outside_positions: Vec<PositionedDeckFacePrintings>,
+    ) -> Self {
+        self.outside_positions = outside_positions;
+        self
+    }
+
+    pub(crate) fn clear_private_positions(&mut self) {
+        self.outside_positions.clear();
+        self.released_companion = None;
+    }
+
+    pub(crate) fn has_private_positions(&self) -> bool {
+        !self.outside_positions.is_empty() || self.released_companion.is_some()
+    }
+
+    pub(crate) fn positioned_face(
+        &self,
+        section: DeckSection,
+        face: &CardFace,
+    ) -> Option<&DeckFaceLookupName> {
+        self.positioned_rows(section, face)
+            .map(|placement| &placement.face)
+    }
+
+    pub(crate) fn positioned_rows(
+        &self,
+        section: DeckSection,
+        face: &CardFace,
+    ) -> Option<&PositionedDeckFacePrintings> {
+        self.outside_positions
+            .iter()
+            .find(|placement| placement.face.names(section, face))
+    }
+
+    pub(crate) fn clear_companion_release(record: &mut Arc<Self>) {
+        if record.released_companion.is_some() {
+            Arc::make_mut(record).released_companion = None;
+        }
+    }
+
+    pub(crate) fn register_companion_release(&mut self, release: ReleasedCompanionPrinting) {
+        self.released_companion = Some(release);
+    }
+
+    pub(crate) fn companion_release(&self, face: &CardFace) -> Option<&ReleasedCompanionPrinting> {
+        self.released_companion
+            .as_ref()
+            .filter(|release| release.face.names(DeckSection::Sideboard, face))
     }
 
     pub fn rows(&self) -> &[DeckPrinting] {
@@ -900,6 +975,20 @@ impl DeckPrintingRecord {
         face: &CardFace,
         ordinal: u32,
     ) -> Option<&CardPrinting> {
+        if let Some(placement) = self
+            .outside_positions
+            .iter()
+            .find(|placement| placement.face.names(section, face))
+        {
+            let index = placement.rows.get(ordinal as usize).copied().flatten()?;
+            let row = self.rows.get(index)?;
+            return (row.section == section
+                && self
+                    .lookup_names
+                    .iter()
+                    .any(|known| known.name == row.name && known.names(section, face)))
+            .then_some(&row.printing);
+        }
         let mut skip = ordinal;
         self.rows_for(section, face).find_map(|row| {
             if skip < row.count {

@@ -48,6 +48,7 @@ import {
   projectWorkspaceLandCounts,
   projectWorkspaceMainDeck,
   projectWorkspacePartition,
+  projectWorkspaceSubmission,
   removeVirtualBasic,
   type DraftWorkspacePartition,
 } from "../components/draft/workspace/workspaceProjection";
@@ -2124,9 +2125,8 @@ function installDraftOwner(
       });
       break;
     case "native":
-      // The participant's role keeps the held-session predicates true for a
-      // native seat; no workspace, pick or host path reaches its adapter,
-      // since each compares the owner's `role` with this one.
+      // Keep the participant role for the held-session predicates. Native
+      // commands select the adapter by its installed owner's role.
       replaceDraftSession(set, {
         role: owner.participant,
         transport: "native",
@@ -3256,6 +3256,28 @@ export const useMultiplayerDraftStore = create<
     const { role, view, workspaceState } = get();
     if (!view || !workspaceState) return;
     const workspace = reconcileWorkspaceState(workspaceState, view.pool);
+    const owner = installedDraftOwner;
+    if (owner?.role === "native") {
+      if (!view.deck_submission_open || view.commanders_required > 0) return;
+      const { mainCopySelection, ...partition } = projectWorkspaceSubmission(workspace, view.pool);
+      const capturedCommanders = [...commanders];
+      const generation = lifecycleGeneration;
+      const nextView = await owner.adapter.submitDeck(
+        partition.mainDeck, capturedCommanders, companion ?? undefined, mainCopySelection,
+      );
+      if (installedDraftOwner !== owner || lifecycleGeneration !== generation) return;
+      // A pod update can already have installed a newer view in the meantime.
+      if (get().view === view) installEventView(nextView);
+      recordAcceptedSubmission({
+        view,
+        mainDeck: partition.mainDeck,
+        partition,
+        workspace,
+        commanders: capturedCommanders,
+        companion,
+      });
+      return;
+    }
     const partition = projectWorkspacePartition(workspace, view.pool);
 
     const host = installedHost();
@@ -4895,8 +4917,8 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
 }
 
 /**
- * A native owner's adapter events. Native picks, decisions, deck submission
- * and match play do not run through this store, so their events write nothing.
+ * A native owner's adapter events. Deck submission is recorded by its
+ * awaiting caller, while pod updates carry the view to every participant.
  */
 function handleNativeEvent(event: ServerDraftAdapterEvent, set: SetFn): void {
   switch (event.type) {
