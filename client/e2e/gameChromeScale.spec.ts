@@ -1344,6 +1344,62 @@ test("4-seat split: a first-run hint shows over an opponent's veiled creature, y
   expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
 });
 
+test("4-seat split: a first-run hint over an opponent's veiled creature yields once a wrapper around only veiled things there draws a background", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "tapped", layout: "split" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const card = page.locator('[data-testid="player-area-3"] [data-permanent-card="104"]');
+  await expect(hint).toHaveCount(1);
+  await expect(card).toBeVisible();
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const hintBox = (await hint.boundingBox())!;
+  const cardBox = (await card.boundingBox())!;
+  const centre = { x: cardBox.x + cardBox.width / 2, y: cardBox.y + cardBox.height / 2 };
+  expect(centre.x).toBeGreaterThan(hintBox.x + 8);
+  expect(centre.x).toBeLessThan(hintBox.x + hintBox.width - 8);
+
+  // The card veiled as a flight veils it, and inside it a visible wrapper over
+  // the whole card whose one child, in the flow, stays veiled. Drawing nothing,
+  // the wrapper does not count: the hint dragged over it stays.
+  await card.evaluate((element) => {
+    const root = element as HTMLElement;
+    root.style.visibility = "hidden";
+    if (getComputedStyle(root).position === "static") root.style.position = "relative";
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute("data-e2e-paint-wrapper", "");
+    wrapper.style.cssText = "position: absolute; inset: 0; visibility: visible; background-color: rgba(0, 0, 0, 0)";
+    const veiled = document.createElement("span");
+    veiled.style.cssText = "display: block; width: 100%; height: 100%; visibility: hidden";
+    wrapper.appendChild(veiled);
+    root.appendChild(wrapper);
+  });
+  const wrapper = card.locator("[data-e2e-paint-wrapper]");
+  await dragRail(page, centre.y - 20 - hintBox.y);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the hint stays over a wrapper that draws nothing").toEqual(new Set([1]));
+  const over = (await hint.boundingBox())!;
+  const wrapperBox = (await wrapper.boundingBox())!;
+  expect(over.y, "premise: the shown hint covers the wrapper's centre").toBeLessThan(wrapperBox.y + wrapperBox.height / 2);
+  expect(over.y + over.height).toBeGreaterThan(wrapperBox.y + wrapperBox.height / 2);
+
+  // An opaque red background, computed as a browser writes it, with no alpha
+  // part: the wrapper now draws over the hint's band, so the hint yields.
+  await wrapper.evaluate((element) => {
+    (element as HTMLElement).style.backgroundColor = "red";
+  });
+  expect(await wrapper.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgb(255, 0, 0)");
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+
+  // Transparent again: the hint returns.
+  await wrapper.evaluate((element) => {
+    (element as HTMLElement).style.backgroundColor = "transparent";
+  });
+  await expect(hint).toHaveCount(1);
+});
+
 test("4-seat split, collapsed lands: a first-run hint yields over an opponent's lands summary, which stays tappable, and returns with room", async ({ page }) => {
   // Each opponent controls only a Forest, and lands are collapsed: seat 3's
   // middle row holds its lands summary button and no permanent card.

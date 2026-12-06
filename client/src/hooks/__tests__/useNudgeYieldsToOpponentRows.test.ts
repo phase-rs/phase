@@ -1,6 +1,20 @@
 import { describe, expect, it } from "vitest";
 
-import { HIDDEN_ROUNDING_PX, nudgeFootprint, nudgeWouldCoverOpponentRows, type Box, type RailScale } from "../useNudgeYieldsToOpponentRows.ts";
+import { HIDDEN_ROUNDING_PX, isClearColor, nudgeFootprint, nudgeWouldCoverOpponentRows, type Box, type RailScale } from "../useNudgeYieldsToOpponentRows.ts";
+
+describe("isClearColor", () => {
+  // The strings a browser computes for `background-color`.
+  it.each(["rgb(255, 0, 0)", "rgb(0, 0, 0)", "rgb(0 0 0)", "rgba(0, 0, 0, 0.5)", "rgb(0 0 0 / 0.5)", "color(srgb 1 0 0)", "red"])(
+    "%s draws", (color) => {
+      expect(isClearColor(color)).toBe(false);
+    },
+  );
+  it.each(["transparent", "rgba(0, 0, 0, 0)", "rgb(0 0 0 / 0)", "color(srgb 1 0 0 / 0)", "rgba(0,0,0,0%)", "hsl(0 100% 50% / 0%)"])(
+    "%s draws nothing", (color) => {
+      expect(isClearColor(color)).toBe(true);
+    },
+  );
+});
 
 // The 844 x 330 board measured in gameChromeScale's 4K Wild Growth case: the
 // opponent's rows end at y 79, the rail (hint, status row, priority control,

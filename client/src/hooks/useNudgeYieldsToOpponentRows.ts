@@ -109,9 +109,24 @@ const INTERACTIVE_SELECTOR = [
 /** Computed `position` values that take a box out of its parent's flow. */
 const OUT_OF_FLOW: ReadonlySet<string> = new Set(["absolute", "fixed"]);
 
-/** A computed colour with no alpha: `transparent`, or an `rgba`/`color()` whose alpha is 0. */
-function isClearColor(color: string): boolean {
-  return color === "" || color === "transparent" || /[,/]\s*0(\.0*)?\s*\)$/.test(color);
+/**
+ * Whether a computed colour draws nothing: `transparent`, or a functional
+ * colour whose alpha, where it has one, is 0 or 0%. The alpha is the fourth
+ * part of a comma form (`rgba(0, 0, 0, 0)`) or what follows the slash of a
+ * space form (`rgb(0 0 0 / 0)`, `color(srgb 1 0 0 / 0)`); a colour with
+ * neither (`rgb(255, 0, 0)`) is opaque. An empty value is jsdom's for an
+ * unset property; a browser always computes one.
+ */
+export function isClearColor(color: string): boolean {
+  const value = color.trim().toLowerCase();
+  if (value === "" || value === "transparent") return true;
+  const open = value.indexOf("(");
+  if (open < 0 || !value.endsWith(")")) return false;
+  const inner = value.slice(open + 1, -1);
+  const slash = inner.lastIndexOf("/");
+  const commaParts = inner.split(",");
+  const alpha = slash >= 0 ? inner.slice(slash + 1) : commaParts.length === 4 ? commaParts[3] : undefined;
+  return alpha !== undefined && /^\s*[+-]?0*\.?0*%?\s*$/.test(alpha) && /0/.test(alpha);
 }
 
 /** Computed values that draw nothing, for properties whose initial value is `none`. */

@@ -477,7 +477,15 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
   });
 
   it.each<[string, (wrapper: HTMLElement) => void]>([
-    ["a background colour", (wrapper) => { wrapper.style.backgroundColor = "red"; }],
+    // Opaque colours as a browser computes them: no alpha part, the last channel 0.
+    ["a red background", (wrapper) => {
+      wrapper.style.backgroundColor = "rgb(255, 0, 0)";
+      expect(getComputedStyle(wrapper).getPropertyValue("background-color")).toBe("rgb(255, 0, 0)");
+    }],
+    ["a black background", (wrapper) => {
+      wrapper.style.backgroundColor = "rgb(0, 0, 0)";
+      expect(getComputedStyle(wrapper).getPropertyValue("background-color")).toBe("rgb(0, 0, 0)");
+    }],
     ["a background image", (wrapper) => { wrapper.style.backgroundImage = "linear-gradient(red, blue)"; }],
     ["a border", (wrapper) => { wrapper.style.border = "2px solid red"; }],
     ["a shadow", (wrapper) => { wrapper.style.setProperty("box-shadow", "0 0 0 2px red"); }],
@@ -504,6 +512,9 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     veiled.style.visibility = "hidden";
     wrapper.appendChild(veiled);
     for (const box of [wrapper, veiled]) rects.set(box, { left: 1400, right: 1460, top: 126, bottom: 210 });
+    // A fully transparent background draws nothing.
+    wrapper.style.backgroundColor = "rgba(0, 0, 0, 0)";
+    expect(getComputedStyle(wrapper).getPropertyValue("background-color")).toBe("rgba(0, 0, 0, 0)");
     const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
     expect(result.current).toBe(false);
     draw(wrapper);
