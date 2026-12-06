@@ -10834,8 +10834,9 @@ fn state_blind_node_dependencies(
 /// another effect of the same CDA class (CR 613.8a(c)) that the grant can
 /// depend on or that can depend on the grant. The grant can depend on an
 /// effect that can decide whether its recipients own creature types ("what it
-/// does"), on any type change when the grant's own affected filter reads types
-/// ("what it applies to"), and on a land-type setting that removes abilities
+/// does"), on a type change that writes a type-line part the grant's own
+/// affected filter reads (`type_change_can_change_selection`: "what it applies
+/// to"), and on a land-type setting that removes abilities
 /// (CR 305.7: "the existence of" the grant). An effect whose affected filter
 /// reads subtypes can depend on the grant. Every one of those edges is decided
 /// only there, in the current state; the state-blind `depends_on` reports no
@@ -10848,17 +10849,98 @@ fn needs_creature_type_grant_selection(effects: &[&ActiveContinuousEffect]) -> b
                 other.characteristic_defining == grant.characteristic_defining
                     && continuous_effect_identity(other) != continuous_effect_identity(grant)
                     && (may_change_creature_type_ownership(&other.modification)
-                        || filter_reads_types(&grant.affected_filter)
+                        || type_change_can_change_selection(
+                            &other.modification,
+                            &grant.affected_filter,
+                        )
                         || removes_abilities_in_type_layer(&other.modification)
-                        || filter_references_subtype(&other.affected_filter))
+                        || type_change_can_change_selection(
+                            &grant.modification,
+                            &other.affected_filter,
+                        ))
             })
     })
 }
 
-/// CR 205.2a + CR 205.3: whether an affected filter tests an object's card
-/// types or subtypes, so a type-changing effect can change what it applies to.
+/// CR 205.2a + CR 205.3 + CR 205.4: whether an affected filter tests any part
+/// of an object's type line, so some type-changing effect can change what it
+/// applies to.
 fn filter_reads_types(filter: &TargetFilter) -> bool {
-    filter_references_type(filter) || filter_references_subtype(filter)
+    TypeLinePart::ALL
+        .into_iter()
+        .any(|part| filter_reads_type_line_part(filter, part))
+}
+
+/// CR 205.1: the parts of an object's type line. A layer-4 type-changing
+/// effect writes some of them (CR 613.1d) and an affected filter reads some of
+/// them; an effect can change what another applies to only through a part the
+/// one writes and the other reads (CR 613.8a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TypeLinePart {
+    CardType,
+    Subtype,
+    Supertype,
+}
+
+impl TypeLinePart {
+    const ALL: [TypeLinePart; 3] = [
+        TypeLinePart::CardType,
+        TypeLinePart::Subtype,
+        TypeLinePart::Supertype,
+    ];
+}
+
+/// CR 613.1d: the type-line parts a layer-4 modification can change.
+/// CR 205.1a: removing or replacing card types also removes the subtypes no
+/// remaining card type owns (`remove_core_type`, `SetCardTypes`), so those
+/// write subtypes too; adding a card type removes none.
+fn type_line_parts_written(modification: &ContinuousModification) -> &'static [TypeLinePart] {
+    match modification {
+        ContinuousModification::AddType { .. } => &[TypeLinePart::CardType],
+        ContinuousModification::RemoveType { .. } | ContinuousModification::SetCardTypes { .. } => {
+            &[TypeLinePart::CardType, TypeLinePart::Subtype]
+        }
+        ContinuousModification::AddSubtype { .. }
+        | ContinuousModification::RemoveSubtype { .. }
+        | ContinuousModification::RemoveAllSubtypes { .. }
+        | ContinuousModification::AddAllCreatureTypes
+        | ContinuousModification::AddAllBasicLandTypes
+        | ContinuousModification::AddAllLandTypes
+        | ContinuousModification::AddChosenSubtype { .. }
+        | ContinuousModification::SetBasicLandType { .. }
+        | ContinuousModification::SetChosenBasicLandType => &[TypeLinePart::Subtype],
+        ContinuousModification::AddSupertype { .. }
+        | ContinuousModification::RemoveSupertype { .. } => &[TypeLinePart::Supertype],
+        // A layer-4 bucket holds only the type-changing modifications above
+        // (`ContinuousModification::layer`). One added there later and not
+        // classified here is taken to write every part, so the live check
+        // still previews it rather than missing an edge.
+        _ => &TypeLinePart::ALL,
+    }
+}
+
+/// CR 205.2a / CR 205.3 / CR 205.4: whether an affected filter tests `part`
+/// of an object's type line.
+fn filter_reads_type_line_part(filter: &TargetFilter, part: TypeLinePart) -> bool {
+    match part {
+        TypeLinePart::CardType => filter_references_card_type(filter),
+        TypeLinePart::Subtype => filter_references_subtype(filter),
+        TypeLinePart::Supertype => filter_references_supertype(filter),
+    }
+}
+
+/// CR 613.8a: whether applying a layer-4 `modification` can change "what [an
+/// effect] applies to" when that effect's affected filter is `filter`: the
+/// modification writes a type-line part the filter reads. Maskwood Nexus's
+/// grant writes only subtypes and another Nexus's "Creatures you control"
+/// reads only card types, so neither can change the other's selection.
+fn type_change_can_change_selection(
+    modification: &ContinuousModification,
+    filter: &TargetFilter,
+) -> bool {
+    type_line_parts_written(modification)
+        .iter()
+        .any(|&part| filter_reads_type_line_part(filter, part))
 }
 
 /// CR 305.7: a layer-4 modification that sets a land's subtype also removes
@@ -10981,7 +11063,8 @@ fn apply_type_effects_with_creature_type_grants(
 /// - "what it does to any of the things it applies to": whether one of the
 ///   grant's recipients has a card type that owns creature types;
 /// - "what it applies to": the objects the grant's affected filter selects,
-///   read only when that filter tests types (a bound recipient never changes);
+///   read only when the effect writes a type-line part that filter tests
+///   (`type_change_can_change_selection`; a bound recipient never changes);
 /// - "the existence of" the grant: a land-type setting removes the abilities
 ///   of the land whose static ability generates the grant (CR 305.7).
 ///
@@ -10990,7 +11073,8 @@ fn apply_type_effects_with_creature_type_grants(
 /// A change to subtypes alone (Conspiracy's "Creatures you control are the
 /// chosen type") is therefore no dependency of a grant whose filter tests only
 /// card types (Maskwood Nexus's "Creatures you control"), and the two apply in
-/// timestamp order (CR 613.3).
+/// timestamp order (CR 613.3). Neither question is previewed for such a pair:
+/// two Maskwood Nexuses each write only subtypes and read only card types.
 ///
 /// None of these questions copies the game state. Affected sets are read as
 /// the apply path selects them (`prospective_affected_ids`), and modifications
@@ -11071,6 +11155,18 @@ fn live_creature_type_grant_dependencies(
         let removes_abilities = provider_entries
             .iter()
             .any(|entry| removes_abilities_in_type_layer(&entry.modification));
+        // CR 613.8a: only a provider writing a type-line part the grant's
+        // filter reads can change what the grant applies to, so only that pair
+        // is previewed for it.
+        let can_change_selection = |grant: &PendingCreatureTypeGrant| {
+            grant.selection_open
+                && provider_entries.iter().any(|entry| {
+                    type_change_can_change_selection(
+                        &entry.modification,
+                        &grant.grant().affected_filter,
+                    )
+                })
+        };
         let candidate_grants: Vec<&PendingCreatureTypeGrant> = grants
             .iter()
             .filter(|grant| {
@@ -11080,7 +11176,7 @@ fn live_creature_type_grant_dependencies(
                         entry.characteristic_defining == grant.grant().characteristic_defining
                     })
                     && ((changes_ownership && !grant.recipients.is_empty())
-                        || grant.selection_open
+                        || can_change_selection(grant)
                         || removes_abilities)
             })
             .collect();
@@ -11131,7 +11227,7 @@ fn live_creature_type_grant_dependencies(
                     grant.grant(),
                     &reach.iter().copied().collect(),
                 );
-            let changes_what_it_applies_to = grant.selection_open && {
+            let changes_what_it_applies_to = can_change_selection(grant) && {
                 let without: BTreeSet<ObjectId> = grant.recipients.iter().copied().collect();
                 let with = read_with_type_effect_applied(
                     state,
@@ -11170,7 +11266,10 @@ fn live_creature_type_grant_dependencies(
                         entry.characteristic_defining == grant.grant().characteristic_defining
                             && continuous_effect_identity(entry)
                                 != continuous_effect_identity(grant.grant())
-                            && filter_references_subtype(&entry.affected_filter)
+                            && type_change_can_change_selection(
+                                &grant.grant().modification,
+                                &entry.affected_filter,
+                            )
                     })
                     .map(|reader| (position, reader))
             })
@@ -12243,6 +12342,86 @@ fn filter_references_subtype(filter: &TargetFilter) -> bool {
             filters.iter().any(filter_references_subtype)
         }
         TargetFilter::Not { filter } => filter_references_subtype(filter),
+        _ => false,
+    }
+}
+
+/// CR 205.2a + CR 613.8a: Whether a `TargetFilter` tests an object's card
+/// types ("creature", "permanent", "noncreature"), as distinct from a filter
+/// whose type constraints name only subtypes ("Merfolk"). An opaque `Other`
+/// property counts, as for subtypes.
+fn filter_references_card_type(filter: &TargetFilter) -> bool {
+    fn prop_references_card_type(property: &FilterProp) -> bool {
+        match property {
+            FilterProp::CardTypeCount { .. }
+            | FilterProp::IsChosenCardType
+            | FilterProp::SharesQuality {
+                quality: SharedQuality::CardType | SharedQuality::PermanentType,
+                ..
+            }
+            | FilterProp::Other { .. } => true,
+            FilterProp::AnyOf { props } => props.iter().any(prop_references_card_type),
+            FilterProp::Not { prop } => prop_references_card_type(prop),
+            _ => false,
+        }
+    }
+    fn type_filter_references_card_type(type_filter: &TypeFilter) -> bool {
+        match type_filter {
+            TypeFilter::Creature
+            | TypeFilter::Land
+            | TypeFilter::Artifact
+            | TypeFilter::Enchantment
+            | TypeFilter::Instant
+            | TypeFilter::Sorcery
+            | TypeFilter::Planeswalker
+            | TypeFilter::Battle
+            | TypeFilter::Kindred
+            | TypeFilter::Scheme
+            | TypeFilter::Permanent => true,
+            TypeFilter::Non(inner) => type_filter_references_card_type(inner),
+            TypeFilter::AnyOf(inner) => inner.iter().any(type_filter_references_card_type),
+            TypeFilter::Subtype(_) | TypeFilter::Card | TypeFilter::Any => false,
+        }
+    }
+    match filter {
+        TargetFilter::Typed(TypedFilter {
+            type_filters,
+            properties,
+            ..
+        }) => {
+            type_filters.iter().any(type_filter_references_card_type)
+                || properties.iter().any(prop_references_card_type)
+        }
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+            filters.iter().any(filter_references_card_type)
+        }
+        TargetFilter::Not { filter } => filter_references_card_type(filter),
+        _ => false,
+    }
+}
+
+/// CR 205.4 + CR 613.8a: Whether a `TargetFilter` tests an object's
+/// supertypes ("legendary", "nonbasic"), so a supertype change can change what
+/// it applies to. An opaque `Other` property counts, as for subtypes.
+fn filter_references_supertype(filter: &TargetFilter) -> bool {
+    fn prop_references_supertype(property: &FilterProp) -> bool {
+        match property {
+            FilterProp::HasSupertype { .. }
+            | FilterProp::NotSupertype { .. }
+            | FilterProp::Other { .. } => true,
+            FilterProp::AnyOf { props } => props.iter().any(prop_references_supertype),
+            FilterProp::Not { prop } => prop_references_supertype(prop),
+            _ => false,
+        }
+    }
+    match filter {
+        TargetFilter::Typed(TypedFilter { properties, .. }) => {
+            properties.iter().any(prop_references_supertype)
+        }
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+            filters.iter().any(filter_references_supertype)
+        }
+        TargetFilter::Not { filter } => filter_references_supertype(filter),
         _ => false,
     }
 }
@@ -31228,6 +31407,180 @@ mod tests {
             creature_type_grant_preview_count() > 0,
             "reach: Nature's Revolt reaches both animated Mutavaults and is previewed"
         );
+    }
+
+    /// CR 613.8a + CR 613.3: Maskwood Nexus's grant writes only creature
+    /// subtypes and its "Creatures you control" reads only card types, so two
+    /// Nexuses can't change what each other applies to: a recompute takes no
+    /// preview and applies them in timestamp order. Nature's Revolt ("All
+    /// lands are 2/2 creatures that are still lands.") adds a card type the
+    /// Nexus filter reads, so that pair is still previewed live and the
+    /// Nexuses' sets grow to the animated Forest.
+    #[test]
+    fn independent_maskwood_nexuses_take_no_creature_type_grant_preview() {
+        const MASKWOOD_NEXUS_ORACLE: &str = "Creatures you control are every creature type. \
+            The same is true for creature spells you control and creature cards you own \
+            that aren't on the battlefield.\n\
+            {3}, {T}: Create a 2/2 blue Shapeshifter creature token with changeling. \
+            (It is every creature type.)";
+        const NATURES_REVOLT_ORACLE: &str = "All lands are 2/2 creatures that are still lands.";
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario
+            .add_creature(P0, "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .id();
+        let forest = scenario.add_basic_land(P0, ManaColor::Green);
+        let nexuses = [
+            scenario
+                .add_artifact_to_hand_from_oracle(P0, "Maskwood Nexus", MASKWOOD_NEXUS_ORACLE)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![],
+                    generic: 4,
+                })
+                .id(),
+            scenario
+                .add_artifact_to_hand_from_oracle(P0, "Maskwood Nexus", MASKWOOD_NEXUS_ORACLE)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![],
+                    generic: 4,
+                })
+                .id(),
+        ];
+        let revolt = scenario
+            .add_enchantment_to_hand_from_oracle(P0, "Nature's Revolt", NATURES_REVOLT_ORACLE)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 3,
+            })
+            .id();
+        // {4} + {4} for the two Nexuses, plus {3}{G}{G} for Nature's Revolt.
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 13],
+        );
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = vec!["Bear".to_string(), "Merfolk".to_string()];
+        evaluate_layers(runner.state_mut());
+
+        let cast_and_resolve = |runner: &mut crate::game::scenario::GameRunner, id: ObjectId| {
+            let outcome = runner.cast(id).resolve();
+            assert!(
+                matches!(
+                    outcome.final_waiting_for(),
+                    crate::types::game_state::WaitingFor::Priority { .. }
+                ),
+                "{:?}",
+                outcome.final_waiting_for()
+            );
+            runner.advance_until_stack_empty();
+            assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+        };
+        for &nexus in &nexuses {
+            cast_and_resolve(&mut runner, nexus);
+        }
+        let grants = nexuses
+            .iter()
+            .flat_map(|id| runner.state().objects[id].static_definitions.iter_all())
+            .flat_map(|definition| definition.modifications.iter())
+            .filter(|modification| {
+                matches!(modification, ContinuousModification::AddAllCreatureTypes)
+            })
+            .count();
+        assert!(
+            grants >= 2,
+            "reach: each Nexus carries its own grant of every creature type"
+        );
+
+        let is_every_creature_type = |state: &GameState, id: ObjectId| {
+            let types = &state.objects[&id].card_types;
+            types.core_types.contains(&CoreType::Creature)
+                && ["Bear", "Merfolk"]
+                    .iter()
+                    .all(|subtype| types.subtypes.iter().any(|s| s == subtype))
+        };
+
+        reset_creature_type_grant_preview_count();
+        runner.state_mut().layers_dirty.mark_full();
+        evaluate_layers(runner.state_mut());
+        assert!(is_every_creature_type(runner.state(), bears));
+        assert_eq!(creature_type_grant_preview_count(), 0);
+
+        cast_and_resolve(&mut runner, revolt);
+        reset_creature_type_grant_preview_count();
+        runner.state_mut().layers_dirty.mark_full();
+        evaluate_layers(runner.state_mut());
+        assert!(is_every_creature_type(runner.state(), bears));
+        assert!(
+            is_every_creature_type(runner.state(), forest),
+            "the animated Forest joins the Nexuses' affected sets"
+        );
+        assert!(
+            creature_type_grant_preview_count() > 0,
+            "reach: Nature's Revolt adds a card type the Nexus filter reads and is previewed"
+        );
+    }
+
+    /// CR 613.8a + CR 205.1a: a layer-4 modification can change what an
+    /// effect applies to only through a type-line part it writes and the
+    /// effect's filter reads. Removing or replacing card types also removes
+    /// uncorrelated subtypes; adding one doesn't.
+    #[test]
+    fn type_change_can_change_selection_matches_written_and_read_parts() {
+        let creatures = TargetFilter::Typed(TypedFilter::creature());
+        let merfolk = TargetFilter::Typed(TypedFilter::default().subtype("Merfolk".to_string()));
+        let legendary = TargetFilter::Typed(TypedFilter::default().properties(vec![
+            FilterProp::HasSupertype {
+                value: Supertype::Legendary,
+            },
+        ]));
+        let chosen_card_type = TargetFilter::Typed(
+            TypedFilter::default().properties(vec![FilterProp::IsChosenCardType]),
+        );
+        let add_creature = ContinuousModification::AddType {
+            core_type: CoreType::Creature,
+        };
+        let remove_creature = ContinuousModification::RemoveType {
+            core_type: CoreType::Creature,
+        };
+        let add_legendary = ContinuousModification::AddSupertype {
+            supertype: Supertype::Legendary,
+        };
+        let all_types = ContinuousModification::AddAllCreatureTypes;
+        for (modification, filter, changes) in [
+            (&all_types, &creatures, false),
+            (&all_types, &merfolk, true),
+            (&all_types, &legendary, false),
+            (&add_creature, &creatures, true),
+            (&add_creature, &merfolk, false),
+            (&add_creature, &chosen_card_type, true),
+            (&all_types, &chosen_card_type, false),
+            (&remove_creature, &merfolk, true),
+            (&add_legendary, &creatures, false),
+            (&add_legendary, &legendary, true),
+        ] {
+            assert_eq!(
+                type_change_can_change_selection(modification, filter),
+                changes,
+                "{modification:?} vs {filter:?}"
+            );
+        }
+
+        let nexus_grant = |source: u64| {
+            let mut grant = entry(
+                ObjectId(source),
+                Some(0),
+                None,
+                0,
+                source,
+                ContinuousModification::AddAllCreatureTypes,
+            );
+            grant.affected_filter = creatures.clone();
+            grant
+        };
+        let (older, newer) = (nexus_grant(901), nexus_grant(902));
+        assert!(!needs_creature_type_grant_selection(&[&older, &newer]));
     }
 
     /// CR 613.8b: the kernel picks the oldest independent effect, a provider before its dependent, and the oldest member of a loop unless an edge leaves the loop.
