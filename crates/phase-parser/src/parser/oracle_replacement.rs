@@ -24,6 +24,7 @@ use super::oracle_effect::{
     parse_effect_chain_with_context_and_provenance, parse_effect_clause, parse_named_choice_object,
     try_parse_named_choice, try_parse_named_choice_conjunction, ChainLoweringMode,
 };
+use super::oracle_ir::ast::DamageSourceSubject;
 use super::oracle_ir::context::ParseContext;
 use super::oracle_ir::doc::OracleNodeIr;
 use super::oracle_ir::history_provenance::{HistoryProvenance, Lowered};
@@ -10230,13 +10231,20 @@ pub(crate) fn parse_oneshot_damage_replacement(
     norm_lower: &str,
     ctx: &ParseContext,
 ) -> Option<Effect> {
+    parse_oneshot_damage_replacement_with_subject(norm_lower, ctx).map(|(effect, _)| effect)
+}
+
+pub(super) fn parse_oneshot_damage_replacement_with_subject(
+    norm_lower: &str,
+    ctx: &ParseContext,
+) -> Option<(Effect, Option<DamageSourceSubject>)> {
     // CR 614.9: passive-voice one-shot redirection — "the next N damage that
     // would be dealt to ~ this turn is dealt to <recipient> instead" (the en-Kor
     // cycle). This "would be dealt to" (passive, recipient-first) spine is not
     // covered by the active "the next time [source] would deal" grammar below,
     // so try it first and fall through on mismatch.
     if let Some(effect) = parse_oneshot_next_n_damage_to_self_redirect(norm_lower) {
-        return Some(effect);
+        return Some((effect, None));
     }
 
     // CR 614.9: the mirror shape — the ORIGINAL recipient is a chosen TARGET and
@@ -10244,7 +10252,7 @@ pub(crate) fn parse_oneshot_damage_replacement(
     // (Daughter of Autumn, Vassal's Duty). Tried after the self-recipient form so
     // the en-Kor "...dealt to ~ this turn..." case is claimed there first.
     if let Some(effect) = parse_oneshot_next_n_damage_to_target_redirect(norm_lower) {
-        return Some(effect);
+        return Some((effect, None));
     }
 
     // CR 614.9 + CR 609.7a: the ACTIVE-voice next-N form — "the next N damage
@@ -10253,7 +10261,7 @@ pub(crate) fn parse_oneshot_damage_replacement(
     // above: they require " damage that would be dealt to ", and this subject
     // slot must parse as a chosen damage source.
     if let Some(effect) = parse_oneshot_next_n_source_damage_redirect(norm_lower) {
-        return Some(effect);
+        return Some((effect, None));
     }
 
     // CR 615.1a + CR 614.1a + CR 115.1: Awe-Strike-class one-shot target-source
@@ -10269,10 +10277,15 @@ pub(crate) fn parse_oneshot_damage_replacement(
     // subject is proven and the result is a complete prevention, an unsupported
     // scope/recipient tail becomes `Effect::unimplemented` rather than falling
     // through to the generic branch below.
-    if let Some(effect) = parse_oneshot_target_source_prevent(norm_lower, ctx) {
-        return Some(effect);
+    if let Some((effect, subject)) =
+        parse_oneshot_target_source_prevent_with_subject(norm_lower, ctx)
+    {
+        return Some((effect, subject));
     }
+    parse_other_oneshot_damage_replacement(norm_lower).map(|effect| (effect, None))
+}
 
+fn parse_other_oneshot_damage_replacement(norm_lower: &str) -> Option<Effect> {
     // CR 611.2a + CR 614.9: the CONTINUOUS class — "[until end of turn,] all
     // damage that would be dealt [this turn] to <victim> is dealt to <recipient>
     // instead" (Heroic Sacrifice, Gideon's Sacrifice, Saving Grace). Its required
@@ -10508,6 +10521,15 @@ fn parse_oneshot_prevent_damage_tail(
     .parse(input)
 }
 
+fn parse_oneshot_source_subject(input: &str) -> OracleResult<'_, (&str, &str)> {
+    nom_primitives::split_once_on(input, "would deal")
+        .map(|(rest, (subject, tail))| (rest, (subject.trim(), tail)))
+}
+
+fn parse_oneshot_source_anaphor(input: &str) -> OracleResult<'_, &str> {
+    tag("that creature").parse(input)
+}
+
 /// CR 615.1a + CR 614.1a + CR 115.1 + CR 609.7a + CR 609.7b: Parse the
 /// Awe-Strike-class one-shot TARGET-SOURCE prevention —
 ///
@@ -10546,7 +10568,15 @@ fn parse_oneshot_prevent_damage_tail(
 ///    `Some(Effect::unimplemented(..))`: the combat-damage pipeline cannot yet
 ///    keep a one-shot shield bound to a whole redirected/split combat damage
 ///    instance or pause for its replacement-ordering choice.
+#[cfg(test)]
 fn parse_oneshot_target_source_prevent(norm_lower: &str, ctx: &ParseContext) -> Option<Effect> {
+    parse_oneshot_target_source_prevent_with_subject(norm_lower, ctx).map(|(effect, _)| effect)
+}
+
+fn parse_oneshot_target_source_prevent_with_subject(
+    norm_lower: &str,
+    ctx: &ParseContext,
+) -> Option<(Effect, Option<DamageSourceSubject>)> {
     // CR 614.1a: "the next time " prefix + the subject slice before "would deal".
     let (after_prefix, _) = preceded(
         tag::<_, _, OracleError<'_>>("the next time "),
@@ -10566,21 +10596,22 @@ fn parse_oneshot_target_source_prevent(norm_lower: &str, ctx: &ParseContext) -> 
 
     // Subject split: the head noun phrase before "would deal"; `post_would` is
     // the "[combat] damage [to X] this turn, <result>" remainder after it.
-    let (_, (subject, post_would)) = nom_primitives::split_once_on(body, "would deal").ok()?;
-    let subject = subject.trim();
+    let (_, (subject, post_would)) = parse_oneshot_source_subject(body).ok()?;
 
     // CR 115.1: declared-target subject — "target creature" / "another target
     // creature" / "other target creature" — or the non-trigger anaphor "that
     // creature". The shared `parse_declared_target_prefix` combinator is the
     // single authority for the target-prefix family. Each arm yields the
     // subject's filter and its unconsumed tail.
-    let Ok((_, (target_filter, subject_tail))) = alt((
+    let Ok((_, (target_filter, subject_tail, subject_kind))) = alt((
         preceded(
             crate::parser::oracle_nom::target::parse_declared_target_prefix,
             rest::<&str, OracleError<'_>>,
         )
         .map(|after_prefix| {
-            parse_target_with_ctx(after_prefix, &mut ctx.clone_player_antecedents())
+            let (filter, tail) =
+                parse_target_with_ctx(after_prefix, &mut ctx.clone_player_antecedents());
+            (filter, tail, DamageSourceSubject::DeclaredTarget)
         }),
         // CR 608.2c: inside a trigger body "that creature" refers back to the object named by the trigger condition, not a target-source capture — only the declared-target arm ("target creature", CR 115.1) is admitted there (Ria Ivor). `cond` yields `None` there, which `map_opt` turns into an arm failure.
         //
@@ -10600,12 +10631,18 @@ fn parse_oneshot_target_source_prevent(norm_lower: &str, ctx: &ParseContext) -> 
         // must be revisited accordingly.
         preceded(
             map_opt(
-                cond(!ctx.in_trigger, tag("that creature")),
+                cond(!ctx.in_trigger, parse_oneshot_source_anaphor),
                 std::convert::identity,
             ),
             rest,
         )
-        .map(|tail| (TargetFilter::Typed(TypedFilter::creature()), tail)),
+        .map(|tail| {
+            (
+                TargetFilter::Typed(TypedFilter::creature()),
+                tail,
+                DamageSourceSubject::ObjectAnaphor,
+            )
+        }),
     ))
     .parse(subject) else {
         return None;
@@ -10635,7 +10672,7 @@ fn parse_oneshot_target_source_prevent(norm_lower: &str, ctx: &ParseContext) -> 
     // could prevent only part of the instance or none of it. Fail closed rather
     // than fall through to the generic branch's unscoped, source-less shield.
     if ctx.in_trigger {
-        return Some(Effect::unimplemented("prevent", norm_lower));
+        return Some((Effect::unimplemented("prevent", norm_lower), None));
     }
 
     // CR 511.2: "this turn" → UntilEndOfTurn (expires at cleanup, CR 514.2);
@@ -10658,7 +10695,7 @@ fn parse_oneshot_target_source_prevent(norm_lower: &str, ctx: &ParseContext) -> 
     // result is a complete prevention, so an unrecognized scope/recipient tail must
     // not fall through to the generic branch (which would emit an unscoped,
     // source-less shield). Keep it an honest parser gap.
-    let fail_closed = || Some(Effect::unimplemented("prevent", norm_lower));
+    let fail_closed = || Some((Effect::unimplemented("prevent", norm_lower), None));
     let Ok((_, (scope, recipient))) = parse_oneshot_prevent_damage_tail(tail) else {
         return fail_closed();
     };
@@ -10667,25 +10704,28 @@ fn parse_oneshot_target_source_prevent(norm_lower: &str, ctx: &ParseContext) -> 
     };
 
     // CR 615.8: "the next time a specific source would deal damage" prevents that source's next damage instance only.
-    Some(Effect::PreventDamage {
-        amount: PreventionAmount::All,
-        amount_dynamic: None,
-        // CR 115.10a + CR 120.1: the recipient phrase ("to one or more players") is a SCOPE, not a target — the only declared target is the source (hosted by damage_source_filter's And, CR 115.1).
-        target,
-        recipient_scope: crate::types::ability::EffectScope::All,
-        scope,
-        damage_source_filter: Some(TargetFilter::And {
-            filters: vec![
-                // CR 609.7a: the chosen target creature is captured as the
-                // damage SOURCE via the first target slot.
-                TargetFilter::ParentTargetSlot { index: 0 },
-                // CR 609.7b: the typed leaf rechecks the source's properties at
-                // damage time ("a creature").
-                target_filter,
-            ],
-        }),
-        prevention_duration: duration,
-    })
+    Some((
+        Effect::PreventDamage {
+            amount: PreventionAmount::All,
+            amount_dynamic: None,
+            // CR 115.10a + CR 120.1: the recipient phrase ("to one or more players") is a SCOPE, not a target — the only declared target is the source (hosted by damage_source_filter's And, CR 115.1).
+            target,
+            recipient_scope: crate::types::ability::EffectScope::All,
+            scope,
+            damage_source_filter: Some(TargetFilter::And {
+                filters: vec![
+                    // CR 609.7a: the chosen target creature is captured as the
+                    // damage SOURCE via the first target slot.
+                    TargetFilter::ParentTargetSlot { index: 0 },
+                    // CR 609.7b: the typed leaf rechecks the source's properties at
+                    // damage time ("a creature").
+                    target_filter,
+                ],
+            }),
+            prevention_duration: duration,
+        },
+        Some(subject_kind),
+    ))
 }
 
 /// CR 614.11 + CR 614.6 + CR 514.2: Parse a one-shot delayed DRAW replacement —
@@ -24830,6 +24870,7 @@ mod tests {
                 "your companion's power.",
                 QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             ),
             (
@@ -26266,6 +26307,7 @@ mod tests {
         let cost_paid_power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let rows: Vec<(&str, Vec<Keyword>, CounterPlacements)> = vec![
@@ -28672,7 +28714,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             Some(DamageModification::Plus {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: crate::types::ability::ObjectScope::Source
+                        scope: crate::types::ability::ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     }
                 }
             }),
@@ -28791,7 +28834,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             DamageModification::Plus {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Source
+                        scope: ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     }
                 }
             }

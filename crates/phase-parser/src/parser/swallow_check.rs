@@ -853,10 +853,8 @@ fn detect_replacement_instead(
     if !parsed.replacements.is_empty() {
         return;
     }
-    // CR 700.2a / CR 601.2b: "choose both instead" modal overrides are
-    // represented as casting-time modal choice constraints, not replacement
-    // effects.
-    if parsed_has_conditional_modal_max(parsed) {
+    // CR 700.2a / CR 700.2b / CR 601.2b: conditional modal-header overrides ("choose both instead", "you choose one instead") are represented as modal choice constraints, not replacement effects.
+    if parsed_has_conditional_modal_override(parsed, ConditionalModalOverride::CountOrSelection) {
         return;
     }
     // CR 614.1a: AddTargetReplacement riders register a replacement at
@@ -1039,7 +1037,7 @@ fn detect_optional_you_may(
     }
     // CR 700.2a / CR 601.2b: "you may choose both instead" grants a modal
     // choice range, not an optional effect during resolution.
-    if parsed_has_conditional_modal_max(parsed) {
+    if parsed_has_conditional_modal_override(parsed, ConditionalModalOverride::Count) {
         return;
     }
     // CR 702.160a: Prototype keyword explanation "(You may cast this spell with
@@ -1230,6 +1228,9 @@ fn effect_has_internal_optionality(effect: &Effect) -> bool {
         // at resolution time. The player may choose zero cards, so this is
         // the same internal optionality shape as Dig { up_to: true }.
         | Effect::ChangeZone { up_to: true, .. }
+        // CR 608.2d: "you may choose a creature" lowers to a resolution-time
+        // choice whose minimum is zero; choosing nothing is the decline.
+        | Effect::ChooseObjectsIntoTrackedSet { min: 0, .. }
         // CR 606.3 + CR 117.3a: `GrantExtraLoyaltyActivations` inherently
         // encodes the "you may activate" permission — granting permission is
         // opt-in by definition, mirroring `GrantCastingPermission`. The Chain
@@ -2480,56 +2481,94 @@ fn any_ability_is_optional(parsed: &ParsedAbilities) -> bool {
         || !parsed.casting_options.is_empty()
 }
 
-fn parsed_has_conditional_modal_max(parsed: &ParsedAbilities) -> bool {
-    parsed.modal.as_ref().is_some_and(modal_has_conditional_max)
+/// Which conditional modal-header overrides a detector's stand-down accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConditionalModalOverride {
+    /// Only the count axis (`ConditionalMaxChoices`).
+    Count,
+    /// The count axis or the selection axis (`ConditionalSelection`).
+    CountOrSelection,
+}
+
+impl ConditionalModalOverride {
+    fn admits(self, constraint: &ModalSelectionConstraint) -> bool {
+        match constraint {
+            ModalSelectionConstraint::ConditionalMaxChoices { .. } => true,
+            ModalSelectionConstraint::ConditionalSelection { .. } => match self {
+                Self::Count => false,
+                Self::CountOrSelection => true,
+            },
+            ModalSelectionConstraint::DifferentTargetPlayers
+            | ModalSelectionConstraint::NoRepeatThisTurn
+            | ModalSelectionConstraint::NoRepeatThisGame => false,
+        }
+    }
+}
+
+fn parsed_has_conditional_modal_override(
+    parsed: &ParsedAbilities,
+    scope: ConditionalModalOverride,
+) -> bool {
+    parsed
+        .modal
+        .as_ref()
+        .is_some_and(|modal| modal_has_conditional_override(modal, scope))
         || parsed
             .abilities
             .iter()
-            .any(def_tree_has_conditional_modal_max)
+            .any(|def| def_tree_has_conditional_modal_override(def, scope))
         || parsed.triggers.iter().any(|trigger| {
             trigger
                 .execute
                 .as_ref()
-                .is_some_and(|execute| def_tree_has_conditional_modal_max(execute))
+                .is_some_and(|execute| def_tree_has_conditional_modal_override(execute, scope))
         })
 }
 
-fn def_tree_has_conditional_modal_max(def: &AbilityDefinition) -> bool {
-    if def.modal.as_ref().is_some_and(modal_has_conditional_max) {
+fn def_tree_has_conditional_modal_override(
+    def: &AbilityDefinition,
+    scope: ConditionalModalOverride,
+) -> bool {
+    if def
+        .modal
+        .as_ref()
+        .is_some_and(|modal| modal_has_conditional_override(modal, scope))
+    {
         return true;
     }
     if let Effect::CreateDelayedTrigger { effect, .. } = &*def.effect {
-        if def_tree_has_conditional_modal_max(effect) {
+        if def_tree_has_conditional_modal_override(effect, scope) {
             return true;
         }
     }
     if let Effect::CreateBoon { trigger, .. } = &*def.effect {
         if let Some(inner) = trigger.execute.as_deref() {
-            if def_tree_has_conditional_modal_max(inner) {
+            if def_tree_has_conditional_modal_override(inner, scope) {
                 return true;
             }
         }
     }
     def.sub_ability
         .as_ref()
-        .is_some_and(|sub| def_tree_has_conditional_modal_max(sub))
+        .is_some_and(|sub| def_tree_has_conditional_modal_override(sub, scope))
         || def
             .else_ability
             .as_ref()
-            .is_some_and(|else_ab| def_tree_has_conditional_modal_max(else_ab))
+            .is_some_and(|else_ab| def_tree_has_conditional_modal_override(else_ab, scope))
         || def
             .mode_abilities
             .iter()
-            .any(def_tree_has_conditional_modal_max)
+            .any(|mode| def_tree_has_conditional_modal_override(mode, scope))
 }
 
-fn modal_has_conditional_max(modal: &crate::types::ability::ModalChoice) -> bool {
-    modal.constraints.iter().any(|constraint| {
-        matches!(
-            constraint,
-            ModalSelectionConstraint::ConditionalMaxChoices { .. }
-        )
-    })
+fn modal_has_conditional_override(
+    modal: &crate::types::ability::ModalChoice,
+    scope: ConditionalModalOverride,
+) -> bool {
+    modal
+        .constraints
+        .iter()
+        .any(|constraint| scope.admits(constraint))
 }
 
 // ── Duration evidence: one typed channel, plus two non-`Duration` carriers ───────────────
@@ -18715,6 +18754,184 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
                 "{why} does not represent a current pairing"
             );
         }
+    }
+
+    /// CR 700.2b + CR 603.3c: a trigger whose modal carries only a
+    /// `ConditionalSelection` override ("choose one at random. If you discarded
+    /// a card this turn, you choose one instead") is a represented conditional
+    /// modal-header override. It suppresses `Replacement_Instead`; `Optional_YouMay`
+    /// stands down only for a count override.
+    /// The control is the same trigger without the constraint.
+    #[test]
+    fn conditional_selection_modal_is_a_conditional_modal_override() {
+        use crate::types::ability::{
+            ModalChoice, ModalSelectionConstraint, PlayerScope, TargetSelectionMode,
+            TriggerDefinition,
+        };
+
+        let trigger_with = |constraints: Vec<ModalSelectionConstraint>| {
+            let draw = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+            );
+            let execute = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+            )
+            .with_modal(
+                ModalChoice {
+                    min_choices: 1,
+                    max_choices: 1,
+                    mode_count: 2,
+                    selection: TargetSelectionMode::Random,
+                    constraints,
+                    ..Default::default()
+                },
+                vec![draw.clone(), draw],
+            );
+            let mut parsed = no_activation_limit_abilities();
+            parsed.triggers = vec![TriggerDefinition::new(TriggerMode::Attacks).execute(execute)];
+            parsed
+        };
+
+        let control = trigger_with(Vec::new());
+        assert!(
+            control.triggers[0]
+                .execute
+                .as_ref()
+                .is_some_and(|execute| execute.modal.is_some()),
+            "reach guard: the trigger's execute carries a modal"
+        );
+        assert!(!super::parsed_has_conditional_modal_override(
+            &control,
+            super::ConditionalModalOverride::CountOrSelection
+        ));
+
+        let parsed = trigger_with(vec![ModalSelectionConstraint::ConditionalSelection {
+            condition: StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::CardsDiscardedThisTurn {
+                        player: PlayerScope::Controller,
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            },
+            selection: TargetSelectionMode::Chosen,
+        }]);
+        assert!(super::parsed_has_conditional_modal_override(
+            &parsed,
+            super::ConditionalModalOverride::CountOrSelection
+        ));
+    }
+
+    /// CR 700.2b: a `ConditionalSelection` override ("you choose one
+    /// instead") explains an "instead" but never a "you may" — the parser admits
+    /// it only for a mandatory override. So a `ConditionalSelection`-only modal
+    /// silences `Replacement_Instead` and leaves `Optional_YouMay` reporting.
+    /// The control (same trigger, no constraint) proves both detectors fire.
+    /// No printed card pairs the flip with a "you may" clause; the nearest
+    /// printed card is Typhoid Mary, Fractured (the only flip card), and the
+    /// "you may" line is CR 603.5's own optional-trigger example form.
+    #[test]
+    fn conditional_selection_suppresses_instead_but_not_you_may() {
+        use crate::types::ability::{
+            ModalChoice, ModalSelectionConstraint, PlayerScope, TargetSelectionMode,
+            TriggerDefinition,
+        };
+
+        let trigger_with = |constraints: Vec<ModalSelectionConstraint>| {
+            let draw = AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+            );
+            let execute = draw.clone().with_modal(
+                ModalChoice {
+                    min_choices: 1,
+                    max_choices: 1,
+                    mode_count: 2,
+                    selection: TargetSelectionMode::Random,
+                    constraints,
+                    ..Default::default()
+                },
+                vec![draw.clone(), draw],
+            );
+            let mut parsed = no_activation_limit_abilities();
+            parsed.triggers = vec![TriggerDefinition::new(TriggerMode::Attacks).execute(execute)];
+            parsed
+        };
+        let replacement_instead_count = |diagnostics: &[OracleDiagnostic]| {
+            diagnostics
+                .iter()
+                .filter(|warning| {
+                    matches!(
+                        warning,
+                        OracleDiagnostic::SwallowedClause { detector, .. }
+                            if detector == "Replacement_Instead"
+                    )
+                })
+                .count()
+        };
+        let instead_text = "whenever ~ attacks, choose one at random. if you discarded a card this turn, you choose one instead.";
+        let you_may_text = "whenever ~ attacks, you may draw a card.";
+
+        // Control: without the constraint both detectors report.
+        let control = trigger_with(Vec::new());
+        let mut control_instead = Vec::new();
+        super::detect_replacement_instead(
+            instead_text,
+            instead_text,
+            &control,
+            &mut control_instead,
+        );
+        assert_eq!(
+            replacement_instead_count(&control_instead),
+            1,
+            "reach: the control reports Replacement_Instead: {control_instead:?}"
+        );
+        let mut control_you_may = Vec::new();
+        super::detect_optional_you_may(you_may_text, you_may_text, &control, &mut control_you_may);
+        assert_eq!(
+            optional_you_may_count(&control_you_may),
+            1,
+            "reach: the control reports Optional_YouMay: {control_you_may:?}"
+        );
+
+        let parsed = trigger_with(vec![ModalSelectionConstraint::ConditionalSelection {
+            condition: StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::CardsDiscardedThisTurn {
+                        player: PlayerScope::Controller,
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            },
+            selection: TargetSelectionMode::Chosen,
+        }]);
+        let mut instead = Vec::new();
+        super::detect_replacement_instead(instead_text, instead_text, &parsed, &mut instead);
+        assert_eq!(
+            replacement_instead_count(&instead),
+            0,
+            "a ConditionalSelection override represents the 'instead': {instead:?}"
+        );
+        let mut you_may = Vec::new();
+        super::detect_optional_you_may(you_may_text, you_may_text, &parsed, &mut you_may);
+        assert_eq!(
+            optional_you_may_count(&you_may),
+            1,
+            "a ConditionalSelection override must not represent a 'you may': {you_may:?}"
+        );
     }
 }
 

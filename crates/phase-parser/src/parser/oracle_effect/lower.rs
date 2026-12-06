@@ -2158,7 +2158,7 @@ fn quantity_expr_reads_other_revealed_card(expr: &QuantityExpr) -> bool {
 fn quantity_ref_reads_other_revealed_card(qty: &QuantityRef) -> bool {
     let scope = match qty {
         QuantityRef::ObjectManaValue { scope }
-        | QuantityRef::Power { scope }
+        | QuantityRef::Power { scope, .. }
         | QuantityRef::BasePower { scope }
         | QuantityRef::Toughness { scope }
         | QuantityRef::ObjectColorCount { scope }
@@ -8395,6 +8395,7 @@ fn strip_performed_action_this_way_clause(
         | PlayerFilter::PerformedActionThisWay { .. }
         | PlayerFilter::OwnersOfCardsExiledBySource
         | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -9160,6 +9161,9 @@ fn combat_history_relative_clause_owns_suffix(input: &str) -> bool {
 /// CR 608.2c + CR 610.1: a one-shot put has no duration, so "this turn" qualifies the
 /// graveyard entry named in the population clause.
 fn zone_provenance_owns_suffix(input: &str) -> bool {
+    if crate::parser::oracle_target::zone_provenance_suffix_at_end(input) {
+        return true;
+    }
     let Ok((population, _)) = preceded(
         alt((tag("put "), tag("return "))),
         parse_leading_mass_battlefield_destination,
@@ -11487,6 +11491,7 @@ pub(super) fn try_parse_distribute_damage(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11578,6 +11583,7 @@ pub(super) fn try_parse_distribute_counters(lower: &str, text: &str) -> Option<P
     let counter_name = counter_type.as_str().into_owned();
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11643,6 +11649,7 @@ pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectCla
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11773,6 +11780,7 @@ pub(super) fn try_parse_bidirectional_prevent(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -12391,6 +12399,11 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
             ));
         }
         let (target, rem) = parse_each_damage_population(after_to_for_classification, ctx);
+        // CR 608.2c: This exclusion requires the preceding choice's result.
+        // Leave the clause for the chain rewrite instead of dropping the suffix.
+        if super::parse_not_chosen_this_way_suffix(&rem.to_ascii_lowercase()).is_ok() {
+            return None;
+        }
         // CR 119.2 + CR 120.3: Composite "each <object> and each <player>"
         // (Chandra's Ignition: "to each other creature and each opponent"). The
         // object filter is captured above; if the remainder begins with
@@ -12572,6 +12585,7 @@ fn try_parse_each_source_power_damage<'a>(
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 tag("their power"),
@@ -13690,6 +13704,7 @@ fn parse_where_x_quantity_with_owner(
         return Some(QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::RingBearer,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         });
     }
@@ -14019,6 +14034,7 @@ fn parse_where_x_printed_name_possessive_stat(expression_lower: &str) -> Option<
             ),
             |(_, _)| QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         ),
         map(
@@ -14814,10 +14830,11 @@ fn rebind_dynamic_keyword_value_to_recipient(
     };
     match value {
         QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope },
+            qty: QuantityRef::Power { scope, .. },
         } => QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: rebound(scope),
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         },
         QuantityExpr::Ref {
@@ -15008,7 +15025,13 @@ pub(super) fn parse_demonstrative_object_stat(
             value(DemonstrativeNoun::Permanent, tag("that permanent's ")),
         )),
         alt((
-            value(QuantityRef::Power { scope }, tag("power")),
+            value(
+                QuantityRef::Power {
+                    scope,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
+                },
+                tag("power"),
+            ),
             value(QuantityRef::Toughness { scope }, tag("toughness")),
             value(
                 QuantityRef::ObjectManaValue { scope },
@@ -15108,7 +15131,7 @@ fn rebind_target_anaphor_continuous_modification(
 pub(super) fn rebind_pt_scope_to_target(expr: &mut QuantityExpr, from: ObjectScope) {
     match expr {
         QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope } | QuantityRef::Toughness { scope },
+            qty: QuantityRef::Power { scope, .. } | QuantityRef::Toughness { scope },
         } if *scope == from => {
             *scope = ObjectScope::Target;
         }
@@ -16287,6 +16310,7 @@ mod tests {
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::EventSource,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             ),
@@ -16312,6 +16336,7 @@ mod tests {
                     inner: Box::new(QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::EventSource,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     }),
                     offset: 2,
@@ -16323,6 +16348,7 @@ mod tests {
                     inner: Box::new(QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::EventSource,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     }),
                     divisor: 2,
@@ -16336,6 +16362,7 @@ mod tests {
                     inner: Box::new(QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::EventSource,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     }),
                 },
@@ -16356,6 +16383,7 @@ mod tests {
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             }),
         );
@@ -16369,6 +16397,7 @@ mod tests {
                 inner: Box::new(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 }),
                 offset: 2,
@@ -18884,6 +18913,7 @@ mod where_x_tests {
         use Carrier::*;
         let power = QuantityRef::Power {
             scope: ObjectScope::EventSource,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         };
         let toughness = QuantityRef::Toughness {
             scope: ObjectScope::EventSource,
@@ -18959,7 +18989,8 @@ mod where_x_tests {
                 Effect::PutCounter {
                     count: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: ObjectScope::Target
+                            scope: ObjectScope::Target,
+                            ..
                         }
                     },
                     ..
@@ -18978,7 +19009,7 @@ mod where_x_tests {
             (
                 "Whenever another creature you control enters, put X +1/+1 counters on target creature, where X is that creature's power.",
                 true,
-                QuantityRef::Power { scope: ObjectScope::Target },
+                QuantityRef::Power { scope: ObjectScope::Target, target_slot: crate::types::ability::PowerTargetSlot::Derived, },
             ),
             (
                 "Whenever another creature you control enters, put X +1/+1 counters on target creature, where X is that creature's mana value.",
@@ -19330,6 +19361,7 @@ mod where_x_tests {
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             })
         );
@@ -20040,7 +20072,10 @@ mod where_x_tests {
         }
         fn power(scope: ObjectScope) -> QuantityExpr {
             QuantityExpr::Ref {
-                qty: QuantityRef::Power { scope },
+                qty: QuantityRef::Power {
+                    scope,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
+                },
             }
         }
 
@@ -20105,6 +20140,7 @@ mod where_x_tests {
             inner: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             }),
             minimum: 0,
@@ -20151,6 +20187,7 @@ mod where_x_tests {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
             "a participle cost referent must keep the CR 608.2k scope"
@@ -20447,7 +20484,10 @@ mod where_x_tests {
 
     fn power(scope: ObjectScope) -> QuantityExpr {
         QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope },
+            qty: QuantityRef::Power {
+                scope,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
         }
     }
 

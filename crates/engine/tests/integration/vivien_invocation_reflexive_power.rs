@@ -165,6 +165,7 @@ fn vivien_invocation_reflexive_trigger_deals_entering_creatures_power() {
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },

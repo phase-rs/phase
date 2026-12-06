@@ -1298,6 +1298,14 @@ pub struct DerivedViews {
     /// viewer-independent.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub teammates: BTreeMap<PlayerId, Vec<PlayerId>>,
+
+    /// CR 104.2c + CR 810.8a: every player who won the ended game
+    /// (`elimination::game_winners`), in side order — the whole winning team in a
+    /// game between teams, including members who left earlier; the winner alone in
+    /// an individual format. Empty, and omitted, while the game is in progress, on a
+    /// draw, and between games of a match. Viewer-independent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub game_winners: Vec<PlayerId>,
 }
 
 /// Serialize-only wrapper. The wire shape is
@@ -2056,6 +2064,7 @@ fn derive_views_with_authority(
             _ => None,
         },
         teammates: teammate_seats(state),
+        game_winners: crate::game::elimination::game_winners(authority),
         ..DerivedViews::default()
     };
 
@@ -4117,6 +4126,7 @@ mod tests {
     use crate::game::game_object::ObjectIncarnationRefExt;
     use crate::game::scenario::{GameScenario, P0, P1};
     use crate::game::triggers::{PendingTrigger, PendingTriggerContext};
+    use crate::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
     use crate::game::zones::create_object;
     use crate::types::ability::{
         DelayedTriggerCondition, DelayedTriggerKind, Duration, Effect, EffectKind, ModalChoice,
@@ -4190,6 +4200,7 @@ mod tests {
                 trigger_event: None,
                 description: None,
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -6745,6 +6756,7 @@ mod tests {
                     description: Some("landfall".into()),
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -7229,6 +7241,7 @@ mod tests {
                 description: Some("Storm".to_string()),
                 source_name: "Grapeshot".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: Some(SyntheticTriggerProvenance::Storm { copy_count: 2 }),
             },
@@ -7330,6 +7343,7 @@ mod tests {
                 description: None,
                 source_name: "Twin Pumper".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7683,6 +7697,7 @@ mod tests {
                 description: Some("hidden-zone trigger".to_string()),
                 source_name: "Watcher".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7829,6 +7844,7 @@ mod tests {
                     description: None,
                     may_trigger_origin: None,
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -10601,6 +10617,7 @@ mod tests {
                 description: Some(MARKER.to_string()),
                 source_name: MARKER.to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -11983,5 +12000,95 @@ mod tests {
         // field so this row compiles both before and after the projection lands.
         let legacy: DerivedViews = serde_json::from_str("{}").expect("deserialize legacy");
         assert_eq!(legacy, DerivedViews::default());
+    }
+
+    // ---------------------------------------------------------------------
+    // `game_winners` — the engine-projected winning set of an ended game.
+    //
+    // Every test below asserts through `derive_views` / `derive_filtered_views`
+    // / `ClientGameStateRef::wrap`, never through `elimination::game_winners`,
+    // so each one also covers the projection wiring: no test here can pass
+    // while the field is left unpopulated. The legacy `{}` row above already
+    // covers deserializing payloads that predate the field.
+    // ---------------------------------------------------------------------
+
+    /// A Two-Headed Giant game that ended with seat 2 as the deciding winner.
+    fn two_headed_giant_won_by_seat_2() -> GameState {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(2)),
+        };
+        state
+    }
+
+    /// CR 104.2c + CR 810.8a: the envelope carries the whole winning team, not
+    /// only the deciding winner.
+    #[test]
+    fn game_winners_carry_the_whole_team_on_the_wire() {
+        let state = two_headed_giant_won_by_seat_2();
+        let wire = serde_json::to_value(ClientGameStateRef::wrap(&state, None))
+            .expect("serialize client state");
+        assert_eq!(wire["derived"]["game_winners"], serde_json::json!([2, 3]));
+    }
+
+    /// The winning set is public: every viewer, seated or not, receives the
+    /// same projection.
+    #[test]
+    fn game_winners_are_identical_for_every_viewer() {
+        let state = two_headed_giant_won_by_seat_2();
+        let expected = derive_views(&state, None).game_winners;
+        assert!(
+            !expected.is_empty(),
+            "reach: the ended game projects winners"
+        );
+        assert_eq!(
+            derive_filtered_views(&state, &filter_state_for_unseated_viewer(&state), None)
+                .game_winners,
+            expected,
+            "the unseated viewer agrees"
+        );
+        for viewer in [PlayerId(0), PlayerId(2)] {
+            assert_eq!(
+                derive_filtered_views(
+                    &state,
+                    &filter_state_for_viewer(&state, viewer),
+                    Some(viewer)
+                )
+                .game_winners,
+                expected,
+                "filtered views agree for viewer {viewer:?}"
+            );
+        }
+    }
+
+    /// Omission rule: a game in progress and a drawn game (CR 104.4d) have no
+    /// winners, so the wire payload carries no `game_winners` key.
+    #[test]
+    fn game_winners_omitted_in_progress_and_on_a_draw() {
+        let wire_of = |state: &GameState| {
+            serde_json::to_value(ClientGameStateRef::wrap(state, None))
+                .expect("serialize client state")
+        };
+        assert!(
+            wire_of(&two_headed_giant_won_by_seat_2())["derived"]
+                .get("game_winners")
+                .is_some(),
+            "reach: an ended game carries the key"
+        );
+
+        let in_progress = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        assert!(
+            wire_of(&in_progress)["derived"]
+                .get("game_winners")
+                .is_none(),
+            "a game in progress omits game_winners"
+        );
+
+        let mut drawn = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        drawn.waiting_for = WaitingFor::GameOver { winner: None };
+        assert!(
+            wire_of(&drawn)["derived"].get("game_winners").is_none(),
+            "a drawn game omits game_winners"
+        );
     }
 }

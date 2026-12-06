@@ -15,9 +15,19 @@
 //! nor loses life).
 
 use super::rules::run_combat;
+use crate::support::{assert_damage_dealt, shared_card_db};
+use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::format::FormatConfig;
+use engine::types::game_state::WaitingFor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+const P2: PlayerId = PlayerId(2);
 
 const ORACLE: &str = "Whenever your opponents are dealt combat damage, if any of \
     that damage was dealt by a Warrior, you draw a card and you lose 1 life.";
@@ -129,4 +139,58 @@ fn mindblade_render_silent_when_no_warrior_deals_combat_damage() {
         p0_life_before,
         "no Warrior dealt the damage — intervening-if fails, no life lost"
     );
+}
+
+// CR 510.2 + CR 603.2c: Render's collective event occurs once even when
+// different Warriors hit different defenders in the same combat damage step.
+#[test]
+fn mindblade_render_fires_once_when_two_opponents_take_warrior_damage() {
+    let db = shared_card_db().expect("printed card fixture");
+    let mut scenario = GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Forest", "Island", "Mountain"]);
+    let render = scenario.add_real_card(P0, "Mindblade Render", Zone::Battlefield, db);
+    let courser = scenario.add_real_card(P0, "Centaur Courser", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    runner.advance_to_combat();
+    let mut events = runner
+        .declare_attackers(&[
+            (render, AttackTarget::Player(P1)),
+            (courser, AttackTarget::Player(P2)),
+        ])
+        .expect("attack both opponents in one combat")
+        .events;
+    for _ in 0..12 {
+        if runner.state().phase == Phase::CombatDamage {
+            break;
+        }
+        let action = match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            ref waiting => panic!("unexpected combat prompt before damage: {waiting:?}"),
+        };
+        events.extend(runner.act(action).expect("advance to combat damage").events);
+    }
+
+    assert_eq!(runner.state().phase, Phase::CombatDamage);
+    assert_damage_dealt(&events, render, TargetRef::Player(P1), 1, true);
+    assert_damage_dealt(&events, courser, TargetRef::Player(P2), 3, true);
+    assert_eq!((runner.life(P1), runner.life(P2)), (19, 17));
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, render);
+    runner.advance_until_stack_empty();
+    assert_eq!(hand_len(&runner, P0), 1);
+    assert_eq!(runner.life(P0), 19);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }

@@ -1459,11 +1459,30 @@ export interface CastingVariantChoiceOption {
    */
   authority?: CastAuthorityChoice | null;
   /**
+   * CR 601.2a + CR 601.2b: the top-of-library permission this option is
+   * announced under. Present only when two or more top-of-library permissions
+   * admit the card and the caster must announce one: their terms differ, or
+   * each is its own once-each-turn permission.
+   */
+  library_permission?: TopOfLibraryCastLatch | null;
+  /**
    * CR 113.2c + CR 601.2b: the keyword instance whose alternative cost this
    * option pays (Deep Analysis' printed flashback or Lier's granted one).
    * Engine-authored; absent for options with no instance to elect.
    */
   alternative_cost_keyword?: Keyword | null;
+}
+
+/** CR 601.2a + CR 609.4b: the terms of a top-of-library cast permission. */
+export interface TopOfLibraryCastLatch {
+  spell_id: ObjectId;
+  source: ObjectId;
+  frequency: CastFrequency;
+  alt_cost?: SerializedAbilityCost;
+  // Mirrors the engine `ManaSpendPermission` enum (fieldless variants,
+  // serialized as bare strings).
+  mana_spend_permission?: "AnyTypeOrColor" | "AnyColor";
+  enters_modifications?: PendingEntersModifications;
 }
 
 /** CR 601.2a: one graveyard-cast permission grant: its source and the grant on it. */
