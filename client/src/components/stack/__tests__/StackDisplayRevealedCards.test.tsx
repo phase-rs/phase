@@ -225,14 +225,49 @@ describe("StackDisplay revealed cards", () => {
     // Asking for it again (focus arriving at it) reopens it.
     act(() => top.focus());
     expect(shown()).toEqual(["Revealed: Three Drop"]);
-
-    // Escape leaves focus on the card, so a mouse click on it fires no focus or hover:
-    // the click itself asks for the bubble again.
-    fireEvent.keyDown(top, { key: "Escape" });
-    expect(shown()).toEqual([]);
-    expect(top).toHaveFocus();
-    fireEvent.pointerDown(top, { pointerType: "mouse" });
-    fireEvent.click(top);
-    expect(shown()).toEqual(["Revealed: Three Drop"]);
   });
+
+  // Escape leaves focus on the card, so a click on it fires no focus or hover: the click
+  // itself, by any pointer, asks for the bubble again.
+  for (const pointerType of ["mouse", "touch", "pen"] as const) {
+    it(`reopens an Escaped bubble on a ${pointerType} click on its already-focused card`, () => {
+      const reflexive = (id: number) =>
+        buildStackEntry({
+          id,
+          source_id: 0,
+          controller: 0,
+          kind: {
+            type: "TriggeredAbility",
+            data: { source_id: 0, ability: { targets: [] }, source_name: "Calibrated Blast" },
+          },
+        });
+      const gameState = buildGameState({
+        objects: {},
+        stack: [reflexive(6), reflexive(7)],
+        derived: {
+          stack_display_groups: [
+            { representative: 6, count: 1, member_ids: [6] },
+            { representative: 7, count: 1, member_ids: [7] },
+          ],
+          stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] },
+        },
+      });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+
+      const shown = () => screen.queryByTestId("stack-callout") === null
+        ? []
+        : within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+      const top = document.querySelector<HTMLElement>('[data-stack-entry="7"]')!;
+      act(() => top.focus());
+      fireEvent.keyDown(top, { key: "Escape" });
+      expect(shown()).toEqual([]);
+      expect(top).toHaveFocus();
+      fireEvent.pointerDown(top, { pointerType });
+      fireEvent.click(top);
+      expect(shown()).toEqual(["Revealed: Three Drop"]);
+    });
+  }
 });

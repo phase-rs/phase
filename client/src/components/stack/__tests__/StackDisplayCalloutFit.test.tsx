@@ -22,8 +22,11 @@ vi.mock("../StackTargetArcs.tsx", () => ({
   StackTargetArcs: () => null,
 }));
 
-// The widget marks the panel's anchor with its Flex Layout zone, as the real one does; a
-// drag moves it by writing its transform, which re-renders nothing in the stack.
+// DraggableWidget is mocked: this stand-in marks the panel's anchor with its Flex Layout
+// zone, as the real one does, and the test writes the transform a drag writes (the real
+// widget moves the anchor by a motion-value transform, which re-renders nothing in the
+// stack). The real widget and a real drag are covered by the stackReview e2e "seventh
+// review: dragging the panel across the bubble's room…".
 vi.mock("../../flexlayout/DraggableWidget.tsx", () => ({
   DraggableWidget: (
     { children, flexZone, style }: { children: ReactNode; flexZone: string; style?: CSSProperties },
@@ -34,12 +37,14 @@ vi.mock("../../flexlayout/DraggableWidget.tsx", () => ({
 
 describe("StackDisplay bubble room during a drag", () => {
   beforeEach(() => {
+    vi.useFakeTimers();
     room.fits = true;
     useGameStore.getState().reset();
   });
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
   });
 
   // The panel dragged away from its dock (a transform written each frame, no re-render) loses
@@ -72,24 +77,26 @@ describe("StackDisplay bubble room during a drag", () => {
     });
     render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
     const widget = screen.getByTestId("stack-panel-anchor");
+    // Run every timer and frame queued so far (the panel's entrance and the bubble's fade,
+    // 0.18s, and its placement frames) to the end.
+    const settle = () => act(() => vi.advanceTimersByTime(2000));
+    // One drag frame: the transform written, its observers' callbacks run, then the frames
+    // after it (a measurement may wait for the next one).
     const drag = async (transform: string) => {
       await act(async () => {
         widget.style.transform = transform;
         await Promise.resolve();
       });
+      settle();
     };
 
     expect(screen.getByTestId("stack-callout")).toBeInTheDocument();
-    // Let every render the mount queued finish first, so only the drag can measure again.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
+    // Settled, only the drag can measure again.
+    settle();
 
     // Room gone, but nothing has moved yet: nothing measured, the bubble stays.
     room.fits = false;
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
+    settle();
     expect(screen.getByTestId("stack-callout")).toBeInTheDocument();
     // A drag frame moves the panel: measured, shut.
     await drag("translate(-300px, 0px)");
