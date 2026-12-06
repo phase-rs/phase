@@ -214,7 +214,8 @@ export function BattlefieldRow({
       // Overhang reserve: (n - 1) gaps and both row edges each add `overhang.inline` per unit card height; top and bottom add `overhang.block`.
       const availableForCards = cw - Math.max(0, n - 1) * gap - totalVisibleStagger;
       const heightFromWidth = n > 0 ? availableForCards / (totalVisibleSlotWidth * activeAr + 2 * tappedSlots * overhang.inline) : cw;
-      const blockSolve = anyTapped ? overhang.block : 0;
+      // A melded card (tallestCardScale > 1) tilts its whole oversized face, so its block overhang scales with it.
+      const blockSolve = anyTapped ? overhang.block * tallestCardScale : 0;
       const naturalCardH = Math.min(ch / (tallestCardScale + 2 * blockSolve), heightFromWidth, MAX_CARD_H);
       const singleRowCardH = Math.max(MIN_CARD_H, naturalCardH);
 
@@ -237,7 +238,7 @@ export function BattlefieldRow({
         let bestH = MIN_CARD_H;
         let bestRows = 4;
         for (let rows = 2; rows <= 4; rows++) {
-          const cardHFromHeight = (ch - (rows - 1) * rowGap) / (rows * tallestCardScale + (anyTapped ? 2 * rows * overhang.block : 0));
+          const cardHFromHeight = (ch - (rows - 1) * rowGap) / (rows * tallestCardScale + (anyTapped ? 2 * rows * overhang.block * tallestCardScale : 0));
           const groupsPerRow = Math.ceil(n / rows);
           const staggerPerRow = totalVisibleStagger / rows; // approximate
           // Conservatively assume every oversized card's extra width lands in one row.
@@ -252,7 +253,7 @@ export function BattlefieldRow({
         // Below the legibility floor the wrapped rows no longer fit the band. Never let them spill into the row beside them: cap
         // the row at the band and scroll it (the opponent's rows scroll the same way). Only a row that really overflows gets a
         // scrollport, so hover lifts, lunges and badges of an ordinary row are never clipped.
-        const facesHeight = bestRows * tallestCardScale * bestH + (bestRows - 1) * rowGap + (anyTapped ? 2 * bestRows * overhang.block * bestH : 0);
+        const facesHeight = bestRows * tallestCardScale * bestH + (bestRows - 1) * rowGap + (anyTapped ? 2 * bestRows * overhang.block * tallestCardScale * bestH : 0);
         if (facesHeight > ch + 0.5) creatureScrolls = { maxHeight: ch };
 
         rowStyle = {

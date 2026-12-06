@@ -30,6 +30,8 @@ import { type BlockerAssignments, useUiStore } from "../../stores/uiStore.ts";
 import { blockersByAttacker, blockTargetSelection, partitionBlockTargets } from "../../utils/combat.ts";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { MeldedCardFrame } from "./MeldedCardFrame.tsx";
+import { permanentTapAngle, tapRestOverhangCss } from "./tapGeometry.ts";
+import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { PermanentCard } from "./PermanentCard.tsx";
 import { type GroupRenderMode, groupStaggerPx, type BattlefieldRowType } from "./groupRenderMode.ts";
 
@@ -104,6 +106,8 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   const playerId = usePlayerId();
   const canActForWaitingState = useCanActForWaitingState();
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
+  const tapRotation = usePreferencesStore((s) => s.tapRotation);
+  const isCompactHeight = useIsCompactHeight();
   const combatMode = useUiStore((s) => s.combatMode);
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
   const setGroupSelectedAttackers = useUiStore((s) => s.setGroupSelectedAttackers);
@@ -260,7 +264,13 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
 
   if (renderMode === "expanded") {
     return (
-      <div className="relative flex flex-wrap items-end gap-1">
+      <div
+        className="relative flex flex-wrap items-end gap-1"
+        // Cards of an expanded tapped group that wrap onto a second line keep the tilt's block overhang between the lines.
+        style={group.representative?.tapped
+          ? { rowGap: `calc(0.25rem + 2 * ${tapRestOverhangCss(battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card", permanentTapAngle(isCompactHeight, tapRotation), 1).block})` }
+          : undefined}
+      >
         {group.ids.map((id) => (
           <PermanentCard key={id} objectId={id} />
         ))}
@@ -356,8 +366,11 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
     <div
       className="relative"
       style={{
-        // Reserve width for staggered cards beyond the first
-        paddingRight: `${(group.count - 1) * staggerPx}px`,
+        // Reserve width for staggered cards beyond the first. A tapped pile (its members share the tapped state) also reserves the
+        // tilt overhang of its first and last card: each card is inset by one overhang (PermanentCard) and paints one past that.
+        paddingRight: group.representative?.tapped
+          ? `calc(${(group.count - 1) * staggerPx}px + 2 * ${tapRestOverhangCss(battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card", permanentTapAngle(isCompactHeight, tapRotation), 1).inline})`
+          : `${(group.count - 1) * staggerPx}px`,
       }}
     >
       {/* Each card staggered to the right, last card on top */}
