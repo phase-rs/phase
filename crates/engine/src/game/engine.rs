@@ -11706,6 +11706,9 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
     // representative, never a teammate without its own preference passed on
     // the representative's consent.
     let representative = super::topology::priority_pass_representative(state, holder);
+    // The representative a live session paused: its session overlay request is the
+    // session's own consent, so the per-seat scan never passes it on that basis.
+    let mut paused_representative = None;
     if !state.priority_passes.contains(&representative) {
         match stack_resolution_session_priority_decision(
             state,
@@ -11730,7 +11733,10 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
                     .any(|member| {
                         !state.priority_passes.contains(&member)
                             && standing_auto_pass_passes(state, member)
-                    }) => {}
+                    }) =>
+            {
+                paused_representative = Some(representative);
+            }
             StackResolutionSessionPriorityDecision::Pause
             | StackResolutionSessionPriorityDecision::PauseRetained => {
                 return AutoPassDrive::Stop;
@@ -11752,6 +11758,10 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
     }
     let mut skipped = 0usize;
     for candidate in candidates {
+        if paused_representative == Some(candidate) && !standing_auto_pass_passes(state, candidate)
+        {
+            continue;
+        }
         if super::precast_copy_shortcut::blocks_pass(state, candidate) {
             skipped += 1;
             continue;
