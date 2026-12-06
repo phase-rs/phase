@@ -2725,10 +2725,10 @@ fn is_single_token_result_node(def: &AbilityDefinition) -> bool {
         && def.unlowered_guard.is_none()
 }
 
-/// CR 608.2c: Read the declared creation's settled publication, including an
-/// empty batch. CR 118.12: Skipping its declared optional cost means the
-/// creation did not happen. The live indices prove both results still belong
-/// to consecutive instructions when this reader executes.
+/// CR 608.2c + CR 614.6: Read the declared creation's settled result, including
+/// zero tokens when a replacement leaves none. CR 118.12: If the player does not
+/// choose to pay the optional cost, the gated creation is skipped. Check that the
+/// lowered clauses are still adjacent before relinking.
 fn bind_token_creation_result(
     defs: &[AbilityDefinition],
     env: &AssemblyEnv,
