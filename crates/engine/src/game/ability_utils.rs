@@ -10984,6 +10984,13 @@ pub(super) fn any_legal_target_assignment(
 
 pub(super) type TargetCostSignature<'a> = &'a dyn Fn(&TargetRef) -> Vec<bool>;
 
+#[derive(Clone, Copy)]
+pub(super) enum TargetAssignmentPolicy<'a> {
+    Ordered,
+    Subsets,
+    Grouped(TargetCostSignature<'a>),
+}
+
 /// CR 601.2c: visit legal announcements in ascending target count. If the
 /// caller supplies a payment signature, exchange targets only when they have
 /// the same signature and the same membership in every slot's legal set.
@@ -10999,8 +11006,7 @@ pub(super) fn any_legal_target_assignment_by_cardinality(
     ability: &ResolvedAbility,
     target_slots: &[TargetSelectionSlot],
     constraints: &[TargetSelectionConstraint],
-    signature: Option<TargetCostSignature<'_>>,
-    preserve_target_order: bool,
+    policy: TargetAssignmentPolicy<'_>,
     mut accepts: impl FnMut(&[Option<TargetRef>]) -> bool,
 ) -> bool {
     let optional = target_slots.iter().filter(|slot| slot.optional).count();
@@ -11025,9 +11031,13 @@ pub(super) fn any_legal_target_assignment_by_cardinality(
                 0
             };
 
-            let classes = (!preserve_target_order)
-                .then(|| independent_target_classes(view, signature))
-                .flatten();
+            let classes = match policy {
+                TargetAssignmentPolicy::Ordered => None,
+                TargetAssignmentPolicy::Subsets => independent_target_classes(view, None),
+                TargetAssignmentPolicy::Grouped(signature) => {
+                    independent_target_classes(view, Some(signature))
+                }
+            };
             (minimum..=optional).any(|count| {
                 visit_target_assignments(view, current, Some(count), classes.as_ref(), &mut accepts)
             })
@@ -28682,8 +28692,9 @@ mod tests {
             &ability,
             &slots,
             &[],
-            Some(&|_| panic!("a payable zero-target announcement must skip class construction")),
-            false,
+            TargetAssignmentPolicy::Grouped(&|_| {
+                panic!("a payable zero-target announcement must skip class construction")
+            }),
             |targets| targets.iter().all(Option::is_none),
         ));
 
@@ -28693,8 +28704,7 @@ mod tests {
             &ability,
             &slots,
             &[],
-            Some(&|_| Vec::new()),
-            false,
+            TargetAssignmentPolicy::Grouped(&|_| Vec::new()),
             |targets| {
                 sizes.push(targets.iter().flatten().count());
                 false
@@ -28709,8 +28719,7 @@ mod tests {
             &ability,
             &slots,
             &[],
-            None,
-            false,
+            TargetAssignmentPolicy::Subsets,
             |targets| {
                 let chosen: Vec<_> = targets.iter().flatten().collect();
                 assert!(chosen.windows(2).all(|pair| pair[0] < pair[1]));
@@ -28763,8 +28772,7 @@ mod tests {
             &ability,
             &slots,
             &[],
-            Some(&|_| Vec::new()),
-            false,
+            TargetAssignmentPolicy::Grouped(&|_| Vec::new()),
             |targets| targets
                 == [
                     Some(TargetRef::Object(arbor)),
