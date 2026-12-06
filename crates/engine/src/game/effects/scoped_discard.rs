@@ -31,24 +31,27 @@ use super::discard::{discard_count, player_hand_discard_pool, PlayerHandDiscardP
 ///
 /// Only the bare instruction is collected. A random discard makes no choice
 /// (CR 701.9b); an "unless" discard (CR 608.2c) and any per-player rider — an
-/// unless-cost, an optional or "may" grant, a repeat, a condition or its
+/// unless-cost, a repeat, a condition or its
 /// "otherwise" branch, a published result — keep the generic per-seat route,
-/// which owns those prompts.
+/// which owns those prompts. "May discard a card" has the same legal picks
+/// as "discard up to one card" and collects the decision in the card prompt.
 pub(super) fn should_collect_player_scope_choices(ability: &ResolvedAbility) -> bool {
     matches!(
         &ability.effect,
         Effect::Discard {
             target,
             selection,
+            count,
             unless_filter: None,
             ..
         } if selection.is_chosen()
+            && (!ability.optional || (ability.multi_target.is_none()
+                && matches!(count, crate::types::ability::QuantityExpr::Fixed { value: 1 })))
             && (matches!(target, TargetFilter::Controller | TargetFilter::ScopedPlayer)
                 || (ability.multi_target.is_some() && super::is_multi_target_player_filter(target)))
     ) && ability.sub_ability.is_none()
         && ability.else_ability.is_none()
         && ability.unless_pay.is_none()
-        && !ability.optional
         && ability.optional_for.is_none()
         && ability.optional_player.is_none()
         && ability.condition.is_none()
@@ -110,7 +113,7 @@ fn scoped_discard_step(
         return ScopedDiscardStep::Noop;
     };
     // CR 701.9b + CR 608.2d: `UpTo` is the may-pick-fewer flag, not a count.
-    let up_to = count.peel_up_to().1;
+    let up_to = template.optional || count.peel_up_to().1;
     let (player, pool) = match player_hand_discard_pool(state, &scoped, target, filter.as_ref()) {
         Ok(PlayerHandDiscardPool::Eligible { player, cards }) => (player, cards),
         // CR 608.2b + CR 701.9a + CR 609.3: no player, or a player no spell or
@@ -199,6 +202,7 @@ fn deliver_scoped_discards(
         .map(|(_, pin)| TargetRef::Object(pin.object_id))
         .collect();
     if cards.is_empty() {
+        state.settled_discards_this_way = Some(Vec::new());
         // The marker the delivery resolver would have ended with.
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::DiscardCard,
@@ -230,6 +234,7 @@ pub(super) fn scoped_discard_delivery_node(
     delivery.multi_target = None;
     delivery.targets = cards;
     delivery.context.discard_cause = cause;
+    delivery.optional = false;
     delivery.sub_ability = None;
     delivery
 }
@@ -263,6 +268,7 @@ fn collect_scoped_discard_choices(
                     ability: Box::new(template.clone()),
                     remaining_players: remaining,
                     selections,
+                    announced_discarders: Default::default(),
                 });
                 set_scoped_discard_waiting_for(state, template, player, count, up_to, cards);
                 return Ok(None);
@@ -346,7 +352,7 @@ pub(crate) fn advance_pending_player_scope_discard_choice(
         pending.remaining_players,
         pending.selections,
         events,
-        0,
+        1,
     )?;
     Ok(match progress {
         None => PendingPlayerScopeDiscardOutcome::WaitingForNextChoice,

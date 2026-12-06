@@ -2321,6 +2321,13 @@ pub struct ArrivalIdentity {
     pub controller: PlayerId,
 }
 
+/// CR 701.9a + CR 701.9c: A delivered discard and its characteristics, if known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettledDiscard {
+    pub player: PlayerId,
+    pub public_departure: Option<Box<ZoneChangeRecord>>,
+}
+
 /// CR 400.7: Snapshot of an object's properties at the time of a zone change,
 /// enabling data-driven filtered counting at resolution time and event-time
 /// trigger-filter evaluation (CR 603.10) after the object has moved zones.
@@ -7455,6 +7462,13 @@ pub struct PendingPlayerScopeChoice {
     /// left that zone is a new object (CR 400.7) and is not moved. Never
     /// projected to a viewer.
     pub selections: Vec<(PlayerId, ObjectIncarnationRef)>,
+    /// CR 101.4b: in a projected optional discard, these players have chosen
+    /// to discard. CR 101.4a keeps their selections private.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub announced_discarders: crate::types::display_only::DisplayOnly<Option<Vec<PlayerId>>>,
 }
 
 /// CR 101.4: the choices of a choose-all-then-act scoped unless poll
@@ -35289,6 +35303,10 @@ declare_game_state! {
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub player_actions_this_way: HashSet<(PlayerId, PlayerActionKind)>,
 
+    /// CR 608.2c: The settled discard instruction read by its later clauses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_discards_this_way: Option<Vec<SettledDiscard>>,
+
     /// CR 608.2c: Numeric result from the preceding effect in a sub_ability chain.
     /// Set after resolve_effect for effects producing a numeric result (life loss,
     /// damage, counter removal). Read by QuantityRef::PreviousEffectAmount.
@@ -45688,6 +45706,7 @@ impl GameState {
             exile_rider_countered_ids: Vec::new(),
             last_vote_ballots: im::Vector::new(),
             player_actions_this_way: HashSet::new(),
+            settled_discards_this_way: None,
             last_effect_amount: None,
             last_effect_excess_amount: None,
             die_result_this_resolution: None,
@@ -49897,6 +49916,7 @@ impl GameState {
             exile_rider_countered_ids: _,
             last_vote_ballots: _,
             player_actions_this_way: _,
+            settled_discards_this_way: _,
             last_effect_amount: _,
             last_effect_excess_amount: _,
             die_result_this_resolution: _,
@@ -51575,6 +51595,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         exile_rider_countered_ids: _,
         last_vote_ballots: _,
         player_actions_this_way: _,
+        settled_discards_this_way: _,
         last_effect_amount: _,
         last_effect_excess_amount: _,
         die_result_this_resolution: _,
@@ -52327,6 +52348,7 @@ impl PartialEq for GameState {
             && self.exile_rider_countered_ids == other.exile_rider_countered_ids
             && self.last_vote_ballots == other.last_vote_ballots
             && self.player_actions_this_way == other.player_actions_this_way
+            && self.settled_discards_this_way == other.settled_discards_this_way
             && self.last_effect_count == other.last_effect_count
             && self.last_effect_counts_by_player == other.last_effect_counts_by_player
             && self.current_trigger_match_count == other.current_trigger_match_count

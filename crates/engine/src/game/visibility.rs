@@ -1767,6 +1767,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         None => crate::game::payment_transaction::project_without_viewer(state),
     };
     filtered.play_trace = None;
+    filtered.settled_discards_this_way = None;
     filtered.spell_cast_reversal = None;
     // CR 707.13 + CR 400.11: an object created outside the game (Garth One-Eye's copy)
     // is staged in exile for the casting pipeline while its "you may cast" prompt is
@@ -1910,6 +1911,21 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // viewer — a later chooser above all — receives them. The projected
     // prompt is the complete viewer-facing surface.
     if let Some(choice) = filtered.pending_player_scope_choice.as_mut() {
+        if choice.ability.optional
+            && matches!(
+                choice.ability.effect,
+                crate::types::ability::Effect::Discard { .. }
+            )
+        {
+            // CR 101.4b: announce who chose to discard without exposing their card.
+            choice.announced_discarders = crate::types::display_only::DisplayOnly::new(Some(
+                choice
+                    .selections
+                    .iter()
+                    .map(|(chooser, _)| *chooser)
+                    .collect(),
+            ));
+        }
         choice.selections.clear();
     }
     // CR 101.4a + CR 101.4b: a choose-all-then-act unless poll's answers are
@@ -9129,6 +9145,7 @@ mod tests {
                         ability: effect(),
                         remaining_players: Vec::new(),
                         selections: Vec::new(),
+                        announced_discarders: Default::default(),
                     });
                 }),
             ),

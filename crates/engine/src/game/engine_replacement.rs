@@ -8549,7 +8549,12 @@ pub(super) fn resolve_post_replacement_chain(
             player: state.priority_player,
         },
     );
+    // CR 608.2c + CR 614.6: a substitute resolves as its own chain. An
+    // enclosing instruction's settled discard is still the antecedent of
+    // that instruction's later clauses, including after a child prompt.
+    let settled_discard = state.settled_discards_this_way.take();
     let _ = effects::resolve_ability_chain(state, resolved, events, 0);
+    state.settled_discards_this_way = settled_discard;
 
     match &state.waiting_for {
         WaitingFor::Priority { .. } => {

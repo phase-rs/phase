@@ -6779,6 +6779,28 @@ fn resolve_ref(
             caused_by,
             destination,
         } => {
+            if let Some(results) = state.settled_discards_this_way.as_ref().filter(|_| {
+                *caused_by == Some(crate::types::ability::ThisWayCause::Discarded)
+                    && destination.is_none()
+            }) {
+                if **filter == TargetFilter::Typed(TypedFilter::card()) {
+                    return usize_to_i32_saturating(results.len());
+                }
+                return usize_to_i32_saturating(
+                    results
+                        .iter()
+                        .filter_map(|result| result.public_departure.as_deref())
+                        .filter(|record| {
+                            crate::game::filter::matches_target_filter_on_zone_change_record(
+                                state,
+                                record,
+                                filter,
+                                &filter_ctx,
+                            )
+                        })
+                        .count(),
+                );
+            }
             let scoped_ids = if caused_by.is_none() && destination.is_none() {
                 ctx.scoped_player.and_then(|player| {
                     state

@@ -326,6 +326,12 @@ pub fn performed_action_this_way(
     player: PlayerId,
     action: PlayerActionKind,
 ) -> bool {
+    if action == PlayerActionKind::Discard {
+        return state
+            .settled_discards_this_way
+            .as_ref()
+            .is_some_and(|results| results.iter().any(|result| result.player == player));
+    }
     state.player_actions_this_way.contains(&(player, action))
 }
 

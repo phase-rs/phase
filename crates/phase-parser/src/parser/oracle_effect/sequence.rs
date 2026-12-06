@@ -10987,15 +10987,22 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             origin: Some(Zone::Library),
             destination: Zone::Hand,
             ..
+        } if all_consuming(parse_search_result_put_into_hand_restatement)
+            .parse(strip_search_result_subject(lower.trim()))
+            .is_ok_and(|(_, (_, referent))| matches!(
+                referent,
+                SearchResultReferent::It | SearchResultReferent::ThatCard
+            )) =>
+        {
+            Some(ContinuationAst::SearchResultClauseHandled)
+        }
+        Effect::ChangeZone {
+            origin: Some(Zone::Library),
+            destination: Zone::Hand,
+            ..
         } if matches!(
             lower.trim(),
-            "reveal that card"
-                | "reveal those cards"
-                | "reveal the card"
-                | "reveal them"
-                | "reveal it"
-                | "put that card into your hand"
-                | "put it into your hand"
+            "reveal that card" | "reveal those cards" | "reveal the card" | "reveal them" | "reveal it"
         ) =>
         {
             Some(ContinuationAst::SearchResultClauseHandled)
