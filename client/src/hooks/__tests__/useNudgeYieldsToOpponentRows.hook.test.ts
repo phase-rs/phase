@@ -1,0 +1,235 @@
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { useNudgeYieldsToOpponentRows, type Box } from "../useNudgeYieldsToOpponentRows.ts";
+
+/**
+ * The hook's subscriptions, on a stand-in board. happy-dom lays nothing out and
+ * its ResizeObserver never fires, so each element reports the rectangle a test
+ * sets, and a test reports resizes itself. Its MutationObserver is real.
+ *
+ *   .contain-paint (board)
+ *     grid (a Customize Layout band resize writes its style)
+ *       pane > rows            an opponent's rows (data-opponent-rows)
+ *       wrapper > rail > hint  the action rail and its first-run hint
+ */
+class ControlledResizeObserver implements ResizeObserver {
+  static readonly instances = new Set<ControlledResizeObserver>();
+  readonly observed = new Set<Element>();
+  readonly callback: ResizeObserverCallback;
+
+  constructor(callback: ResizeObserverCallback) {
+    this.callback = callback;
+    ControlledResizeObserver.instances.add(this);
+  }
+
+  observe(target: Element) {
+    this.observed.add(target);
+  }
+
+  unobserve(target: Element) {
+    this.observed.delete(target);
+  }
+
+  disconnect() {
+    this.observed.clear();
+  }
+}
+
+/** Notifies the observers watching `target`, as a browser does when it resizes. */
+function reportResize(target: Element) {
+  act(() => {
+    for (const observer of ControlledResizeObserver.instances) {
+      if (observer.observed.has(target)) observer.callback([], observer);
+    }
+  });
+}
+
+/** Lets the MutationObserver deliver its records. */
+async function flushMutations() {
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
+const rects = new Map<Element, Box>();
+/** The rail's untransformed size divisor: its rect over its offset size. */
+let railScale = 1;
+let viewportWidth = 1600;
+
+function element(attributes: Record<string, string> = {}, parent?: Element) {
+  const node = document.createElement("div");
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+  parent?.appendChild(node);
+  return node;
+}
+
+let board: HTMLElement;
+let grid: HTMLElement;
+let pane: HTMLElement;
+let rows: HTMLElement;
+let rail: HTMLElement;
+let hint: HTMLElement | null;
+
+// The hint is 50 px tall; with it the rail starts at y 200, without it at 250.
+const HINT_HEIGHT = 50;
+const RAIL = { left: 1200, right: 1580, bottom: 1100 };
+
+function showHint(height = HINT_HEIGHT) {
+  hint = element({ "data-rail-nudge": "flow" });
+  rail.prepend(hint);
+  rects.set(hint, { left: 1300, right: RAIL.right, top: 200, bottom: 200 + height * railScale });
+  rects.set(rail, { ...RAIL, top: 200 });
+}
+
+function hideHint() {
+  hint?.remove();
+  hint = null;
+  rects.set(rail, { ...RAIL, top: 200 + HINT_HEIGHT * railScale });
+}
+
+function moveRows(bottom: number) {
+  rects.set(rows, { left: 0, right: 1600, top: 40, bottom });
+}
+
+beforeEach(() => {
+  ControlledResizeObserver.instances.clear();
+  vi.stubGlobal("ResizeObserver", ControlledResizeObserver);
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const box = rects.get(this) ?? { left: 0, right: 0, top: 0, bottom: 0 };
+    return {
+      ...box, x: box.left, y: box.top, width: box.right - box.left, height: box.bottom - box.top,
+      toJSON: () => box,
+    } as DOMRect;
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+    const box = rects.get(this);
+    return box ? (box.right - box.left) / (this === rail ? railScale : 1) : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    const box = rects.get(this);
+    return box ? (box.bottom - box.top) / (this === rail ? railScale : 1) : 0;
+  });
+  Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => viewportWidth });
+
+  railScale = 1;
+  viewportWidth = 1600;
+  board = element({ class: "contain-paint" }, document.body);
+  grid = element({}, board);
+  pane = element({}, grid);
+  rows = element({ "data-opponent-rows": "" }, pane);
+  const wrapper = element({}, grid);
+  rail = element({ "data-mobile-action-right": "" }, wrapper);
+  showHint();
+  // Rows end at y 150: 50 px of room above the hint.
+  moveRows(150);
+});
+
+afterEach(() => {
+  board.remove();
+  rects.clear();
+  Reflect.deleteProperty(document.documentElement, "clientWidth");
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("useNudgeYieldsToOpponentRows subscriptions", () => {
+  it("yields when a band resize moves the rows under the hint, with nothing resizing", async () => {
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
+    expect(result.current).toBe(false);
+    // Customize Layout writes the grid's rows; the rows move down 60 px at the same size.
+    moveRows(210);
+    grid.setAttribute("style", "grid-template-rows: 330px 1fr");
+    await flushMutations();
+    expect(result.current).toBe(true);
+  });
+
+  it("counts a split pane's rows, which have no rows viewport", () => {
+    // Marked rows only: no data-opponent-rows-scroller anywhere.
+    expect(document.querySelector("[data-opponent-rows-scroller]")).toBeNull();
+    moveRows(210);
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(result.current).toBe(true);
+  });
+
+  it("remeasures when a scroller on the rows' path scrolls", () => {
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
+    expect(result.current).toBe(false);
+    moveRows(210);
+    act(() => {
+      pane.dispatchEvent(new Event("scroll"));
+    });
+    expect(result.current).toBe(true);
+  });
+
+  it("stays yielded while hidden at one width and across a rail-scale change, and measures afresh when the width changes", async () => {
+    moveRows(210);
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
+    expect(result.current).toBe(true);
+    // GamePage stops drawing the hint: the rail loses it and shrinks from the top.
+    hideHint();
+    await flushMutations();
+    reportResize(rail);
+    expect(result.current).toBe(true);
+    // Repeated measures at the same width keep it yielded: no show/yield loop.
+    for (let pass = 0; pass < 3; pass++) {
+      act(() => window.dispatchEvent(new Event("resize")));
+      expect(result.current).toBe(true);
+    }
+    // A Flex Layout scale is not a reflow: the remembered footprint still counts.
+    railScale = 2;
+    rects.set(rail, { ...RAIL, top: 300 });
+    reportResize(rail);
+    expect(result.current).toBe(true);
+    railScale = 1;
+    rects.set(rail, { ...RAIL, top: 250 });
+    reportResize(rail);
+    expect(result.current).toBe(true);
+
+    // A wider viewport rewraps the hint: the footprint from the old width is dropped,
+    // so the hint is drawn once and measured afresh.
+    viewportWidth = 1800;
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(result.current).toBe(false);
+    // Drawn at the new width it is 30 px tall, so the rail with it starts at y 220,
+    // below the rows' bottom (210): it fits and stays.
+    hint = element({ "data-rail-nudge": "flow" });
+    rail.prepend(hint);
+    rects.set(hint, { left: 1300, right: RAIL.right, top: 220, bottom: 250 });
+    rects.set(rail, { ...RAIL, top: 220 });
+    await flushMutations();
+    expect(result.current).toBe(false);
+    // Back to the narrow viewport: the shown hint rewraps to 50 px and yields again.
+    viewportWidth = 1600;
+    rects.set(hint, { left: 1300, right: RAIL.right, top: 200, bottom: 250 });
+    rects.set(rail, { ...RAIL, top: 200 });
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(result.current).toBe(true);
+  });
+
+  it("measures afresh when the board layout switches, before any observer fires", () => {
+    const { result, rerender } = renderHook(({ layout }) => useNudgeYieldsToOpponentRows("flow", layout), {
+      initialProps: { layout: "focused" },
+    });
+    expect(result.current).toBe(false);
+    // The switched board's rows sit lower; no element reports a change.
+    moveRows(210);
+    rerender({ layout: "split" });
+    expect(result.current).toBe(true);
+  });
+
+  it("stops observing when the hint is no longer wanted or the page unmounts", async () => {
+    const removeListener = vi.spyOn(document, "removeEventListener");
+    const { result, rerender, unmount } = renderHook(({ wanted }) => useNudgeYieldsToOpponentRows(wanted, "focused"), {
+      initialProps: { wanted: "flow" as string | null },
+    });
+    expect([...ControlledResizeObserver.instances].some((observer) => observer.observed.has(grid))).toBe(true);
+    rerender({ wanted: null });
+    expect(result.current).toBe(false);
+    expect([...ControlledResizeObserver.instances].every((observer) => observer.observed.size === 0)).toBe(true);
+    expect(removeListener).toHaveBeenCalledWith("scroll", expect.any(Function), { capture: true });
+    rerender({ wanted: "flow" });
+    unmount();
+    expect([...ControlledResizeObserver.instances].every((observer) => observer.observed.size === 0)).toBe(true);
+  });
+});

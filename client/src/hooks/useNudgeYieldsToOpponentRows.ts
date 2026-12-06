@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { observeViewportSize } from "../utils/screenScale.ts";
+import { visibleRect } from "../utils/visibleRect.ts";
 
 /** A rectangle in viewport pixels, as `getBoundingClientRect` returns it. */
 export interface Box {
@@ -64,8 +65,27 @@ export function nudgeWouldCoverOpponentRows(
 
 const RAIL_SELECTOR = "[data-mobile-action-right]";
 const NUDGE_SELECTOR = "[data-rail-nudge]";
-const OPPONENT_ROWS_SELECTOR = "[data-opponent-rows-scroller]";
+/** Every opponent battlefield row band the hint must not cover, in any board layout. */
+const OPPONENT_ROWS_SELECTOR = "[data-opponent-rows]";
+const CARD_SELECTOR = "[data-permanent-card]";
 const BOARD_SELECTOR = ".contain-paint";
+
+/** A remembered footprint and the viewport width it was measured at. */
+interface RememberedFootprint {
+  footprint: NudgeFootprint;
+  viewportWidth: number;
+}
+
+/**
+ * The footprint to predict with while `nudge` is hidden: the remembered one,
+ * unless the viewport width changed since it was measured. The hint's text
+ * wraps to the viewport width, so a footprint from another width is stale; it
+ * is dropped, the hint is drawn once and measured afresh. A rail-scale change
+ * alone keeps it (the footprint is stored in the rail's own pixels).
+ */
+export function rememberedFootprint(remembered: RememberedFootprint | undefined, viewportWidth: number): NudgeFootprint | null {
+  return remembered && remembered.viewportWidth === viewportWidth ? remembered.footprint : null;
+}
 
 /**
  * A first-run hint in the action rail (Learn Flow, then Sandbox tools, then
@@ -75,23 +95,34 @@ const BOARD_SELECTOR = ".contain-paint";
  * live rectangles, never a height constant. `wantedNudge` names the hint the
  * game wants in the rail (null for none); `boardLayout` names the board layout
  * in effect, since switching between the split and focused multiplayer boards
- * mounts or removes the opponent rows scroller.
+ * remounts the opponent rows.
+ *
+ * The rows are every element marked `data-opponent-rows`, in every board
+ * layout: each opponent's creatures (the row of cards, or the crowded creature
+ * grid), and the rows above them (other, lands, support and command): the
+ * focused opponent's rows viewport, or a split pane's other row and middle row.
+ * Each card in them counts too, as much as its scrollports show, since a
+ * tapped or attached card can reach past its row's box.
  *
  * The hints stay in their first-run order: a yielded hint is "not now", and
  * the next one still waits for it to be dismissed (deliberate).
  *
- * Each hint's footprint is remembered across priority windows, and the first
- * measurement runs in a layout effect, so a hint that must yield as it mounts
- * is not painted. Later changes reach it through observers: the rail, its
- * draggable wrapper, the board and an opponent's rows resizing or restyling (a
- * Customize Layout drag or scale writes the wrapper's transform; opening the
- * game log shrinks the board, which carries the fixed rail), and the viewport.
- * The split multiplayer overview has no opponent rows scroller, so there the
- * hint never yields.
+ * Each hint's footprint is remembered across priority windows at one viewport
+ * width, and the first measurement runs in a layout effect, so a hint that must
+ * yield as it mounts is not painted. Later changes reach it through observers.
+ * The contract: anything that moves a row or the rail without a viewport
+ * resize changes the size, `style`, `class` or children of an element on the
+ * path from that row or the rail up to the board, or the size of one of those
+ * elements' children, or scrolls. So every element on those paths is observed
+ * (size, and `style`/`class`/child changes), each one's children are observed
+ * for size, and scrolling remeasures. That covers a Customize Layout drag or
+ * scale (the rail wrapper's transform), a band resize (the board grid's
+ * `gridTemplateRows`), the game log opening (the board shrinks) and a row
+ * mounting above another.
  */
 export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLayout: string): boolean {
   const [yields, setYields] = useState(false);
-  const footprintsRef = useRef<Map<string, NudgeFootprint> | null>(null);
+  const footprintsRef = useRef<Map<string, RememberedFootprint> | null>(null);
 
   useLayoutEffect(() => {
     if (wantedNudge === null) {
@@ -101,46 +132,63 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
     const footprints = (footprintsRef.current ??= new Map());
     const observed = new Set<Element>();
     const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => measure());
-    // A drag or a Flex Layout scale moves the rail without resizing its box.
-    const styleObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => measure());
-    const observe = (element: Element | null | undefined) => {
-      if (!element || observed.has(element)) return;
+    // A drag, a Flex Layout scale or a band resize moves the rail or a row by
+    // writing an ancestor's style, without resizing the rail or the row.
+    const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => measure());
+    const observeSize = (element: Element) => {
+      if (observed.has(element)) return;
       observed.add(element);
       resizeObserver?.observe(element);
-      styleObserver?.observe(element, { attributes: true, attributeFilter: ["style"] });
+    };
+    const observePath = (from: Element | null) => {
+      const board = from?.closest(BOARD_SELECTOR) ?? document.body;
+      for (let element = from; element; element = element.parentElement) {
+        if (!observed.has(element)) {
+          observeSize(element);
+          mutationObserver?.observe(element, { attributes: true, attributeFilter: ["style", "class"], childList: true });
+        }
+        for (const child of Array.from(element.children)) observeSize(child);
+        if (element === board) break;
+      }
     };
     const measure = () => {
       const rail = document.querySelector<HTMLElement>(RAIL_SELECTOR);
       if (!rail) return;
+      observePath(rail);
       const railRect = rail.getBoundingClientRect();
       // offsetWidth/offsetHeight are untransformed; the rect carries the wrapper's scale.
       const scale: RailScale = {
         x: rail.offsetWidth > 0 ? railRect.width / rail.offsetWidth : 1,
         y: rail.offsetHeight > 0 ? railRect.height / rail.offsetHeight : 1,
       };
+      const viewportWidth = document.documentElement.clientWidth;
       const nudge = rail.querySelector<HTMLElement>(NUDGE_SELECTOR);
       if (nudge) {
         const gap = Number.parseFloat(getComputedStyle(rail).rowGap) || 0;
-        footprints.set(wantedNudge, nudgeFootprint(nudge.getBoundingClientRect(), railRect, gap, scale));
+        footprints.set(wantedNudge, {
+          footprint: nudgeFootprint(nudge.getBoundingClientRect(), railRect, gap, scale),
+          viewportWidth,
+        });
       }
       const rows = Array.from(document.querySelectorAll<HTMLElement>(OPPONENT_ROWS_SELECTOR));
-      for (const row of rows) {
-        observe(row);
-        observe(row.closest(BOARD_SELECTOR));
-      }
+      for (const row of rows) observePath(row);
+      // A tapped or attached card can reach past its row's box: count each card
+      // too, as much of it as its scrollports show.
+      const boxes = rows.flatMap((row) => [
+        row.getBoundingClientRect(),
+        ...Array.from(row.querySelectorAll(CARD_SELECTOR), (card) => visibleRect(card)),
+      ]);
       setYields(nudgeWouldCoverOpponentRows(
-        railRect, nudge !== null, footprints.get(wantedNudge) ?? null, scale,
-        rows.map((row) => row.getBoundingClientRect())));
+        railRect, nudge !== null, rememberedFootprint(footprints.get(wantedNudge), viewportWidth), scale, boxes));
     };
-    const rail = document.querySelector<HTMLElement>(RAIL_SELECTOR);
-    observe(rail);
-    observe(rail?.parentElement);
     measure();
     const stopViewport = observeViewportSize(measure);
+    document.addEventListener("scroll", measure, { capture: true, passive: true });
     return () => {
       resizeObserver?.disconnect();
-      styleObserver?.disconnect();
+      mutationObserver?.disconnect();
       stopViewport();
+      document.removeEventListener("scroll", measure, { capture: true });
     };
   }, [wantedNudge, boardLayout]);
 

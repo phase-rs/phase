@@ -572,6 +572,8 @@ async function expectReachableInPile(page: Page, control: Locator, { clippedAtSt
   await tabTo(page, control);
   await expect(control).toBeFocused();
   await expect(control).toBeInViewport();
+  await waitForStill(control);
+  expect(await clippedByPile(control), "Tab brings the control wholly into the pile").toBe(0);
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 
   // Back to the clipped start, then scroll as a pointer user does.

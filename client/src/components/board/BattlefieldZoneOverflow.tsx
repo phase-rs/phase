@@ -39,6 +39,9 @@ interface BattlefieldZoneOverflowProps {
   /** Only inline cards receive row clearance/fitting, not summary chrome or
    * cards in the independently sized portaled drawer. */
   renderInlineRow?: (row: ReactNode) => ReactNode;
+  /** An opponent's row: marked `data-opponent-rows` (inline or as the crowded
+   *  creature grid) so the action rail's first-run hint never covers it. */
+  opponentRows?: boolean;
 }
 
 const ZONE_COLLAPSE_MODES: ZoneCollapseMode[] = ["auto", "on", "off"];
@@ -82,6 +85,7 @@ export function BattlefieldZoneOverflow({
   showCollapseControl = false,
   splitOverview = false,
   renderInlineRow,
+  opponentRows = false,
 }: BattlefieldZoneOverflowProps) {
   const [open, setOpen] = useState(false);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -147,6 +151,7 @@ export function BattlefieldZoneOverflow({
         dividerBeforeIndex={dividerBeforeIndex}
         className={className}
         splitOverview={splitOverview}
+        opponentRows={opponentRows}
       />
     );
     return renderInlineRow ? renderInlineRow(row) : row;
@@ -162,6 +167,7 @@ export function BattlefieldZoneOverflow({
           groups={groups}
           objectIds={objectIds}
           onOpen={() => setOpen(true)}
+          opponentRows={opponentRows}
         />
       ) : (
         <ZoneSummaryTile
@@ -219,6 +225,7 @@ interface CreatureOverviewProps {
   groups: GroupedPermanent[];
   objectIds: ObjectId[];
   onOpen: () => void;
+  opponentRows: boolean;
 }
 
 /**
@@ -230,7 +237,7 @@ interface CreatureOverviewProps {
  *  - Scrollability is made obvious with top/bottom fades, a bouncing chevron,
  *    and a header hint whenever there's more below the fold.
  */
-function CreatureOverview({ groups, objectIds, onOpen }: CreatureOverviewProps) {
+function CreatureOverview({ groups, objectIds, onOpen, opponentRows }: CreatureOverviewProps) {
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
@@ -284,7 +291,7 @@ function CreatureOverview({ groups, objectIds, onOpen }: CreatureOverviewProps) 
   }, [updateEdges, sortedGroups]);
 
   return (
-    <div className="flex h-full w-full flex-col gap-1">
+    <div className="flex h-full w-full flex-col gap-1" data-opponent-rows={opponentRows ? "" : undefined}>
       <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 px-2 pt-0.5">
         <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-slate-200">
           {t("battlefieldOverflow.creatures.label")}

@@ -1085,22 +1085,180 @@ for (const { hint: hintName, railScale, dismissedHints } of railHintCases) {
   });
 }
 
-test("a first-run hint follows a split/focused board switch: shown without opponent rows, yielded again over them", async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 1200 });
-  await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused" });
-  const rail = page.locator("[data-mobile-action-right]");
-  const hint = rail.locator("[data-rail-nudge]");
-  const rows = page.locator("[data-opponent-rows-scroller]");
-  await expect(hint).toHaveCount(1);
-  await expect(rows.first()).toBeVisible();
+/** Opens Customize Layout from the game menu (Settings, Visual). */
+async function openCustomizeLayout(page: Page) {
   await page.getByRole("button", { name: "Game menu", exact: true }).click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await settings.getByRole("button", { name: "Visual", exact: true }).click();
   await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
   await expect(settings).toHaveCount(0);
-  // Park the rail so the shown hint would cross the lowest opponent rows by 2 px.
-  const lowestRowsBottom = Math.max(...await rows.evaluateAll((elements) =>
+}
+
+/** Whether a tap at the centre of `card` reaches that card (nothing drawn over it). */
+async function cardTakesTapAtCentre(card: Locator) {
+  return card.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return hit !== null && (hit === element || element.contains(hit));
+  });
+}
+
+// Each case drags the rail so the shown hint would cover the centre of one
+// opponent card in a split pane, found by its id (113 is seat 3's tapped
+// Forest in its lands row, 104 its Grizzly Bears in its creature row), not by
+// the row mark under test. The rows are far enough apart that each case's hint
+// covers only its own row.
+const splitRowCases = [
+  { row: "lands", cardId: 113 },
+  { row: "creature", cardId: 104 },
+] as const;
+for (const { row, cardId } of splitRowCases) {
+  test(`4-seat split, ${row} row: a first-run hint yields over an opponent's card, which stays tappable, and returns with room`, async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 1200 });
+    await loadBoard(page, { seats: 4, scene: "tapped", layout: "split" });
+    const rail = page.locator("[data-mobile-action-right]");
+    const hint = rail.locator("[data-rail-nudge]");
+    const card = page.getByTestId("player-area-3").locator(`[data-permanent-card="${cardId}"]`);
+    await expect(hint).toHaveCount(1);
+    await expect(card).toBeVisible();
+    await openCustomizeLayout(page);
+    await expect(hint).toHaveCount(1);
+    const hintBox = (await hint.boundingBox())!;
+    const cardBox = (await card.boundingBox())!;
+    const centre = { x: cardBox.x + cardBox.width / 2, y: cardBox.y + cardBox.height / 2 };
+    // Premises: the card sits in the hint's column, above the hint.
+    expect(centre.x).toBeGreaterThan(hintBox.x + 8);
+    expect(centre.x).toBeLessThan(hintBox.x + hintBox.width - 8);
+    expect(hintBox.y).toBeGreaterThan(cardBox.y + cardBox.height + 40);
+
+    // Drag up until the shown hint would cover the card's centre.
+    await dragRail(page, centre.y - 20 - hintBox.y);
+    await expect(hint).toHaveCount(0);
+    expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+    expect(await cardTakesTapAtCentre(card), "the covered card takes a tap at its centre").toBe(true);
+
+    // Down until the hint clears the card by 8 px: it returns and stays.
+    const parked = centre.y - 20;
+    await dragRail(page, cardBox.y + cardBox.height + 8 - parked);
+    await expect(hint).toHaveCount(1);
+    expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+    const returned = (await hint.boundingBox())!;
+    expect(returned.y).toBeGreaterThanOrEqual(cardBox.y + cardBox.height);
+    expect(returned.y).toBeLessThan(cardBox.y + cardBox.height + 16);
+    expect(await cardTakesTapAtCentre(card)).toBe(true);
+  });
+}
+
+test("a first-run hint yields when a band resize carries an opponent's rows under it, and returns when they move back", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const rows = page.getByTestId("player-area-1").locator("[data-opponent-rows-scroller]").first();
+  const splitter = page.locator('[data-flex-splitter="top"]');
+  await expect(hint).toHaveCount(1);
+  await openCustomizeLayout(page);
+  // Park the shown hint 12 px below the rows.
+  const rowsBox = (await rows.boundingBox())!;
+  const hintBox = (await hint.boundingBox())!;
+  await dragRail(page, rowsBox.y + rowsBox.height + 12 - hintBox.y);
+  await expect(hint).toHaveCount(1);
+  const railBox = (await rail.boundingBox())!;
+
+  // Drag the top band's boundary down 24 px: the opponent's area loses 24 px
+  // at its top and its rows move down with it, at the same size.
+  const moveBoundary = async (dy: number) => {
+    const box = (await splitter.boundingBox())!;
+    const start = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x, start.y + dy / 2, { steps: 4 });
+    await page.mouse.move(start.x, start.y + dy, { steps: 4 });
+    await page.mouse.up();
+  };
+  await moveBoundary(24);
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+  // Premises: only the band moved the rows. They keep their size and now reach
+  // into the hint's band, and the rail did not move: hidden, the rail starts
+  // lower, at the hint's former bottom plus the column gap.
+  const moved = (await rows.boundingBox())!;
+  expect(Math.abs(moved.height - rowsBox.height)).toBeLessThan(0.5);
+  expect(moved.y - rowsBox.y).toBeGreaterThan(16);
+  expect(moved.y + moved.height).toBeGreaterThan(railBox.y);
+  const hiddenRail = (await rail.boundingBox())!;
+  expect(hiddenRail.y + hiddenRail.height).toBeCloseTo(railBox.y + railBox.height, 0);
+
+  await moveBoundary(-24);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+  const back = (await rows.boundingBox())!;
+  expect(Math.abs(back.y - rowsBox.y)).toBeLessThan(2);
+});
+
+test("a first-run hint measures afresh at a new viewport width: yielded in portrait, shown once a wider landscape board fits it, yielded again in portrait", async ({ page }) => {
+  // The rail keeps one Customize Layout offset across orientations. In phone
+  // portrait the rail is narrow and the hint wraps tall; in landscape it is
+  // short. Park the rail where the tall hint covers the rows but the short one
+  // fits, and where the tall hint's footprint would still predict a covering.
+  const landscape = { width: 760, height: 740 };
+  const portrait = { width: 700, height: 740 };
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const rows = page.getByTestId("player-area-1").locator("[data-opponent-rows-scroller]").first();
+  const measure = async () => {
+    await expect(hint).toHaveCount(1);
+    const hintBox = (await hint.boundingBox())!;
+    const rowsBox = (await rows.boundingBox())!;
+    const gap = await rail.evaluate((element) => Number.parseFloat(getComputedStyle(element).rowGap) || 0);
+    return { top: hintBox.y, height: hintBox.height, rowsBottom: rowsBox.y + rowsBox.height, gap };
+  };
+  await page.setViewportSize(landscape);
+  await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused" });
+  const wide = await measure();
+  await page.setViewportSize(portrait);
+  const tall = await measure();
+  expect(tall.height, "premise: the hint wraps taller in portrait").toBeGreaterThan(wide.height + 48);
+
+  // dy keeps the short hint clear (wide.top + dy >= rows bottom), puts the tall
+  // hint over the rows (tall.top + dy < rows bottom) and keeps the tall
+  // footprint's prediction a covering in landscape.
+  const lowest = wide.rowsBottom - wide.top + 8;
+  const highest = Math.min(tall.rowsBottom - tall.top, wide.rowsBottom - wide.top - wide.height + tall.height) - 8;
+  expect(highest - lowest, "premise: a park position meets all three").toBeGreaterThan(16);
+  const dy = Math.round((lowest + highest) / 2);
+  await openCustomizeLayout(page);
+  await dragRail(page, dy);
+  await expect(hint).toHaveCount(0);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  expect(new Set(await railHintCountsOverFrames(page)), "yielded in portrait").toEqual(new Set([0]));
+
+  await page.setViewportSize(landscape);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "shown in landscape, measured afresh").toEqual(new Set([1]));
+  const shown = await measure();
+  expect(shown.top, "it fits clear of the rows").toBeGreaterThanOrEqual(shown.rowsBottom);
+  // Premise: the portrait footprint would have kept it yielded here.
+  const hiddenRailTop = shown.top + shown.height + shown.gap;
+  expect(hiddenRailTop - (tall.height + tall.gap)).toBeLessThan(shown.rowsBottom);
+
+  await page.setViewportSize(portrait);
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "yielded again in portrait").toEqual(new Set([0]));
+});
+
+test("a first-run hint follows a split/focused board switch: shown clear of the split rows, yielded again over the focused rows", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const focusedRows = page.locator("[data-opponent-rows-scroller]");
+  await expect(hint).toHaveCount(1);
+  await expect(focusedRows.first()).toBeVisible();
+  await openCustomizeLayout(page);
+  // Park the rail so the shown hint would cross the lowest focused rows by 2 px.
+  const lowestRowsBottom = Math.max(...await focusedRows.evaluateAll((elements) =>
     elements.map((element) => element.getBoundingClientRect().bottom)));
   const hintBox = (await hint.boundingBox())!;
   expect(hintBox.y).toBeGreaterThan(lowestRowsBottom + 40);
@@ -1114,14 +1272,23 @@ test("a first-run hint follows a split/focused board switch: shown without oppon
     await page.getByRole("button", { name: "Game menu", exact: true }).click();
     await page.getByRole("button", { name: new RegExp(`^${action}`) }).click();
   };
-  // The split overview has no opponent rows scroller: nothing for the hint to cover.
   await toggleLayout("Switch to split table view");
-  await expect(rows).toHaveCount(0);
+  await expect(focusedRows).toHaveCount(0);
   await expect(hint).toHaveCount(1);
   expect(new Set(await railHintCountsOverFrames(page)), "the hint stays shown in split").toEqual(new Set([1]));
+  // Premise: in split the parked hint clears every opponent card (measured by
+  // the cards, not the row mark), so showing it is right, not a missed row.
+  const shown = (await hint.boundingBox())!;
+  const covered = await page.evaluate((band) => Array.from(document.querySelectorAll(
+    '[data-testid^="player-area-"]:not([data-testid="player-area-0"]) [data-permanent-card]'))
+    .filter((card) => {
+      const rect = card.getBoundingClientRect();
+      return rect.right > band.x && rect.left < band.x + band.width && rect.bottom > band.y && rect.top < band.y + band.height;
+    }).length, shown);
+  expect(covered).toBe(0);
   // Back to the focused board: its rows mount under the parked rail again.
   await toggleLayout("Switch to legacy focused view");
-  await expect(rows.first()).toBeVisible();
+  await expect(focusedRows.first()).toBeVisible();
   await expect(hint).toHaveCount(0);
   expect(new Set(await railHintCountsOverFrames(page)), "the hint yields again over the focused rows").toEqual(new Set([0]));
 });
