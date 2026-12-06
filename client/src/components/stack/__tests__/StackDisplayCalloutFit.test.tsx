@@ -77,11 +77,12 @@ describe("StackDisplay bubble room during a drag", () => {
     });
     render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
     const widget = screen.getByTestId("stack-panel-anchor");
-    // Run every timer and frame queued so far (the panel's entrance and the bubble's fade,
-    // 0.18s, and its placement frames) to the end.
-    const settle = () => act(() => vi.advanceTimersByTime(2000));
-    // One drag frame: the transform written, its observers' callbacks run, then the frames
-    // after it (a measurement may wait for the next one).
+    // Longer than anything the stack queues: the panel's entrance and the bubble's 0.18s fade.
+    const SETTLE_MS = 2000;
+    // Run every timer and frame queued so far to the end.
+    const settle = () => act(() => vi.advanceTimersByTime(SETTLE_MS));
+    // One drag frame: the transform written, then the board's MutationObserver callback, which
+    // measures the room at once (in that microtask); then the fade it starts runs out.
     const drag = async (transform: string) => {
       await act(async () => {
         widget.style.transform = transform;
