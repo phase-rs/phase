@@ -132,8 +132,9 @@ describe("ReplacementModal", () => {
   });
 
   it("substitutes each ordering candidate's own source name", () => {
-    // CR 616.1: Rest in Peace and Nexus of Fate's self-replacement both apply
-    // to the same graveyard move, so the affected player orders them.
+    // CR 616.1 + CR 616.1e: Rest in Peace and Nexus of Fate each redirect the
+    // same graveyard move, so the affected object's controller chooses which to
+    // apply first.
     const order: WaitingFor = {
       type: "ReplacementChoice",
       data: {
