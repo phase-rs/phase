@@ -3267,10 +3267,17 @@ pub(super) fn parse_targeted_action_ast(
                 }
             }
             Some(d) if d.zone == Zone::Hand => {
-                // Mass return only when the source zone is implicit (battlefield):
-                // "return all <filter> from your graveyard to your hand" must
-                // remain `ChangeZone { origin: Graveyard, destination: Hand }`,
-                // not `BounceAll` (whose resolver only scans the battlefield).
+                // CR 608.2c: A population can name the source zone with a
+                // location ("in your graveyard") even when the return does
+                // not have a "from" phrase. BounceAll scans the battlefield.
+                let origin = if is_mass {
+                    match target.population_zones().as_slice() {
+                        [zone] if *zone != Zone::Battlefield => Some(*zone),
+                        _ => origin,
+                    }
+                } else {
+                    origin
+                };
                 if is_mass && origin.is_none() {
                     // CR 205.3a + CR 608.2c: a mass bounce may carry its
                     // exclusion AFTER the destination phrase — Whelming Wave's "return
