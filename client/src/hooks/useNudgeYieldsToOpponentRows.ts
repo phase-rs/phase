@@ -109,6 +109,38 @@ const INTERACTIVE_SELECTOR = [
 /** Computed `position` values that take a box out of its parent's flow. */
 const OUT_OF_FLOW: ReadonlySet<string> = new Set(["absolute", "fixed"]);
 
+/** A computed colour with no alpha: `transparent`, or an `rgba`/`color()` whose alpha is 0. */
+function isClearColor(color: string): boolean {
+  return color === "" || color === "transparent" || /[,/]\s*0(\.0*)?\s*\)$/.test(color);
+}
+
+/** Computed values that draw nothing, for properties whose initial value is `none`. */
+const DRAWS_NOTHING: ReadonlySet<string> = new Set(["", "none"]);
+
+/** A computed `content` that generates no pseudo-element. */
+const NO_CONTENT: ReadonlySet<string> = new Set(["", "none", "normal"]);
+
+/**
+ * Whether an element draws nothing of its own: no background colour or image,
+ * no border, outline or shadow, and no `::before` or `::after`. Anything else
+ * it draws over its whole box, so it counts by that box.
+ */
+function drawsNothingItself(element: Element): boolean {
+  const style = getComputedStyle(element);
+  const value = (property: string) => style.getPropertyValue(property).trim();
+  const noBorder = ["top", "right", "bottom", "left"].every((side) =>
+    ["none", "hidden", ""].includes(value(`border-${side}-style`))
+    || parseFloat(value(`border-${side}-width`) || "0") === 0);
+  const noOutline = DRAWS_NOTHING.has(value("outline-style")) || parseFloat(value("outline-width") || "0") === 0;
+  return isClearColor(value("background-color"))
+    && DRAWS_NOTHING.has(value("background-image"))
+    && noBorder
+    && noOutline
+    && DRAWS_NOTHING.has(value("box-shadow"))
+    && ["::before", "::after"].every((pseudo) =>
+      NO_CONTENT.has(getComputedStyle(element, pseudo).getPropertyValue("content").trim()));
+}
+
 /**
  * Every box an opponent row shows: each element under a surface root, as much
  * of it as its scrollports show. Boxes are kept apart (never one union), and
@@ -121,10 +153,12 @@ const OUT_OF_FLOW: ReadonlySet<string> = new Set(["absolute", "fixed"]);
  *   arrow as it mounts. Its fade-in writes its style, so the card row's
  *   observer measures again as it shows;
  * - a wrapper around only those: an element that nobody presses or focuses,
- *   with no text of its own, whose children in the flow (the ones its box is
- *   laid out from) are each veiled, transparent or such a wrapper themselves. A
- *   collapsed group's surface and ring wrappers around its veiled card are
- *   these; its ×N button, positioned over the wrapper, counts for itself.
+ *   with no text of its own, that draws nothing itself (no background, border,
+ *   outline, shadow or generated content), whose children in the flow (the
+ *   ones its box is laid out from) are each veiled, transparent or such a
+ *   wrapper themselves. A collapsed group's surface and ring wrappers around
+ *   its veiled card are these; its ×N button, positioned over the wrapper,
+ *   counts for itself. A wrapper that draws anything counts by its box.
  * An element with no children in the flow, and anything a player can press,
  * drag or focus, counts by its box alone: what it paints there (a font glyph
  * drawn by a pseudo-element, a transparent touch target) is never guessed at.
@@ -154,7 +188,8 @@ function paintedBoxes(holder: Element): DOMRect[] {
     if (known !== undefined) return known;
     let answer = false;
     if (!element.matches(INTERACTIVE_SELECTOR)
-      && !Array.from(element.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())) {
+      && !Array.from(element.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())
+      && drawsNothingItself(element)) {
       const inFlow = Array.from(element.children).filter((child) => !OUT_OF_FLOW.has(getComputedStyle(child).position));
       answer = inFlow.length > 0 && inFlow.every((child) => isHidden(child) || isHollowWrapper(child));
     }

@@ -59,6 +59,8 @@ async function flushMutations() {
 }
 
 const rects = new Map<Element, Box>();
+/** The `content` of an element's `::before`/`::after`, as a browser would compute it. */
+const generatedContent = new Map<Element, Record<string, string>>();
 /** The rail's untransformed size divisor: its rect over its offset size. */
 let railScale = 1;
 let viewportWidth = 1600;
@@ -140,6 +142,13 @@ beforeEach(() => {
     const box = rects.get(this);
     return box ? (box.bottom - box.top) / (this === rail ? railScale : 1) : 0;
   });
+  // jsdom computes no pseudo-elements: a test's generated content stands in.
+  const elementStyle = window.getComputedStyle.bind(window);
+  vi.spyOn(window, "getComputedStyle").mockImplementation((target: Element, pseudo?: string | null) => {
+    if (!pseudo) return elementStyle(target);
+    const content = generatedContent.get(target)?.[pseudo] ?? "none";
+    return { getPropertyValue: (property: string) => (property === "content" ? content : "") } as CSSStyleDeclaration;
+  });
   Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => viewportWidth });
   Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, get: () => viewportHeight });
 
@@ -160,6 +169,7 @@ beforeEach(() => {
 afterEach(() => {
   board.remove();
   rects.clear();
+  generatedContent.clear();
   Reflect.deleteProperty(document.documentElement, "clientWidth");
   Reflect.deleteProperty(document.documentElement, "clientHeight");
   vi.restoreAllMocks();
@@ -462,6 +472,41 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
     expect(result.current).toBe(false);
     card.style.visibility = "";
+    await flushMutations();
+    expect(result.current).toBe(true);
+  });
+
+  it.each<[string, (wrapper: HTMLElement) => void]>([
+    ["a background colour", (wrapper) => { wrapper.style.backgroundColor = "red"; }],
+    ["a background image", (wrapper) => { wrapper.style.backgroundImage = "linear-gradient(red, blue)"; }],
+    ["a border", (wrapper) => { wrapper.style.border = "2px solid red"; }],
+    ["a shadow", (wrapper) => { wrapper.style.setProperty("box-shadow", "0 0 0 2px red"); }],
+    ["an outline", (wrapper) => {
+      wrapper.style.setProperty("outline-style", "solid");
+      wrapper.style.setProperty("outline-width", "2px");
+    }],
+    // A class switch is what generates the pseudo-element in a browser.
+    ["a ::before", (wrapper) => {
+      generatedContent.set(wrapper, { "::before": '""' });
+      wrapper.className = "with-before";
+    }],
+    ["an ::after", (wrapper) => {
+      generatedContent.set(wrapper, { "::after": '"★"' });
+      wrapper.className = "with-after";
+    }],
+  ])("counts a wrapper around only veiled things that draws %s itself", async (_paint, draw) => {
+    // A 60x84 surface under the band whose one child is veiled: drawing
+    // nothing, it does not count; drawing anything, it does.
+    rows.removeAttribute("data-opponent-rows");
+    rows.setAttribute("data-opponent-cards", "");
+    const wrapper = element({ "data-board-surface": "" }, rows);
+    const veiled = document.createElement("span");
+    veiled.style.visibility = "hidden";
+    wrapper.appendChild(veiled);
+    for (const box of [wrapper, veiled]) rects.set(box, { left: 1400, right: 1460, top: 126, bottom: 210 });
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(result.current).toBe(false);
+    draw(wrapper);
     await flushMutations();
     expect(result.current).toBe(true);
   });
