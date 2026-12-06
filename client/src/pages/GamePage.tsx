@@ -1559,9 +1559,6 @@ function GamePageContent({
     waitingFor.data.player === playerId &&
     canActForWaitingState &&
     stackLength === 0;
-  // The nudge yields only while it would push the action rail over an
-  // opponent's battlefield rows (measured), so their lands are never covered.
-  const flowHelpNudgeYields = useNudgeYieldsToOpponentRows(showFlowHelpNudge);
 
   // Sequenced after the flow nudge (requires it dismissed first) so the two
   // first-run hints never stack. Same calm-moment guards as the flow nudge,
@@ -1610,6 +1607,17 @@ function GamePageContent({
     waitingFor.data.player === playerId &&
     canActForWaitingState &&
     stackLength === 0;
+
+  // A first-run hint yields only while it would push the action rail over an
+  // opponent's battlefield rows (measured), so their lands are never covered.
+  const railNudge = showFlowHelpNudge
+    ? "flow"
+    : showSandboxToolsNudge
+      ? "sandbox"
+      : showReportCardNudge
+        ? "report"
+        : null;
+  const railNudgeYields = useNudgeYieldsToOpponentRows(railNudge);
 
   return (
     <div
@@ -1866,9 +1874,9 @@ function GamePageContent({
           data-mobile-action-right
           className="flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end"
         >
-          {showFlowHelpNudge && !flowHelpNudgeYields && <FlowHelpNudge />}
-          {showSandboxToolsNudge && <SandboxToolsNudge />}
-          {showReportCardNudge && <ReportCardNudge />}
+          {railNudge === "flow" && !railNudgeYields && <FlowHelpNudge />}
+          {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
+          {railNudge === "report" && !railNudgeYields && <ReportCardNudge />}
           <div className="hidden max-lg:landscape:block lg:block">
             <CombatPhaseIndicator />
           </div>

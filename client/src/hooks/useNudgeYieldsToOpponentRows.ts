@@ -11,7 +11,7 @@ export interface Box {
 }
 
 /**
- * Whether the action rail, with the Learn Flow nudge in it, would sit over an
+ * Whether the action rail, with a first-run hint in it, would sit over an
  * opponent's battlefield rows. The rail is bottom-anchored, so the nudge adds
  * its height to the rail's top edge; `nudgeHeight` is that height (box plus the
  * column gap), last measured while the nudge was shown, so the answer is the
@@ -31,24 +31,26 @@ export function nudgeWouldCoverOpponentRows(
 }
 
 const RAIL_SELECTOR = "[data-mobile-action-right]";
-const NUDGE_SELECTOR = "[data-flow-help-nudge]";
+const NUDGE_SELECTOR = "[data-rail-nudge]";
 const OPPONENT_ROWS_SELECTOR = "[data-opponent-rows-scroller]";
 
 /**
- * The Learn Flow nudge yields (is not drawn) only while drawing it would push
- * the action rail over an opponent's battlefield rows, so a land or an
- * attached card there is never covered. Everywhere the rail has room it shows
- * as before. Measured from the live rectangles, never a height constant.
+ * A first-run hint in the action rail (Learn Flow, then Sandbox tools, then
+ * Report a card) yields (is not drawn) only while drawing it would push the
+ * rail over an opponent's battlefield rows, so a land or an attached card
+ * there is never covered. Everywhere the rail has room it shows as before.
+ * Measured from the live rectangles, never a height constant. `wantedNudge`
+ * names the hint the game wants in the rail (null for none); each hint is
+ * measured afresh, since their heights differ.
  */
-export function useNudgeYieldsToOpponentRows(nudgeWanted: boolean): boolean {
+export function useNudgeYieldsToOpponentRows(wantedNudge: string | null): boolean {
   const [yields, setYields] = useState(false);
   const nudgeHeight = useRef(0);
 
   useEffect(() => {
-    if (!nudgeWanted) {
-      setYields(false);
-      return;
-    }
+    nudgeHeight.current = 0;
+    setYields(false);
+    if (wantedNudge === null) return;
     const measure = () => {
       const rail = document.querySelector<HTMLElement>(RAIL_SELECTOR);
       if (!rail) return;
@@ -70,7 +72,7 @@ export function useNudgeYieldsToOpponentRows(nudgeWanted: boolean): boolean {
       observer?.disconnect();
       stopViewport();
     };
-  }, [nudgeWanted]);
+  }, [wantedNudge]);
 
-  return nudgeWanted && yields;
+  return wantedNudge !== null && yields;
 }
