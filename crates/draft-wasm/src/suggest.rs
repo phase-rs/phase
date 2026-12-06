@@ -454,14 +454,29 @@ fn mana_color_to_basic(color: ManaColor) -> &'static str {
     }
 }
 
+/// Neutral per-card quality used when no `CardDatabase` is loaded.
+///
+/// Without card data there is no evaluated quality, and the rarity prior is zero
+/// for commons, so every common would contribute nothing to
+/// [`find_best_colors`] and its "card count weighted by quality" ranking would
+/// lose the count. A uniform base makes each card count once, with the rarity
+/// prior still weighting rarer cards above it. The shift is identical for every
+/// card, so it never reorders cards against each other within a pool.
+const NO_DATABASE_CARD_QUALITY: f64 = 1.0;
+
 /// Score a card for deck inclusion: the shared engine-data evaluator
-/// ([`draft_eval::evaluate_draft_card`]) plus a small rarity prior, falling back
-/// to just the rarity prior when no `CardDatabase` is loaded.
+/// ([`draft_eval::evaluate_draft_card`]) plus a small rarity prior. With no
+/// `CardDatabase` loaded the evaluator is unavailable, so the quality is the
+/// uniform [`NO_DATABASE_CARD_QUALITY`] and the score is that plus the rarity
+/// prior. A card absent from a loaded database scores zero quality, as before.
 fn score_card(card: &DraftCardInstance, card_db: Option<&CardDatabase>) -> f64 {
-    let quality = card_db
-        .and_then(|db| db.get_face_by_name(&card.name))
-        .map(draft_eval::evaluate_draft_card_default)
-        .unwrap_or(0.0);
+    let quality = match card_db {
+        Some(db) => db
+            .get_face_by_name(&card.name)
+            .map(draft_eval::evaluate_draft_card_default)
+            .unwrap_or(0.0),
+        None => NO_DATABASE_CARD_QUALITY,
+    };
     quality + draft_eval::rarity_prior(&card.rarity)
 }
 
@@ -814,6 +829,52 @@ mod tests {
                     );
                     assert!(deck.commander.is_empty());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn no_database_suggestion_prefers_the_more_numerous_commons() {
+        // Ten W and ten U commons against one B and one G common: the count
+        // alone must decide, in any insertion order.
+        let mut pool = Vec::new();
+        for i in 0..10 {
+            pool.push(instance(
+                &format!("Pearled Unicorn {i}"),
+                &["W"],
+                3,
+                "Creature — Unicorn",
+            ));
+            pool.push(instance(
+                &format!("Wind Drake {i}"),
+                &["U"],
+                3,
+                "Creature — Drake",
+            ));
+        }
+        pool.push(instance("Scathe Zombies", &["B"], 3, "Creature — Zombie"));
+        pool.push(instance(
+            "Centaur Courser",
+            &["G"],
+            3,
+            "Creature — Centaur Warrior",
+        ));
+        for reversed in [false, true] {
+            if reversed {
+                pool.reverse();
+            }
+            for _ in 0..16 {
+                assert_eq!(find_best_colors(&pool, None), vec!["U", "W"]);
+                let deck = suggest_deck(
+                    &pool,
+                    AiDifficulty::Medium,
+                    None,
+                    4,
+                    0,
+                    &DeckAddableCards::standard_basics(),
+                );
+                assert!(deck.lands.contains_key("Plains") && deck.lands.contains_key("Island"));
+                assert!(!deck.lands.contains_key("Swamp") && !deck.lands.contains_key("Forest"));
             }
         }
     }
