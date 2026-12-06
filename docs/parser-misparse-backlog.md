@@ -4,7 +4,7 @@ Consolidated from 50 per-batch clustering passes over the whole card database. S
 
 - **Canonical root causes:** 29
 - **Distinct cards implicated:** 4382
-- **Total card appearances across root causes:** 4413 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Total card appearances across root causes:** 4412 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -101,7 +101,7 @@ per-player target announcement.
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The top **5** root causes cover 2333/4413 ≈ 52.9% of all misparse appearances; the top 10 cover 3294/4413 ≈ 74.6%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The top **5** root causes cover 2332/4412 ≈ 52.9% of all misparse appearances; the top 10 cover 3293/4412 ≈ 74.6%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
@@ -1358,7 +1358,6 @@ per-player target announcement.
 - Vulpine Harvester
 - Wakka, Devoted Guardian
 - Wall of Caltrops
-- Wall of Reverence
 - Wall of Shadows
 - Warchanter Skald
 - Wardens of the Cycle

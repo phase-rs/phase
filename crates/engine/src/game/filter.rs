@@ -3572,7 +3572,11 @@ fn quantity_ref_contains_input(
                     slot_context,
                 )
         }
-        QuantityRef::TargetObjectManaValue { filter }
+        QuantityRef::Power {
+            target_slot: crate::types::ability::PowerTargetSlot::Announces(filter),
+            ..
+        }
+        | QuantityRef::TargetObjectManaValue { filter }
         | QuantityRef::FilteredTrackedSetSize { filter, .. } => {
             scalar_filter(filter, object_information_available, slot_context)
                 || filter_contains_input(
