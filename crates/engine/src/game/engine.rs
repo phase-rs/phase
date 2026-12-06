@@ -11823,7 +11823,7 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
     // `AutoPass`: each player's mode is its own, so that member is still driven
     // from its own setting, and the scan continues past the Full Control member
     // to reach it. Within this scan, bounded requests (`SetAutoPass`) behind a
-    // Full Control member keep waiting for it (one that finishes at this window is
+    // Full Control member keep waiting for it (one the scan reaches that finishes at this window is
     // dropped), and any ahead of it behave as without one. The representative's
     // own stack-resolution session is decided
     // above and still passes the representative.
