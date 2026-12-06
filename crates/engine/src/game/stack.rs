@@ -252,15 +252,6 @@ pub(crate) fn push_triggered_to_stack(
     push_to_stack_with_firing(state, entry, Some(firing), events);
 }
 
-fn push_to_stack_with_firing(
-    state: &mut GameState,
-    entry: StackEntry,
-    trigger_firing: Option<TriggerFiring>,
-    events: &mut Vec<GameEvent>,
-) {
-    push_to_stack_inner(state, entry, trigger_firing, events);
-}
-
 /// CR 601.2a: put a spell onto the stack at announcement. The spell is not yet
 /// cast (CR 601.2i); announcing it is the same journaled push as any other.
 pub(crate) fn push_announced_spell_to_stack(
@@ -269,10 +260,10 @@ pub(crate) fn push_announced_spell_to_stack(
     events: &mut Vec<GameEvent>,
 ) {
     debug_assert!(matches!(entry.kind, StackEntryKind::Spell { .. }));
-    push_to_stack_inner(state, entry, None, events);
+    push_to_stack_with_firing(state, entry, None, events);
 }
 
-fn push_to_stack_inner(
+fn push_to_stack_with_firing(
     state: &mut GameState,
     mut entry: StackEntry,
     trigger_firing: Option<TriggerFiring>,

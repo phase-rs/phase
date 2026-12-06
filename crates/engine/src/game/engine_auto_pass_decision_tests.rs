@@ -4535,7 +4535,7 @@ fn a_full_control_member_with_a_stale_bounded_request_does_not_block_its_teammat
 /// bounded request (`SetAutoPass`, not the standing Auto-pass mode) armed under the
 /// holder's Full Control does NOT pass: the holder keeps the team's window until it
 /// hands priority on. Covered at the runner decision here and on the public action
-/// path in `a_teammate_arming_a_bounded_request_under_full_control_passes_nothing`.
+/// path in `arming_a_bounded_request_on_a_full_control_team_passes_nothing_at_ingress`.
 #[test]
 fn a_teammates_bounded_request_still_waits_for_a_full_control_holder() {
     let mut state = two_headed_giant_priority_state();
@@ -4767,11 +4767,79 @@ fn a_phase_stop_that_finishes_a_request_does_not_stop_a_standing_member_behind_i
     assert!(!state.auto_pass.contains_key(&PlayerId(2)));
 }
 
-/// Ingress only. P0 selects Full Control (which now syncs to the whole side), then
-/// teammate P1 arms a bounded `SetAutoPass` on the team's window: the request is
-/// stored, nothing is passed at ingress, and the window stays P0's. This pins the
-/// pre-existing ingress behaviour, not the runner's per-candidate decision (the
-/// runner tests above reach that with diverging modes seeded directly).
+/// CR 117.1 + CR 805.5b: both modes set through the public action, per player. P0
+/// holds the team's window on Full Control and teammate P1 is on Auto-pass: P1 is
+/// driven from its own setting and P0 never passes.
+#[test]
+fn an_auto_pass_teammate_chosen_by_action_is_driven_past_full_control() {
+    let mut state = two_headed_giant_priority_state();
+    for (actor, mode) in [
+        (PlayerId(0), PriorityPassingMode::FullControl),
+        (PlayerId(1), PriorityPassingMode::AutoPass),
+    ] {
+        apply(
+            &mut state,
+            actor,
+            GameAction::SetPriorityPassingMode { mode },
+        )
+        .expect("each player selects its own mode");
+    }
+    assert_eq!(
+        state.priority_passing_mode(PlayerId(0)),
+        PriorityPassingMode::FullControl
+    );
+    let waiting_for = state.waiting_for.clone();
+    let mut result = ActionResult::applied(Vec::new(), waiting_for);
+    run_auto_pass_loop(&mut state, &mut result).expect("the drive is representable");
+    assert!(state.priority_passes.contains(&PlayerId(1)));
+    assert!(!state.priority_passes.contains(&PlayerId(0)));
+}
+
+/// CR 117.1 + CR 805.5b: a Full Control member behind the window holder does not
+/// take the holder's own bounded request away, with or without a standing member
+/// after it. The runner drives the holder and the recommendation agrees.
+#[test]
+fn a_full_control_member_behind_the_holder_leaves_its_request_alone() {
+    for third_mode in [PriorityPassingMode::Standard, PriorityPassingMode::AutoPass] {
+        let mut state = GameState::new(crate::types::format::FormatConfig::archenemy(), 4, 42);
+        state.turn_number = 1;
+        state.phase = Phase::PreCombatMain;
+        state.active_player = PlayerId(1);
+        state.priority_player = PlayerId(1);
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(1),
+        };
+        state
+            .priority_passing_modes
+            .insert(PlayerId(2), PriorityPassingMode::FullControl);
+        state.priority_passing_modes.insert(PlayerId(3), third_mode);
+        state.auto_pass.insert(
+            PlayerId(1),
+            AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            },
+        );
+        assert_eq!(
+            automatic_pass_authorization(&state, PlayerId(1)),
+            Some(true),
+            "{third_mode:?}"
+        );
+        assert!(
+            matches!(
+                select_auto_pass_drive(&mut state, PlayerId(1)),
+                AutoPassDrive::Drive {
+                    seat: PlayerId(1),
+                    limit: None
+                }
+            ),
+            "{third_mode:?}"
+        );
+    }
+}
+
+/// Ingress only. P0 selects Full Control, then teammate P1 arms a bounded
+/// `SetAutoPass` on the team's window: the request is stored, nothing is passed at
+/// ingress, and the window stays P0's.
 #[test]
 fn arming_a_bounded_request_on_a_full_control_team_passes_nothing_at_ingress() {
     let mut state = two_headed_giant_priority_state();
