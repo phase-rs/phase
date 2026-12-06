@@ -19,141 +19,238 @@
 //! this (`if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. })`);
 //! the two damage-assignment re-entry points were missing the same guard.
 //!
-//! CR references:
-//!   * CR 603.3b - two or more abilities have triggered since the last time a
-//!     player received priority; their controller puts them on the stack in
-//!     any order they choose.
-//!   * CR 510.1c - a blocked creature (Nemesis, the attacker here) with 2+
-//!     blockers divides its combat damage among them as its controller
-//!     chooses — the interactive re-entry point (`handle_assign_combat_damage`)
-//!     this regression lives in.
-//!   * CR 510.2 - all assigned combat damage is dealt simultaneously; each
-//!     blocker's damage to Nemesis is dealt in the same turn-based action.
-//!   * CR 603.2 - each qualifying event triggers a matching ability
-//!     independently, so the two simultaneous `DamageDealt` events (one per
-//!     blocker) each trigger "whenever this creature is dealt damage" on
-//!     their own, not once for the combined batch.
+//! CR 510.1c requires Nemesis's controller to divide its damage among its
+//! blockers. Under CR 510.2 all assigned damage is dealt simultaneously.
+//! Under CR 603.2c that damage is one occurrence for Nemesis's trigger, as
+//! confirmed by its 2024-09-20 Scryfall ruling on simultaneous damage from
+//! multiple sources: https://scryfall.com/card/dsk/157/screaming-nemesis.
+//! The second trigger comes from Body of Knowledge taking combat damage in
+//! the same event, so their controller must still order them (CR 603.3b).
 
-use engine::game::scenario::{GameScenario, P0, P1};
+use crate::support::shared_card_db;
+use engine::game::combat::AttackTarget;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::static_abilities::player_has_cant_gain_life;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CombatDamageAssignmentMode, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
-
-use super::rules::run_combat;
+use engine::types::zones::Zone;
 
 const NEMESIS_TEXT: &str = "Haste\n\
      Whenever this creature is dealt damage, it deals that much damage to any \
      other target. If a player is dealt damage this way, they can't gain life \
      for the rest of the game.";
 
-/// Nemesis attacks and is blocked by two creatures, each dealing it a
-/// different, non-lethal amount of combat damage in the same combat-damage
-/// step. Both `DamageDealt` events must independently trigger Nemesis's
-/// ability, requiring an `OrderTriggers` choice (CR 603.3b) before either
-/// redirect can be targeted. Revert guard: before the fix, `waiting_for` lands
-/// on plain `Priority` with an empty stack right after combat damage — the
-/// ordering prompt (and both triggers) is silently dropped.
-#[test]
-fn nemesis_fires_once_per_blocker_and_survives_the_ordering_prompt() {
+const BODY_OF_KNOWLEDGE_TEXT: &str =
+    "Body of Knowledge's power and toughness are each equal to the number of cards in your hand.\n\
+     You have no maximum hand size.\n\
+     Whenever this creature is dealt damage, draw that many cards.";
+
+fn damage_trigger_scenario() -> GameScenario {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_card_to_hand(P0, "Forest");
+    scenario.add_card_to_hand(P0, "Island");
+    scenario.add_card_to_library_top(P0, "Mountain");
 
+    scenario
+}
+
+fn add_body_of_knowledge(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_from_oracle(P0, "Body of Knowledge", 0, 0, BODY_OF_KNOWLEDGE_TEXT)
+        .id()
+}
+
+fn declare_combat(
+    runner: &mut GameRunner,
+    nemesis: ObjectId,
+    body: ObjectId,
+    assignments: Vec<(ObjectId, ObjectId)>,
+    bands: Vec<Vec<ObjectId>>,
+) {
+    runner.pass_both_players();
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![
+                (nemesis, AttackTarget::Player(P1)),
+                (body, AttackTarget::Player(P1)),
+            ],
+            bands,
+        })
+        .expect("declare both attackers");
+    runner.pass_both_players();
+    runner
+        .act(GameAction::DeclareBlockers { assignments })
+        .expect("block both attackers");
+    runner.pass_both_players();
+}
+
+#[test]
+fn nemesis_fires_once_for_combined_damage_and_survives_the_ordering_prompt() {
+    let mut scenario = damage_trigger_scenario();
     let nemesis = scenario
-        .add_creature_from_oracle(P0, "Screaming Nemesis", 3, 8, NEMESIS_TEXT)
+        .add_creature_from_oracle(P0, "Screaming Nemesis", 3, 3, NEMESIS_TEXT)
         .id();
-    // Two blockers, each surviving Nemesis's split damage, each dealing a
-    // distinct non-lethal amount back to Nemesis (2 and 1) so the two
-    // DamageDealt events - and the two resulting redirects - stay
-    // distinguishable in the assertions below.
+    let body = add_body_of_knowledge(&mut scenario);
     let blocker_a = scenario.add_creature(P1, "Charging Bear", 2, 5).id();
     let blocker_b = scenario.add_creature(P1, "Grizzly Bears", 1, 5).id();
+    let body_blocker = scenario.add_creature(P1, "Hill Giant", 1, 5).id();
 
     let mut runner = scenario.build();
-    let p1_life_before = runner.life(P1);
-
-    run_combat(
+    declare_combat(
         &mut runner,
-        vec![nemesis],
-        vec![(blocker_a, nemesis), (blocker_b, nemesis)],
+        nemesis,
+        body,
+        vec![
+            (blocker_a, nemesis),
+            (blocker_b, nemesis),
+            (body_blocker, body),
+        ],
+        vec![],
     );
 
-    // Positive reach-guard: both DamageDealt events (from blocker_a and
-    // blocker_b) must independently trigger Nemesis's ability, surfacing the
-    // CR 603.3b ordering choice for its controller (P0) instead of silently
-    // vanishing under Priority.
-    let WaitingFor::OrderTriggers { triggers, player } = runner.state().waiting_for.clone() else {
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::AssignCombatDamage { attacker_id, .. } if attacker_id == nemesis
+        ),
+        "expected Nemesis's interactive damage assignment, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::AssignCombatDamage {
+            mode: CombatDamageAssignmentMode::Normal,
+            assignments: vec![(blocker_a, 2), (blocker_b, 1)],
+            trample_damage: 0,
+            controller_damage: 0,
+        })
+        .expect("assign Nemesis's combat damage");
+
+    assert_damage_triggers_resolve(&mut runner, nemesis, body, 3);
+}
+
+#[test]
+fn damage_triggers_survive_blocker_damage_assignment() {
+    let mut scenario = damage_trigger_scenario();
+    let nemesis = scenario
+        .add_creature_from_oracle(P0, "Screaming Nemesis", 3, 3, NEMESIS_TEXT)
+        .id();
+    let body = add_body_of_knowledge(&mut scenario);
+    let blocker = scenario.add_creature(P1, "Hill Giant", 3, 5).id();
+
+    let helm = scenario.add_real_card(
+        P0,
+        "Helm of Chatzuk",
+        Zone::Battlefield,
+        shared_card_db().expect("printed card fixture"),
+    );
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+
+    let mut runner = scenario.build();
+    runner.activate(helm, 0).target_object(nemesis).resolve();
+    assert!(runner.state().objects[&helm].tapped);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    // CR 702.22c, 702.22h, 702.22k: the blocker covers both band members and
+    // the active player divides its damage.
+    declare_combat(
+        &mut runner,
+        nemesis,
+        body,
+        vec![(blocker, nemesis)],
+        vec![vec![nemesis, body]],
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::AssignBlockerDamage { player: P0, blocker_id, .. } if blocker_id == blocker
+        ),
+        "expected interactive blocker damage assignment, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::AssignBlockerDamage {
+            assignments: vec![(nemesis, 2), (body, 1)],
+        })
+        .expect("divide the blocker's damage among the band");
+
+    assert_damage_triggers_resolve(&mut runner, nemesis, body, 2);
+}
+
+fn assert_damage_triggers_resolve(
+    runner: &mut GameRunner,
+    nemesis: ObjectId,
+    body: ObjectId,
+    nemesis_damage: i32,
+) {
+    let p1_life_before = runner.life(P1);
+    let p0_hand_before = runner.state().players[0].hand.len();
+    let WaitingFor::OrderTriggers { triggers, player } = &runner.state().waiting_for else {
         panic!(
-            "expected an OrderTriggers prompt for Nemesis's two DamageDealt triggers, got {:?}",
+            "expected both damage triggers to survive combat-damage re-entry, got {:?}",
             runner.state().waiting_for
         );
     };
-    assert_eq!(player, P0, "Nemesis's controller orders its own triggers");
-    assert_eq!(
-        triggers.len(),
-        2,
-        "both blockers' combat damage must each trigger Nemesis independently"
-    );
-    assert!(
-        triggers.iter().all(|t| t.source_id == nemesis),
-        "both pending triggers must be Nemesis's DamageReceived ability"
-    );
+    assert_eq!(*player, P0);
+    assert_eq!(triggers.len(), 2);
+    let nemesis_index = triggers
+        .iter()
+        .position(|trigger| trigger.source_id == nemesis)
+        .expect("Nemesis must trigger for the combined damage");
+    let body_index = 1 - nemesis_index;
+    assert_eq!(triggers[body_index].source_id, body);
 
     runner
-        .act(GameAction::OrderTriggers { order: vec![0, 1] })
-        .expect("ordering the two triggers must succeed");
+        .act(GameAction::OrderTriggers {
+            order: vec![nemesis_index, body_index],
+        })
+        .expect("put Body of Knowledge's trigger above Nemesis's");
+    let WaitingFor::TriggerTargetSelection { target_slots, .. } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Nemesis's target selection, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let target = TargetRef::Player(P1);
+    assert!(target_slots[0].legal_targets.contains(&target));
+    assert!(!target_slots[0]
+        .legal_targets
+        .contains(&TargetRef::Object(nemesis)));
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![target],
+        })
+        .expect("target the defending player with Nemesis's trigger");
 
-    // Redirect the first trigger's damage to P1 (locks them against life
-    // gain) and the second to the surviving blocker (marks damage on it) -
-    // proving each trigger resolves independently with its own amount rather
-    // than one silently swallowing the other.
-    for redirect_to in [TargetRef::Player(P1), TargetRef::Object(blocker_b)] {
-        let WaitingFor::TriggerTargetSelection { target_slots, .. } =
-            runner.state().waiting_for.clone()
-        else {
-            panic!(
-                "expected a TriggerTargetSelection prompt, got {:?}",
-                runner.state().waiting_for
-            );
-        };
-        assert!(
-            target_slots[0].legal_targets.contains(&redirect_to),
-            "the intended redirect target must be legal for 'any other target'"
-        );
-        assert!(
-            !target_slots[0]
-                .legal_targets
-                .contains(&TargetRef::Object(nemesis)),
-            "Nemesis itself must never be a legal redirect target"
-        );
-        runner
-            .act(GameAction::SelectTargets {
-                targets: vec![redirect_to],
-            })
-            .expect("selecting the redirect target must succeed");
-    }
+    assert_eq!(runner.state().stack.len(), 2);
+    runner.pass_both_players();
+    assert_eq!(runner.state().players[0].hand.len(), p0_hand_before + 1);
+    assert_eq!(runner.life(P1), p1_life_before);
+    assert_eq!(runner.state().stack.len(), 1);
 
     runner.advance_until_stack_empty();
-
-    // Positive reach-guard: the first trigger's redirect (2 damage, from
-    // blocker_a) actually resolved against P1.
-    assert_eq!(
-        runner.life(P1),
-        p1_life_before - 2,
-        "P1 must take the 2 damage redirected from blocker_a's DamageDealt event"
-    );
-    assert!(
-        player_has_cant_gain_life(runner.state(), P1),
-        "CR 119.7: a player dealt damage by the redirect can't gain life for the rest of the game"
-    );
-
-    // Positive reach-guard: the second trigger's redirect (1 damage, from
-    // blocker_b) actually resolved against blocker_b - a second, independent
-    // instance of the ability, not a duplicate of the first.
-    assert_eq!(
-        runner.state().objects[&blocker_b].damage_marked,
-        1,
-        "blocker_b must take the 1 damage redirected from its own DamageDealt event"
-    );
+    assert_eq!(runner.life(P1), p1_life_before - nemesis_damage);
+    assert!(player_has_cant_gain_life(runner.state(), P1));
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }

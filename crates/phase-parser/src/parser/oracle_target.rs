@@ -2931,6 +2931,16 @@ fn parse_named_filter_terminator(input: &str) -> Result<(&str, ()), nom::Err<Ora
         value((), tag(" you own")),
         value((), tag(" an opponent controls")),
         value((), tag(" your opponents control")),
+        value(
+            (),
+            preceded(
+                tag(" "),
+                verify(
+                    nom_target::parse_controller_phrase,
+                    is_population_player_anaphor,
+                ),
+            ),
+        ),
         // Relative-pronoun clause leads (CR 201.2 descriptive clauses).
         value((), tag(" that ")),
         value((), tag(" with ")),
@@ -5001,8 +5011,8 @@ fn parse_type_phrase_folding_unbound<'a>(
         if let Ok((after_that, _)) =
             tag::<_, _, OracleError<'_>>("that ").parse(remaining_that_ctrl)
         {
-            if let Some((ctrl, consumed)) = parse_controller_suffix(after_that, ctx) {
-                controller = Some(ctrl);
+            if let Some((ctrl, consumed)) = bind_population_controller_suffix(after_that, ctx) {
+                controller = ctrl;
                 pos += that_ctrl_offset + "that ".len() + consumed;
 
                 // A predicate relative clause can follow the controller clause —
@@ -5458,6 +5468,14 @@ fn parse_type_phrase_folding_unbound<'a>(
                 name: orig_name.to_string(),
             });
             pos += named_offset + "named ".len() + name_end;
+            if ctx.population_controller_binding.is_some() && controller.is_none() {
+                if let Some((ctrl, consumed)) =
+                    bind_population_controller_suffix(&lower[pos..], ctx)
+                {
+                    controller = ctrl;
+                    pos += consumed;
+                }
+            }
 
             // CR 201.2 + CR 400.1: Re-run the zone-suffix pass now that the name
             // is consumed, so a trailing locative constraint ("named X in your
@@ -7522,14 +7540,47 @@ pub(crate) fn distribute_neg_type_filters_to_or(filter: TargetFilter) -> TargetF
 /// `bind_controller_phrase`, and applies this reader's named anaphor seeds only
 /// when the binder finds no antecedent.
 fn parse_controller_suffix(text: &str, ctx: &ParseContext) -> Option<(ControllerRef, usize)> {
-    let trimmed = text.trim_start();
-    let leading_ws = text.len() - trimmed.len();
-    let (rest, phrase) = verify(nom_target::parse_controller_phrase, legacy_reader_admits)
-        .parse(trimmed)
-        .ok()?;
+    let (phrase, consumed) = read_controller_suffix(text)?;
     let ctrl = bind_controller_phrase(&phrase, &ctx.player_antecedents())
         .or_else(|| legacy_reader_anaphor_seed(&phrase))?;
-    Some((ctrl, leading_ws + trimmed.len() - rest.len()))
+    Some((ctrl, consumed))
+}
+
+fn read_controller_suffix(text: &str) -> Option<(nom_target::ControllerPhrase, usize)> {
+    let (rest, phrase) = verify(nom_target::parse_controller_phrase, legacy_reader_admits)
+        .parse(text.trim_start())
+        .ok()?;
+    Some((phrase, text.len() - rest.len()))
+}
+
+fn is_population_player_anaphor(phrase: &nom_target::ControllerPhrase) -> bool {
+    matches!(
+        (&phrase.subject, phrase.tense),
+        (
+            ControllerSubject::Anaphoric(PlayerAnaphor::They | PlayerAnaphor::ThatPlayer),
+            ControllerTense::Present,
+        )
+    )
+}
+
+fn bind_population_controller_suffix(
+    text: &str,
+    ctx: &mut ParseContext,
+) -> Option<(Option<ControllerRef>, usize)> {
+    if let Some(binding) = &mut ctx.population_controller_binding {
+        let (phrase, consumed) = read_controller_suffix(text)?;
+        if is_population_player_anaphor(&phrase) {
+            let controller = bind_controller_phrase(&phrase, &binding.antecedents);
+            binding.resolved = Some(
+                controller
+                    .as_ref()
+                    .map(|_| ())
+                    .ok_or(super::oracle_nom::quantity::InvalidWhereXPlayerPopulation),
+            );
+            return Some((controller, consumed));
+        }
+    }
+    parse_controller_suffix(text, ctx).map(|(controller, len)| (Some(controller), len))
 }
 
 #[cfg(test)]
@@ -8585,6 +8636,7 @@ fn parse_power_suffix(
             qty: match stat {
                 PtStat::Power => QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
                 PtStat::Toughness => QuantityRef::Toughness {
                     scope: ObjectScope::CostPaidObject,
@@ -9438,7 +9490,7 @@ fn rebind_compound_slot_referent_in_prop(prop: &mut FilterProp) {
 fn rebind_compound_slot_referent_in_quantity(expr: &mut QuantityExpr) {
     fn rebind_ref(qty: &mut QuantityRef) {
         let scope = match qty {
-            QuantityRef::Power { scope }
+            QuantityRef::Power { scope, .. }
             | QuantityRef::BasePower { scope }
             | QuantityRef::Toughness { scope }
             | QuantityRef::ObjectManaValue { scope }
@@ -10101,7 +10153,7 @@ fn parse_ownership_or_controller_suffix(
     text: &str,
     properties: &mut Vec<FilterProp>,
     controller: &mut Option<ControllerRef>,
-    ctx: &ParseContext,
+    ctx: &mut ParseContext,
 ) -> usize {
     let own_ctrl = text.trim_start();
     let own_ctrl_offset = text.len() - own_ctrl.len();
@@ -10260,8 +10312,7 @@ fn parse_ownership_or_controller_suffix(
         return own_ctrl_offset + (own_ctrl.len() - rest.len());
     }
 
-    let (ctrl, ctrl_len) =
-        parse_controller_suffix(text, ctx).map_or((None, 0), |(ctrl, len)| (Some(ctrl), len));
+    let (ctrl, ctrl_len) = bind_population_controller_suffix(text, ctx).unwrap_or((None, 0));
     if ctrl.is_some() {
         *controller = ctrl;
     }
@@ -10643,6 +10694,28 @@ enum ProvenanceTime {
     Required,
 }
 
+/// CR 608.2c: whether the clause ends in a zone-qualified population whose
+/// "that was put there from <zone> this turn" history owns the trailing
+/// "this turn", read with the same zone-suffix and provenance grammar
+/// `fold_type_phrase_zone` applies, so the duration stripper leaves it there.
+pub(crate) fn zone_provenance_suffix_at_end(lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(lower, |suffix| {
+        let (history, (props, _, _)) =
+            parse_zone_suffix_nom(suffix, NounPhraseOwnership::Unestablished)?;
+        let zone = zone_for_scope(&props).ok_or_else(|| oracle_err(suffix))?;
+        let consumed = if zone == Zone::Graveyard {
+            parse_graveyard_pool_provenance_suffix(history, Some(zone))
+                .map(|(_, consumed)| consumed)
+        } else {
+            parse_zone_changed_this_turn_suffix(history, Some(zone)).map(|(_, consumed)| consumed)
+        }
+        .ok_or_else(|| oracle_err(history))?;
+        all_consuming((multispace0, opt(alt((tag("."), tag(",")))), multispace0))
+            .parse(&history[consumed..])
+    })
+    .is_some()
+}
+
 fn fold_type_phrase_zone(
     input: &str,
     properties: &mut Vec<FilterProp>,
@@ -10725,6 +10798,9 @@ fn parse_zone_change_origin_zone(input: &str) -> nom::IResult<&str, Zone, Oracle
         value(Zone::Hand, tag("hand")),
         value(Zone::Library, tag("a library")),
         value(Zone::Library, tag("your library")),
+        // CR 400.3 + CR 400.7: The owner's library is the only library the
+        // card can have come from before entering that owner's graveyard.
+        value(Zone::Library, tag("their library")),
         value(Zone::Library, tag("library")),
     ))
     .parse(input)
@@ -13648,21 +13724,23 @@ fn parse_zone_suffix_nom(
     };
     let out = match &qual {
         // CR 108.3: cards in a player's zone are owned by that player.
-        ZoneQual::Owner(owner) => (
-            vec![
-                FilterProp::Owned {
-                    controller: owner.clone(),
-                },
-                zone_prop,
-            ],
-            None,
-        ),
+        ZoneQual::Owner(owner) => (owned_zone_props(zone_prop, owner.clone()).into(), None),
         ZoneQual::You => (vec![zone_prop], Some(ControllerRef::You)),
         ZoneQual::ChosenPlayer => (vec![zone_prop], Some(ControllerRef::SourceChosenPlayer)),
         ZoneQual::OtherPoss | ZoneQual::Plain => (vec![zone_prop], None),
     };
 
     Ok((i, (out.0, out.1, qual)))
+}
+
+pub(crate) fn parse_demonstrative_player_possessive(
+    i: &str,
+) -> super::oracle_nom::error::OracleResult<'_, ()> {
+    value((), alt((tag("that player's "), tag("that player’s ")))).parse(i)
+}
+
+pub(crate) fn owned_zone_props(zone: FilterProp, controller: ControllerRef) -> [FilterProp; 2] {
+    [FilterProp::Owned { controller }, zone]
 }
 
 fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQual> {
@@ -13702,8 +13780,7 @@ fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQu
             alt((
                 tag("its owner's "),
                 tag("its owner’s "),
-                tag("that player's "),
-                tag("that player’s "),
+                nom::combinator::recognize(parse_demonstrative_player_possessive),
                 tag("each player's "),
                 tag("each player’s "),
                 // CR 404.1: "a player's graveyard" names a zone without binding an

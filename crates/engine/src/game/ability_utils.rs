@@ -1304,8 +1304,8 @@ pub fn target_constraints_from_modal(modal: &ModalChoice) -> Vec<TargetSelection
             ModalSelectionConstraint::DifferentTargetPlayers => {
                 Some(TargetSelectionConstraint::DifferentTargetPlayers)
             }
-            // ConditionalMaxChoices/NoRepeatThisTurn/NoRepeatThisGame are mode-selection
-            // constraints, not target constraints.
+            // ConditionalMaxChoices/ConditionalSelection/NoRepeatThisTurn/NoRepeatThisGame
+            // are mode-selection constraints, not target constraints.
             _ => None,
         })
         .collect()
@@ -1320,20 +1320,33 @@ pub fn modal_choice_for_player(
 ) -> ModalChoice {
     let mut effective = modal.clone();
     for constraint in &modal.constraints {
-        if let ModalSelectionConstraint::ConditionalMaxChoices {
-            condition,
-            max_choices,
-            otherwise_max_choices,
-        } = constraint
-        {
-            let cap = if modal_selection_condition_matches(
-                state, player, source_id, condition, context,
-            ) {
-                *max_choices
-            } else {
-                *otherwise_max_choices
-            };
-            effective.max_choices = cap;
+        match constraint {
+            ModalSelectionConstraint::ConditionalMaxChoices {
+                condition,
+                max_choices,
+                otherwise_max_choices,
+            } => {
+                let cap = if modal_selection_condition_matches(
+                    state, player, source_id, condition, context,
+                ) {
+                    *max_choices
+                } else {
+                    *otherwise_max_choices
+                };
+                effective.max_choices = cap;
+            }
+            // CR 700.2b + CR 603.3c: the selection override is read when the modes are chosen (as a modal trigger is put on the stack); the outcome is latched in the chosen mode.
+            ModalSelectionConstraint::ConditionalSelection {
+                condition,
+                selection,
+            } => {
+                if super::layers::evaluate_condition(state, condition, player, source_id) {
+                    effective.selection = *selection;
+                }
+            }
+            ModalSelectionConstraint::DifferentTargetPlayers
+            | ModalSelectionConstraint::NoRepeatThisTurn
+            | ModalSelectionConstraint::NoRepeatThisGame => {}
         }
     }
     // CR 107.3m + CR 700.2d: dynamic modal max ("choose up to X") resolves the
@@ -1437,7 +1450,8 @@ pub fn compute_unavailable_modes(
                     }
                 }
             }
-            ModalSelectionConstraint::ConditionalMaxChoices { .. } => {}
+            ModalSelectionConstraint::ConditionalMaxChoices { .. }
+            | ModalSelectionConstraint::ConditionalSelection { .. } => {}
             _ => {} // Other constraints (e.g. DifferentTargetPlayers) are handled elsewhere
         }
     }
@@ -1712,20 +1726,32 @@ pub(super) enum ModalPlacementFailure {
     NoLegalTarget,
 }
 
+/// Why `prepare_trigger_modal` placed no offer, with the effective selection it
+/// computed, so the caller never evaluates it again.
+pub(super) struct ModalPlacementRefusal {
+    pub(super) reason: ModalPlacementFailure,
+    pub(super) selection: crate::types::ability::TargetSelectionMode,
+}
+
 /// CR 603.3c-d: a trigger with no choosable mode is removed. Report target absence
 /// only when every otherwise valid selection is impossible for that reason.
+///
+/// CR 700.2b: the effective modal is read in the trigger's own occurrence
+/// context. This is the single authority for whether a modal trigger's modes
+/// are chosen or drawn at random.
 pub(super) fn prepare_trigger_modal(
     state: &mut GameState,
     trigger: &super::triggers::PendingTrigger,
     trigger_events: &[crate::types::events::GameEvent],
     modal: &ModalChoice,
-) -> Result<(ModalChoice, Vec<usize>), ModalPlacementFailure> {
+) -> Result<(ModalChoice, Vec<usize>), ModalPlacementRefusal> {
     let install_context = |state: &mut GameState| {
         super::triggers::push_trigger_event_context(
             state,
             trigger.trigger_event.as_ref(),
             trigger_events,
             trigger.subject_match_count,
+            trigger.damage_total,
         )
     };
     let snapshot = install_context(state);
@@ -1752,6 +1778,8 @@ pub(super) fn prepare_trigger_modal(
         |index, result| assignments[index] = Some(result),
     );
     super::triggers::restore_trigger_event_context(state, snapshot);
+    let selection = modal.selection;
+    let refuse = |reason| ModalPlacementRefusal { reason, selection };
     if let Some(offer) = modal_choice_with_target_assignment_limit(
         state,
         source,
@@ -1765,24 +1793,24 @@ pub(super) fn prepare_trigger_modal(
         }
     }
     if modal.min_choices == 0 {
-        return Err(ModalPlacementFailure::NoLegalMode);
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
     }
     let eligible: Vec<_> = (0..modal.mode_count)
         .filter(|&i| assignments[i].is_some())
         .collect();
     if !modal_allows_minimum_from(&modal, &eligible) {
-        return Err(ModalPlacementFailure::NoLegalMode);
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
     }
     let viable: Vec<_> = eligible
         .into_iter()
         .filter(|&i| assignments[i] != Some(ModalTargetAssignment::MissingRequiredTarget))
         .collect();
     if !modal_allows_minimum_from(&modal, &viable) {
-        return Err(ModalPlacementFailure::NoLegalTarget);
+        return Err(refuse(ModalPlacementFailure::NoLegalTarget));
     }
     let constraints = target_constraints_from_modal(&modal);
     if constraints.is_empty() {
-        return Err(ModalPlacementFailure::NoLegalMode);
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
     }
     // CR 700.2c: with a cross-mode target constraint even individually available
     // modes can lack a combined assignment. Evaluate only on the drop path in
@@ -1810,7 +1838,7 @@ pub(super) fn prepare_trigger_modal(
         }
     }
     super::triggers::restore_trigger_event_context(state, snapshot);
-    Err(reason)
+    Err(refuse(reason))
 }
 
 /// CR 700.2a-b + CR 115.1: Cap a modal choice by the largest mode set whose
@@ -6486,8 +6514,9 @@ fn target_effect_detail(effect: &Effect) -> TargetEffectDetail {
         }
         | Effect::PumpAll {
             power, toughness, ..
-        } => pt_direction(power, toughness)
-            .map_or(TargetEffectDetail::None, TargetEffectDetail::Modification),
+        } => pt_direction(power, toughness).map_or(TargetEffectDetail::None, |direction| {
+            TargetEffectDetail::Modification { direction }
+        }),
         _ => TargetEffectDetail::None,
     }
 }
@@ -10984,17 +11013,29 @@ pub(super) fn any_legal_target_assignment(
 
 pub(super) type TargetCostSignature<'a> = &'a dyn Fn(&TargetRef) -> Vec<bool>;
 
+#[derive(Clone, Copy)]
+pub(super) enum TargetAssignmentPolicy<'a> {
+    Ordered,
+    Subsets,
+    Grouped(TargetCostSignature<'a>),
+}
+
 /// CR 601.2c: visit legal announcements in ascending target count. If the
 /// caller supplies a payment signature, exchange targets only when they have
 /// the same signature and the same membership in every slot's legal set.
-/// Independent slots can then use any available member of the class. The
-/// validator still enforces distinctness within each target declaration.
+/// Independent slots can then use any available member of the class. With
+/// interchangeable slots and no signature, visit one assignment per subset:
+/// a run with N candidates and k selected targets has at most binomial(N, k)
+/// complete assignments, or 2^N across all cardinalities. With C classes, a
+/// run of length k has at most binomial(C + k - 1, k) class multisets before
+/// enforcing class capacity. Position-dependent assignments retain the
+/// ordinary ordered walk.
 pub(super) fn any_legal_target_assignment_by_cardinality(
     state: &GameState,
     ability: &ResolvedAbility,
     target_slots: &[TargetSelectionSlot],
     constraints: &[TargetSelectionConstraint],
-    signature: Option<TargetCostSignature<'_>>,
+    policy: TargetAssignmentPolicy<'_>,
     mut accepts: impl FnMut(&[Option<TargetRef>]) -> bool,
 ) -> bool {
     let optional = target_slots.iter().filter(|slot| slot.optional).count();
@@ -11019,8 +11060,13 @@ pub(super) fn any_legal_target_assignment_by_cardinality(
                 0
             };
 
-            let classes =
-                signature.and_then(|signature| independent_target_classes(view, signature));
+            let classes = match policy {
+                TargetAssignmentPolicy::Ordered => None,
+                TargetAssignmentPolicy::Subsets => independent_target_classes(view, None),
+                TargetAssignmentPolicy::Grouped(signature) => {
+                    independent_target_classes(view, Some(signature))
+                }
+            };
             (minimum..=optional).any(|count| {
                 visit_target_assignments(view, current, Some(count), classes.as_ref(), &mut accepts)
             })
@@ -11035,7 +11081,7 @@ struct IndependentTargetClasses {
 
 fn independent_target_classes(
     view: &AbilityTargetingView<'_>,
-    signature: TargetCostSignature<'_>,
+    signature: Option<TargetCostSignature<'_>>,
 ) -> Option<IndependentTargetClasses> {
     if !view.constraints.is_empty()
         || view.specs.len() != view.target_slots.len()
@@ -11079,16 +11125,21 @@ fn independent_target_classes(
             .collect::<std::collections::BTreeSet<_>>()
         })
         .collect();
-    let mut classes = std::collections::HashMap::new();
+    let targets: std::collections::BTreeSet<_> = candidates.iter().flatten().collect();
     let mut signatures = std::collections::HashMap::new();
-    for target in candidates.iter().flatten() {
-        classes.entry(target.clone()).or_insert_with(|| {
-            let mut key = signature(target);
-            key.extend(candidates.iter().map(|slot| slot.contains(target)));
-            let next = signatures.len();
-            *signatures.entry(key).or_insert(next)
-        });
-    }
+    let by_target = targets
+        .into_iter()
+        .enumerate()
+        .map(|(index, target)| {
+            let class = signature.map_or(index, |signature| {
+                let mut key = signature(target);
+                key.extend(candidates.iter().map(|slot| slot.contains(target)));
+                let next = signatures.len();
+                *signatures.entry(key).or_insert(next)
+            });
+            (target.clone(), class)
+        })
+        .collect();
     let mut run_starts = Vec::with_capacity(candidates.len());
     for (index, legal) in candidates.iter().enumerate() {
         let start = index
@@ -11102,7 +11153,7 @@ fn independent_target_classes(
         run_starts.push(start);
     }
     Some(IndependentTargetClasses {
-        by_target: classes,
+        by_target,
         run_starts,
     })
 }
@@ -15851,6 +15902,7 @@ mod tests {
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         };
@@ -16401,6 +16453,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         assert_declaration_witnesses(
@@ -16737,6 +16790,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let mut cases = Vec::new();
@@ -18212,6 +18266,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Controller,
@@ -18807,6 +18862,83 @@ mod tests {
             effective.max_choices, 2,
             "fixed cap is unaffected by source cost X"
         );
+    }
+
+    /// CR 700.2b + CR 603.3c: a `ConditionalSelection` override flips the
+    /// effective selection only while its condition holds for the choosing
+    /// player, and never changes the mode count ("choose one at random. If you
+    /// discarded a card this turn, you choose one instead").
+    #[test]
+    fn modal_choice_for_player_applies_conditional_selection() {
+        use crate::types::ability::{PlayerScope, StaticCondition, TargetSelectionMode};
+
+        let modal = ModalChoice {
+            min_choices: 1,
+            max_choices: 1,
+            mode_count: 3,
+            selection: TargetSelectionMode::Random,
+            constraints: vec![ModalSelectionConstraint::ConditionalSelection {
+                condition: StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::CardsDiscardedThisTurn {
+                            player: PlayerScope::Controller,
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 1 },
+                },
+                selection: TargetSelectionMode::Chosen,
+            }],
+            ..Default::default()
+        };
+
+        // The choosing player discarded a card this turn → controller chooses.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        state
+            .cards_discarded_this_turn_by_player
+            .insert(PlayerId(0), 1);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Chosen);
+        assert_eq!(
+            effective.max_choices, 1,
+            "the selection flip keeps the count"
+        );
+
+        // Only the opponent discarded → the printed random selection stands.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        state
+            .cards_discarded_this_turn_by_player
+            .insert(PlayerId(1), 1);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Random);
+        assert_eq!(effective.max_choices, 1);
+
+        // Nobody discarded → random.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Random);
+        assert_eq!(effective.max_choices, 1);
     }
 
     #[test]
@@ -19630,6 +19762,7 @@ mod tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 player: TargetFilter::ParentTargetController,
@@ -19766,7 +19899,10 @@ mod tests {
             )
         };
         let power = |scope| QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope },
+            qty: QuantityRef::Power {
+                scope,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
         };
         let rider = |origin: TargetReadOrigin| {
             let mut rider = ResolvedAbility::new(
@@ -20103,6 +20239,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::ParentTargetController,
@@ -21597,20 +21734,26 @@ mod tests {
         assert_eq!(buff[0].effect_kind, EffectKind::Pump);
         assert_eq!(
             buff[0].effect_detail,
-            TargetEffectDetail::Modification(PtDirection::Increase)
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Increase
+            }
         );
         let debuff = build_target_slots(&state, &pump(-3, -3)).expect("slots");
         assert_eq!(debuff[0].effect_kind, EffectKind::Pump);
         assert_eq!(
             debuff[0].effect_detail,
-            TargetEffectDetail::Modification(PtDirection::Decrease)
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Decrease
+            }
         );
 
         // A one-sided reduction ("-4/-0") IS directional and must resolve.
         let one_sided = build_target_slots(&state, &pump(-4, 0)).expect("slots");
         assert_eq!(
             one_sided[0].effect_detail,
-            TargetEffectDetail::Modification(PtDirection::Decrease),
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Decrease
+            },
             "-4/-0 is a debuff, not an undirected modification"
         );
 
@@ -27355,6 +27498,7 @@ mod tests {
                     inner: Box::new(QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Target,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     }),
                     offset: 1,
@@ -27406,6 +27550,7 @@ mod tests {
                     value: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Target,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     },
                 },
@@ -27520,6 +27665,7 @@ mod tests {
             count: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         }];
@@ -27557,6 +27703,7 @@ mod tests {
         assert_eq!(
             quantity_ref_target_slot_spec(&QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             })
             .map(|d| d.filter),
             Some(TargetFilter::Typed(TypedFilter::creature())),
@@ -27835,6 +27982,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Player,
@@ -28670,7 +28818,9 @@ mod tests {
             &ability,
             &slots,
             &[],
-            Some(&|_| panic!("a payable zero-target announcement must skip class construction")),
+            TargetAssignmentPolicy::Grouped(&|_| {
+                panic!("a payable zero-target announcement must skip class construction")
+            }),
             |targets| targets.iter().all(Option::is_none),
         ));
 
@@ -28680,7 +28830,7 @@ mod tests {
             &ability,
             &slots,
             &[],
-            Some(&|_| Vec::new()),
+            TargetAssignmentPolicy::Grouped(&|_| Vec::new()),
             |targets| {
                 sizes.push(targets.iter().flatten().count());
                 false
@@ -28688,6 +28838,22 @@ mod tests {
         );
         assert!(!offer);
         assert_eq!(sizes, [0, 1, 2, 3]);
+
+        let mut subset_sizes = Vec::new();
+        assert!(!any_legal_target_assignment_by_cardinality(
+            state,
+            &ability,
+            &slots,
+            &[],
+            TargetAssignmentPolicy::Subsets,
+            |targets| {
+                let chosen: Vec<_> = targets.iter().flatten().collect();
+                assert!(chosen.windows(2).all(|pair| pair[0] < pair[1]));
+                subset_sizes.push(chosen.len());
+                false
+            },
+        ));
+        assert_eq!(subset_sizes, [0, 1, 1, 1, 2, 2, 2, 3]);
     }
 
     #[test]
@@ -28732,7 +28898,7 @@ mod tests {
             &ability,
             &slots,
             &[],
-            Some(&|_| Vec::new()),
+            TargetAssignmentPolicy::Grouped(&|_| Vec::new()),
             |targets| targets
                 == [
                     Some(TargetRef::Object(arbor)),
@@ -29249,6 +29415,7 @@ mod tests {
                 description: None,
                 source_name: "Stack Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -29302,6 +29469,7 @@ mod tests {
                 description: None,
                 source_name: "Departed Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -29339,6 +29507,7 @@ mod tests {
                 description: None,
                 source_name: "Stacked Spell".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -29406,6 +29575,7 @@ mod tests {
                 description: None,
                 source_name: "Stacked Spell".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -31287,6 +31457,7 @@ mod tests {
                         value: QuantityExpr::Ref {
                             qty: QuantityRef::Power {
                                 scope: ObjectScope::Target,
+                                target_slot: crate::types::ability::PowerTargetSlot::Derived,
                             },
                         },
                     }],
@@ -31464,6 +31635,7 @@ mod tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Typed(TypedFilter {
@@ -32122,6 +32294,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             }],
@@ -32392,6 +32565,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             }],
@@ -33756,6 +33930,7 @@ mod tests {
         let value = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let effect = |mods| Effect::GenericEffect {

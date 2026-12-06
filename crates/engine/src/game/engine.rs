@@ -18007,6 +18007,7 @@ fn apply_non_priority_pass_action(
                 description: Some("Miracle — you may cast this card".to_string()),
                 may_trigger_origin: None,
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             };
@@ -19730,9 +19731,16 @@ fn apply_choose_objects_selection(
         .active_ability_continuation()
         .and_then(|continuation| continuation.trigger_context.as_ref())
         .and_then(|context| context.match_count);
-    resume_pending_continuation_if_priority(state, events)?;
+    let previous_damage_total = state.current_trigger_damage_total;
+    state.current_trigger_damage_total = state
+        .active_ability_continuation()
+        .and_then(|continuation| continuation.trigger_context.as_ref())
+        .and_then(|context| context.damage_total);
+    let result = resume_pending_continuation_if_priority(state, events);
     state.current_trigger_event = previous_trigger_event;
     state.current_trigger_match_count = previous_trigger_match_count;
+    state.current_trigger_damage_total = previous_damage_total;
+    result?;
     Ok(state.waiting_for.clone())
 }
 
@@ -20167,17 +20175,26 @@ pub(super) fn begin_pending_trigger_target_selection(
             );
             // Random triggers are chosen inline by the original dispatcher. This
             // defensive path cannot ask the controller to choose them again.
-            if requested_modal.selection.is_random() {
+            // The guard reads the effective selection `prepare_trigger_modal`
+            // computed, the same authority the dispatcher reads: a conditional
+            // override (Typhoid Mary after a discard) can turn a printed random
+            // choice into a chosen one.
+            let effective_random = match &offer {
+                Ok((modal, _)) => modal.selection,
+                Err(refusal) => refusal.selection,
+            }
+            .is_random();
+            if effective_random {
                 debug_assert!(offer.is_err(), "random modal trigger bypassed dispatch");
                 drop_mid_construction_pending_trigger(state);
                 return Ok(None);
             }
             let (modal, unavailable_modes) = match offer {
                 Ok(offer) => offer,
-                Err(reason) => {
+                Err(refusal) => {
                     let removed = remove_mid_construction_pending_trigger(state);
                     if let Some(removed) = removed.filter(|_| {
-                        reason == super::ability_utils::ModalPlacementFailure::NoLegalTarget
+                        refusal.reason == super::ability_utils::ModalPlacementFailure::NoLegalTarget
                     }) {
                         super::stack::report_trigger_without_legal_target(removed, events);
                     }
@@ -20279,11 +20296,13 @@ pub(super) fn begin_pending_trigger_target_selection(
         state.pending_trigger_event_batch.clone()
     };
     let subject_match_count = trigger.subject_match_count;
+    let damage_total = trigger.damage_total;
     let context_snapshot = super::triggers::push_trigger_event_context(
         state,
         trigger_event.as_ref(),
         &trigger_events,
         subject_match_count,
+        damage_total,
     );
     // CR 603.3d: only proven target absence earns a removal report. Slot
     // synthesis errors still go through the no-prompt cleanup; aborting
@@ -20372,6 +20391,7 @@ pub(super) fn begin_pending_trigger_target_selection(
             trigger_event.as_ref(),
             &trigger_events,
             subject_match_count,
+            damage_total,
         );
         let assignment = ability_utils::assign_selected_slots_in_chain(
             state,
@@ -20420,11 +20440,13 @@ fn with_departure_trigger_target_context<T>(
     let event = pending.trigger_event.clone();
     let batch = state.pending_trigger_event_batch.clone();
     let subject_match_count = pending.subject_match_count;
+    let damage_total = pending.damage_total;
     let snapshot = super::triggers::push_trigger_event_context(
         state,
         event.as_ref(),
         &batch,
         subject_match_count,
+        damage_total,
     );
     super::engine_stack::restamp_pending_die_result(state);
     let result = read(state);
@@ -25131,6 +25153,7 @@ mod stage2_injector_tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -25314,6 +25337,7 @@ mod stage2_injector_tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -25514,6 +25538,7 @@ mod stage2_injector_tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -25809,6 +25834,7 @@ mod stage2_injector_tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -26702,6 +26728,7 @@ mod stage2_injector_tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
             prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
@@ -27654,6 +27681,7 @@ mod resolving_carrier_settle_tests {
             description: None,
             source_name: "Test Trigger".to_string(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         }
@@ -29543,6 +29571,7 @@ mod resolving_carrier_settle_tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -30445,6 +30474,7 @@ mod damage_history_priority_cost_tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -30547,6 +30577,7 @@ mod damage_history_priority_cost_tests {
                         description: None,
                         source_name: String::new(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     },

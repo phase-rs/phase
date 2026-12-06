@@ -30,6 +30,12 @@ pub use crate::types::text_grammar::{
     parse_card_type_count_property, parse_color_property, parse_property_filter, parse_zone_filter,
 };
 
+/// CR 608.2c: "not chosen this way" names the objects left out of the
+/// preceding instruction's choice. Callers handle the leading space and what follows.
+pub(crate) fn parse_not_chosen_this_way(input: &str) -> OracleResult<'_, &str> {
+    tag("not chosen this way").parse(input)
+}
+
 /// The cost slot an `{X}`-in-cost qualifier names: a spell's mana cost
 /// (CR 202.1) or an ability's activation cost (CR 602.1a: everything before
 /// the colon). A spell qualifier accepts only `Mana` and an activation
