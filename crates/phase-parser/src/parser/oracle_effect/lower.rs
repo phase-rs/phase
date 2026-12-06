@@ -2158,7 +2158,7 @@ fn quantity_expr_reads_other_revealed_card(expr: &QuantityExpr) -> bool {
 fn quantity_ref_reads_other_revealed_card(qty: &QuantityRef) -> bool {
     let scope = match qty {
         QuantityRef::ObjectManaValue { scope }
-        | QuantityRef::Power { scope }
+        | QuantityRef::Power { scope, .. }
         | QuantityRef::BasePower { scope }
         | QuantityRef::Toughness { scope }
         | QuantityRef::ObjectColorCount { scope }
@@ -9161,6 +9161,9 @@ fn combat_history_relative_clause_owns_suffix(input: &str) -> bool {
 /// CR 608.2c + CR 610.1: a one-shot put has no duration, so "this turn" qualifies the
 /// graveyard entry named in the population clause.
 fn zone_provenance_owns_suffix(input: &str) -> bool {
+    if crate::parser::oracle_target::zone_provenance_suffix_at_end(input) {
+        return true;
+    }
     let Ok((population, _)) = preceded(
         alt((tag("put "), tag("return "))),
         parse_leading_mass_battlefield_destination,
@@ -11425,7 +11428,7 @@ pub(super) fn try_parse_distribute_damage(
     };
     let (_, after_tp) = tp.split_at(pos + verb_len);
 
-    let (amount, rest_tp) = if let Some((qty, rem)) = parse_count_expr(after_tp.lower) {
+    let (amount, rest_tp) = if let Some((qty, rem)) = parse_count_expr(after_tp.lower).ok()? {
         // Pattern A: "[qty] damage divided … among …"
         if tag::<_, _, OracleError<'_>>("damage").parse(rem).is_ok() {
             let skip = after_tp.lower.len() - rem.len() + "damage".len();
@@ -11488,6 +11491,7 @@ pub(super) fn try_parse_distribute_damage(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11527,10 +11531,10 @@ pub(super) fn try_parse_distribute_counters(lower: &str, text: &str) -> Option<P
     };
     let (count_expr, rest_lower) =
         if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("up to ").parse(after_lower) {
-            let (inner, rest) = parse_count_expr(rest)?;
+            let (inner, rest) = parse_count_expr(rest).ok()??;
             (QuantityExpr::up_to(inner), rest)
         } else {
-            parse_count_expr(after_lower)?
+            parse_count_expr(after_lower).ok()??
         };
 
     // CR 122.1 + CR 122.1b: shared counter-type combinator handles multi-word
@@ -11579,6 +11583,7 @@ pub(super) fn try_parse_distribute_counters(lower: &str, text: &str) -> Option<P
     let counter_name = counter_type.as_str().into_owned();
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11644,6 +11649,7 @@ pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectCla
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11774,6 +11780,7 @@ pub(super) fn try_parse_bidirectional_prevent(
 
     Some(ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -11955,7 +11962,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
     let after = &text[pos + verb_len..];
     let after_lower = &lower[pos + verb_len..];
 
-    let (amount, after_target) = if let Some((qty, rest)) = parse_count_expr(after_lower) {
+    let (amount, after_target) = if let Some((qty, rest)) = parse_count_expr(after_lower).ok()? {
         if tag::<_, _, OracleError<'_>>("damage").parse(rest).is_ok() {
             (qty, &after[after.len() - rest.len() + "damage".len()..])
         } else {
@@ -12030,12 +12037,32 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
             // the amount (Anathemancer). Classified by the target grammar on a
             // throwaway context, so the classification parse writes nothing into
             // `ctx`.
-            let declared_recipient_scope = {
-                let (filter, rest, syntax) =
-                    parse_target_with_syntax(target_phrase, &mut ctx.clone_throwaway());
-                (syntax == TargetSyntax::TargetKeyword && rest.trim().is_empty())
-                    .then(|| declared_player_controller_ref(&filter))
-                    .flatten()
+            let (recipient, recipient_rest, syntax) =
+                parse_target_with_syntax(target_phrase, &mut ctx.clone_throwaway());
+            let declared_recipient_scope = (syntax == TargetSyntax::TargetKeyword
+                && recipient_rest.trim().is_empty())
+            .then(|| declared_player_controller_ref(&recipient))
+            .flatten();
+            let (recipient, recipient_rest) =
+                refine_damage_target_remainder(recipient, recipient_rest);
+            // CR 608.2c: "that player" in the count names the parent target's
+            // controller named by the damage recipient.
+            let recipient_zone_count = if recipient == TargetFilter::ParentTargetController
+                && recipient_rest.trim().is_empty()
+            {
+                let antecedents = PlayerAntecedents {
+                    third_person: Some(ControllerRef::ParentTargetController),
+                    ..Default::default()
+                };
+                let mut parse_count = all_consuming(preceded(tag("the number of "), |input| {
+                    nom_quantity::parse_contextual_zone_card_count(input, &antecedents)
+                }));
+                parse_count
+                    .parse(amount_phrase)
+                    .ok()
+                    .map(|(_, qty)| QuantityExpr::Ref { qty })
+            } else {
+                None
             };
             // CR 508.5 / CR 115.1 + CR 608.2c: the amount's third-person anaphors
             // bind to the recipient the scope chain names (the defending player,
@@ -12055,11 +12082,12 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                 parse_event_context_quantity_with_context(amount_phrase, amount_ctx)
                     .or_else(|| parse_cda_quantity_with_context(amount_phrase, amount_ctx))
             };
-            let qty = match scope {
-                Some(scope) => ctx.with_player_scope(scope, parse_amount),
-                None => parse_amount(ctx),
-            }
-            .or_else(|| parse_contextual_bare_card_aggregate(amount_phrase, ctx));
+            let qty = recipient_zone_count
+                .or_else(|| match scope {
+                    Some(scope) => ctx.with_player_scope(scope, parse_amount),
+                    None => parse_amount(ctx),
+                })
+                .or_else(|| parse_contextual_bare_card_aggregate(amount_phrase, ctx));
             if let Some(qty) = qty {
                 // Route based on target phrase
                 if target_phrase == "itself" {
@@ -12578,6 +12606,7 @@ fn try_parse_each_source_power_damage<'a>(
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 tag("their power"),
@@ -13569,6 +13598,19 @@ impl<'a> WhereXBinding<'a> {
         Some(QuantityExpr::Ref { qty })
     }
 
+    #[inline(never)]
+    pub(crate) fn resolve_player_population(
+        &self,
+        expression: &str,
+    ) -> Option<Result<QuantityExpr, nom_quantity::InvalidWhereXPlayerPopulation>> {
+        let empty = PlayerAntecedents::default();
+        nom_quantity::bind_where_x_player_population(
+            &expression.to_lowercase(),
+            self.antecedents.unwrap_or(&empty),
+        )
+        .map(|bound| bound.map(|qty| self.slot.bind(QuantityExpr::Ref { qty })))
+    }
+
     /// CR 107.3c: parse a where-X definition under this binding's antecedents.
     ///
     /// The single authority for "turn where-X text into a quantity" — every leaf
@@ -13684,6 +13726,13 @@ fn parse_where_x_quantity_with_owner(
 ) -> Option<QuantityExpr> {
     let expression = where_x.trim().trim_end_matches('.');
     let expression_lower = expression.to_ascii_lowercase();
+    // A recognized player population must bind before the generic readers
+    // can apply an implicit controller or drop the zone's owner.
+    if let Some(bound) =
+        nom_quantity::bind_where_x_player_population(&expression_lower, player_antecedents)
+    {
+        return bound.ok().map(|qty| QuantityExpr::Ref { qty });
+    }
     // CR 701.54a + CR 208.1: the ability controller's current Ring-bearer.
     if all_consuming((
         tag::<_, _, OracleError<'_>>("your ring-bearer"),
@@ -13696,6 +13745,7 @@ fn parse_where_x_quantity_with_owner(
         return Some(QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::RingBearer,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         });
     }
@@ -14025,6 +14075,7 @@ fn parse_where_x_printed_name_possessive_stat(expression_lower: &str) -> Option<
             ),
             |(_, _)| QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         ),
         map(
@@ -14820,10 +14871,11 @@ fn rebind_dynamic_keyword_value_to_recipient(
     };
     match value {
         QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope },
+            qty: QuantityRef::Power { scope, .. },
         } => QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: rebound(scope),
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         },
         QuantityExpr::Ref {
@@ -15014,7 +15066,13 @@ pub(super) fn parse_demonstrative_object_stat(
             value(DemonstrativeNoun::Permanent, tag("that permanent's ")),
         )),
         alt((
-            value(QuantityRef::Power { scope }, tag("power")),
+            value(
+                QuantityRef::Power {
+                    scope,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
+                },
+                tag("power"),
+            ),
             value(QuantityRef::Toughness { scope }, tag("toughness")),
             value(
                 QuantityRef::ObjectManaValue { scope },
@@ -15114,7 +15172,7 @@ fn rebind_target_anaphor_continuous_modification(
 pub(super) fn rebind_pt_scope_to_target(expr: &mut QuantityExpr, from: ObjectScope) {
     match expr {
         QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope } | QuantityRef::Toughness { scope },
+            qty: QuantityRef::Power { scope, .. } | QuantityRef::Toughness { scope },
         } if *scope == from => {
             *scope = ObjectScope::Target;
         }
@@ -15649,6 +15707,36 @@ pub(super) fn apply_where_x_ability_expression(
         apply_where_x_to_target_constraint(constraint, where_x, &mut unbound_where_x);
     }
     apply_where_x_effect_expression(def.effect.as_mut(), where_x);
+    // CR 115.1c + CR 608.2c: a direct single-player mill can count its own
+    // target's unfiltered zone through the established target-zone quantity.
+    // A count inherited from a different declaration still needs its group.
+    if let (
+        Some(group),
+        None,
+        Effect::Mill {
+            count:
+                QuantityExpr::Ref {
+                    qty: qty @ QuantityRef::ObjectCount { .. },
+                },
+            target: TargetFilter::Player,
+            ..
+        },
+    ) = (
+        def.declares_chosen_group,
+        &def.multi_target,
+        def.effect.as_mut(),
+    ) {
+        let same_player = where_x.antecedents.is_some_and(|antecedents| {
+            antecedents.declared_that_player == Some(ControllerRef::DeclaredPlayer { group })
+        });
+        if let Some(legacy) = where_x
+            .expression
+            .filter(|_| same_player)
+            .and_then(nom_quantity::legacy_anaphoric_target_zone_count)
+        {
+            *qty = legacy;
+        }
+    }
     // CR 107.3c: the clause defines X, but we cannot represent that definition.
     // Report the gap instead of keeping a raw-text placeholder that resolves to
     // 0 while still reading as a supported dynamic quantity.
@@ -16293,6 +16381,7 @@ mod tests {
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::EventSource,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             ),
@@ -16318,6 +16407,7 @@ mod tests {
                     inner: Box::new(QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::EventSource,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     }),
                     offset: 2,
@@ -16329,6 +16419,7 @@ mod tests {
                     inner: Box::new(QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::EventSource,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     }),
                     divisor: 2,
@@ -16342,6 +16433,7 @@ mod tests {
                     inner: Box::new(QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::EventSource,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     }),
                 },
@@ -16362,6 +16454,7 @@ mod tests {
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             }),
         );
@@ -16375,6 +16468,7 @@ mod tests {
                 inner: Box::new(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 }),
                 offset: 2,
@@ -18890,6 +18984,7 @@ mod where_x_tests {
         use Carrier::*;
         let power = QuantityRef::Power {
             scope: ObjectScope::EventSource,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         };
         let toughness = QuantityRef::Toughness {
             scope: ObjectScope::EventSource,
@@ -18965,7 +19060,8 @@ mod where_x_tests {
                 Effect::PutCounter {
                     count: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: ObjectScope::Target
+                            scope: ObjectScope::Target,
+                            ..
                         }
                     },
                     ..
@@ -18984,7 +19080,7 @@ mod where_x_tests {
             (
                 "Whenever another creature you control enters, put X +1/+1 counters on target creature, where X is that creature's power.",
                 true,
-                QuantityRef::Power { scope: ObjectScope::Target },
+                QuantityRef::Power { scope: ObjectScope::Target, target_slot: crate::types::ability::PowerTargetSlot::Derived, },
             ),
             (
                 "Whenever another creature you control enters, put X +1/+1 counters on target creature, where X is that creature's mana value.",
@@ -19336,6 +19432,7 @@ mod where_x_tests {
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             })
         );
@@ -20046,7 +20143,10 @@ mod where_x_tests {
         }
         fn power(scope: ObjectScope) -> QuantityExpr {
             QuantityExpr::Ref {
-                qty: QuantityRef::Power { scope },
+                qty: QuantityRef::Power {
+                    scope,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
+                },
             }
         }
 
@@ -20111,6 +20211,7 @@ mod where_x_tests {
             inner: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             }),
             minimum: 0,
@@ -20157,6 +20258,7 @@ mod where_x_tests {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
             "a participle cost referent must keep the CR 608.2k scope"
@@ -20453,7 +20555,10 @@ mod where_x_tests {
 
     fn power(scope: ObjectScope) -> QuantityExpr {
         QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope },
+            qty: QuantityRef::Power {
+                scope,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
         }
     }
 
@@ -21542,5 +21647,32 @@ mod earthbend_after_token_tests {
         assert_eq!(*target, TargetFilter::TriggeringSource);
         assert_eq!(*origin, None);
         assert_eq!(*destination, Zone::Battlefield);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn where_x_entries_reject_unbound_player_populations() {
+    for expression in [
+        "the greatest power among creatures they control",
+        "the number of creatures they control of the chosen type",
+        "the number of instant and sorcery cards in that player's graveyard",
+    ] {
+        assert!(
+            parse_where_x_quantity_expression(expression).is_none(),
+            "{expression}"
+        );
+        assert!(
+            parse_where_x_quantity_core(expression).is_none(),
+            "{expression}"
+        );
+        assert!(
+            parse_where_x_quantity_expression_with_antecedents(
+                expression,
+                &PlayerAntecedents::default(),
+            )
+            .is_none(),
+            "{expression}"
+        );
     }
 }

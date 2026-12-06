@@ -6410,14 +6410,17 @@ fn shared_where_x_binds_draws_and_loses_life_siblings() {
         Effect::Draw { count, .. } => count.clone(),
         other => panic!("expected Effect::Draw as first sibling, got {other:?}"),
     };
+    let group = chain
+        .declares_chosen_group
+        .expect("Draw declares the player");
     assert!(
-        !matches!(
+        matches!(
             &draw_count,
-            QuantityExpr::Ref {
-                qty: QuantityRef::Variable { name },
-            } if name == "X"
+            QuantityExpr::Ref { qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(filter) } }
+                if filter.controller == Some(ControllerRef::DeclaredPlayer { group })
+                    && filter.properties.contains(&FilterProp::IsChosenCreatureType)
         ),
-        "draw count must be rewritten from bare X to the where-X binding, got {draw_count:?}"
+        "{draw_count:?}"
     );
     // Second sibling: LoseLife with the SAME QuantityExpr.
     let sub = chain
@@ -6432,6 +6435,96 @@ fn shared_where_x_binds_draws_and_loses_life_siblings() {
         lose_amount, draw_count,
         "draw count and lose-life amount must share the same where-X binding"
     );
+}
+
+#[test]
+fn where_x_player_aggregate_reads_its_subject_declaration() {
+    let clause = parse_effect_chain(
+        "Target player gains X life, where X is the greatest power among creatures they control.",
+        AbilityKind::Spell,
+    );
+    let group = clause
+        .declares_chosen_group
+        .expect("life gain declares the player");
+    let Effect::GainLife {
+        amount:
+            QuantityExpr::Ref {
+                qty: QuantityRef::PropertyAggregate(aggregate),
+            },
+        ..
+    } = &*clause.effect
+    else {
+        panic!("expected a property aggregate, got {:?}", clause.effect);
+    };
+    assert_eq!(aggregate.function(), AggregateFunction::Max);
+    assert_eq!(aggregate.property(), ObjectProperty::Power);
+    let CardTypeSetSource::Objects {
+        filter: TargetFilter::Typed(filter),
+    } = aggregate.source()
+    else {
+        panic!("expected a typed object population, got {aggregate:?}");
+    };
+    assert_eq!(
+        filter.controller,
+        Some(ControllerRef::DeclaredPlayer { group })
+    );
+}
+
+#[test]
+fn where_x_filtered_zone_reads_the_prior_players_owned_cards() {
+    let clause = parse_effect_chain(
+        "Target player mills three cards. Then amass Orcs X, where X is the number of instant and sorcery cards in that player's graveyard.",
+        AbilityKind::Database,
+    );
+    let group = clause
+        .declares_chosen_group
+        .expect("Mill declares the player");
+    let amass = clause.sub_ability.expect("amass follows mill");
+    let Effect::Amass {
+        count:
+            QuantityExpr::Ref {
+                qty:
+                    QuantityRef::ObjectCount {
+                        filter: TargetFilter::Or { filters },
+                    },
+            },
+        player: TargetFilter::Controller,
+        ..
+    } = &*amass.effect
+    else {
+        panic!(
+            "expected Amass with a disjunction for its count, got {:?}",
+            amass.effect
+        );
+    };
+    assert_eq!(filters.len(), 2);
+    for (filter, card_type) in filters
+        .iter()
+        .zip([TypeFilter::Instant, TypeFilter::Sorcery])
+    {
+        let TargetFilter::Typed(filter) = filter else {
+            panic!("expected typed population, got {filter:?}");
+        };
+        assert_eq!(filter.type_filters, [card_type]);
+        assert!(filter.properties.contains(&FilterProp::Owned {
+            controller: ControllerRef::DeclaredPlayer { group },
+        }));
+        assert!(filter.properties.contains(&FilterProp::InZone {
+            zone: Zone::Graveyard
+        }));
+    }
+}
+
+#[test]
+fn where_x_player_population_without_antecedent_fails_closed() {
+    for text in [
+        "Gain X life, where X is the greatest power among creatures they control.",
+        "Draw X cards, where X is the number of creatures they control of the chosen type.",
+        "Amass Orcs X, where X is the number of instant and sorcery cards in that player's graveyard.",
+    ] {
+        let clause = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(matches!(*clause.effect, Effect::Unimplemented { .. }), "{text}: {:?}", clause.effect);
+    }
 }
 
 /// CR 121.1 + CR 119.3 + CR 608.2c: Rankle class — the elided second
@@ -7227,7 +7320,8 @@ fn damage_to_itself_equal_to_power_low_level() {
             Effect::DealDamage {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: crate::types::ability::ObjectScope::Target
+                        scope: crate::types::ability::ObjectScope::Target,
+                        ..
                     },
                 },
                 target: TargetFilter::ParentTarget,
@@ -7340,7 +7434,8 @@ fn damage_to_itself_equal_to_power_full_pipeline() {
             Effect::DealDamage {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: crate::types::ability::ObjectScope::Target
+                        scope: crate::types::ability::ObjectScope::Target,
+                        ..
                     },
                 },
                 target: TargetFilter::ParentTarget,
@@ -7406,7 +7501,8 @@ fn self_subject_damage_equal_to_its_power_uses_source_power() {
             Effect::DealDamage {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Source
+                        scope: ObjectScope::Source,
+                        ..
                     },
                 },
                 target: TargetFilter::Typed(_),
@@ -7474,7 +7570,8 @@ fn target_subject_damage_equal_to_its_power_uses_target_source_power() {
             Effect::DealDamage {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Target
+                        scope: ObjectScope::Target,
+                        ..
                     },
                 },
                 target: TargetFilter::Or { .. },
@@ -7494,6 +7591,7 @@ fn source_power_toughness_rebind_preserves_other_source_refs() {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
             QuantityExpr::Ref {
@@ -7524,7 +7622,7 @@ fn source_power_toughness_rebind_preserves_other_source_refs() {
                 [
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: ObjectScope::Target,
+                            scope: ObjectScope::Target, ..
                         },
                     },
                     QuantityExpr::Ref {
@@ -7567,7 +7665,7 @@ fn target_subject_damage_inherited_self_leg_binds_root_slot() {
             Effect::DealDamage {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Target,
+                        scope: ObjectScope::Target, ..
                     },
                 },
                 target: TargetFilter::Typed(TypedFilter { properties, .. }),
@@ -7587,6 +7685,7 @@ fn target_subject_damage_inherited_self_leg_binds_root_slot() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    ..
                 },
             },
             target: TargetFilter::ParentTargetSlot { index: 0 },
@@ -7916,7 +8015,7 @@ fn target_subject_damage_twice_its_power_uses_target_source_power() {
                 if matches!(
                     inner.as_ref(),
                     QuantityExpr::Ref {
-                        qty: QuantityRef::Power { scope: ObjectScope::Target }
+                        qty: QuantityRef::Power { scope: ObjectScope::Target, .. }
                     }
                 )
         ),
@@ -7987,6 +8086,7 @@ fn target_subject_damage_compound_each_creature_and_each_opponent() {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    ..
                 },
             }
         ),
@@ -8144,7 +8244,8 @@ fn rite_of_consumption_possessive_power_stays_cost_paid_object() {
             Effect::DealDamage {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::CostPaidObject
+                        scope: ObjectScope::CostPaidObject,
+                        ..
                     },
                 },
                 ..
@@ -11287,6 +11388,7 @@ fn effect_counter_unless_pays_x_where_x_is_source_stat() {
             "Counter target spell unless its controller pays {X}, where X is its power",
             QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         ),
         (
@@ -18198,7 +18300,8 @@ fn effect_its_controller_gains_life_equal_to_power() {
             Effect::GainLife {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: crate::types::ability::ObjectScope::Target
+                        scope: crate::types::ability::ObjectScope::Target,
+                        ..
                     }
                 },
                 player: TargetFilter::ParentTargetController
@@ -23252,6 +23355,7 @@ fn effect_have_base_power_become_equal_to_that_creatures_power() {
         &QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         },
         "base power set value must read the triggering creature's power"
@@ -23288,6 +23392,7 @@ fn effect_have_base_power_and_toughness_become_equal_parses_both() {
     let expected = QuantityExpr::Ref {
         qty: QuantityRef::Power {
             scope: ObjectScope::CostPaidObject,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
     };
     assert_eq!(power, &expected);
@@ -23402,6 +23507,7 @@ fn effect_inverted_genitive_base_pt_of_group_equal_to_source_power() {
     let expected = QuantityExpr::Ref {
         qty: QuantityRef::Power {
             scope: ObjectScope::Source,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
     };
     assert!(
@@ -25461,7 +25567,7 @@ fn thorin_attachment_operand_is_unlimited_and_the_rider_recovers_up_to_one() {
     assert!(matches!(
         riders[0].effect.as_ref(),
         Effect::DealDamage {
-            amount: QuantityExpr::Ref { qty: QuantityRef::Power { scope: ObjectScope::Demonstrative } },
+            amount: QuantityExpr::Ref { qty: QuantityRef::Power { scope: ObjectScope::Demonstrative, .. } },
             target: TargetFilter::Typed(filter),
             damage_source: Some(DamageSource::Referent { object: None }),
             ..
@@ -27061,6 +27167,7 @@ fn effect_pay_life_equal_to_its_power() {
                     amount: crate::types::ability::QuantityExpr::Ref {
                         qty: crate::types::ability::QuantityRef::Power {
                             scope: crate::types::ability::ObjectScope::Anaphoric,
+                            ..
                         },
                     },
                 },
@@ -51884,6 +51991,7 @@ fn venom_blast_put_counters_then_optional_other_target_damage_shape() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Anaphoric,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         }
     );
@@ -51952,7 +52060,8 @@ fn one_sided_fight_dealdamage_keeps_fresh_opponent_recipient() {
                 amount,
                 &QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Anaphoric
+                        scope: ObjectScope::Anaphoric,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     }
                 },
                 "expected Power{{Anaphoric}} (preserved, not rebound to Target)"
@@ -52004,7 +52113,8 @@ fn one_sided_fight_power_source_variant() {
                 amount,
                 &QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Anaphoric
+                        scope: ObjectScope::Anaphoric,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     }
                 },
                 "Power amount must be Anaphoric (boosted creature, targets[0]), not Source (spell)"
@@ -55532,7 +55642,8 @@ fn perpetual_dynamic_that_subject_validates_and_rejects_compounds() {
                 modification: PerpetualModification::ModifyPowerToughness {
                     power: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: crate::types::ability::ObjectScope::EventSource
+                            scope: crate::types::ability::ObjectScope::EventSource,
+                            ..
                         }
                     },
                     toughness: QuantityExpr::Fixed { value: 0 },
@@ -57946,6 +58057,7 @@ fn wretched_banquet_least_power_condition() {
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     }
                 }
             );
@@ -69590,6 +69702,7 @@ fn cast_target_instant_or_sorcery_from_your_graveyard_keeps_target_filter() {
                     value: crate::types::ability::QuantityExpr::Ref {
                         qty: crate::types::ability::QuantityRef::Power {
                             scope: crate::types::ability::ObjectScope::Source,
+                            ..
                         },
                     },
                 }
@@ -69707,6 +69820,7 @@ fn reflexive_damage_any_target_keeps_explicit_target() {
                 qty:
                     QuantityRef::Power {
                         scope: ObjectScope::CostPaidObject,
+                        ..
                     },
             },
         target: TargetFilter::Any,
@@ -69728,7 +69842,8 @@ fn reflexive_damage_any_target_keeps_explicit_target() {
         Effect::Draw {
             count: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::CostPaidObject
+                    scope: ObjectScope::CostPaidObject,
+                    ..
                 }
             },
             ..
@@ -74022,6 +74137,7 @@ fn amalia_lifegain_destroy_all_is_source_power_eq_20() {
                     qty:
                         QuantityRef::Power {
                             scope: ObjectScope::Source,
+                            ..
                         },
                 },
             comparator: Comparator::EQ,
@@ -84395,6 +84511,7 @@ fn shared_leading_count_counter_disjunction_measured_baseline() {
     // (2) Positive control — the instrument fires: a disjunct that carries its
     // OWN count parses, leaving the counter noun as the remainder.
     let (count, rest) = parse_count_expr("two charge counters")
+        .unwrap()
         .expect("control: a self-counted disjunct must parse its own count");
     assert_eq!(count, QuantityExpr::Fixed { value: 2 });
     assert_eq!(rest.trim_start(), "charge counters");
@@ -84406,7 +84523,7 @@ fn shared_leading_count_counter_disjunction_measured_baseline() {
     // This is exactly why Dismantle's clause was dropped before the shared
     // leading count was recognized.
     assert_eq!(
-        parse_count_expr("+1/+1 counters"),
+        parse_count_expr("+1/+1 counters").unwrap(),
         None,
         "a counter noun with no leading count must not partially consume '+1'"
     );
@@ -88044,6 +88161,7 @@ fn anaphoric_power() -> QuantityExpr {
     QuantityExpr::Ref {
         qty: QuantityRef::Power {
             scope: ObjectScope::Anaphoric,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
     }
 }
@@ -88213,7 +88331,7 @@ fn electropotence_gated_clause_keeps_the_triggering_source() {
             TargetFilter::Any,
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::EventSource,
+                    scope: ObjectScope::EventSource, target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
             optional_effect_performed()
@@ -88288,7 +88406,10 @@ fn amount_reads_the_antecedent_accepts_only_anaphoric_subject_scopes() {
         }};
     }
     let power = |scope| QuantityExpr::Ref {
-        qty: QuantityRef::Power { scope },
+        qty: QuantityRef::Power {
+            scope,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
+        },
     };
     let mana_value = |scope| QuantityExpr::Ref {
         qty: QuantityRef::ObjectManaValue { scope },
@@ -96611,6 +96732,7 @@ fn anaphoric_power_qty() -> QuantityExpr {
     QuantityExpr::Ref {
         qty: QuantityRef::Power {
             scope: ObjectScope::Anaphoric,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
     }
 }
@@ -97862,6 +97984,7 @@ fn grenzo_dungeon_warden_bottom_card_and_power_gate() {
             value: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: crate::types::ability::ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         })
@@ -103372,7 +103495,8 @@ fn boon_dragonborn_immolator() {
                     lhs,
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: crate::types::ability::ObjectScope::Source
+                            scope: crate::types::ability::ObjectScope::Source,
+                            ..
                         }
                     }
                 ),
@@ -103397,7 +103521,8 @@ fn boon_dragonborn_immolator() {
                 value,
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: crate::types::ability::ObjectScope::Anaphoric
+                        scope: crate::types::ability::ObjectScope::Anaphoric,
+                        ..
                     }
                 }
             ),
@@ -103481,7 +103606,7 @@ fn note_fractional_possessive_in_non_self_trigger_binds_event_subject() {
                     inner.as_ref(),
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: crate::types::ability::ObjectScope::Anaphoric,
+                            scope: crate::types::ability::ObjectScope::Anaphoric, ..
                         },
                     },
                 )
@@ -103519,7 +103644,7 @@ fn note_fractional_self_possessive_in_trigger_keeps_source() {
                     inner.as_ref(),
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: crate::types::ability::ObjectScope::Source,
+                            scope: crate::types::ability::ObjectScope::Source, ..
                         },
                     },
                 )
@@ -103547,7 +103672,7 @@ fn note_fractional_possessive_in_spell_keeps_source() {
                     inner.as_ref(),
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: crate::types::ability::ObjectScope::Source,
+                            scope: crate::types::ability::ObjectScope::Source, ..
                         },
                     },
                 )
@@ -103596,7 +103721,7 @@ fn each_quantity_expr_mut_rebinds_scopes_inside_note_and_perpetual() {
     let rebind = |effect: &mut Effect| {
         super::each_quantity_expr_mut(effect, &mut |expr| {
             super::each_quantity_ref_mut(expr, &mut |qty| {
-                if let QuantityRef::Power { scope } = qty {
+                if let QuantityRef::Power { scope, .. } = qty {
                     *scope = ObjectScope::EventSource;
                 }
             });
@@ -103605,6 +103730,7 @@ fn each_quantity_expr_mut_rebinds_scopes_inside_note_and_perpetual() {
     let anaphoric_power = || QuantityExpr::Ref {
         qty: QuantityRef::Power {
             scope: ObjectScope::Anaphoric,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
     };
 
@@ -103618,7 +103744,8 @@ fn each_quantity_expr_mut_rebinds_scopes_inside_note_and_perpetual() {
             Effect::NoteNumber {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::EventSource
+                        scope: ObjectScope::EventSource,
+                        ..
                     }
                 }
             }
@@ -103642,7 +103769,8 @@ fn each_quantity_expr_mut_rebinds_scopes_inside_note_and_perpetual() {
                 modification: PerpetualModification::ModifyPowerToughness {
                     power: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: ObjectScope::EventSource
+                            scope: ObjectScope::EventSource,
+                            ..
                         }
                     },
                     ..
@@ -103927,7 +104055,7 @@ fn boon_rothga_bonded_engulfer() {
     for axis in [power, toughness] {
         match axis {
             QuantityExpr::Ref {
-                qty: QuantityRef::Power { scope },
+                qty: QuantityRef::Power { scope, .. },
             } => assert_eq!(
                 scope,
                 &crate::types::ability::ObjectScope::EventSource,
@@ -105068,6 +105196,21 @@ fn count_slot_effects(text: &str) -> Vec<Effect> {
         .collect()
 }
 
+#[test]
+fn monstrosity_rejects_an_unbound_where_x_population() {
+    // Maester Seymour is the closest printed analogue. Its Monstrosity count
+    // reads counters among creatures you control, which supplies the controller.
+    let effects =
+        count_slot_effects("Monstrosity X, where X is the number of creatures they control.");
+    assert!(effects.iter().any(is_gap), "{effects:?}");
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Monstrosity { .. })),
+        "{effects:?}"
+    );
+}
+
 fn is_gap(effect: &Effect) -> bool {
     matches!(effect, Effect::Unimplemented { .. })
 }
@@ -105147,7 +105290,8 @@ fn discard_equal_to_unparsed_quantity_fails_closed() {
             Effect::Discard {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::CostPaidObject
+                        scope: ObjectScope::CostPaidObject,
+                        ..
                     }
                 },
                 ..
@@ -105347,7 +105491,10 @@ fn trigger_token_count(face: &crate::parser::oracle::ParsedAbilities) -> Quantit
 #[test]
 fn token_count_its_reads_the_self_trigger_subject_as_source() {
     let power = |scope| QuantityExpr::Ref {
-        qty: QuantityRef::Power { scope },
+        qty: QuantityRef::Power {
+            scope,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
+        },
     };
     for (name, text) in [
         (
@@ -105603,6 +105750,7 @@ fn life_count_slot_cells() {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Anaphoric,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         ),
@@ -105726,6 +105874,7 @@ fn equal_to_counts_share_one_chain() {
     let its_power = QuantityExpr::Ref {
         qty: QuantityRef::Power {
             scope: ObjectScope::Anaphoric,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
     };
     assert!(
@@ -105777,7 +105926,8 @@ fn subject_gain_life_count_slot_cells() {
         (
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Target
+                    scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             },
             TargetFilter::ParentTargetController
@@ -105896,6 +106046,7 @@ fn ring_saga_mill_reads_the_controller_bearer() {
             &QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::RingBearer,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         ),
@@ -105977,6 +106128,7 @@ fn where_x_core_declines_the_printed_name_possessive() {
     let source_power = QuantityExpr::Ref {
         qty: QuantityRef::Power {
             scope: ObjectScope::Source,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
     };
     assert_eq!(
@@ -116474,6 +116626,7 @@ III — Target creature you control deals damage equal to its power to each oppo
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        ..
                     },
                 },
                 player_filter: PlayerFilter::Opponent,
@@ -118425,6 +118578,112 @@ fn unrepresentable_enchanted_this_way_riders_stay_unimplemented() {
         crate::parser::oracle::has_unimplemented(root),
         "the rider after a non-battlefield move stays unimplemented: {root:?}"
     );
+}
+
+#[test]
+fn named_power_quantity_declares_its_object_target() {
+    use crate::types::ability::{effect_target_slot_filter, CountBinding};
+
+    for (text, phrase) in [
+        (
+            "Draw cards equal to the power of target creature you control.",
+            "target creature you control",
+        ),
+        // Soul's Majesty is the nearest printed analogue. This synthetic row
+        // exercises the opponent-controller restriction in a draw quantity.
+        (
+            "Draw cards equal to the power of target creature an opponent controls.",
+            "target creature an opponent controls",
+        ),
+        (
+            "You gain life equal to target creature's power.",
+            "target creature",
+        ),
+    ] {
+        let ability = super::parse_effect_chain(text, AbilityKind::Spell);
+        let (expected, remainder) = crate::parser::oracle_target::parse_target(phrase);
+        assert!(remainder.is_empty());
+        let slot = effect_target_slot_filter(&ability.effect).expect("declared quantity slot");
+        assert_eq!(slot.filter, expected, "{text}");
+        assert_eq!(slot.binding, Some(CountBinding::Explicit), "{text}");
+        assert!(ability.sub_ability.is_none(), "{text}");
+    }
+    let plain = super::parse_effect_chain("Draw two cards.", AbilityKind::Spell);
+    assert_eq!(
+        *plain.effect,
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value: 2 },
+            target: TargetFilter::Controller
+        }
+    );
+    assert!(plain.sub_ability.is_none());
+    // Soul's Majesty with a synthetic trailing fragment. The declaration
+    // grammar must reject input after the complete printed target phrase.
+    assert!(super::parse_target_declaring_verb_count_slot(
+        "cards equal to the power of target creature you control unparsed suffix",
+        &mut ParseContext::default(),
+    )
+    .is_none());
+}
+
+#[test]
+fn sentinel_retains_the_base_unparsed_quantity() {
+    let parsed = parse_oracle_text(
+        "{0}: This creature's base toughness becomes equal to 1 plus the power of target creature blocking or blocked by this creature. (This effect lasts indefinitely.)",
+        "Sentinel",
+        &[],
+        &["Artifact".to_owned(), "Creature".to_owned()],
+        &["Shapeshifter".to_owned()],
+    );
+    let [ability] = parsed.abilities.as_slice() else {
+        panic!("expected one activated ability: {:?}", parsed.abilities);
+    };
+    assert_eq!(ability.kind, AbilityKind::Activated);
+    assert_eq!(
+        *ability.effect,
+        Effect::unimplemented(
+            "unparsed_quantity",
+            "~'s base toughness becomes equal to 1 plus the power of target creature blocking or blocked by ~",
+        )
+    );
+    assert!(ability.sub_ability.is_none());
+}
+
+#[test]
+fn quantity_target_and_prevention_share_only_an_anaphoric_subject() {
+    use crate::types::ability::{effect_target_slot_filter, CountBinding};
+
+    for (text, shared) in [
+        (
+            "You gain life equal to target creature's power. The next time that creature would deal damage this turn, prevent that damage.",
+            true,
+        ),
+        // Dazzling Reflection is the nearest printed analogue. Repeating
+        // "target" exercises two independent declarations instead of a read.
+        (
+            "You gain life equal to target creature's power. The next time target creature would deal damage this turn, prevent that damage.",
+            false,
+        ),
+    ] {
+        let gain = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(matches!(*gain.effect, Effect::GainLife { .. }));
+        let slot = effect_target_slot_filter(&gain.effect).expect("life gain declares a slot");
+        assert_eq!(slot.filter, TargetFilter::Typed(TypedFilter::creature()));
+        assert_eq!(slot.binding, Some(CountBinding::Explicit));
+        assert!(gain.reads_chosen_group.is_none());
+
+        let prevention = gain.sub_ability.as_deref().expect("the prevention must parse");
+        assert!(matches!(*prevention.effect, Effect::PreventDamage { .. }));
+        assert!(prevention.sub_ability.is_none());
+        if shared {
+            let group = gain.declares_chosen_group.expect("quantity owns the slot");
+            assert_eq!(prevention.reads_chosen_group, Some(group));
+        } else {
+            assert!(gain.declares_chosen_group.is_none());
+            assert!(prevention.reads_chosen_group.is_none());
+            assert!(crate::types::ability::damage_replacement_source_slot_filter(&prevention.effect).is_some());
+        }
+    }
 }
 
 /// How one damage-dealing effect names its recipient.

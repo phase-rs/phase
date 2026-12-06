@@ -124,7 +124,8 @@ fn dominion_bracelet_grant_parses_dynamic_power_reduction() {
             reduction.count,
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Source
+                    scope: ObjectScope::Source,
+                    ..
                 }
             }
         ),

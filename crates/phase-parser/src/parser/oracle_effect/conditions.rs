@@ -3901,7 +3901,10 @@ fn lower_referent_stat(
         }
     };
     let qty = match stat {
-        PtStat::Power => QuantityRef::Power { scope },
+        PtStat::Power => QuantityRef::Power {
+            scope,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
+        },
         PtStat::Toughness => QuantityRef::Toughness { scope },
         PtStat::TotalPowerToughness => return None,
     };
@@ -12886,6 +12889,7 @@ mod tests {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 comparator: Comparator::EQ,
@@ -16151,6 +16155,7 @@ mod tests {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             }
         );
@@ -16200,6 +16205,7 @@ mod tests {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             }
         );
@@ -19054,6 +19060,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             })
@@ -20937,7 +20944,8 @@ mod referent_owner_tests {
             condition,
             Some(quantity(
                 QuantityRef::Power {
-                    scope: ObjectScope::Source
+                    scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
                 Comparator::LE,
                 QuantityExpr::Fixed { value: 16 }

@@ -2700,6 +2700,25 @@ fn declared_player(
     crate::game::targeting::resolve_live_declared_player(state, ability?, group)
 }
 
+/// CR 608.2b + CR 608.2c: a population's direct controller reference names
+/// the same declared group when its quantity resumes from parked targets.
+fn declared_member_player(
+    state: &GameState,
+    ability: Option<&ResolvedAbility>,
+    parked: Option<ParkedTargets<'_>>,
+    group: crate::types::ability::ChosenGroupId,
+) -> Option<PlayerId> {
+    if ability.is_some() {
+        return declared_player(state, ability, group);
+    }
+    parked?
+        .declared_capture?
+        .declared_players
+        .iter()
+        .find_map(|&(declared, player)| (declared == group).then_some(player))
+        .filter(|&player| super::players::is_alive(state, player))
+}
+
 /// CR 115.1 + CR 608.2b: what an ability's first declared player target names
 /// as the ability resolves.
 ///
@@ -3572,7 +3591,11 @@ fn quantity_ref_contains_input(
                     slot_context,
                 )
         }
-        QuantityRef::TargetObjectManaValue { filter }
+        QuantityRef::Power {
+            target_slot: crate::types::ability::PowerTargetSlot::Announces(filter),
+            ..
+        }
+        | QuantityRef::TargetObjectManaValue { filter }
         | QuantityRef::FilteredTrackedSetSize { filter, .. } => {
             scalar_filter(filter, object_information_available, slot_context)
                 || filter_contains_input(
@@ -6834,6 +6857,7 @@ fn apply_entrant_own_statics(
             }
         }
         if !color_layer {
+            super::layers::finish_creature_subtype_cda(entrant, &state.all_creature_types);
             crate::game::layers::derive_intrinsic_basic_land_mana_abilities(entrant);
         }
     }
@@ -8358,7 +8382,7 @@ fn filter_inner_for_object(
                     // CR 608.2c + CR 608.2b: "that player controls" after a declared
                     // player; no one when that target is illegal.
                     ControllerRef::DeclaredPlayer { group } => {
-                        match declared_player(state, ability, *group) {
+                        match declared_member_player(state, ability, ability_targets, *group) {
                             Some(pid) if pid == obj_ctrl => {}
                             _ => return false,
                         }
@@ -9337,7 +9361,7 @@ fn zone_change_filter_inner(
                     }
                     // CR 608.2c + CR 608.2b: the announced player, or no one once gone.
                     ControllerRef::DeclaredPlayer { group } => {
-                        match declared_player(state, ability, *group) {
+                        match declared_member_player(state, ability, ctx.ability_targets, *group) {
                             Some(pid) if pid == obj_ctrl => {}
                             _ => return false,
                         }
@@ -9545,8 +9569,8 @@ fn zone_change_filter_inner(
     }
 }
 
-/// CR 702.73a: Changeling subtype expansion — single authority for subtype
-/// matching across all zones.
+/// CR 702.73a: Changeling subtype matching for snapshots that may read
+/// unlayered characteristics.
 ///
 /// Returns `true` if either:
 /// - the requested `subtype` appears literally in `subtypes` (printed or
@@ -9558,11 +9582,8 @@ fn zone_change_filter_inner(
 ///   non-creature subtypes (artifact types like Equipment, land types like
 ///   Plains, enchantment types like Aura, etc.).
 ///
-/// On-battlefield objects also benefit from layer-system post-fixup
-/// (`game::layers`), which physically expands subtypes for permanents with
-/// Changeling. This helper is the canonical fallback for non-battlefield
-/// zones — library, hand, graveyard, exile, stack, plus zone-change snapshots
-/// and spell-cast records — where the layer system does not run.
+/// Used by zone-change snapshots, spell-cast records and other readers
+/// that have only the recorded subtypes and keywords.
 pub(crate) fn subtype_matches_with_changeling(
     subtype: &str,
     subtypes: &[String],
@@ -9582,6 +9603,52 @@ pub(crate) fn subtype_matches_with_changeling(
         return true;
     }
     false
+}
+
+/// CR 702.73a + CR 613.3: The battlefield CDA has its own layer-4 result.
+/// Keep keyword-only grants and unlayered live cards compatible.
+fn uses_changeling_subtype_fallback(obj: &GameObject) -> bool {
+    obj.has_keyword(&Keyword::Changeling)
+        && (obj.zone != Zone::Battlefield || !super::layers::has_creature_subtype_cda(obj))
+}
+
+/// CR 205.3d: A layer-4 reader can see the CDA's subtype values before the
+/// recipient gains a card type that owns them. Check the current card types.
+fn object_matches_subtype(obj: &GameObject, subtype: &str, all_creature_types: &[String]) -> bool {
+    let literal_match = obj
+        .card_types
+        .subtypes
+        .iter()
+        .any(|current| current.eq_ignore_ascii_case(subtype));
+    if super::layers::can_have_creature_subtypes(&obj.card_types) {
+        return literal_match
+            || (uses_changeling_subtype_fallback(obj)
+                && all_creature_types
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(subtype)));
+    }
+    literal_match
+        && !all_creature_types
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(subtype))
+}
+
+fn object_creature_subtypes<'a>(
+    obj: &'a GameObject,
+    all_creature_types: &'a [String],
+) -> impl Iterator<Item = &'a String> {
+    let (subtypes, all) = if !super::layers::can_have_creature_subtypes(&obj.card_types) {
+        (&[][..], false)
+    } else if uses_changeling_subtype_fallback(obj) {
+        (all_creature_types, true)
+    } else {
+        (obj.card_types.subtypes.as_slice(), false)
+    };
+    subtypes.iter().filter(move |subtype| {
+        all || all_creature_types
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(subtype))
+    })
 }
 
 pub(crate) fn subtype_matches_host_supertype(subtype: &str, supertypes: &[Supertype]) -> bool {
@@ -9614,14 +9681,10 @@ pub(crate) fn feasible_behold_creature_types(
             candidates
                 .iter()
                 .filter(|&&id| {
-                    state.objects.get(&id).is_some_and(|o| {
-                        subtype_matches_with_changeling(
-                            t,
-                            &o.card_types.subtypes,
-                            &o.keywords,
-                            &state.all_creature_types,
-                        )
-                    })
+                    state
+                        .objects
+                        .get(&id)
+                        .is_some_and(|o| object_matches_subtype(o, t, &state.all_creature_types))
                 })
                 .count()
                 >= count as usize
@@ -9697,17 +9760,9 @@ pub fn type_filter_matches(
         }
         TypeFilter::Card | TypeFilter::Any => true,
         TypeFilter::Non(inner) => !type_filter_matches(inner, obj, all_creature_types),
-        // CR 205.3 + CR 702.73a: Subtype matching — battlefield layer system
-        // expands Changeling into `obj.card_types.subtypes`, but for cards in
-        // library/hand/graveyard/exile the helper below handles the expansion
-        // by inspecting `obj.keywords` and the runtime creature-type catalog.
         TypeFilter::Subtype(ref sub) => {
-            subtype_matches_with_changeling(
-                sub,
-                &obj.card_types.subtypes,
-                &obj.keywords,
-                all_creature_types,
-            ) || subtype_matches_host_supertype(sub, &obj.card_types.supertypes)
+            object_matches_subtype(obj, sub, all_creature_types)
+                || subtype_matches_host_supertype(sub, &obj.card_types.supertypes)
         }
         // CR 608.2b: Disjunction — matches if any inner filter matches.
         TypeFilter::AnyOf(ref filters) => filters
@@ -12924,17 +12979,11 @@ fn matches_filter_prop(
         FilterProp::NotColor { color } => !obj.effective_colors().contains(color),
         // CR 205.4a: Object does NOT have this supertype.
         FilterProp::NotSupertype { value } => !obj.card_types.supertypes.contains(value),
-        // CR 205.3e + CR 205.3m + CR 702.73a: A chosen creature type matches
-        // any listed subtype, and changeling objects have every creature type.
-        FilterProp::IsChosenCreatureType => match source.chosen_creature_type.as_ref() {
-            Some(chosen) => subtype_matches_with_changeling(
-                chosen,
-                &obj.card_types.subtypes,
-                &obj.keywords,
-                &state.all_creature_types,
-            ),
-            None => false,
-        },
+        // CR 205.3e + CR 205.3m + CR 702.73a: Match the candidate's live subtype.
+        FilterProp::IsChosenCreatureType => source
+            .chosen_creature_type
+            .as_ref()
+            .is_some_and(|chosen| object_matches_subtype(obj, chosen, &state.all_creature_types)),
         // CR 205.3m: Object's creature type ties for highest count
         // among creature cards in the named player's named zone. Scope picks
         // the player whose zone is inspected; `Opponent` falls back to the
@@ -12945,12 +12994,7 @@ fn matches_filter_prop(
             most_prevalent_creature_types_in_zone(state, owner, *zone)
                 .into_iter()
                 .any(|creature_type| {
-                    subtype_matches_with_changeling(
-                        &creature_type,
-                        &obj.card_types.subtypes,
-                        &obj.keywords,
-                        &state.all_creature_types,
-                    )
+                    object_matches_subtype(obj, &creature_type, &state.all_creature_types)
                 })
         }
         // CR 105.4 + CR 608.2d: Match objects whose colors include the source's
@@ -13298,10 +13342,9 @@ fn matches_filter_prop(
                 return false;
             }
             let commander_types = crate::game::commander::commander_creature_types(state, player);
-            obj.card_types
-                .subtypes
+            commander_types
                 .iter()
-                .any(|s| commander_types.iter().any(|c| c.eq_ignore_ascii_case(s)))
+                .any(|subtype| object_matches_subtype(obj, subtype, &state.all_creature_types))
         }
         FilterProp::Other { .. } => false, // Fail-closed for unrecognized properties
     }
@@ -14430,6 +14473,11 @@ fn object_shared_quality_values(
     quality: &SharedQuality,
     all_creature_types: &[String],
 ) -> HashSet<String> {
+    if matches!(quality, SharedQuality::CreatureType) {
+        return object_creature_subtypes(obj, all_creature_types)
+            .map(|subtype| subtype.to_ascii_lowercase())
+            .collect();
+    }
     // CR 202.3d + CR 709.4b: A split card off the stack shares its combined mana
     // value and combined colors; both no-op for single-face cards. Bound to a
     // local because `SharedQualitySource.colors` borrows a slice.
@@ -14994,22 +15042,8 @@ fn most_prevalent_creature_types_in_zone(
         if !obj.card_types.core_types.contains(&CoreType::Creature) {
             continue;
         }
-        if obj.keywords.contains(&Keyword::Changeling) {
-            for creature_type in &state.all_creature_types {
-                *counts
-                    .entry(creature_type.to_ascii_lowercase())
-                    .or_insert(0) += 1;
-            }
-            continue;
-        }
-        for subtype in &obj.card_types.subtypes {
-            if state
-                .all_creature_types
-                .iter()
-                .any(|creature_type| creature_type.eq_ignore_ascii_case(subtype))
-            {
-                *counts.entry(subtype.to_ascii_lowercase()).or_insert(0) += 1;
-            }
+        for subtype in object_creature_subtypes(obj, &state.all_creature_types) {
+            *counts.entry(subtype.to_ascii_lowercase()).or_insert(0) += 1;
         }
     }
 
@@ -17902,6 +17936,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -18490,6 +18525,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -18599,6 +18635,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -32278,6 +32315,65 @@ mod entry_projection_tests {
             EntryProjection::proposed(&state, mimic, &angel, None, &colorless).is_some(),
             "the allowlisted entrant is projected for every consumer"
         );
+    }
+
+    /// CR 614.12 + CR 205.3d: The entrant's Changeling CDA grants creature
+    /// types in the narrow entry projection when its card type can carry them.
+    #[test]
+    fn entry_projection_respects_changeling_creature_type_eligibility() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new_n_player(2, 9783);
+        let source = scenario.add_real_card(P0, "Realmwalker", Zone::Hand, db);
+        let mut state = scenario.state;
+        state.all_creature_types = ["Shapeshifter", "Bear", "Dragon"]
+            .map(str::to_string)
+            .to_vec();
+        let realmwalker = &state.objects[&source];
+        assert_eq!(realmwalker.card_types.subtypes, vec!["Shapeshifter"]);
+        assert!(super::super::layers::has_creature_subtype_cda(realmwalker));
+        assert!(crate::game::replacement::object_has_pre_entry_choice(
+            realmwalker
+        ));
+
+        let bear = TypeFilter::Subtype("Bear".to_string());
+        let consumer = TargetFilter::Typed(TypedFilter::card().with_type(bear.clone()));
+        let choices = [ChosenAttribute::CreatureType("Bear".to_string())];
+        for (core, expected) in [
+            (CoreType::Creature, state.all_creature_types.as_slice()),
+            (CoreType::Kindred, state.all_creature_types.as_slice()),
+            (CoreType::Enchantment, &[]),
+        ] {
+            let mut staged = realmwalker.clone();
+            assert_eq!(
+                apply_type_or_color_modification(
+                    &mut staged,
+                    &ContinuousModification::SetCardTypes {
+                        core_types: vec![core]
+                    },
+                    None,
+                    None,
+                    &state.all_creature_types,
+                ),
+                TypeColorModification::Applied
+            );
+            let projected = EntryProjection::proposed(&state, staged, &choices, None, &consumer)
+                .expect("the subtype reader reaches the narrow entry projection");
+            assert_eq!(projected.zone, Zone::Battlefield);
+            assert_eq!(projected.card_types.core_types, vec![core]);
+            assert!(projected.has_keyword(&Keyword::Changeling));
+            assert_eq!(
+                projected.card_types.subtypes.as_slice(),
+                expected,
+                "{core:?}"
+            );
+            assert_eq!(
+                type_filter_matches(&bear, &projected, &state.all_creature_types),
+                !expected.is_empty(),
+                "{core:?}"
+            );
+        }
     }
 
     /// CR 613.1d + CR 613.1e: the shared applier performs exactly the type and

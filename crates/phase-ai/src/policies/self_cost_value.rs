@@ -518,6 +518,7 @@ mod tests {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             target: TargetFilter::Player,

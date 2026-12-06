@@ -245,18 +245,19 @@ impl PackGenerator {
 
     /// Largest non-foil, non-empty sheet referenced by `variant` — the sheet to
     /// pull a replacement card from when another slot's sheet came up short.
-    fn backfill_sheet<'a>(
-        &self,
+    /// The last reference wins when eligible sheets have the same row count.
+    pub fn backfill_sheet<'a>(
         pool: &'a LimitedSetPool,
         variant: &PackVariant,
-    ) -> Option<&'a SheetDefinition> {
+    ) -> Option<(&'a str, &'a SheetDefinition)> {
         variant
             .contents
             .iter()
             .flat_map(|slot| slot.choices.iter())
-            .filter_map(|choice| pool.sheets.get(&choice.sheet))
-            .filter(|sheet| !sheet.foil && !sheet.cards.is_empty())
-            .max_by_key(|sheet| sheet.cards.len())
+            .filter_map(|choice| pool.sheets.get_key_value(&choice.sheet))
+            .filter(|(_, sheet)| !sheet.foil && !sheet.cards.is_empty())
+            .max_by_key(|(_, sheet)| sheet.cards.len())
+            .map(|(name, sheet)| (name.as_str(), sheet))
     }
 }
 
@@ -291,7 +292,7 @@ impl PackSource for PackGenerator {
             // (every variant has a `common` slot whose printings live in the
             // set's own file). If it ever happened, the pack would stay short;
             // the `draft-wasm` empty-pack `continue` is the bot-side backstop.
-            if let Some(sheet) = self.backfill_sheet(pool, variant) {
+            if let Some((_, sheet)) = Self::backfill_sheet(pool, variant) {
                 let shortfall = target_size - picks.len();
                 let extra = {
                     let used: HashSet<(&str, &str)> = picks

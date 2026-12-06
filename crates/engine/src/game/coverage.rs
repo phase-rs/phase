@@ -1856,7 +1856,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
         },
         QuantityRef::Variable { name } => name.clone(),
         QuantityRef::Intensity { .. } => "intensity".into(),
-        QuantityRef::Power { scope } => match scope {
+        QuantityRef::Power { scope, .. } => match scope {
             ObjectScope::Source | ObjectScope::Anaphoric | ObjectScope::Demonstrative => {
                 "self power".into()
             }
@@ -5174,11 +5174,8 @@ fn trigger_details(trig: &TriggerDefinition) -> Vec<(String, String)> {
     }
     match trig.damage_received_grouping {
         crate::types::ability::DamageReceivedGrouping::PerEvent => {}
-        crate::types::ability::DamageReceivedGrouping::PerPlayerRecipient => {
-            d.push((
-                "damage received grouping".into(),
-                "per player recipient".into(),
-            ));
+        crate::types::ability::DamageReceivedGrouping::PerRecipient => {
+            d.push(("damage received grouping".into(), "per recipient".into()));
         }
         crate::types::ability::DamageReceivedGrouping::WholeBatch => {
             d.push(("damage received grouping".into(), "whole batch".into()));
@@ -12754,7 +12751,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::Intensity { .. } => ("Intensity", Handled),
         QuantityRef::CountersOnObjects { .. } => ("CountersOnObjects", Handled),
         QuantityRef::Variable { .. } => ("Variable", Handled),
-        QuantityRef::Power { scope } => match scope {
+        QuantityRef::Power { scope, .. } => match scope {
             ObjectScope::Source | ObjectScope::Anaphoric | ObjectScope::Demonstrative => {
                 ("SelfPower", Handled)
             }
@@ -19218,14 +19215,12 @@ mod tests {
 
     #[test]
     fn damage_received_grouping_reaches_parse_details() {
-        use crate::types::ability::DamageReceivedGrouping::{
-            PerEvent, PerPlayerRecipient, WholeBatch,
-        };
+        use crate::types::ability::DamageReceivedGrouping::{PerEvent, PerRecipient, WholeBatch};
 
         let mut trig = TriggerDefinition::new(TriggerMode::DamageReceived);
         for (grouping, expected) in [
             (PerEvent, None),
-            (PerPlayerRecipient, Some("per player recipient")),
+            (PerRecipient, Some("per recipient")),
             (WholeBatch, Some("whole batch")),
         ] {
             trig.damage_received_grouping = grouping;
@@ -28076,6 +28071,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     power: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Source,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     },
                     toughness: QuantityExpr::Ref {

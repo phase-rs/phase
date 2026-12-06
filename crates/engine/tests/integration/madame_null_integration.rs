@@ -61,6 +61,7 @@ fn build_madame_null_pay_chain(source_id: ObjectId, controller: PlayerId) -> Res
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::CostPaidObject,
+                        target_slot: engine::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             },

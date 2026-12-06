@@ -242,7 +242,7 @@ pub(crate) mod zones;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 
-pub use ante::face_uses_ante;
+pub use ante::{ante_policy_admits_face, face_uses_ante};
 #[cfg(any(test, feature = "bracket-corpus"))]
 pub use bracket_corpus::{
     assert_floor_matches_population, assert_ratchet_history, expectation_row_from_reading,

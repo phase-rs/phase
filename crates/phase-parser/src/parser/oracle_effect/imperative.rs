@@ -609,12 +609,8 @@ fn parse_sticker_max_ticket_cost(input: &str) -> OracleResult<'_, QuantityExpr> 
         tag::<_, _, OracleError<'_>>(" or less"),
     )
     .parse(input)?;
-    let Some((expr, trailing)) = parse_count_expr(cost_text.trim()) else {
-        return Err(nom::Err::Error(OracleError::from_error_kind(
-            input,
-            nom::error::ErrorKind::Verify,
-        )));
-    };
+    let (trailing, expr) =
+        crate::parser::oracle_util::parse_count_expr_combinator(cost_text.trim())?;
     if !trailing.trim().is_empty() {
         return Err(nom::Err::Error(OracleError::from_error_kind(
             input,
@@ -1033,7 +1029,8 @@ pub(super) fn is_life_noun(noun: &str) -> bool {
 
 /// The literal life operand shared by ordinary imperatives and clause boundaries.
 pub(super) fn parse_fixed_life_amount(input: &str) -> OracleResult<'_, QuantityExpr> {
-    let (head, remainder) = crate::parser::oracle_util::parse_count_head(input.trim_start());
+    let (head, remainder) = crate::parser::oracle_util::parse_count_head(input.trim_start())
+        .map_err(|_| nom::Err::Failure(OracleError::new(input, nom::error::ErrorKind::Verify)))?;
     let crate::parser::oracle_util::CountHead::Counted(amount @ QuantityExpr::Fixed { .. }) = head
     else {
         return Err(oracle_err(input));
@@ -1043,13 +1040,13 @@ pub(super) fn parse_fixed_life_amount(input: &str) -> OracleResult<'_, QuantityE
     Ok((remainder, amount))
 }
 
+type CountSlotParser =
+    for<'a> fn(&'a str, &mut ParseContext) -> Option<crate::parser::oracle_util::CountSlot<'a>>;
+
 fn parse_life_amount(
     input: &str,
     ctx: &mut ParseContext,
-    parse_count: for<'a> fn(
-        &'a str,
-        &mut ParseContext,
-    ) -> Option<crate::parser::oracle_util::CountSlot<'a>>,
+    parse_count: CountSlotParser,
 ) -> Option<QuantityExpr> {
     let body = crate::parser::oracle_util::normalize_count_slot_text(input);
     if let Ok((_, amount)) = all_consuming(parse_fixed_life_amount).parse(body) {
@@ -1064,10 +1061,11 @@ type CountedInstruction<T> = (T, Option<QuantityExpr>);
 fn counted_card_instruction<'a>(
     input: &'a str,
     ctx: &mut ParseContext,
+    parse_count: CountSlotParser,
 ) -> OracleResult<'a, crate::parser::oracle_util::CountSlot<'a>> {
     let input = input.trim_start();
     let body = crate::parser::oracle_util::normalize_count_slot_text(input);
-    let slot = super::parse_verb_count_slot(input, ctx).ok_or_else(|| oracle_err(input))?;
+    let slot = parse_count(input, ctx).ok_or_else(|| oracle_err(input))?;
     // The shared count parser ignores replacement markers and punctuation.
     // Leave that suffix for the instruction's caller to consume.
     Ok((&input[body.len()..], slot))
@@ -1089,7 +1087,8 @@ pub(super) fn parse_draw_instruction<'a>(
     // CR 121.1 + CR 121.2: the draw count is the shared count position; an
     // unparsed count or an unconsumed tail fails closed (`None` →
     // `Effect::Unimplemented` upstream), never a literal.
-    let (remainder, slot) = counted_card_instruction(rest, ctx)?;
+    let (remainder, slot) =
+        counted_card_instruction(rest, ctx, super::parse_target_declaring_verb_count_slot)?;
     if !is_draw_noun(slot.noun) {
         return Err(oracle_err(slot.noun));
     }
@@ -1143,6 +1142,7 @@ pub(super) fn parse_delayed_player_instruction<'a>(
                     NumericImperativeAst::Draw {
                         count: QuantityExpr::Fixed { .. },
                         up_to: false,
+                        ..
                     }
                 )
             {
@@ -1507,15 +1507,7 @@ fn parse_numeric_imperative_ast_with_bare_card_source(
     }
 
     if let Some(after_gain) = parse_life_verb_remainder(text, lower, "gain", "gains") {
-        // CR 119.3 + CR 102.1: "gain N life for each player" — the life gained is
-        // the number of players (the per-each amount is 1). Benediction of Moons.
-        // Probed before the count position, whose for-each binder reads the
-        // player filter as an object count.
-        if let Some(amount) = parse_gain_life_per_player(&after_gain.to_ascii_lowercase()) {
-            return Some(NumericImperativeAst::GainLife { amount });
-        }
-        let amount = parse_life_amount(after_gain, ctx, super::parse_verb_count_slot)?;
-        return Some(NumericImperativeAst::GainLife { amount });
+        return parse_gain_life_numeric(after_gain, ctx);
     }
 
     if let Some(after_lose) = parse_life_verb_remainder(text, lower, "lose", "loses") {
@@ -1766,7 +1758,27 @@ fn parse_loyalty_symbol_effect(lower: &str) -> Option<ImperativeFamilyAst> {
     }
 }
 
-pub(super) fn lower_numeric_imperative_ast(ast: NumericImperativeAst) -> Effect {
+#[inline(never)]
+fn parse_gain_life_numeric(
+    after_gain: &str,
+    ctx: &mut ParseContext,
+) -> Option<NumericImperativeAst> {
+    // CR 119.3 + CR 102.1: "gain N life for each player" — the life gained is
+    // the number of players (the per-each amount is 1). Benediction of Moons.
+    // Probed before the count position, whose for-each binder reads the
+    // player filter as an object count.
+    if let Some(amount) = parse_gain_life_per_player(&after_gain.to_ascii_lowercase()) {
+        return Some(NumericImperativeAst::GainLife { amount });
+    }
+    let amount = parse_life_amount(
+        after_gain,
+        ctx,
+        super::parse_target_declaring_verb_count_slot,
+    )?;
+    Some(NumericImperativeAst::GainLife { amount })
+}
+
+pub(super) fn lower_numeric_imperative_effect(ast: NumericImperativeAst) -> Effect {
     match ast {
         // CR 121.1: Default `target: TargetFilter::Controller` — the imperative
         // path doesn't see the subject, which is later threaded via
@@ -2401,7 +2413,8 @@ pub(super) fn parse_counted_discard<'a>(
     // CR 701.9a: the discard count is the shared count position ("two cards",
     // "a number of cards equal to …", "a card for each …"). An unparsed count
     // or noun fails closed (`None` → Unimplemented upstream).
-    let (remainder, slot) = counted_card_instruction(original_after, ctx)?;
+    let (remainder, slot) =
+        counted_card_instruction(original_after, ctx, super::parse_verb_count_slot)?;
     let remainder = if remainder.is_empty() && unless_filter.is_some() {
         &input[input.len()..]
     } else {
@@ -2981,41 +2994,44 @@ pub(super) fn parse_targeted_action_ast(
         let target_text = aggregate_return
             .as_ref()
             .map_or(target_text, |(stripped, _)| stripped.as_str());
-        let counted_return = parse_count_expr(target_text).and_then(|(mut count, after_count)| {
-            let filter = extract_object_count_filter(&count)?;
-            if nom_primitives::scan_contains(rest_lower, "rounded up") {
-                count = match count {
-                    QuantityExpr::DivideRounded {
-                        inner,
-                        divisor,
-                        rounding: _,
-                    } => QuantityExpr::DivideRounded {
-                        inner,
-                        divisor,
-                        rounding: crate::types::ability::RoundingMode::Up,
-                    },
-                    other => other,
-                };
-            } else if nom_primitives::scan_contains(rest_lower, "rounded down") {
-                count = match count {
-                    QuantityExpr::DivideRounded {
-                        inner,
-                        divisor,
-                        rounding: _,
-                    } => QuantityExpr::DivideRounded {
-                        inner,
-                        divisor,
-                        rounding: crate::types::ability::RoundingMode::Down,
-                    },
-                    other => other,
-                };
-            }
-            if after_count.trim().is_empty() {
-                Some((filter, count))
-            } else {
-                None
-            }
-        });
+        let counted_return =
+            parse_count_expr(target_text)
+                .ok()?
+                .and_then(|(mut count, after_count)| {
+                    let filter = extract_object_count_filter(&count)?;
+                    if nom_primitives::scan_contains(rest_lower, "rounded up") {
+                        count = match count {
+                            QuantityExpr::DivideRounded {
+                                inner,
+                                divisor,
+                                rounding: _,
+                            } => QuantityExpr::DivideRounded {
+                                inner,
+                                divisor,
+                                rounding: crate::types::ability::RoundingMode::Up,
+                            },
+                            other => other,
+                        };
+                    } else if nom_primitives::scan_contains(rest_lower, "rounded down") {
+                        count = match count {
+                            QuantityExpr::DivideRounded {
+                                inner,
+                                divisor,
+                                rounding: _,
+                            } => QuantityExpr::DivideRounded {
+                                inner,
+                                divisor,
+                                rounding: crate::types::ability::RoundingMode::Down,
+                            },
+                            other => other,
+                        };
+                    }
+                    if after_count.trim().is_empty() {
+                        Some((filter, count))
+                    } else {
+                        None
+                    }
+                });
         let count = counted_return.as_ref().map(|(_, count)| count.clone());
         // CR 115.1 + Whitemane Lion ruling: Use `parse_target_with_syntax` so
         // the "target"-keyword vs descriptor discriminator flows back from
@@ -3251,10 +3267,17 @@ pub(super) fn parse_targeted_action_ast(
                 }
             }
             Some(d) if d.zone == Zone::Hand => {
-                // Mass return only when the source zone is implicit (battlefield):
-                // "return all <filter> from your graveyard to your hand" must
-                // remain `ChangeZone { origin: Graveyard, destination: Hand }`,
-                // not `BounceAll` (whose resolver only scans the battlefield).
+                // CR 608.2c: A population can name the source zone with a
+                // location ("in your graveyard") even when the return does
+                // not have a "from" phrase. BounceAll scans the battlefield.
+                let origin = if is_mass {
+                    match target.population_zones().as_slice() {
+                        [zone] if *zone != Zone::Battlefield => Some(*zone),
+                        _ => origin,
+                    }
+                } else {
+                    origin
+                };
                 if is_mass && origin.is_none() {
                     // CR 205.3a + CR 608.2c: a mass bounce may carry its
                     // exclusion AFTER the destination phrase — Whelming Wave's "return
@@ -4937,7 +4960,7 @@ pub(super) fn parse_search_and_creation_ast(
         // tags below match lowercase, so feed the lowercase slice (not the
         // original-case `remainder`) to keep the remainder lowercase too.
         let rest_lower = &lower[lower.len() - remainder.len()..];
-        if let Some((count, after_count)) = parse_count_expr(rest_lower) {
+        if let Some((count, after_count)) = parse_count_expr(rest_lower).ok()? {
             // CR 701.20e: `Effect::Dig.count` is runtime-resolved, so a private
             // "look at ..." accepts ANY count expression (e.g. Stargaze's
             // "twice X"). A reveal-form stays Fixed-only: an unpatched reveal-Dig
@@ -5567,7 +5590,9 @@ pub(super) fn parse_hand_reveal_ast(
 
 /// CR 701.20a: the counted reveal shape — "<count> card(s) [at random] from …".
 fn is_counted_hand_reveal(after_reveal_lower: &str) -> bool {
-    let (head, after_head) = parse_count_head(after_reveal_lower);
+    let Ok((head, after_head)) = parse_count_head(after_reveal_lower) else {
+        return false;
+    };
     !matches!(head, CountHead::Absent)
         && preceded(
             alt((tag::<_, _, OracleError<'_>>("cards "), tag("card "))),
@@ -10030,7 +10055,7 @@ pub(super) fn parse_counted_prevention_quantity(rest: &str) -> Option<(QuantityE
     )))
     .parse(rest)
     .map_or(rest, |(after, _)| after);
-    parse_count_expr(after_quantifier)
+    parse_count_expr(after_quantifier).ok()?
 }
 
 /// CR 615.1a + CR 615.7 + CR 107.3a: decompose the prevention amount from the
@@ -10865,7 +10890,7 @@ fn try_parse_gain_this_cards_other_abilities(text: &str) -> Option<Effect> {
 
 pub(super) fn lower_imperative_ast(ast: ImperativeAst) -> Effect {
     match ast {
-        ImperativeAst::Numeric(ast) => lower_numeric_imperative_ast(ast),
+        ImperativeAst::Numeric(ast) => lower_numeric_imperative_effect(ast),
         ImperativeAst::Targeted(ast) => lower_targeted_action_ast(ast),
         ImperativeAst::SearchCreation(ast) => lower_search_and_creation_ast(ast),
         ImperativeAst::HandReveal(ast) => lower_hand_reveal_ast(ast),
@@ -13065,6 +13090,7 @@ pub(super) fn with_shuffle_sub_ability(mut effect: Effect) -> ParsedEffectClause
     }
     ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         unlowered_guard: None,
@@ -15736,6 +15762,7 @@ fn anaphoric_trigger_body_note_value(rest: &str) -> Option<QuantityExpr> {
         value(
             QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Anaphoric,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag::<_, _, OracleError<'_>>("its power"),
         ),
@@ -16045,7 +16072,7 @@ fn parse_empower_jace_phrase(text: &str, lower: &str) -> Option<Effect> {
     let (_, rest) = nom_on_lower(text, lower, |input| {
         value((), tag("empower jace ")).parse(input)
     })?;
-    let (count, remainder) = parse_count_expr(rest)?;
+    let (count, remainder) = parse_count_expr(rest).ok()??;
     all_consuming(opt(tag::<_, _, OracleError<'_>>(".")))
         .parse(remainder.trim())
         .ok()?;
@@ -16897,10 +16924,15 @@ pub(super) fn parse_imperative_family_ast(
     // above, before the first-word verb dispatch. The detector is the prefix
     // combinator inside `parse_oneshot_damage_replacement`; on failure it returns
     // `None` and we fall through.
-    if let Some(effect) =
-        crate::parser::oracle_replacement::parse_oneshot_damage_replacement(lower, &*ctx)
+    if let Some((effect, subject)) =
+        crate::parser::oracle_replacement::parse_oneshot_damage_replacement_with_subject(
+            lower, &*ctx,
+        )
     {
-        return Some(ImperativeFamilyAst::GainKeyword(effect));
+        return Some(match subject {
+            Some(subject) => ImperativeFamilyAst::SourcePrevention { effect, subject },
+            None => ImperativeFamilyAst::GainKeyword(effect),
+        });
     }
 
     // CR 614.1a + CR 614.12 + CR 707.2: One-shot "the next time one or more
@@ -18494,7 +18526,7 @@ fn try_parse_postfix_player_counter(input: &str) -> Option<ImperativeFamilyAst> 
     // "equal to <…>" arm requires `parse_cda_quantity` to consume the ENTIRE
     // remaining phrase, so a wider sentence ("…equal to its power and draws a
     // card") declines here rather than silently dropping its tail.
-    let (count, after) = parse_count_expr(input)?;
+    let (count, after) = parse_count_expr(input).ok()??;
 
     // Only a sentence terminator may remain. Anything else means this clause
     // carries text this parser would drop. Structural punctuation strip on an
@@ -18588,8 +18620,8 @@ pub(super) fn try_parse_player_counter(lower: &str) -> Option<ImperativeFamilyAs
     // here, so no trailing-material clause (e.g. "…rad counters, rounded up",
     // "…poison counter at the beginning of their next upkeep") is newly
     // accepted.
-    let (count, counter_kind) =
-        parse_count_expr(before_counter).map(|(expr, rest)| (expr, rest.trim()))?;
+    let (count, counter_kind) = parse_count_expr(before_counter).ok()??;
+    let counter_kind = counter_kind.trim();
 
     // "additional" is a printed adjective after the quantity, not part of the
     // player-counter kind. Keep the parsed quantity unchanged and consume it
@@ -18632,7 +18664,7 @@ fn try_parse_flip_n_coins(lower: &str) -> Option<ImperativeFamilyAst> {
         .parse(lower)
         .ok()?;
 
-    let (expr, after) = parse_count_expr(rest)?;
+    let (expr, after) = parse_count_expr(rest).ok()??;
 
     // `parse_count_expr` returns the remainder with leading whitespace trimmed
     // ("five coins" → rest = "coins"), so we match "coins"/"coin" without the
@@ -18671,7 +18703,7 @@ fn try_parse_roll_n_dice(lower: &str) -> Option<ImperativeFamilyAst> {
 
     // `parse_count_expr` returns the remainder with leading whitespace trimmed
     // ("two six-sided dice" → after = "six-sided dice").
-    let (expr, after) = parse_count_expr(rest)?;
+    let (expr, after) = parse_count_expr(rest).ok()??;
 
     // CR 706.1: Reject count == 1 so "roll a d6" / "roll one d6" prefers the
     // single-die `RollDie { count: Fixed(1), .. }` path.
@@ -19243,6 +19275,14 @@ pub(super) fn lower_imperative_family_ast(ast: ImperativeFamilyAst) -> ParsedEff
 
 fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClause {
     match ast {
+        ImperativeFamilyAst::SourcePrevention { effect, subject } => {
+            let mut clause = parsed_clause(effect);
+            clause.damage_source_subject = Some(subject);
+            clause
+        }
+        ImperativeFamilyAst::Structured(ImperativeAst::Numeric(ast)) => {
+            parsed_clause(lower_numeric_imperative_effect(ast))
+        }
         // CR 601.2c + CR 608.2b + CR 707.10: announce the targets in one slot,
         // then copy each remaining legal target. The child binds to that slot.
         ImperativeFamilyAst::Structured(ImperativeAst::Utility(UtilityImperativeAst::Copy {
@@ -20638,7 +20678,8 @@ fn lower_imperative_family_effect(ast: ImperativeFamilyAst) -> Effect {
         ImperativeFamilyAst::Clash => Effect::Clash,
         // CR 701.4a: Behold a [quality] — reveal-or-choose keyword action.
         ImperativeFamilyAst::Behold(filter) => Effect::Behold { filter },
-        ImperativeFamilyAst::GainKeyword(effect) => effect,
+        ImperativeFamilyAst::GainKeyword(effect)
+        | ImperativeFamilyAst::SourcePrevention { effect, .. } => effect,
         ImperativeFamilyAst::LoseKeyword(effect) => effect,
         ImperativeFamilyAst::LoseTheGame => Effect::LoseTheGame { target: None },
         ImperativeFamilyAst::WinTheGame => Effect::WinTheGame { target: None },
@@ -20753,7 +20794,11 @@ fn rebind_costpaid_scope_to_recipient(expr: QuantityExpr) -> QuantityExpr {
             qty: match qty {
                 QuantityRef::Power {
                     scope: CostPaidObject,
-                } => QuantityRef::Power { scope: Recipient },
+                    ..
+                } => QuantityRef::Power {
+                    scope: Recipient,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
+                },
                 QuantityRef::Toughness {
                     scope: CostPaidObject,
                 } => QuantityRef::Toughness { scope: Recipient },
@@ -21396,7 +21441,7 @@ fn try_parse_incubate(lower: &str) -> Option<Effect> {
     // CR 716.1: Incubate's count is part of the keyword action; if it doesn't
     // parse, return None so the line lands in Unimplemented rather than
     // fabricating "incubate 1".
-    let count = parse_count_expr(rest).map(|(q, _)| q)?;
+    let (count, _) = parse_count_expr(rest).ok()??;
 
     Some(Effect::Incubate { count })
 }
@@ -21414,6 +21459,7 @@ fn try_parse_incubate(lower: &str) -> Option<Effect> {
 /// "Its controller amasses Goblins X" (the destroyed creature's controller,
 /// not Azog's). Resolved at runtime via `resolve_player_for_context_ref`
 /// (mirrors `Manifest.target` / `Discover.player`).
+#[inline(never)]
 pub(super) fn try_parse_amass(text: &str, lower: &str, player: TargetFilter) -> Option<Effect> {
     let (rest, _) = alt((tag::<_, _, OracleError<'_>>("amass "), tag("amasses ")))
         .parse(lower)
@@ -21430,7 +21476,18 @@ pub(super) fn try_parse_amass(text: &str, lower: &str, player: TargetFilter) -> 
 
     // CR 701.47a: Amass requires an explicit count after the subtype. If it
     // doesn't parse, surface as Unimplemented rather than amassing 1.
-    let mut count = parse_count_expr(remainder).map(|(q, _)| q)?;
+    let (count_text, expression) =
+        super::lower::strip_trailing_where_x(TextPair::new(remainder, remainder));
+    let (mut count, _) = parse_count_expr(count_text.original).ok()??;
+    if let Some(expression) = expression.as_deref() {
+        // If this local parse lacks the antecedent, leave X for clause lowering.
+        if let Some(bound) = super::lower::apply_where_x_quantity_expression(
+            count.clone(),
+            super::lower::WhereXBinding::bare(Some(expression)),
+        ) {
+            count = bound;
+        }
+    }
 
     // CR 608.2c + CR 109.4 + CR 608.2h: when the amass PERFORMER anaphors a
     // parent target ("its controller amasses ..." — Azog, Moria's Ruin), a
@@ -21477,7 +21534,7 @@ fn try_parse_monstrosity(lower: &str) -> Option<Effect> {
         .ok()?;
     let rest = rest.trim().trim_end_matches('.');
 
-    let count = parse_count_expr(rest).map(|(q, _)| q)?;
+    let (count, _) = parse_count_expr(rest).ok()??;
 
     Some(Effect::Monstrosity { count })
 }
@@ -21489,7 +21546,7 @@ fn try_parse_adapt(lower: &str) -> Option<Effect> {
     let (rest, _) = tag::<_, _, OracleError<'_>>("adapt ").parse(lower).ok()?;
     let rest = rest.trim().trim_end_matches('.');
 
-    let count = parse_count_expr(rest).map(|(q, _)| q)?;
+    let (count, _) = parse_count_expr(rest).ok()??;
 
     Some(Effect::Adapt { count })
 }
@@ -21940,7 +21997,7 @@ fn try_parse_bolster(lower: &str) -> Option<Effect> {
     let (rest, _) = tag::<_, _, OracleError<'_>>("bolster ").parse(lower).ok()?;
     let rest = rest.trim().trim_end_matches('.');
 
-    let count = parse_count_expr(rest).map(|(q, _)| q)?;
+    let (count, _) = parse_count_expr(rest).ok()??;
 
     Some(Effect::Bolster { count })
 }
@@ -23045,7 +23102,7 @@ mod tests {
 
         let text = "draw twice x cards, where x is the number of creatures you control";
         match parse_numeric_imperative_ast(text, text) {
-            Some(NumericImperativeAst::Draw { count, up_to }) => {
+            Some(NumericImperativeAst::Draw { count, up_to, .. }) => {
                 assert_eq!(
                     count,
                     QuantityExpr::Multiply {
@@ -24509,7 +24566,7 @@ mod tests {
         let lower = text.to_lowercase();
         let result = parse_numeric_imperative_ast(text, &lower);
         match result {
-            Some(NumericImperativeAst::GainLife { amount }) => {
+            Some(NumericImperativeAst::GainLife { amount, .. }) => {
                 assert!(
                     matches!(
                         amount,
@@ -24539,7 +24596,7 @@ mod tests {
         let lower = text.to_lowercase();
         let result = parse_numeric_imperative_ast(text, &lower);
         match result {
-            Some(NumericImperativeAst::Draw { count, up_to }) => {
+            Some(NumericImperativeAst::Draw { count, up_to, .. }) => {
                 assert!(!up_to, "fixed-anaphor draw count is not 'up to'");
                 // The "its toughness" anaphor binds to the source/granted creature
                 // at parse time (Source) or remaps later (Anaphoric) — the
@@ -26158,7 +26215,7 @@ mod tests {
         let result = parse_numeric_imperative_ast(text, &lower);
         assert!(result.is_some(), "Should parse 'gain life equal to'");
         match result.unwrap() {
-            NumericImperativeAst::GainLife { amount } => {
+            NumericImperativeAst::GainLife { amount, .. } => {
                 // CR 608.2k: bare anaphoric "its power" parses to the parse-time
                 // marker `Anaphoric`; the parser remaps it to a concrete scope
                 // where context allows, else it survives to runtime (resolving
@@ -26168,7 +26225,8 @@ mod tests {
                         amount,
                         QuantityExpr::Ref {
                             qty: QuantityRef::Power {
-                                scope: crate::types::ability::ObjectScope::Anaphoric
+                                scope: crate::types::ability::ObjectScope::Anaphoric,
+                                ..
                             }
                         }
                     ),
@@ -26189,12 +26247,13 @@ mod tests {
             "Should parse stripped third-person gain-life predicates"
         );
         match result.unwrap() {
-            NumericImperativeAst::GainLife { amount } => assert!(
+            NumericImperativeAst::GainLife { amount, .. } => assert!(
                 matches!(
                     amount,
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: crate::types::ability::ObjectScope::Anaphoric
+                            scope: crate::types::ability::ObjectScope::Anaphoric,
+                            ..
                         }
                     }
                 ),
@@ -26228,7 +26287,8 @@ mod tests {
                             exprs[0],
                             QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
-                                    scope: crate::types::ability::ObjectScope::Anaphoric
+                                    scope: crate::types::ability::ObjectScope::Anaphoric,
+                                    ..
                                 }
                             }
                         ),
@@ -26383,6 +26443,7 @@ mod tests {
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: crate::types::ability::ObjectScope::Target,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         }
                     },
                     "X must bind to the parent target's power, read live while \
@@ -26421,6 +26482,7 @@ mod tests {
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: crate::types::ability::ObjectScope::CostPaidObject,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         }
                     },
                     "a plain Controller-performed amass has no parent target to \
@@ -26442,6 +26504,33 @@ mod tests {
                 assert!(matches!(count, QuantityExpr::Fixed { value: 4 }));
             }
             other => panic!("Expected Monstrosity, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn monstrosity_count_rejects_a_recognized_unbound_population() {
+        // Maester Seymour supplies an explicit controller for the printed count.
+        assert!(matches!(
+            try_parse_monstrosity(
+                "monstrosity x, where x is the number of counters among creatures you control"
+            ),
+            Some(Effect::Monstrosity {
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::CountersOnObjects { .. }
+                }
+            })
+        ));
+
+        for expression in [
+            "the greatest power among creatures they control",
+            "the number of creatures they control",
+            "the number of instant and sorcery cards in that player's graveyard",
+            "the number of cards in that player's graveyard",
+        ] {
+            assert!(
+                try_parse_monstrosity(&format!("monstrosity x, where x is {expression}")).is_none(),
+                "{expression}"
+            );
         }
     }
 
@@ -26771,7 +26860,8 @@ mod tests {
                     count,
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: crate::types::ability::ObjectScope::Source
+                            scope: crate::types::ability::ObjectScope::Source,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         }
                     }
                 );
@@ -32077,6 +32167,7 @@ mod tests {
         let cost_paid = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let out = super::rebind_distributive_recipient_count(
@@ -32092,6 +32183,7 @@ mod tests {
         let anaphor = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let rebound = super::rebind_distributive_recipient_count(
@@ -32102,7 +32194,8 @@ mod tests {
             rebound,
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Recipient
+                    scope: ObjectScope::Recipient,
+                    ..
                 }
             }
         ));
@@ -32116,6 +32209,7 @@ mod tests {
             left: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             }),
             right: Box::new(QuantityExpr::Power {
@@ -32142,7 +32236,8 @@ mod tests {
             *left,
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Recipient
+                    scope: ObjectScope::Recipient,
+                    ..
                 }
             }
         ));
@@ -33226,7 +33321,7 @@ mod tests {
         let ast = parse_numeric_imperative_ast(text, &lower)
             .expect("Kaya's Wrath lifegain clause must parse");
         match ast {
-            NumericImperativeAst::GainLife { amount } => match amount {
+            NumericImperativeAst::GainLife { amount, .. } => match amount {
                 QuantityExpr::Ref {
                     qty: QuantityRef::FilteredTrackedSetSize { filter, .. },
                 } => {

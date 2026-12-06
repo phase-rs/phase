@@ -13,7 +13,7 @@ use crate::types::ability::{
     AdditionalCostOrigin, AdditionalCostPaymentSource, BlockPairDirection, ChooseOneOfKind,
     CoinFlipRun, CombatRelation, CombatRelationSubject, CopyRecipient, CountScope,
     CounterAdjustment, DamageKindFilter, DoorLockOp, PlayerRelation,
-    SpellStackToGraveyardReplacement, SubAbilityLink, TargetReadOrigin,
+    SpellStackToGraveyardReplacement, SubAbilityLink, TargetReadOrigin, TriggerConstraint,
 };
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::identifiers::TrackedSetId;
@@ -5727,6 +5727,7 @@ fn exuberant_wolfbear_full_oracle_attack_trigger_targets_human_and_sets_dynamic_
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             },
@@ -17947,7 +17948,8 @@ fn phthisis_destroy_then_lose_life_power_plus_toughness() {
                     exprs[0],
                     QuantityExpr::Ref {
                         qty: QuantityRef::Power {
-                            scope: ObjectScope::Anaphoric
+                            scope: ObjectScope::Anaphoric,
+                            ..
                         }
                     }
                 ),
@@ -22067,7 +22069,7 @@ fn duggan_private_detective_full_kit_parses() {
                         if matches!(
                             inner.as_ref(),
                             QuantityExpr::Ref {
-                                qty: QuantityRef::Power { scope: ObjectScope::Source }
+                                qty: QuantityRef::Power { scope: ObjectScope::Source, .. }
                             }
                         )
                 ),
@@ -31177,6 +31179,7 @@ fn drizzt_dies_trigger_puts_difference_counters_gated_by_power_comparison() {
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::EventSource,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 "left operand is the dying creature's (LKI) power"
@@ -31186,6 +31189,7 @@ fn drizzt_dies_trigger_puts_difference_counters_gated_by_power_comparison() {
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 "right operand is the source's power"
@@ -31220,6 +31224,7 @@ fn drizzt_dies_trigger_puts_difference_counters_gated_by_power_comparison() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::EventSource,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         }
     );
@@ -31228,6 +31233,7 @@ fn drizzt_dies_trigger_puts_difference_counters_gated_by_power_comparison() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         }
     );
@@ -31527,7 +31533,14 @@ fn conformer_shuriken_binds_difference_to_the_clause_comparison() {
         &["Artifact"],
         &["Equipment"],
     );
-    assert_comparative_difference_chain(&r, |scope| QuantityRef::Power { scope }, Comparator::GT);
+    assert_comparative_difference_chain(
+        &r,
+        |scope| QuantityRef::Power {
+            scope,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
+        },
+        Comparator::GT,
+    );
 }
 
 /// CR 208.1 + CR 608.2c: every shape the comparative gate accepts,
@@ -31536,7 +31549,10 @@ fn conformer_shuriken_binds_difference_to_the_clause_comparison() {
 /// printed).
 #[test]
 fn comparative_pt_gate_accepted_shapes_bind_the_difference() {
-    let power: fn(ObjectScope) -> QuantityRef = |scope| QuantityRef::Power { scope };
+    let power: fn(ObjectScope) -> QuantityRef = |scope| QuantityRef::Power {
+        scope,
+        target_slot: crate::types::ability::PowerTargetSlot::Derived,
+    };
     let toughness: fn(ObjectScope) -> QuantityRef = |scope| QuantityRef::Toughness { scope };
     for (phrase, stat, comparator) in [
         ("greater power", power, Comparator::GT),
@@ -31674,7 +31690,10 @@ fn comparative_gate_after_a_non_announcing_producer_fails_closed() {
     );
     assert_comparative_difference_chain(
         &control,
-        |scope| QuantityRef::Power { scope },
+        |scope| QuantityRef::Power {
+            scope,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
+        },
         Comparator::GT,
     );
 }
@@ -36922,6 +36941,7 @@ fn cyclops_gladiator_if_you_do_damage_back_reads_targets_power_not_sources() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         },
         "the first sentence's 'its power' is the attacking Cyclops's OWN power"
@@ -36950,6 +36970,7 @@ fn cyclops_gladiator_if_you_do_damage_back_reads_targets_power_not_sources() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Anaphoric,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         },
         "the damage-back amount must read the TARGET creature's ('that \
@@ -40857,6 +40878,7 @@ fn fling_damage_equal_to_sacrificed_power() {
         QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         }
     );
@@ -42647,4 +42669,438 @@ fn attachment_relative_clause_kaima_preserves_both_controllers() {
         "expected counters on Kaima based on the goaded set, got {:?}",
         counters.effect
     );
+}
+
+fn graveyard_history(from: Option<Zone>) -> FilterProp {
+    FilterProp::ZoneChangedThisTurn {
+        from,
+        to: Some(Zone::Graveyard),
+    }
+}
+
+// AST shape through the complete Oracle parser.
+#[test]
+fn put_there_this_turn_targeted_graveyard_history() {
+    let oracle = "Horrors you control have menace.\nWhenever a Horror you control deals combat damage to a player, that player mills that many cards.\nAt the beginning of your end step, choose target artifact or creature card in an opponent's graveyard that was put there from their library this turn. Put it onto the battlefield under your control.";
+    let captain = parse(
+        oracle,
+        "Captain N'ghathrod",
+        &[],
+        &["Creature"],
+        &["Horror", "Pirate"],
+    );
+    let end_step = captain
+        .triggers
+        .last()
+        .expect("Captain end-step trigger")
+        .execute
+        .as_deref()
+        .expect("Captain end-step effect");
+    let Effect::TargetOnly {
+        target: TargetFilter::Or { filters },
+    } = end_step.effect.as_ref()
+    else {
+        panic!("unexpected Captain effect: {end_step:?}");
+    };
+    assert_eq!(end_step.duration, None);
+    assert_eq!(filters.len(), 2);
+    for (filter, card_type) in filters
+        .iter()
+        .zip([TypeFilter::Artifact, TypeFilter::Creature])
+    {
+        let TargetFilter::Typed(filter) = filter else {
+            panic!("expected artifact or creature leg: {filter:?}");
+        };
+        assert_eq!(filter.type_filters, [card_type]);
+        assert!(filter.properties.contains(&FilterProp::Owned {
+            controller: ControllerRef::Opponent
+        }));
+        assert!(filter.properties.contains(&FilterProp::InZone {
+            zone: Zone::Graveyard
+        }));
+        assert!(filter
+            .properties
+            .contains(&graveyard_history(Some(Zone::Library))));
+    }
+
+    let oracle = "Flash\nLifelink\nWhen Night Nurse enters, choose target permanent card in your graveyard that was put there from anywhere this turn. Return it to your hand.";
+    let nurse = parse(
+        oracle,
+        "Night Nurse, Healer of Heroes",
+        &[],
+        &["Creature"],
+        &["Human", "Doctor", "Hero"],
+    );
+    let etb = nurse.triggers[0].execute.as_deref().unwrap();
+    assert_eq!(etb.duration, None);
+    assert!(
+        matches!(
+            etb.effect.as_ref(),
+            Effect::TargetOnly { target: TargetFilter::Typed(filter) }
+                if filter.type_filters == [TypeFilter::Permanent]
+                    && filter.controller == Some(ControllerRef::You)
+                    && filter.properties.contains(&FilterProp::InZone { zone: Zone::Graveyard })
+                    && filter.properties.contains(&graveyard_history(None))
+        ),
+        "{etb:?}"
+    );
+
+    let oracle = "Exile target nonland card in a graveyard that was put there from anywhere this turn. Copy it. You may cast the copy without paying its mana cost.";
+    let reenact = parse(oracle, "Reenact the Crime", &[], &["Instant"], &[]);
+    let spell = &reenact.abilities[0];
+    assert_eq!(spell.duration, None);
+    assert!(
+        matches!(
+            spell.effect.as_ref(),
+            Effect::ChangeZone { destination: Zone::Exile, target: TargetFilter::Typed(filter), .. }
+                if filter.type_filters == [TypeFilter::Card, TypeFilter::Non(Box::new(TypeFilter::Land))]
+                    && filter.properties.contains(&FilterProp::InZone { zone: Zone::Graveyard })
+                    && filter.properties.contains(&graveyard_history(None))
+        ),
+        "{spell:?}"
+    );
+}
+
+// AST shape through the complete Oracle parser.
+#[test]
+fn put_there_this_turn_mass_returns_use_the_graveyard() {
+    let oracle = "Flash\nWhen Garna enters, return to your hand all creature cards in your graveyard that were put there from anywhere this turn.\nOther creatures you control have haste.";
+    let garna = parse(
+        oracle,
+        "Garna, the Bloodflame",
+        &[],
+        &["Creature"],
+        &["Human", "Warrior"],
+    );
+    let oracle = "({B/G} can be paid with either {B} or {G}.)\nTrample\nAt the beginning of your end step, return to your hand all creature cards in your graveyard that were put there from the battlefield this turn.";
+    let gleancrawler = parse(
+        oracle,
+        "Gleancrawler",
+        &[],
+        &["Creature"],
+        &["Insect", "Horror"],
+    );
+    let oracle = "Sacrifice this enchantment: Return to your hand all creature cards in your graveyard that were put there from the battlefield this turn.";
+    let no_rest = parse(oracle, "No Rest for the Wicked", &[], &["Enchantment"], &[]);
+    let oracle = "Flying, vigilance\nWhen this creature enters, return to your hand all cards in your graveyard that were put there from the battlefield this turn.\nPersist (When this creature dies, if it had no -1/-1 counters on it, return it to the battlefield under its owner's control with a -1/-1 counter on it.)";
+    let shepherd = parse(
+        oracle,
+        "Twilight Shepherd",
+        &[Keyword::Flying, Keyword::Persist, Keyword::Vigilance],
+        &["Creature"],
+        &["Angel"],
+    );
+
+    for (ability, card_type, from) in [
+        (
+            garna.triggers[0].execute.as_deref().unwrap(),
+            TypeFilter::Creature,
+            None,
+        ),
+        (
+            gleancrawler.triggers[0].execute.as_deref().unwrap(),
+            TypeFilter::Creature,
+            Some(Zone::Battlefield),
+        ),
+        (
+            &no_rest.abilities[0],
+            TypeFilter::Creature,
+            Some(Zone::Battlefield),
+        ),
+        (
+            shepherd.triggers[0].execute.as_deref().unwrap(),
+            TypeFilter::Card,
+            Some(Zone::Battlefield),
+        ),
+    ] {
+        assert_eq!(ability.duration, None);
+        assert!(
+            matches!(
+                ability.effect.as_ref(),
+                Effect::ChangeZoneAll { origin: Some(Zone::Graveyard), destination: Zone::Hand, target: TargetFilter::Typed(filter), .. }
+                    if filter.type_filters == [card_type]
+                        && filter.controller == Some(ControllerRef::You)
+                        && filter.properties.contains(&FilterProp::InZone { zone: Zone::Graveyard })
+                        && filter.properties.contains(&graveyard_history(from))
+            ),
+            "{ability:?}"
+        );
+    }
+}
+
+// AST shape through the complete Oracle parser.
+#[test]
+fn put_there_this_turn_preserves_duration_cast_permissions_and_mass_put() {
+    let oracle = "Up to two target creatures can't block this turn.\nFlashback {3}{R} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
+    let abandon = parse(oracle, "Abandon the Post", &[], &["Sorcery"], &[]);
+    assert_eq!(
+        abandon.abilities[0].duration,
+        Some(Duration::UntilEndOfTurn)
+    );
+    assert!(matches!(
+        abandon.abilities[0].effect.as_ref(),
+        Effect::GenericEffect { static_abilities, .. } if static_abilities[0].mode == StaticMode::CantBlock
+    ));
+
+    // Kagha permits lands and permanent spells that arrived from the library this turn.
+    let oracle = "Whenever Kagha attacks, it gains deathtouch until end of turn. Mill two cards. (Put the top two cards of your library into your graveyard.)\nOnce during each of your turns, you may play a land or cast a permanent spell from among cards in your graveyard that were put there from your library this turn.";
+    let kagha = parse(
+        oracle,
+        "Kagha, Shadow Archdruid",
+        &[],
+        &["Creature"],
+        &["Elf", "Druid"],
+    );
+    let permission = &kagha.statics[0];
+    assert!(matches!(
+        permission.mode,
+        StaticMode::GraveyardCastPermission { .. }
+    ));
+    let Some(TargetFilter::Or { filters }) = &permission.affected else {
+        panic!("expected land and permanent permission: {permission:?}");
+    };
+    assert_eq!(filters.len(), 2);
+    for (filter, card_type) in filters
+        .iter()
+        .zip([TypeFilter::Land, TypeFilter::Permanent])
+    {
+        assert!(
+            matches!(filter, TargetFilter::Typed(filter) if filter.type_filters == [card_type]
+            && filter.properties.contains(&graveyard_history(Some(Zone::Library))))
+        );
+    }
+
+    // Banon requires both a fresh arrival and a non-battlefield origin.
+    let oracle = "Pray — Once during each of your turns, you may cast a creature spell from among cards in your graveyard that were put there from anywhere other than the battlefield this turn.\nWhenever you attack, you may pay {1} and discard a card. If you do, draw a card.";
+    let banon = parse(
+        oracle,
+        "Banon, the Returners' Leader",
+        &[],
+        &["Creature"],
+        &["Human", "Cleric", "Rebel"],
+    );
+    let permission = &banon.statics[0];
+    assert!(matches!(
+        permission.mode,
+        StaticMode::GraveyardCastPermission { .. }
+    ));
+    assert!(
+        matches!(&permission.affected, Some(TargetFilter::Typed(filter))
+        if filter.type_filters == [TypeFilter::Creature]
+            && filter.properties.contains(&graveyard_history(None))
+            && filter.properties.contains(&FilterProp::Not {
+                prop: Box::new(graveyard_history(Some(Zone::Battlefield))),
+            }))
+    );
+
+    // Supper moves creatures that died this turn out of opponents' graveyards.
+    let oracle = "Put onto the battlefield under your control all creature cards in your opponents' graveyards that were put there from the battlefield this turn. They are Food artifacts with \"{2}, {T}, Sacrifice this artifact: You gain 3 life.\" (They lose all other types and subtypes.)";
+    let supper = parse(oracle, "Supper for Spiders", &[], &["Instant"], &[]);
+    assert!(matches!(
+        supper.abilities[0].effect.as_ref(),
+        Effect::ChangeZoneAll { origin: Some(Zone::Graveyard), destination: Zone::Battlefield, target: TargetFilter::Typed(filter), .. }
+            if filter.type_filters == [TypeFilter::Creature]
+                && filter.properties.contains(&FilterProp::Owned { controller: ControllerRef::Opponent })
+                && filter.properties.contains(&graveyard_history(Some(Zone::Battlefield)))
+    ));
+}
+
+#[test]
+fn put_there_this_turn_preserves_history_without_effect_duration() {
+    // Complete Oracle texts from the December 4, 2026 MTGJSON snapshot.
+    type CardCase = (
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+        bool,
+    );
+    let cases: [CardCase; 13] = [
+        (
+            "Assimilate the Wounded",
+            "For each opponent, assimilate up to one target creature card from that player's graveyard that was put there from the battlefield this turn. (Put it onto the battlefield under your control with a +1/+1 counter. It's a Borg artifact creature and loses all other creature types.)",
+            &["Assimilate"],
+            &["Instant"],
+            &[],
+            false,
+        ),
+        (
+            "Brought Back",
+            "Choose up to two target permanent cards in your graveyard that were put there from the battlefield this turn. Return them to the battlefield tapped.",
+            &[],
+            &["Instant"],
+            &[],
+            false,
+        ),
+        (
+            "Continue?",
+            "Choose up to four target creature cards in your graveyard that were put there from the battlefield this turn. Return them to the battlefield.",
+            &[],
+            &["Instant"],
+            &[],
+            false,
+        ),
+        (
+            "Cry of the Carnarium",
+            "All creatures get -2/-2 until end of turn. Exile all creature cards in all graveyards that were put there from the battlefield this turn. If a creature would die this turn, exile it instead.",
+            &[],
+            &["Sorcery"],
+            &[],
+            false,
+        ),
+        (
+            "Grim Return",
+            "Choose target creature card in a graveyard that was put there from the battlefield this turn. Put that card onto the battlefield under your control.",
+            &[],
+            &["Instant"],
+            &[],
+            false,
+        ),
+        (
+            "Lobelia Sackville-Baggins",
+            "Flash\nMenace\nWhen Lobelia enters, exile target creature card from an opponent's graveyard that was put there from the battlefield this turn, then create X Treasure tokens, where X is the exiled card's power.",
+            &["Flash", "Menace", "Treasure"],
+            &["Creature"],
+            &["Halfling", "Citizen"],
+            true,
+        ),
+        (
+            "Moira, Urborg Haunt",
+            "Menace\nWhenever Moira deals combat damage to a player, return to the battlefield target creature card in your graveyard that was put there from the battlefield this turn.",
+            &["Menace"],
+            &["Creature"],
+            &["Spirit", "Wizard"],
+            true,
+        ),
+        (
+            "Niambi, Beloved Protector",
+            "Flash\nWhen Niambi enters, if you cast it, choose target nonlegendary creature card in your graveyard that was put there from the battlefield this turn. Return it to the battlefield. It perpetually gains \"Whenever this creature becomes the target of a spell or ability, draw a card. This ability triggers only once each turn.\"",
+            &["Flash"],
+            &["Creature"],
+            &["Human", "Cleric"],
+            true,
+        ),
+        (
+            "Othelm, Sigardian Outcast",
+            "{2}, {T}: Choose target creature card in your graveyard that was put there from the battlefield this turn. Return it to the battlefield tapped.\nPartner—Friends forever (You can have two commanders if both have this ability.)",
+            &["Partner"],
+            &["Creature"],
+            &["Human"],
+            false,
+        ),
+        (
+            "Salvager of Ruin",
+            "Sacrifice this creature: Choose target permanent card in your graveyard that was put there from the battlefield this turn. Return it to your hand.",
+            &[],
+            &["Artifact", "Creature"],
+            &["Construct"],
+            false,
+        ),
+        (
+            "Samwise the Stouthearted",
+            "Flash\nWhen Samwise enters, choose up to one target permanent card in your graveyard that was put there from the battlefield this turn. Return it to your hand. Then the Ring tempts you.",
+            &["Flash"],
+            &["Creature"],
+            &["Halfling", "Peasant"],
+            true,
+        ),
+        (
+            "Soovril, Patient Antiquarian",
+            "Vigilance\n{T}: Put two time counters on target nonland card in exile that was put there from your graveyard this turn. If it doesn't have suspend, it gains suspend.",
+            &["Vigilance"],
+            &["Creature"],
+            &["Orc", "Cleric"],
+            false,
+        ),
+        (
+            "Sudden Salvation",
+            "Choose up to three target permanent cards in graveyards that were put there from the battlefield this turn. Return them to the battlefield tapped under their owners' control. You draw a card for each opponent who controls one or more of those permanents.",
+            &[],
+            &["Instant"],
+            &[],
+            false,
+        ),
+    ];
+    for (name, oracle, keywords, types, subtypes, triggered) in cases {
+        let owned = |values: &[&str]| {
+            values
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let card = parse_oracle_text(
+            oracle,
+            name,
+            &owned(keywords),
+            &owned(types),
+            &owned(subtypes),
+        );
+        let ability = if triggered {
+            card.triggers[0].execute.as_deref().expect(name)
+        } else if name == "Cry of the Carnarium" {
+            assert_eq!(card.abilities[0].duration, Some(Duration::UntilEndOfTurn));
+            card.abilities[0].sub_ability.as_deref().expect(name)
+        } else {
+            &card.abilities[0]
+        };
+        let target = match ability.effect.as_ref() {
+            Effect::TargetOnly { target }
+            | Effect::ChangeZone { target, .. }
+            | Effect::ChangeZoneAll { target, .. }
+            | Effect::PutCounter { target, .. } => target,
+            effect => panic!("{name}: unexpected effect {effect:?}"),
+        };
+        let history = if name == "Soovril, Patient Antiquarian" {
+            FilterProp::ZoneChangedThisTurn {
+                from: Some(Zone::Graveyard),
+                to: Some(Zone::Exile),
+            }
+        } else {
+            graveyard_history(Some(Zone::Battlefield))
+        };
+        assert!(
+            matches!(target, TargetFilter::Typed(filter) if filter.properties.contains(&history)),
+            "{name}: expected {history:?} in {target:?}"
+        );
+        assert_eq!(ability.duration, None, "{name}");
+    }
+}
+
+/// CR 603.2b + CR 102.2: The Theorist, Jace Beleren — the first line is a
+/// beginning-of-each-opponent's-draw-step trigger that draws for the controller.
+/// The full-card parse must keep it as a Phase trigger (not drop it into a
+/// loyalty ability or a static).
+#[test]
+fn theorist_jace_beleren_parses_opponents_draw_step_trigger() {
+    let text = "At the beginning of each opponent's draw step, you draw a card.\n\
++1: Create a 1/1 blue Illusion creature token.\n\
+\u{2212}2: For each opponent, return up to one target artifact or creature that player controls to its owner's hand.\n\
+\u{2212}6: Draw three cards. Then put X +1/+1 counters on each creature you control, where X is the number of cards in your hand.";
+    let parsed = parse_oracle_text(
+        text,
+        "The Theorist, Jace Beleren",
+        &[],
+        &["Legendary".to_string(), "Planeswalker".to_string()],
+        &["Jace".to_string()],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::Phase && t.phase == Some(Phase::Draw))
+        .unwrap_or_else(|| {
+            panic!(
+                "expected an opponent's-draw-step trigger, got {:?}",
+                parsed.triggers
+            )
+        });
+    assert_eq!(
+        trigger.constraint,
+        Some(TriggerConstraint::OnlyDuringOpponentsTurn)
+    );
+    assert_eq!(trigger.valid_target, Some(TargetFilter::Opponent));
+    match trigger.execute.as_ref().map(|a| a.effect.as_ref()) {
+        Some(Effect::Draw { target, .. }) => assert_eq!(target, &TargetFilter::Controller),
+        other => panic!("expected a controller Draw, got {other:?}"),
+    }
 }

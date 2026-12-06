@@ -123,6 +123,9 @@ pub struct PendingTrigger {
     /// filter (or `valid_card: SelfRef`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject_match_count: Option<u32>,
+    /// CR 510.2 + CR 603.2c: Damage summed across this firing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_total: Option<u32>,
     /// CR 706.2 + CR 706.4 + CR 603.12: die-roll result captured at trigger
     /// push so a reflexive "When you do … the result" sub-ability that resolves
     /// on its own stack entry (in a later apply(), after the original
@@ -159,6 +162,7 @@ impl PendingTrigger {
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         }
@@ -311,6 +315,7 @@ pub(super) struct TriggerEventContextSnapshot {
     current_trigger_event: Option<GameEvent>,
     current_trigger_events: Vec<GameEvent>,
     current_trigger_match_count: Option<u32>,
+    current_trigger_damage_total: Option<u32>,
     die_result_this_resolution: Option<i32>,
 }
 
@@ -319,11 +324,13 @@ pub(super) fn push_trigger_event_context(
     trigger_event: Option<&GameEvent>,
     trigger_events: &[GameEvent],
     subject_match_count: Option<u32>,
+    damage_total: Option<u32>,
 ) -> TriggerEventContextSnapshot {
     let snapshot = TriggerEventContextSnapshot {
         current_trigger_event: state.current_trigger_event.clone(),
         current_trigger_events: state.current_trigger_events.clone(),
         current_trigger_match_count: state.current_trigger_match_count,
+        current_trigger_damage_total: state.current_trigger_damage_total,
         die_result_this_resolution: state.die_result_this_resolution,
     };
     state.current_trigger_event = trigger_event
@@ -335,6 +342,7 @@ pub(super) fn push_trigger_event_context(
         trigger_events.to_vec()
     };
     state.current_trigger_match_count = subject_match_count;
+    state.current_trigger_damage_total = damage_total;
     snapshot
 }
 
@@ -345,6 +353,7 @@ pub(super) fn restore_trigger_event_context(
     state.current_trigger_event = snapshot.current_trigger_event;
     state.current_trigger_events = snapshot.current_trigger_events;
     state.current_trigger_match_count = snapshot.current_trigger_match_count;
+    state.current_trigger_damage_total = snapshot.current_trigger_damage_total;
     state.die_result_this_resolution = snapshot.die_result_this_resolution;
 }
 
@@ -356,8 +365,13 @@ pub(super) fn push_resolving_trigger_context(
     state: &mut GameState,
     ctx: &crate::types::game_state::ResolvingTriggerContext,
 ) -> TriggerEventContextSnapshot {
-    let snapshot =
-        push_trigger_event_context(state, ctx.event.as_ref(), &ctx.events, ctx.match_count);
+    let snapshot = push_trigger_event_context(
+        state,
+        ctx.event.as_ref(),
+        &ctx.events,
+        ctx.match_count,
+        ctx.damage_total,
+    );
     state.die_result_this_resolution = ctx.die_result;
     snapshot
 }
@@ -377,6 +391,7 @@ fn ward_cost_to_ability_cost(ward_cost: &WardCost) -> AbilityCost {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         },
@@ -475,6 +490,7 @@ struct ActiveSuppressTriggerStatic {
 /// is pushed to the stack.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingTriggerContext {
+    /// The firing payload, including any damage total needed after placement pauses.
     pub pending: PendingTrigger,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trigger_events: Vec<GameEvent>,
@@ -2015,8 +2031,8 @@ fn counter_occurrence_scope(trig_def: &TriggerDefinition) -> CounterOccurrenceSc
 fn groups_simultaneous_occurrences(trig_def: &TriggerDefinition) -> bool {
     if trig_def.mode == TriggerMode::DamageReceived {
         return match trig_def.damage_received_grouping {
-            DamageReceivedGrouping::PerEvent => false,
-            DamageReceivedGrouping::WholeBatch | DamageReceivedGrouping::PerPlayerRecipient => true,
+            DamageReceivedGrouping::PerEvent | DamageReceivedGrouping::PerRecipient => false,
+            DamageReceivedGrouping::WholeBatch => true,
         };
     }
     trig_def.batched
@@ -2026,20 +2042,18 @@ fn groups_simultaneous_occurrences(trig_def: &TriggerDefinition) -> bool {
 /// recipient. Older active damage definitions (including delayed triggers)
 /// encode a singular "a player" as an exact player filter.
 fn damage_fires_per_player_recipient(trig_def: &TriggerDefinition) -> bool {
-    match trig_def.mode {
-        TriggerMode::DamageReceived => {
-            trig_def.damage_received_grouping == DamageReceivedGrouping::PerPlayerRecipient
-        }
-        TriggerMode::DamageDoneOnceByController | TriggerMode::DamageDone if trig_def.batched => {
-            match trig_def.damage_received_grouping {
-                DamageReceivedGrouping::PerPlayerRecipient => true,
-                DamageReceivedGrouping::WholeBatch => false,
-                DamageReceivedGrouping::PerEvent => {
-                    trig_def.valid_target == Some(TargetFilter::Player)
-                }
-            }
-        }
-        _ => false,
+    if !trig_def.batched
+        || !matches!(
+            trig_def.mode,
+            TriggerMode::DamageDoneOnceByController | TriggerMode::DamageDone
+        )
+    {
+        return false;
+    }
+    match trig_def.damage_received_grouping {
+        DamageReceivedGrouping::PerRecipient => true,
+        DamageReceivedGrouping::WholeBatch => false,
+        DamageReceivedGrouping::PerEvent => trig_def.valid_target == Some(TargetFilter::Player),
     }
 }
 
@@ -2080,19 +2094,14 @@ fn matching_damage_events_by_player_recipient(
         ) {
             continue;
         }
-        let normalized = if trig_def.mode == TriggerMode::DamageReceived {
-            // The passive matcher admitted this original per-source DamageDealt event.
-            candidate.clone()
-        } else if let Some(event) =
+        let Some(normalized) =
             super::trigger_matchers::matching_damage_done_once_by_controller_event(
                 candidate,
                 trig_def,
                 source_context,
                 state,
             )
-        {
-            event
-        } else {
+        else {
             continue;
         };
         match groups
@@ -2106,6 +2115,93 @@ fn matching_damage_events_by_player_recipient(
     groups.into_iter().map(|(_, events)| events).collect()
 }
 
+/// CR 603.2c + CR 510.2: recipient-led triggers see one occurrence
+/// per recipient in a combat damage step. A per-source threshold still
+/// reads each source separately.
+fn damage_received_fires_per_recipient(trig_def: &TriggerDefinition) -> bool {
+    trig_def.mode == TriggerMode::DamageReceived
+        && match trig_def.damage_received_grouping {
+            DamageReceivedGrouping::PerRecipient => true,
+            DamageReceivedGrouping::PerEvent | DamageReceivedGrouping::WholeBatch => false,
+        }
+        && match trig_def.damage_amount.map(|threshold| threshold.scope) {
+            None | Some(DamageAmountScope::WholeEvent) => true,
+            Some(DamageAmountScope::PerSource) => false,
+        }
+}
+
+fn damage_conditions_checked_per_member(trig_def: &TriggerDefinition) -> bool {
+    damage_received_fires_per_recipient(trig_def)
+        || damage_received_aggregates_whole_event(trig_def)
+}
+
+/// CR 603.2c: the single authority for which received damage forms one
+/// occurrence. Admits each `DamageDealt` member through the shared per-candidate
+/// filter chain, then groups members by `occurrence_key` in first-seen order; a
+/// record with no key forms its own group. Callers pick the matcher and any
+/// post-sum threshold.
+#[allow(clippy::too_many_arguments)] // The shared per-candidate filter chain needs each input.
+fn matching_damage_received_groups<K: Eq + std::hash::Hash>(
+    state: &GameState,
+    event_batch: &[GameEvent],
+    trig_def: &TriggerDefinition,
+    source_context: &TriggerSourceContext,
+    controller: PlayerId,
+    matcher: TriggerMatcher,
+    active_suppress_triggers: &[ActiveSuppressTriggerStatic],
+    conditions: FiringConditions<'_>,
+    occurrence_key: impl Fn(&TargetRef, bool, Option<u64>) -> Option<K>,
+) -> Vec<Vec<(usize, GameEvent)>> {
+    let mut indices = HashMap::new();
+    let mut groups: Vec<Vec<(usize, GameEvent)>> = Vec::new();
+    for (index, candidate) in event_batch.iter().enumerate() {
+        let GameEvent::DamageDealt {
+            target,
+            is_combat,
+            target_incarnation,
+            ..
+        } = candidate
+        else {
+            continue;
+        };
+        if !candidate_passes_batched_filters(
+            state,
+            candidate,
+            trig_def,
+            source_context,
+            controller,
+            matcher,
+            active_suppress_triggers,
+            conditions,
+        ) {
+            continue;
+        }
+        let group_index = occurrence_key(target, *is_combat, *target_incarnation)
+            .map_or(groups.len(), |key| {
+                *indices.entry(key).or_insert(groups.len())
+            });
+        let member = (index, candidate.clone());
+        if group_index == groups.len() {
+            groups.push(vec![member]);
+        } else {
+            groups[group_index].push(member);
+        }
+    }
+    groups
+}
+
+fn received_damage_total(members: &[(usize, GameEvent)]) -> u32 {
+    members
+        .iter()
+        .filter_map(|(_, event)| {
+            let GameEvent::DamageDealt { amount, .. } = event else {
+                return None;
+            };
+            Some(*amount)
+        })
+        .fold(0, u32::saturating_add)
+}
+
 /// CR 120.4b: a received-damage threshold with no source scoping reads the whole
 /// simultaneous damage event, so the trigger fires once per recipient with the
 /// batch summed — not once per damaging source. Class-level property of the
@@ -2115,14 +2211,6 @@ fn matching_damage_events_by_player_recipient(
 /// aggregation domain fails to compile here rather than silently defaulting to
 /// the per-event path.
 ///
-/// This is the only production read that BRANCHES ON the aggregation domain to
-/// select runtime behavior. One other production site reads the scope without
-/// branching on its meaning: `is_per_source_damage_scope` in `types/ability.rs`,
-/// the `skip_serializing_if` guard that elides the default pole. That guard is a
-/// non-exhaustive `matches!`, so it will NOT fail to compile on a third variant
-/// — it would simply stop eliding, which is the correct default. Anyone adding a
-/// variant should still read it deliberately rather than trusting the compiler
-/// to surface every site.
 fn damage_received_aggregates_whole_event(trig_def: &TriggerDefinition) -> bool {
     if !matches!(trig_def.mode, TriggerMode::DamageReceived) {
         return false;
@@ -2146,81 +2234,11 @@ fn damage_received_aggregates_whole_event(trig_def: &TriggerDefinition) -> bool 
     }
 }
 
-/// CR 120.4b + CR 603.2c: group a simultaneous damage batch by recipient and
-/// keep only the recipients whose SUMMED damage satisfies the trigger's
-/// threshold. CR 120.4 processes damage in one four-part sequence, and the
-/// worked example printed under CR 120.4d states a multi-source event as a
-/// single bracketed entry, so two sources each dealing 2 to one recipient is one
-/// 4-damage event for threshold purposes. Innocent Bystander's ruling says the
-/// same in card terms — it "triggers only if it's dealt 3 or more damage all at
-/// once".
-///
-/// Modeled on `matching_counter_added_events_by_recipient`: identical filter
-/// chain via the shared `candidate_passes_batched_filters`, grouping by
-/// recipient preserving first-seen order, no empty inner batches. The two
-/// genuine deltas are the grouping key (`TargetRef`, which covers object and
-/// player recipients uniformly) and the amount fold.
-///
-/// The `matcher` passed to `candidate_passes_batched_filters` is
-/// `damage_received_filters_match`, NOT `match_damage_received` — and that
-/// substitution is the load-bearing detail of this whole function. The strict
-/// matcher would drop every below-threshold event before the sum is formed, so
-/// the sum could never reach the threshold and the fold would be a no-op.
-fn matching_damage_received_whole_event_events(
-    state: &GameState,
-    event_batch: &[GameEvent],
-    trig_def: &TriggerDefinition,
-    source_context: &TriggerSourceContext,
-    controller: PlayerId,
-    active_suppress_triggers: &[ActiveSuppressTriggerStatic],
-    conditions: FiringConditions<'_>,
-) -> Vec<Vec<(usize, GameEvent)>> {
-    let Some(threshold) = trig_def.damage_amount else {
-        return Vec::new();
-    };
-    let mut groups: Vec<(TargetRef, Vec<(usize, GameEvent)>)> = Vec::new();
-    for (index, candidate) in event_batch.iter().enumerate() {
-        let GameEvent::DamageDealt { target, .. } = candidate else {
-            continue;
-        };
-        if !candidate_passes_batched_filters(
-            state,
-            candidate,
-            trig_def,
-            source_context,
-            controller,
-            super::trigger_matchers::damage_received_filters_match,
-            active_suppress_triggers,
-            conditions,
-        ) {
-            continue;
-        }
-        match groups.iter_mut().find(|(recipient, _)| recipient == target) {
-            Some((_, events)) => events.push((index, candidate.clone())),
-            None => groups.push((target.clone(), vec![(index, candidate.clone())])),
-        }
-    }
-    groups
-        .into_iter()
-        .filter(|(_, events)| {
-            let sum = events
-                .iter()
-                .map(|(_, event)| match event {
-                    GameEvent::DamageDealt { amount, .. } => *amount,
-                    _ => 0,
-                })
-                .fold(0u32, u32::saturating_add);
-            threshold
-                .comparator
-                .evaluate(sum as i32, threshold.threshold as i32)
-        })
-        .map(|(_, events)| events)
-        .collect()
-}
-
-/// CR 603.2c + CR 120.4b: firing granularity is once per simultaneous batch for
-/// "one or more" subject batching, whole-event damage aggregation, and the
-/// "the last [type] counter is removed" threshold class.
+/// CR 603.2c + CR 120.4b: these classes are collected from the simultaneous
+/// batch in one pass, and that pass yields one firing per occurrence it finds:
+/// "one or more" subject batching, recipient-led damage groups (one occurrence
+/// per recipient for each combat damage step), whole-event damage thresholds,
+/// and the "the last [type] counter is removed" class.
 ///
 /// Quantified occurrences may carry a subject count. Whole-event damage
 /// thresholds need batch deduplication to sum simultaneous damage, and
@@ -2236,6 +2254,7 @@ fn matching_damage_received_whole_event_events(
 fn fires_once_per_batch(trig_def: &TriggerDefinition) -> bool {
     groups_simultaneous_occurrences(trig_def)
         || damage_received_aggregates_whole_event(trig_def)
+        || damage_received_fires_per_recipient(trig_def)
         || counter_removal_threshold_fires_once_per_recipient(trig_def)
 }
 
@@ -2529,6 +2548,7 @@ fn restamp_scoped_player_from_phase_occurrence(ability: &mut ResolvedAbility, ev
 struct FiringGroup {
     raw: Vec<usize>,
     events: Vec<GameEvent>,
+    damage_total: Option<u32>,
     /// CR 603.2 + CR 603.3b: the firing's cause record: the members its own
     /// admission accepted, projected onto the cause axis (charter D4).
     causes: Vec<GameEvent>,
@@ -2542,6 +2562,14 @@ impl FiringGroup {
             causes: cause_axis_events(state, events.iter().cloned()),
             raw,
             events,
+            damage_total: None,
+        }
+    }
+
+    fn with_damage_total(state: &GameState, members: Vec<(usize, GameEvent)>, total: u32) -> Self {
+        Self {
+            damage_total: Some(total),
+            ..Self::from_indexed(state, members)
         }
     }
 
@@ -2554,6 +2582,7 @@ impl FiringGroup {
         Self {
             raw: admitted.into_iter().collect(),
             events: vec![event],
+            damage_total: None,
             causes,
         }
     }
@@ -2668,7 +2697,8 @@ fn trigger_firing_groups(
     // by construction — each firing's singleton declaration (below) is the
     // context the check needs.
     let grouped = groups_simultaneous_occurrences(trig_def);
-    if !grouped
+    let conditions_checked_per_member = grouped || damage_conditions_checked_per_member(trig_def);
+    if !conditions_checked_per_member
         && !is_player_led_attackers_declared(trig_def)
         && !matches!(
             trig_def.mode,
@@ -2723,18 +2753,61 @@ fn trigger_firing_groups(
         }
     } else if damage_received_aggregates_whole_event(trig_def) {
         // CR 120.4b: an unscoped received-damage threshold reads the whole
-        // simultaneous damage event, grouped by recipient and summed before
-        // the threshold applies. The threshold's aggregation alone leaves
-        // `subject_match_count` empty so "that much" reads the summed damage.
-        indexed_groups(matching_damage_received_whole_event_events(
+        // simultaneous damage event (Innocent Bystander "triggers only if it's
+        // dealt 3 or more damage all at once"). Admit members with
+        // `damage_received_filters_match`, not the strict matcher, so
+        // individually sub-threshold hits still reach their recipient's sum.
+        let Some(threshold) = trig_def.damage_amount else {
+            return Vec::new();
+        };
+        matching_damage_received_groups(
             state,
             event_batch,
             trig_def,
             source_context,
             controller,
+            super::trigger_matchers::damage_received_filters_match,
             active_suppress_triggers,
             conditions,
-        ))
+            |target, _, _| Some(target.clone()),
+        )
+        .into_iter()
+        .filter_map(|members| {
+            let total = received_damage_total(&members);
+            threshold
+                .comparator
+                .evaluate(total as i32, threshold.threshold as i32)
+                .then(|| FiringGroup::with_damage_total(state, members, total))
+        })
+        .collect()
+    } else if damage_received_fires_per_recipient(trig_def) {
+        matching_damage_received_groups(
+            state,
+            event_batch,
+            trig_def,
+            source_context,
+            controller,
+            matcher,
+            active_suppress_triggers,
+            conditions,
+            // CR 510.2 + CR 510.4 + CR 603.2c: group one combat step by
+            // recipient incarnation. Each noncombat record is its own occurrence.
+            |target, is_combat, incarnation| {
+                is_combat.then(|| {
+                    let incarnation = match target {
+                        TargetRef::Object(_) => incarnation,
+                        TargetRef::Player(_) => None,
+                    };
+                    (target.clone(), incarnation)
+                })
+            },
+        )
+        .into_iter()
+        .map(|members| {
+            let total = received_damage_total(&members);
+            FiringGroup::with_damage_total(state, members, total)
+        })
+        .collect()
     } else if damage_fires_per_player_recipient(trig_def) {
         indexed_groups(matching_damage_events_by_player_recipient(
             state,
@@ -2817,11 +2890,11 @@ fn trigger_firing_groups(
             causes,
         )]
     };
-    // Batched triggers already checked their conditions per candidate against
-    // the full event, before it was reduced to the resolution context.
+    // Batched and grouped damage triggers already checked their conditions
+    // per candidate before choosing a representative event.
     // Rechecking here would make event-count qualifiers read the narrowed
     // context instead of the declaration that caused the trigger.
-    if grouped {
+    if conditions_checked_per_member {
         return groups;
     }
     groups
@@ -4564,7 +4637,7 @@ fn collect_matching_triggers_inner(
             // for a `>= 3` threshold. Every OTHER filter (event shape, kind,
             // recipient, valid_source) still applies via
             // `damage_received_filters_match`; satisfaction is decided by
-            // `matching_damage_received_whole_event_events` below.
+            // `trigger_firing_groups` after grouping and summing the members.
             // `match_damage_received` itself stays strictly per-event, so the
             // fold-less registry consumers (`delayed_trigger_event_with_index`,
             // the zone-change latch) are unaffected.
@@ -4686,6 +4759,7 @@ fn collect_matching_triggers_inner(
             );
             for FiringGroup {
                 events: trigger_events,
+                damage_total,
                 causes,
                 ..
             } in firing_groups
@@ -4778,6 +4852,7 @@ fn collect_matching_triggers_inner(
                             }),
                         },
                         subject_match_count,
+                        damage_total,
                         die_result: None,
                         provenance: None,
                     },
@@ -8064,6 +8139,7 @@ fn collect_latched_batched_zone_triggers(
                     definition_ref: latched.definition_ref.clone(),
                 }),
                 subject_match_count,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -8569,6 +8645,7 @@ fn collect_pending_triggers_with_collection(
                             description: prowess_trig_def.description,
                             may_trigger_origin: None,
                             subject_match_count: None,
+                            damage_total: None,
                             die_result: None,
                             provenance: None,
                         }));
@@ -8620,6 +8697,7 @@ fn collect_pending_triggers_with_collection(
                                 description: ravenous_trigger.description,
                                 may_trigger_origin: None,
                                 subject_match_count: None,
+                                damage_total: None,
                                 die_result: None,
                                 provenance: None,
                             },
@@ -8669,6 +8747,7 @@ fn collect_pending_triggers_with_collection(
                                     keyword: KeywordKind::Firebending,
                                 }),
                                 subject_match_count: None,
+                                damage_total: None,
                                 die_result: None,
                                 provenance: None,
                             },
@@ -8720,6 +8799,7 @@ fn collect_pending_triggers_with_collection(
                             description: decayed_trigger.description,
                             may_trigger_origin: None,
                             subject_match_count: None,
+                            damage_total: None,
                             die_result: None,
                             provenance: None,
                         },
@@ -8777,6 +8857,7 @@ fn collect_pending_triggers_with_collection(
                                     keyword: KeywordKind::Exploit,
                                 }),
                                 subject_match_count: None,
+                                damage_total: None,
                                 die_result: None,
                                 provenance: None,
                             },
@@ -8860,6 +8941,7 @@ fn collect_pending_triggers_with_collection(
                                         description: Some("Ward".to_string()),
                                         may_trigger_origin: None,
                                         subject_match_count: None,
+                                        damage_total: None,
                                         die_result: None,
                                         provenance: None,
                                     }));
@@ -9754,6 +9836,7 @@ fn collect_pending_triggers_with_collection(
                         description: storm_trig_def.description,
                         may_trigger_origin: None,
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: Some(SyntheticTriggerProvenance::Storm {
                             copy_count: copy_count.max(0) as u32,
@@ -9819,6 +9902,7 @@ fn collect_pending_triggers_with_collection(
                     description: cascade_trig_def.description,
                     may_trigger_origin: None,
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 }));
@@ -9886,6 +9970,7 @@ fn collect_pending_triggers_with_collection(
                     description: ripple_trig_def.description,
                     may_trigger_origin: None,
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 }));
@@ -9980,6 +10065,7 @@ fn collect_pending_triggers_with_collection(
                     description: Some("Casualty".to_string()),
                     may_trigger_origin: None,
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 }));
@@ -10057,6 +10143,7 @@ fn collect_pending_triggers_with_collection(
                     description: Some("Conspire".to_string()),
                     may_trigger_origin: None,
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 }));
@@ -10137,6 +10224,7 @@ fn collect_pending_triggers_with_collection(
                         description: Some("Replicate".to_string()),
                         may_trigger_origin: None,
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     }));
@@ -10196,6 +10284,7 @@ fn collect_pending_triggers_with_collection(
                     description: Some("Demonstrate".to_string()),
                     may_trigger_origin: None,
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 }));
@@ -10230,6 +10319,7 @@ fn collect_pending_triggers_with_collection(
                         description: trig_def.description,
                         may_trigger_origin: None,
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     }));
@@ -10268,6 +10358,7 @@ fn collect_pending_triggers_with_collection(
                         description: trig_def.description,
                         may_trigger_origin: None,
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     }));
@@ -10363,6 +10454,7 @@ fn collect_pending_triggers_with_collection(
                             description: trig_def.description,
                             may_trigger_origin: None,
                             subject_match_count: None,
+                            damage_total: None,
                             die_result: None,
                             provenance: None,
                         }));
@@ -10410,6 +10502,7 @@ fn collect_pending_triggers_with_collection(
                             description: trig_def.description,
                             may_trigger_origin: None,
                             subject_match_count: None,
+                            damage_total: None,
                             die_result: None,
                             provenance: None,
                         }));
@@ -10459,6 +10552,7 @@ fn collect_pending_triggers_with_collection(
                         description: trig_def.description,
                         may_trigger_origin: None,
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     }));
@@ -10511,6 +10605,7 @@ fn collect_pending_triggers_with_collection(
                         description: trig_def.description,
                         may_trigger_origin: None,
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     }));
@@ -10692,6 +10787,7 @@ fn pending_trigger_has_no_legal_resolution_targets(
         pending.trigger_event.as_ref(),
         &ctx.trigger_events,
         pending.subject_match_count,
+        pending.damage_total,
     );
     let empty = match super::ability_utils::build_target_slots(state, &pending.ability) {
         Ok(slots) => {
@@ -10837,6 +10933,7 @@ fn ring_pending_trigger(
         description: Some(description.to_string()),
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     })
@@ -11730,6 +11827,7 @@ fn group_is_order_independent(state: &GameState, group: &[PendingTriggerContext]
                 disjoint_per_attacker_fanout,
             )
             && t.subject_match_count == first.pending.subject_match_count
+            && t.damage_total == first.pending.damage_total
             // `may_trigger_origin` identifies the per-definition remembered
             // choice key. It is not part of a nonoptional trigger's resolution
             // function, so distinct live occurrence refs must not turn two
@@ -13607,10 +13705,9 @@ enum DelayedObservers {
 /// ([`settle_entry_batch_scan`]); everything else is queued exactly as
 /// [`collect_triggers_into_deferred`] queues it.
 ///
-/// The gate reads the action's wait (`state.waiting_for`) to decide whether the
-/// action has settled, so the caller must have installed the wait it is about to
-/// return: entries are held only while that wait is not `Priority`, and are
-/// released by the first collector that runs once it is.
+/// Install the action's wait before collecting. The entry gate also checks
+/// for an unresolved replacement or the remaining positions of a compound
+/// token event. The first collector after settlement releases held entries.
 pub(super) fn collect_action_end_triggers_into_deferred(
     state: &mut GameState,
     events: &[GameEvent],
@@ -13738,13 +13835,14 @@ fn entry_event_is_held(state: &GameState, event: &GameEvent) -> bool {
             }))
 }
 
-/// CR 117.5 + CR 614.12a + CR 616.1f: has the action settled? `Priority` with no
-/// replacement parked is the complement of "any pause", so no prompt shape is
-/// enumerated, as in `effects::token::realize_settled_token_battlefield_entry`.
-/// `pending_replacement` is read as a field because the record is parked before
-/// its wait is installed (see `engine_priority::run_post_action_pipeline`).
+/// CR 117.5 + CR 614.12a + CR 616.1f: an action settles at Priority after
+/// its replacement and compound token delivery have finished. A batch that
+/// just finished an entry temporarily sets Priority before resuming the rest
+/// of its event, so the cursor still owns those entries at that boundary.
 fn action_has_settled(state: &GameState) -> bool {
-    matches!(state.waiting_for, WaitingFor::Priority { .. }) && state.pending_replacement.is_none()
+    matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && state.pending_replacement.is_none()
+        && !super::effects::counters::parked_token_event_delivery_is_ready(state)
 }
 
 /// CR 614.12a + CR 616.1 + CR 707.5: is a battlefield entry still being made?
@@ -13777,6 +13875,9 @@ pub(crate) fn battlefield_entry_in_progress(state: &GameState) -> bool {
         )
         || !state.liminal_entries.is_empty()
         || state.pending_token_battlefield_entry.is_some()
+        // CR 603.6a: finishing one batch still leaves the other positions of
+        // its compound creation in the same battlefield-entry instruction.
+        || super::effects::counters::parked_token_event_delivery_is_ready(state)
         || state.deferred_entry_events.iter().any(|parked| {
             matches!(
                 parked.state,
@@ -15265,6 +15366,7 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
         description,
         may_trigger_origin,
         subject_match_count,
+        damage_total,
         die_result,
         provenance,
         ..
@@ -15340,6 +15442,7 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
             description,
             source_name,
             subject_match_count,
+            damage_total,
             die_result,
             provenance,
         },
@@ -16051,6 +16154,7 @@ pub(crate) fn classify_pending_triggered_mana(
         trigger.trigger_event.as_ref(),
         &context.trigger_events,
         trigger.subject_match_count,
+        trigger.damage_total,
     );
     let slots_are_empty = matches!(
         super::ability_utils::build_target_slots(state, &trigger.ability),
@@ -16261,6 +16365,7 @@ fn dispatch_pending_trigger_context_core(
         trigger_event.as_ref(),
         &trigger_events,
         subject_match_count,
+        trigger.damage_total,
     );
 
     let prepared = prepare_trigger_targets(state, &trigger);
@@ -16529,6 +16634,7 @@ fn resolve_accepted_triggered_mana_body(
             trigger_definition: trigger.ability.trigger_definition_ref.as_ref(),
             trigger_event: trigger.trigger_event.as_ref(),
             subject_match_count: trigger.subject_match_count,
+            damage_total: trigger.damage_total,
             die_result: trigger.die_result,
         }),
         Some(trigger_events.to_vec()),
@@ -18948,6 +19054,7 @@ pub(crate) fn collect_state_triggers(
                     description: trigger.description.clone(),
                     may_trigger_origin: None,
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 });
@@ -20095,8 +20202,11 @@ fn player_scope_unbound(scope: &PlayerScope, reader: BindingReader) -> bool {
 /// while a wrong `false` deletes a real ability off the stack.
 fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bool {
     match qty {
+        QuantityRef::Power { scope, target_slot } => {
+            object_scope_unbound(*scope, reader)
+                || target_slot.announced_filter().is_some_and(|filter| filter_binding_diverges(filter, reader))
+        }
         QuantityRef::CountersOn { scope, .. }
-        | QuantityRef::Power { scope }
         | QuantityRef::BasePower { scope }
         | QuantityRef::Intensity { scope }
         | QuantityRef::Toughness { scope }
@@ -21550,6 +21660,7 @@ fn delayed_trigger_to_context(
     trigger_events: Vec<GameEvent>,
     matched_alternative: usize,
     causes: Vec<GameEvent>,
+    damage_total: Option<u32>,
 ) -> PendingTriggerContext {
     let trigger_event = trigger_events
         .first()
@@ -21614,6 +21725,7 @@ fn delayed_trigger_to_context(
             description: None,
             may_trigger_origin: None,
             subject_match_count,
+            damage_total,
             die_result: None,
             provenance: None,
         },
@@ -21640,6 +21752,7 @@ struct DelayedEventFiring {
     events: Vec<GameEvent>,
     /// The firing group's cause record, when supplied by the group collector.
     causes: Option<Vec<GameEvent>>,
+    damage_total: Option<u32>,
 }
 
 pub(crate) fn recorded_battlefield_departure_pin(
@@ -21767,6 +21880,7 @@ fn delayed_whenever_event_firings(
                 consume,
                 events: group.events,
                 causes: Some(group.causes),
+                damage_total: group.damage_total,
             });
             // CR 400.7 + CR 603.2c: the watched incarnation departs once.
             // Repeated records of that departure cannot add another firing.
@@ -21835,8 +21949,8 @@ fn collect_matching_delayed_triggers_with(
     // `or_trigger` alternative (0 = primary); it threads to the carried
     // gate so only the FIRED alternative's embedded condition is rechecked
     // at resolution, never the conjunction of both.
-    // The last element is the firing's cause record from its firing group
-    // (charter D4); `None` projects the firing's own events onto the cause axis.
+    // The two optional values carry the group's cause record (charter D4)
+    // and its damage total. With no cause record, project the firing's events.
     type FiringTuple = (
         DelayedTrigger,
         Vec<usize>,
@@ -21844,6 +21958,7 @@ fn collect_matching_delayed_triggers_with(
         bool,
         usize,
         Option<Vec<GameEvent>>,
+        Option<u32>,
     );
     let mut to_fire: Vec<FiringTuple> = Vec::new();
     let mut to_remove: Vec<(usize, DelayedEventFiring, usize)> = Vec::new();
@@ -21892,6 +22007,7 @@ fn collect_matching_delayed_triggers_with(
                         false,
                         0,
                         firing.causes,
+                        firing.damage_total,
                     ));
                 }
             }
@@ -22020,6 +22136,7 @@ fn collect_matching_delayed_triggers_with(
                         consume: vec![event_index],
                         events: vec![trigger_event],
                         causes: None,
+                        damage_total: None,
                     },
                     matched_alternative,
                 ));
@@ -22033,6 +22150,7 @@ fn collect_matching_delayed_triggers_with(
                     vec![trigger_event],
                     false,
                     matched_alternative,
+                    None,
                     None,
                 ));
             }
@@ -22071,6 +22189,7 @@ fn collect_matching_delayed_triggers_with(
                     false,
                     0,
                     None,
+                    None,
                 ));
             }
         }
@@ -22107,6 +22226,7 @@ fn collect_matching_delayed_triggers_with(
                 true,
                 alternative,
                 firing.causes,
+                firing.damage_total,
             ));
         } else if let Some(disposition) = unfired_dispositions.remove(&idx) {
             super::lifecycle::record_delayed_terminal(trigger.provenance.firing(), disposition);
@@ -22124,6 +22244,7 @@ fn collect_matching_delayed_triggers_with(
                 removed_one_shot,
                 matched_alternative,
                 causes,
+                damage_total,
             )| {
                 // CR 603.2c + CR 510.2: The consumed IDENTITY is the raw originating
                 // buffer event. For an expanded multi-fire combat trigger that is the
@@ -22159,6 +22280,7 @@ fn collect_matching_delayed_triggers_with(
                     trigger_events,
                     matched_alternative,
                     causes,
+                    damage_total,
                 );
                 if removed_one_shot {
                     if let Some(origin) = origin {
@@ -26567,6 +26689,7 @@ pub mod tests {
                 keyword: KeywordKind::Exploit,
             }),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         };
@@ -27621,6 +27744,7 @@ pub mod tests {
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         };
@@ -27883,6 +28007,7 @@ pub mod tests {
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         };
@@ -28703,7 +28828,7 @@ pub mod tests {
         assert!(!damage_fires_per_player_recipient(&trigger));
         trigger.damage_received_grouping = DamageReceivedGrouping::WholeBatch;
         assert!(!damage_fires_per_player_recipient(&trigger));
-        trigger.damage_received_grouping = DamageReceivedGrouping::PerPlayerRecipient;
+        trigger.damage_received_grouping = DamageReceivedGrouping::PerRecipient;
         assert!(damage_fires_per_player_recipient(&trigger));
 
         let mixed_recipient = parsed_trigger(
@@ -29054,6 +29179,7 @@ pub mod tests {
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         }));
@@ -32762,6 +32888,7 @@ pub mod tests {
             obj.keywords.push(Keyword::Firebending(QuantityExpr::Ref {
                 qty: crate::types::ability::QuantityRef::Power {
                     scope: crate::types::ability::ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             }));
         }
@@ -33516,6 +33643,7 @@ pub mod tests {
                             count: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: crate::types::ability::ObjectScope::CostPaidObject,
+                                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                                 },
                             },
                             target: TargetFilter::SelfRef,
@@ -34123,6 +34251,7 @@ pub mod tests {
                             value: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: crate::types::ability::ObjectScope::Source,
+                                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                                 },
                             },
                         },
@@ -34242,6 +34371,7 @@ pub mod tests {
                             value: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: crate::types::ability::ObjectScope::Source,
+                                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                                 },
                             },
                         },
@@ -34404,6 +34534,7 @@ pub mod tests {
                             value: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: crate::types::ability::ObjectScope::Source,
+                                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                                 },
                             },
                         },
@@ -34890,6 +35021,7 @@ pub mod tests {
                 trigger_event: None,
                 trigger_events: Vec::new(),
                 trigger_match_count: None,
+                damage_total: None,
                 return_result_occurrence: None,
                 replacement_action: None,
                 prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
@@ -35470,6 +35602,7 @@ pub mod tests {
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         };
@@ -35550,6 +35683,7 @@ pub mod tests {
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         };
@@ -35574,6 +35708,7 @@ pub mod tests {
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         };
@@ -37312,7 +37447,8 @@ pub mod tests {
         // The quantity entry: object scope and population.
         assert_eq!(
             quantity(QuantityRef::Power {
-                scope: ObjectScope::Source
+                scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             }),
             (false, false, false)
         );
@@ -37477,6 +37613,7 @@ pub mod tests {
                 "ObjectScope::EventSource",
                 quantity(QuantityRef::Power {
                     scope: ObjectScope::EventSource,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }),
                 (false, true, true),
             ),
@@ -37484,6 +37621,7 @@ pub mod tests {
                 "ObjectScope::EventTarget",
                 quantity(QuantityRef::Power {
                     scope: ObjectScope::EventTarget,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }),
                 (false, true, true),
             ),
@@ -37760,6 +37898,7 @@ pub mod tests {
                 Axis::Targets,
                 quantity_leaf(QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }),
             ),
             (
@@ -40229,6 +40368,7 @@ pub mod tests {
                 description: None,
                 may_trigger_origin: None,
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -40368,6 +40508,7 @@ pub mod tests {
                 description: None,
                 may_trigger_origin: None,
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -40901,6 +41042,7 @@ pub mod tests {
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         }
@@ -41418,6 +41560,7 @@ pub mod tests {
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         };
@@ -44401,7 +44544,8 @@ pub mod tests {
             AbilityCost::PayLife {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Source
+                        scope: ObjectScope::Source,
+                        ..
                     }
                 }
             }
@@ -44761,6 +44905,7 @@ pub mod tests {
                 description: None,
                 may_trigger_origin: None,
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -48676,6 +48821,7 @@ pub mod tests {
                     trigger_definition: None,
                     trigger_event: None,
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                 }),
                 None,
@@ -49878,6 +50024,7 @@ pub mod tests {
                     rhs: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: crate::types::ability::ObjectScope::Source,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     },
                 },
@@ -55053,6 +55200,7 @@ pub mod tests {
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         })
@@ -55953,6 +56101,7 @@ pub mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -57730,6 +57879,7 @@ pub mod tests {
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         })
@@ -57760,6 +57910,7 @@ pub mod tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 player: TargetFilter::Controller,
@@ -57953,6 +58104,7 @@ pub mod tests {
             description: None,
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         })
@@ -61738,6 +61890,7 @@ pub mod tests {
                 description: None,
                 may_trigger_origin: None,
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -61994,6 +62147,7 @@ pub mod tests {
                 description: None,
                 may_trigger_origin: None,
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -62097,6 +62251,7 @@ pub mod tests {
                 description: None,
                 may_trigger_origin: None,
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -62299,6 +62454,7 @@ pub mod tests {
                 description: None,
                 may_trigger_origin: None,
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -62390,6 +62546,7 @@ pub mod tests {
                 description: None,
                 may_trigger_origin: None,
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -68539,6 +68696,7 @@ pub mod tests {
                 description: None,
                 may_trigger_origin: None,
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             })
@@ -69252,6 +69410,7 @@ mod pending_trigger_pin_reassignment_tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
