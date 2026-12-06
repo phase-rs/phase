@@ -172,6 +172,24 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     expect(result.current).toBe(true);
   });
 
+  it("counts a collapsed lands summary in a split pane's row, and not the rest of the row", () => {
+    // A split pane's middle row holding only a collapsed lands summary: a button
+    // standing in for its lands, with no permanent card in the row.
+    rows.removeAttribute("data-opponent-rows");
+    rows.setAttribute("data-opponent-cards", "");
+    const summary = element({ "data-grouped-ids": "11 12 13" }, rows);
+    rects.set(summary, { left: 100, right: 220, top: 150, bottom: 204 });
+    // The row reaches into the hint's band; the summary, at the left, does not.
+    moveRows(210);
+    const first = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(first.result.current).toBe(false);
+    first.unmount();
+    // The summary under the hint does.
+    rects.set(summary, { left: 1380, right: 1500, top: 156, bottom: 210 });
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(result.current).toBe(true);
+  });
+
   it("remeasures when a scroller on the rows' path scrolls", () => {
     const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
     expect(result.current).toBe(false);

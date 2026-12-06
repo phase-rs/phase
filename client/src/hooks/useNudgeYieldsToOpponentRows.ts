@@ -70,7 +70,11 @@ const NUDGE_SELECTOR = "[data-rail-nudge]";
 const OPPONENT_ROWS_SELECTOR = "[data-opponent-rows]";
 /** An opponent's row outside that viewport: the hint keeps clear of its cards. */
 const OPPONENT_CARDS_SELECTOR = "[data-opponent-cards]";
-const CARD_SELECTOR = "[data-permanent-card]";
+/**
+ * What occupies a row: each card, and each element that stands in for a group
+ * of objects (a collapsed lands or support summary, a command-zone chip).
+ */
+const CARD_SELECTOR = "[data-permanent-card], [data-grouped-ids]";
 const BOARD_SELECTOR = ".contain-paint";
 
 /** The viewport size a footprint was measured at. */
@@ -116,8 +120,10 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
  * scrollports show (a tapped or attached card can reach past its row's box).
  * The cards are those in that viewport and in the rows marked
  * `data-opponent-cards`: each opponent's creatures (the row of cards, or the
- * crowded creature grid) and a split pane's other row and middle row. Those
- * rows' empty space does not count, so the hint still shows beside the cards.
+ * crowded creature grid) and a split pane's other row and middle row. A
+ * collapsed lands or support summary (`data-grouped-ids`) counts as a card:
+ * it is the button that opens them. Those rows' empty space does not count, so
+ * the hint still shows beside the cards.
  *
  * The hints stay in their first-run order: a yielded hint is "not now", and
  * the next one still waits for it to be dismissed (deliberate).
@@ -216,7 +222,7 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
           cardObserver?.observe(holder, { subtree: true, attributes: true, attributeFilter: ["style"] });
         }
       }
-      // Each card as it is drawn now, as much of it as its scrollports show.
+      // Each card or summary as it is drawn now, as much of it as its scrollports show.
       const boxes = [
         ...rows.map((row) => row.getBoundingClientRect()),
         ...cardHolders.flatMap((holder) => Array.from(holder.querySelectorAll(CARD_SELECTOR), (card) => visibleRect(card))),

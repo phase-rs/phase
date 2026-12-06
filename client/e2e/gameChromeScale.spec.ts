@@ -25,8 +25,9 @@ const nativeDefaults = envelope.data.state;
 const enchantLand = { Enchant: { type: "Typed", type_filters: ["Land"], controller: null, properties: [] } };
 const enchantOpponentArtifact = { Enchant: { type: "Typed", type_filters: ["Artifact"], controller: "Opponent", properties: [] } };
 // "stack-creature": the same Invasion trigger on the stack, targeting the last
-// opponent's Grizzly Bears instead of a Pithing Needle.
-type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "tap-animation" | "citadel" | "empty";
+// opponent's Grizzly Bears instead of a Pithing Needle. "lands-only": each
+// opponent controls only its Forest.
+type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "tap-animation" | "citadel" | "empty" | "lands-only";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -54,7 +55,7 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
   const trigger = scene === "stack-creature" ? { ...invasionTrigger, targets: [{ Object: 100 + seats }] } : invasionTrigger;
   const objects = [
     boardObject("forest", 1, 0, "Hand"),
-    ...Array.from({ length: scene === "empty" ? 1 : seats }, (_, seat) =>
+    ...Array.from({ length: scene === "empty" || scene === "lands-only" ? 1 : seats }, (_, seat) =>
       boardObject("grizzly bears", 101 + seat, seat, "Battlefield", {
         ...(scene ? { entered_battlefield_turn: 0 } : {}),
         ...(scene && seat === 0 ? { tapped: true, counters: { Stun: 1 } } : {}),
@@ -68,7 +69,7 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
       boardObject(attachmentZone === "lands" ? "wild growth" : "relic bind", 150 + seat * 10 + index, attachmentZone === "lands" ? seat : 0, "Battlefield", {
         attached_to: { type: "Object", data: (attachmentZone === "lands" ? 110 : 120) + seat },
       }))),
-    ...((scene === "tapped" || scene === "tap-animation" || scene === "citadel") && !withBattle ? [] :
+    ...((scene === "tapped" || scene === "tap-animation" || scene === "citadel" || scene === "lands-only") && !withBattle ? [] :
       opponents.map((seat) => boardObject("pithing needle", 120 + seat, seat, "Battlefield", {
         ...(scene ? { chosen_attributes: [{ type: "CardName", value: "Forest" }] } : {}),
         attachments: attachmentZone === "support" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
@@ -1225,6 +1226,45 @@ for (const { row, cardId } of splitRowCases) {
     expect(await cardTakesTapAtCentre(card)).toBe(true);
   });
 }
+
+test("4-seat split, collapsed lands: a first-run hint yields over an opponent's lands summary, which stays tappable, and returns with room", async ({ page }) => {
+  // Each opponent controls only a Forest, and lands are collapsed: seat 3's
+  // middle row holds its lands summary button and no permanent card.
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "lands-only", layout: "split", collapsedZone: "lands" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const area = page.getByTestId("player-area-3");
+  const summary = area.locator('button[data-grouped-ids~="113"]');
+  await expect(hint).toHaveCount(1);
+  await expect(summary).toBeVisible();
+  await expect(area.locator("[data-permanent-card]")).toHaveCount(0);
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const hintBox = (await hint.boundingBox())!;
+  const summaryBox = (await summary.boundingBox())!;
+  const centre = { x: summaryBox.x + summaryBox.width / 2, y: summaryBox.y + summaryBox.height / 2 };
+  // Premises: the summary sits in the hint's column, above the hint.
+  expect(centre.x).toBeGreaterThan(hintBox.x + 8);
+  expect(centre.x).toBeLessThan(hintBox.x + hintBox.width - 8);
+  expect(hintBox.y).toBeGreaterThan(summaryBox.y + summaryBox.height + 40);
+
+  // Drag up until the shown hint would cover the summary's centre.
+  await dragRail(page, centre.y - 20 - hintBox.y);
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+  expect(await cardTakesTapAtCentre(summary), "the covered summary takes a tap at its centre").toBe(true);
+
+  // Down until the hint clears the summary by 8 px: it returns and stays.
+  const parked = centre.y - 20;
+  await dragRail(page, summaryBox.y + summaryBox.height + 8 - parked);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+  const returned = (await hint.boundingBox())!;
+  expect(returned.y).toBeGreaterThanOrEqual(summaryBox.y + summaryBox.height);
+  expect(returned.y).toBeLessThan(summaryBox.y + summaryBox.height + 16);
+  expect(await cardTakesTapAtCentre(summary)).toBe(true);
+});
 
 test("4-seat split, normal motion: a first-run hint due as the last stack entry resolves is never painted over the opponent's creature that entry taps into its band", async ({ page }) => {
   const viewport = { width: 1600, height: 1200 };
