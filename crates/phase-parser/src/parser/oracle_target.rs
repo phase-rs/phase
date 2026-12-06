@@ -3692,6 +3692,26 @@ pub(crate) fn parse_direct_attacker_target(input: &str) -> OracleResult<'_, Targ
     }
 }
 
+// Keep the combinator's filter temporaries off the recursive type-phrase frame.
+#[inline(never)]
+fn parse_ability_or_cost_suffix(input: &str) -> OracleResult<'_, FilterProp> {
+    preceded(
+        terminated(tag("with"), space1),
+        alt((
+            nom_filter::parse_mana_ability,
+            value(
+                FilterProp::HasXInManaCost,
+                verify(nom_filter::parse_x_in_cost_predicate, |slot| {
+                    *slot == nom_filter::CostSlot::Mana
+                }),
+            ),
+            nom_filter::parse_no_abilities,
+            nom_filter::parse_has_abilities,
+        )),
+    )
+    .parse(input)
+}
+
 fn parse_type_phrase_folding_unbound<'a>(
     text: &'a str,
     ctx: &mut ParseContext,
@@ -4446,6 +4466,9 @@ fn parse_type_phrase_folding_unbound<'a>(
     for separator in TYPE_SEPARATORS {
         if let Ok((after_sep, _)) = tag::<_, _, OracleError<'_>>(*separator).parse(rest_lower) {
             let after_trimmed = after_sep.trim_start();
+            let right_is_bare_card = is_article_led_bare_card(after_trimmed);
+            let qualified_card_candidate =
+                *separator == "or " && left_card_suffix && right_is_bare_card;
             let can_recurse = if separator.starts_with(',') {
                 starts_with_or_article_type_segment(after_trimmed)
             } else {
@@ -4464,9 +4487,9 @@ fn parse_type_phrase_folding_unbound<'a>(
                 // condition layer (`parse_you_control_a`) folds one level up, so it
                 // must remain as remainder (asserted by
                 // `parse_type_phrase_leaves_article_led_or_rhs_as_remainder`).
-                // A BARE-card RHS ("or a card with disturb" — Shipwreck Sifters)
-                // is a keyword-membership branch folded at the trigger layer, not a
-                // type union, so it is excluded even though the left carried "card".
+                // A bare-card RHS needs a parsed object qualifier. Keyword-only
+                // alternatives such as "or a card with disturb" remain with
+                // their existing grammar.
                 starts_with_type_word(after_trimmed)
                     // CR 205.4a + CR 205.2a: a disjunct may lead with a SUPERTYPE
                     // before its type word — "legendary creature", "basic land",
@@ -4507,10 +4530,10 @@ fn parse_type_phrase_folding_unbound<'a>(
                     || nom_target::parse_supertype_prefix(after_trimmed)
                         .is_ok_and(|(rest, _)| starts_with_type_phrase_lead(rest))
                     || (left_card_suffix
-                        && !is_article_led_bare_card(after_trimmed)
+                        && !right_is_bare_card
                         && starts_with_or_article_type_segment(after_trimmed))
             };
-            if let Some(original_rest) = can_recurse
+            if let Some(original_rest) = (can_recurse || qualified_card_candidate)
                 .then(|| pair.original_remainder(&lower[pos + rest_offset + separator.len()..]))
                 .flatten()
             {
@@ -4521,6 +4544,16 @@ fn parse_type_phrase_folding_unbound<'a>(
                     ThresholdReferent::Source,
                     provenance_time,
                 );
+                if qualified_card_candidate
+                    && !matches!(&other_filter, TargetFilter::Typed(typed)
+                    if typed.type_filters.as_slice() == [TypeFilter::Card]
+                    && typed.properties.iter().any(|prop| !matches!(
+                        prop,
+                        FilterProp::WithKeyword { .. } | FilterProp::HasKeywordKind { .. }
+                    )))
+                {
+                    continue;
+                }
                 if *separator == "or "
                     && card_type.is_none()
                     && subtype.is_none()
@@ -4574,6 +4607,11 @@ fn parse_type_phrase_folding_unbound<'a>(
                     left_extras,
                 );
                 let combined = merge_or_filters(left, other_filter);
+                // CR 608.2c: An explicitly qualified bare-card leg describes its
+                // own objects. Its suffix does not bind the left leg.
+                if qualified_card_candidate {
+                    return (combined, final_rest);
+                }
                 // CR 105.1 + CR 205.2: an article-led disjunct ("… or *an*
                 // artifact creature card") is a syntactically self-contained noun
                 // phrase, so the left leg's leading adjective properties
@@ -4737,22 +4775,11 @@ fn parse_type_phrase_folding_unbound<'a>(
     // this arm supplies the "with " lead + offset handling, mirroring
     // parse_counter_suffix. The predicates have disjoint heads
     // ("a ..."/"mana ..." vs "no ..." vs "abilities"), so alt order is
-    // immaterial.
-    {
-        let after_ws = lower[pos..].trim_start();
-        let ws = lower[pos..].len() - after_ws.len();
-        if let Ok((with_rest, _)) = (tag::<_, _, OracleError<'_>>("with"), space1).parse(after_ws) {
-            if let Ok((rest, prop)) = alt((
-                nom_filter::parse_mana_ability,
-                nom_filter::parse_no_abilities,
-                nom_filter::parse_has_abilities,
-            ))
-            .parse(with_rest)
-            {
-                properties.push(prop);
-                pos += ws + (after_ws.len() - rest.len());
-            }
-        }
+    // immaterial for the ability predicates. A mana-cost predicate describes
+    // the object itself (CR 202.1); activation-cost predicates require an event.
+    if let Ok((rest, prop)) = parse_ability_or_cost_suffix(lower[pos..].trim_start()) {
+        properties.push(prop);
+        pos = lower.len() - rest.len();
     }
 
     if let Some((keyword_props, consumed)) = parse_without_keyword_suffix(&lower[pos..]) {
@@ -5932,10 +5959,8 @@ fn starts_with_or_article_type_segment(text: &str) -> bool {
 
 /// True when `text` is an article-led BARE-card segment: "a/an card(s) …" with
 /// no type word before the "card" noun (e.g. "a card with disturb", Shipwreck
-/// Sifters). Such a disjunct is a keyword/predicate-membership branch folded at
-/// the trigger layer, NOT a card-*type* union like Overlord of the Balemurk's
-/// "a planeswalker card" (#5331) — so the type-disjunction splitter must not
-/// swallow it. `parse_card_or_cards_word` word-bounds "card"/"cards", so a typed
+/// Sifters). Callers decide whether a following qualifier belongs to this
+/// disjunct. `parse_card_or_cards_word` word-bounds "card"/"cards", so a typed
 /// lead ("a planeswalker card") returns false here.
 fn is_article_led_bare_card(text: &str) -> bool {
     alt((tag::<_, _, OracleError<'_>>("an "), tag("a ")))
