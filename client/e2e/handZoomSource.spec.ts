@@ -67,21 +67,21 @@ function handState(seats: number) {
   };
 }
 
-async function loadHand(page: Page, seats: number, motion: "normal" | "reduced") {
+async function loadHand(page: Page, seats: number, motion: "normal" | "reduced", speed = 1) {
   await page.emulateMedia({ reducedMotion: motion === "reduced" ? "reduce" : "no-preference" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(() => {
+  await page.addInitScript((animationSpeedMultiplier) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
       state: {
-        language: "en", multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: 1,
+        language: "en", multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier,
         masterVolume: 0, sfxVolume: 0, musicVolume: 0, cardPreviewMode: "follow", boardBackground: "none", nativeEngineEnabled: false,
       },
     }));
-  });
+  }, speed);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(handState(seats)));
@@ -163,27 +163,63 @@ for (const seats of [2, 4]) {
     test.use({ viewport: { width: 1440, height: 900 } });
 
     test("the card stays visible until the returning zoom is fully opaque", async ({ page }) => {
-      await loadHand(page, seats, "reduced");
+      // The exit fade is stretched (speed 8: about 0.64 s) so that the pointer can really come back
+      // while the zoom is part-transparent, instead of racing a fixed delay against an 80 ms fade.
+      await loadHand(page, seats, "reduced", 8);
       const at = await handPoint(page);
       expect(at).not.toBeNull();
       await page.mouse.move(at!.x, at!.y);
-      await expect.poll(async () => (await measure(page)).faces[at!.idx]).toBe(0);
+      await expect.poll(async () => (await measure(page)).faces[at!.idx], { timeout: 20_000 }).toBe(0);
+      await expect.poll(async () => (await measure(page)).zoom).toBe(1);
 
-      // Leave (the inspection clears after a 50 ms defer, then the 80 ms exit starts) and come back mid-exit.
+      // Leave; frame by frame, wait until the exit is genuinely under way, and pin that very element.
       await page.mouse.move(720, 250);
-      await page.waitForTimeout(90);
-      await page.mouse.move(at!.x, at!.y);
+      const interrupted = await page.waitForFunction(() => {
+        const z = document.querySelector("[data-card-preview]");
+        if (!z) return null;
+        let o = 1;
+        for (let n: Element | null = z; n; n = n.parentElement) o *= Number(getComputedStyle(n).opacity);
+        if (o <= 0.1 || o >= 0.9) return null;
+        (window as unknown as { __zoom: Element }).__zoom = z;
+        return o;
+      }, undefined, { polling: "raf", timeout: 20_000 });
+      expect(await interrupted.jsonValue()).toBeGreaterThan(0.1);
 
-      const seen: { face: number; zoom: number | null }[] = [];
-      for (let i = 0; i < 40; i++) {
-        const m = await measure(page);
-        seen.push({ face: m.faces[at!.idx], zoom: m.zoom });
-        await page.waitForTimeout(10);
-      }
-      // Never hidden while the zoom is part-transparent.
-      for (const s of seen) if (s.zoom !== null && s.zoom < 0.99) expect(s.face).toBe(1);
-      // And it does end up hidden under the opaque zoom.
-      expect(seen[seen.length - 1]).toEqual({ face: 0, zoom: 1 });
+      // Record every frame from here on, then bring the pointer back mid-exit.
+      await page.evaluate((idx) => {
+        type Frame = { face: number; zoom: number | null; same: boolean };
+        const w = window as unknown as { __zoom: Element; __frames: Frame[]; __stop: boolean };
+        w.__frames = [];
+        w.__stop = false;
+        const eff = (el: Element) => {
+          let o = 1;
+          for (let n: Element | null = el; n; n = n.parentElement) o *= Number(getComputedStyle(n).opacity);
+          return o;
+        };
+        const tick = () => {
+          const z = document.querySelector("[data-card-preview]");
+          const face = document.querySelectorAll("[data-hand-card]")[idx]?.querySelector("[data-hand-card-face]");
+          w.__frames.push({ face: face ? eff(face) : NaN, zoom: z ? eff(z) : null, same: z === w.__zoom });
+          if (!w.__stop) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }, at!.idx);
+      await page.mouse.move(at!.x, at!.y);
+      await expect.poll(async () => (await measure(page)).faces[at!.idx], { timeout: 20_000 }).toBe(0);
+      await page.evaluate(() => { (window as unknown as { __stop: boolean }).__stop = true; });
+
+      const frames = await page.evaluate(
+        () => (window as unknown as { __frames: { face: number; zoom: number | null; same: boolean }[] }).__frames,
+      );
+      expect(frames.every((f) => f.zoom === null || f.same)).toBe(true); // the same preview came back
+      const translucent = frames.filter((f) => f.zoom !== null && f.zoom < 0.99);
+      test.info().annotations.push({ type: "translucent frames", description: String(translucent.length) });
+      // The card is visible in every frame in which the returning zoom is part-transparent...
+      expect(translucent.map((f) => f.face)).toEqual(translucent.map(() => 1));
+      // ...and that was not vacuous: at 8x the fade-in spans a couple of dozen frames, so a handful is a floor.
+      expect(translucent.length).toBeGreaterThanOrEqual(10);
+      // ...and ends up hidden under the opaque zoom.
+      expect(frames[frames.length - 1]).toMatchObject({ face: 0, zoom: 1 });
     });
   });
 }
