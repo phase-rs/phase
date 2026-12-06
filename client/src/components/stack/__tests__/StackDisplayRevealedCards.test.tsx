@@ -117,6 +117,55 @@ describe("StackDisplay revealed cards", () => {
     expect(shown()).toEqual(["Revealed: Two Drop"]);
   });
 
+  // Review, 2026-12-06: the pointer resting on a covered card's closed bolt tab does not select
+  // that card, so its bubble stays closed and the tab's first click opens it. The card's own
+  // surface still opens it after the rest.
+  it("leaves a covered card's bubble closed while the pointer rests on its bolt tab, and opens it on the first click", () => {
+    const ability = (id: number, name: string) =>
+      buildStackEntry({
+        id,
+        source_id: id,
+        controller: 0,
+        kind: { type: "TriggeredAbility", data: { source_id: id, ability: { targets: [] }, source_name: name } },
+      });
+    const gameState = buildGameState({
+      objects: {},
+      stack: [ability(6, "Sazh's Chocobo"), ability(7, "Genemorph Imago")],
+      derived: { stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] } },
+    });
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const shown = () => within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+    const covered = document.querySelector<HTMLElement>('[data-stack-entry="6"]')!;
+    const tab = within(covered).getByTestId("stack-callout-toggle");
+    // Reach guard: the front card's bubble is the default, the covered card's tab is closed.
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+    expect(tab).toHaveAttribute("aria-expanded", "false");
+
+    // The pointer comes straight onto the covered card's tab and rests there.
+    fireEvent.mouseEnter(tab);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(tab).toHaveAttribute("aria-expanded", "false");
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+    // Its first click opens that card's bubble.
+    fireEvent.pointerDown(tab, { pointerType: "mouse" });
+    fireEvent.mouseDown(tab);
+    fireEvent.click(tab);
+    expect(tab).toHaveAttribute("aria-expanded", "true");
+    expect(shown()).toEqual(["Revealed: Two Drop"]);
+
+    // Control: on the card's own surface, after the rest, the bubble opens.
+    fireEvent.click(tab);
+    expect(tab).toHaveAttribute("aria-expanded", "false");
+    fireEvent.mouseLeave(covered);
+    act(() => vi.advanceTimersByTime(1000));
+    fireEvent.mouseEnter(covered);
+    act(() => vi.advanceTimersByTime(200));
+    expect(shown()).toEqual(["Revealed: Two Drop"]);
+  });
+
   // Howard, 2026-12-06: crossing the covered card's strip to reach the front card's bolt tab
   // took the hover, and raised the covered card whole over that tab.
   it("lets the pointer cross a covered card's strip to the front card's bolt tab", () => {

@@ -358,6 +358,50 @@ it("closes the auto-pass menu in a departing ability's bubble and hands focus to
   }
 });
 
+// Review, 2026-12-06: the auto-pass menu acts on its ability, so it closes when the last entry
+// leaves too, and its bubble fades with the panel. Only the read-only dialogs (below) stay.
+it("closes the auto-pass menu when the stack empties and lets its bubble fade with the panel", async () => {
+  const preferences = usePreferencesStore.getState();
+  const ui = useUiStore.getState();
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  vi.stubGlobal("jest", { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) });
+  browser.preference.matches = false;
+  act(() => { for (const listener of browser.listeners) listener(); });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  try {
+    useUiStore.getState().dismissPreview();
+    const last = buildStackEntry({ id: 10, source_id: 10, controller: 0,
+      kind: { type: "TriggeredAbility", data: { source_id: 10, ability: { targets: [] }, source_name: "Source 10" } } });
+    setGameStoreForTest({ gameState: gameStateFactory.withStack(last).build() });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    const bubble = screen.getByTestId("stack-callout");
+    const opener = within(bubble).getByRole("button", { name: /auto-pass/i });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const menu = screen.getByRole("menu");
+    act(() => within(menu).getAllByRole("menuitem")[0].focus());
+    // Reach guard: focus is inside the portaled menu.
+    expect(menu.contains(document.activeElement)).toBe(true);
+
+    setGameStoreForTest({ gameState: gameStateFactory.withStack().build() });
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    // The panel is leaving; the menu is gone and focus with it.
+    expect(screen.getByTestId("stack-panel")).toBeInTheDocument();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(document.body);
+    // Past the bubble's own 180ms fade, with the panel still leaving: the bubble has gone.
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(screen.getByTestId("stack-panel")).toBeInTheDocument();
+    expect(document.querySelector("[data-stack-callout]")).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+    usePreferencesStore.setState(preferences);
+    useUiStore.setState(ui);
+    useUiStore.getState().dismissPreview();
+  }
+});
+
 // Sol, 2026-12-06 (seventh round): an ability's dialogs live in its bubble, which fades with the
 // panel when the stack empties. An open one keeps the bubble, so it stays readable and closable
 // through the panel's exit like the spell's dialog above (#11537), not just the bubble's fade.

@@ -30,6 +30,7 @@ import { renderDescription } from "../../utils/description.ts";
 import { stackEntryDescription } from "../../utils/stackEntryDescription.ts";
 import { triggerArrival } from "./triggerArrival.ts";
 import { StackCallout } from "./StackCallout.tsx";
+import { isRendered } from "../ui/focusTarget.ts";
 import {
   stackCalloutFontPx, stackCalloutWidthPx, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
   stackNameTagMaxWidthPx, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
@@ -136,6 +137,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const tapOpensCalloutOnly = () => !isSpell && !calloutOpenAtPointerDown.current && !isValidTarget;
   const cardRef = useRef<HTMLDivElement>(null);
   const calloutRef = useRef<HTMLDivElement>(null);
+  // Whether this card has told the stack the pointer is on it (see the card's onMouseOver).
+  const hoverReported = useRef(false);
   const calloutId = useId();
   const [showControllerName, setShowControllerName] = useState(false);
   const objects = useGameStore((s) => s.gameState?.objects);
@@ -296,6 +299,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     if (!isLiveRef.current) return;
     openPreview();
     setPreviewSticky(true);
+    hoverReported.current = true;
     onHoverChange?.(true);
   });
 
@@ -570,7 +574,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     onFocusChange?.(true);
     const fromTouch = touchFocusPending.current;
     touchFocusPending.current = false;
-    if (event.target === event.currentTarget && !(fromTouch && tapOpensCalloutOnly())) openPreview();
+    // Focus coming back from this card's own bubble (Escape there) is not arriving: no preview.
+    const fromOwnCallout = event.relatedTarget instanceof Node && Boolean(calloutRef.current?.contains(event.relatedTarget));
+    if (event.target === event.currentTarget && !fromOwnCallout && !(fromTouch && tapOpensCalloutOnly())) openPreview();
   };
   // While one of the callout's menus or dialogs is open the entry stays focused, so its callout,
   // which holds the menu's trigger, stays too. When it closes, focus that left the entry and its
@@ -836,8 +842,19 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       // Hover keeps the bubble open: React counts the bubble (a portaled child) as part of the
       // card. The card preview follows the card's own DOM instead (the effect above), so the
       // pointer on the bubble never opens it.
-      onMouseEnter={isMobile ? undefined : () => onHoverChange?.(true)}
-      onMouseLeave={isMobile ? undefined : () => onHoverChange?.(false)}
+      // The pointer on the card itself selects it (after a rest, for a covered card); on its
+      // bolt tab alone it does not, so a closed bubble stays closed and the tab's first click
+      // opens it. Moving from the card onto the tab keeps the card's hover.
+      onMouseOver={isMobile ? undefined : (event) => {
+        if (hoverReported.current || !(event.target instanceof Element && elementInCardHover(event.target))) return;
+        hoverReported.current = true;
+        onHoverChange?.(true);
+      }}
+      onMouseLeave={isMobile ? undefined : () => {
+        if (!hoverReported.current) return;
+        hoverReported.current = false;
+        onHoverChange?.(false);
+      }}
       {...longPressHandlers}
       onPointerDown={(event) => {
         lastPointerType.current = event.pointerType;
@@ -1135,7 +1152,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
                 menuWidthPx={248}
                 // Drops any hover or sticky card preview while the player reads the options.
                 onOpenChange={handleCalloutMenuChange}
-                dismissed={entryDeparted}
+                // Its options act on the ability, so it closes once the ability has left, with
+                // the whole stack too; only the read-only dialogs stay through the panel's exit.
+                dismissed={entryDeparted || panelLeaving}
                 returnFocus={moveFocusToPanel}
                 renderTrigger={({ ref, open, toggle }) => {
                   // A standing yield turns the circle amber.
@@ -1318,11 +1337,10 @@ const TABBABLE = 'button:not([disabled]), [href], input:not([disabled]), select:
 
 /** Elements Tab reaches inside `root`, in document order; `withRoot` counts `root` itself first. */
 function tabbables(root: HTMLElement, withRoot: boolean): HTMLElement[] {
+  // A row veiled for a card flight (visibility: hidden) is laid out but takes no focus, nor
+  // does anything inert or hidden.
   const inside = Array.from(root.querySelectorAll<HTMLElement>(TABBABLE))
-    // A row veiled for a card flight (visibility: hidden) is laid out but takes no focus.
-    .filter((element) => !element.closest("[inert]")
-      && element.getClientRects().length > 0
-      && getComputedStyle(element).visibility !== "hidden");
+    .filter((element) => element.getClientRects().length > 0 && isRendered(element));
   return withRoot && root.tabIndex >= 0 ? [root, ...inside] : inside;
 }
 

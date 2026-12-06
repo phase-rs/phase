@@ -301,12 +301,19 @@ describe("StackEntry", () => {
       mount(true, { onDismissCallout });
       const bell = await screen.findByRole("button", { name: /auto-pass/i });
       act(() => card().focus());
+      // Reach guard: focus arriving at the card from outside does open its preview.
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
       fireEvent.keyDown(card(), { key: "Escape" });
       expect(onDismissCallout).toHaveBeenCalledTimes(1);
       act(() => bell.focus());
+      // The card's preview from focus arriving at it is put away: Escape must not open another.
+      act(() => useUiStore.getState().dismissPreview());
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
       fireEvent.keyDown(bell, { key: "Escape" });
       expect(onDismissCallout).toHaveBeenCalledTimes(2);
       expect(document.activeElement).toBe(card());
+      // Focus coming back from its own bubble is not arriving at the card: no preview.
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
     });
   });
 
