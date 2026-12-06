@@ -360,6 +360,118 @@ it("closes the auto-pass menu in a departing ability's bubble and hands focus to
   }
 });
 
+// Sol, 2026-12-06 (seventh round): an ability's dialogs live in its bubble, which fades with the
+// panel when the stack empties. An open one keeps the bubble, so it stays readable and closable
+// through the panel's exit like the spell's dialog above (#11537), not just the bubble's fade.
+it.each(["click", "Enter", "Space"] as const)("keeps an ability bubble's targets dialog open and closable via %s through the stack's exit", async (activation) => {
+  const preferences = usePreferencesStore.getState();
+  const ui = useUiStore.getState();
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  vi.stubGlobal("jest", { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) });
+  browser.preference.matches = false;
+  act(() => { for (const listener of browser.listeners) listener(); });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  try {
+    const ability = buildStackEntry({ id: 10, source_id: 10, controller: 0,
+      kind: { type: "TriggeredAbility", data: { source_id: 10, ability: { targets: [] }, source_name: "Genemorph Imago" } } });
+    setGameStoreForTest({ gameState: gameStateFactory.withStack(ability).params({ derived: {
+      stack_entry_details: {
+        "10": {
+          source_name: "Genemorph Imago", kind_label: "Triggered", controller: 0,
+          targets: [
+            { target: { Player: 0 }, label: "You" },
+            { target: { Player: 1 }, label: "Opponent" },
+            { target: { Object: 90 }, label: "Target creature" },
+          ],
+        },
+      },
+    } }).build() });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    const bubble = screen.getByTestId("stack-callout");
+    const opener = within(bubble).getByRole("button", { name: "+1 more" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "All targets" });
+    expect(dialog).toHaveFocus();
+
+    setGameStoreForTest({ gameState: gameStateFactory.withStack().build() });
+    // Past the bubble's own 180ms fade, with the panel still leaving.
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(screen.getByTestId("stack-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("stack-panel").closest("[inert]")).not.toBeNull();
+    expect(dialog).toBeInTheDocument();
+    expect(dialog.closest("[inert]")).toBeNull();
+    const close = within(dialog).getByRole("button", { name: "Close" });
+    if (activation === "click") {
+      await user.click(close);
+    } else {
+      act(() => close.focus());
+      await user.keyboard(activation === "Enter" ? "{Enter}" : " ");
+    }
+    expect(screen.queryByRole("dialog", { name: "All targets" })).not.toBeInTheDocument();
+    // The control closed it; the exit's end did not unmount it for us.
+    expect(screen.getByTestId("stack-panel")).toBeInTheDocument();
+    // Focus as on main: its own trigger cannot take it (closing lets the bubble fade, and a fading
+    // bubble is inert, as the spell's trigger in the inert panel is), so focus just leaves.
+    expect(screen.queryByTestId("stack-callout")).toBeNull();
+    expect(opener.closest("[inert]")).not.toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(screen.queryByTestId("stack-panel")).not.toBeInTheDocument();
+    expect(document.querySelector("[data-stack-callout]")).toBeNull();
+    // With the stack gone, focus is nowhere in particular, as on main.
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    vi.unstubAllGlobals();
+    usePreferencesStore.setState(preferences);
+    useUiStore.setState(ui);
+  }
+});
+
+// Left open, it goes when the panel's exit ends, not before.
+it("keeps an ability bubble's open targets dialog until the stack's exit ends", async () => {
+  const preferences = usePreferencesStore.getState();
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  vi.stubGlobal("jest", { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) });
+  browser.preference.matches = false;
+  act(() => { for (const listener of browser.listeners) listener(); });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  try {
+    const ability = buildStackEntry({ id: 10, source_id: 10, controller: 0,
+      kind: { type: "TriggeredAbility", data: { source_id: 10, ability: { targets: [] }, source_name: "Genemorph Imago" } } });
+    setGameStoreForTest({ gameState: gameStateFactory.withStack(ability).params({ derived: {
+      stack_entry_details: {
+        "10": {
+          source_name: "Genemorph Imago", kind_label: "Triggered", controller: 0,
+          targets: [
+            { target: { Player: 0 }, label: "You" },
+            { target: { Player: 1 }, label: "Opponent" },
+            { target: { Object: 90 }, label: "Target creature" },
+          ],
+        },
+      },
+    } }).build() });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    act(() => within(screen.getByTestId("stack-callout")).getByRole("button", { name: "+1 more" }).focus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog", { name: "All targets" })).toHaveFocus();
+    setGameStoreForTest({ gameState: gameStateFactory.withStack().build() });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(screen.getByTestId("stack-panel")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "All targets" })).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(screen.queryByTestId("stack-panel")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "All targets" })).not.toBeInTheDocument();
+    expect(document.querySelector("[data-stack-callout]")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    vi.unstubAllGlobals();
+    usePreferencesStore.setState(preferences);
+  }
+});
+
 // Howard, 2026-12-06: when the stack emptied, the open ability bubble (drawn in the board layer,
 // outside the panel) stayed whole while the panel faded, then vanished at once.
 it("fades the open ability bubble out with the panel when the stack empties", async () => {

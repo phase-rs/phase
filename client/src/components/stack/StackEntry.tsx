@@ -469,9 +469,13 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     onDismissCallout?.();
     return true;
   };
+  // One of the bubble's menus or dialogs is open (kept in step with `openCalloutMenus` below).
+  const [calloutMenuOpen, setCalloutMenuOpen] = useState(false);
   // When the stack empties, the bubble fades out with the panel rather than staying whole
-  // until the panel is gone.
-  const showCallout = calloutOpen && !isSpell && !panelLeaving;
+  // until the panel is gone. With one of its dialogs open it stays, so the dialog stays readable
+  // and closable through the panel's exit like the stack's other dialogs (#11537); closing it
+  // lets the bubble fade.
+  const showCallout = calloutOpen && !isSpell && (!panelLeaving || calloutMenuOpen);
   // The bolt tab shut the bubble: it shrinks back into its card (StackCallout's exit) rather
   // than only fading. Any later opening clears it.
   const [shrinkExit, setShrinkExit] = useState(false);
@@ -554,11 +558,13 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const handleCalloutMenuChange = (open: boolean) => {
     if (open) {
       openCalloutMenus.current += 1;
+      setCalloutMenuOpen(true);
       if (closeOwnPreview()) setPreviewSticky(false);
       onFocusChange?.(true);
       return;
     }
     openCalloutMenus.current = Math.max(0, openCalloutMenus.current - 1);
+    setCalloutMenuOpen(openCalloutMenus.current > 0);
     setTimeout(() => {
       const active = document.activeElement;
       if (openCalloutMenus.current > 0) return;
