@@ -382,6 +382,43 @@ describe("PlayerHand zoom source under reduced motion", () => {
   });
 });
 
+describe("PlayerHand zoom source under reduced motion, interrupted exit", () => {
+  it("waits for a fresh fade-in when the same zoom is brought back mid-exit", async () => {
+    motionPrefs.reduced = true;
+    setHand(2);
+    const { container } = render(
+      <>
+        <PlayerHand />
+        <GameCardPreview />
+      </>,
+    );
+    hoverCard(container, 402);
+    await waitFor(() => expect(container.querySelector("[data-card-preview]")).not.toBeNull());
+    act(() => previewFade.complete!());
+    expect(face(container, 402)).toHaveClass("opacity-0");
+
+    // Leave: the exit starts and the card comes back.
+    act(() => useUiStore.getState().dismissPreview());
+    expect(container.querySelector("[data-card-preview]")).not.toBeNull();
+    expect(face(container, 402)).not.toHaveClass("opacity-0");
+
+    // Re-enter the same card before the exit ends: same key, same zoom layer, now
+    // part-transparent again. The earlier fade-in must not count.
+    hoverCard(container, 402);
+    await waitFor(() => expect(useUiStore.getState().inspectedObjectId).toBe(402));
+    expect(container.querySelectorAll("[data-card-preview]")).toHaveLength(1);
+    expect(face(container, 402)).not.toHaveClass("opacity-0");
+
+    act(() => previewFade.complete!());
+    expect(face(container, 402)).toHaveClass("opacity-0");
+
+    act(() => useUiStore.getState().dismissPreview());
+    expect(face(container, 402)).not.toHaveClass("opacity-0");
+    await waitFor(() => expect(container.querySelector("[data-card-preview]")).toBeNull());
+    expect(face(container, 402)).not.toHaveClass("opacity-0");
+  });
+});
+
 describe("hand zoom claim tokens", () => {
   it("an old owner's release never clears a newer owner's claim (ABA)", () => {
     const ui = useUiStore.getState();

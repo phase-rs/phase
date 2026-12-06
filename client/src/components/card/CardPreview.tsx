@@ -870,6 +870,10 @@ function CardPreviewInner({
       return;
     }
     if (fadesInPlace && (!isPresent || !fadeSettled)) {
+      // An exit that starts voids the entrance's completion: if the same zoom is
+      // brought back mid-exit it must finish a fresh fade-in before it hides the
+      // card again.
+      if (fadeSettled && !isPresent) setFadeSettled(false);
       releaseHandZoomSource(token);
       return;
     }
@@ -922,7 +926,7 @@ function CardPreviewInner({
           : false
       }
       animate={previewControls}
-      onAnimationComplete={() => setFadeSettled(true)}
+      onAnimationComplete={() => { if (isPresent) setFadeSettled(true); }}
       exit={{
         opacity: animatePreview && (!handPreview || !movePreview) ? 0 : 1,
         rotate: handPreview && movePreview ? handOrigin.rotation : 0,
