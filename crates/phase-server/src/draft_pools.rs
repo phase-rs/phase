@@ -192,7 +192,7 @@ fn validate_pruned_sheets(pool: &LimitedSetPool, changed: &BTreeSet<String>) -> 
     for variant in pool
         .pack_variants
         .iter()
-        .filter(|variant| variant.weight > 0)
+        .filter(|variant| variant.weight > 0 && variant.contents.iter().any(references_changed))
     {
         for slot in variant
             .contents
@@ -218,31 +218,15 @@ fn validate_pruned_sheets(pool: &LimitedSetPool, changed: &BTreeSet<String>) -> 
                 }
             }
         }
-        validate_pruned_backfill(pool, variant, changed)?;
+        validate_pruned_backfill(pool, variant)?;
     }
     Ok(())
 }
 
-fn validate_pruned_backfill(
-    pool: &LimitedSetPool,
-    variant: &PackVariant,
-    changed: &BTreeSet<String>,
-) -> Result<(), String> {
-    // Match PackGenerator::backfill_sheet: all references count, including
-    // zero-weight choices, and the last largest nonfoil, nonempty sheet wins.
-    let Some((name, backfill)) = variant
-        .contents
-        .iter()
-        .flat_map(|slot| &slot.choices)
-        .filter_map(|choice| pool.sheets.get_key_value(&choice.sheet))
-        .filter(|(_, sheet)| !sheet.foil && !sheet.cards.is_empty())
-        .max_by_key(|(_, sheet)| sheet.cards.len())
-    else {
+fn validate_pruned_backfill(pool: &LimitedSetPool, variant: &PackVariant) -> Result<(), String> {
+    let Some((name, backfill)) = PackGenerator::backfill_sheet(pool, variant) else {
         return Ok(());
     };
-    if !changed.contains(name) {
-        return Ok(());
-    }
 
     let available: BTreeSet<_> = backfill
         .cards
@@ -564,6 +548,60 @@ mod tests {
             assert_eq!(pack.len(), 1);
             assert_eq!(pack[0].name, "Forest");
             panic!("native admission allowed a short pack after pruning");
+        }
+        assert!(pools.pool_for_set("arn").is_none());
+    }
+
+    #[test]
+    fn native_pack_admission_refuses_exhausted_switched_backfill() {
+        use draft_core::pack_source::PackSource;
+        use rand::SeedableRng;
+
+        let artifact = artifact_pool(
+            "ARN",
+            vec![slot("common", 1), slot("basic", 2), slot("supplemental", 1)],
+            [
+                (
+                    "common",
+                    sheet(vec![
+                        sheet_card("Forest", "m21", "274", 1),
+                        sheet_card("Island", "m21", "263", 1),
+                        sheet_card(EXCLUDED, "arn", "33", 1),
+                    ]),
+                ),
+                (
+                    "basic",
+                    sheet(vec![
+                        sheet_card("Swamp", "m21", "266", 1),
+                        sheet_card("Mountain", "m21", "269", 1),
+                    ]),
+                ),
+            ],
+        );
+        let codes = ["ARN".into()];
+        let open = |generator: &PackGenerator| {
+            let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+            generator.generate_pack(&mut rng, 0, 0).0
+        };
+        let unpruned = PackGenerator::for_sequence(vec![artifact.clone()], &codes).unwrap();
+        assert_eq!(open(&unpruned).len(), 4);
+
+        // An extra row keeps common as the backfill source after pruning.
+        let mut fillable = artifact.clone();
+        let commons = fillable.sheets.get_mut("common").unwrap();
+        commons.cards.push(sheet_card("Forest", "m21", "273", 1));
+        commons.total_weight += 1;
+        let pools = load_artifact(&[fillable]);
+        let pack = open(&pools.generator_for_sequence(&codes).unwrap());
+        assert_eq!(pack.len(), 4);
+        assert!(pack.iter().all(|card| card.name != EXCLUDED));
+
+        let pools = load_artifact(&[artifact]);
+        if let Ok(generator) = pools.generator_for_sequence(&codes) {
+            let pack = open(&generator);
+            assert_eq!(pack.len(), 3);
+            assert!(pack.iter().all(|card| card.name != EXCLUDED));
+            panic!("native admission allowed a three-card pack after the backfill source switched");
         }
         assert!(pools.pool_for_set("arn").is_none());
     }

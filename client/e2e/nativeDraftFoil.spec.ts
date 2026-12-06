@@ -148,10 +148,20 @@ test("native draft confirmation sends the selected physical twin", async ({ page
   await expect(foil).toBeVisible();
   await expect(nonfoil.getByRole("img", { name: "Walking Corpse" })).toBeVisible();
   await expect(foil.getByRole("img", { name: "Walking Corpse" })).toBeVisible();
-  await expect(foil.locator('[data-card-foil="standard"]')).toBeVisible();
-  await expect(nonfoil.locator("[data-card-foil]")).toHaveCount(0);
+  const sideboard = page.locator('[data-zone="sideboard"]');
+  await sideboard.getByRole("button", { name: "Show sideboard (0 cards)" }).click();
+  const sideboardNonfoil = sideboard.locator('[data-instance-id="corpse-nonfoil"] button');
+  const sideboardFoil = sideboard.locator('[data-instance-id="corpse-foil"] button');
   await nonfoil.press("Control+Shift+ArrowDown");
   await expect(nonfoil).toHaveCount(0);
+  await foil.press("Control+Shift+ArrowDown");
+  await expect(foil).toHaveCount(0);
+  await expect(sideboardNonfoil.getByRole("img", { name: "Walking Corpse" })).toBeVisible();
+  await expect(sideboardFoil.locator('[data-card-foil="standard"]')).toBeVisible();
+  await expect(sideboardNonfoil.locator("[data-card-foil]")).toHaveCount(0);
+
+  await sideboardFoil.press("Control+Shift+ArrowUp");
+  await expect(sideboardFoil).toHaveCount(0);
   await expect(foil).toBeVisible();
 
   const submit = page.getByRole("button", { name: "Submit Deck", exact: true });
