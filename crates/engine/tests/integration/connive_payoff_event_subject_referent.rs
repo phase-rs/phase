@@ -196,8 +196,10 @@ fn departed_conniver_triggers_the_payoff_but_receives_no_counter() {
 }
 
 /// R4: a blink between trigger collection and resolution makes the returned
-/// Informant a new object (CR 400.7). The first payoff names the departed
-/// incarnation and does nothing; the second names the returned one.
+/// Informant a new object (CR 400.7). Payoff #1 names the departed incarnation;
+/// payoff #2, triggered by the returned Informant's own connive, names the new
+/// one and resolves first. The counters are checked after each payoff resolves,
+/// so a wrong binding cannot hide behind the same total.
 #[test]
 fn blinked_conniver_only_receives_the_payoff_naming_its_new_incarnation() {
     let (mut scenario, purpose, informant) = scenario_with(&["Lib Nonland", "Lib2"]);
@@ -230,6 +232,7 @@ fn blinked_conniver_only_receives_the_payoff_naming_its_new_incarnation() {
         })
         .expect("discarding the drawn nonland card is legal");
     assert_eq!(runner.state().stack.len(), 1, "payoff #1 is on the stack");
+    let payoff_one = runner.state().stack[0].id;
     let first_incarnation = runner.state().objects[&informant].incarnation;
 
     runner
@@ -242,19 +245,80 @@ fn blinked_conniver_only_receives_the_payoff_naming_its_new_incarnation() {
         first_incarnation,
         "CR 400.7: the returned Informant is a new object at the same id"
     );
-    runner.pass_both_players(); // the re-entry ETB connives (auto-discard); payoff #2 triggers
-    runner.pass_both_players(); // payoff #2 resolves
-    runner.pass_both_players(); // payoff #1 resolves
+    assert_eq!(
+        counters(&runner, informant, &CounterType::Plus1Plus1),
+        0,
+        "CR 400.7: the returned Informant has none of the departed one's counters"
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "the re-entry ETB sits above payoff #1"
+    );
+    assert_ne!(
+        runner.state().stack.back().map(|entry| entry.id),
+        Some(payoff_one),
+        "the re-entry ETB is on top"
+    );
 
+    runner.pass_both_players(); // the re-entry ETB connives (auto-discard); payoff #2 triggers
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ),
+        "expected P0 priority with both payoffs stacked, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "payoff #2 sits above payoff #1"
+    );
+    assert_eq!(
+        runner.state().stack[0].id,
+        payoff_one,
+        "payoff #1 is at the bottom"
+    );
     assert_eq!(
         counters(&runner, purpose, &plan()),
-        2,
-        "both payoff triggers resolve (reach guard)"
+        0,
+        "no payoff has resolved yet"
+    );
+    assert_eq!(
+        counters(&runner, informant, &CounterType::Plus1Plus1),
+        1,
+        "CR 701.50a: the returned Informant's own connive counter"
+    );
+
+    runner.pass_both_players(); // payoff #2 resolves
+    assert_eq!(runner.state().stack.len(), 1, "one payoff remains");
+    assert_eq!(
+        runner.state().stack[0].id,
+        payoff_one,
+        "payoff #2 resolved first; payoff #1 still waits"
+    );
+    assert_eq!(
+        counters(&runner, purpose, &plan()),
+        1,
+        "payoff #2 resolved (reach guard)"
     );
     assert_eq!(
         counters(&runner, informant, &CounterType::Plus1Plus1),
         2,
-        "CR 400.7: own connive counter plus payoff #2; payoff #1 names the departed incarnation"
+        "CR 608.2k: payoff #2 names the returned Informant and takes it from one to two"
+    );
+
+    runner.pass_both_players(); // payoff #1 resolves
+    assert_eq!(
+        counters(&runner, purpose, &plan()),
+        2,
+        "payoff #1 resolved (reach guard)"
+    );
+    assert_eq!(
+        counters(&runner, informant, &CounterType::Plus1Plus1),
+        2,
+        "CR 400.7: payoff #1 names the departed incarnation; the returned Informant stays at two"
     );
     assert_settled(&runner);
 }
@@ -309,22 +373,56 @@ fn each_controllers_payoff_binds_the_same_conniver() {
     assert_settled(&runner);
 }
 
+/// The ids in `ids`, sorted, for order-independent set comparison.
+fn sorted_ids<'a>(ids: impl IntoIterator<Item = &'a ObjectId>) -> Vec<ObjectId> {
+    let mut ids: Vec<ObjectId> = ids.into_iter().copied().collect();
+    ids.sort();
+    ids
+}
+
 /// R6: the sixth plan counter sacrifices Glorious Purpose, exiles the top
 /// four, opens the free-cast window, and declining puts the rest into hand.
+/// Five cards remain after connive's draw, so the top four and the bottom four
+/// differ: the cards are checked by identity, and the fifth stays in the library.
 #[test]
 fn sixth_plan_counter_exiles_four_and_declined_cards_go_to_hand() {
     let (mut scenario, purpose, informant) =
-        scenario_with(&["Lib Nonland", "Lib2", "Lib3", "Lib4", "Lib5"]);
+        scenario_with(&["Lib Nonland", "Lib2", "Lib3", "Lib4", "Lib5", "Lib6"]);
     scenario.with_counter(purpose, plan(), 5);
     let mut runner = scenario.build();
 
+    let library: Vec<ObjectId> = runner.state().players[0].library.iter().copied().collect();
+    let names: Vec<&str> = library
+        .iter()
+        .map(|id| runner.state().objects[id].name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["Lib Nonland", "Lib2", "Lib3", "Lib4", "Lib5", "Lib6"],
+        "the library is the stacked cards, top first"
+    );
+    let drawn = library[0];
+    let top_four = sorted_ids(&library[1..5]);
+    let fifth = library[5];
+
     runner.cast(informant).resolve();
 
+    assert!(
+        runner.state().players[0]
+            .graveyard
+            .iter()
+            .any(|&id| id == drawn),
+        "connive drew the top card and discarded it"
+    );
     match &runner.state().waiting_for {
         WaitingFor::CastOffer {
             player: P0,
             kind: CastOfferKind::FreeCastWindow { candidates, .. },
-        } => assert_eq!(candidates.len(), 4, "{candidates:?}"),
+        } => assert_eq!(
+            sorted_ids(candidates),
+            top_four,
+            "the window offers exactly the exiled top four"
+        ),
         other => panic!("expected P0 FreeCastWindow, got {other:?}"),
     }
     assert_eq!(
@@ -332,18 +430,32 @@ fn sixth_plan_counter_exiles_four_and_declined_cards_go_to_hand() {
         Zone::Graveyard,
         "Glorious Purpose is sacrificed"
     );
-    assert_eq!(runner.state().exile.len(), 4, "the top four are exiled");
+    assert_eq!(
+        sorted_ids(&runner.state().exile),
+        top_four,
+        "the top four are exiled"
+    );
+    assert_eq!(
+        sorted_ids(&runner.state().players[0].library),
+        vec![fifth],
+        "the fifth card stays in the library"
+    );
 
     runner
         .act(GameAction::FreeCastWindowChoice { selection: None })
         .expect("declining the free-cast window is legal");
 
     assert_eq!(
-        runner.state().players[0].hand.len(),
-        4,
+        sorted_ids(&runner.state().players[0].hand),
+        top_four,
         "the rest go into hand"
     );
     assert!(runner.state().exile.is_empty(), "nothing stays in exile");
+    assert_eq!(
+        sorted_ids(&runner.state().players[0].library),
+        vec![fifth],
+        "the fifth card is still in the library"
+    );
     assert_eq!(
         counters(&runner, informant, &CounterType::Plus1Plus1),
         2,
