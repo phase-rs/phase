@@ -5756,7 +5756,11 @@ fn a_trigger_made_by_the_auto_pass_seats_own_pass_does_not_hold_it() {
     // P1 passes again: P0's standing pass answers over the trigger and it resolves.
     apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes again");
     assert!(runner.stack_names().is_empty());
-    assert_eq!(hand_p1(&runner), hand_before + 1, "P1 drew from the trigger");
+    assert_eq!(
+        hand_p1(&runner),
+        hand_before + 1,
+        "P1 drew from the trigger"
+    );
     assert!(runner.state().priority_passing_interrupted.is_empty());
 }
 
