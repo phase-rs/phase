@@ -366,9 +366,10 @@ fn library_adventure_creature_face_announces_its_permission() {
 }
 
 /// T7 — CR 601.2a (Assemble the Players ruling): two Assemble the Players are
-/// two once-each-turn permissions, never merged. The first cast announces B;
-/// the second cast is authorized only by A, so it needs no menu, and both
-/// slots are spent.
+/// two once-each-turn permissions, never merged. The first cast announces A,
+/// which an unannounced cast would not elect (bounded grants are elected latest
+/// first), and spends only A's slot; the second cast is authorized only by B,
+/// so it needs no menu, and both slots are spent.
 #[test]
 fn two_bounded_permissions_are_announced_separately() {
     let (mut runner, (assemble_a, assemble_b, first, second)) =
@@ -383,10 +384,15 @@ fn two_bounded_permissions_are_announced_separately() {
     let options = menu_options(&runner);
     assert_eq!(options.len(), 2, "reach guard: one option per permission");
     assert_eq!(sources(&options), BTreeSet::from([assemble_a, assemble_b]));
+    assert_eq!(
+        permission_source(&options[0]),
+        Some(assemble_b),
+        "reach guard: B, entered last, heads the menu as the unannounced default"
+    );
 
-    choose_and_resolve(&mut runner, index_of(&options, assemble_b), first);
-    assert!(slot_used(&runner, assemble_b), "B's slot is spent");
-    assert!(!slot_used(&runner, assemble_a), "A's slot is untouched");
+    choose_and_resolve(&mut runner, index_of(&options, assemble_a), first);
+    assert!(slot_used(&runner, assemble_a), "A's slot is spent");
+    assert!(!slot_used(&runner, assemble_b), "B's slot is untouched");
 
     assert_eq!(
         runner.state().players[0].library.front(),
@@ -396,10 +402,10 @@ fn two_bounded_permissions_are_announced_separately() {
     announce_cast(&mut runner, second);
     resolve_without_menu(&mut runner, second);
     assert!(
-        slot_used(&runner, assemble_a),
-        "the second cast spent A's slot"
+        slot_used(&runner, assemble_b),
+        "the second cast spent B's slot"
     );
-    assert!(slot_used(&runner, assemble_b));
+    assert!(slot_used(&runner, assemble_a));
 }
 
 /// T8 — CR 601.2a + CR 601.2b: an answer whose announced terms were forged
