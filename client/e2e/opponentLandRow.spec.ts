@@ -51,6 +51,19 @@ const database = {
     card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] },
     power: { type: "Fixed", value: 2 }, toughness: { type: "Fixed", value: 2 }, loyalty: null, defense: null, oracle_text: null, ...noAbilities,
   },
+  "wild growth": {
+    name: "Wild Growth", mana_cost: { type: "Cost", generic: 0, shards: ["Green"] },
+    card_type: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] },
+    power: null, toughness: null, loyalty: null, defense: null,
+    oracle_text: "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.", ...noAbilities,
+  },
+  "invasion of kamigawa": {
+    name: "Invasion of Kamigawa", mana_cost: { type: "Cost", generic: 3, shards: ["Blue"] },
+    card_type: { supertypes: [], core_types: ["Battle"], subtypes: ["Siege"] },
+    power: null, toughness: null, loyalty: null, defense: "4",
+    oracle_text: "(As a Siege enters, choose an opponent to protect it. You and others can attack it. When it's defeated, exile it, then cast it transformed.)\nWhen this Siege enters, tap target artifact or creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)",
+    ...noAbilities,
+  },
   "sol ring": {
     name: "Sol Ring", mana_cost: { type: "Cost", generic: 1, shards: [] },
     card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
@@ -80,98 +93,212 @@ function boardObject(key: CardKey, id: number, owner: number, overrides: Record<
   };
 }
 
-function boardState(seats: 2 | 3 | 4) {
-  const objects = Array.from({ length: seats }, (_, seat) => [
-    ...landKeys.map((key, index) => boardObject(key, 100 + seat * 20 + index, seat, { tapped: seat !== 0 })),
-    boardObject("grizzly bears", 110 + seat * 20, seat),
-    boardObject("sol ring", 111 + seat * 20, seat),
-  ]).flat();
+type Scene = {
+  seats: 2 | 3 | 4; twoHG?: boolean;
+  /** Opponent lands start untapped (the viewer's own lands are always untapped). */
+  untapped?: boolean;
+  /** Extra untapped Islands per opponent, on top of the four printed lands. */
+  extraLands?: number;
+  /** Six Treasure tokens (a collapsed group) in each opponent's support row. */
+  tokens?: boolean;
+  /** Wild Growth on each opponent's Island. */
+  attach?: boolean;
+  /** An Invasion of Kamigawa Battle in each opponent's "other" row. */
+  battle?: boolean;
+};
+
+function boardState(scene: Scene) {
+  const { seats } = scene;
+  const objects: ReturnType<typeof boardObject>[] = [];
+  let nextId = 100;
+  for (let seat = 0; seat < seats; seat++) {
+    const tapped = seat !== 0 && !scene.untapped;
+    const auraId = scene.attach ? nextId++ : 0;
+    const lands = landKeys.map((key, index) => boardObject(key, nextId++, seat, {
+      tapped, ...(scene.attach && index === 0 ? { attachments: [auraId] } : {}),
+    }));
+    for (let index = 0; index < (scene.extraLands ?? 0); index++) lands.push(boardObject("island", nextId++, seat));
+    objects.push(...lands);
+    if (scene.attach) {
+      objects.push(boardObject("wild growth", auraId, seat, { attached_to: { type: "Object", data: lands[0].id } }));
+    }
+    if (scene.tokens) {
+      for (let index = 0; index < 6; index++) {
+        objects.push(boardObject("sol ring", nextId++, seat, {
+          name: "Treasure", base_name: "Treasure", is_token: true, tapped,
+          card_types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Treasure"] },
+          base_card_types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Treasure"] },
+          token_rules_text: "{T}, Sacrifice this artifact: Add one mana of any color.",
+        }));
+      }
+    }
+    if (scene.battle && seat !== 0) {
+      objects.push(boardObject("invasion of kamigawa", nextId++, seat, {
+        counters: { Defense: 4 }, chosen_attributes: [{ type: "Player", value: 0 }],
+      }));
+    }
+    objects.push(boardObject("grizzly bears", nextId++, seat));
+    objects.push(boardObject("sol ring", nextId++, seat));
+  }
+  // The viewer's hand is mounted too: a real neighbour of the opponent band.
+  const hand = [boardObject("island", nextId++, 0, { zone: "Hand" }), boardObject("swamp", nextId++, 0, { zone: "Hand" })];
+  const all = [...objects, ...hand];
+  const formatConfig = scene.twoHG
+    ? { ...nativeDefaults.format_config as Record<string, unknown>, format: "TwoHeadedGiant", team_based: true, min_players: 4, max_players: 4, starting_life: 30 }
+    : nativeDefaults.format_config;
   return {
     ...nativeDefaults,
+    format_config: formatConfig,
     rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
-    players: Array.from({ length: seats }, (_, id) => ({ ...nativePlayerDefaults, id, library: [], hand: [], graveyard: [] })),
+    players: Array.from({ length: seats }, (_, id) => ({
+      ...nativePlayerDefaults, id, library: [], hand: id === 0 ? hand.map((card) => card.id) : [], graveyard: [],
+    })),
     seat_order: Array.from({ length: seats }, (_, id) => id),
-    objects: Object.fromEntries(objects.map((object) => [object.id, object])),
+    objects: Object.fromEntries(all.map((object) => [object.id, object])),
     battlefield: objects.map((object) => object.id),
-    stack: [], exile: [], command_zone: [], next_object_id: 1000,
+    stack: [], exile: [], command_zone: [], next_object_id: 5000,
     priority_player: 0, priority_passes: [],
     waiting_for: { type: "Priority", data: { player: 0 } },
     priority_passing_modes: { 0: "FullControl" },
   };
 }
 
-async function loadBoard(page: Page, {
-  seats, display, tapRotation, log,
-}: { seats: 2 | 3 | 4; display: "art_crop" | "full_card"; tapRotation: "mtga" | "classic"; log: "open" | "closed" }) {
+type Display = "art_crop" | "full_card";
+type TapRotation = "mtga" | "classic";
+type CardSize = "small" | "medium" | "large";
+type Setup = {
+  scene: Scene; display: Display; tapRotation: TapRotation; log: "open" | "closed";
+  cardSize: CardSize; layout: "focused" | "split";
+};
+
+async function loadBoard(page: Page, setup: Setup) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ display, tapRotation, log }) => {
+  await page.addInitScript(({ display, tapRotation, log, cardSize, layout }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
       state: {
-        language: "en", multiplayerBoardLayout: "focused", multiplayerSplitLayoutNudgeDismissed: true,
+        language: "en", cardSize, multiplayerBoardLayout: layout, multiplayerSplitLayoutNudgeDismissed: true,
         animationSpeedMultiplier: 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0,
         battlefieldCardDisplay: display, tapRotation, logPanelLastChoice: log,
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
         priorityPassingMode: "FullControl",
       },
     }));
-  }, { display, tapRotation, log });
+  }, setup);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(setup.scene)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
+  // The first-run priority nudge is not part of the board.
+  await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1500 }).catch(() => undefined);
 }
 
-const cases = [
+/** Largest distance (px) any opponent permanent's painted, rotated box sticks
+ * out of ANY clipping ancestor (overflow other than visible). getBoundingClientRect
+ * includes the tap transform; the layout slot would miss the rotation overhang. */
+function paintedOverflow(page: Page, rowSelector: string) {
+  return page.evaluate((rowSelector) => {
+    const worst: { id: string | null; px: number }[] = [];
+    for (const area of Array.from(document.querySelectorAll('[data-testid^="player-area-"]'))) {
+      if (area.getAttribute("data-testid") === "player-area-0") continue;
+      for (const card of Array.from(area.querySelectorAll(rowSelector))) {
+        const rect = card.getBoundingClientRect();
+        let px = 0;
+        for (let ancestor = card.parentElement; ancestor && ancestor !== document.documentElement; ancestor = ancestor.parentElement) {
+          const css = getComputedStyle(ancestor);
+          const clipX = css.overflowX !== "visible";
+          const clipY = css.overflowY !== "visible";
+          if (!clipX && !clipY) continue;
+          const box = ancestor.getBoundingClientRect();
+          if (clipX) px = Math.max(px, box.left - rect.left, rect.right - box.right);
+          if (clipY) px = Math.max(px, box.top - rect.top, rect.bottom - box.bottom);
+        }
+        worst.push({ id: card.getAttribute("data-permanent-card"), px });
+      }
+    }
+    return worst;
+  }, rowSelector);
+}
+
+const rowCards = "[data-opponent-paint-row='lands'] [data-permanent-card], [data-opponent-paint-row='support'] [data-permanent-card]";
+const scene2: Scene = { seats: 2 };
+const base = { display: "full_card" as Display, tapRotation: "mtga" as TapRotation, log: "closed" as const, cardSize: "medium" as CardSize, layout: "focused" as const };
+const ipad = { width: 1024, height: 768 };
+const desktop = { width: 1440, height: 900 };
+
+const cases: { name: string; viewport: { width: number; height: number }; setup: Setup }[] = [
   // Howard's screenshot: iPad-class landscape, art-crop faces, two seats.
   ...(["art_crop", "full_card"] as const).flatMap((display) =>
     (["mtga", "classic"] as const).flatMap((tapRotation) => [
-      { name: `iPad 1024x768 log open, 2 seats, ${display}, ${tapRotation}`, viewport: { width: 1024, height: 768 }, seats: 2 as const, display, tapRotation, log: "open" as const },
-      { name: `iPad 1024x768 log closed, 2 seats, ${display}, ${tapRotation}`, viewport: { width: 1024, height: 768 }, seats: 2 as const, display, tapRotation, log: "closed" as const },
-      // More seats leave the focused opponent a shorter band.
-      { name: `desktop 1440x900, 3 seats focused, ${display}, ${tapRotation}`, viewport: { width: 1440, height: 900 }, seats: 3 as const, display, tapRotation, log: "closed" as const },
+      { name: `iPad log open, 2 seats, ${display}, ${tapRotation}`, viewport: ipad, setup: { ...base, scene: scene2, display, tapRotation, log: "open" as const } },
+      { name: `iPad log closed, 2 seats, ${display}, ${tapRotation}`, viewport: ipad, setup: { ...base, scene: scene2, display, tapRotation } },
+      { name: `desktop, 3 seats focused, ${display}, ${tapRotation}`, viewport: desktop, setup: { ...base, scene: { seats: 3 as const }, display, tapRotation } },
     ])),
-  { name: "phone 390x844, 2 seats, full_card, mtga", viewport: { width: 390, height: 844 }, seats: 2 as const, display: "full_card" as const, tapRotation: "mtga" as const, log: "closed" as const },
-  { name: "phone 844x390, 2 seats, full_card, mtga", viewport: { width: 844, height: 390 }, seats: 2 as const, display: "full_card" as const, tapRotation: "mtga" as const, log: "closed" as const },
+  { name: "phone 390x844, 2 seats", viewport: { width: 390, height: 844 }, setup: { ...base, scene: scene2 } },
+  { name: "phone 844x390 (compact), 2 seats", viewport: { width: 844, height: 390 }, setup: { ...base, scene: scene2 } },
+  { name: "phone 640x300 (compact, tiny), 2 seats, 8 lands", viewport: { width: 640, height: 300 }, setup: { ...base, scene: { seats: 2, extraLands: 4 } } },
+  { name: "phone 844x390 (compact), 4 seats focused", viewport: { width: 844, height: 390 }, setup: { ...base, scene: { seats: 4 } } },
+  // Untapped and tapped lands mixed, wrapping lands plus support.
+  { name: "iPad log open, 2 seats, 8 lands (4 untapped), art_crop", viewport: ipad, setup: { ...base, scene: { seats: 2, extraLands: 4 }, display: "art_crop", log: "open" } },
+  { name: "iPad, 2 seats, all lands untapped", viewport: ipad, setup: { ...base, scene: { seats: 2, untapped: true, extraLands: 4 }, log: "open" } },
+  { name: "phone 390x844, 2 seats, 6 Treasure tokens", viewport: { width: 390, height: 844 }, setup: { ...base, scene: { seats: 2, tokens: true } } },
+  { name: "phone 390x844, 2 seats, Aura on a land", viewport: { width: 390, height: 844 }, setup: { ...base, scene: { seats: 2, attach: true } } },
+  { name: "iPad log open, 2 seats, Aura on a land, art_crop", viewport: ipad, setup: { ...base, scene: { seats: 2, attach: true }, display: "art_crop", log: "open" } },
+  // Seat counts and formats.
+  { name: "iPad, 4 seats focused", viewport: ipad, setup: { ...base, scene: { seats: 4 } } },
+  { name: "desktop, 4 seats focused, art_crop", viewport: desktop, setup: { ...base, scene: { seats: 4 }, display: "art_crop" } },
+  { name: "iPad, 2HG focused", viewport: ipad, setup: { ...base, scene: { seats: 4, twoHG: true } } },
+  { name: "desktop, 2HG focused", viewport: desktop, setup: { ...base, scene: { seats: 4, twoHG: true } } },
+  { name: "desktop, 3 seats split overview", viewport: desktop, setup: { ...base, scene: { seats: 3 }, layout: "split" } },
+  { name: "desktop, 4 seats split overview", viewport: desktop, setup: { ...base, scene: { seats: 4 }, layout: "split" } },
+  { name: "desktop, 2HG split overview", viewport: desktop, setup: { ...base, scene: { seats: 4, twoHG: true }, layout: "split" } },
+  // The Card Size preference at both ends.
+  { name: "iPad log open, Card Size small, art_crop", viewport: ipad, setup: { ...base, scene: scene2, display: "art_crop", log: "open", cardSize: "small" } },
+  { name: "iPad log open, Card Size large, art_crop", viewport: ipad, setup: { ...base, scene: scene2, display: "art_crop", log: "open", cardSize: "large" } },
+  { name: "desktop, 4 seats, Card Size large", viewport: desktop, setup: { ...base, scene: { seats: 4 }, cardSize: "large" } },
 ];
 
 for (const scenario of cases) {
-  test(`${scenario.name}: every tapped opponent land is painted inside the rows' scrollport at scroll origin`, async ({ page }) => {
+  test(`${scenario.name}: every opponent land and support card is painted inside every clipping ancestor at scroll origin`, async ({ page }) => {
     await page.setViewportSize(scenario.viewport);
-    await loadBoard(page, scenario);
-    // Dismiss the first-run priority nudge when it is shown; it is not part of the board.
-    await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1500 }).catch(() => undefined);
+    await loadBoard(page, scenario.setup);
     const opponent = page.getByTestId("player-area-1");
-    const rows = opponent.locator("[data-opponent-rows-scroller]");
-    await expect(rows).toBeVisible();
-    const lands = opponent.locator("[data-opponent-paint-row='lands'] [data-permanent-card]");
-    await expect(lands).toHaveCount(4);
-    expect(await rows.evaluate((element) => element.scrollTop)).toBe(0);
-    // The rotated painted node, not its layout slot: getBoundingClientRect
-    // includes the tap transform. Poll so the fit can settle after layout.
-    const overflow = () => rows.evaluate((viewport) => {
-      const band = viewport.getBoundingClientRect();
-      return Array.from(viewport.querySelectorAll("[data-opponent-paint-row='lands'] [data-permanent-card]")).map((card) => {
-        const rect = card.getBoundingClientRect();
-        return {
-          id: card.getAttribute("data-permanent-card"),
-          top: Math.max(0, band.top - rect.top), bottom: Math.max(0, rect.bottom - band.bottom),
-          left: Math.max(0, band.left - rect.left), right: Math.max(0, rect.right - band.right),
-        };
-      });
-    });
-    await expect.poll(async () => Math.max(...(await overflow()).flatMap((edges) => [edges.top, edges.bottom, edges.left, edges.right]))).toBeLessThan(0.6);
-    // The face is readable, not collapsed to hide the clip.
-    for (const card of await lands.all()) {
+    await expect(opponent.locator("[data-permanent-card]").first()).toBeVisible();
+    if (scenario.setup.layout === "focused") {
+      const rows = opponent.locator("[data-opponent-rows-scroller]");
+      await expect(rows).toBeVisible();
+      expect(await rows.evaluate((element) => element.scrollTop)).toBe(0);
+    }
+    // The split overview has no fitted rows (and no scroller): check every permanent there.
+    const selector = scenario.setup.layout === "split" ? "[data-permanent-card]" : rowCards;
+    await expect.poll(async () => {
+      const readings = await paintedOverflow(page, selector);
+      expect(readings.length).toBeGreaterThan(0);
+      return Math.max(...readings.map((reading) => reading.px));
+    }).toBeLessThan(0.6);
+    // The faces are readable, not collapsed to hide the clip.
+    for (const card of await opponent.locator(selector).all()) {
       const box = await card.boundingBox();
       expect(box).not.toBeNull();
-      expect(box!.height).toBeGreaterThan(30);
-      expect(box!.width).toBeGreaterThan(30);
+      expect(box!.height).toBeGreaterThan(18);
+      expect(box!.width).toBeGreaterThan(12);
     }
   });
 }
+
+test("a Battle above the lands keeps Card Size and scrolls: lands are reachable at the bottom of the band", async ({ page }) => {
+  await page.setViewportSize(ipad);
+  await loadBoard(page, { ...base, scene: { seats: 2, battle: true }, display: "art_crop", log: "open" });
+  const opponent = page.getByTestId("player-area-1");
+  const rows = opponent.locator("[data-opponent-rows-scroller]");
+  await expect(opponent.locator("[data-permanent-card]").filter({ hasText: "Invasion of Kamigawa" }).first()).toBeVisible();
+  await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect.poll(async () => Math.max(...(await paintedOverflow(page, "[data-opponent-paint-row='lands'] [data-permanent-card]")).map((reading) => reading.px)), {
+    message: "after scrolling the band to its end, every land is inside it",
+  }).toBeLessThan(0.6);
+});

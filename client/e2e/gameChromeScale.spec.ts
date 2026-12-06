@@ -1321,6 +1321,8 @@ for (const seats of [2, 4] as const) {
         await expect(support).toBeVisible();
         // Strict painted growth, not merely an inherited CSS token. The
         // reviewed subtree override leaves both widths constant and fails.
+        // "Fitted" means the row carries a zoom (non-empty style) below 1; an
+        // unzoomed row reads Number("") = 0 and keeps the original 20% step.
         // A band too short for the chosen size shrinks the lands and support rows
         // to fit it (OpponentPaintRow) instead of cutting them: each must still
         // outgrow the previous size, but by the fitted amount, not the full 20%
@@ -1333,7 +1335,7 @@ for (const seats of [2, 4] as const) {
           const width = (await land.boundingBox())?.width ?? 0;
           const fitted = await land.evaluate((element) => {
             const row = element.closest('[data-opponent-paint-row="lands"]');
-            return row instanceof HTMLElement && Number(row.style.zoom) < 1;
+            return row instanceof HTMLElement && row.style.zoom !== "" && Number(row.style.zoom) < 1;
           });
           return width / previousLandWidth >= (fitted ? 1.1 : 1.2);
         }).toBe(true);
@@ -1341,7 +1343,7 @@ for (const seats of [2, 4] as const) {
           const width = (await support.boundingBox())?.width ?? 0;
           const fitted = await support.evaluate((element) => {
             const row = element.closest('[data-opponent-paint-row="support"]');
-            return row instanceof HTMLElement && Number(row.style.zoom) < 1;
+            return row instanceof HTMLElement && row.style.zoom !== "" && Number(row.style.zoom) < 1;
           });
           return width / previousSupportWidth >= (fitted ? 1.1 : 1.2);
         }).toBe(true);
