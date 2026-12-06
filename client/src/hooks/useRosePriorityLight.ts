@@ -228,7 +228,7 @@ export function usePriorityPause(
  * stack identity, plus the engine's window identity when published). Two successive windows of the same
  * seat, such as an upkeep and the draw step after it, are different waits even
  * when no snapshot between them waits on nothing; updates inside one window
- * (a life change, a new snapshot object) keep the key and so the elapsed
+ * (a new snapshot object, a hand reorder or a preference write) keep the key and so the elapsed
  * pause. Shared by the rendered display and the store observer so the two
  * cannot name the pause differently.
  */
@@ -236,15 +236,16 @@ export function priorityPauseClockKey(
   prioritySeat: number | null,
   sessionGeneration: number,
   gameState: GameState | null,
+  rewindCount = 0,
 ): string | null {
   if (prioritySeat === null || gameState === null) return null;
-  return `${sessionGeneration}:priority:${prioritySeat}:${windowKey(gameState, prioritySeat)}:${windowIdentity(gameState)}`;
+  return `${sessionGeneration}.${rewindCount}:priority:${prioritySeat}:${windowKey(gameState, prioritySeat)}:${windowIdentity(gameState)}`;
 }
 
 /** The pause the authoritative store names right now. */
 function currentPauseKey(): string | null {
-  const { waitingFor, gameState, gameSessionGeneration } = useGameStore.getState();
-  return priorityPauseClockKey(priorityWaitSeat(waitingFor), gameSessionGeneration, gameState);
+  const { waitingFor, gameState, gameSessionGeneration, rewindCount } = useGameStore.getState();
+  return priorityPauseClockKey(priorityWaitSeat(waitingFor), gameSessionGeneration, gameState, rewindCount);
 }
 
 /**

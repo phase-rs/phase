@@ -122,7 +122,8 @@ for (const layout of LAYOUTS) {
     await expect(tiles.nth(1)).toHaveAttribute("aria-pressed", "true");
 
     // The badge itself opens help, and so does the part of its target to its
-    // right (the target grows only rightward: 44 px wide, 16 px tall).
+    // right (the target grows only rightward: about 43 px wide by the button's
+    // 16 px height; the status row above and the tiles below leave no vertical room).
     const badgeBox = await badge.boundingBox();
     if (!badgeBox) throw new Error("badge has no box");
     const helpAt = async (x: number, y: number) => page.evaluate(([px, py]) =>
@@ -148,6 +149,9 @@ for (const layout of LAYOUTS) {
       && handBox.x + handBox.width > oldTarget.left && handBox.x < oldTarget.right
       && handBox.y + handBox.height > oldTarget.top && handBox.y < badgeBox.y;
     if (layout.columns === 4) expect(meets, "the Hand button sits in the old badge target at desktop width").toBe(true);
+    // Below the desktop breakpoint the status row (and its Hand button) is not drawn
+    // above the control, so the only neighbours are the tiles; say so rather than skip.
+    if (layout.columns === 2) await expect(page.getByTestId("action-rail-status-row")).toBeHidden();
     if (meets && handBox) {
       // On the button's centre line, just inside its right end and inside the old target.
       const y = handBox.y + handBox.height / 2;

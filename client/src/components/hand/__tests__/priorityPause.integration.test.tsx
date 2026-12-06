@@ -17,6 +17,7 @@ import { abandonPendingDispatches } from "../../../game/dispatch.ts";
 import { priorityPauseClockKey } from "../../../hooks/useRosePriorityLight.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { readIntegrationCards } from "../../../test/helpers/integrationCards.ts";
+import { priorityWaitSeat } from "../../../viewmodel/stateDisplay.ts";
 
 /*
  * Doomskar: "Destroy all creatures.
@@ -133,14 +134,16 @@ describe("the priority pause clock across a real special action", () => {
     const OPPONENT: PlayerId = 1;
     const keyFor = async (viewer: PlayerId) => {
       const { state } = await adapter.getViewerSnapshot(viewer);
-      return priorityPauseClockKey(SEAT, 0, state);
+      // The seat the projection says the table waits on, as the running client reads it.
+      expect(state.waiting_for).toEqual({ type: "Priority", data: { player: SEAT } });
+      return priorityPauseClockKey(priorityWaitSeat(state.waiting_for), 0, state);
     };
     const keys = async () => [await keyFor(SEAT), await keyFor(OPPONENT)];
 
     const first = await keys();
     // The engine publishes a window identity for both viewers here.
     for (const viewer of [SEAT, OPPONENT]) {
-      expect((await adapter.getViewerSnapshot(viewer)).state.derived?.priority_window_identity).toBeTruthy();
+      expect((await adapter.getViewerSnapshot(viewer)).state.derived?.priority_window_identity).not.toBeUndefined();
     }
 
     // A preference-only write keeps the window for both viewers.

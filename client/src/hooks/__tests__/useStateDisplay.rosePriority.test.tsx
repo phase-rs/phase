@@ -571,16 +571,17 @@ describe("the shared priority pause", () => {
   });
 
   // The engine publishes one window identity for every viewer of the same state
-  // (derived_views.rs `priority_window_identity`, pinned by the engine test
-  // priority_window_identity.rs `identical_for_every_viewer`), so every viewer's
-  // clock follows it: the acting seat, an opponent, a third seat of four and a
-  // spectator.
+  // (pinned in crates/engine/tests/integration/priority_window_identity.rs:
+  // identical_for_every_viewer_and_equals_the_authoritative_counter and the
+  // filtered-transport test, which read each seat's and a spectator's own
+  // projection). Here the client's key is shown to follow that value whatever
+  // role the local client has; the role changes only the pause length.
   it.each([
     { viewer: "the acting seat", seat: 0, spectator: false },
     { viewer: "an opponent", seat: 1, spectator: false },
     { viewer: "a third seat of four", seat: 2, spectator: false },
     { viewer: "a spectator", seat: 0, spectator: true },
-  ])("follows the engine's window identity for $viewer: a special action restarts the pause, a display-only write keeps it", ({ seat, spectator }) => {
+  ])("keys the pause on the engine's window identity whatever the local role ($viewer): a new window restarts it, a display-only write keeps it", ({ seat, spectator }) => {
     // CR 702.143b + CR 117.3c: Foretell uses no stack and returns priority to the
     // same player, so no published state field changes but the window identity.
     useMultiplayerStore.setState({ activePlayerId: seat, isSpectator: spectator });
@@ -607,8 +608,35 @@ describe("the shared priority pause", () => {
     expect(result.current.priorityPauseLit).toBe(true);
   });
 
+  it("restarts the pause after an undo to a checkpoint, whose window count restarts at 0", () => {
+    // An undo keeps the session generation and bumps the rewind count
+    // (dispatch.ts undoLastAction); the restored state's runtime-only count is 0
+    // again, so the same state fields and identity must still be a new wait.
+    const wait = buildPriorityWaitingFor({ data: { player: 0 } });
+    const at = (identity: number) =>
+      setWait(wait, { phase: "PreCombatMain", derived: { priority_window_identity: identity } });
+    useGameStore.setState({ rewindCount: 0 });
+    at(0);
+    const { result } = renderHook(() => useStateDisplay());
+    act(() => {
+      vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS);
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+    act(() => {
+      useGameStore.setState({ rewindCount: 1 });
+      at(0);
+    });
+    expect(result.current.priorityPauseLit).toBe(false);
+    act(() => {
+      vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS);
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+    useGameStore.setState({ rewindCount: 0 });
+  });
+
   it("falls back to the state-field key when the engine publishes no window identity", () => {
-    // An older server, or a state without an interaction session, omits the field.
+    // An older server omits the field; the engine publishes it at ordinary Priority
+    // with or without an interaction session.
     const wait = buildPriorityWaitingFor({ data: { player: 0 } });
     setWait(wait, { phase: "PreCombatMain" });
     const { result } = renderHook(() => useStateDisplay());

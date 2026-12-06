@@ -40,6 +40,10 @@ export function useStateDisplay(): StateDisplay {
   // A replaced game is a new pause: the clock never carries a wait across
   // sessions, even when the same seat holds priority in both.
   const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  // An undo to a checkpoint keeps the generation but restores a state whose
+  // window count restarts at 0 (runtime-only), so the rewind count is part of
+  // the key too: a restored window never inherits a pause.
+  const rewindCount = useGameStore((s) => s.rewindCount);
 
   const base = useMemo(
     () => stateDisplayFor({
@@ -67,7 +71,7 @@ export function useStateDisplay(): StateDisplay {
   const pauseThreshold = priorityPauseThreshold(base);
   const clockKey = pauseThreshold === null
     ? null
-    : priorityPauseClockKey(base.prioritySeat, sessionGeneration, gameState);
+    : priorityPauseClockKey(base.prioritySeat, sessionGeneration, gameState, rewindCount);
   const pauseElapsed = usePriorityPause(clockKey, pauseThreshold);
   // No key means nothing to pause on: never strand the chrome unlit.
   const pauseLit = clockKey === null || pauseElapsed;

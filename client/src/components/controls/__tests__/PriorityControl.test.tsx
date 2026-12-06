@@ -152,7 +152,7 @@ describe("PriorityControl", () => {
     expect(screen.queryByTestId("priority-control-info")).toBeNull();
   });
 
-  it("gives every control a 44px hit area through a pseudo-element, leaving the drawn size alone", () => {
+  it("gives the mode segments a 44px hit area and the badge a rightward-only extension, leaving the drawn size alone", () => {
     render(<PriorityControl />);
     const buttons = [
       ...segments(),
