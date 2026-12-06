@@ -252,9 +252,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       } else {
         pending = setTimeout(() => {
           pending = null;
-          // A preview opened while it waited (a tap or another card) stays: the rest does
-          // not replace it.
-          if (useUiStore.getState().inspectedObjectId !== null) return;
+          // A preview opened or asked for while it waited (a tap, focus, or another card)
+          // stays: the rest does not replace it.
+          if (useUiStore.getState().isPreviewShownOrPending()) return;
           openPreview();
         }, STACK_HOVER_PREVIEW_DELAY_MS);
       }

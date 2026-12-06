@@ -393,6 +393,8 @@ interface UiStoreActions {
     placement?: PreviewPlacement,
     source?: PreviewSource,
   ) => void;
+  /** Whether a card preview is shown, or asked for and waiting out the hover delay. */
+  isPreviewShownOrPending: () => boolean;
   /** Open a preview from an explicit interaction and keep it visible until a
    * later outside interaction dismisses it. */
   inspectObjectSticky: (
@@ -556,6 +558,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setDebugHighlightedPlayerId: (id) => set({ debugHighlightedPlayerId: id }),
   setAltHeld: (held) => set({ altHeld: held }),
   setShiftHeld: (held) => set({ shiftHeld: held }),
+  isPreviewShownOrPending: () => get().inspectedObjectId != null || pendingShow != null,
   inspectObject: (id, faceIndex, timing = "hover", placement = "cursor", source) => {
     if (id != null) {
       // Setting a new inspection target: cancel any pending clear, and drop a

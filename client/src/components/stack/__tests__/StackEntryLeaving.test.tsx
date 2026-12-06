@@ -369,6 +369,43 @@ describe("a stack card's preview from the pointer resting on it", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(preview);
   });
 
+  // Sol, 2026-12-06: with a preview delay set, a newer request is not shown yet while it waits
+  // out that delay. The rest must not cancel it either: hover this card, then 100ms later focus
+  // asks for another card's preview (due at 400ms); at 250ms the rest stands down.
+  it.each([
+    { elsewhere: false, preview: 42 },
+    { elsewhere: true, preview: 99 },
+  ])("does not cancel a preview still waiting out the preview delay (asked for elsewhere: $elsewhere)", ({ elsewhere, preview }) => {
+    const matchMedia = window.matchMedia;
+    const hoverDelay = usePreferencesStore.getState().cardPreviewHoverDelayMs;
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(hover: hover)",
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    usePreferencesStore.setState({ cardPreviewHoverDelayMs: 300 });
+    try {
+      render(view());
+      fireEvent.mouseOver(card());
+      act(() => vi.advanceTimersByTime(100));
+      if (elsewhere) {
+        act(() => useUiStore.getState().inspectObject(99));
+        // Reach guard: the newer request is waiting, not shown.
+        expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      }
+      act(() => vi.advanceTimersByTime(1000));
+      expect(useUiStore.getState().inspectedObjectId).toBe(preview);
+    } finally {
+      window.matchMedia = matchMedia;
+      usePreferencesStore.setState({ cardPreviewHoverDelayMs: hoverDelay });
+    }
+  });
+
   // A tap's emulated mouse events (a touch screen 1024px or wider) are not a mouse resting on
   // the card: the first tap on a shut ability opens its bubble and no preview. A mouse still
   // does, after its rest.

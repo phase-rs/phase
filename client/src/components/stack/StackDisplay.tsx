@@ -502,6 +502,11 @@ export function StackDisplay({
     liveEntryIds.current = ids;
     // A covered card that leaves while the pointer rests on it never takes the hover.
     if (hoverEnterEntry.current !== null && !ids.has(hoverEnterEntry.current)) cancelHoverEnter();
+    // A shut bubble's card that has left the stack is never asked for again: forget it.
+    setDismissedCalloutEntryIds((current) => {
+      if (Array.from(current).every((entryId) => ids.has(entryId))) return current;
+      return new Set(Array.from(current).filter((entryId) => ids.has(entryId)));
+    });
   }, [displayIdsKey, cancelHoverEnter]);
   const pinnedEntry = displayStack.find((entry) => entry.id === pinnedStackEntryId);
   useEffect(() => {

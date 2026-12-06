@@ -399,6 +399,68 @@ describe("StackDisplay revealed cards", () => {
     expect(shown()).toEqual(["Revealed: Two Drop"]);
   });
 
+  // Sol, 2026-12-06: a shut bubble is remembered only while its card is on the stack. The panel
+  // stays mounted through a whole game, so a departed card's dismissal is dropped when it leaves.
+  // Seen here by a later stack entry given the same id (an id the test reuses on purpose): it
+  // opens as the default bubble, round after round.
+  it("forgets a shut bubble once its card leaves the stack", () => {
+    const reflexive = (id: number) =>
+      buildStackEntry({
+        id,
+        source_id: 0,
+        controller: 0,
+        kind: {
+          type: "TriggeredAbility",
+          data: { source_id: 0, ability: { targets: [] }, source_name: "Calibrated Blast" },
+        },
+      });
+    const show = (ids: number[]) => {
+      const gameState = buildGameState({
+        objects: {},
+        stack: ids.map(reflexive),
+        derived: {
+          stack_display_groups: ids.map((id) => ({ representative: id, count: 1, member_ids: [id] })),
+          stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] },
+        },
+      });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+    };
+    show([6, 7]);
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+      </>,
+    );
+    const shown = () => screen.queryByTestId("stack-callout") === null
+      ? []
+      : within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+    const entry = (id: number) => document.querySelector<HTMLElement>(`[data-stack-entry="${id}"]`)!;
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+
+    for (let round = 0; round < 3; round++) {
+      // Reach guard: the entry that resolves next shows its bubble unasked; Escape shuts it.
+      expect(shown()).toEqual(["Revealed: Three Drop"]);
+      act(() => entry(7).focus());
+      fireEvent.keyDown(entry(7), { key: "Escape" });
+      act(() => elsewhere.focus());
+      expect(shown()).toEqual([]);
+      // While the card is still on the stack, its bubble stays shut.
+      show([6, 7]);
+      act(() => vi.advanceTimersByTime(2000));
+      expect(shown()).toEqual([]);
+      // It resolves and the stack empties; the panel stays mounted.
+      show([]);
+      act(() => vi.advanceTimersByTime(2000));
+      // A later entry with that id opens as the default bubble.
+      show([6, 7]);
+      act(() => vi.advanceTimersByTime(2000));
+      expect(shown()).toEqual(["Revealed: Three Drop"]);
+    }
+  });
+
   // The bolt tab leaves focus where it was, but not inside the bubble it shuts: focus there
   // goes to the tab, so the keyboard keeps its place in the stack.
   it("moves focus from inside a bubble to its bolt tab when the tab shuts it", () => {
