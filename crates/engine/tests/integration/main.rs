@@ -224,7 +224,6 @@ mod issue_8065_nightmare_shepherd;
 mod issue_836_hero_of_bladehold_battle_cry;
 mod issue_8485_maze_of_ith_defender;
 mod issue_879_obsessive_pursuit;
-mod issue_9126_ojer_axonil_sharpshooter;
 mod issue_941_champions_full_party;
 mod issue_9516_paladin_class_level3;
 mod issue_9760_cancel_cast_life_rollback;

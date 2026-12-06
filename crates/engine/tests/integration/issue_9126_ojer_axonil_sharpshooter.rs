@@ -6,11 +6,15 @@
 //!
 //! Driven through the real activation pipeline with verbatim Oracle text.
 
-use engine::game::scenario::GameScenario;
+use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::ability::AbilityCost;
-use engine::types::mana::ManaColor;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::TargetRef;
 
 const P0: PlayerId = PlayerId(0);
 const P1: PlayerId = PlayerId(1);
@@ -21,6 +25,7 @@ const GOBLIN_SHARPSHOOTER: &str = "This creature doesn't untap during your untap
 const OJER_AXONIL: &str = "Trample\n\
     If a red source you control would deal an amount of noncombat damage less than Ojer Axonil's power to an opponent, that source deals damage equal to Ojer Axonil's power instead.\n\
     When Ojer Axonil dies, return it to the battlefield tapped and transformed under its owner's control.";
+const GIANT_GROWTH: &str = "Target creature gets +3/+3 until end of turn.";
 
 fn ping_life_lost(with_ojer: bool) -> i32 {
     let mut scenario = GameScenario::new();
@@ -85,4 +90,64 @@ fn sharpshooter_ping_at_creature_with_ojer_stays_one() {
         .resolve();
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&victim].damage_marked, 1);
+}
+
+/// Announce Goblin Sharpshooter's `{T}` ping and leave it on the stack without
+/// resolving, so a spell can be cast in response (CR 602.2b: the ability is on
+/// the stack at the post-announcement priority window).
+fn arm_ping(runner: &mut GameRunner, sharpshooter: ObjectId, ability_index: usize) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: sharpshooter,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Sharpshooter {T} activation announces");
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(P1)),
+                    })
+                    .expect("ChooseTarget names the ping's recipient");
+            }
+            WaitingFor::Priority { .. } => return,
+            other => panic!("unexpected waiting_for while arming the ping: {other:?}"),
+        }
+    }
+    panic!("the ping never reached a priority window on the stack");
+}
+
+/// CR 614.1a with the "when the damage would be dealt" ruling: Ojer Axonil's
+/// power is read at resolution, not snapshotted at activation. Pumping Ojer from
+/// 4 to 7 with Giant Growth after the ping is on the stack makes the opponent
+/// lose 7 — a fixed `amount.max(4)` or an activation-time snapshot stays at 4.
+#[test]
+fn sharpshooter_ping_reads_live_ojer_power() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let sharpshooter = scenario
+        .add_creature_from_oracle(P0, "Goblin Sharpshooter", 1, 1, GOBLIN_SHARPSHOOTER)
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let ojer = scenario
+        .add_creature_from_oracle(P0, "Ojer Axonil, Deepest Might", 4, 4, OJER_AXONIL)
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let growth = scenario
+        .add_spell_to_hand_from_oracle(P0, "Giant Growth", true, GIANT_GROWTH)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    let index = runner.state().objects[&sharpshooter]
+        .abilities
+        .iter()
+        .position(|a| matches!(a.cost, Some(AbilityCost::Tap)))
+        .expect("Sharpshooter {T} ability");
+    let before = runner.state().players[1].life;
+    arm_ping(&mut runner, sharpshooter, index);
+    runner.cast(growth).target_object(ojer).resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(before - runner.state().players[1].life, 7);
 }
