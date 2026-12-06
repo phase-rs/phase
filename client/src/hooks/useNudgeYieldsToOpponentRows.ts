@@ -99,23 +99,33 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
 }
 
 /**
- * The box a card can paint while it taps or untaps: its untransformed size
- * swept through its tap angle (`data-tap-sweep`) around its center, so a card
- * caught mid-turn, or starting to turn after this measurement, stays inside
- * it. A card attached to another card also rides its hosts round, so its box
- * grows by how far its center can swing about each host's center. `scale` is
- * the board's scale (viewport pixels per layout pixel).
+ * The box a card can paint while it taps or untaps, so a card caught mid-turn,
+ * or starting to turn after this measurement, stays inside it. `scale` is the
+ * board's scale (viewport pixels per layout pixel).
+ *
+ * A card on its own turns only through its own tap angle (`data-tap-sweep`):
+ * its untransformed size swept through that angle about its center. A card
+ * attached to another card is drawn inside its host, so it turns with each
+ * host as well as by itself, to angles their sweeps add up to: it counts as
+ * the circle round its corners, which holds it at every angle; and its
+ * center rides each host round, so the box grows by how far that center can
+ * swing about each host's center.
  */
 export function sweptCardBox(card: HTMLElement, scale: RailScale): DOMRect {
   const rect = card.getBoundingClientRect();
   const center = { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 };
-  const reach = tapSweepHalfExtents(card.offsetWidth * scale.x, card.offsetHeight * scale.y, tapSweep(card));
+  const width = card.offsetWidth * scale.x;
+  const height = card.offsetHeight * scale.y;
   let swing = 0;
+  let attached = false;
   for (let host = card.parentElement?.closest<HTMLElement>(CARD_SELECTOR); host; host = host.parentElement?.closest<HTMLElement>(CARD_SELECTOR)) {
+    attached = true;
     const hostRect = host.getBoundingClientRect();
     const distance = Math.hypot(center.x - (hostRect.left + hostRect.right) / 2, center.y - (hostRect.top + hostRect.bottom) / 2);
     swing += tapSweepOrbit(distance, tapSweep(host));
   }
+  const corner = Math.hypot(width, height) / 2;
+  const reach = attached ? { inline: corner, block: corner } : tapSweepHalfExtents(width, height, tapSweep(card));
   const halfWidth = Math.max(reach.inline + swing, rect.width / 2);
   const halfHeight = Math.max(reach.block + swing, rect.height / 2);
   return new DOMRect(center.x - halfWidth, center.y - halfHeight, halfWidth * 2, halfHeight * 2);

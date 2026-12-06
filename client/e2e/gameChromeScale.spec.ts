@@ -1258,6 +1258,14 @@ test("4-seat split, normal motion: a first-run hint due as the last stack entry 
   // Premise: the tapped Bears do reach into the band.
   const tapped = (await bears.boundingBox())!;
   expect(tapped.y + tapped.height).toBeGreaterThan(band.top);
+
+  // On the same board, moved 8 px clear of the tapped Bears, the hint draws.
+  await openCustomizeLayout(page);
+  await dragRail(page, tapped.y + tapped.height + 8 - band.top);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the hint draws once clear").toEqual(new Set([1]));
+  const returned = (await hint.boundingBox())!;
+  expect(returned.y).toBeGreaterThanOrEqual(tapped.y + tapped.height);
 });
 
 test("a first-run hint yields when a band resize carries an opponent's rows under it, and returns when they move back", async ({ page }) => {
