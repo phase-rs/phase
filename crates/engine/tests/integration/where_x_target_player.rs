@@ -803,7 +803,9 @@ fn ravenloft_adventurer_counts_the_defending_players_exiled_hit_cards() {
 
     runner.activate(maps[3], 1).resolve();
     finish(&mut runner);
-    // CR 309.6 + CR 309.7: Resolving the final room completes the dungeon.
+    // CR 309.6 + CR 309.7: The dungeon completes when it is removed from the
+    // game, after its final room is reached and no room ability from it
+    // remains on the stack.
     assert!(runner.state().dungeon_progress[&P0]
         .completed
         .contains(&dungeon));
