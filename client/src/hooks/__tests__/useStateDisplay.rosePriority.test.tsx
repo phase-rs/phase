@@ -21,6 +21,7 @@ import {
   buildGameState,
   buildPlayers,
   buildPriorityWaitingFor,
+  buildStackEntry,
   waitingForFactory,
 } from "../../test/factories/gameStateFactory.ts";
 
@@ -632,6 +633,36 @@ describe("the shared priority pause", () => {
     });
     expect(result.current.priorityPauseLit).toBe(true);
     useGameStore.setState({ rewindCount: 0 });
+  });
+
+  it("follows the engine's window identity alone: board changes inside one identity keep the pause", () => {
+    // With the identity present (0 included) the client does not rebuild the
+    // window from the board: a land count, a stack entry or a step change that the
+    // engine reports inside the same window keeps the elapsed pause.
+    const wait = buildPriorityWaitingFor({ data: { player: 0 } });
+    setWait(wait, { phase: "PreCombatMain", lands_played_this_turn: 0, derived: { priority_window_identity: 0 } });
+    const { result } = renderHook(() => useStateDisplay());
+    act(() => {
+      vi.advanceTimersByTime(OWN_PRIORITY_PAUSE_MS);
+    });
+    expect(result.current.priorityPauseLit).toBe(true);
+    act(() => setWait(wait, {
+      phase: "PostCombatMain",
+      lands_played_this_turn: 1,
+      steps_started_this_turn: { PostCombatMain: 2 },
+      stack: [buildStackEntry({ id: 90 })],
+      derived: { priority_window_identity: 0 },
+    }));
+    expect(result.current.priorityPauseLit).toBe(true);
+    // A new engine identity is a new window even with every board input unchanged.
+    act(() => setWait(wait, {
+      phase: "PostCombatMain",
+      lands_played_this_turn: 1,
+      steps_started_this_turn: { PostCombatMain: 2 },
+      stack: [buildStackEntry({ id: 90 })],
+      derived: { priority_window_identity: 1 },
+    }));
+    expect(result.current.priorityPauseLit).toBe(false);
   });
 
   it("falls back to the state-field key when the engine publishes no window identity", () => {

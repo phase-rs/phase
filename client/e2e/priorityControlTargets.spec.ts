@@ -118,6 +118,9 @@ for (const layout of LAYOUTS) {
     const topRight = tiles.nth(layout.columns === 4 ? 3 : 1);
     const tileBox = await topRight.boundingBox();
     if (!tileBox) throw new Error("tile has no box");
+    // Start from a different mode, so the selection below can only come from this tap.
+    await tiles.nth(0).click();
+    await expect(topRight).toHaveAttribute("aria-pressed", "false");
     await page.mouse.click(tileBox.x + tileBox.width - 2, tileBox.y + 2);
     await expect(topRight).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("priority-control-info")).toHaveCount(0);

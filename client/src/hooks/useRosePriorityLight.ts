@@ -223,14 +223,15 @@ export function usePriorityPause(
 }
 
 /**
- * The clock key for one wait: the session that owns it, the engine seat, and
- * the priority window itself (`windowKey`: turn, step occurrence, seat and
- * stack identity, plus the engine's window identity when published). Two successive windows of the same
- * seat, such as an upkeep and the draw step after it, are different waits even
- * when no snapshot between them waits on nothing; updates inside one window
- * (a new snapshot object, a hand reorder or a preference write) keep the key and so the elapsed
- * pause. Shared by the rendered display and the store observer so the two
- * cannot name the pause differently.
+ * The clock key for one wait: the session that owns it (generation and rewind
+ * count) and the priority window. When the engine publishes its window identity
+ * (`derived.priority_window_identity`, including 0) that identity alone names
+ * the window: the client never second-guesses it from the board. Only a frame
+ * that omits it (an older server) falls back to the state-field `windowKey`
+ * (turn, step occurrence, seat, lands played and stack identity). Updates inside
+ * one window (a new snapshot object, a hand reorder, a preference write) keep the
+ * key and so the elapsed pause. Shared by the rendered display and the store
+ * observer so the two cannot name the pause differently.
  */
 export function priorityPauseClockKey(
   prioritySeat: number | null,
@@ -239,7 +240,11 @@ export function priorityPauseClockKey(
   rewindCount = 0,
 ): string | null {
   if (prioritySeat === null || gameState === null) return null;
-  return `${sessionGeneration}.${rewindCount}:priority:${prioritySeat}:${windowKey(gameState, prioritySeat)}:${windowIdentity(gameState)}`;
+  const session = `${sessionGeneration}.${rewindCount}:priority`;
+  const identity = windowIdentity(gameState);
+  return identity === ""
+    ? `${session}:board:${windowKey(gameState, prioritySeat)}`
+    : `${session}:engine:${identity}`;
 }
 
 /** The pause the authoritative store names right now. */

@@ -81,11 +81,11 @@ export function windowKey(gameState: GameState, seat: PlayerId): string {
  * applied action boundary that ends at ordinary priority (a special action such
  * as Foretell returns priority to the same player, CR 117.3c) and keeps it
  * through display-only actions (a hand reorder, CR 402.3, and preference
- * writes), so it separates windows that no published state field does. The
- * count restarts at 0 for a restored game or an undo to a checkpoint; the clock
- * key also carries the session generation and the rewind count, so a reset
- * count cannot repeat a key. Without it the state-field `windowKey` alone keys
- * the pause.
+ * writes), so it separates windows that no published state field does. When
+ * present it alone keys the pause; the state-field `windowKey` keys it only for
+ * a frame that omits it. The count restarts at 0 for a restored game or an undo
+ * to a checkpoint; the clock key also carries the session generation and the
+ * rewind count, so a reset count cannot repeat a key.
  */
 export function windowIdentity(gameState: GameState | null | undefined): string {
   const identity = gameState?.derived?.priority_window_identity;
