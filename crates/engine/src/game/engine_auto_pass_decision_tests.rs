@@ -5042,6 +5042,43 @@ fn a_finished_pass_turn_request_does_not_return_when_a_session_ends() {
     }
 }
 
+/// CR 508.1a: the same when the Auto-pass player is the session's representative,
+/// whose Pass turn request exists only in the teardown baseline. On any other mode
+/// the saved request returns as it was.
+#[test]
+fn a_session_teardown_keeps_a_stopped_request_only_off_auto_pass() {
+    for (mode, kept) in [
+        (PriorityPassingMode::AutoPass, false),
+        (PriorityPassingMode::Standard, true),
+    ] {
+        let mut state = priority_state();
+        state.phase = Phase::BeginCombat;
+        state.priority_passing_modes.insert(PlayerId(0), mode);
+        state.phase_stops.insert(
+            PlayerId(0),
+            vec![stop(Phase::BeginCombat, PhaseStopScope::AllTurns)],
+        );
+        let request = AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        };
+        push_spell(
+            &mut state,
+            ObjectId(40_900),
+            PlayerId(1),
+            draw_ability(ObjectId(40_900), PlayerId(1)),
+        );
+        install_stack_resolution_session(
+            &mut state,
+            [PlayerId(0)].into_iter().collect(),
+            StackResolutionBudget::Unlimited,
+            StackResolutionPolicy::Committed,
+            BTreeMap::from([(PlayerId(0), request)]),
+        );
+        assert!(take_and_restore_stack_resolution_session(&mut state));
+        assert_eq!(state.auto_pass.contains_key(&PlayerId(0)), kept, "{mode:?}");
+    }
+}
+
 /// Ingress only. P0 selects Full Control, then teammate P1 arms a bounded
 /// `SetAutoPass` on the team's window: the request is stored, nothing is passed at
 /// ingress, and the window stays P0's.

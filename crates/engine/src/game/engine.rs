@@ -11087,7 +11087,30 @@ pub(crate) fn take_and_restore_stack_resolution_session(state: &mut GameState) -
         return false;
     };
     state.auto_pass = session.auto_pass_overlay.baseline.into_iter().collect();
+    retire_stopped_turn_requests(state);
     true
+}
+
+/// CR 117.3d + CR 508.1a: a session can pass a standing `AutoPass` player's
+/// windows without reading that player's phase stops (a `Resolve`, a skipped
+/// window, or the representative's own overlay), so its saved Pass turn request
+/// would come back after a stop it should have ended and declare no attackers.
+/// The step cannot change while the session's stack is resolving, so the stop is
+/// read here, when the saved requests return.
+fn retire_stopped_turn_requests(state: &mut GameState) {
+    let stopped: Vec<PlayerId> = state
+        .auto_pass
+        .iter()
+        .filter(|(seat, mode)| {
+            matches!(mode, AutoPassMode::UntilTurnBoundary { .. })
+                && standing_auto_pass_passes(state, **seat)
+                && state.phase_stop_hit(**seat)
+        })
+        .map(|(seat, _)| *seat)
+        .collect();
+    for seat in stopped {
+        state.auto_pass.remove(&seat);
+    }
 }
 
 /// Drives an already-authorized restored stack-resolution session through the
@@ -11795,8 +11818,10 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
     // behind it is acted on. The one exception is a member on a standing
     // `AutoPass`: each player's mode is its own, so that member is still driven
     // from its own setting, and the scan continues past the Full Control member
-    // to reach it. Bounded requests (`SetAutoPass`) behind a Full Control member
-    // keep waiting for it, and any ahead of it behave as without one.
+    // to reach it. Within this scan, bounded requests (`SetAutoPass`) behind a
+    // Full Control member keep waiting for it, and any ahead of it behave as
+    // without one. The representative's own stack-resolution session is decided
+    // above and still passes the representative.
     let teammate_on_standing_auto_pass = candidates
         .iter()
         .any(|member| standing_auto_pass_passes(state, *member));
