@@ -17,7 +17,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
-use engine::types::zones::{EtbTapState, ExileCostSourceZone, Zone};
+use engine::types::zones::{ExileCostSourceZone, Zone};
 
 /// Verbatim Oracle text (Scryfall, `{1}{B}` Instant).
 const FEED_THE_CYCLE: &str = "As an additional cost to cast this spell, forage or pay {B}. (To forage, exile three cards from your graveyard or sacrifice a Food.)\nDestroy target creature or planeswalker.";
@@ -28,6 +28,9 @@ const CORPSEBERRY_CULTIVATOR: &str = "At the beginning of combat on your turn, y
 /// Verbatim Oracle text (Scryfall, `{1}{B}{G}` 3/3 Legendary Creature — Squirrel Warlock).
 const CAMELLIA: &str = "Menace\nOther Squirrels you control have menace.\nWhenever you sacrifice one or more Foods, create a 1/1 green Squirrel creature token.\n{2}, Forage: Put a +1/+1 counter on each other Squirrel you control. (To forage, exile three cards from your graveyard or sacrifice a Food.)";
 
+/// Verbatim Oracle text (Scryfall, `{1}{W}` Enchantment).
+const REST_IN_PEACE: &str = "When this enchantment enters, exile all graveyards.\nIf a card or token would be put into a graveyard from anywhere, exile it instead.";
+
 fn mana(kinds: &[(ManaType, usize)]) -> Vec<ManaUnit> {
     kinds
         .iter()
@@ -36,36 +39,6 @@ fn mana(kinds: &[(ManaType, usize)]) -> Vec<ManaUnit> {
                 .take(*n)
         })
         .collect()
-}
-
-fn destination_redirect_replacement(
-    from: Zone,
-    to: Zone,
-    description: &str,
-) -> ReplacementDefinition {
-    ReplacementDefinition::new(ReplacementEvent::Moved)
-        .destination_zone(from)
-        .execute(AbilityDefinition::new(
-            AbilityKind::Spell,
-            Effect::ChangeZone {
-                actor: engine::types::ability::LibraryInstructionActor::Controller,
-                library_shuffle: Default::default(),
-                origin: None,
-                destination: to,
-                target: TargetFilter::SelfRef,
-                owner_library: false,
-                enter_transformed: false,
-                enters_under: None,
-                enter_tapped: EtbTapState::Unspecified,
-                enters_attacking: false,
-                up_to: false,
-                enter_with_counters: Vec::new(),
-                conditional_enter_with_counters: Vec::new(),
-                face_down_profile: None,
-                enters_modified_if: None,
-            },
-        ))
-        .description(description.to_string())
 }
 
 fn zone_tap_state_replacement(
@@ -160,15 +133,10 @@ fn board_with_options(
                 }
             }
             CompetingReplacement::GraveyardToExile => {
-                for name in ["Rest in Peace", "Leyline of the Void"] {
-                    scenario
-                        .add_creature(P0, name, 0, 1)
-                        .as_enchantment()
-                        .with_replacement_definition(destination_redirect_replacement(
-                            Zone::Graveyard,
-                            Zone::Exile,
-                            "If a card would be put into a graveyard, exile it instead.",
-                        ));
+                // Two printed Rest in Peace enchantments create a real CR 616.1
+                // competing replacement choice on P0's sacrificed Food.
+                for _ in 0..2 {
+                    scenario.add_enchantment_from_oracle(P0, "Rest in Peace", REST_IN_PEACE);
                 }
             }
         }
@@ -666,7 +634,11 @@ fn feed_the_cycle_forage_modes_trigger_corpseberry_and_pay_branch_does_not() {
 /// still publishes exactly one Forage event and triggers Corpseberry Cultivator.
 #[test]
 fn feed_the_cycle_forage_publishes_after_replacement_choices() {
-    // (1) Exile-three mode paused by competing exile redirects (CR 118.11).
+    // (1) Exile-three mode paused by competing replacements on Zone::Exile
+    // (CR 118.11 + CR 616.1). Synthetic-card note: no printed card replaces a
+    // graveyard-to-exile zone change (nearest printed zone-change replacement:
+    // Rest in Peace); this synthetic pair exercises the shared
+    // `PendingCostMoveResume::Cast` pause/resume and serialization path.
     {
         let Board {
             mut runner,

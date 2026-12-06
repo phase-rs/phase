@@ -14980,7 +14980,11 @@ fn pay_additional_cost_with_source(
                 match super::sacrifice::sacrifice_permanent(state, object_id, player, events)
                     .map_err(|error| EngineError::InvalidAction(error.to_string()))?
                 {
-                    super::sacrifice::SacrificeOutcome::Complete => {}
+                    super::sacrifice::SacrificeOutcome::Complete => {
+                        if let Some(action) = cost_source.player_action() {
+                            publish_cost_player_action(state, player, action, events);
+                        }
+                    }
                     // CR 601.2h: a mid-cast bar on the chosen victim fails the
                     // payment instead of recording an unsacrificed cost as paid.
                     super::sacrifice::SacrificeOutcome::Prohibited => {
