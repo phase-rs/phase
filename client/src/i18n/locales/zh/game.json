@@ -3195,5 +3195,24 @@
       "SkipLowUseWindows": "堆叠为空时，也会在你的维持、抓牌和结束步骤让过。指定的停顿点仍然有效。",
       "AutoPass": "自动让过，直到对手将咒语或异能放进堆叠、需要你作选择，或你关闭此模式。"
     }
+  },
+  "playerBar": {
+    "detailsTitle": "栏详情",
+    "moreAria": "显示更多栏详情"
+  },
+  "stateDisplay": {
+    "stepAndTurn": "{{step}} · {{turn}}",
+    "turn": {
+      "beforeGame": "第1回合前",
+      "named": "{{player}}的回合",
+      "noOwner": "回合继续（无主动牌手）",
+      "teamNamed": "{{team}}的回合",
+      "theirs": "对手的回合",
+      "yourTeam": "你队伍的回合",
+      "yours": "你的回合"
+    },
+    "status": {
+      "openingHands": "起手牌"
+    }
   }
 }

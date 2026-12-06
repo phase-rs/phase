@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -50,6 +51,7 @@ import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
+import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
 import { seatClockText } from "../hooks/useHordeClock.ts";
 import { useLocalizedCardContent } from "../hooks/useLocalizedCardContent.ts";
 import { CardTextReference } from "../components/card/CardTextReference.tsx";
@@ -85,7 +87,7 @@ import { isFocusTargetAvailable } from "../components/ui/focusTarget.ts";
 import { ActionButton } from "../components/board/ActionButton.tsx";
 import { ActionRailStatusRow } from "../components/board/ActionRailStatusRow.tsx";
 import { PriorityControl } from "../components/controls/PriorityControl.tsx";
-import { CombatPhaseIndicator } from "../components/controls/PhaseStopBar.tsx";
+import { CombatPhaseIndicator, PhaseTick } from "../components/controls/PhaseStopBar.tsx";
 import { MobilePhaseChip } from "../components/controls/MobilePhaseChip.tsx";
 import { MayTriggerAutoChoiceList } from "../components/board/MayTriggerAutoChoiceList.tsx";
 import { PriorityYieldList } from "../components/board/PriorityYieldList.tsx";
@@ -245,7 +247,7 @@ import {
   shouldRenderFocusedOpponentTopRow,
 } from "../viewmodel/gameStateView.ts";
 import { gameButtonClass } from "../components/ui/buttonStyles.ts";
-import { GAME_Z_LAYER } from "../constants/ui.ts";
+import { GAME_Z, GAME_Z_LAYER } from "../constants/ui.ts";
 
 type ZoneRailStyle = CSSProperties & {
   "--card-w": string;
@@ -1036,12 +1038,20 @@ function GamePageContent({
   const { t } = useTranslation("game");
   const navigate = useNavigate();
   const containerRef = useRef<HTMLDivElement>(null);
+  // The board paints its table wash into this background layer, behind the
+  // hand row and every rail, instead of inside the battlefield row (which
+  // stacks above the hand). A callback ref re-renders once when it mounts.
+  const [tableWashHost, setTableWashHost] = useState<HTMLDivElement | null>(null);
 
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameOver = waitingFor?.type === "GameOver";
   const lobbyProgress = useGameStore((s) => s.lobbyProgress);
   const dispatch = useGameDispatch();
   const isMobile = useIsMobile();
+  const isCompactHeight = useIsCompactHeight();
+  // The docked slim bar is the normal-height desktop HUD. Below `lg`, and on
+  // compact-height desktops, the stacked HUD stays in the board.
+  const slimBar = !isMobile && !isCompactHeight;
   useGameViewportLock();
   const focusedGridTemplateRows = useResolvedGridRows();
   const splitGridTemplateRows = useResolvedSplitGridRows();
@@ -1510,6 +1520,36 @@ function GamePageContent({
 
 
 
+  // Flex Layout's scale is independent of the screen-scaled layout width.
+  const playerPilesScale = usePreferencesStore((s) => s.flexLayout.scales?.playerPiles ?? 1);
+
+  // Desktop corner column: the action rail owns the bottom-right corner, so the
+  // hand row pads its right by the rail's measured width and the fan's budget
+  // (index.css) subtracts the same reserve; it can never run under the rail.
+  // The rail's width is read, not assumed: a different rail layout or a widget
+  // scale moves the reserve with it. Zero below `lg` and for a spectator (who
+  // has no action buttons), so mobile geometry is unchanged.
+  const reservesRail = !isMobile && !isSpectatorMode;
+  useLayoutEffect(() => {
+    const page = containerRef.current;
+    if (!page || !reservesRail) return;
+    const rail = document.querySelector<HTMLElement>('[data-flex-zone="actionRail"]');
+    if (!rail) return;
+    const publish = () => {
+      const width = rail.getBoundingClientRect().width;
+      page.style.setProperty("--corner-column-width", `${width}px`);
+      page.style.setProperty("--corner-hand-reserve", `${width + 16}px`);
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(rail);
+    return () => {
+      observer.disconnect();
+      page.style.removeProperty("--corner-column-width");
+      page.style.removeProperty("--corner-hand-reserve");
+    };
+  }, [reservesRail]);
+
   const isReconnecting = reconnectState.status !== "idle";
   const topOverlayOffsetPx = reconnectState.status === "idle" ? 0 : 56;
   const gamePageStyle = {
@@ -1523,13 +1563,24 @@ function GamePageContent({
     "--game-targeting-prompt-top": splitBoardActive
       ? isMobile ? "4.25rem" : "4.75rem"
       : "0.25rem",
-  } as CSSProperties;
+    // CSS composes the desktop hand-fan budget from these on this element.
+    // Below `lg` the pile cluster keeps its previous geometry: only the desktop
+    // hand row and fan budget reserve it.
+    ...(isMobile
+      ? { "--hand-piles-reserve": "0px" }
+      : {
+          "--player-piles-widget-scale": `${playerPilesScale}`,
+          // The desktop game log docks beside the board (`lg:w-80`), so the
+          // fan's budget gives up its width too.
+          "--game-log-width": logPanelOpen ? "20rem" : "0px",
+        }),
+  } as CSSProperties & Record<`--${string}`, string>;
   const playerZoneRailStyle: ZoneRailStyle = isMobile
     ? { "--card-w": "28px", "--card-h": "39px" }
-    : { "--card-w": "clamp(45px, 4.5vw, 70px)", "--card-h": "clamp(63px, 6.3vw, 98px)" };
+    : { "--card-w": "max(clamp(45px, 4.5vw, 70px), min(6.48vh, 3.65vw))", "--card-h": "max(clamp(63px, 6.3vw, 98px), min(9.07vh, 5.11vw))" };
   const pileSize = isMobile
     ? { width: "38px", height: "53px" }
-    : { width: "clamp(45px, 4.5vw, 70px)", height: "clamp(63px, 6.3vw, 98px)" };
+    : { width: "max(clamp(45px, 4.5vw, 70px), min(6.48vh, 3.65vw))", height: "max(clamp(63px, 6.3vw, 98px), min(9.07vh, 5.11vw))" };
   const handleViewZone = useCallback(
     (
       zone: "graveyard" | "exile" | "library",
@@ -1630,6 +1681,7 @@ function GamePageContent({
         data-focus-fallback=""
         tabIndex={-1}
         className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint outline-none"
+        data-corner-column=""
         style={gamePageStyle}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -1699,6 +1751,7 @@ function GamePageContent({
       )}
 
       <DebugModeBanner />
+      <PhaseTick />
 
       {/* Full-screen board layout — CSS Grid with 3 rows: opp hand, battlefield, player hand.
           Board choices lift the grid above normal HUD rails, but must stay below
@@ -1712,6 +1765,15 @@ function GamePageContent({
           gridTemplateColumns: "1fr",
         }}
       >
+        {/* Background layer for the table wash: below every grid row, so the
+            wash sits behind the hand, the slim bar and all controls. */}
+        <div
+          ref={setTableWashHost}
+          aria-hidden
+          data-testid="table-wash-host"
+          className="pointer-events-none absolute inset-0 z-0"
+        />
+
         {/* Row 1: Opponent hand + zone piles. Equal flexible side tracks keep
             the focused hand centered on the viewport while the piles remain
             right-aligned; split layouts render their hands inside seat panes. */}
@@ -1770,9 +1832,10 @@ function GamePageContent({
           <GameBoard
             effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
             oppHud={oppHud}
-            playerHud={playerHud}
+            playerHud={slimBar ? undefined : playerHud}
             onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
             onViewZone={handleViewZone}
+            tableWashHost={tableWashHost}
           />
         </div>
 
@@ -1789,16 +1852,49 @@ function GamePageContent({
             grown band opens empty space ABOVE the row (trading with the
             battlefield) rather than shoving the hand up. */}
         <div
-          className="relative min-w-0 self-end overflow-visible"
+          className={`relative min-w-0 self-end overflow-visible ${slimBar ? "pointer-events-none z-[31]" : ""}`}
           style={{ height: "var(--game-player-row-height)" }}
           data-flex-zone="player-row"
         >
-          <div className="flex items-end justify-center" data-flex-zone="playerHandRow">
-            {/* Castable graveyard/exile cards now render as colored wings inside
-                PlayerHand's own fan (see ZoneFanCard), so the row is just the hand.
-                The `playerHandRow` flex-zone hook drives the mobile hand-lift
-                transform in index.css. */}
-            <PlayerHand interactionDisabled={boardChoiceLayerActive} />
+          {/* The fan reserves the desktop corner column on its right and the
+              bottom-left pile cluster on its left, so it never runs under
+              either. Both tokens are zero below `lg`, so mobile geometry is
+              unchanged.
+
+              With the slim bar the hand band is lifted so its bottom edge is the
+              bar's top edge; cards keep their resting geometry and simply run
+              on behind the bar, so the part of every resting card visible above
+              the bar is exactly what was visible on screen before the bar. The
+              band is NOT clipped. A hovered, selected or carried card draws
+              itself above the bar through its own stacking layer (see
+              PlayerHand); resting cards stay below it. */}
+          <div
+            // The row lifts both the hand and HUD above the board. Don't give
+            // the band its own layer: card z-indices must interleave with the HUD.
+            className={slimBar ? "absolute inset-x-0" : undefined}
+            style={slimBar
+              ? {
+                  // A quarter of a card more than the bar's own height, so
+                  // most of each resting card shows above it.
+                  bottom: "calc(var(--player-bar-clearance, 0px) + var(--hand-card-h, 0px) * 0.25)",
+                  height: "var(--game-player-row-height)",
+                }
+              : undefined}
+          >
+            <div
+              className="flex items-end justify-center"
+              data-flex-zone="playerHandRow"
+              style={{
+                paddingLeft: "var(--hand-piles-reserve, 0px)",
+                paddingRight: "var(--corner-hand-reserve, 0px)",
+              }}
+            >
+              {/* Castable graveyard/exile cards now render as colored wings inside
+                  PlayerHand's own fan (see ZoneFanCard), so the row is just the hand.
+                  The `playerHandRow` flex-zone hook drives the mobile hand-lift
+                  transform in index.css. */}
+              <PlayerHand interactionDisabled={boardChoiceLayerActive} slimBar={slimBar} />
+            </div>
           </div>
           <DraggableWidget
             target={{ kind: "widget", key: "playerPiles" }}
@@ -1837,6 +1933,32 @@ function GamePageContent({
               />
             </div>
           </DraggableWidget>
+          {/* The slim bar, docked under the hand and centred on the same centre
+              as the hand: the layer pads by the same two reserves the hand row
+              uses, so the bar's centre and the fan's centre coincide at every
+              width (including the docked game log, whose width the board
+              column already excludes). It stays a Flex Layout widget. It sits
+              at `GAME_Z.slimBar`, above every resting hand card and below a
+              hovered, selected or carried one. */}
+          {slimBar && (
+            <div
+              className="@container pointer-events-none absolute inset-x-0 flex justify-center"
+              style={{
+                bottom: "var(--player-bar-bottom, 0px)",
+                paddingLeft: "var(--hand-piles-reserve, 0px)",
+                paddingRight: "var(--corner-hand-reserve, 0px)",
+                zIndex: GAME_Z.slimBar,
+              }}
+            >
+              <DraggableWidget
+                target={{ kind: "widget", key: "playerHud" }}
+                flexZone="playerHud"
+                className="pointer-events-auto w-fit min-w-0 max-w-full"
+              >
+                {playerHud}
+              </DraggableWidget>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1877,7 +1999,9 @@ function GamePageContent({
           {railNudge === "flow" && !railNudgeYields && <FlowHelpNudge />}
           {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
           {railNudge === "report" && !railNudgeYields && <ReportCardNudge />}
-          <div className="hidden max-lg:landscape:block lg:block">
+          {/* Combat steps live on the slim bar (or beside the stacked plate on a
+              short desktop); only landscape phones keep this copy in the rail. */}
+          <div className="hidden max-lg:landscape:block">
             <CombatPhaseIndicator />
           </div>
           {isSpectatorMode ? (

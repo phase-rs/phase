@@ -3195,5 +3195,24 @@
       "SkipLowUseWindows": "Também passa na sua manutenção, compra e etapa final se a pilha estiver vazia. Suas paradas continuam valendo.",
       "AutoPass": "Passa até um oponente colocar uma mágica ou habilidade na pilha, você precisar fazer uma escolha ou você desativar este modo."
     }
+  },
+  "playerBar": {
+    "detailsTitle": "Detalhes da barra",
+    "moreAria": "Mostrar mais detalhes da barra"
+  },
+  "stateDisplay": {
+    "stepAndTurn": "{{step}} · {{turn}}",
+    "turn": {
+      "beforeGame": "Antes do turno 1",
+      "named": "Turno de {{player}}",
+      "noOwner": "O turno continua (sem jogador ativo)",
+      "teamNamed": "Turno de {{team}}",
+      "theirs": "Turno do oponente",
+      "yourTeam": "Turno da sua equipe",
+      "yours": "Seu turno"
+    },
+    "status": {
+      "openingHands": "Mãos iniciais"
+    }
   }
 }

@@ -3195,5 +3195,24 @@
       "SkipLowUseWindows": "スタックが空なら、自分のアップキープ、ドロー、終了ステップでもパスします。指定した停止位置は有効です。",
       "AutoPass": "対戦相手が呪文や能力をスタックに置くか、あなたが選択するか、この設定を解除するまでパスします。"
     }
+  },
+  "playerBar": {
+    "detailsTitle": "バーの詳細",
+    "moreAria": "バーの詳細を表示"
+  },
+  "stateDisplay": {
+    "stepAndTurn": "{{step}} · {{turn}}",
+    "turn": {
+      "beforeGame": "ターン1前",
+      "named": "{{player}}のターン",
+      "noOwner": "ターン継続中（アクティブ・プレイヤーなし）",
+      "teamNamed": "{{team}}のターン",
+      "theirs": "相手のターン",
+      "yourTeam": "あなたのチームのターン",
+      "yours": "あなたのターン"
+    },
+    "status": {
+      "openingHands": "初手"
+    }
   }
 }

@@ -3195,5 +3195,24 @@
       "SkipLowUseWindows": "Passt bei leerem Stapel auch in deinem Versorgungs-, Zieh- und Endsegment. Deine Stopps gelten weiterhin.",
       "AutoPass": "Passt, bis ein Gegner einen Spruch oder eine Fähigkeit auf den Stapel legt, du eine Entscheidung treffen musst oder du den Modus ausschaltest."
     }
+  },
+  "playerBar": {
+    "detailsTitle": "Details zur Leiste",
+    "moreAria": "Weitere Details zur Leiste anzeigen"
+  },
+  "stateDisplay": {
+    "stepAndTurn": "{{step}} · {{turn}}",
+    "turn": {
+      "beforeGame": "Vor Zug 1",
+      "named": "{{player}} ist am Zug",
+      "noOwner": "Zug läuft weiter (kein aktiver Spieler)",
+      "teamNamed": "Zug von {{team}}",
+      "theirs": "Gegner ist am Zug",
+      "yourTeam": "Zug deines Teams",
+      "yours": "Du bist am Zug"
+    },
+    "status": {
+      "openingHands": "Starthände"
+    }
   }
 }

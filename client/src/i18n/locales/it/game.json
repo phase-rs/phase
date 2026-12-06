@@ -3195,5 +3195,24 @@
       "SkipLowUseWindows": "Passa anche durante il tuo mantenimento, la tua acquisizione e la tua sottofase finale se la pila è vuota. Le soste impostate restano attive.",
       "AutoPass": "Passa finché un avversario non mette una magia o abilità in pila, non devi fare una scelta o non disattivi questa modalità."
     }
+  },
+  "playerBar": {
+    "detailsTitle": "Dettagli della barra",
+    "moreAria": "Mostra altri dettagli della barra"
+  },
+  "stateDisplay": {
+    "stepAndTurn": "{{step}} · {{turn}}",
+    "turn": {
+      "beforeGame": "Prima del turno 1",
+      "named": "Turno di {{player}}",
+      "noOwner": "Il turno continua (nessun giocatore attivo)",
+      "teamNamed": "Turno di {{team}}",
+      "theirs": "Turno dell'avversario",
+      "yourTeam": "Turno della tua squadra",
+      "yours": "Il tuo turno"
+    },
+    "status": {
+      "openingHands": "Mani iniziali"
+    }
   }
 }

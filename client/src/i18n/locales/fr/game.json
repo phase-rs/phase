@@ -3195,5 +3195,24 @@
       "SkipLowUseWindows": "Passe aussi l’entretien, la pioche et l’étape de fin de votre tour si la pile est vide. Vos arrêts restent actifs.",
       "AutoPass": "Passe jusqu’à ce qu’un adversaire ajoute un sort ou une capacité à la pile, que vous deviez choisir ou que vous désactiviez ce mode."
     }
+  },
+  "playerBar": {
+    "detailsTitle": "Détails de la barre",
+    "moreAria": "Afficher plus de détails de la barre"
+  },
+  "stateDisplay": {
+    "stepAndTurn": "{{step}} · {{turn}}",
+    "turn": {
+      "beforeGame": "Avant le tour 1",
+      "named": "Tour de {{player}}",
+      "noOwner": "Le tour continue (aucun joueur actif)",
+      "teamNamed": "Tour de {{team}}",
+      "theirs": "Tour de l'adversaire",
+      "yourTeam": "Tour de votre équipe",
+      "yours": "Votre tour"
+    },
+    "status": {
+      "openingHands": "Mains de départ"
+    }
   }
 }

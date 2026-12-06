@@ -129,6 +129,9 @@
 
 :root {
   --screen-scale: 1;
+  /* The corner column grows more gently than the rest of the furniture: at full
+     screen scale its buttons crowded large screens. 1080p is unchanged. */
+  --corner-scale: calc(1 + (var(--screen-scale) - 1) * 0.6);
   --card-size-scale: 1;
   --card-viewport-scale: 1;
   --art-crop-viewport-scale: 1;
@@ -137,6 +140,25 @@
   --game-edge-right: 0.75rem;
   --game-mobile-hand-lift: 0rem;
   --game-player-row-height: min(calc(0.18 * (100dvh - var(--game-top-overlay-offset, 0px))), calc(150px * var(--screen-scale)));
+  /* Desktop corner column. The page measures the action rail's width and sets
+     `--corner-hand-reserve` (the rail plus a 1rem gap) on its own element: the
+     hand row pads its right by it, and the fan's width budget subtracts the
+     same reserve so the fan can never reach under the rail. Zero below `lg`. */
+  --corner-column-width: 0px;
+  --corner-hand-reserve: 0px;
+  /* Desktop: the bottom-left pile cluster (exile, graveyard, library), a
+     three-pile widget whose stored box scale follows `--player-piles-widget-
+     scale`. The hand row pads its left by this and the fan budget subtracts it,
+     so a full fan never starts under the piles. */
+  --hand-piles-reserve: 0px;
+  --hand-fan-width-budget: 92vw;
+  /* Desktop slim bar: 50px docked 6px above the viewport edge. Resting hand
+     cards run on behind it; the hand band is lifted by exactly the bar's height
+     plus its bottom gap (`--player-bar-clearance`). Zero below `lg` (the
+     stacked HUD keeps today's layout). */
+  --player-bar-height: 0px;
+  --player-bar-bottom: 0px;
+  --player-bar-clearance: 0px;
   --game-board-choice-bottom: calc(
     env(safe-area-inset-bottom) + var(--game-player-row-height) + var(--game-mobile-hand-lift) + 0.75rem
   );
@@ -510,6 +532,49 @@ select.select-dark option {
   .deck-builder-shell {
     height: calc(100dvh - env(safe-area-inset-top) - 56px - env(safe-area-inset-bottom));
   }
+}
+
+/* Desktop (Tailwind `lg`): the hand's fan budget is the remaining viewport after
+   the corner column's reserve, the docked log and the pile cluster. */
+@media (min-width: 64rem) {
+  :root {
+    --player-bar-height: calc(50px * var(--screen-scale));
+    --player-bar-bottom: 6px;
+    /* Bar height + the gap to the bottom edge: the band's bottom edge lands on
+       the bar's top edge, so the hand is lifted exactly as far as the bar covers
+       and no card is clipped. */
+    --player-bar-clearance: calc(var(--player-bar-height) + var(--player-bar-bottom));
+  }
+
+  [data-corner-column] {
+    /* Three piles (`clamp(45px, 4.5vw, 70px)` each, with the same large-screen
+       floor as the pile size), two 0.5rem gaps, and the 0.75rem padding on both
+       sides of the cluster, at the widget's box scale. A constant three piles
+       keeps the fan still when one pile is empty. */
+    --hand-piles-reserve: calc(
+      (3 * max(clamp(45px, 4.5vw, 70px), min(6.48vh, 3.65vw)) + 2.5rem) * var(--player-piles-widget-scale, 1)
+    );
+    /* The 12rem floor keeps the fan usable at 1024px with the 20rem log docked. */
+    --hand-fan-width-budget: max(
+      12rem,
+      calc(
+        100vw - var(--game-log-width, 0px) - var(--corner-hand-reserve)
+          - var(--hand-piles-reserve) - 1rem
+      )
+    );
+  }
+}
+
+/* Layout zoom only on chrome with fixed metrics. Never zoom a card, a
+   battlefield, or the rail widget: their dimensions already follow the viewport. */
+.game-scaled-chrome {
+  zoom: var(--screen-scale);
+}
+
+.split-seat-band {
+  --seat-header-base: 3.5rem;
+  --game-seat-header-height: calc(var(--seat-header-base) * var(--screen-scale));
+  flex-basis: calc(60% + var(--game-seat-header-height) - var(--seat-header-base));
 }
 
 @media (min-width: 1200px) {
@@ -1203,12 +1268,47 @@ select.select-dark option {
   }
 }
 
+/* The amber tick that glides between the phase tiles, and the one-shot flash
+   of a tile that has just become current (mock-up `.flash`). Display only. */
+.phase-tick {
+  position: fixed;
+  z-index: 40;
+  width: 12px;
+  height: 4px;
+  margin-left: -6px;
+  border-radius: 2px;
+  background: #fcd34d;
+  pointer-events: none;
+}
+
+@keyframes phase-tile-flash {
+  0% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.95);
+    background-color: rgba(251, 191, 36, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 12px rgba(251, 191, 36, 0);
+  }
+}
+
+.phase-tile-flash {
+  animation: phase-tile-flash 0.6s ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .state-light {
     transition: none;
   }
 
   .state-light[data-state-tone="emerald"][data-state-lit="true"] {
+    animation: none;
+  }
+
+  .phase-tick {
+    transition: none;
+  }
+
+  .phase-tile-flash {
     animation: none;
   }
 }

@@ -3195,5 +3195,24 @@
       "SkipLowUseWindows": "También pasa en tus pasos de mantenimiento, robo y final si la pila está vacía. Respeta tus paradas.",
       "AutoPass": "Pasa hasta que un oponente ponga un hechizo o habilidad en la pila, tengas que elegir o lo desactives."
     }
+  },
+  "playerBar": {
+    "detailsTitle": "Detalles de la barra",
+    "moreAria": "Mostrar más detalles de la barra"
+  },
+  "stateDisplay": {
+    "stepAndTurn": "{{step}} · {{turn}}",
+    "turn": {
+      "beforeGame": "Antes del turno 1",
+      "named": "Turno de {{player}}",
+      "noOwner": "El turno continúa (sin jugador activo)",
+      "teamNamed": "Turno de {{team}}",
+      "theirs": "Turno del oponente",
+      "yourTeam": "Turno de tu equipo",
+      "yours": "Tu turno"
+    },
+    "status": {
+      "openingHands": "Manos iniciales"
+    }
   }
 }
