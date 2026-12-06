@@ -1,0 +1,40 @@
+name: Deploy no Netlify
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Preparar o motor WASM e os dados das cartas
+        env:
+          CARGO_BUILD_JOBS: "1"
+        run: |
+          corepack enable
+          rustup target add wasm32-unknown-unknown
+          cargo install wasm-bindgen-cli --version 0.2.121 --locked
+          bash scripts/setup.sh --no-tilt
+
+      - name: Compilar o cliente
+        working-directory: client
+        run: pnpm build
+
+      - name: Publicar no Netlify
+        env:
+          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+        run: |
+          test -f client/dist/index.html
+          npx --yes netlify-cli deploy --prod --dir=client/dist --no-build
