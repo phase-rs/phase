@@ -410,9 +410,9 @@ pub enum PendingCommandOutcome {
     ReceiptExpired,
 }
 
-/// The FIFO policy a native create may ask for. While native FIFO is closed
-/// the wire guard refuses every `Some`; once it opens, the server derives the
-/// effective clock with `DraftClockPolicy::native(timer_seconds, review_seconds)`.
+/// The FIFO policy a native create may ask for. The server admits it for a
+/// pick-and-pass kind only, and derives the effective clock with
+/// `DraftClockPolicy::native(timer_seconds, review_seconds)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeFifoPolicyIntent {

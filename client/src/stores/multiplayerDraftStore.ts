@@ -3145,10 +3145,19 @@ export const useMultiplayerDraftStore = create<
     if (signal?.aborted) return { status: "superseded" };
     if (getEffectiveOffline()) return { status: "offline" };
     const active = inspectActiveNativeDraft();
-    if (active.type === "absent") return { status: "absent" };
-    if (active.type === "invalid") {
-      await clearUnusableNativeDraft(active.capture);
-      return { status: "invalid" };
+    switch (active.type) {
+      case "absent":
+        return { status: "absent" };
+      case "invalid":
+        await clearUnusableNativeDraft(active.capture);
+        return { status: "invalid" };
+      // A lapsed pointer resumes through its record as a present one does:
+      // the record stays valid while the server holds the seat.
+      case "present":
+      case "lapsed":
+        break;
+      default:
+        return assertNever(active);
     }
     const { pointer, capture } = active;
     // A live session of this capability is never rebuilt. One whose socket

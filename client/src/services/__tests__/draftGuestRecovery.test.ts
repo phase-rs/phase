@@ -62,6 +62,7 @@ const HOST1 = "phase2-HOST1";
 const HOST2 = "phase2-HOST2";
 const POINTER_KEY = "phase-active-draft-guest";
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+const TWENTY_FIVE_HOURS_MS = 25 * 60 * 60 * 1000;
 
 /** A capability whose records carry a name. */
 type NamedCapability = DraftGuestCapability & { capabilityId: string };
@@ -742,17 +743,36 @@ describe("guest recovery records", () => {
       expect(inspectActiveNativeDraft()).toMatchObject({ type: "invalid" });
     });
 
+    it("an aged native pointer is lapsed, not invalid", () => {
+      const aged = nativePointer({ timestamp: Date.now() - FIVE_HOURS_MS });
+      const legs: [string, string][] = [
+        [JSON.stringify(aged), "lapsed"],
+        [JSON.stringify({ transport: "native", capabilityId: "cap-C", timestamp: aged.timestamp }), "invalid"],
+        [JSON.stringify(nativePointer()), "present"],
+      ];
+      for (const [raw, outcome] of legs) {
+        localStorage.setItem(POINTER_KEY, raw);
+        const active = inspectActiveNativeDraft();
+        expect(active.type).toBe(outcome);
+        expect(active).toMatchObject({ capture: { raw } });
+        if (outcome === "lapsed") expect(active).toEqual({ type: "lapsed", pointer: aged, capture: { raw } });
+        expect(localStorage.getItem(POINTER_KEY)).toBe(raw);
+      }
+    });
+
     it("native loads never mutate storage", async () => {
-      const legs: [Record<string, unknown>, string][] = [
-        [{ ...capC, timestamp: Date.now() - FIVE_HOURS_MS }, "invalid"],
-        [{ ...capC, playerToken: "", timestamp: Date.now() }, "invalid"],
-        [{ ...capC, draftCode: "NAT999", timestamp: Date.now() }, "mismatch"],
+      const legs: [Record<string, unknown>, Record<string, unknown>][] = [
+        [{ ...capC, timestamp: Date.now() - TWENTY_FIVE_HOURS_MS }, { type: "present" }],
+        [{ ...capC, playerToken: "", timestamp: Date.now() }, { type: "invalid" }],
+        [{ ...capC, draftCode: "NAT999", timestamp: Date.now() }, { type: "mismatch" }],
       ];
       for (const [record, outcome] of legs) {
         await set(nativeKey("cap-C"), record, getDraftStore());
         const before = await storedNative("cap-C");
 
-        await expect(loadNativeDraftCapability(nativePointer())).resolves.toEqual({ type: outcome });
+        const loaded = await loadNativeDraftCapability(nativePointer());
+        expect(loaded).toMatchObject(outcome);
+        if (loaded.type === "present") expect(loaded.record).toEqual(record);
 
         await expect(storedNative("cap-C")).resolves.toEqual(before);
       }
@@ -781,6 +801,19 @@ describe("guest recovery records", () => {
       await clearNativeDraftCapability(hold);
       await expect(storedNative("cap-C")).resolves.toMatchObject({ playerToken: "tok-X" });
       expect(localStorage.getItem(POINTER_KEY)).toBeNull();
+
+      // Its aged record and the lapsed pointer naming it go; another
+      // token's aged record stays.
+      const aged = Date.now() - TWENTY_FIVE_HOURS_MS;
+      await set(nativeKey("cap-C"), { ...capC, timestamp: aged }, getDraftStore());
+      localStorage.setItem(POINTER_KEY, JSON.stringify(nativePointer({ timestamp: aged })));
+      expect(inspectActiveNativeDraft().type).toBe("lapsed");
+      await clearNativeDraftCapability(hold);
+      await expect(storedNative("cap-C")).resolves.toBeUndefined();
+      expect(localStorage.getItem(POINTER_KEY)).toBeNull();
+      await set(nativeKey("cap-C"), { ...capC, playerToken: "tok-X", timestamp: aged }, getDraftStore());
+      await clearNativeDraftCapability(hold);
+      await expect(storedNative("cap-C")).resolves.toMatchObject({ playerToken: "tok-X" });
     });
 
     it("a native republication writes only over the pointer it captured", async () => {
@@ -1089,13 +1122,13 @@ describe("guest recovery records", () => {
             return () => clearActiveNativeDraftIfCurrent(capture);
           },
         },
-        "clearUnusableNativeDraft (an expired native pointer)": {
+        "clearUnusableNativeDraft (a lapsed native pointer)": {
           comparisonRead: 1,
           stage: async () => {
             await saveNativeDraftCapability(capC);
             localStorage.setItem(POINTER_KEY, JSON.stringify(nativePointer({ timestamp: Date.now() - FIVE_HOURS_MS })));
             const active = inspectActiveNativeDraft();
-            if (active.type !== "invalid") throw new Error("expected an expired native pointer");
+            if (active.type !== "lapsed") throw new Error("expected a lapsed native pointer");
             return () => clearUnusableNativeDraft(active.capture);
           },
         },
@@ -1286,7 +1319,7 @@ describe("guest recovery records", () => {
           await saveNativeDraftCapability(capC);
           localStorage.setItem(POINTER_KEY, JSON.stringify(nativePointer({ timestamp: Date.now() - FIVE_HOURS_MS })));
           const active = inspectActiveNativeDraft();
-          if (active.type !== "invalid") throw new Error("expected an expired native pointer");
+          if (active.type !== "lapsed") throw new Error("expected a lapsed native pointer");
           return () => clearUnusableNativeDraft(active.capture);
         }),
         clearNativeDraftCapability: removedLeg(async () => {

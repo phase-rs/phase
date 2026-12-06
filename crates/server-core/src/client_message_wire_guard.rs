@@ -332,7 +332,7 @@ pub fn guard_client_message_before_dispatch(
                 *kind,
                 *tournament_format,
             )?;
-            guard_native_fifo_policy(fifo_policy.as_ref())
+            guard_native_fifo_policy(*kind, *timer_seconds, fifo_policy.as_ref())
         }
         ClientMessage::JoinDraftWithPassword {
             draft_code,

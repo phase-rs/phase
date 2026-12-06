@@ -240,11 +240,17 @@ export interface NativeDraftPointerCapture {
   raw: string;
 }
 
-/** Non-mutating classification of the native pointer. */
+/**
+ * Non-mutating classification of the native pointer. A well-formed pointer
+ * older than the guest window is `lapsed`, not `invalid`: the private record it
+ * names stays valid while the server holds the seat, so a long Review stays
+ * recoverable through it.
+ */
 export type ActiveNativeDraftLoadResult =
   | { type: "absent" }
   | { type: "invalid"; capture: NativeDraftPointerCapture }
-  | { type: "present"; pointer: ActiveNativeDraftPointer; capture: NativeDraftPointerCapture };
+  | { type: "present"; pointer: ActiveNativeDraftPointer; capture: NativeDraftPointerCapture }
+  | { type: "lapsed"; pointer: ActiveNativeDraftPointer; capture: NativeDraftPointerCapture };
 
 /** Non-mutating classification of the private record a native pointer names. */
 export type NativeDraftCapabilityLoadResult =
@@ -1473,8 +1479,8 @@ export async function publishActiveNativeDraft(pointer: ActiveNativeDraftPointer
 
 /**
  * Inspects the native pointer without mutating it. Anything not tagged
- * `native` is absent to this reader; a tagged record that is malformed or
- * expired is invalid.
+ * `native` is absent to this reader; a tagged record that is malformed is
+ * invalid, and a well-formed one older than the guest window is lapsed.
  */
 export function inspectActiveNativeDraft(): ActiveNativeDraftLoadResult {
   let raw: string | null;
@@ -1492,11 +1498,9 @@ export function inspectActiveNativeDraft(): ActiveNativeDraftLoadResult {
   }
   if (!isRecord(value) || !hasTransportTag(value) || value.transport !== "native") return { type: "absent" };
   const capture: NativeDraftPointerCapture = { raw };
-  if (!isActiveNativeDraftPointer(value) || Date.now() - value.timestamp > GUEST_SESSION_TTL_MS) {
-    return { type: "invalid", capture };
-  }
+  if (!isActiveNativeDraftPointer(value)) return { type: "invalid", capture };
   return {
-    type: "present",
+    type: Date.now() - value.timestamp > GUEST_SESSION_TTL_MS ? "lapsed" : "present",
     pointer: {
       transport: "native",
       capabilityId: value.capabilityId,
@@ -1510,7 +1514,12 @@ export function inspectActiveNativeDraft(): ActiveNativeDraftLoadResult {
   };
 }
 
-/** Reads the private record a native pointer names. Never mutates. */
+/**
+ * Reads the private record a native pointer names. Never mutates. The record
+ * carries no age bound of its own: its seat token is valid exactly while the
+ * server holds the seat, and the server refuses a reattach to a pod it no
+ * longer holds.
+ */
 export async function loadNativeDraftCapability(
   pointer: ActiveNativeDraftPointer,
 ): Promise<NativeDraftCapabilityLoadResult> {
@@ -1521,9 +1530,7 @@ export async function loadNativeDraftCapability(
     return { type: "readFailure", error };
   }
   if (value === undefined) return { type: "absent" };
-  if (!isNativeDraftCapabilityRecord(value) || Date.now() - value.timestamp > GUEST_SESSION_TTL_MS) {
-    return { type: "invalid" };
-  }
+  if (!isNativeDraftCapabilityRecord(value)) return { type: "invalid" };
   if (
     value.capabilityId !== pointer.capabilityId
     || value.endpoint !== pointer.endpoint
@@ -1748,10 +1755,10 @@ export async function clearActiveNativeDraftIfCurrent(capture: NativeDraftPointe
 }
 
 /**
- * Clears a native pointer a resume cannot use (expired, malformed, or leading
- * to an absent, invalid or mismatched record) when its stored text is still
- * the captured text, and then the private record it names, which no pointer
- * leads to any more.
+ * Clears a native pointer a resume cannot use (malformed, or leading to an
+ * absent, invalid or mismatched record) when its stored text is still the
+ * captured text, and then the private record it names, which no pointer leads
+ * to any more.
  */
 export async function clearUnusableNativeDraft(capture: NativeDraftPointerCapture): Promise<void> {
   if (!(await clearActiveNativeDraftIfCurrent(capture))) return;
@@ -1761,15 +1768,14 @@ export async function clearUnusableNativeDraft(capture: NativeDraftPointerCaptur
 
 /**
  * The guest's exact-clear rule for a native capability: its private record
- * goes only when it is a live record of this token and name, and a pointer
- * naming this capability goes whatever record sits behind it. Malformed,
- * expired and another token's records stay.
+ * goes only when it is a well-formed record of this token and name, whatever
+ * its age, and a pointer naming this capability, current or lapsed, goes
+ * whatever record sits behind it. Malformed and another token's records stay.
  */
 export async function clearNativeDraftCapability(hold: NativeDraftCapabilityHold): Promise<void> {
   await removeDraftRecordIf(
     NATIVE_DRAFT_CAPABILITY_PREFIX + hold.capabilityId,
     (value) => isNativeDraftCapabilityRecord(value)
-      && Date.now() - value.timestamp <= GUEST_SESSION_TTL_MS
       && value.capabilityId === hold.capabilityId
       && value.playerToken === hold.playerToken
       && value.endpoint === hold.endpoint
@@ -1778,7 +1784,7 @@ export async function clearNativeDraftCapability(hold: NativeDraftCapabilityHold
   // The pointer is read and removed inside one recovery-pointer transaction.
   await withActiveDraftPointer((txn) => {
     const active = inspectActiveNativeDraft();
-    if (active.type !== "present") return;
+    if (active.type !== "present" && active.type !== "lapsed") return;
     const { pointer, capture } = active;
     if (
       pointer.capabilityId === hold.capabilityId

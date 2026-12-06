@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use draft_core::pack_source::PackSource;
 use draft_core::types::{
-    DraftAction, DraftConfig, DraftDeckSubmission, DraftPairing, DraftSeat, DraftStatus,
-    PackDistribution, PairingStatus,
+    DraftAction, DraftClockPolicy, DraftConfig, DraftDeckSubmission, DraftFlow, DraftKind,
+    DraftPairing, DraftSeat, DraftSelectionPolicy, DraftStatus, PackDistribution, PairingStatus,
 };
 use draft_core::view::DraftPlayerView;
 use engine::database::ComboTable;
@@ -19,7 +19,8 @@ use crate::persist::{
     CommandReceipt, PersistedDraftSession, PersistedLobbyMeta, SeatCommandStatus, SeatCommandStream,
 };
 use crate::protocol::{
-    answered_draft_prompt, DeckData, DraftCommandKey, DraftStreamGeneration, PendingCommandOutcome,
+    answered_draft_prompt, DeckData, DraftCommandKey, DraftStreamGeneration,
+    NativeFifoPolicyIntent, PendingCommandOutcome,
 };
 use crate::reconnect::ReconnectManager;
 use crate::session::{generate_player_token, SessionManager, HOST_AWAY_REFUSAL};
@@ -175,11 +176,50 @@ pub enum SeatCommandStage {
 pub struct StreamGrant {
     seat: usize,
     generation: DraftStreamGeneration,
+    /// The seat this grant claims for a joining player; `None` for a grant to
+    /// a seat its player already holds.
+    claim: Option<SeatClaim>,
     row: String,
 }
 
 impl StreamGrant {
     /// The row to save before the grant is committed.
+    pub fn row(&self) -> &str {
+        &self.row
+    }
+
+    /// The seat this grant is for.
+    pub fn seat(&self) -> usize {
+        self.seat
+    }
+
+    /// The token a joining player is issued, when the grant claims its seat.
+    pub fn claimed_token(&self) -> Option<&str> {
+        self.claim.as_ref().map(|claim| claim.token.as_str())
+    }
+}
+
+/// A seat claimed by a joining player: the token it is issued and the name it
+/// joined under. Installed only by [`DraftSessionManager::commit_stream_grant`],
+/// after the row that records it is saved.
+#[derive(Debug)]
+pub struct SeatClaim {
+    token: String,
+    display_name: String,
+}
+
+/// A lapsed lobby guest's seat released, and the row that saves the release.
+/// Built by [`DraftSessionManager::stage_seat_release`] and consumed by
+/// [`DraftSessionManager::commit_seat_release`].
+#[derive(Debug)]
+pub struct SeatRelease {
+    seat: usize,
+    token: String,
+    row: String,
+}
+
+impl SeatRelease {
+    /// The row to save before the release is committed.
     pub fn row(&self) -> &str {
         &self.row
     }
@@ -199,6 +239,50 @@ pub fn native_flow(core: &draft_core::types::DraftSession) -> NativeRowFlow {
     match core.validate_legacy_admission() {
         Ok(()) => NativeRowFlow::Legacy,
         Err(_) => NativeRowFlow::Fifo,
+    }
+}
+
+/// A pick-and-pass draft is the only kind a FIFO policy intent applies to.
+pub const FIFO_POLICY_NOT_PICK_AND_PASS: &str = "only a pick-and-pass draft takes a FIFO policy";
+
+/// The flow and effective policies a native create runs with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeCreatePolicy {
+    pub flow: DraftFlow,
+    pub selection_policy: DraftSelectionPolicy,
+    pub clock_policy: DraftClockPolicy,
+}
+
+/// The one authority for a native create's flow and effective policies,
+/// chosen from the kind's pack distribution. A pick-and-pass kind runs the
+/// FIFO flow, its selection policy from the intent (default when absent) and
+/// its clock from the create's timer and the intent's Review: an omitted
+/// timer is the native default, a positive one is fixed, zero is off. Every
+/// other distribution keeps the legacy flow with default policies and refuses
+/// an intent.
+pub fn native_create_policy(
+    kind: DraftKind,
+    timer_seconds: Option<u32>,
+    intent: Option<&NativeFifoPolicyIntent>,
+) -> Result<NativeCreatePolicy, String> {
+    match kind.procedure().distribution {
+        PackDistribution::PickAndPass => Ok(NativeCreatePolicy {
+            flow: DraftFlow::FifoAsync,
+            selection_policy: intent.map(|intent| intent.selection).unwrap_or_default(),
+            clock_policy: DraftClockPolicy::native(
+                timer_seconds,
+                intent.map_or(0, |intent| intent.review_seconds),
+            )
+            .map_err(|error| format!("Draft error: {error}"))?,
+        }),
+        PackDistribution::AllAtOnce | PackDistribution::SharedStackPiles { .. } => match intent {
+            Some(_) => Err(FIFO_POLICY_NOT_PICK_AND_PASS.to_string()),
+            None => Ok(NativeCreatePolicy {
+                flow: DraftFlow::LegacyBarrier,
+                selection_policy: DraftSelectionPolicy::default(),
+                clock_policy: DraftClockPolicy::default(),
+            }),
+        },
     }
 }
 
@@ -306,6 +390,22 @@ impl DraftSession {
         let game_code = self.active_matches.get(&pairing.match_id)?;
 
         Some((pairing, game_code, PlayerId(game_player as u8)))
+    }
+
+    /// The draft seat that plays as `player` in the match `match_id`: the
+    /// pairing's `players[player]`, the inverse of the spawn's own mapping
+    /// (game player 0 is `players[0]`, game player 1 is `players[1]`). `None`
+    /// when no pairing has the match or the player is not one of its two.
+    pub fn draft_seat_for_game_player(&self, match_id: &str, player: PlayerId) -> Option<u8> {
+        let pairing = self
+            .session
+            .pairings
+            .iter()
+            .find(|pairing| pairing.match_id == match_id)?;
+        pairing
+            .players
+            .get(usize::from(player.0))
+            .map(|seat| seat.0)
     }
 
     /// Create a serializable snapshot for disk persistence.
@@ -513,6 +613,10 @@ pub struct DraftSessionManager {
     /// The last identity issued to a FIFO owner or wake registration. Never
     /// persisted: nothing that holds an identity outlives its process.
     next_serial: u64,
+    /// Codes of saved rows the startup restore retained without installing
+    /// (refused or unreadable): their row is the recovery source, so no new
+    /// pod is given their code.
+    retained_codes: HashSet<String>,
 }
 
 impl DraftSessionManager {
@@ -523,7 +627,35 @@ impl DraftSessionManager {
             token_to_draft: HashMap::new(),
             card_db: None,
             next_serial: 0,
+            retained_codes: HashSet::new(),
         }
+    }
+
+    /// Reserves the code of a saved row the startup restore retained, so no
+    /// new pod is created under it.
+    pub fn retain_code(&mut self, code: &str) {
+        self.retained_codes.insert(code.to_string());
+    }
+
+    /// Whether a resident pod or a retained row holds `code`.
+    pub fn holds_code(&self, code: &str) -> bool {
+        self.sessions.contains_key(code) || self.retained_codes.contains(code)
+    }
+
+    /// The one draw of a new pod's code: the first code from `next` that no
+    /// resident pod and no retained row holds.
+    pub fn fresh_draft_code_from(&self, mut next: impl FnMut() -> String) -> String {
+        loop {
+            let code = next();
+            if !self.holds_code(&code) {
+                return code;
+            }
+        }
+    }
+
+    /// A fresh code from the production generator.
+    fn fresh_draft_code(&self) -> String {
+        self.fresh_draft_code_from(generate_draft_code)
     }
 
     /// Issues a fresh identity for a FIFO owner or a wake registration.
@@ -547,7 +679,17 @@ impl DraftSessionManager {
         config: DraftConfig,
         display_name: String,
     ) -> (String, String, u8) {
-        let draft_code = generate_draft_code();
+        self.create_draft_from(config, display_name, generate_draft_code)
+    }
+
+    /// [`Self::create_draft`] drawing its code from `next`.
+    fn create_draft_from(
+        &mut self,
+        config: DraftConfig,
+        display_name: String,
+        next: impl FnMut() -> String,
+    ) -> (String, String, u8) {
+        let draft_code = self.fresh_draft_code_from(next);
         let player_token = generate_player_token();
         let pod_size = config.pod_size as usize;
 
@@ -624,26 +766,7 @@ impl DraftSessionManager {
             .get_mut(draft_code)
             .ok_or_else(|| format!("Draft not found: {}", draft_code))?;
         refuse_fifo_resident(session)?;
-
-        if let Some(meta) = &session.lobby_meta {
-            match (&meta.password, password) {
-                (None, _) => {}
-                (Some(_), None) => return Err("password_required".to_string()),
-                (Some(expected), Some(provided)) if expected == provided => {}
-                (Some(_), Some(_)) => return Err("Wrong password".to_string()),
-            }
-        }
-
-        if session.session.status != DraftStatus::Lobby {
-            return Err("Draft has already started".to_string());
-        }
-        if !session.connected[DRAFT_HOST_SEAT] {
-            return Err(HOST_AWAY_REFUSAL.to_string());
-        }
-
-        let seat = session
-            .first_open_seat()
-            .ok_or_else(|| "Draft is already full".to_string())?;
+        let seat = admit_join(session, password)?;
 
         let player_token = generate_player_token();
         session.player_tokens[seat] = player_token.clone();
@@ -766,10 +889,22 @@ impl DraftSessionManager {
         disconnected_at: std::time::Instant,
     ) {
         if let Some(session) = self.sessions.get_mut(draft_code) {
-            // A FIFO session's seats record no reconnect lapse here; its
-            // reconnect grace lands with native admission.
-            if refuse_fifo_resident(session).is_err() {
-                return;
+            match session.schedule {
+                DraftSchedule::Legacy(_) => {}
+                // A FIFO seat's connection is the wrapper's flag and its
+                // grace record; core's connection marks are not written here.
+                DraftSchedule::Fifo(_) => {
+                    session.connected[seat] = false;
+                    let default_grace = self.reconnect.grace_period;
+                    self.reconnect.record_disconnect(
+                        draft_code,
+                        PlayerId(seat as u8),
+                        default_grace,
+                        disconnected_at,
+                    );
+                    info!(draft = %draft_code, seat, "player disconnected");
+                    return;
+                }
             }
             session.connected[seat] = false;
             // Mirror into the engine bitmap so the view reflects it.
@@ -824,6 +959,33 @@ impl DraftSessionManager {
                     None,
                 );
                 Ok(session.view_for_seat(seat))
+            }
+            crate::reconnect::ReconnectResult::Expired => {
+                Err("Reconnect grace period expired".to_string())
+            }
+        }
+    }
+
+    /// Marks a FIFO seat attached once its grant has landed: the reconnect
+    /// grace is consulted (a lapsed seat's return is refused, as on a legacy
+    /// pod) and the wrapper's flag is set. Returns the token's seat.
+    pub fn mark_fifo_seat_attached(
+        &mut self,
+        draft_code: &str,
+        token: &str,
+        received_at: std::time::Instant,
+    ) -> Result<usize, String> {
+        let seat = self.fifo_seat_for_token(draft_code, token)?;
+        match self
+            .reconnect
+            .attempt_reconnect(draft_code, PlayerId(seat as u8), received_at)
+        {
+            crate::reconnect::ReconnectResult::Ok { .. }
+            | crate::reconnect::ReconnectResult::NotFound => {
+                if let Some(session) = self.sessions.get_mut(draft_code) {
+                    session.connected[seat] = true;
+                }
+                Ok(seat)
             }
             crate::reconnect::ReconnectResult::Expired => {
                 Err("Reconnect grace period expired".to_string())
@@ -890,6 +1052,34 @@ impl DraftSessionManager {
             };
             if session.connected[seat] {
                 continue;
+            }
+            match session.schedule {
+                DraftSchedule::Legacy(_) => {}
+                // A FIFO pod: a lobby host's lapse reaps it, a lobby guest's
+                // seat is released by the shell through a saved row, and every
+                // other lapse is consumed and changes nothing (core's clock
+                // owns expiry).
+                DraftSchedule::Fifo(_) => {
+                    match session.session.status {
+                        DraftStatus::Lobby if seat == DRAFT_HOST_SEAT => {
+                            if let Some(removed) = self.remove_draft(&draft_code) {
+                                info!(draft = %draft_code, "reaped a lobby pod whose host's grace expired");
+                                sweep.reaped.push((draft_code, removed));
+                            }
+                        }
+                        DraftStatus::Lobby => sweep.fifo_lapsed.push((draft_code, seat)),
+                        DraftStatus::Drafting
+                        | DraftStatus::Deckbuilding
+                        | DraftStatus::Pairing
+                        | DraftStatus::MatchInProgress
+                        | DraftStatus::RoundComplete
+                        | DraftStatus::Paused
+                        | DraftStatus::Review
+                        | DraftStatus::Complete
+                        | DraftStatus::Abandoned => {}
+                    }
+                    continue;
+                }
             }
             match session.session.status {
                 DraftStatus::Drafting => {
@@ -1270,9 +1460,6 @@ impl DraftSessionManager {
         if ps.timer_remaining_ms.is_some() {
             return Err("a FIFO draft row carries no legacy pick timer".to_string());
         }
-        if ps.lobby_meta.is_some() {
-            return Err("a private FIFO draft row carries no lobby listing".to_string());
-        }
         // A row written before seats kept streams restores with every seat
         // ungranted; a row with streams keeps them only when each is valid.
         let seats = ps.session.seats.len();
@@ -1301,12 +1488,7 @@ impl DraftSessionManager {
         if display_names.len() != usize::from(config.pod_size) {
             return Err("a private FIFO pod names one player per seat".to_string());
         }
-        let draft_code = loop {
-            let code = generate_draft_code();
-            if !self.sessions.contains_key(&code) {
-                break code;
-            }
-        };
+        let draft_code = self.fresh_draft_code();
         let seats = display_names
             .iter()
             .enumerate()
@@ -1342,9 +1524,98 @@ impl DraftSessionManager {
         Self::staged(session)
     }
 
+    /// A public FIFO pod under a fresh code: seat 0 claimed by its host with a
+    /// fresh token and connected, every other seat an unnamed human, and seat
+    /// 0's command stream granted its first generation, so the install's one
+    /// save grants the creator. Core validates the FIFO configuration.
+    pub fn stage_public_fifo(
+        &mut self,
+        config: DraftConfig,
+        host_name: String,
+        lobby_meta: PersistedLobbyMeta,
+    ) -> Result<StagedFifoSession, String> {
+        self.stage_public_fifo_from(config, host_name, lobby_meta, generate_draft_code)
+    }
+
+    /// [`Self::stage_public_fifo`] drawing its code from `next`.
+    fn stage_public_fifo_from(
+        &mut self,
+        config: DraftConfig,
+        host_name: String,
+        lobby_meta: PersistedLobbyMeta,
+        next: impl FnMut() -> String,
+    ) -> Result<StagedFifoSession, String> {
+        let draft_code = self.fresh_draft_code_from(next);
+        let pod_size = usize::from(config.pod_size);
+        let mut display_names = vec![String::new(); pod_size];
+        display_names[DRAFT_HOST_SEAT] = host_name;
+        let seats = display_names
+            .iter()
+            .enumerate()
+            .map(|(seat, name)| {
+                Ok(DraftSeat::Human {
+                    player_id: PlayerId(
+                        u8::try_from(seat).map_err(|_| "Invalid seat index".to_string())?,
+                    ),
+                    display_name: name.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let core = draft_core::types::DraftSession::new_fifo(
+            config.clone(),
+            seats,
+            draft_code.clone(),
+            draft_core::types::DraftSessionId(generate_player_token()),
+        )
+        .map_err(|error| format!("Draft error: {error}"))?;
+        let mut player_tokens = vec![String::new(); pod_size];
+        player_tokens[DRAFT_HOST_SEAT] = generate_player_token();
+        let mut connected = vec![false; pod_size];
+        connected[DRAFT_HOST_SEAT] = true;
+        let mut streams = vec![SeatCommandStream::default(); pod_size];
+        streams[DRAFT_HOST_SEAT].open_next()?;
+        let session = DraftSession {
+            draft_code,
+            session: core,
+            player_tokens,
+            connected,
+            display_names,
+            config,
+            active_matches: HashMap::new(),
+            lobby_meta: Some(lobby_meta),
+            schedule: self.new_fifo_schedule(),
+            command_streams: Some(streams),
+        };
+        Self::staged(session)
+    }
+
+    /// Records the reconnect grace of every claimed seat of a restored FIFO
+    /// pod: a restored seat starts disconnected, so its grace starts at `at`,
+    /// as the legacy restore records it.
+    pub fn record_restored_seats_disconnected(&mut self, draft_code: &str, at: std::time::Instant) {
+        let Some(session) = self.sessions.get(draft_code) else {
+            return;
+        };
+        let claimed: Vec<PlayerId> = session
+            .player_tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, token)| !token.is_empty())
+            .map(|(seat, _)| PlayerId(seat as u8))
+            .collect();
+        let grace = self.reconnect.grace_period;
+        for player in claimed {
+            self.reconnect
+                .record_disconnect(draft_code, player, grace, at);
+        }
+    }
+
     /// Installs a staged FIFO session. Never replaces a resident: a code any
-    /// session holds is refused. Its tokens are not indexed and no reconnect
-    /// lapse is recorded, so no token lookup and no seat sweep reaches it.
+    /// session holds is refused. Its tokens are not indexed (no production
+    /// reader looks a FIFO seat up by token alone; every FIFO entry resolves
+    /// the token on its pod); a seat's lapses are recorded by
+    /// [`Self::handle_disconnect`] and, after a restore, by
+    /// [`Self::record_restored_seats_disconnected`].
     pub fn install_fifo(&mut self, staged: StagedFifoSession) -> Result<(), String> {
         let code = staged.session.draft_code.clone();
         if self.sessions.contains_key(&code) {
@@ -1696,21 +1967,85 @@ impl DraftSessionManager {
         Ok(StreamGrant {
             seat,
             generation,
+            claim: None,
+            row,
+        })
+    }
+
+    /// Builds the row that claims a FIFO pod's first open seat for a joining
+    /// player and grants it its next stream generation, after the join
+    /// admission legacy [`Self::join_draft`] applies: a fresh token, the
+    /// player's name on the wrapper and on core's seat. Stores nothing: the
+    /// claim is installed only by [`Self::commit_stream_grant`], after its row
+    /// is saved. Refused while a result is unsaved.
+    pub fn stage_seat_claim(
+        &self,
+        draft_code: &str,
+        display_name: String,
+        password: Option<&str>,
+    ) -> Result<StreamGrant, String> {
+        let session = self
+            .sessions
+            .get(draft_code)
+            .ok_or_else(|| format!("Draft not found: {draft_code}"))?;
+        if session
+            .fifo_schedule()
+            .ok_or_else(|| NOT_A_FIFO_SESSION.to_string())?
+            .pending
+            .is_some()
+        {
+            return Err(FIFO_RESULT_UNSAVED.to_string());
+        }
+        let seat = admit_join(session, password)?;
+        let seat_u8 = u8::try_from(seat).map_err(|_| "Invalid seat index".to_string())?;
+        let mut streams = session
+            .command_streams
+            .clone()
+            .ok_or_else(|| "a FIFO session holds no command streams".to_string())?;
+        let generation = streams
+            .get_mut(seat)
+            .ok_or_else(|| "a FIFO session holds no command stream for this seat".to_string())?
+            .open_next()?;
+        let claim = SeatClaim {
+            token: generate_player_token(),
+            display_name,
+        };
+        let mut core = session.session.clone();
+        core.seats[seat] = DraftSeat::Human {
+            player_id: PlayerId(seat_u8),
+            display_name: claim.display_name.clone(),
+        };
+        let mut persisted = session.persisted_with_core(&core, Some(&streams));
+        persisted.player_tokens[seat] = claim.token.clone();
+        persisted.display_names[seat] = claim.display_name.clone();
+        let row = serde_json::to_string(&persisted)
+            .map_err(|error| format!("failed to serialize draft session: {error}"))?;
+        Ok(StreamGrant {
+            seat,
+            generation,
+            claim: Some(claim),
             row,
         })
     }
 
     /// Installs a saved grant's generation in its seat's committed stream and
-    /// returns it. Refuses a grant that is no longer the seat's next one.
+    /// returns it; a grant that claims its seat also installs the claim's
+    /// token, name and core seat and marks the seat connected. Refuses a grant
+    /// that is no longer the seat's next one, and a claim of a seat no longer
+    /// open.
     pub fn commit_stream_grant(
         &mut self,
         draft_code: &str,
         grant: StreamGrant,
     ) -> Result<DraftStreamGeneration, String> {
-        let stream = self
+        let session = self
             .sessions
             .get_mut(draft_code)
-            .ok_or_else(|| format!("Draft not found: {draft_code}"))?
+            .ok_or_else(|| format!("Draft not found: {draft_code}"))?;
+        if grant.claim.is_some() && !session.player_tokens[grant.seat].is_empty() {
+            return Err("the claimed draft seat is no longer open".to_string());
+        }
+        let stream = session
             .command_streams
             .as_mut()
             .and_then(|streams| streams.get_mut(grant.seat))
@@ -1720,7 +2055,91 @@ impl DraftSessionManager {
             return Err("the stream grant is no longer the seat's next generation".to_string());
         }
         *stream = next;
+        if let Some(claim) = grant.claim {
+            let seat = grant.seat;
+            session.session.seats[seat] = DraftSeat::Human {
+                player_id: PlayerId(seat as u8),
+                display_name: claim.display_name.clone(),
+            };
+            session.player_tokens[seat] = claim.token;
+            session.display_names[seat] = claim.display_name;
+            session.connected[seat] = true;
+            info!(draft = %draft_code, seat, "player joined draft");
+        }
         Ok(grant.generation)
+    }
+
+    /// Builds the row that releases a lapsed lobby guest's seat on a FIFO
+    /// pod: its token and name cleared and its core seat an unnamed human, as
+    /// [`Self::free_seat`] clears a legacy seat. Its command stream is kept,
+    /// so the next joiner's grant closes every earlier generation. Refused
+    /// while a result is unsaved, and unless the pod is in `Lobby` and the
+    /// seat is a claimed, disconnected guest seat. Stores nothing.
+    pub fn stage_seat_release(&self, draft_code: &str, seat: usize) -> Result<SeatRelease, String> {
+        let session = self
+            .sessions
+            .get(draft_code)
+            .ok_or_else(|| format!("Draft not found: {draft_code}"))?;
+        if session
+            .fifo_schedule()
+            .ok_or_else(|| NOT_A_FIFO_SESSION.to_string())?
+            .pending
+            .is_some()
+        {
+            return Err(FIFO_RESULT_UNSAVED.to_string());
+        }
+        if session.session.status != DraftStatus::Lobby {
+            return Err("only an unstarted pod releases a seat".to_string());
+        }
+        if seat == DRAFT_HOST_SEAT {
+            return Err("the host's seat is never released".to_string());
+        }
+        let token = session
+            .player_tokens
+            .get(seat)
+            .filter(|token| !token.is_empty())
+            .cloned()
+            .ok_or_else(|| "the draft seat is not claimed".to_string())?;
+        if session.connected[seat] {
+            return Err("the draft seat is connected".to_string());
+        }
+        let mut core = session.session.clone();
+        core.seats[seat] = DraftSeat::Human {
+            player_id: PlayerId(seat as u8),
+            display_name: String::new(),
+        };
+        let mut persisted = session.persisted_with_core(&core, session.command_streams());
+        persisted.player_tokens[seat].clear();
+        persisted.display_names[seat].clear();
+        let row = serde_json::to_string(&persisted)
+            .map_err(|error| format!("failed to serialize draft session: {error}"))?;
+        Ok(SeatRelease { seat, token, row })
+    }
+
+    /// Installs a saved release: the seat's token and name cleared and its
+    /// core seat an unnamed human. Refuses a release whose token is no longer
+    /// the seat's.
+    pub fn commit_seat_release(
+        &mut self,
+        draft_code: &str,
+        release: SeatRelease,
+    ) -> Result<(), String> {
+        let session = self
+            .sessions
+            .get_mut(draft_code)
+            .ok_or_else(|| format!("Draft not found: {draft_code}"))?;
+        let seat = release.seat;
+        if session.player_tokens.get(seat) != Some(&release.token) {
+            return Err("the released seat's token is no longer the seat's".to_string());
+        }
+        session.player_tokens[seat].clear();
+        session.display_names[seat].clear();
+        session.session.seats[seat] = DraftSeat::Human {
+            player_id: PlayerId(seat as u8),
+            display_name: String::new(),
+        };
+        info!(draft = %draft_code, seat, "released a lobby seat whose grace expired");
+        Ok(())
     }
 
     /// The seat command whose result is held unsaved, if the held result is
@@ -1812,6 +2231,8 @@ pub struct DraftSeatSweep {
     pub freed: Vec<String>,
     /// Pods removed because their host lapsed, owed the shell's teardown.
     pub reaped: Vec<(String, DraftSession)>,
+    /// Lapsed lobby guest seats of FIFO pods, owed the shell's saved release.
+    pub fifo_lapsed: Vec<(String, usize)>,
 }
 
 /// A spawned draft match game session.
@@ -1886,6 +2307,28 @@ pub fn generate_draft_code() -> String {
 
 /// The draft host occupies seat 0 (`create_draft` assigns the creator seat 0).
 pub const DRAFT_HOST_SEAT: usize = 0;
+
+/// The join admission every join applies, legacy and FIFO alike: the pod's
+/// password, its `Lobby` status, its host present, and its first open seat.
+fn admit_join(session: &DraftSession, password: Option<&str>) -> Result<usize, String> {
+    if let Some(meta) = &session.lobby_meta {
+        match (&meta.password, password) {
+            (None, _) => {}
+            (Some(_), None) => return Err("password_required".to_string()),
+            (Some(expected), Some(provided)) if expected == provided => {}
+            (Some(_), Some(_)) => return Err("Wrong password".to_string()),
+        }
+    }
+    if session.session.status != DraftStatus::Lobby {
+        return Err("Draft has already started".to_string());
+    }
+    if !session.connected[DRAFT_HOST_SEAT] {
+        return Err(HOST_AWAY_REFUSAL.to_string());
+    }
+    session
+        .first_open_seat()
+        .ok_or_else(|| "Draft is already full".to_string())
+}
 
 fn admit_dormant_action(
     session: &draft_core::types::DraftSession,
@@ -4483,10 +4926,6 @@ mod tests {
                 "a FIFO draft row carries no legacy pick timer".to_string(),
             ),
             (
-                with_listing,
-                "a private FIFO draft row carries no lobby listing".to_string(),
-            ),
-            (
                 seat_mismatch,
                 "persisted draft seat vectors do not match core seats".to_string(),
             ),
@@ -4517,6 +4956,16 @@ mod tests {
         assert_eq!(
             serde_json::to_value(manager.sessions[&code].to_persisted()).unwrap(),
             before
+        );
+
+        // A public row's listing is admitted: it installs in a fresh manager
+        // and keeps its listing.
+        let mut fresh = DraftSessionManager::new();
+        let staged = fresh.stage_restored_fifo(with_listing.clone()).unwrap();
+        fresh.install_fifo(staged).unwrap();
+        assert_eq!(
+            serde_json::to_value(fresh.sessions[&code].to_persisted().lobby_meta).unwrap(),
+            serde_json::to_value(&with_listing.lobby_meta).unwrap()
         );
 
         // The valid row installs in a fresh manager, as do its Review and
@@ -4931,9 +5380,10 @@ mod tests {
                     .err(),
                 Some(fifo_text.clone())
             );
-            // Disconnect bookkeeping records no lapse.
+            // A disconnect records the seat's lapse on the wrapper and the
+            // grace record only: core's row is untouched.
             mgr.handle_disconnect(code, 0, now);
-            assert!(!mgr.reconnect.is_disconnected(code, PlayerId(0)));
+            assert!(mgr.reconnect.is_disconnected(code, PlayerId(0)));
             assert!(!mgr.sessions[code].connected[0]);
             assert_eq!(
                 serde_json::to_value(mgr.sessions[code].to_persisted()).unwrap(),
@@ -4946,19 +5396,321 @@ mod tests {
         assert_eq!(mgr.draft_for_token(&guest), Some(legacy.as_str()));
         mgr.handle_disconnect(&legacy, usize::from(seat), now);
         assert!(mgr.reconnect.is_disconnected(&legacy, PlayerId(seat)));
-        // A sweep with zero grace changes nothing on either FIFO pod.
-        let rows: Vec<_> = [&lobby_pod, &drafting_pod]
-            .map(|code| serde_json::to_value(mgr.sessions[code].to_persisted()).unwrap())
-            .into();
+        // A zero-grace sweep follows the schedule: the lobby pod's host lapse
+        // reaps it; the drafting pod's lapse is consumed and changes nothing.
+        let drafting_row =
+            serde_json::to_value(mgr.sessions[&drafting_pod].to_persisted()).unwrap();
         mgr.reconnect.grace_period = std::time::Duration::ZERO;
+        for code in [&lobby_pod, &drafting_pod] {
+            mgr.handle_disconnect(code, 0, now);
+        }
         let sweep = mgr.sweep_expired_seats(now + std::time::Duration::from_secs(1));
-        assert!(!sweep.affected.contains(&lobby_pod));
-        assert!(!sweep.affected.contains(&drafting_pod));
-        for (code, row) in [&lobby_pod, &drafting_pod].into_iter().zip(rows) {
+        assert!(sweep.reaped.iter().any(|(code, _)| *code == lobby_pod));
+        assert!(!mgr.sessions.contains_key(&lobby_pod));
+        assert!(mgr.sessions.contains_key(&drafting_pod));
+        assert_eq!(
+            serde_json::to_value(mgr.sessions[&drafting_pod].to_persisted()).unwrap(),
+            drafting_row
+        );
+        assert!(!mgr.reconnect.is_disconnected(&drafting_pod, PlayerId(0)));
+        assert!(mgr.reconnect.is_disconnected(&legacy, PlayerId(seat)));
+    }
+
+    #[test]
+    fn native_creation_selects_fifo_for_pick_and_pass_only() {
+        use draft_core::types::{DraftClockPolicy, DraftFlow, PickClockPolicy};
+        for kind in DraftKind::ALL {
+            let policy = native_create_policy(kind, None, None).unwrap();
+            match kind {
+                DraftKind::Quick
+                | DraftKind::Premier
+                | DraftKind::Traditional
+                | DraftKind::CommanderDraft => {
+                    assert_eq!(policy.flow, DraftFlow::FifoAsync, "{kind:?}");
+                }
+                DraftKind::Sealed | DraftKind::Winston => assert_eq!(
+                    policy,
+                    NativeCreatePolicy {
+                        flow: DraftFlow::LegacyBarrier,
+                        selection_policy: DraftSelectionPolicy::default(),
+                        clock_policy: DraftClockPolicy::default(),
+                    },
+                    "{kind:?}"
+                ),
+            }
+        }
+        // The timer: omitted is the native default, zero is off, positive is
+        // fixed.
+        let clock = |timer| {
+            native_create_policy(DraftKind::Premier, timer, None)
+                .unwrap()
+                .clock_policy
+        };
+        assert_eq!(
+            clock(None).pick,
+            PickClockPolicy::Fixed {
+                duration_ms: draft_core::types::NATIVE_DEFAULT_PICK_TIMER_SECONDS * 1000
+            }
+        );
+        assert_eq!(clock(Some(0)).pick, PickClockPolicy::Off);
+        assert_eq!(
+            clock(Some(30)).pick,
+            PickClockPolicy::Fixed {
+                duration_ms: 30_000
+            }
+        );
+        // The intent's Review and selection reach the effective policy.
+        let intent = NativeFifoPolicyIntent {
+            selection: DraftSelectionPolicy {
+                burns_per_pick: 1,
+                discard_threshold: 2,
+            },
+            review_seconds: 30,
+        };
+        let policy = native_create_policy(DraftKind::Premier, Some(0), Some(&intent)).unwrap();
+        assert_eq!(policy.flow, DraftFlow::FifoAsync);
+        assert_eq!(policy.selection_policy, intent.selection);
+        assert_eq!(
+            policy.clock_policy,
+            DraftClockPolicy {
+                pick: PickClockPolicy::Off,
+                review_duration_ms: 30_000,
+            }
+        );
+        // An intent on a kind that is not pick-and-pass is refused, and a
+        // Review beyond core's bound is refused by core's own check.
+        for kind in [DraftKind::Sealed, DraftKind::Winston] {
             assert_eq!(
-                serde_json::to_value(mgr.sessions[code].to_persisted()).unwrap(),
-                row
+                native_create_policy(kind, None, Some(&intent)),
+                Err(FIFO_POLICY_NOT_PICK_AND_PASS.to_string()),
+                "{kind:?}"
             );
         }
+        let unbounded = NativeFifoPolicyIntent {
+            review_seconds: 86_401,
+            ..intent
+        };
+        assert_eq!(
+            native_create_policy(DraftKind::Premier, None, Some(&unbounded)),
+            Err(format!(
+                "Draft error: {}",
+                draft_core::types::DraftError::InvalidClockBounds
+            ))
+        );
+    }
+
+    fn public_lobby_meta() -> PersistedLobbyMeta {
+        PersistedLobbyMeta {
+            host_name: "Host".into(),
+            public: true,
+            password: None,
+            timer_seconds: None,
+            start_when_full: true,
+            ranked: false,
+        }
+    }
+
+    /// A scripted code source: each draw takes the next code.
+    fn scripted(codes: &[&str]) -> impl FnMut() -> String {
+        let mut codes: std::collections::VecDeque<String> =
+            codes.iter().map(|code| code.to_string()).collect();
+        move || codes.pop_front().expect("the script names enough codes")
+    }
+
+    #[test]
+    fn a_create_never_takes_a_held_code() {
+        let mut mgr = DraftSessionManager::new();
+        let (resident, _, _) =
+            mgr.create_draft_from(test_config(), "Host".into(), scripted(&["RESIDE"]));
+        let resident_before = serde_json::to_value(mgr.sessions[&resident].to_persisted()).unwrap();
+        mgr.retain_code("RETAIN");
+        assert!(mgr.holds_code(&resident) && mgr.holds_code("RETAIN"));
+
+        // Each create path skips the resident's and the retained row's code.
+        let (legacy, _, _) = mgr.create_draft_from(
+            test_config(),
+            "Host".into(),
+            scripted(&[&resident, "RETAIN", "FRESH1"]),
+        );
+        assert_eq!(legacy, "FRESH1");
+        let staged = mgr
+            .stage_public_fifo_from(
+                private_fifo_config(),
+                "Host".into(),
+                public_lobby_meta(),
+                scripted(&[&resident, "RETAIN", "FRESH2"]),
+            )
+            .unwrap();
+        assert_eq!(staged.draft_code(), "FRESH2");
+        mgr.install_fifo(staged).unwrap();
+        assert_eq!(
+            serde_json::to_value(mgr.sessions[&resident].to_persisted()).unwrap(),
+            resident_before
+        );
+        assert!(!mgr.sessions.contains_key("RETAIN"));
+
+        // Two creates under one guard drawing the same first code get
+        // distinct codes.
+        let (first, _, _) =
+            mgr.create_draft_from(test_config(), "Host".into(), scripted(&["SAME01"]));
+        let (second, _, _) = mgr.create_draft_from(
+            test_config(),
+            "Host".into(),
+            scripted(&["SAME01", "SAME02"]),
+        );
+        assert_eq!((first.as_str(), second.as_str()), ("SAME01", "SAME02"));
+        assert_eq!(
+            mgr.fresh_draft_code_from(scripted(&["SAME01", "RETAIN", "FRESH3"])),
+            "FRESH3"
+        );
+    }
+
+    #[test]
+    fn a_public_fifo_pod_grants_its_creator_and_claims_seats_only_once_saved() {
+        let mut mgr = DraftSessionManager::new();
+        let staged = mgr
+            .stage_public_fifo(private_fifo_config(), "Host".into(), public_lobby_meta())
+            .unwrap();
+        let code = staged.draft_code().to_string();
+        mgr.install_fifo(staged).unwrap();
+        let session = &mgr.sessions[&code];
+        assert!(matches!(session.schedule, DraftSchedule::Fifo(_)));
+        assert!(session.connected[DRAFT_HOST_SEAT]);
+        assert!(!session.player_tokens[0].is_empty());
+        assert!(session.player_tokens[1..].iter().all(String::is_empty));
+        let streams = session.command_streams().unwrap();
+        assert_eq!(streams[0].generation(), Some(DraftStreamGeneration::FIRST));
+        assert!(streams[1..]
+            .iter()
+            .all(|stream| stream.generation().is_none()));
+
+        // A claim builds its row and changes nothing until it is committed.
+        let before = serde_json::to_value(mgr.sessions[&code].to_persisted()).unwrap();
+        let grant = mgr.stage_seat_claim(&code, "Guest".into(), None).unwrap();
+        assert_eq!(grant.seat(), 1);
+        let row: PersistedDraftSession = serde_json::from_str(grant.row()).unwrap();
+        assert_eq!(Some(row.player_tokens[1].as_str()), grant.claimed_token());
+        assert_eq!(row.display_names[1], "Guest");
+        assert_eq!(
+            row.command_streams.as_ref().unwrap()[1].generation(),
+            Some(DraftStreamGeneration::FIRST)
+        );
+        assert_eq!(
+            serde_json::to_value(mgr.sessions[&code].to_persisted()).unwrap(),
+            before
+        );
+        let token = grant.claimed_token().unwrap().to_string();
+        assert_eq!(
+            mgr.commit_stream_grant(&code, grant),
+            Ok(DraftStreamGeneration::FIRST)
+        );
+        assert_eq!(mgr.sessions[&code].seat_for_token(&token), Some(1));
+        assert!(mgr.sessions[&code].connected[1]);
+        assert_eq!(
+            serde_json::to_value(mgr.sessions[&code].to_persisted()).unwrap(),
+            serde_json::to_value(&row).unwrap()
+        );
+
+        // A claim staged before another commits names a seat no longer open.
+        let stale = mgr.stage_seat_claim(&code, "Late".into(), None).unwrap();
+        let first = mgr.stage_seat_claim(&code, "First".into(), None).unwrap();
+        mgr.commit_stream_grant(&code, first).unwrap();
+        assert_eq!(
+            mgr.commit_stream_grant(&code, stale),
+            Err("the claimed draft seat is no longer open".to_string())
+        );
+
+        // The join admission refuses a pod whose host is away.
+        mgr.sessions.get_mut(&code).unwrap().connected[DRAFT_HOST_SEAT] = false;
+        assert_eq!(
+            mgr.stage_seat_claim(&code, "Guest".into(), None).err(),
+            Some(HOST_AWAY_REFUSAL.to_string())
+        );
+    }
+
+    #[test]
+    fn a_lapsed_fifo_lobby_seat_is_released_only_once_saved() {
+        let mut mgr = DraftSessionManager::new();
+        let staged = mgr
+            .stage_public_fifo(private_fifo_config(), "Host".into(), public_lobby_meta())
+            .unwrap();
+        let code = staged.draft_code().to_string();
+        mgr.install_fifo(staged).unwrap();
+        let grant = mgr.stage_seat_claim(&code, "Guest".into(), None).unwrap();
+        let token = grant.claimed_token().unwrap().to_string();
+        mgr.commit_stream_grant(&code, grant).unwrap();
+
+        // A connected seat, the host's seat and an unclaimed seat are refused.
+        assert_eq!(
+            mgr.stage_seat_release(&code, 1).err(),
+            Some("the draft seat is connected".to_string())
+        );
+        mgr.sessions.get_mut(&code).unwrap().connected[1] = false;
+        assert_eq!(
+            mgr.stage_seat_release(&code, DRAFT_HOST_SEAT).err(),
+            Some("the host's seat is never released".to_string())
+        );
+        assert_eq!(
+            mgr.stage_seat_release(&code, 2).err(),
+            Some("the draft seat is not claimed".to_string())
+        );
+
+        let before = serde_json::to_value(mgr.sessions[&code].to_persisted()).unwrap();
+        let release = mgr.stage_seat_release(&code, 1).unwrap();
+        let row: PersistedDraftSession = serde_json::from_str(release.row()).unwrap();
+        assert!(row.player_tokens[1].is_empty() && row.display_names[1].is_empty());
+        assert_eq!(
+            row.command_streams.as_ref().unwrap()[1].generation(),
+            Some(DraftStreamGeneration::FIRST),
+            "the seat's stream is kept"
+        );
+        assert_eq!(
+            serde_json::to_value(mgr.sessions[&code].to_persisted()).unwrap(),
+            before
+        );
+        mgr.commit_seat_release(&code, release).unwrap();
+        assert_eq!(mgr.sessions[&code].seat_for_token(&token), None);
+        assert_eq!(mgr.sessions[&code].first_open_seat(), Some(1));
+        assert_eq!(
+            serde_json::to_value(mgr.sessions[&code].to_persisted()).unwrap(),
+            serde_json::to_value(&row).unwrap()
+        );
+
+        // A release whose token is no longer the seat's is refused.
+        let grant = mgr.stage_seat_claim(&code, "Next".into(), None).unwrap();
+        mgr.commit_stream_grant(&code, grant).unwrap();
+        mgr.sessions.get_mut(&code).unwrap().connected[1] = false;
+        let release = mgr.stage_seat_release(&code, 1).unwrap();
+        mgr.sessions.get_mut(&code).unwrap().player_tokens[1] = "replaced".into();
+        assert_eq!(
+            mgr.commit_seat_release(&code, release),
+            Err("the released seat's token is no longer the seat's".to_string())
+        );
+    }
+
+    #[test]
+    fn a_game_player_maps_to_the_seat_its_pairing_names() {
+        let mut mgr = DraftSessionManager::new();
+        let code = start_pod(&mut mgr, test_config());
+        let session = mgr.sessions.get_mut(&code).unwrap();
+        session.session.pairings = vec![DraftPairing {
+            round: 1,
+            table: 0,
+            players: [PlayerId(3), PlayerId(1)],
+            match_id: "m1".into(),
+            status: PairingStatus::Pending,
+            winner: None,
+        }];
+        let session = &mgr.sessions[&code];
+        assert_eq!(
+            session.draft_seat_for_game_player("m1", PlayerId(0)),
+            Some(3)
+        );
+        assert_eq!(
+            session.draft_seat_for_game_player("m1", PlayerId(1)),
+            Some(1)
+        );
+        assert_eq!(session.draft_seat_for_game_player("m1", PlayerId(2)), None);
+        assert_eq!(session.draft_seat_for_game_player("m2", PlayerId(0)), None);
     }
 }
