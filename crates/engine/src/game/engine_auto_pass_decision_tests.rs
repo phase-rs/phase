@@ -5664,6 +5664,144 @@ fn a_real_cast_does_not_interrupt_opposing_auto_pass_seats_at_three_seats() {
     assert!(at(&runner, P1), "{:?}", runner.state().waiting_for);
 }
 
+/// CR 603.3 + CR 117.3d + CR 608.2: a trigger that appears because the Auto-pass
+/// seat's own pass resolved an opponent's creature spell is a fresh opposing stack
+/// object and does not hold that seat. P1 casts Elvish Visionary; P0 (Auto-pass)
+/// passes, the creature resolves, and P1's "draw a card" trigger goes on the stack.
+/// P0's standing pass answers over it too, and the trigger resolves.
+#[test]
+fn a_trigger_made_by_the_auto_pass_seats_own_pass_does_not_hold_it() {
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for seat in 0..2u8 {
+        for _ in 0..12 {
+            scenario.add_card_to_library_top(PlayerId(seat), "Forest");
+        }
+    }
+    let visionary = scenario
+        .add_creature_to_hand_from_oracle(
+            P1,
+            "Elvish Visionary",
+            1,
+            1,
+            "When this creature enters, draw a card.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P1,
+        vec![
+            ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P0;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.priority_passes.clear();
+        state.priority_pass_count = 0;
+    }
+    idle_turn::opt_in(runner.state_mut(), [0]);
+    assert_eq!(
+        runner.state().priority_passing_mode(P0),
+        PriorityPassingMode::AutoPass
+    );
+    let hand_p1 = |runner: &crate::game::scenario::GameRunner| {
+        runner.state().players[1].hand.len()
+    };
+
+    // P0 passes; the chain stops at P1, which chose nothing.
+    apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
+    let _ = runner.cast(visionary).commit();
+    assert_eq!(runner.stack_names(), ["Elvish Visionary"]);
+    let hand_before = hand_p1(&runner);
+
+    // P1 passes: P0's standing pass lets the creature resolve; its trigger is put
+    // on the stack by that resolution and P0's pass answers over it as well.
+    apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        runner.state().priority_passing_interrupted.is_empty(),
+        "the trigger P0's pass caused latched nobody"
+    );
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P0
+        ),
+        "P0 is not held over the trigger its own pass produced: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        hand_p1(&runner),
+        hand_before + 1,
+        "reach guard: the trigger went on the stack and resolved (P1 drew), {:?}",
+        runner.stack_names()
+    );
+    assert!(runner.stack_names().is_empty());
+}
+
+/// CR 117.3d + CR 400.2: every viewer's projection after an opposing put. The
+/// published latch is empty for each seat and for a spectator (nothing writes it),
+/// and the pass the engine publishes is the standing resolve pass for the seat
+/// that owns the window; no other viewer is shown a pass destination or a latch.
+/// Three seats, P0 on Auto-pass, P1 and P2 Normal.
+#[test]
+fn an_opposing_put_leaves_every_viewers_projection_free_of_a_latch() {
+    use crate::game::derived_views::{derive_filtered_views, PassDestination};
+    use crate::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
+
+    let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
+    state.turn_number = 1;
+    state.phase = Phase::PreCombatMain;
+    state.active_player = PlayerId(0);
+    state.priority_player = PlayerId(0);
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(0),
+    };
+    state
+        .priority_passing_modes
+        .insert(PlayerId(0), PriorityPassingMode::AutoPass);
+    let mut events = Vec::new();
+    crate::game::stack::push_to_stack(&mut state, stack_entry(PlayerId(1)), &mut events);
+    assert!(state.priority_passing_interrupted.is_empty());
+
+    let owner = derive_filtered_views(
+        &state,
+        &filter_state_for_viewer(&state, PlayerId(0)),
+        Some(PlayerId(0)),
+    );
+    assert_eq!(owner.pass_destination, Some(PassDestination::Resolve));
+
+    for viewer in [PlayerId(1), PlayerId(2)] {
+        let filtered = filter_state_for_viewer(&state, viewer);
+        assert!(filtered.priority_passing_interrupted.is_empty());
+        let views = derive_filtered_views(&state, &filtered, Some(viewer));
+        assert_eq!(
+            views.pass_destination, None,
+            "a seat that does not own the window is shown no pass: {viewer:?}"
+        );
+    }
+
+    let spectator = filter_state_for_unseated_viewer(&state);
+    assert!(spectator.priority_passing_interrupted.is_empty());
+    assert!(spectator.priority_passing_modes.is_empty());
+    let views = derive_filtered_views(&state, &spectator, None);
+    assert_eq!(views.pass_destination, None);
+}
+
 /// CR 102.3 + CR 723.5: at four seats and under turn control no push latches
 /// anybody, and the gate reads the mode of the seat that owns the window
 /// (`priority_passing_mode(mode_owner)`): a controller's mode decides a controlled
