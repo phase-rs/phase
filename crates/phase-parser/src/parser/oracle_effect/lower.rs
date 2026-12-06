@@ -11424,7 +11424,7 @@ pub(super) fn try_parse_distribute_damage(
     };
     let (_, after_tp) = tp.split_at(pos + verb_len);
 
-    let (amount, rest_tp) = if let Some((qty, rem)) = parse_count_expr(after_tp.lower) {
+    let (amount, rest_tp) = if let Some((qty, rem)) = parse_count_expr(after_tp.lower).ok()? {
         // Pattern A: "[qty] damage divided … among …"
         if tag::<_, _, OracleError<'_>>("damage").parse(rem).is_ok() {
             let skip = after_tp.lower.len() - rem.len() + "damage".len();
@@ -11526,10 +11526,10 @@ pub(super) fn try_parse_distribute_counters(lower: &str, text: &str) -> Option<P
     };
     let (count_expr, rest_lower) =
         if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("up to ").parse(after_lower) {
-            let (inner, rest) = parse_count_expr(rest)?;
+            let (inner, rest) = parse_count_expr(rest).ok()??;
             (QuantityExpr::up_to(inner), rest)
         } else {
-            parse_count_expr(after_lower)?
+            parse_count_expr(after_lower).ok()??
         };
 
     // CR 122.1 + CR 122.1b: shared counter-type combinator handles multi-word
@@ -11954,7 +11954,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
     let after = &text[pos + verb_len..];
     let after_lower = &lower[pos + verb_len..];
 
-    let (amount, after_target) = if let Some((qty, rest)) = parse_count_expr(after_lower) {
+    let (amount, after_target) = if let Some((qty, rest)) = parse_count_expr(after_lower).ok()? {
         if tag::<_, _, OracleError<'_>>("damage").parse(rest).is_ok() {
             (qty, &after[after.len() - rest.len() + "damage".len()..])
         } else {

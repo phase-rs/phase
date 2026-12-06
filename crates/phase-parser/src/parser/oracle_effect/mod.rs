@@ -9420,7 +9420,7 @@ fn parse_unless_player_have_deal_damage_cost(after_unless: &str) -> Option<Abili
     .parse(after_unless)
     .ok()?;
     let (rest, _) = tag::<_, _, OracleError<'_>>("deal ").parse(rest).ok()?;
-    let (amount, tail) = super::oracle_util::parse_count_expr(rest)?;
+    let (amount, tail) = super::oracle_util::parse_count_expr(rest).ok()??;
     parse_deal_damage_to_them_tail(tail)?;
     Some(AbilityCost::EffectCost {
         effect: Box::new(Effect::DealDamage {
@@ -9993,7 +9993,7 @@ fn parse_full_counter_noun(
 ) -> Option<(CounterType, QuantityExpr)> {
     // Attempt 1: the disjunct carries its own count ("two charge counters", "a
     // +1/+1 counter").
-    if let Some((count, rest)) = parse_count_expr(input.trim()) {
+    if let Some((count, rest)) = parse_count_expr(input.trim()).ok()? {
         if let Ok((rest, counter_type)) =
             nom_primitives::parse_counter_type_typed(rest.trim_start())
         {
@@ -11232,7 +11232,7 @@ fn try_parse_have_causative(
         .map(|(_, r)| TextPair::new(r, &rest.lower[rest.lower.len() - r.len()..]))
         {
             if let Some((amount, after_count_lower)) =
-                super::oracle_util::parse_count_expr(after_deal.lower)
+                super::oracle_util::parse_count_expr(after_deal.lower).ok()?
             {
                 // After the count, require a "damage to {them|that player}"
                 // tail — anything else is an explicit recipient that must
@@ -18399,7 +18399,7 @@ fn try_parse_skip_next_turn(tp: TextPair) -> Option<ParsedEffectClause> {
     // `parse_count_expr` succeeds it trims leading whitespace on the remainder,
     // so match "turn[s]" without a leading-space prefix below.
     let (count, after_count_orig) = if let Some((expr, after_num_orig)) =
-        super::oracle_util::parse_count_expr(after_next_orig)
+        super::oracle_util::parse_count_expr(after_next_orig).ok()?
     {
         (expr, after_num_orig)
     } else {
@@ -19382,7 +19382,7 @@ fn try_parse_next_matches_until(input: &str) -> Option<UntilCondition> {
     // "a/an" is one card; any other count ("two", "X") is an effect quantity.
     let (count, rest) = match nom_on_lower(rest, rest, nom_primitives::parse_article) {
         Some((_, after_article)) => (QuantityExpr::Fixed { value: 1 }, after_article),
-        None => crate::parser::oracle_util::parse_count_expr(rest)?,
+        None => crate::parser::oracle_util::parse_count_expr(rest).ok()??,
     };
 
     // Extract the filter from "nonland card", "creature card", etc. The
@@ -25902,7 +25902,7 @@ fn try_parse_verb_and_target<'a>(
                 "",
             ));
         }
-        let (count, after_count) = super::oracle_util::parse_count_expr(rest).unwrap_or((
+        let (count, after_count) = super::oracle_util::parse_count_expr(rest).ok()?.unwrap_or((
             crate::types::ability::QuantityExpr::Fixed { value: 1 },
             rest,
         ));
@@ -27505,8 +27505,9 @@ fn parse_damage_amount_and_recipients<'a>(
     ctx: &mut ParseContext,
 ) -> Option<(QuantityExpr, &'a str)> {
     // Prefix arm: "<count> damage to <recipients>".
-    if let Some(parsed) =
-        super::oracle_util::parse_count_expr(after_verb).and_then(|(qty, rest)| {
+    if let Some(parsed) = super::oracle_util::parse_count_expr(after_verb)
+        .ok()?
+        .and_then(|(qty, rest)| {
             let (rest, _) = tag::<_, _, OracleError<'_>>("damage").parse(rest).ok()?;
             let rest = rest.trim_start();
             let (rest, _) = tag::<_, _, OracleError<'_>>("to ").parse(rest).ok()?;
@@ -28755,7 +28756,7 @@ fn parse_bare_damage_continuation<'a>(
 ) -> Option<(Effect, &'a str)> {
     let lower = text.to_lowercase();
     let (amount, after_damage_offset) =
-        if let Some((qty, rest)) = super::oracle_util::parse_count_expr(&lower) {
+        if let Some((qty, rest)) = super::oracle_util::parse_count_expr(&lower).ok()? {
             if tag::<_, _, OracleError<'_>>("damage").parse(rest).is_ok() {
                 // Compute the byte offset of the post-`damage` slice in the
                 // original-case string. Both `text` and `lower` share the same
@@ -29295,7 +29296,7 @@ fn try_split_damage_compound_with_damage_context(
 /// omitted verb; a standalone "X damage to …" never becomes an effect by itself.
 fn is_elided_damage_continuation(text: &str) -> bool {
     let lower = text.to_lowercase();
-    let Some((_, remainder)) = parse_count_expr(&lower) else {
+    let Some((_, remainder)) = parse_count_expr(&lower).ok().flatten() else {
         return false;
     };
     {
@@ -31266,7 +31267,7 @@ fn explicit_self_damage_recipient(text_after_damage: &str) -> Option<&str> {
     }
 
     // Count-first: "deals 3 damage to that creature".
-    let (_, after_count) = parse_count_expr(tail)?;
+    let (_, after_count) = parse_count_expr(tail).ok()??;
     let (after_damage_noun, _) = tag::<_, _, OracleError<'_>>("damage")
         .parse(after_count)
         .ok()?;
@@ -62237,7 +62238,7 @@ fn parse_unless_have_deal_damage_cost(after_unless: &str) -> Option<(AbilityCost
         .ok()?;
     // `take_until` leaves the matched delimiter on the input (" deal N ...").
     let (rest, _) = tag::<_, _, OracleError<'_>>(" deal ").parse(rest).ok()?;
-    let (amount, tail) = super::oracle_util::parse_count_expr(rest)?;
+    let (amount, tail) = super::oracle_util::parse_count_expr(rest).ok()??;
     parse_deal_damage_to_them_tail(tail)?;
     Some((
         AbilityCost::EffectCost {

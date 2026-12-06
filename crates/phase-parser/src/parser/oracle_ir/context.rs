@@ -656,12 +656,22 @@ pub enum ObjectPronounRole {
     ObjectOnly,
 }
 
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopulationControllerBinding {
+    pub(crate) antecedents: PlayerAntecedents,
+    pub(crate) resolved:
+        Option<Result<(), super::super::oracle_nom::quantity::InvalidWhereXPlayerPopulation>>,
+}
+
 /// Unified parsing context — threaded through all parser branches for
 /// pronoun/reference resolution ("it", "that creature", "that many").
 ///
 /// Callers set only the fields they need; all fields are Default-able (D-02).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParseContext {
+    #[doc(hidden)]
+    pub population_controller_binding: Option<PopulationControllerBinding>,
     /// CR 509.3b: the trigger condition binds the attacker in a block pair.
     pub blocking_rider_antecedent: Option<TargetFilter>,
     /// The current subject (resolved target — "it", "that creature").

@@ -21,8 +21,7 @@ use super::error::{oracle_err, OracleResult};
 use super::filter as nom_filter;
 use super::primitives::{
     parse_article, parse_color, parse_core_type, parse_counter_type_typed, parse_keyword_name,
-    parse_number, parse_or_closed_list, scan_at_word_boundaries,
-    scan_at_word_boundaries_with_offset, scan_preceded,
+    parse_number, parse_or_closed_list, scan_at_word_boundaries, scan_preceded,
 };
 use super::target::{
     parse_controller_phrase, parse_type_filter_word, ControllerForm, ControllerSubject,
@@ -31,9 +30,10 @@ use super::target::{
 use crate::parser::oracle_ir::ast::AnaphorNumber;
 use crate::parser::oracle_ir::context::{
     bind_controller_phrase, BareCardAggregateBinding, BlockItSubject, PlayerAntecedents,
+    PopulationControllerBinding,
 };
 use crate::parser::oracle_target::{
-    owned_zone_props, parse_counter_suffix, parse_demonstrative_player_zone,
+    owned_zone_props, parse_counter_suffix, parse_demonstrative_player_possessive,
     parse_opponents_possessive, parse_shared_quality, parse_shared_quality_clause,
     parse_target_with_syntax, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
     parse_zone_in_or_from, TargetSyntax,
@@ -2571,19 +2571,12 @@ fn parse_object_property_aggregate<'a>(
     }
 
     let (rest, (function, property)) = parse_object_property_aggregate_head(input)?;
-    if let Some(antecedents) = antecedents {
-        let (rest, filter) = parse_relative_controller_population(rest, antecedents)?;
-        return Ok((
-            rest,
-            filter.and_then(|filter| object_population_aggregate(function, property, filter)),
-        ));
-    }
     // CR 702.167c: "the total power of the exiled cards used to craft it" — the
     // craft-material aggregate (Mastercraft Raptor). Tried before the bare
     // "the exiled cards" tracked-set anaphor because the craft form shares that
     // prefix but reads the persistent `CraftMaterial` linked-exile pool, not the
     // most-recent chain tracked set.
-    if let Ok((craft_rest, filter)) = parse_craft_materials_filter(rest) {
+    if let (None, Ok((craft_rest, filter))) = (antecedents, parse_craft_materials_filter(rest)) {
         return Ok((
             craft_rest,
             Ok(QuantityRef::PropertyAggregate(
@@ -2592,7 +2585,7 @@ fn parse_object_property_aggregate<'a>(
             )),
         ));
     }
-    if let Ok((anaphor_rest, filter)) = parse_tracked_set_anaphor(rest) {
+    if let (None, Ok((anaphor_rest, filter))) = (antecedents, parse_tracked_set_anaphor(rest)) {
         return Ok((
             anaphor_rest,
             Ok(QuantityRef::PropertyAggregate(
@@ -2609,7 +2602,7 @@ fn parse_object_property_aggregate<'a>(
             )),
         ));
     }
-    let (filter, remainder) = parse_type_phrase_folding(rest);
+    let (filter, remainder, binding) = read_quantity_population(rest, antecedents);
     let final_remainder = parse_cast_snapshot_suffix(remainder.trim_start())
         .ok()
         .and_then(|(snapshot_rest, _)| snapshot_rest.trim().is_empty().then_some(snapshot_rest))
@@ -2620,12 +2613,12 @@ fn parse_object_property_aggregate<'a>(
             nom::error::ErrorKind::Fail,
         )));
     }
+    let binding = require_relative_population(antecedents, binding, final_remainder)?;
     Ok((
         final_remainder,
-        Ok(
+        binding.and_then(|()| {
             object_population_aggregate(function, property, your_commanders_in_every_zone(filter))
-                .expect("context-free object population supports the aggregate property"),
-        ),
+        }),
     ))
 }
 
@@ -2796,7 +2789,6 @@ fn parse_number_of_inner(input: &str) -> OracleResult<'_, QuantityRef> {
             // CR 402.1: "cards in the hand of the {player|opponent} with the
             // {most|fewest} cards in hand" (Adamaro P/T CDA class).
             parse_number_of_cards_in_hand_of_extremum_player,
-            parse_number_of_cards_in_target_zone,
             parse_number_of_cards_in_all_players_hands,
             parse_number_of_cards_in_zone,
         )),
@@ -3205,53 +3197,44 @@ fn parse_number_of_controlled_type(input: &str) -> OracleResult<'_, QuantityRef>
 
 type BoundPopulation<T> = Result<T, InvalidWhereXPlayerPopulation>;
 
-fn parse_relative_controller_population<'a>(
+fn read_quantity_population<'a>(
     input: &'a str,
-    antecedents: &PlayerAntecedents,
-) -> OracleResult<'a, BoundPopulation<TargetFilter>> {
-    parse_qualified_population_suffix(
-        input,
-        |input| {
-            (
-                verify(parse_controller_phrase, |phrase| {
-                    matches!(
-                        phrase.subject,
-                        ControllerSubject::Anaphoric(
-                            PlayerAnaphor::They | PlayerAnaphor::ThatPlayer
-                        )
-                    ) && phrase.tense == ControllerTense::Present
-                }),
-                opt(parse_chosen_creature_type_suffix),
-            )
-                .parse(input)
-        },
-        |filter, (phrase, chosen)| {
-            let controller = bind_controller_phrase(&phrase, antecedents)
-                .ok_or(InvalidWhereXPlayerPopulation)?;
-            attach_controller_to_quantity_filter(filter, controller);
-            if let Some(chosen) = chosen {
-                attach_property_to_quantity_filter(filter, chosen);
-            }
-            Ok(())
-        },
-    )
+    antecedents: Option<&PlayerAntecedents>,
+) -> (TargetFilter, &'a str, Option<BoundPopulation<()>>) {
+    let mut ctx = ParseContext {
+        population_controller_binding: antecedents.map(|antecedents| PopulationControllerBinding {
+            antecedents: antecedents.clone(),
+            resolved: None,
+        }),
+        ..Default::default()
+    };
+    let (filter, rest) = parse_type_phrase_folding_with_ctx(input, &mut ctx);
+    let binding = ctx
+        .population_controller_binding
+        .and_then(|binding| binding.resolved);
+    (filter, rest, binding)
 }
 
-/// Split a typed noun from a qualifying suffix before the general filter reader
-/// can consume that suffix using its context-free defaults.
-fn parse_qualified_population_suffix<'a, T>(
-    input: &'a str,
-    mut suffix: impl FnMut(&'a str) -> OracleResult<'a, T>,
-    bind: impl FnOnce(&mut TargetFilter, T) -> BoundPopulation<()>,
-) -> OracleResult<'a, BoundPopulation<TargetFilter>> {
-    let (offset, qualifier, rest) =
-        scan_at_word_boundaries_with_offset(input, |input| all_consuming(&mut suffix).parse(input))
-            .ok_or_else(|| oracle_err(input))?;
-    let (mut filter, noun_rest) = parse_type_phrase_folding(input[..offset].trim_end());
-    if !noun_rest.trim().is_empty() || !quantity_filter_has_meaningful_content(&filter) {
-        return Err(oracle_err(input));
+fn require_relative_population<'a>(
+    antecedents: Option<&PlayerAntecedents>,
+    binding: Option<BoundPopulation<()>>,
+    rest: &'a str,
+) -> Result<BoundPopulation<()>, nom::Err<OracleError<'a>>> {
+    if antecedents.is_some() {
+        binding
+            .map(|binding| {
+                binding.and_then(|()| {
+                    if rest.trim().is_empty() {
+                        Ok(())
+                    } else {
+                        Err(InvalidWhereXPlayerPopulation)
+                    }
+                })
+            })
+            .ok_or_else(|| oracle_err(rest))
+    } else {
+        Ok(Ok(()))
     }
-    Ok((rest, bind(&mut filter, qualifier).map(|()| filter)))
 }
 
 fn parse_chosen_creature_type_suffix(input: &str) -> OracleResult<'_, FilterProp> {
@@ -3286,8 +3269,9 @@ pub(crate) fn bind_where_x_player_population(
     .map(|(_, bound)| bound)
 }
 
-#[derive(Debug)]
-pub(crate) struct InvalidWhereXPlayerPopulation;
+/// A recognized where-X population whose player antecedent could not be bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidWhereXPlayerPopulation;
 
 /// CR 201.2 + CR 109.2: Parse qualified controlled object counts like
 /// "permanents named Food Fight you control" or "other creature named Seven
@@ -3306,15 +3290,7 @@ fn parse_qualified_controlled_population<'a>(
     input: &'a str,
     antecedents: Option<&PlayerAntecedents>,
 ) -> OracleResult<'a, BoundPopulation<QuantityRef>> {
-    if let Some(antecedents) = antecedents {
-        let (rest, filter) = parse_relative_controller_population(input, antecedents)?;
-        return Ok((
-            rest,
-            filter.map(|filter| QuantityRef::ObjectCount { filter }),
-        ));
-    }
-
-    let (mut filter, rest) = parse_type_phrase_folding(input);
+    let (mut filter, rest, binding) = read_quantity_population(input, antecedents);
     if !quantity_filter_has_meaningful_content(&filter) {
         return Err(nom::Err::Error(nom::error::Error::new(
             input,
@@ -3322,6 +3298,10 @@ fn parse_qualified_controlled_population<'a>(
         )));
     }
 
+    if antecedents.is_some() {
+        let binding = require_relative_population(antecedents, binding, rest)?;
+        return Ok((rest, binding.map(|()| QuantityRef::ObjectCount { filter })));
+    }
     let (rest, chosen_prop) = opt(parse_pre_controller_chosen_filter_suffix).parse(rest)?;
     let (rest, controller) = parse_quantity_controller_suffix(rest)?;
     if let Some(prop) = chosen_prop {
@@ -3398,28 +3378,6 @@ fn parse_number_of_type_on_battlefield_with_keyword(input: &str) -> OracleResult
 /// Parse "cards in your graveyard" / "creature cards in your graveyard" after "the number of".
 fn parse_number_of_cards_in_zone(input: &str) -> OracleResult<'_, QuantityRef> {
     parse_zone_card_count(input)
-}
-
-/// CR 109.4 + CR 115.7: Parse "cards in their <zone>" / "cards in that player's <zone>"
-/// into `QuantityRef::TargetZoneCardCount`. The possessive refers to the enclosing
-/// effect's player target (e.g., Sword of War and Peace's "deals damage to that
-/// player equal to the number of cards in their hand"), so the count must resolve
-/// against the first `TargetRef::Player` in `ability.targets`, not against a
-/// zone-wide `InZone` filter.
-///
-/// Mirrors `parse_their_tail` but is reachable after a leading `"cards in "`
-/// prefix — the compound form used by "the number of cards in ..." expressions.
-fn parse_number_of_cards_in_target_zone(input: &str) -> OracleResult<'_, QuantityRef> {
-    let (rest, _) = tag("cards in ").parse(input)?;
-    let (rest, _) = alt((tag("their "), tag("that player's "))).parse(rest)?;
-    map(parse_zone_ref_singular, |zone| {
-        QuantityRef::TargetZoneCardCount {
-            zone,
-            scope: ControllerRef::TargetPlayer,
-            binding: CountBinding::Anaphoric,
-        }
-    })
-    .parse(rest)
 }
 
 fn parse_number_of_cards_in_all_players_hands(input: &str) -> OracleResult<'_, QuantityRef> {
@@ -3952,47 +3910,6 @@ pub(crate) fn has_opponents_zone_card_count_scope(input: &str) -> bool {
     .is_some()
 }
 
-fn parse_relative_zone_card_count<'a>(
-    input: &'a str,
-    antecedents: &PlayerAntecedents,
-) -> OracleResult<'a, BoundPopulation<QuantityRef>> {
-    // Bare card counts retain the existing target-zone operand and its binding.
-    if all_consuming(parse_number_of_cards_in_target_zone)
-        .parse(input)
-        .is_ok()
-    {
-        return Err(oracle_err(input));
-    }
-    let (rest, filter) = parse_qualified_population_suffix(
-        input,
-        parse_demonstrative_player_zone,
-        |filter, zone| {
-            let owner = antecedents
-                .declared_that_player
-                .clone()
-                .ok_or(InvalidWhereXPlayerPopulation)?;
-            for property in owned_zone_props(FilterProp::InZone { zone }, owner) {
-                attach_property_to_quantity_filter(filter, property);
-            }
-            Ok(())
-        },
-    )?;
-    Ok((
-        rest,
-        filter.map(|filter| QuantityRef::ObjectCount { filter }),
-    ))
-}
-
-fn parse_zone_card_population<'a>(
-    input: &'a str,
-    antecedents: Option<&PlayerAntecedents>,
-) -> OracleResult<'a, BoundPopulation<QuantityRef>> {
-    match antecedents {
-        Some(antecedents) => parse_relative_zone_card_count(input, antecedents),
-        None => parse_direct_zone_card_count(input).map(|(rest, qty)| (rest, Ok(qty))),
-    }
-}
-
 fn parse_zone_card_count(input: &str) -> OracleResult<'_, QuantityRef> {
     parse_zone_card_population(input, None).map(|(rest, qty)| {
         (
@@ -4002,49 +3919,68 @@ fn parse_zone_card_count(input: &str) -> OracleResult<'_, QuantityRef> {
     })
 }
 
-fn parse_direct_zone_card_count(input: &str) -> OracleResult<'_, QuantityRef> {
-    // CR 205.4a: a supertype-qualified type phrase is not a type list.
-    // Keep the folded qualifier on ZoneCardCount::filter, which
-    // matches_zone_card_filter ANDs per card in the counted zone.
-    if let Ok((after_cards, noun)) = terminated(take_until(" card"), parse_card_word).parse(input) {
+fn parse_zone_card_population<'a>(
+    input: &'a str,
+    antecedents: Option<&PlayerAntecedents>,
+) -> OracleResult<'a, BoundPopulation<QuantityRef>> {
+    let qualified_card = |input| {
+        let (rest, noun) = terminated(take_until(" card"), parse_card_word).parse(input)?;
         let (filter, remainder) = parse_type_phrase_folding(noun);
-        if remainder.trim().is_empty()
-            && matches!(&filter, TargetFilter::Typed(TypedFilter { properties, .. })
+        let admissible = if antecedents.is_some() {
+            quantity_filter_has_meaningful_content(&filter)
+        } else {
+            matches!(&filter, TargetFilter::Typed(TypedFilter { properties, .. })
                 if is_admissible_zone_card_count_filter(&filter)
                     && properties.iter().any(|property| matches!(property,
                         FilterProp::HasSupertype { .. } | FilterProp::NotSupertype { .. })))
-        {
-            let (rest, _) = tag(" in ").parse(after_cards)?;
-            let (rest, (zone, scope)) = parse_scoped_zone_ref(rest)?;
-            let (rest, mana_value_filter) = parse_zone_card_count_mana_value_suffix(rest)?;
-            let base_filter = filter;
-            let filter = mana_value_filter
-                .map(|property| add_zone_card_count_property(Some(base_filter.clone()), property))
-                .or(Some(base_filter));
-            return Ok((
-                rest,
-                QuantityRef::ZoneCardCount {
-                    zone,
-                    card_types: Vec::new(),
-                    filter,
-                    scope,
-                },
-            ));
+        };
+        if !remainder.trim().is_empty() || !admissible {
+            return Err(oracle_err(input));
         }
-    }
-    let (rest, card_types) = if let Ok((typed_rest, typed_filters)) = parse_type_filter_list(input)
-    {
-        if let Ok((rest, _)) = parse_card_word(typed_rest) {
-            (rest, typed_filters)
-        } else {
-            let (rest, _) = parse_card_word(input)?;
-            (rest, Vec::new())
-        }
-    } else {
-        let (rest, _) = parse_card_word(input)?;
-        (rest, Vec::new())
+        Ok((rest, (Vec::new(), Some(filter))))
     };
+    let (rest, (card_types, base_filter)) = alt((
+        map(
+            terminated(parse_type_filter_list, parse_card_word),
+            |types| (types, None),
+        ),
+        map(parse_card_word, |()| (Vec::new(), None)),
+        qualified_card,
+    ))
+    .parse(input)?;
     let (rest, _) = tag(" in ").parse(rest)?;
+    if let Some(antecedents) = antecedents {
+        let (rest, zone) = all_consuming(preceded(
+            parse_demonstrative_player_possessive,
+            verify(parse_zone_ref_singular, |zone: &ZoneRef| {
+                zone.zone().is_per_player()
+            }),
+        ))
+        .parse(rest)?;
+        let bound = antecedents
+            .declared_that_player
+            .clone()
+            .ok_or(InvalidWhereXPlayerPopulation);
+        return Ok((
+            rest,
+            bound.map(|owner| {
+                let mut filter = base_filter.unwrap_or_else(|| {
+                    let typed = |card_type| TargetFilter::Typed(TypedFilter::new(card_type));
+                    match card_types.as_slice() {
+                        [] => typed(TypeFilter::Card),
+                        [only] => typed(only.clone()),
+                        _ => TargetFilter::Or {
+                            filters: card_types.into_iter().map(typed).collect(),
+                        },
+                    }
+                });
+                for property in owned_zone_props(FilterProp::InZone { zone: zone.zone() }, owner) {
+                    attach_property_to_quantity_filter(&mut filter, property);
+                }
+                QuantityRef::ObjectCount { filter }
+            }),
+        ));
+    }
     // CR 115.1 + CR 115.7: "card in target opponent's <zone>" / "card in target
     // player's <zone>" — possessive references the spell's player target. Only
     // applies when no card-type filters were captured (target-bound counts are
@@ -4052,17 +3988,35 @@ fn parse_direct_zone_card_count(input: &str) -> OracleResult<'_, QuantityRef> {
     // `ability.targets`. Tried before `parse_scoped_zone_ref`, which has no
     // `target opponent's` arm and would otherwise fall through to the bare
     // singular zone (`CountScope::All`) and silently misroute the count.
-    if card_types.is_empty() || card_types == vec![TypeFilter::Card] {
+    if base_filter.is_none() && (card_types.is_empty() || card_types == vec![TypeFilter::Card]) {
         if let Ok((after_zone, q)) = parse_recipient_controller_hand_count(rest) {
-            return Ok((after_zone, q));
+            return Ok((after_zone, Ok(q)));
         }
         if let Ok((after_zone, q)) = parse_defending_player_hand_count(rest) {
-            return Ok((after_zone, q));
+            return Ok((after_zone, Ok(q)));
         }
     }
-    if card_types.is_empty() {
+    if base_filter.is_none() && card_types.is_empty() {
+        if let Ok((rest, zone)) = preceded(
+            alt((
+                value((), tag("their ")),
+                parse_demonstrative_player_possessive,
+            )),
+            parse_zone_ref_singular,
+        )
+        .parse(rest)
+        {
+            return Ok((
+                rest,
+                Ok(QuantityRef::TargetZoneCardCount {
+                    zone,
+                    scope: ControllerRef::TargetPlayer,
+                    binding: CountBinding::Anaphoric,
+                }),
+            ));
+        }
         if let Ok((after_zone, q)) = parse_target_player_possessive_zone(rest) {
-            return Ok((after_zone, q));
+            return Ok((after_zone, Ok(q)));
         }
     }
     let (rest, (zone, scope)) = parse_scoped_zone_ref(rest)?;
@@ -4089,7 +4043,7 @@ fn parse_direct_zone_card_count(input: &str) -> OracleResult<'_, QuantityRef> {
             }),
         )
     } else {
-        (card_types, None)
+        (card_types, base_filter)
     };
     let (rest, mana_value_filter) = parse_zone_card_count_mana_value_suffix(rest)?;
     let filter = match mana_value_filter {
@@ -4098,12 +4052,12 @@ fn parse_direct_zone_card_count(input: &str) -> OracleResult<'_, QuantityRef> {
     };
     Ok((
         rest,
-        QuantityRef::ZoneCardCount {
+        Ok(QuantityRef::ZoneCardCount {
             zone,
             card_types,
             scope,
             filter,
-        },
+        }),
     ))
 }
 
