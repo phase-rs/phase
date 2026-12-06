@@ -30690,7 +30690,7 @@ impl DiscardCostSelection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiscardCostRoute {
     /// A spell's additional cost. The engine pays it before the spell's mana
-    /// abilities (an ordering gap against CR 601.2g, F1).
+    /// abilities, although CR 601.2g has mana abilities activated before costs are paid.
     SpellAdditionalCost,
     /// An activated ability's cost leg.
     ActivationCost,
@@ -30726,7 +30726,7 @@ impl DiscardCostRoute {
             ),
             // The activation is offered or refused by `activation_verdict`,
             // whose auto-tap dry run never activates a reader, so a prompt here
-            // changes no offer (F4).
+            // changes no offer. That dry run also never offers an activation only a reader could fund.
             Self::ActivationCost => false,
             Self::ManaAbilityCost | Self::DeferredWholeHand | Self::TurnFaceUp => false,
         }

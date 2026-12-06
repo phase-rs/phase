@@ -76,7 +76,7 @@ fn dragon_man_graveyard_cast_requires_discard() {
     scenario.with_mana_pool(P0, full_pool());
     let mut runner = scenario.build();
 
-    // The discard is interactive — declare which card pays it (CR 601.2b).
+    // CR 701.9b + CR 400.2: the Forest is the whole hand, so the discard is paid without a prompt.
     let outcome = runner
         .cast(dragon_man_id)
         .pay_cost_with(&[hand_card])
