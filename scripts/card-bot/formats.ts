@@ -41,7 +41,7 @@ export const FORMATS: readonly LfgFormat[] = [
   { format: "TwoHeadedGiant", label: "Two-Headed Giant", min_players: 4, max_players: 4 },
   { format: "Archenemy", label: "Archenemy", min_players: 3, max_players: 6 },
   { format: "Planechase", label: "Planechase", min_players: 2, max_players: 4 },
-  { format: "Limited", label: "Limited", min_players: 2, max_players: 2 },
+  { format: "Limited", label: "Limited", min_players: 2, max_players: 4 },
   { format: "Momir", label: "Momir's Madness", min_players: 2, max_players: 2 },
   { format: "Horde", label: "Horde", min_players: 2, max_players: 6 },
   { format: "Dandan", label: "Dandân", min_players: 2, max_players: 2 },

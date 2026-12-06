@@ -36,6 +36,13 @@ jobs:
           cargo install wasm-bindgen-cli --version 0.2.121 --locked
           bash scripts/setup.sh --no-tilt
 
+      - name: Gerar os dados das coleções do draft
+        env:
+          CARGO_BUILD_JOBS: "1"
+        run: |
+          ./scripts/fetch-draft-sets.sh
+          cargo run --profile tool --bin draft-pool-gen
+
       - name: Compilar o cliente
         working-directory: client
         run: pnpm build
@@ -46,4 +53,5 @@ jobs:
           NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
         run: |
           test -f client/dist/index.html
+          test -s client/dist/draft-pools.json
           npx --yes netlify-cli deploy --prod --dir=client/dist --no-build
