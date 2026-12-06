@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::types::ability::{ContinuousModification, StaticDefinition, TargetFilter};
 use crate::types::card_type::SubtypeSet;
 use crate::types::keywords::Keyword;
+use crate::types::mana::{ManaColor, ManaCost};
 
 /// The copiable characteristic axes an "except" clause supplies while copying.
 ///
@@ -13,7 +14,9 @@ use crate::types::keywords::Keyword;
 #[derive(Clone, Copy, Default)]
 struct CopyExceptionOverrides {
     card_types: bool,
+    creature_subtypes: bool,
     color: bool,
+    sets_color: bool,
     power: bool,
     toughness: bool,
 }
@@ -23,12 +26,17 @@ impl CopyExceptionOverrides {
         let mut overrides = Self::default();
         for modification in modifications {
             match modification {
-                ContinuousModification::SetCardTypes { .. }
-                | ContinuousModification::RemoveAllSubtypes { .. } => overrides.card_types = true,
+                ContinuousModification::SetCardTypes { .. } => overrides.card_types = true,
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Creature,
+                } => overrides.creature_subtypes = true,
                 // CR 707.9d applies when an exception adds a color in addition
                 // to the copied object's other colors, too (Lazotep Convert).
-                ContinuousModification::AddColor { .. }
-                | ContinuousModification::SetColor { .. } => overrides.color = true,
+                ContinuousModification::AddColor { .. } => overrides.color = true,
+                ContinuousModification::SetColor { .. } => {
+                    overrides.color = true;
+                    overrides.sets_color = true;
+                }
                 ContinuousModification::SetPower { .. }
                 | ContinuousModification::SetPowerDynamic { .. } => overrides.power = true,
                 ContinuousModification::SetToughness { .. }
@@ -40,7 +48,7 @@ impl CopyExceptionOverrides {
     }
 
     fn is_empty(self) -> bool {
-        !self.card_types && !self.color && !self.power && !self.toughness
+        !self.card_types && !self.creature_subtypes && !self.color && !self.power && !self.toughness
     }
 }
 
@@ -53,6 +61,19 @@ impl CopyExceptionOverrides {
 pub(crate) struct CopyExceptionCdaPruning {
     pub(crate) definitions: Vec<StaticDefinition>,
     pub(crate) all_definitions_classified: bool,
+    restore_colors_from_cost: bool,
+}
+
+impl CopyExceptionCdaPruning {
+    /// CR 202.2 + CR 707.9b/d: A copy omitting Devoid can retain the colors
+    /// of the copied mana cost. The printed Devoid face stores an empty color
+    /// set, so restore those colors before adding the exception's colors.
+    /// Existing copiable colors and an explicit SetColor keep precedence.
+    pub(crate) fn restore_mana_cost_colors(&self, colors: &mut Vec<ManaColor>, cost: &ManaCost) {
+        if self.restore_colors_from_cost && colors.is_empty() {
+            *colors = crate::game::printed_cards::derive_colors_from_mana_cost(cost);
+        }
+    }
 }
 
 /// Prunes source CDAs whose defined characteristic is overridden by a copy
@@ -73,15 +94,13 @@ pub(crate) fn prune_copy_exception_overridden_cdas(
         return CopyExceptionCdaPruning {
             definitions: definitions.as_ref().clone(),
             all_definitions_classified: true,
+            restore_colors_from_cost: false,
         };
     }
 
-    let replaces_creature_subtypes =
-        modifications.contains(&ContinuousModification::RemoveAllSubtypes {
-            set: SubtypeSet::Creature,
-        });
     let mut retained = Vec::with_capacity(definitions.len());
     let mut all_definitions_classified = true;
+    let mut removed_devoid = false;
     for definition in definitions.iter() {
         if !definition.characteristic_defining {
             retained.push(definition.clone());
@@ -94,6 +113,7 @@ pub(crate) fn prune_copy_exception_overridden_cdas(
             continue;
         };
         let overridden = (axes.card_types && overrides.card_types)
+            || (axes.creature_subtypes && overrides.creature_subtypes)
             || (axes.color && overrides.color)
             || (axes.power && overrides.power)
             || (axes.toughness && overrides.toughness);
@@ -107,14 +127,13 @@ pub(crate) fn prune_copy_exception_overridden_cdas(
         // subtypes are replaced. Remove Devoid (CR 702.114a) when color is
         // overridden.
         let keyword = match (&definition.affected, definition.modifications.as_slice()) {
-            (Some(TargetFilter::SelfRef), [ContinuousModification::AddAllCreatureTypes])
-                if replaces_creature_subtypes =>
-            {
+            (Some(TargetFilter::SelfRef), [ContinuousModification::AddAllCreatureTypes]) => {
                 Some(Keyword::Changeling)
             }
             (Some(TargetFilter::SelfRef), [ContinuousModification::SetColor { colors }])
                 if colors.is_empty() =>
             {
+                removed_devoid |= keywords.contains(&Keyword::Devoid);
                 Some(Keyword::Devoid)
             }
             _ => None,
@@ -126,6 +145,7 @@ pub(crate) fn prune_copy_exception_overridden_cdas(
     CopyExceptionCdaPruning {
         definitions: retained,
         all_definitions_classified,
+        restore_colors_from_cost: removed_devoid && !overrides.sets_color,
     }
 }
 
@@ -135,7 +155,7 @@ fn cda_defined_axes(definition: &StaticDefinition) -> Option<CopyExceptionOverri
     let mut axes = CopyExceptionOverrides::default();
     for modification in &definition.modifications {
         match modification {
-            ContinuousModification::AddAllCreatureTypes => axes.card_types = true,
+            ContinuousModification::AddAllCreatureTypes => axes.creature_subtypes = true,
             ContinuousModification::SetDynamicPower { .. }
             | ContinuousModification::SetPower { .. } => axes.power = true,
             ContinuousModification::SetDynamicToughness { .. }

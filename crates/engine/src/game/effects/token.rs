@@ -2671,6 +2671,7 @@ pub(crate) fn materialize_token_copy_body(
         &mut values.keywords,
         &copy.additional_modifications,
     );
+    cda_pruning.restore_mana_cost_colors(&mut values.color, &values.mana_cost);
     values.static_definitions = Arc::new(cda_pruning.definitions);
     apply_copiable_values_to_liminal_object(object, &values, &copy.display);
 

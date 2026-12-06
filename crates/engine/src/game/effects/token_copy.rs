@@ -621,6 +621,8 @@ pub(crate) fn fold_copy_exceptions_into_face(
         &mut scratch.base_keywords,
         cda_overriding,
     );
+    pruned.restore_mana_cost_colors(&mut scratch.base_color, &scratch.base_mana_cost);
+    scratch.color = scratch.base_color.clone();
     scratch.base_static_definitions = Arc::new(pruned.definitions.clone());
     scratch.static_definitions = Arc::new(pruned.definitions).into();
     scratch.replace_keywords(scratch.base_keywords.clone());
@@ -719,31 +721,36 @@ pub(crate) fn collect_own_copy_sources(
     }
 }
 
-/// CR 707.2 + CR 614.1a: Route a queue of `PendingCopyTokenBatch`es through the
-/// `CreateToken` replacement pipeline and apply path. Single authority shared by
-/// `CopyTokenOf` (battlefield-sourced copies) and `CreateTokenCopyFromPool`
-/// (format-pool-sourced copies) so the replacement + apply path is never
-/// duplicated. The drain can pause and resume when a CR 616.1 replacement choice
-/// is required.
+/// CR 608.2f + CR 614.1a: propose all the copy batches of a new instruction
+/// as one CreateToken event, before any of its entrants are on the battlefield.
+/// The event keeps the batches through replacement choices and delivery pauses.
 pub(crate) fn drive_copy_token_batches(
     state: &mut GameState,
-    remaining: VecDeque<PendingCopyTokenBatch>,
+    batches: VecDeque<PendingCopyTokenBatch>,
     effect_kind: EffectKind,
     source_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) {
-    drain_copy_token_resolution(
-        state,
-        PendingCopyTokenResolution {
-            created_ids: Vec::new(),
-            remaining,
-            effect_kind,
-            source_id,
-            referent_set: None,
-            offered_batch: OfferedBatchCustody::Settled,
-        },
-        events,
-    );
+    crate::game::pre_entry_view::with_copy_owner_board(state, |state| {
+        let views = batches
+            .into_iter()
+            .filter(|batch| batch.count != 0)
+            .map(|batch| propose_copy_batch(state, batch))
+            .collect();
+        drain_copy_token_resolution(
+            state,
+            PendingCopyTokenResolution {
+                created_ids: Vec::new(),
+                remaining: VecDeque::new(),
+                effect_kind,
+                source_id,
+                referent_set: None,
+                offered_batch: OfferedBatchCustody::Settled,
+            },
+            ProposedEvent::from_token_batch_views(views),
+            events,
+        );
+    });
 }
 
 pub(crate) fn drain_pending_copy_token_resolution(
@@ -780,7 +787,9 @@ pub(crate) fn drain_pending_copy_token_resolution(
     else {
         return;
     };
-    drain_copy_token_resolution(state, pending, events);
+    crate::game::pre_entry_view::with_copy_owner_board(state, |state| {
+        drain_copy_token_resolution(state, pending, None, events);
+    });
     // CR 608.2c + CR 117.3b: a continuation left directly beneath the consumed
     // owner resumes now, before any player receives priority.
     if matches!(
@@ -794,17 +803,8 @@ pub(crate) fn drain_pending_copy_token_resolution(
 
 fn drain_copy_token_resolution(
     state: &mut GameState,
-    pending: PendingCopyTokenResolution,
-    events: &mut Vec<GameEvent>,
-) {
-    crate::game::pre_entry_view::with_copy_owner_board(state, |state| {
-        drain_copy_token_resolution_on_board(state, pending, events);
-    });
-}
-
-fn drain_copy_token_resolution_on_board(
-    state: &mut GameState,
     mut pending: PendingCopyTokenResolution,
+    mut initial_proposal: Option<ProposedEvent>,
     events: &mut Vec<GameEvent>,
 ) {
     // CR 614.6 + CR 608.2c: the batch this owner offered was answered, and no delivery handed
@@ -819,54 +819,16 @@ fn drain_copy_token_resolution_on_board(
             .created_ids
             .extend(state.last_created_token_ids.clone());
     }
-    while let Some(mut batch) = pending.remaining.pop_front() {
-        if batch.count == 0 {
-            continue;
-        }
-        // CR 707.9b + CR 608.2h: settle donor-dependent exceptions up front for
-        // the liminal entry consult. Keep a copied roll with a dynamic exception
-        // on the placed-token route: that route records the unsupported roll
-        // and still applies the donor-dependent values.
-        if let Some(donor) = batch.copy.donor.filter(|_| {
-            !batch.copy.additional_modifications.is_empty()
-                && !crate::game::replacement::copy_entrant_has_own_entry_roll(&batch.copy.values)
-        }) {
-            for modification in &mut batch.copy.additional_modifications {
-                if matches!(
-                    modification,
-                    ContinuousModification::SetPowerDynamic { .. }
-                        | ContinuousModification::SetToughnessDynamic { .. }
-                ) {
-                    *modification = resolve_copy_token_modification(
-                        state,
-                        modification,
-                        batch.owner,
-                        donor.object_id,
-                    );
-                }
-            }
-        }
+    // Saved resolutions may contain batches from a formerly serial drain.
+    // Resume those at their original event boundaries.
+    pending.remaining.retain(|batch| batch.count != 0);
+    while let Some(proposed) = initial_proposal.take().or_else(|| {
+        pending
+            .remaining
+            .pop_front()
+            .map(|batch| propose_copy_batch(state, batch))
+    }) {
         let stack_depth_before_batch = state.resolution_stack.capture_child_boundary();
-        let mut spec = copy_entry_probe_spec(&batch.copy, &state.all_creature_types);
-        spec.tapped = batch.copy.tapped;
-        spec.enters_attacking = batch.copy.enters_attacking;
-        spec.set_blocking_attacker_ref(batch.copy.blocking_attacker);
-        let enter_tapped = EtbTapState::from_seeded_tapped(batch.copy.tapped);
-        let proposed = ProposedEvent::CreateToken {
-            redirected_to: None,
-            owner: batch.owner,
-            spec: Box::new(spec),
-            copy: Some(batch.copy),
-            enter_tapped,
-            count: batch.count,
-            // CR 614.6 + CR 616.1: a copy-token batch proposes with an empty
-            // applied set. A token substitute's copies (Moonlit Meditation,
-            // Esix) are rewritten into the event they modify, so they never
-            // re-enter their own replacement here.
-            appended: Vec::new(),
-            applied: HashSet::new(),
-        };
-
         // CR 614.6 + CR 608.2c: this offered batch owns only its creation's
         // ledger. Its earlier batches are already in `pending.created_ids`.
         // Reset before replacements run so prevention publishes nothing, while
@@ -978,6 +940,51 @@ fn drain_copy_token_resolution_on_board(
         source_id: pending.source_id,
         subject: None,
     });
+}
+
+fn propose_copy_batch(state: &mut GameState, mut batch: PendingCopyTokenBatch) -> ProposedEvent {
+    // CR 707.9b + CR 608.2h: settle donor-dependent exceptions up front for
+    // the liminal entry consult. Keep a copied roll with a dynamic exception
+    // on the placed-token route: that route records the unsupported roll
+    // and still applies the donor-dependent values.
+    if let Some(donor) = batch.copy.donor.filter(|_| {
+        !batch.copy.additional_modifications.is_empty()
+            && !crate::game::replacement::copy_entrant_has_own_entry_roll(&batch.copy.values)
+    }) {
+        for modification in &mut batch.copy.additional_modifications {
+            if matches!(
+                modification,
+                ContinuousModification::SetPowerDynamic { .. }
+                    | ContinuousModification::SetToughnessDynamic { .. }
+            ) {
+                *modification = resolve_copy_token_modification(
+                    state,
+                    modification,
+                    batch.owner,
+                    donor.object_id,
+                );
+            }
+        }
+    }
+    let mut spec = copy_entry_probe_spec(&batch.copy, &state.all_creature_types);
+    spec.tapped = batch.copy.tapped;
+    spec.enters_attacking = batch.copy.enters_attacking;
+    spec.set_blocking_attacker_ref(batch.copy.blocking_attacker);
+    let enter_tapped = EtbTapState::from_seeded_tapped(batch.copy.tapped);
+    ProposedEvent::CreateToken {
+        redirected_to: None,
+        owner: batch.owner,
+        spec: Box::new(spec),
+        copy: Some(batch.copy),
+        enter_tapped,
+        count: batch.count,
+        // CR 614.6 + CR 616.1: a copy-token batch proposes with an empty
+        // applied set. A token substitute's copies (Moonlit Meditation,
+        // Esix) are rewritten into the event they modify, so they never
+        // re-enter their own replacement here.
+        appended: Vec::new(),
+        applied: HashSet::new(),
+    }
 }
 
 /// What one copy batch's CreateToken event did inside its publication window; the owner is
@@ -3136,17 +3143,73 @@ fn add_copy_subtype(
     subtype: &str,
     remaining_modifications: &[ContinuousModification],
 ) {
+    use ContinuousModification::*;
+
     let has_matching_type = subtype_matches_core_types(subtype, &card_types.core_types)
         || remaining_modifications
             .iter()
             .any(|modification| match modification {
-                ContinuousModification::AddType { core_type } => {
+                AddType { core_type } => {
                     subtype_matches_core_types(subtype, std::slice::from_ref(core_type))
                 }
-                ContinuousModification::SetCardTypes { core_types } => {
-                    subtype_matches_core_types(subtype, core_types)
-                }
-                _ => false,
+                SetCardTypes { core_types } => subtype_matches_core_types(subtype, core_types),
+                CopyValues { .. }
+                | CopyChosen
+                | SetName { .. }
+                | SetTextName { .. }
+                | SubstituteTextWord { .. }
+                | AddPower { .. }
+                | AddToughness { .. }
+                | SetPower { .. }
+                | SetToughness { .. }
+                | AddKeyword { .. }
+                | RemoveKeyword { .. }
+                | GrantAbility { .. }
+                | GrantAllActivatedAbilitiesOf { .. }
+                | GrantAllTriggeredAbilitiesOf { .. }
+                | GrantTrigger { .. }
+                | GrantReplacement { .. }
+                | RemoveAllAbilities
+                | RemoveType { .. }
+                | AddSubtype { .. }
+                | RemoveSubtype { .. }
+                | RemoveAllSubtypes { .. }
+                | SetDynamicPower { .. }
+                | SetDynamicToughness { .. }
+                | SetPowerDynamic { .. }
+                | SetToughnessDynamic { .. }
+                | AddDynamicPower { .. }
+                | AddDynamicToughness { .. }
+                | AddDynamicKeyword { .. }
+                | AddKeywordWithDerivedCost { .. }
+                | AddAllCreatureTypes
+                | AddAllBasicLandTypes
+                | AddAllLandTypes
+                | AddChosenSubtype { .. }
+                | AddChosenColor { .. }
+                | RemoveChosenKeyword
+                | AddChosenKeyword
+                | SetColor { .. }
+                | AddColor { .. }
+                | AddStaticMode { .. }
+                | GrantStaticAbility { .. }
+                | SwitchPowerToughness
+                | AssignDamageFromToughness
+                | AssignDamageAsThoughUnblocked
+                | AssignNoCombatDamage
+                | ChangeController
+                | ChangeControllerToDesignation { .. }
+                | SetBasicLandType { .. }
+                | SetChosenBasicLandType
+                | SetChosenName
+                | RetainPrintedTriggerFromSource { .. }
+                | RetainPrintedAbilityFromSource { .. }
+                | RetainAllOtherAbilitiesFromSource
+                | AddSupertype { .. }
+                | RemoveSupertype { .. }
+                | AddCounterOnEnter { .. }
+                | SetStartingLoyalty { .. }
+                | RemoveManaCost => false,
             });
     if has_matching_type
         && !card_types

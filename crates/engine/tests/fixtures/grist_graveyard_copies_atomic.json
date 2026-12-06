@@ -137,6 +137,57 @@
         }
       }
     ],
+    "Grizzly Bears": [
+      {
+        "name": "Grizzly Bears",
+        "layout": "normal",
+        "type": "Creature — Bear",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Bear"
+        ],
+        "supertypes": [],
+        "manaCost": "{1}{G}",
+        "manaValue": 2.0,
+        "power": "2",
+        "toughness": "2",
+        "colors": [
+          "G"
+        ],
+        "colorIdentity": [
+          "G"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "14c8f55d-d177-4c25-a931-ebeb9e6062a0"
+        }
+      }
+    ],
+    "Halving Season": [
+      {
+        "name": "Halving Season",
+        "layout": "normal",
+        "type": "Enchantment",
+        "types": [
+          "Enchantment"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "manaCost": "{4}{B}",
+        "manaValue": 5.0,
+        "text": "If an opponent would create one or more tokens, they create half that many of each of those kinds of tokens instead, rounded down.\nIf an opponent would put one or more counters on a permanent or player, they put half that many of each of those kinds of counters on that permanent or player instead, rounded down.",
+        "colors": [
+          "B"
+        ],
+        "colorIdentity": [
+          "B"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "4d4ad5b2-b22d-497f-bd9a-282bf5c33947"
+        }
+      }
+    ],
     "Hornet Nest": [
       {
         "name": "Hornet Nest",
@@ -202,6 +253,30 @@
         }
       }
     ],
+    "Opalescence": [
+      {
+        "name": "Opalescence",
+        "layout": "normal",
+        "type": "Enchantment",
+        "types": [
+          "Enchantment"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "manaCost": "{2}{W}{W}",
+        "manaValue": 4.0,
+        "text": "Each other non-Aura enchantment is a creature in addition to its other types and has base power and base toughness each equal to its mana value.",
+        "colors": [
+          "W"
+        ],
+        "colorIdentity": [
+          "W"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "59489b46-9d02-4f3c-bcd0-884e7605e9a5"
+        }
+      }
+    ],
     "Ornithopter": [
       {
         "name": "Ornithopter",
@@ -227,6 +302,95 @@
         ],
         "identifiers": {
           "scryfallOracleId": "a3a98bc9-caa0-49b7-951c-fe4e4f54e4ba"
+        }
+      }
+    ],
+    "Parallel Lives": [
+      {
+        "name": "Parallel Lives",
+        "layout": "normal",
+        "type": "Enchantment",
+        "types": [
+          "Enchantment"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "manaCost": "{3}{G}",
+        "manaValue": 4.0,
+        "text": "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.",
+        "colors": [
+          "G"
+        ],
+        "colorIdentity": [
+          "G"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "84dc94b2-95fb-4d53-aaa2-191cb645639f"
+        }
+      }
+    ],
+    "Peregrin Took": [
+      {
+        "name": "Peregrin Took",
+        "layout": "normal",
+        "type": "Legendary Creature — Halfling Citizen",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Halfling",
+          "Citizen"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "manaCost": "{2}{G}",
+        "manaValue": 3.0,
+        "power": "2",
+        "toughness": "3",
+        "text": "If one or more tokens would be created under your control, those tokens plus an additional Food token are created instead. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")\nSacrifice three Foods: Draw a card.",
+        "colors": [
+          "G"
+        ],
+        "colorIdentity": [
+          "G"
+        ],
+        "keywords": [
+          "Food"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "188da0ad-8524-4fb2-915e-1876dc9df89f"
+        }
+      }
+    ],
+    "Shivan Dragon": [
+      {
+        "name": "Shivan Dragon",
+        "layout": "normal",
+        "type": "Creature — Dragon",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Dragon"
+        ],
+        "supertypes": [],
+        "manaCost": "{4}{R}{R}",
+        "manaValue": 6.0,
+        "power": "5",
+        "toughness": "5",
+        "text": "Flying\n{R}: This creature gets +1/+0 until end of turn.",
+        "colors": [
+          "R"
+        ],
+        "colorIdentity": [
+          "R"
+        ],
+        "keywords": [
+          "Flying"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "711eea87-0fa3-46e0-a42b-fa5a86455f04"
         }
       }
     ],
@@ -286,6 +450,30 @@
         ],
         "identifiers": {
           "scryfallOracleId": "d50b1d2e-1825-432a-ab73-068fdc356f50"
+        }
+      }
+    ],
+    "Unnatural Selection": [
+      {
+        "name": "Unnatural Selection",
+        "layout": "normal",
+        "type": "Enchantment",
+        "types": [
+          "Enchantment"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "manaCost": "{1}{U}",
+        "manaValue": 2.0,
+        "text": "{1}: Choose a creature type other than Wall. Target creature becomes that type until end of turn.",
+        "colors": [
+          "U"
+        ],
+        "colorIdentity": [
+          "U"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "0be10525-09dc-4970-b495-2db7d4d3c3e7"
         }
       }
     ]
