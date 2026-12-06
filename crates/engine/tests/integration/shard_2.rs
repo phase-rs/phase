@@ -11,6 +11,7 @@
 pub mod support;
 
 mod anzrag_must_be_blocked;
+mod black_market_first_main_mana;
 
 mod a_girl_and_her_dogs;
 mod a_killer_among_us;
