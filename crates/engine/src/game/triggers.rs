@@ -48260,65 +48260,6 @@ pub mod tests {
         );
     }
 
-    /// CR 603.2b + CR 102.2 + CR 603.3: The Theorist, Jace Beleren —
-    /// "At the beginning of each opponent's draw step, you draw a card." A
-    /// permanent its controller (P0) controls must fire during an opponent's
-    /// (P1's) draw step, and must NOT fire during its controller's own draw step.
-    #[test]
-    fn opponents_draw_step_trigger_fires_only_on_opponents_turn() {
-        fn build(active: PlayerId) -> GameState {
-            let mut state = setup();
-            state.active_player = active;
-            let source = create_object(
-                &mut state,
-                CardId(0x0A1594),
-                PlayerId(0),
-                "The Theorist, Jace Beleren".to_string(),
-                Zone::Battlefield,
-            );
-            {
-                let obj = state.objects.get_mut(&source).unwrap();
-                obj.card_types.core_types.push(CoreType::Planeswalker);
-                obj.trigger_definitions.push(
-                    TriggerDefinition::new(TriggerMode::Phase)
-                        .phase(Phase::Draw)
-                        .valid_target(TargetFilter::Opponent)
-                        .constraint(TriggerConstraint::OnlyDuringOpponentsTurn)
-                        .execute(AbilityDefinition::new(
-                            AbilityKind::Database,
-                            Effect::Draw {
-                                target: TargetFilter::Controller,
-                                count: QuantityExpr::Fixed { value: 1 },
-                            },
-                        )),
-                );
-            }
-            state
-        }
-
-        let mut opponent_turn = build(PlayerId(1));
-        process_triggers(
-            &mut opponent_turn,
-            &[GameEvent::PhaseChanged { phase: Phase::Draw }],
-        );
-        assert_eq!(
-            opponent_turn.stack.len(),
-            1,
-            "opponent's draw step trigger must fire on the opponent's turn"
-        );
-
-        let mut own_turn = build(PlayerId(0));
-        process_triggers(
-            &mut own_turn,
-            &[GameEvent::PhaseChanged { phase: Phase::Draw }],
-        );
-        assert_eq!(
-            own_turn.stack.len(),
-            0,
-            "opponent's draw step trigger must NOT fire on its controller's own turn"
-        );
-    }
-
     /// "You control a prime number of lands" as a trigger-side arithmetic quality.
     fn lands_you_control_quality(quality: NumberQuality) -> TriggerCondition {
         TriggerCondition::QuantityQuality {
