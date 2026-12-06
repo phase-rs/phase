@@ -4955,6 +4955,93 @@ fn a_phase_stop_ends_an_auto_pass_seats_pass_turn_request_before_attacks() {
     assert!(!state.auto_pass.contains_key(&PlayerId(0)));
 }
 
+/// CR 508.1a + CR 117.3d: a phase stop that ends an Auto-pass player's Pass turn
+/// request ends the copy a live session saved for teardown too. P1's retained
+/// session fences one ability; P0 holds priority at Beginning of Combat with a
+/// stop there. After the ability resolves, P0 is asked to declare attackers.
+#[test]
+fn a_finished_pass_turn_request_does_not_return_when_a_session_ends() {
+    for policy in [
+        StackResolutionPolicy::RecheckNoMeaningfulPriorityAction,
+        StackResolutionPolicy::Committed,
+    ] {
+        let label = format!("{policy:?}");
+        let mut state = priority_state();
+        state.phase = Phase::BeginCombat;
+        add_untapped_creature(&mut state, PlayerId(0), 941);
+        create_object(
+            &mut state,
+            CardId(942),
+            PlayerId(1),
+            "Library card".to_string(),
+            Zone::Library,
+        );
+        state
+            .priority_passing_modes
+            .insert(PlayerId(0), PriorityPassingMode::AutoPass);
+        state.phase_stops.insert(
+            PlayerId(0),
+            vec![stop(Phase::BeginCombat, PhaseStopScope::AllTurns)],
+        );
+        let request = AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        };
+        state.auto_pass.insert(PlayerId(0), request);
+        push_spell(
+            &mut state,
+            ObjectId(40_800),
+            PlayerId(1),
+            draw_ability(ObjectId(40_800), PlayerId(1)),
+        );
+        install_stack_resolution_session(
+            &mut state,
+            [PlayerId(1)].into_iter().collect(),
+            StackResolutionBudget::Unlimited,
+            policy,
+            BTreeMap::from([(PlayerId(0), request)]),
+        );
+        assert!(state.stack_resolution_session.is_some(), "reach guard");
+
+        let waiting_for = state.waiting_for.clone();
+        let mut result = ActionResult::applied(Vec::new(), waiting_for);
+        run_auto_pass_loop(&mut state, &mut result).expect("the drive is representable");
+        assert!(!state.auto_pass.contains_key(&PlayerId(0)), "{label}");
+        assert!(
+            state
+                .stack_resolution_session
+                .as_ref()
+                .is_none_or(|session| !session
+                    .auto_pass_overlay
+                    .baseline
+                    .contains_key(&PlayerId(0))),
+            "{label}: the saved copy is gone too"
+        );
+
+        for _ in 0..8 {
+            let WaitingFor::Priority { player } = state.waiting_for else {
+                break;
+            };
+            if state.phase == Phase::PostCombatMain {
+                break;
+            }
+            apply(&mut state, player, GameAction::PassPriority).expect("the holder passes");
+        }
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::DeclareAttackers {
+                    player: PlayerId(0),
+                    ..
+                }
+            ),
+            "{label}: phase {:?}, waiting {:?}",
+            state.phase,
+            state.waiting_for
+        );
+        assert!(!state.auto_pass.contains_key(&PlayerId(0)), "{label}");
+    }
+}
+
 /// Ingress only. P0 selects Full Control, then teammate P1 arms a bounded
 /// `SetAutoPass` on the team's window: the request is stored, nothing is passed at
 /// ingress, and the window stays P0's.
