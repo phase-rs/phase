@@ -78,7 +78,7 @@ use super::planechase;
 use super::planeswalker;
 use super::priority;
 use super::public_state::{
-    bump_state_revision, finalize_display_state, finalize_public_state, finalize_rules_state,
+    self, bump_state_revision, finalize_display_state, finalize_public_state, finalize_rules_state,
     mark_public_state_all_dirty, mark_public_state_from_events, sync_waiting_for,
 };
 use super::replacement;
@@ -1371,7 +1371,7 @@ struct RawActionApplication {
     previous_interaction_waiting: WaitingFor,
     previous_interaction_slots: Vec<crate::types::interaction::ActiveInteractionSlot>,
     submitted_interaction_owner: Option<PlayerId>,
-    preserve_interaction: bool,
+    continuity: interaction::InteractionContinuity,
     lifecycle: super::lifecycle::ActionLifecycleGuard,
     /// CR 104.3a: the departure a concession committed at this boundary.
     committed_departure: Option<CommittedDeparture>,
@@ -1565,7 +1565,7 @@ fn apply_action_boundary_core(
     } else {
         Some(semantic_owner)
     };
-    let preserve_interaction = interaction::action_preserves_interaction(state, &action);
+    let continuity = interaction::action_interaction_continuity(state, &action);
     // Clear transient inter-effect state at the start of each player action.
     // last_effect_count is set by interactive handlers (e.g., DiscardChoice) and
     // consumed by sub_ability continuations via EventContextAmount fallback.
@@ -1599,7 +1599,11 @@ fn apply_action_boundary_core(
             previous_interaction_waiting,
             previous_interaction_slots,
             submitted_interaction_owner,
-            preserve_interaction,
+            // CR 117.3c: nothing was applied here, so no new priority window opens; ids still
+            // rotate because SameWindow rebinds (the former bool was `false`, which also
+            // rebound). `suppress_auto_pass_once` is already true, so the auto-pass loop
+            // cannot override this to Fresh.
+            continuity: interaction::InteractionContinuity::SameWindow,
             lifecycle,
             committed_departure: None,
             follow_up_failure: None,
@@ -1793,7 +1797,7 @@ fn apply_action_boundary_core(
             previous_interaction_waiting,
             previous_interaction_slots,
             submitted_interaction_owner,
-            preserve_interaction,
+            continuity,
             lifecycle,
             committed_departure: None,
             follow_up_failure: None,
@@ -2008,7 +2012,7 @@ fn apply_action_boundary_core(
         previous_interaction_waiting,
         previous_interaction_slots,
         submitted_interaction_owner,
-        preserve_interaction,
+        continuity,
         lifecycle,
         committed_departure,
         follow_up_failure,
@@ -3114,6 +3118,9 @@ fn reject_or_publish_departure(
     {
         interaction::preserve_interaction_slots(state, previous_slots);
     }
+    // CR 117.3c: the published departure is an applied Fresh boundary; it opens a new
+    // priority window when it ends at ordinary Priority.
+    public_state::advance_priority_window(state);
     Ok((result, None))
 }
 
@@ -3336,7 +3343,7 @@ fn finish_action_boundary_with_lifecycle(
         previous_interaction_waiting,
         previous_interaction_slots,
         submitted_interaction_owner,
-        preserve_interaction,
+        continuity,
         lifecycle,
         committed_departure,
         follow_up_failure,
@@ -3474,16 +3481,30 @@ fn finish_action_boundary_with_lifecycle(
     } else {
         publish_applied_boundary(&boundary_snapshot, state, &mut result, mode);
     }
-    if preserve_interaction && !auto_pass_advanced {
-        interaction::preserve_interaction_slots(state, previous_interaction_slots.clone());
-    } else if interaction::rebind_interaction_slots_after_action(
-        state,
-        &previous_interaction_waiting,
-        previous_interaction_slots.clone(),
-        submitted_interaction_owner,
-    )
-    .is_err()
-    {
+    // CR 117.3c: a boundary the auto-pass loop advanced is a new decision whatever the action
+    // was.
+    let continuity = if auto_pass_advanced {
+        interaction::InteractionContinuity::Fresh
+    } else {
+        continuity
+    };
+    let rebound = match continuity {
+        interaction::InteractionContinuity::Preserve => {
+            interaction::preserve_interaction_slots(state, previous_interaction_slots.clone());
+            true
+        }
+        interaction::InteractionContinuity::Fresh
+        | interaction::InteractionContinuity::SameWindow => {
+            interaction::rebind_interaction_slots_after_action(
+                state,
+                &previous_interaction_waiting,
+                previous_interaction_slots.clone(),
+                submitted_interaction_owner,
+            )
+            .is_ok()
+        }
+    };
+    if !rebound {
         let life_failure = close_ingress_window(state, &mut prior_window);
         return reject_or_publish_departure(
             state,
@@ -3502,6 +3523,11 @@ fn finish_action_boundary_with_lifecycle(
                 |player| EngineError::LifeChangeUnrepresentable { player },
             ),
         );
+    }
+    // CR 117.3c: an applied Fresh boundary that ends at ordinary Priority opens a new priority
+    // window. Reversed boundaries restored the pre-action state and applied nothing.
+    if continuity == interaction::InteractionContinuity::Fresh && !reversed {
+        public_state::advance_priority_window(state);
     }
     // CR 733.1: capture after information/interaction settlement too, so a
     // library reveal cannot evade its exception merely by journaling late.

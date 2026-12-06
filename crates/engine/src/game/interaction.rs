@@ -963,38 +963,65 @@ pub(crate) fn semantic_owner_for_actor(state: &GameState, actor: PlayerId) -> Op
         .find(|owner| interaction_submitter_for_owner(state, *owner) == actor)
 }
 
-/// Whether this action leaves an open interaction standing.
+/// How an accepted action relates to the interaction (and the Priority window) that was open
+/// when it was submitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InteractionContinuity {
+    /// A new decision: ids rebound; opens a new Priority window if it ends in one and applied
+    /// something.
+    Fresh,
+    /// Same Priority window, ids rotate (legal-action indices may move, CR 402.3 hand order):
+    /// rebound, no new window.
+    SameWindow,
+    /// Same window, same ids: the open interaction stands.
+    Preserve,
+}
+
+/// Classify an action's continuity.
 ///
-/// Not [`GameAction::is_submitter_scoped`], whose near-identical list answers a
-/// different question — whether an action may skip the seat check. The two
-/// lists may diverge.
-pub(crate) fn action_preserves_interaction(state: &GameState, action: &GameAction) -> bool {
+/// `Preserve` = the actor-scoped preferences minus `ReorderHand` (`SameWindow`: same window,
+/// ids rotate because exact-choice indices follow hand order), plus `PerformTell` and the two
+/// debug-permission writes, plus `TouchObject` outside Priority. Not
+/// [`GameAction::is_submitter_scoped`], which asks whether an action may skip the seat check;
+/// every non-`Fresh` continuity implies it (pinned by the test). Default `Fresh` is
+/// deliberate: a newly added action restarts the pause and the exhaustive test forces a
+/// decision.
+pub(crate) fn action_interaction_continuity(
+    state: &GameState,
+    action: &GameAction,
+) -> InteractionContinuity {
+    use crate::types::un_actions::UnAction;
     // A touch outside a priority boundary only parks its triggers; the decision
     // being made stays exactly as it was.
     if matches!(
         action,
         GameAction::UnAction {
-            action: crate::types::un_actions::UnAction::TouchObject { .. }
+            action: UnAction::TouchObject { .. }
         }
     ) {
-        return !matches!(state.waiting_for, WaitingFor::Priority { .. });
+        return if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+            InteractionContinuity::Fresh
+        } else {
+            InteractionContinuity::Preserve
+        };
     }
-    matches!(
-        action,
-        GameAction::SetPhaseStops { .. }
-            | GameAction::SetPriorityPassingMode { .. }
-            | GameAction::SetPriorityYield { .. }
-            | GameAction::SetMayTriggerAutoChoice { .. }
-            | GameAction::SetReplacementAutoChoice { .. }
-            | GameAction::UnAction {
-                action: crate::types::un_actions::UnAction::SetEnabled { .. }
-                    | crate::types::un_actions::UnAction::PerformTell { .. },
-            }
-            | GameAction::SetTriggerOrderTemplate { .. }
-            | GameAction::CancelAutoPass
-            | GameAction::GrantDebugPermission { .. }
-            | GameAction::RevokeDebugPermission { .. }
-    )
+    // CR 402.3: hand order is the player's to rearrange; the window is the same but exact-choice
+    // indices follow hand order, so ids rotate. Checked before the preference arm below.
+    if matches!(action, GameAction::ReorderHand { .. }) {
+        return InteractionContinuity::SameWindow;
+    }
+    if action.is_actor_scoped_preference()
+        || matches!(
+            action,
+            GameAction::UnAction {
+                action: UnAction::PerformTell { .. }
+            } | GameAction::GrantDebugPermission { .. }
+                | GameAction::RevokeDebugPermission { .. }
+        )
+    {
+        return InteractionContinuity::Preserve;
+    }
+    InteractionContinuity::Fresh
 }
 
 /// Reconcile exactly once after one accepted outward action. Single decisions
@@ -13314,5 +13341,398 @@ mod counter_cost_progress_tests {
         let (id, projection, response) = distribution(&[3, 1]);
         let (_, progress) = materialize_counter_response(&id, &projection, &response).unwrap();
         assert_eq!(progress.aggregate, Some(4));
+    }
+}
+
+#[cfg(test)]
+mod continuity_tests {
+    use super::*;
+    use crate::types::actions::{
+        DebugAction, GameActionKind, MayTriggerAutoChoiceOp, PriorityYieldOp,
+        TriggerOrderTemplateOp,
+    };
+    use crate::types::game_state::{AutoPassRequest, PriorityPassingMode};
+    use crate::types::identifiers::{CardId, ObjectIncarnationRef};
+    use crate::types::mana::{ManaPipId, ManaSourceSelection, ManaType};
+    use crate::types::un_actions::{PhysicalTell, UnAction, UnTell};
+    use strum::IntoEnumIterator;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Expected {
+        Fresh,
+        SameWindow,
+        Preserve,
+        /// `UnAction` classifies by payload; see `un_action_expected`.
+        ByPayload,
+    }
+
+    /// No wildcard arm: adding a `GameAction` variant fails the build until it is classified here.
+    fn expected(kind: GameActionKind) -> Expected {
+        match kind {
+            GameActionKind::CancelAutoPass
+            | GameActionKind::SetPhaseStops
+            | GameActionKind::SetPriorityPassingMode
+            | GameActionKind::SetPriorityYield
+            | GameActionKind::SetMayTriggerAutoChoice
+            | GameActionKind::SetReplacementAutoChoice
+            | GameActionKind::SetTriggerOrderTemplate
+            | GameActionKind::GrantDebugPermission
+            | GameActionKind::RevokeDebugPermission => Expected::Preserve,
+            GameActionKind::ReorderHand => Expected::SameWindow,
+            GameActionKind::UnAction => Expected::ByPayload,
+            GameActionKind::PassPriority
+            | GameActionKind::ChooseMeldPair
+            | GameActionKind::ChooseEntryAttackTarget
+            | GameActionKind::PlayLand
+            | GameActionKind::CastSpell
+            | GameActionKind::Foretell
+            | GameActionKind::ActivateAbility
+            | GameActionKind::DeclareAttackers
+            | GameActionKind::DeclareBlockers
+            | GameActionKind::ChooseUntap
+            | GameActionKind::ChooseExert
+            | GameActionKind::ChooseEnlist
+            | GameActionKind::ChooseClashOpponent
+            | GameActionKind::ChooseZoneOpponentChooser
+            | GameActionKind::ChoosePileOpponent
+            | GameActionKind::ChooseAnnouncingOpponent
+            | GameActionKind::ChooseGiftRecipient
+            | GameActionKind::ChooseAssistPlayer
+            | GameActionKind::CommitAssistPayment
+            | GameActionKind::MulliganDecision
+            | GameActionKind::TapLandForMana
+            | GameActionKind::ActivateManaSource
+            | GameActionKind::BackToManaPayment
+            | GameActionKind::UntapLandForMana
+            | GameActionKind::SpendPoolMana
+            | GameActionKind::UnspendPoolMana
+            | GameActionKind::ArrangeLibraryTop
+            | GameActionKind::SelectCards
+            | GameActionKind::ChooseRemoveCounterCostDistribution
+            | GameActionKind::SelectCoinFlips
+            | GameActionKind::SelectDieRolls
+            | GameActionKind::ChooseOutsideGameCards
+            | GameActionKind::SelectTargets
+            | GameActionKind::ChooseTarget
+            | GameActionKind::ChooseReplacement
+            | GameActionKind::ChooseReplacementAndRemember
+            | GameActionKind::ChooseEntryController
+            | GameActionKind::OrderTriggers
+            | GameActionKind::OrderCostReductions
+            | GameActionKind::CancelCast
+            | GameActionKind::Equip
+            | GameActionKind::CrewVehicle
+            | GameActionKind::ActivateStation
+            | GameActionKind::SaddleMount
+            | GameActionKind::Transform
+            | GameActionKind::PlayFaceDown
+            | GameActionKind::TurnFaceUp
+            | GameActionKind::SubmitSideboard
+            | GameActionKind::ChoosePlayDraw
+            | GameActionKind::ChooseStartingPlayer
+            | GameActionKind::ChooseDrawStepPlayer
+            | GameActionKind::ChooseOption
+            | GameActionKind::SubmitVoteCandidate
+            | GameActionKind::SubmitSpellbookDraft
+            | GameActionKind::SubmitPilePartition
+            | GameActionKind::ChoosePile
+            | GameActionKind::ChooseBranch
+            | GameActionKind::SubmitLifeRedistribution
+            | GameActionKind::ChooseDamageSource
+            | GameActionKind::SelectModes
+            | GameActionKind::DecideOptionalCost
+            | GameActionKind::ChooseAdventureFace
+            | GameActionKind::ChooseModalFace
+            | GameActionKind::ChooseAlternativeCast
+            | GameActionKind::ChooseCastingVariant
+            | GameActionKind::KeepAllCopyTargets
+            | GameActionKind::ChoosePermanentTypeSlot
+            | GameActionKind::ActivateNinjutsu
+            | GameActionKind::CastSpellAsSneak
+            | GameActionKind::CastSpellAsWebSlinging
+            | GameActionKind::CastSpellForFree
+            | GameActionKind::CastSpellAsMiracle
+            | GameActionKind::CastSpellAsMadness
+            | GameActionKind::DecideOptionalEffect
+            | GameActionKind::ChooseResolutionOptionalPaymentBranch
+            | GameActionKind::RespondToSpliceOffer
+            | GameActionKind::DecideOptionalEffectAndRemember
+            | GameActionKind::PayUnlessCost
+            | GameActionKind::ChooseUnlessCostBranch
+            | GameActionKind::ChooseActivationCostBranch
+            | GameActionKind::PayCombatTax
+            | GameActionKind::ChooseRingBearer
+            | GameActionKind::ChoosePair
+            | GameActionKind::ChooseDungeon
+            | GameActionKind::ChooseDungeonRoom
+            | GameActionKind::UnlockRoomDoor
+            | GameActionKind::RollPlanarDie
+            | GameActionKind::ChooseRoomDoor
+            | GameActionKind::TapForConvoke
+            | GameActionKind::HarmonizeTap
+            | GameActionKind::ChooseSecretAgendaNames
+            | GameActionKind::DeclareCompanion
+            | GameActionKind::CompanionToHand
+            | GameActionKind::DiscoverChoice
+            | GameActionKind::GraveyardPaidCastChoice
+            | GameActionKind::CascadeChoice
+            | GameActionKind::RippleChoice
+            | GameActionKind::FreeCastWindowChoice
+            | GameActionKind::ChooseTopOrBottom
+            | GameActionKind::ChooseMutateMergeSide
+            | GameActionKind::CipherEncode
+            | GameActionKind::ChooseLegend
+            | GameActionKind::ChooseBattleProtector
+            | GameActionKind::SetAutoPass
+            | GameActionKind::AssignCombatDamage
+            | GameActionKind::AssignBlockerDamage
+            | GameActionKind::DistributeAmong
+            | GameActionKind::ChooseCounterMoveDistribution
+            | GameActionKind::ChooseCountersToRemove
+            | GameActionKind::SubmitPayAmount
+            | GameActionKind::RetargetSpell
+            | GameActionKind::LearnDecision
+            | GameActionKind::SelectCategoryPermanents
+            | GameActionKind::ChooseKeptCreatures
+            | GameActionKind::ChooseKeptPermanents
+            | GameActionKind::ChooseX
+            | GameActionKind::SubmitPhyrexianChoices
+            | GameActionKind::ChooseManaColor
+            | GameActionKind::PayManaAbilityMana
+            | GameActionKind::CastPreparedCopy
+            | GameActionKind::ChooseSpecializeColor
+            | GameActionKind::CastParadigmCopy
+            | GameActionKind::PassParadigmOffer
+            | GameActionKind::Debug
+            | GameActionKind::Concede
+            | GameActionKind::DeclareShortcut
+            | GameActionKind::RespondToShortcut
+            | GameActionKind::DeclineShortcut
+            | GameActionKind::PrecastCopyShortcut
+            | GameActionKind::EndContinuousEffect
+            | GameActionKind::BeginResolveAll
+            | GameActionKind::RespondResolveAllConsent
+            | GameActionKind::RevokeResolveAllConsent => Expected::Fresh,
+        }
+    }
+
+    /// No wildcard arm: adding an `UnAction` variant fails the build until it is classified.
+    fn un_action_expected(action: &UnAction, at_priority: bool) -> InteractionContinuity {
+        match action {
+            UnAction::SetEnabled { .. } | UnAction::PerformTell { .. } => {
+                InteractionContinuity::Preserve
+            }
+            UnAction::SayGotcha { .. } => InteractionContinuity::Fresh,
+            UnAction::TouchObject { .. } => {
+                if at_priority {
+                    InteractionContinuity::Fresh
+                } else {
+                    InteractionContinuity::Preserve
+                }
+            }
+        }
+    }
+
+    fn selection() -> ManaSourceSelection {
+        ManaSourceSelection {
+            source: ObjectIncarnationRef::of(ObjectId(1), 0),
+            ability_index: None,
+            mana_type: ManaType::Green,
+            output: crate::types::mana::ManaSourceOutput::Concrete(ManaType::Green),
+            atomic_combination: None,
+            restrictions: Vec::new(),
+            penalty: crate::types::mana::ManaSourcePenalty::None,
+            taps_for_mana: Vec::new(),
+        }
+    }
+
+    fn un(action: UnAction) -> GameAction {
+        GameAction::UnAction { action }
+    }
+
+    /// One constructed action per non-Fresh kind, plus representative Fresh kinds.
+    fn table() -> Vec<GameAction> {
+        vec![
+            GameAction::CancelAutoPass,
+            GameAction::SetPhaseStops { stops: Vec::new() },
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::Standard,
+            },
+            GameAction::SetPriorityYield {
+                op: PriorityYieldOp::ClearAll,
+            },
+            GameAction::SetMayTriggerAutoChoice {
+                op: MayTriggerAutoChoiceOp::ClearAll,
+            },
+            GameAction::SetReplacementAutoChoice { selector: None },
+            GameAction::SetTriggerOrderTemplate {
+                op: TriggerOrderTemplateOp::ClearAll,
+            },
+            GameAction::GrantDebugPermission {
+                player_id: PlayerId(1),
+            },
+            GameAction::RevokeDebugPermission {
+                player_id: PlayerId(1),
+            },
+            GameAction::ReorderHand { order: Vec::new() },
+            GameAction::PassPriority,
+            GameAction::CastSpell {
+                object_id: ObjectId(1),
+                card_id: CardId(1),
+                targets: Vec::new(),
+                payment_mode: Default::default(),
+            },
+            GameAction::CancelCast,
+            GameAction::PlayLand {
+                object_id: ObjectId(1),
+                card_id: CardId(1),
+            },
+            GameAction::Foretell {
+                object_id: ObjectId(1),
+                card_id: CardId(1),
+            },
+            GameAction::SetAutoPass {
+                mode: AutoPassRequest::UntilStackEmpty,
+            },
+            GameAction::Concede {
+                player_id: PlayerId(1),
+            },
+            GameAction::Debug(DebugAction::ShuffleLibrary {
+                player_id: PlayerId(1),
+            }),
+            GameAction::TapLandForMana {
+                selection: selection(),
+            },
+            GameAction::ActivateManaSource {
+                selection: selection(),
+            },
+            GameAction::UntapLandForMana {
+                object_id: ObjectId(1),
+            },
+            GameAction::SpendPoolMana {
+                pip_id: ManaPipId(1),
+            },
+            GameAction::UnspendPoolMana {
+                pip_id: ManaPipId(1),
+            },
+        ]
+    }
+
+    fn un_table() -> Vec<UnAction> {
+        vec![
+            UnAction::SetEnabled { enabled: true },
+            UnAction::PerformTell {
+                tell: UnTell::Physical(PhysicalTell::Laugh),
+            },
+            UnAction::SayGotcha {
+                source_id: ObjectId(1),
+                returns: ObjectId(2),
+            },
+            UnAction::TouchObject {
+                target: ObjectIncarnationRef::of(ObjectId(1), 0),
+            },
+        ]
+    }
+
+    /// CR 117.3c + CR 402.3: the Preserve / SameWindow sets are exactly the expected ones, in
+    /// both directions, and every non-Fresh continuity is submitter-scoped.
+    #[test]
+    fn continuity_table_is_exhaustive_and_exact() {
+        let mut priority = GameState::new_two_player(0);
+        priority.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        let mut prompt = GameState::new_two_player(0);
+        // Any non-Priority wait: the classifier reads only whether the wait is Priority.
+        prompt.waiting_for = WaitingFor::GameOver { winner: None };
+        let table = table();
+        let mut kinds = 0;
+        for kind in GameActionKind::iter() {
+            kinds += 1;
+            let want = expected(kind);
+            let entries: Vec<&GameAction> = table
+                .iter()
+                .filter(|action| GameActionKind::from(*action) == kind)
+                .collect();
+            match want {
+                Expected::ByPayload => {
+                    assert!(
+                        entries.is_empty(),
+                        "UnAction is covered by the payload table"
+                    );
+                }
+                Expected::Preserve | Expected::SameWindow => {
+                    let want = if want == Expected::Preserve {
+                        InteractionContinuity::Preserve
+                    } else {
+                        InteractionContinuity::SameWindow
+                    };
+                    assert_eq!(entries.len(), 1, "{kind:#?} needs exactly one table entry");
+                    for state in [&priority, &prompt] {
+                        assert_eq!(
+                            action_interaction_continuity(state, entries[0]),
+                            want,
+                            "{kind:#?}"
+                        );
+                    }
+                    // Every non-Fresh continuity implies submitter scope.
+                    assert!(entries[0].is_submitter_scoped(), "{kind:#?}");
+                }
+                Expected::Fresh => {
+                    for action in entries {
+                        for state in [&priority, &prompt] {
+                            assert_eq!(
+                                action_interaction_continuity(state, action),
+                                InteractionContinuity::Fresh,
+                                "{kind:#?}"
+                            );
+                        }
+                    }
+                }
+            }
+            // (f) an actor-scoped preference is never Fresh.
+            for action in table
+                .iter()
+                .filter(|action| GameActionKind::from(*action) == kind)
+            {
+                if action.is_actor_scoped_preference() {
+                    assert_ne!(
+                        action_interaction_continuity(&priority, action),
+                        InteractionContinuity::Fresh,
+                        "{kind:#?}"
+                    );
+                }
+            }
+        }
+        // Printed so the audit table's row count can be cross-checked (`--nocapture`).
+        println!("GameActionKind count: {kinds}");
+
+        // The UnAction payload match, at Priority and at a non-Priority wait.
+        for action in un_table() {
+            for (state, at_priority) in [(&priority, true), (&prompt, false)] {
+                let got = action_interaction_continuity(state, &un(action.clone()));
+                assert_eq!(got, un_action_expected(&action, at_priority), "{action:#?}");
+                if got != InteractionContinuity::Fresh {
+                    assert!(un(action.clone()).is_submitter_scoped());
+                }
+            }
+        }
+
+        // (c) arming Auto-pass can advance the game; (d) ReorderHand rotates ids in the same
+        // window; (g) CancelCast's undo is an applied action that ends at Priority.
+        let fresh = |action: GameAction| {
+            action_interaction_continuity(&priority, &action) == InteractionContinuity::Fresh
+        };
+        assert!(fresh(GameAction::SetAutoPass {
+            mode: AutoPassRequest::UntilStackEmpty
+        }));
+        assert!(fresh(GameAction::CancelCast));
+        assert!(fresh(GameAction::Debug(DebugAction::ShuffleLibrary {
+            player_id: PlayerId(1)
+        })));
+        assert_eq!(
+            action_interaction_continuity(&priority, &GameAction::ReorderHand { order: vec![] }),
+            InteractionContinuity::SameWindow
+        );
     }
 }

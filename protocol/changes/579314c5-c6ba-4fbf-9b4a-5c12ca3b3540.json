@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "DerivedViews gains priority_window_identity, a viewer-safe count of ordinary Priority windows opened, identical for every viewer and spectator; an older server or peer omits it and the opponent-side pause restart is silently lost."
+}

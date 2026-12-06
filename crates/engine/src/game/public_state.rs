@@ -626,6 +626,16 @@ pub fn bump_state_revision(state: &mut GameState) {
     state.state_revision = state.state_revision.wrapping_add(1);
 }
 
+/// CR 117.3c: a player receives priority after a player takes an action. An applied Fresh
+/// action boundary that ends at ordinary Priority therefore opens a new priority window;
+/// this is the single writer of `priority_windows_opened` (besides the takeback and
+/// next-game carries). A boundary ending at any other wait advances nothing.
+pub fn advance_priority_window(state: &mut GameState) {
+    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        state.priority_windows_opened = state.priority_windows_opened.saturating_add(1);
+    }
+}
+
 pub fn clear_public_state_dirty(state: &mut GameState) {
     state.public_state_dirty = PublicStateDirty::default();
 }
