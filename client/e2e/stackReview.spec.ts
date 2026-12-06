@@ -1716,20 +1716,29 @@ for (const dock of ["left", "right"] as const) {
     });
 }
 
-/** A point on the entry's visible strip that belongs to the card itself, not to a control on it. */
+/**
+ * A point on the entry's visible strip that belongs to the card itself, not to a control on
+ * it: the one farthest from every control, as Chromium's touch adjustment hands a tap that
+ * lands a few pixels from a button (the name tag, the bolt tab) to that button.
+ */
 async function stripPoint(entry: Locator) {
   const point = await entry.evaluate((element) => {
     const box = element.getBoundingClientRect();
-    const hits: { x: number; y: number }[] = [];
+    const controls = Array.from(element.querySelectorAll("button"), (control) => control.getBoundingClientRect());
+    const clearance = (x: number, y: number) => Math.min(Infinity, ...controls.map((rect) => Math.hypot(
+      Math.max(rect.left - x, 0, x - rect.right),
+      Math.max(rect.top - y, 0, y - rect.bottom),
+    )));
+    let best: { x: number; y: number; room: number } | null = null;
     for (let y = box.top + 2; y < box.bottom - 2; y += 4) {
       for (let x = box.left + 2; x < box.right - 2; x += 8) {
         const hit = document.elementFromPoint(x, y);
-        if (hit?.closest("[data-stack-entry]") === element && !hit.closest('[data-testid="stack-controller-name"], button')) {
-          hits.push({ x, y });
-        }
+        if (hit?.closest("[data-stack-entry]") !== element || hit.closest("button")) continue;
+        const room = clearance(x, y);
+        if (!best || room > best.room) best = { x, y, room };
       }
     }
-    return hits[Math.floor(hits.length / 2)] ?? null;
+    return best && { x: best.x, y: best.y };
   });
   if (!point) throw new Error("The entry shows no strip of its own");
   return point;
