@@ -11095,8 +11095,9 @@ pub(crate) fn take_and_restore_stack_resolution_session(state: &mut GameState) -
 /// windows without reading that player's phase stops (a `Resolve`, a skipped
 /// window, or the representative's own overlay), so its saved Pass turn request
 /// would come back after a stop it should have ended and declare no attackers.
-/// The step cannot change while the session's stack is resolving, so the stop is
-/// read here, when the saved requests return.
+/// Ordinary passes don't advance the step mid-resolution, so the stop is read
+/// here, when the saved requests return; an effect that ends the turn can advance
+/// it, and then the stop read is the Cleanup step's.
 fn retire_stopped_turn_requests(state: &mut GameState) {
     let stopped: Vec<PlayerId> = state
         .auto_pass
