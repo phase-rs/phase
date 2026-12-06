@@ -18,12 +18,21 @@ jobs:
         with:
           node-version-file: .nvmrc
 
+      - name: Preparar a toolchain Rust
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Restaurar cache do Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: netlify
+          cache-workspace-crates: "true"
+          cache-on-failure: "true"
+
       - name: Preparar o motor WASM e os dados das cartas
         env:
           CARGO_BUILD_JOBS: "1"
         run: |
           corepack enable
-          rustup target add wasm32-unknown-unknown
           cargo install wasm-bindgen-cli --version 0.2.121 --locked
           bash scripts/setup.sh --no-tilt
 
