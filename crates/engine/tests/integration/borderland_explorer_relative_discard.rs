@@ -1,10 +1,11 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::Supertype;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, ShardChoice, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -360,4 +361,220 @@ fn relative_discard_this_way_borderland_stages_the_whole_discard_cohort() {
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
+}
+
+#[test]
+fn relative_discard_this_way_borderland_keeps_the_trigger_controller_after_theft() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let explorer = add_explorer(&mut scenario);
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let theft = scenario.add_real_card(P1, "Act of Aggression", Zone::Hand, db);
+    // A second legal target makes the cast require an explicit choice.
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let baloth = scenario.add_real_card(P1, "Obstinate Baloth", Zone::Hand, db);
+    scenario.add_real_card(P1, "Forest", Zone::Library, db);
+    scenario.with_mana_pool(
+        P1,
+        [
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Red,
+            ManaType::Red,
+        ]
+        .into_iter()
+        .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+        .collect(),
+    );
+    let mut runner = scenario.build();
+    runner.cast(explorer).commit();
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert_eq!(runner.state().objects[&explorer].zone, Zone::Battlefield);
+    assert_eq!(runner.state().stack.len(), 1);
+    if runner.state().priority_player == P0 {
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert_eq!(runner.state().priority_player, P1);
+    runner
+        .act(GameAction::CastSpell {
+            object_id: theft,
+            card_id: runner.state().objects[&theft].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { player: P1, .. }
+        ),
+        "expected Act of Aggression's target prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(explorer)),
+        })
+        .unwrap();
+    // CR 107.4f: pay both Phyrexian symbols with red mana.
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::PhyrexianPayment { player: P1, spell_object, shards }
+            if *spell_object == theft && shards.len() == 2
+    ));
+    runner
+        .act(GameAction::SubmitPhyrexianChoices {
+            choices: vec![ShardChoice::PayMana, ShardChoice::PayMana],
+        })
+        .unwrap();
+    assert_eq!(runner.state().stack.len(), 2);
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&explorer].controller, P1);
+    assert_eq!(runner.state().stack.len(), 1);
+
+    runner.resolve_top();
+    assert_discard_prompt(&runner, P1, baloth);
+    // CR 603.3a: Explorer's trigger still belongs to P0 after the theft.
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![baloth],
+        })
+        .unwrap();
+    let offered_search = matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P1, source_id, .. } if source_id == explorer
+    );
+    assert_eq!(
+        (runner.state().objects[&baloth].zone, offered_search),
+        (Zone::Battlefield, true),
+        "P1's Baloth should enter and P1 should receive Explorer's search offer"
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+#[test]
+fn relative_discard_this_way_borderland_teammates_choose_replacement_order() {
+    for (first, second) in [(P0, P1), (P1, P0)] {
+        let mut scenario = GameScenario::new_with_format(
+            engine::types::format::FormatConfig::two_headed_giant(),
+            4,
+            56,
+        );
+        scenario.at_phase(Phase::PreCombatMain);
+        let explorer = add_explorer(&mut scenario);
+        let db = crate::support::shared_card_db().expect("integration card database");
+        let leng = scenario.add_real_card(P1, "Library of Leng", Zone::Battlefield, db);
+        let mirrormade = scenario.add_real_card(P0, "Mirrormade", Zone::Hand, db);
+        scenario.with_mana_pool(
+            P0,
+            [
+                ManaType::Green,
+                ManaType::Blue,
+                ManaType::Blue,
+                ManaType::Colorless,
+                ManaType::Colorless,
+            ]
+            .into_iter()
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect(),
+        );
+        let swamp = scenario.add_land_to_hand(P0, "Swamp").id();
+        let mountain = scenario.add_land_to_hand(P1, "Mountain").id();
+        scenario.add_real_card(P0, "Forest", Zone::Library, db);
+        scenario.add_real_card(P1, "Island", Zone::Library, db);
+        let mut runner = scenario.build();
+        runner
+            .cast(mirrormade)
+            .accept_optional()
+            .replacement_choice(0)
+            .copy_target(leng)
+            .resolve();
+        assert_eq!(runner.state().objects[&mirrormade].zone, Zone::Battlefield);
+        assert_eq!(runner.state().objects[&mirrormade].name, "Library of Leng");
+        runner.cast(explorer).commit().stop_at_optional().resolve();
+        for (player, card) in [(P0, swamp), (P1, mountain)] {
+            assert_discard_prompt(&runner, player, card);
+            runner
+                .act(GameAction::SelectCards { cards: vec![card] })
+                .unwrap();
+        }
+
+        // CR 805.6: both heads can be selected to decide first.
+        let WaitingFor::NamedChoice {
+            player, options, ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected a team order, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, P0);
+        assert_eq!(options, &["0".to_string(), "1".to_string()]);
+        runner
+            .act(GameAction::ChooseOption {
+                choice: first.0.to_string(),
+            })
+            .unwrap();
+
+        for player in [first, second] {
+            let WaitingFor::ReplacementChoice {
+                player: chooser,
+                candidates,
+                ..
+            } = &runner.state().waiting_for
+            else {
+                panic!(
+                    "expected a Leng decision, got {:?}",
+                    runner.state().waiting_for
+                );
+            };
+            assert_eq!(*chooser, player);
+            let replacement_source = if player == P0 { mirrormade } else { leng };
+            assert!(candidates
+                .iter()
+                .any(|candidate| candidate.source_id == replacement_source));
+            let index = candidates
+                .iter()
+                .position(|candidate| (candidate.description == "Decline") == (player == second))
+                .unwrap();
+            // CR 805.6: all replacement decisions precede the simultaneous discard.
+            assert_eq!(runner.state().objects[&swamp].zone, Zone::Hand);
+            assert_eq!(runner.state().objects[&mountain].zone, Zone::Hand);
+            runner.act(GameAction::ChooseReplacement { index }).unwrap();
+        }
+        let (on_top, discarded) = if first == P0 {
+            (swamp, mountain)
+        } else {
+            (mountain, swamp)
+        };
+        assert_eq!(runner.state().objects[&on_top].zone, Zone::Library);
+        assert_eq!(runner.state().objects[&discarded].zone, Zone::Graveyard);
+        for player in [P0, P1] {
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player: chooser, source_id, .. }
+                    if chooser == player && source_id == explorer
+            ));
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: false })
+                .unwrap();
+        }
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
 }

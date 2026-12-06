@@ -214,7 +214,7 @@ fn deliver_scoped_discards(
         };
         let requests = cards
             .into_iter()
-            .map(|id| ZoneMoveRequest::discard(id, Some(template.source_id)))
+            .map(|id| ZoneMoveRequest::discard(id, Some((template.source_id, template.controller))))
             .collect();
         return Ok(
             match move_objects_simultaneously_then(state, requests, None, events) {

@@ -3087,7 +3087,7 @@ fn discard_library_placement<'a>(
         Effect::PutAtLibraryPosition {
             target: TargetFilter::ParentTarget,
             count: QuantityExpr::Fixed { value: 1 },
-            position: position @ (LibraryPosition::Top | LibraryPosition::Bottom),
+            position: position @ LibraryPosition::Top,
             arranger: None,
         } => Some(position),
         _ => None,
@@ -9734,18 +9734,22 @@ fn evaluate_replacement_condition(
         ReplacementCondition::EventSourceControlledBy {
             controller: ctrl_ref,
         } => {
-            let event_source = match event {
-                ProposedEvent::Discard {
-                    source_id: Some(source_id),
-                    ..
-                } => *source_id,
-                _ => return false,
+            let ProposedEvent::Discard {
+                source_id: Some(source_id),
+                source_controller,
+                ..
+            } = event
+            else {
+                return false;
             };
-            let event_source_controller = state
-                .objects
-                .get(&event_source)
-                .map(|o| o.controller)
-                .or_else(|| state.lki_cache.get(&event_source).map(|lki| lki.controller));
+            // CR 603.3a: Prefer the resolving ability's controller to its source's.
+            let event_source_controller = source_controller.or_else(|| {
+                state
+                    .objects
+                    .get(source_id)
+                    .map(|o| o.controller)
+                    .or_else(|| state.lki_cache.get(source_id).map(|lki| lki.controller))
+            });
             let Some(event_source_controller) = event_source_controller else {
                 return false;
             };
@@ -22873,6 +22877,7 @@ mod tests {
                 player_id: PlayerId(0),
                 object_id: ObjectId(10),
                 source_id: None,
+                source_controller: None,
                 caused_by_effect: false,
                 discard_frame: None,
                 applied: HashSet::new(),
@@ -23558,6 +23563,7 @@ mod tests {
                     player_id: PlayerId(0),
                     object_id: ObjectId(1),
                     source_id: None,
+                    source_controller: None,
                     caused_by_effect: false,
                     discard_frame: None,
                     applied: HashSet::new(),
@@ -30119,6 +30125,7 @@ mod tests {
                 player_id: PlayerId(1),
                 object_id: ObjectId(40),
                 source_id: None,
+                source_controller: None,
                 caused_by_effect: true,
                 discard_frame: None,
                 applied: HashSet::new(),

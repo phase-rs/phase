@@ -366,7 +366,10 @@ pub enum ZoneChangeCause {
     Cost { source: ObjectId },
     /// CR 701.9a: an effect discard or, without a source, a cleanup discard
     /// (CR 514.1). Both consult the outer discard before their zone change.
-    Discard { source: Option<ObjectId> },
+    Discard {
+        source: Option<ObjectId>,
+        source_controller: Option<PlayerId>,
+    },
     /// CR 608.2n / CR 608.3: post-resolution default move of the spell object
     /// itself (stack.rs). Full pipeline.
     SpellResolutionDefault,
@@ -590,7 +593,13 @@ impl ZoneMoveRequest {
         let cause = match self.cause {
             ZoneChangeCause::Effect { source } => PendingBatchZoneChangeCause::Effect { source },
             ZoneChangeCause::Cost { source } => PendingBatchZoneChangeCause::Cost { source },
-            ZoneChangeCause::Discard { source } => PendingBatchZoneChangeCause::Discard { source },
+            ZoneChangeCause::Discard {
+                source,
+                source_controller,
+            } => PendingBatchZoneChangeCause::Discard {
+                source,
+                source_controller,
+            },
             ZoneChangeCause::SpellResolutionDefault => {
                 PendingBatchZoneChangeCause::SpellResolutionDefault
             }
@@ -647,9 +656,13 @@ impl ZoneMoveRequest {
             ZoneChangeCause::Cost { source } => {
                 PendingBatchZoneChangeCause::Cost { source: *source }
             }
-            ZoneChangeCause::Discard { source } => {
-                PendingBatchZoneChangeCause::Discard { source: *source }
-            }
+            ZoneChangeCause::Discard {
+                source,
+                source_controller,
+            } => PendingBatchZoneChangeCause::Discard {
+                source: *source,
+                source_controller: *source_controller,
+            },
             ZoneChangeCause::SpellResolutionDefault => {
                 PendingBatchZoneChangeCause::SpellResolutionDefault
             }
@@ -700,7 +713,13 @@ impl ZoneMoveRequest {
         let cause = match pending.cause {
             PendingBatchZoneChangeCause::Effect { source } => ZoneChangeCause::Effect { source },
             PendingBatchZoneChangeCause::Cost { source } => ZoneChangeCause::Cost { source },
-            PendingBatchZoneChangeCause::Discard { source } => ZoneChangeCause::Discard { source },
+            PendingBatchZoneChangeCause::Discard {
+                source,
+                source_controller,
+            } => ZoneChangeCause::Discard {
+                source,
+                source_controller,
+            },
             PendingBatchZoneChangeCause::SpellResolutionDefault => {
                 ZoneChangeCause::SpellResolutionDefault
             }
@@ -784,9 +803,13 @@ impl ZoneMoveRequest {
     }
 
     /// CR 701.9a + CR 514.1: a simultaneous discard from the owner's hand.
-    pub(super) fn discard(object_id: ObjectId, source: Option<ObjectId>) -> Self {
+    pub(super) fn discard(object_id: ObjectId, source: Option<(ObjectId, PlayerId)>) -> Self {
+        let (source, source_controller) = source.unzip();
         Self {
-            cause: ZoneChangeCause::Discard { source },
+            cause: ZoneChangeCause::Discard {
+                source,
+                source_controller,
+            },
             ..Self::state_based_action(object_id, Zone::Graveyard)
         }
     }
@@ -1073,7 +1096,7 @@ impl ZoneMoveRequest {
             // CR 504.1: a draw-step draw is a turn-based action with no causing
             // object; effect-driven draws attribute redirects to the replacement
             // source, not the move cause — so `Draw` is sourceless.
-            ZoneChangeCause::Discard { source } => *source,
+            ZoneChangeCause::Discard { source, .. } => *source,
             ZoneChangeCause::Draw { .. }
             | ZoneChangeCause::SpellResolutionDefault
             | ZoneChangeCause::StateBasedAction
@@ -3868,19 +3891,25 @@ fn held_decisions_for(staged: &StagedBatchDelivery, chooser: PlayerId) -> Vec<(u
         .collect()
 }
 
+fn staged_discard_replacement_order_candidate(staged: &StagedBatchDelivery) -> bool {
+    staged.stage == BatchDeliveryStage::Approving
+        && staged.asking.is_none()
+        && staged.members.iter().all(|member| {
+            matches!(
+                member.request.cause,
+                PendingBatchZoneChangeCause::Discard { .. }
+            )
+        })
+}
+
 /// CR 805.6 + CR 616.1: the shared team chooses which affected head answers.
-fn cleanup_replacement_order(
+fn staged_discard_replacement_order(
     state: &GameState,
     staged: &StagedBatchDelivery,
     first: PlayerId,
 ) -> Option<WaitingFor> {
     if !super::topology::side_takes_shared_turn(state, first)
-        || !staged.members.iter().all(|member| {
-            matches!(
-                member.request.cause,
-                PendingBatchZoneChangeCause::Discard { source: None }
-            )
-        })
+        || !staged_discard_replacement_order_candidate(staged)
     {
         return None;
     }
@@ -3896,23 +3925,14 @@ fn cleanup_replacement_order(
     (seats.len() > 1).then(|| super::turns::team_order_prompt(state, first, seats.into_iter()))
 }
 
-pub(super) fn cleanup_replacement_order_pending(state: &GameState) -> bool {
+pub(super) fn staged_discard_replacement_order_pending(state: &GameState) -> bool {
     state
         .active_batch_delivery()
         .and_then(|owner| owner.staged.as_ref())
-        .is_some_and(|staged| {
-            staged.stage == BatchDeliveryStage::Approving
-                && staged.asking.is_none()
-                && staged.members.iter().all(|member| {
-                    matches!(
-                        member.request.cause,
-                        PendingBatchZoneChangeCause::Discard { source: None }
-                    )
-                })
-        })
+        .is_some_and(staged_discard_replacement_order_candidate)
 }
 
-pub(super) fn choose_cleanup_replacement_player(
+pub(super) fn choose_staged_discard_replacement_player(
     state: &mut GameState,
     chooser: PlayerId,
     events: &mut Vec<GameEvent>,
@@ -3962,7 +3982,7 @@ fn schedule_staged_decisions(
     let Some((chooser, mine)) = next_staged_decisions(state, staged) else {
         return StagedConsult::AllConsulted;
     };
-    if let Some(order) = cleanup_replacement_order(state, staged, chooser) {
+    if let Some(order) = staged_discard_replacement_order(state, staged, chooser) {
         state.waiting_for = order;
         return StagedConsult::Paused;
     }
@@ -4430,7 +4450,7 @@ pub(crate) fn validate_restored_staged_scheduler(state: &GameState) -> Result<()
                 staged.members.iter().any(|member| {
                     matches!(
                         member.request.cause,
-                        PendingBatchZoneChangeCause::Discard { source: None }
+                        PendingBatchZoneChangeCause::Discard { source: None, .. }
                     )
                 })
             })
@@ -4603,24 +4623,32 @@ pub(crate) fn validate_restored_staged_scheduler(state: &GameState) -> Result<()
             return Err("a blocked staged member waits on no outstanding decision".to_string());
         }
     }
-    if let Some(batch) = state.pending_cleanup_discards.as_deref() {
-        if batch.choices.is_empty()
-            && cleanup_replacement_order_pending(state)
+    if staged_discard_replacement_order_pending(state)
+        && (matches!(
+            state.waiting_for,
+            WaitingFor::NamedChoice {
+                choice_type: crate::types::ability::ChoiceType::Player { .. },
+                source: None,
+                ..
+            }
+        ) || (state
+            .pending_cleanup_discards
+            .as_ref()
+            .is_some_and(|batch| batch.choices.is_empty())
             && !matches!(
                 state.waiting_for,
                 WaitingFor::ReplacementDecisionOrder { .. }
-            )
-        {
-            let expected = state
-                .active_batch_delivery()
-                .and_then(|owner| owner.staged.as_ref())
-                .and_then(|staged| {
-                    let (first, _) = next_staged_decisions(state, staged)?;
-                    cleanup_replacement_order(state, staged, first)
-                });
-            if expected.as_ref() != Some(&state.waiting_for) {
-                return Err("the cleanup team order does not offer the outstanding heads".into());
-            }
+            )))
+    {
+        let expected = state
+            .active_batch_delivery()
+            .and_then(|owner| owner.staged.as_ref())
+            .and_then(|staged| {
+                let (first, _) = next_staged_decisions(state, staged)?;
+                staged_discard_replacement_order(state, staged, first)
+            });
+        if expected.as_ref() != Some(&state.waiting_for) {
+            return Err("the discard team order does not offer the outstanding heads".into());
         }
     }
     if let WaitingFor::ReplacementDecisionOrder { player, objects } = &state.waiting_for {
@@ -4646,7 +4674,7 @@ pub(crate) fn validate_restored_staged_scheduler(state: &GameState) -> Result<()
             return Err("a held staged decision's chooser is not in the game".to_string());
         }
         let eligible = next_staged_decisions(state, staged).is_some_and(|(first, _)| {
-            first == *player || matches!(cleanup_replacement_order(state, staged, first),
+            first == *player || matches!(staged_discard_replacement_order(state, staged, first),
                 Some(WaitingFor::NamedChoice { options, .. }) if options.contains(&player.0.to_string()))
         });
         let mine = held_decisions_for(staged, *player);
@@ -4896,14 +4924,20 @@ fn consult_staged_member(
         *merged_departure = member.merged_departure;
     }
     let cursor = member.announcement_index as usize;
-    if let (PendingBatchZoneChangeCause::Discard { source }, StagedBatchMemberState::Unconsulted) =
-        (&member.request.cause, member.state)
+    if let (
+        PendingBatchZoneChangeCause::Discard {
+            source,
+            source_controller,
+        },
+        StagedBatchMemberState::Unconsulted,
+    ) = (&member.request.cause, member.state)
     {
         // CR 514.1 + CR 701.9a + CR 616.1g: consult the containing discard first.
         prepared.proposed = ProposedEvent::Discard {
             player_id: member.owner,
             object_id: member.identity.object_id,
             source_id: *source,
+            source_controller: *source_controller,
             caused_by_effect: source.is_some(),
             discard_frame: None,
             applied: HashSet::new(),
@@ -4913,7 +4947,7 @@ fn consult_staged_member(
         set_staged_member_state(owner, cursor, StagedBatchMemberState::InnerConsulting);
         if matches!(
             member.request.cause,
-            PendingBatchZoneChangeCause::Discard { source: None }
+            PendingBatchZoneChangeCause::Discard { source: None, .. }
         ) {
             if let ProposedEvent::ZoneChange { cause, .. } = &mut prepared.proposed {
                 *cause = None;
@@ -5268,7 +5302,8 @@ fn mark_staged_member_terminal(
         if let Some(member) = staged.members.get_mut(index) {
             if let Some(destruction) = member.completed_destruction() {
                 destroyed = Some(destruction);
-            } else if let PendingBatchZoneChangeCause::Discard { source } = member.request.cause {
+            } else if let PendingBatchZoneChangeCause::Discard { source, .. } = member.request.cause
+            {
                 // CR 701.9a + CR 614.6: redirected delivery is still one discard.
                 if terminal == ZoneMoveCompletion::Moved {
                     let id = member.identity.object_id;
@@ -6126,21 +6161,18 @@ fn staged_arrangement_slot(
 
 fn staged_effect_discard_source(owner: &PendingBatchDeliveries) -> Option<ObjectId> {
     let members = &owner.staged.as_ref()?.members;
+    let cause = &members.first()?.request.cause;
     let PendingBatchZoneChangeCause::Discard {
         source: Some(source),
-    } = members.first()?.request.cause
+        ..
+    } = cause
     else {
         return None;
     };
     members
         .iter()
-        .all(|member| {
-            member.request.cause
-                == (PendingBatchZoneChangeCause::Discard {
-                    source: Some(source),
-                })
-        })
-        .then_some(source)
+        .all(|member| &member.request.cause == cause)
+        .then_some(*source)
 }
 
 /// CR 603.10a: entry for an admitted batch. The owner is driven
@@ -7299,16 +7331,11 @@ fn reconcile_staged_owner(
             source: None,
             ..
         }
-    ) && owner.staged.as_ref().is_some_and(|staged| {
-        staged.asking.is_none()
-            && staged.stage == BatchDeliveryStage::Approving
-            && staged.members.iter().all(|member| {
-                matches!(
-                    member.request.cause,
-                    PendingBatchZoneChangeCause::Discard { source: None }
-                )
-            })
-    }) {
+    ) && owner
+        .staged
+        .as_ref()
+        .is_some_and(staged_discard_replacement_order_candidate)
+    {
         state.waiting_for = WaitingFor::Priority {
             player: state.active_player,
         };

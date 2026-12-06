@@ -10340,12 +10340,11 @@ pub(super) fn handle_resolution_choice(
                 ..
             },
             GameAction::ChooseOption { choice },
-        ) if state.pending_cleanup_discards.is_some()
-            && (state
-                .pending_cleanup_discards
-                .as_ref()
-                .is_some_and(|batch| !batch.choices.is_empty())
-                || zone_pipeline::cleanup_replacement_order_pending(state)) =>
+        ) if state
+            .pending_cleanup_discards
+            .as_ref()
+            .is_some_and(|batch| !batch.choices.is_empty())
+            || zone_pipeline::staged_discard_replacement_order_pending(state) =>
         {
             let seat = choice
                 .parse::<u8>()
@@ -10358,9 +10357,11 @@ pub(super) fn handle_resolution_choice(
                     )
                 })?;
             let next = turns::choose_cleanup_discarder(state, seat)
-                .or_else(|| zone_pipeline::choose_cleanup_replacement_player(state, seat, events))
+                .or_else(|| {
+                    zone_pipeline::choose_staged_discard_replacement_player(state, seat, events)
+                })
                 .ok_or_else(|| {
-                    EngineError::InvalidAction("No cleanup decision for that player".into())
+                    EngineError::InvalidAction("No discard decision for that player".into())
                 })?;
             public_state::sync_waiting_for(state, &next);
             ResolutionChoiceOutcome::WaitingFor(next)

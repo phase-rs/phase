@@ -3903,7 +3903,7 @@ fn staged_cleanup_delivery(state: &GameState) -> bool {
             batch.members.iter().any(|member| {
                 matches!(
                     member.request.cause,
-                    PendingBatchZoneChangeCause::Discard { source: None }
+                    PendingBatchZoneChangeCause::Discard { source: None, .. }
                 )
             })
         })
@@ -3990,7 +3990,7 @@ pub(super) fn validate_cleanup_selection(
                         && staged.members.iter().all(|member| {
                             matches!(
                                 member.request.cause,
-                                PendingBatchZoneChangeCause::Discard { source: None }
+                                PendingBatchZoneChangeCause::Discard { source: None, .. }
                             ) && member.operation == StagedMemberOperation::ZoneMove
                                 && member.expected_origin == Some(crate::types::zones::Zone::Hand)
                                 && member.request.destination

@@ -10035,13 +10035,15 @@ impl PendingBatchDeliveries {
                 player_id,
                 caused_by_effect,
                 source_id,
+                source_controller,
                 discard_frame: None,
                 ..
             } => {
                 matches!(
                     member.request.cause,
-                    PendingBatchZoneChangeCause::Discard { source }
-                        if source == *source_id && source.is_some() == *caused_by_effect
+                    PendingBatchZoneChangeCause::Discard { source, source_controller: controller }
+                        if source == *source_id && controller == *source_controller
+                            && source.is_some() == *caused_by_effect
                 ) && *object_id == member.identity.object_id
                     && *player_id == member.owner
             }
@@ -10631,6 +10633,8 @@ pub enum PendingBatchZoneChangeCause {
     Discard {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<ObjectId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_controller: Option<PlayerId>,
     },
     SpellResolutionDefault,
     StateBasedAction,
