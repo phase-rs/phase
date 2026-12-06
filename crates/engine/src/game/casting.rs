@@ -4528,8 +4528,11 @@ pub(crate) fn castable_from_current_zone(
     // admit the {3} face-down cast, which is itself an alternative
     // method+cost. Normal-cost authorities (hand, command zone, the
     // object-tagged play/cast permission arm = PlayFromExile/Adventure/Warp,
-    // Lurrus-class graveyard permissions, top-of-library play) admit every
-    // variant: there the face-down {3} is the single alternative applied.
+    // Lurrus-class graveyard permissions, a top-of-library grant without its
+    // own alternative cost) admit every variant: there the face-down {3} is the
+    // single alternative applied. A top-of-library grant that carries an
+    // alternative cost (Bolas's Citadel) is filtered by
+    // `TopOfLibraryGrant::authorizes_variant`.
     let face_down_variant = variant_override == Some(CastingVariant::FaceDown);
     let normal_cost_route =
         || !face_down_variant || normal_cost_grant_supports_cast(state, obj, player);
@@ -4607,7 +4610,15 @@ pub(crate) fn castable_from_current_zone(
         // permission (Realmwalker, Future Sight, Bolas's Citadel, etc.). The card
         // must be the current top of the library the permission names
         // and match the permission's eligibility filter.
-        || top_of_library_grant_for_object(state, player, obj.id, CardPlayMode::Cast).is_some()
+        || top_of_library_grant_for_face(
+            state,
+            player,
+            obj,
+            CardPlayMode::Cast,
+            None,
+            variant_override,
+        )
+        .is_some()
         )
 }
 
@@ -8035,6 +8046,19 @@ impl TopOfLibraryGrant<'_> {
             && self.mana_spend_permission == other.mana_spend_permission
             && self.enters_modifications == other.enters_modifications
     }
+
+    /// CR 118.9a + CR 601.2b: whether this grant can authorize casting the card
+    /// as `variant` (`None`: an ordinary announcement). A grant that requires
+    /// its own alternative cost (Bolas's Citadel's "pay life equal to its mana
+    /// value rather than pay its mana cost", CR 118.9b) cannot carry a cast that
+    /// applies the card's own alternative cost (the face-down {3}, CR 702.37c /
+    /// CR 702.168b): that would be two alternative costs on one spell. The
+    /// top-of-library counterpart of
+    /// `CastingPermission::is_normal_cost_authority_for_rider`.
+    fn authorizes_variant(&self, variant: Option<CastingVariant>) -> bool {
+        self.alt_cost.is_none()
+            || !variant.is_some_and(CastingVariant::is_independent_alternative_cost_rider)
+    }
 }
 
 fn top_of_library_grants(
@@ -8130,7 +8154,7 @@ pub(crate) fn top_of_library_grant_for_object(
     if action == CardPlayMode::Play && object_may_enter_cast_path(face) {
         return None;
     }
-    top_of_library_grant_for_face(state, player, obj, action, projected_land.as_ref())
+    top_of_library_grant_for_face(state, player, obj, action, projected_land.as_ref(), None)
 }
 
 fn top_of_library_grant_for_face<'a>(
@@ -8139,12 +8163,14 @@ fn top_of_library_grant_for_face<'a>(
     obj: &GameObject,
     action: CardPlayMode,
     projected_face: Option<&GameObject>,
+    variant: Option<CastingVariant>,
 ) -> Option<TopOfLibraryGrant<'a>> {
     let latch = (action == CardPlayMode::Cast)
         .then(|| in_flight_top_of_library_cast_latch(state, obj.id))
         .flatten();
     let mut selected = None;
-    for grant in matching_top_of_library_grants(state, player, obj, action, projected_face) {
+    for grant in matching_top_of_library_grants(state, player, obj, action, projected_face, variant)
+    {
         if let Some(latch) = latch {
             if grant.latch() == *latch {
                 return Some(grant);
@@ -8179,14 +8205,17 @@ fn top_of_library_grants_by_preference<'a>(
 /// whose terms differ, never merging two bounded grants (each is its own
 /// once-each-turn permission). Empty unless two or more remain; a sole grant
 /// is bound by the unannounced default in `prepare_spell_cast_announced`.
+/// Only grants that can authorize `variant` are listed (CR 118.9a: an
+/// alternative-cost grant never authorizes the face-down cast).
 fn library_permission_announcements(
     state: &GameState,
     player: PlayerId,
     obj: &GameObject,
+    variant: Option<CastingVariant>,
 ) -> Vec<crate::types::game_state::TopOfLibraryCastLatch> {
     if obj.zone != Zone::Library
         || in_flight_top_of_library_cast_latch(state, obj.id).is_some()
-        || selected_object_cast_permission_index(state, obj, player, None).is_some()
+        || selected_object_cast_permission_index(state, obj, player, variant).is_some()
     {
         return Vec::new();
     }
@@ -8196,6 +8225,7 @@ fn library_permission_announcements(
         obj,
         CardPlayMode::Cast,
         None,
+        variant,
     ));
     // An equal-terms grant after an unlimited one is dominated: an unlimited
     // duplicate casts the same spell, and a bounded one only spends its slot.
@@ -8215,12 +8245,69 @@ fn library_permission_announcements(
     announcements
 }
 
+/// CR 601.2a + CR 601.2b + CR 118.9a: the casting options of a top-of-library
+/// card whose cast must be announced under one of several permissions. The
+/// printed-cost route and, for a morph, megamorph or disguise card, the
+/// face-down {3} route (CR 702.37c / CR 702.168b) each contribute one option
+/// per permission that authorizes that route: the face-down route's
+/// permissions are matched against the face-down 2/2 (CR 708.4) and never
+/// include one that carries its own alternative cost. A route that one
+/// permission authorizes contributes one unannounced option. Empty when
+/// neither route needs an announcement, so the cast-offer flow (including the
+/// face-down offer) handles the card.
+fn library_cast_candidates(
+    state: &GameState,
+    player: PlayerId,
+    obj: &GameObject,
+) -> Vec<CastingCandidate> {
+    let printed = library_permission_announcements(state, player, obj, None);
+    let face_down = (object_has_effective_face_down_keyword(state, obj.id)
+        && face_down_cast_is_permitted(state, player, obj.id))
+    .then(|| {
+        let projected = face_down_cast_projection(state, obj.id);
+        projected
+            .objects
+            .get(&obj.id)
+            .map_or_else(Vec::new, |face| {
+                library_permission_announcements(
+                    &projected,
+                    player,
+                    face,
+                    Some(CastingVariant::FaceDown),
+                )
+            })
+    });
+    if printed.is_empty() && face_down.as_ref().is_none_or(Vec::is_empty) {
+        return Vec::new();
+    }
+    let route = |variant: CastingVariant,
+                 latches: Vec<crate::types::game_state::TopOfLibraryCastLatch>|
+     -> Vec<CastingCandidate> {
+        if latches.is_empty() {
+            vec![CastingCandidate::plain(variant)]
+        } else {
+            latches
+                .into_iter()
+                .map(|latch| CastingCandidate::library(variant, latch))
+                .collect()
+        }
+    };
+    let mut candidates = route(CastingVariant::Normal, printed);
+    if let Some(latches) = face_down {
+        candidates.extend(route(CastingVariant::FaceDown, latches));
+    }
+    candidates
+}
+
+/// `variant` drops grants that cannot authorize that casting method
+/// (`TopOfLibraryGrant::authorizes_variant`).
 fn matching_top_of_library_grants<'a, 'face>(
     state: &'a GameState,
     player: PlayerId,
     obj: &'face GameObject,
     action: CardPlayMode,
     projected_face: Option<&'face GameObject>,
+    variant: Option<CastingVariant>,
 ) -> impl Iterator<Item = TopOfLibraryGrant<'a>> + use<'a, 'face> {
     let is_top = obj.zone == Zone::Library
         && state.players.iter().any(|seat| seat.id == obj.owner)
@@ -8233,6 +8320,7 @@ fn matching_top_of_library_grants<'a, 'face>(
             grant.object_id == obj.id
                 && state.object_in_players_zone(obj, Zone::Library, grant.library_owner)
                 && grant.matches_face(state, player, projected_face)
+                && grant.authorizes_variant(variant)
         })
 }
 
@@ -10320,12 +10408,16 @@ impl CastingCandidate {
         }
     }
 
-    /// CR 601.2a + CR 601.2b: a cast from the top of the library announced
-    /// under one top-of-library permission, on that permission's terms (Bolas's
-    /// Citadel's life payment, Thundermane Dragon's haste rider).
-    fn library(latch: crate::types::game_state::TopOfLibraryCastLatch) -> Self {
+    /// CR 601.2a + CR 601.2b: a cast from the top of the library by `variant`
+    /// (the printed cost, or face down) announced under one top-of-library
+    /// permission, on that permission's terms (Bolas's Citadel's life payment,
+    /// Thundermane Dragon's haste rider).
+    fn library(
+        variant: CastingVariant,
+        latch: crate::types::game_state::TopOfLibraryCastLatch,
+    ) -> Self {
         Self {
-            variant: CastingVariant::Normal,
+            variant,
             announcement: Some(CastPermissionAnnouncement::Library(Box::new(latch))),
             alternative_cost_keyword: None,
         }
@@ -10573,13 +10665,10 @@ fn casting_candidates(
         // cast the card differently (Bolas's Citadel's life payment,
         // Thundermane Dragon's haste rider, or each Assemble the Players' own
         // once-each-turn slot) each contribute an option announced under that
-        // permission, in election preference order.
+        // permission, for the printed cost and, for a morph or disguise card,
+        // face down (CR 702.37c / CR 702.168b), in election preference order.
         announced_permission_index = candidates.len();
-        announced_permission_options.extend(
-            library_permission_announcements(state, player, obj)
-                .into_iter()
-                .map(CastingCandidate::library),
-        );
+        announced_permission_options.extend(library_cast_candidates(state, player, obj));
     }
 
     if obj.zone == Zone::Exile {
@@ -10997,7 +11086,8 @@ fn prepare_spell_cast_announced(
     // preference order. An actual cast that two or more grants admit is
     // announced through `CastingVariantChoice`
     // (`library_permission_announcements`), except an Adventure or Omen spell
-    // face cast from the library, which still takes this default.
+    // face cast from the library, which still takes this default. Grants that
+    // cannot authorize `variant_override` are not tried (CR 118.9a).
     if casting_permission_index_override.is_none()
         && in_flight_top_of_library_cast_latch(state, object_id).is_none()
     {
@@ -11006,8 +11096,14 @@ fn prepare_spell_cast_announced(
             .get(&object_id)
             .filter(|obj| obj.zone == Zone::Library)
         {
-            let mut eligible =
-                matching_top_of_library_grants(state, player, obj, CardPlayMode::Cast, None);
+            let mut eligible = matching_top_of_library_grants(
+                state,
+                player,
+                obj,
+                CardPlayMode::Cast,
+                None,
+                variant_override,
+            );
             if let (Some(first), Some(second)) = (eligible.next(), eligible.next()) {
                 // CR 601.2a + CR 609.4b: Price each cast with the terms of its
                 // own grant. Prefer unlimited grants among payable routes.
@@ -11154,8 +11250,17 @@ fn prepare_spell_cast_announced_inner(
     // current top of the library named by the grant and match its eligibility
     // filter. The optional `alt_cost` flows through to `prepare_spell_cast`'s
     // alt-cost branch below, mirroring `ExileWithAltAbilityCost` semantics.
+    // A face-down cast is never authorized by a grant that carries its own
+    // alternative cost (CR 118.9a + CR 702.37c).
     let top_of_library_permission_src = if casting_permission_index.is_none() {
-        top_of_library_grant_for_object(state, player, object_id, CardPlayMode::Cast)
+        top_of_library_grant_for_face(
+            state,
+            player,
+            obj,
+            CardPlayMode::Cast,
+            None,
+            variant_override,
+        )
     } else {
         None
     };
@@ -18802,6 +18907,7 @@ fn adventure_face_choice_offered_from_zone(
                         obj,
                         CardPlayMode::Cast,
                         Some(&face),
+                        None,
                     )
                     .is_some()
                 }))
@@ -18845,7 +18951,7 @@ fn library_spell_face_is_granted(
             };
             let mut back = obj.clone();
             simulate_chosen_split_spell_back_face(&mut back);
-            top_of_library_grant_for_face(state, player, obj, CardPlayMode::Cast, Some(&back))
+            top_of_library_grant_for_face(state, player, obj, CardPlayMode::Cast, Some(&back), None)
                 .is_some()
         }
     }
@@ -20237,6 +20343,17 @@ fn face_down_cast_profile(
     }
 }
 
+/// CR 708.4 + CR 702.37c / CR 702.168b: a detached copy of `state` in which
+/// `object_id` is turned face down exactly as `continue_cast_face_down` turns
+/// the real object, so the face-down spell's characteristics are what every
+/// cast reader sees.
+fn face_down_cast_projection(state: &GameState, object_id: ObjectId) -> GameState {
+    let mut projected = state.clone();
+    let profile = face_down_cast_profile(state, object_id);
+    super::zone_pipeline::apply_face_down_entry_profile(&mut projected, object_id, &profile);
+    projected
+}
+
 /// CR 702.37c / CR 702.37b (megamorph) / CR 702.168b: true when `object_id` carries
 /// an effective morph, megamorph, or disguise keyword (printed or granted, CR 604.1) —
 /// the class of cards castable face down for the {3} alternative cost.
@@ -20267,9 +20384,7 @@ fn can_afford_face_down_cast(
     object_id: ObjectId,
     cost: &crate::types::mana::ManaCost,
 ) -> bool {
-    let mut simulated = state.clone();
-    let profile = face_down_cast_profile(state, object_id);
-    super::zone_pipeline::apply_face_down_entry_profile(&mut simulated, object_id, &profile);
+    let simulated = face_down_cast_projection(state, object_id);
     let effective = effective_face_down_cast_cost(&simulated, player, object_id, cost);
     can_pay_cost_after_auto_tap(&simulated, player, object_id, &effective)
 }
@@ -20328,9 +20443,7 @@ fn displayed_face_down_cast_cost(
     object_id: ObjectId,
     cost: &crate::types::mana::ManaCost,
 ) -> crate::types::mana::ManaCost {
-    let mut simulated = state.clone();
-    let profile = face_down_cast_profile(state, object_id);
-    super::zone_pipeline::apply_face_down_entry_profile(&mut simulated, object_id, &profile);
+    let simulated = face_down_cast_projection(state, object_id);
     effective_face_down_cast_cost(&simulated, player, object_id, cost)
 }
 
@@ -20353,9 +20466,7 @@ pub(crate) fn face_down_cast_is_permitted(
     player: PlayerId,
     object_id: ObjectId,
 ) -> bool {
-    let mut simulated = state.clone();
-    let profile = face_down_cast_profile(state, object_id);
-    super::zone_pipeline::apply_face_down_entry_profile(&mut simulated, object_id, &profile);
+    let simulated = face_down_cast_projection(state, object_id);
     prepare_spell_cast_with_variant_override(
         &simulated,
         player,

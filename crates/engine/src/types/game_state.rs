@@ -17818,7 +17818,9 @@ pub struct CastingVariantChoiceOption {
     /// grants admit the card after each grant whose terms equal an earlier
     /// unlimited grant's is dropped (`library_permission_announcements`): their
     /// terms differ, or each is its own once-each-turn permission (two Assemble
-    /// the Players). `None` for every other option.
+    /// the Players). `None` for every other option. For a face-down option the
+    /// grants are those that admit the face-down 2/2 (CR 708.4) and carry no
+    /// alternative cost of their own (CR 118.9a).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_permission: Option<TopOfLibraryCastLatch>,
     /// CR 113.2c + CR 601.2b + CR 118.9a: the keyword instance whose

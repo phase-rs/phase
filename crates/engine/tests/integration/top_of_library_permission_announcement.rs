@@ -26,6 +26,16 @@
 //! Bonecrusher Giant // Stomp (integration fixture): Bonecrusher Giant {2}{R}
 //! 4/3; Stomp {1}{R} Adventure.
 //!
+//! Ainok Survivalist (integration fixture), {1}{G} 2/1: "Megamorph {1}{G}
+//! (You may cast this card face down as a 2/2 creature for {3}. Turn it face
+//! up any time for its megamorph cost and put a +1/+1 counter on it.) / When
+//! this creature is turned face up, destroy target artifact or enchantment an
+//! opponent controls."
+//!
+//! Glacial Stalker (integration fixture), {5}{U} 4/5: "Morph {4}{U} (You may
+//! cast this card face down as a 2/2 creature for {3}. Turn it face up any
+//! time for its morph cost.)"
+//!
 //! The library creatures are textless vanilla bodies named after the printed
 //! vanilla creatures Craw Wurm (6/4, {4}{G}{G}) and Grizzly Bears (2/2,
 //! {1}{G}).
@@ -34,16 +44,23 @@
 //! used is observable as the payment. CR 611.3d: Thundermane's haste rider
 //! belongs to its permission. Assemble the Players ruling: each copy's
 //! permission may be used once each turn, and each is its own permission.
+//!
+//! CR 702.37c: the face-down cast pays {3} "rather than pay its mana cost" and
+//! follows the rules for alternative costs, so under CR 118.9a a permission
+//! that carries its own alternative cost (Citadel) never authorizes it. Each
+//! permission is matched against the face-down 2/2 (CR 708.4).
 
 use std::collections::BTreeSet;
 
+use engine::database::card_db::CardDatabase;
 use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityCost;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{
-    CastOfferKind, CastPaymentMode, CastingVariantChoiceOption, WaitingFor,
+    AlternativeCastKeyword, CastOfferKind, CastPaymentMode, CastingVariant,
+    CastingVariantChoiceOption, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::KeywordKind;
@@ -114,6 +131,16 @@ fn add_bears_to_library_top(scenario: &mut GameScenario) -> ObjectId {
         .id()
 }
 
+/// Ainok Survivalist, the only card in P0's library.
+fn add_ainok_to_library(scenario: &mut GameScenario, db: &CardDatabase) -> ObjectId {
+    scenario.add_real_card(P0, "Ainok Survivalist", Zone::Library, db)
+}
+
+/// Glacial Stalker, the only card in P0's library.
+fn add_glacial_stalker_to_library(scenario: &mut GameScenario, db: &CardDatabase) -> ObjectId {
+    scenario.add_real_card(P0, "Glacial Stalker", Zone::Library, db)
+}
+
 fn mana(color: ManaType, count: usize) -> Vec<ManaUnit> {
     (0..count)
         .map(|_| ManaUnit::new(color, ObjectId(0), false, vec![]))
@@ -182,6 +209,19 @@ fn index_of(options: &[CastingVariantChoiceOption], source: ObjectId) -> usize {
         .iter()
         .position(|option| permission_source(option) == Some(source))
         .unwrap_or_else(|| panic!("no option announces {source:?}: {options:?}"))
+}
+
+/// Position of the option casting by `variant` under the permission `source`
+/// (`None`: the unannounced option).
+fn route_index(
+    options: &[CastingVariantChoiceOption],
+    variant: CastingVariant,
+    source: Option<ObjectId>,
+) -> usize {
+    options
+        .iter()
+        .position(|option| option.variant == variant && permission_source(option) == source)
+        .unwrap_or_else(|| panic!("no {variant:?} option under {source:?}: {options:?}"))
 }
 
 fn sources(options: &[CastingVariantChoiceOption]) -> BTreeSet<ObjectId> {
@@ -524,4 +564,275 @@ fn hand_adventure_creature_face_is_unchanged() {
     assert_eq!(pool(&runner), 0, "the creature face pays {{2}}{{R}}");
     assert_eq!(runner.life(P0), 20);
     assert!(!has_haste(&runner, giant));
+}
+
+/// T13 — CR 601.2a + CR 601.2b: a paused permission menu survives a serde
+/// round trip with each option's announced permission intact, and answering
+/// the restored menu casts under the restored terms.
+#[test]
+fn permission_menu_round_trips_through_serde() {
+    let (mut runner, (assemble, citadel, bears)) = board(mana(ManaType::Green, 2), |scenario| {
+        let assemble = add_assemble_the_players(scenario);
+        let citadel = add_citadel(scenario);
+        (assemble, citadel, add_bears_to_library_top(scenario))
+    });
+    announce_cast(&mut runner, bears);
+    assert_eq!(
+        menu_options(&runner).len(),
+        2,
+        "reach guard: one option per permission"
+    );
+    let menu = runner.state().waiting_for.clone();
+
+    let json = serde_json::to_value(&menu).expect("the menu serializes");
+    let wire_options = json["data"]["options"]
+        .as_array()
+        .expect("reach guard: the menu's options are on the wire");
+    assert_eq!(wire_options.len(), 2);
+    assert!(
+        wire_options
+            .iter()
+            .all(|option| option.get("library_permission").is_some()),
+        "reach guard: every option carries its permission on the wire: {json}"
+    );
+    let back: WaitingFor = serde_json::from_value(json).expect("the menu deserializes");
+    assert_eq!(back, menu, "the menu round-trips unchanged");
+
+    runner.state_mut().waiting_for = back;
+    let options = menu_options(&runner);
+    let citadel_latch = options[index_of(&options, citadel)]
+        .library_permission
+        .as_ref()
+        .expect("Citadel's option names its permission");
+    assert_eq!(citadel_latch.source, citadel);
+    assert_eq!(citadel_latch.frequency, CastFrequency::Unlimited);
+    assert!(matches!(
+        citadel_latch.alt_cost,
+        Some(AbilityCost::PayLife { .. })
+    ));
+    let assemble_latch = options[index_of(&options, assemble)]
+        .library_permission
+        .as_ref()
+        .expect("Assemble the Players' option names its permission");
+    assert_eq!(assemble_latch.source, assemble);
+    assert_eq!(assemble_latch.frequency, CastFrequency::OncePerTurn);
+    assert_eq!(assemble_latch.alt_cost, None);
+
+    choose_and_resolve(&mut runner, index_of(&options, citadel), bears);
+    assert_eq!(
+        runner.life(P0),
+        18,
+        "the restored Citadel option pays 2 life"
+    );
+    assert_eq!(
+        pool(&runner),
+        2,
+        "the restored Citadel option spends no mana"
+    );
+}
+
+/// T14 — CR 601.2a + CR 601.2b + CR 708.4 + CR 702.37c (Assemble the Players
+/// rulings): two Assemble the Players each admit Ainok Survivalist face up and
+/// face down, so the menu offers both casting methods under each permission.
+/// Casting face down under A pays {3} and spends only A's slot.
+#[test]
+fn library_face_down_cast_is_announced_per_permission() {
+    let db = load_db().expect("the committed integration card fixture loads");
+    let (mut runner, (assemble_a, assemble_b, ainok)) =
+        board(mana(ManaType::Green, 3), |scenario| {
+            let assemble_a = add_assemble_the_players(scenario);
+            let assemble_b = add_assemble_the_players(scenario);
+            (assemble_a, assemble_b, add_ainok_to_library(scenario, db))
+        });
+    assert_eq!(
+        runner.state().players[0].library.front(),
+        Some(&ainok),
+        "reach guard: Ainok Survivalist is the top card"
+    );
+    announce_cast(&mut runner, ainok);
+    let options = menu_options(&runner);
+    assert_eq!(
+        options.len(),
+        4,
+        "reach guard: two methods under two permissions"
+    );
+    for source in [assemble_a, assemble_b] {
+        route_index(&options, CastingVariant::Normal, Some(source));
+        let face_down = &options[route_index(&options, CastingVariant::FaceDown, Some(source))];
+        assert_eq!(face_down.mana_cost, ManaCost::generic(3));
+        assert_eq!(face_down.additional_cost, None);
+    }
+
+    runner
+        .act(GameAction::ChooseCastingVariant {
+            index: route_index(&options, CastingVariant::FaceDown, Some(assemble_a)),
+        })
+        .expect("Assemble the Players A authorizes the face-down cast");
+    assert!(
+        runner.state().objects[&ainok].face_down,
+        "the spell is cast face down"
+    );
+    resolve_cast(&mut runner, ainok);
+    assert!(
+        runner.state().objects[&ainok].face_down,
+        "it resolves face down"
+    );
+    assert_eq!(pool(&runner), 0, "the face-down cast pays {{3}}");
+    assert!(slot_used(&runner, assemble_a), "A's slot is spent");
+    assert!(!slot_used(&runner, assemble_b), "B's slot is untouched");
+}
+
+/// T15 — CR 118.9a + CR 601.2b + CR 702.37c (Bolas's Citadel and Future Sight
+/// rulings): Citadel's permission carries its own alternative cost, so only
+/// Future Sight authorizes Ainok Survivalist's face-down cast. The menu keeps
+/// the face-down cast as one unannounced option, and it pays {3} and no life.
+#[test]
+fn alternative_cost_permission_never_authorizes_face_down_cast() {
+    let db = load_db().expect("the committed integration card fixture loads");
+    let (mut runner, (citadel, future_sight, ainok)) =
+        board(mana(ManaType::Green, 3), |scenario| {
+            let citadel = add_citadel(scenario);
+            let future_sight = add_future_sight(scenario);
+            (citadel, future_sight, add_ainok_to_library(scenario, db))
+        });
+    announce_cast(&mut runner, ainok);
+    let options = menu_options(&runner);
+    route_index(&options, CastingVariant::Normal, Some(citadel));
+    route_index(&options, CastingVariant::Normal, Some(future_sight));
+    assert_eq!(
+        options.len(),
+        3,
+        "two printed-cost options and one face-down"
+    );
+    let face_down: Vec<_> = options
+        .iter()
+        .filter(|option| option.variant == CastingVariant::FaceDown)
+        .collect();
+    assert_eq!(face_down.len(), 1, "one face-down option: {options:?}");
+    assert_eq!(face_down[0].library_permission, None);
+    assert_eq!(face_down[0].mana_cost, ManaCost::generic(3));
+
+    runner
+        .act(GameAction::ChooseCastingVariant {
+            index: route_index(&options, CastingVariant::FaceDown, None),
+        })
+        .expect("Future Sight authorizes the face-down cast");
+    assert!(
+        runner.state().objects[&ainok].face_down,
+        "reach guard: the spell is cast face down"
+    );
+    resolve_cast(&mut runner, ainok);
+    assert!(runner.state().objects[&ainok].face_down);
+    assert_eq!(runner.life(P0), 20, "no life is paid");
+    assert_eq!(pool(&runner), 0, "the face-down cast pays {{3}}");
+}
+
+/// T16 — CR 118.9a + CR 118.9b (Bolas's Citadel ruling): Citadel alone cannot
+/// authorize the face-down cast, so Ainok Survivalist is cast face up, paying
+/// life equal to its mana value, with no face-down offer.
+#[test]
+fn citadel_alone_offers_no_face_down_cast() {
+    let db = load_db().expect("the committed integration card fixture loads");
+    let (mut runner, ainok) = board(mana(ManaType::Green, 3), |scenario| {
+        add_citadel(scenario);
+        add_ainok_to_library(scenario, db)
+    });
+    let legal = engine::ai_support::legal_actions(runner.state());
+    assert!(
+        legal.iter().any(|action| matches!(
+            action,
+            GameAction::CastSpell { object_id, .. } if *object_id == ainok
+        )),
+        "reach guard: the printed cast is admitted, legal {legal:?}"
+    );
+    announce_cast(&mut runner, ainok);
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::AlternativeCastChoice {
+                keyword: AlternativeCastKeyword::FaceDown,
+                ..
+            }
+        ),
+        "no face-down offer under Citadel, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        !runner.state().objects[&ainok].face_down,
+        "the spell is cast face up"
+    );
+    resolve_cast(&mut runner, ainok);
+    assert!(!runner.state().objects[&ainok].face_down);
+    assert_eq!(runner.life(P0), 18, "Citadel's cast pays 2 life");
+    assert_eq!(pool(&runner), 3, "Citadel's cast spends no mana");
+}
+
+/// T17 — CR 601.2b + CR 708.4 + CR 702.37c (Assemble the Players rulings):
+/// Thundermane Dragon admits only the face-up Glacial Stalker (power 4) and the
+/// two Assemble the Players admit only its face-down 2/2. The menu keeps the
+/// printed-cost cast as one unannounced option beside one face-down option per
+/// Assemble; casting face down under A spends only A's slot and grants no
+/// haste.
+#[test]
+fn face_down_route_has_its_own_permissions() {
+    let db = load_db().expect("the committed integration card fixture loads");
+    let (mut runner, (assemble_a, assemble_b, stalker)) =
+        board(mana(ManaType::Blue, 6), |scenario| {
+            add_thundermane(scenario);
+            let assemble_a = add_assemble_the_players(scenario);
+            let assemble_b = add_assemble_the_players(scenario);
+            (
+                assemble_a,
+                assemble_b,
+                add_glacial_stalker_to_library(scenario, db),
+            )
+        });
+    announce_cast(&mut runner, stalker);
+    let options = menu_options(&runner);
+    assert_eq!(options.len(), 3, "reach guard: {options:?}");
+    route_index(&options, CastingVariant::Normal, None);
+    route_index(&options, CastingVariant::FaceDown, Some(assemble_b));
+
+    runner
+        .act(GameAction::ChooseCastingVariant {
+            index: route_index(&options, CastingVariant::FaceDown, Some(assemble_a)),
+        })
+        .expect("Assemble the Players A authorizes the face-down cast");
+    assert!(
+        runner.state().objects[&stalker].face_down,
+        "reach guard: the spell is cast face down"
+    );
+    resolve_cast(&mut runner, stalker);
+    assert!(runner.state().objects[&stalker].face_down);
+    assert_eq!(pool(&runner), 3, "the face-down cast pays {{3}}");
+    assert!(slot_used(&runner, assemble_a), "A's slot is spent");
+    assert!(!slot_used(&runner, assemble_b), "B's slot is untouched");
+    assert!(
+        !has_haste(&runner, stalker),
+        "Thundermane's haste rider is not on the face-down cast"
+    );
+}
+
+/// T18 — CR 702.37c (Future Sight ruling): Future Sight alone authorizes both
+/// of Ainok Survivalist's casting methods, so no permission is announced and
+/// the existing face-down offer makes the choice.
+#[test]
+fn single_permission_keeps_face_down_offer() {
+    let db = load_db().expect("the committed integration card fixture loads");
+    let (mut runner, ainok) = board(mana(ManaType::Green, 3), |scenario| {
+        add_future_sight(scenario);
+        add_ainok_to_library(scenario, db)
+    });
+    announce_cast(&mut runner, ainok);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::AlternativeCastChoice {
+                keyword: AlternativeCastKeyword::FaceDown,
+                ..
+            }
+        ),
+        "the face-down offer, not a permission menu, got {:?}",
+        runner.state().waiting_for
+    );
 }
