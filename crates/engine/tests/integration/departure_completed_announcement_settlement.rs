@@ -2596,7 +2596,7 @@ fn tap_land_for_mana(runner: &mut GameRunner, land: ObjectId) {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .unwrap_or_else(|| {
@@ -2606,7 +2606,10 @@ fn tap_land_for_mana(runner: &mut GameRunner, land: ObjectId) {
             )
         });
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("the engine-authored land tap is accepted");
 }
 

@@ -711,6 +711,7 @@ fn castability_follows_two_swamps_through_a_filter_land_payment() {
         &mut state,
         GameAction::TapLandForMana {
             selection: first_swamp_selection,
+            payment_mode: CastPaymentMode::Auto,
         },
     )
     .expect("the first Swamp activation must resolve");
@@ -743,6 +744,7 @@ fn castability_follows_two_swamps_through_a_filter_land_payment() {
         &mut state,
         GameAction::TapLandForMana {
             selection: second_swamp_selection,
+            payment_mode: CastPaymentMode::Auto,
         },
     )
     .expect("the untouched second Swamp must be usable during payment");

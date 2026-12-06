@@ -27945,6 +27945,7 @@ fn exact_mana_ability_successors(
     let action = match super::mana_sources::priority_mana_route(&state, selection) {
         Some(super::mana_sources::PriorityManaRoute::LandTap) => GameAction::TapLandForMana {
             selection: selection.clone(),
+            payment_mode: CastPaymentMode::Auto,
         },
         Some(super::mana_sources::PriorityManaRoute::NonlandActivation) => {
             GameAction::ActivateManaSource {
@@ -34447,14 +34448,31 @@ pub(crate) fn activates_mana_ability(state: &GameState, action: &GameAction) -> 
 }
 
 /// CR 605.3a + CR 601.2g: `action` activates a mana ability whose cost holds no
-/// mana payment (Sol Ring, Krark-Clan Ironworks, Elvish Spirit Guide) — it has
-/// no payment window of its own, so there is no manual way to pay it.
+/// mana payment (Sol Ring, Krark-Clan Ironworks, Elvish Spirit Guide, a basic
+/// land) — it has no payment window of its own, so there is no manual way to
+/// pay it.
 pub(crate) fn activates_mana_ability_without_mana_payment(
     state: &GameState,
     action: &GameAction,
 ) -> bool {
-    activated_mana_ability(state, action)
-        .is_some_and(|ability| super::mana_abilities::mana_sub_cost_of(&ability.cost).is_none())
+    let has_no_mana_payment = |ability: &AbilityDefinition| {
+        super::mana_abilities::mana_sub_cost_of(&ability.cost).is_none()
+    };
+    match action {
+        GameAction::ActivateAbility { .. } => {
+            activated_mana_ability(state, action).is_some_and(has_no_mana_payment)
+        }
+        // CR 605.3a + CR 305.6: a land tap activates the land's indexed mana
+        // ability, or (no index) a basic land type's intrinsic "{T}: Add
+        // [mana symbol]", whose cost holds no mana.
+        GameAction::TapLandForMana { selection, .. } => {
+            selection.ability_index.is_none_or(|ability_index| {
+                mana_ability_at(state, selection.source.object_id, ability_index)
+                    .is_some_and(has_no_mana_payment)
+            })
+        }
+        _ => false,
+    }
 }
 
 /// The mana ability `action` activates, if it activates one.
@@ -34470,10 +34488,19 @@ fn activated_mana_ability<'a>(
     else {
         return None;
     };
+    mana_ability_at(state, *source_id, *ability_index)
+}
+
+/// The mana ability at `ability_index` of `source_id`, if that ability is one.
+fn mana_ability_at(
+    state: &GameState,
+    source_id: ObjectId,
+    ability_index: usize,
+) -> Option<&AbilityDefinition> {
     state
         .objects
-        .get(source_id)
-        .and_then(|obj| obj.abilities.get(*ability_index))
+        .get(&source_id)
+        .and_then(|obj| obj.abilities.get(ability_index))
         .filter(|ability| super::mana_abilities::is_mana_ability(ability))
 }
 

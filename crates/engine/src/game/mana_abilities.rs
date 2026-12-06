@@ -1464,6 +1464,9 @@ pub fn activate_mana_ability_with_payment_mode(
     )
 }
 
+/// CR 605.3a + CR 602.2b: a land's mana ability activated with the player's
+/// payment mode; Manual stops before its mana sub-cost is paid (see
+/// `advance_mana_ability_activation`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn activate_mana_ability_with_selected_taps(
     state: &mut GameState,
@@ -1475,6 +1478,7 @@ pub(super) fn activate_mana_ability_with_selected_taps(
     resume: ManaAbilityResume,
     color_override: Option<ProductionOverride>,
     selected_taps_for_mana: Vec<TapsForManaSelection>,
+    payment_mode: CastPaymentMode,
 ) -> Result<WaitingFor, EngineError> {
     begin_mana_ability_activation(
         state,
@@ -1486,7 +1490,7 @@ pub(super) fn activate_mana_ability_with_selected_taps(
         resume,
         color_override,
         selected_taps_for_mana,
-        CastPaymentMode::Auto,
+        payment_mode,
     )
 }
 

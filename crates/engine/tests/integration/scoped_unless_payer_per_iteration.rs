@@ -701,7 +701,10 @@ fn bellowing_mauler_prompt_opens_no_mana_window() {
         &[p0_bears, altar],
         vec![
             activate_altar(altar),
-            GameAction::TapLandForMana { selection },
+            GameAction::TapLandForMana {
+                selection,
+                payment_mode: CastPaymentMode::Auto,
+            },
         ],
     );
     for refusal in &refusals {
@@ -755,7 +758,10 @@ fn bellowing_mauler_prompt_opens_no_mana_window() {
         P1,
         p1_swamp,
         &[p1_bears],
-        vec![GameAction::TapLandForMana { selection }],
+        vec![GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        }],
     );
     for refusal in &refusals {
         assert!(
@@ -842,7 +848,10 @@ fn viper_branch_and_pick_prompts_open_no_mana_window() {
             &p1_permanents,
             vec![
                 activate_altar(altar),
-                GameAction::TapLandForMana { selection },
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                },
             ],
         );
 
@@ -886,7 +895,10 @@ fn viper_branch_and_pick_prompts_open_no_mana_window() {
             &p1_permanents,
             vec![
                 activate_altar(altar),
-                GameAction::TapLandForMana { selection },
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                },
             ],
         );
 

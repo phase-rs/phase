@@ -196,7 +196,7 @@ fn drive(runner: &mut GameRunner, spell: ObjectId, answers: &Answers) -> Trail {
                         if !used.contains(source_id))
                 });
                 let land = grouped.values().flatten().find(|a| {
-                    matches!(a, GameAction::TapLandForMana { selection }
+                    matches!(a, GameAction::TapLandForMana { selection, .. }
                         if !used.contains(&selection.source.object_id))
                 });
                 match ability.or(land) {
@@ -956,7 +956,7 @@ fn counted_mana_pays_for_a_cast_with_its_exile() {
         .values()
         .flatten()
         .find(|action| {
-            matches!(action, GameAction::TapLandForMana { selection }
+            matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == crypt && selection.ability_index == Some(1))
         })
         .cloned()

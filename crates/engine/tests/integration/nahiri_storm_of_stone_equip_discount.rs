@@ -101,7 +101,7 @@ fn tap_for_mana(runner: &mut GameRunner, land: ObjectId) {
         .get(&land)
         .and_then(|actions| {
             actions.iter().find(|action| {
-                matches!(action, GameAction::TapLandForMana { selection }
+                matches!(action, GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == land)
             })
         })

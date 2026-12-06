@@ -335,7 +335,8 @@ pub fn mana_activation_ability(
             ability_index,
             ..
         } => (*source_id, *ability_index),
-        GameAction::TapLandForMana { selection } | GameAction::ActivateManaSource { selection } => {
+        GameAction::TapLandForMana { selection, .. }
+        | GameAction::ActivateManaSource { selection } => {
             (selection.source.object_id, selection.ability_index?)
         }
         _ => return None,

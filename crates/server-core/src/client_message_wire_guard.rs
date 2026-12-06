@@ -890,6 +890,7 @@ mod tests {
                     penalty: ManaSourcePenalty::None,
                     taps_for_mana: Vec::new(),
                 },
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
             },
         };
 
@@ -944,6 +945,7 @@ mod tests {
                         ]),
                     }],
                 },
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
             },
         };
 

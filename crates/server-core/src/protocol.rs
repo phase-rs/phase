@@ -1454,6 +1454,7 @@ mod tests {
                     production_override: ProductionOverride::SingleColor(ManaType::Red),
                 }],
             },
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
         };
         let msg = ClientMessage::Action {
             action: action.clone(),
@@ -1469,7 +1470,7 @@ mod tests {
             _ => panic!("wrong variant"),
         }
 
-        let GameAction::TapLandForMana { selection } = action else {
+        let GameAction::TapLandForMana { selection, .. } = action else {
             unreachable!("fixture action is a land-mana selection");
         };
         let generic = GameAction::ActivateManaSource { selection };

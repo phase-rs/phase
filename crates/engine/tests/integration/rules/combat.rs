@@ -13,7 +13,7 @@ fn tap_land_action(runner: &GameRunner, object_id: ObjectId) -> GameAction {
     )
     .into_iter()
     .find(|action| {
-        matches!(action, GameAction::TapLandForMana { selection }
+        matches!(action, GameAction::TapLandForMana { selection, .. }
             if selection.source.object_id == object_id)
     })
     .expect("land must expose semantic mana action")

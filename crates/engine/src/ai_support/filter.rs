@@ -54,7 +54,7 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
-use crate::types::mana::{ManaColor, ManaCost};
+use crate::types::mana::{ManaColor, ManaCost, ManaSourceSelection};
 use crate::types::player::PlayerId;
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
@@ -939,9 +939,10 @@ struct LegalityKey {
     /// DeclareBlocker only: the blocked attacker's interned fingerprint id plus
     /// its ring-bearer designation (CR 701.54c/e). `None` for other classes.
     counterpart: Option<(u32, bool)>,
-    /// ActivateAbility only: the payment mode the activation is judged in
-    /// (CR 602.2b + CR 601.2g — a manual payment's life is judged after the
-    /// mana-ability window). `None` for other classes.
+    /// ActivateAbility and TapLandForMana only: the payment mode the activation
+    /// is judged in (CR 602.2b + CR 601.2g — a manual payment's life is judged
+    /// after the mana-ability window, and a manual land mana ability stops at
+    /// its own payment window). `None` for other classes.
     payment_mode: Option<CastPaymentMode>,
 }
 
@@ -1605,34 +1606,19 @@ fn legality_equivalence_key(
             key.is_blocked = crate::game::restrictions::is_source_blocked(state, *source_id);
             Some(key)
         }
-        GameAction::TapLandForMana { selection } | GameAction::ActivateManaSource { selection } => {
-            if poison.has_activation {
-                return None;
-            }
-            let object_id = selection.source.object_id;
-            state.objects.get(&object_id)?;
-            let fp = interner.intern(state, object_id)?;
-            let mut key = LegalityKey::new(LegalityClass::ManaTap, fp);
-            let ability_index = selection.ability_index;
-            key.ability_index = ability_index;
-            let lookup_index = ability_index.unwrap_or(0);
-            // CR 602.5c: fold the per-acquisition budget; an unresolvable
-            // slot reads a missing entry as count 0.
-            let usage =
-                crate::game::restrictions::ability_usage_key(state, object_id, lookup_index);
-            key.activations_this_turn = usage
-                .as_ref()
-                .and_then(|usage| state.activated_abilities_this_turn.get(usage).copied())
-                .unwrap_or(0);
-            key.activations_this_game = usage
-                .as_ref()
-                .and_then(|usage| state.activated_abilities_this_game.get(usage).copied())
-                .unwrap_or(0);
-            key.source_attacked_this_turn = state.creatures_attacked_this_turn.contains(&object_id);
-            key.is_attacking = crate::game::restrictions::is_source_attacking(state, object_id);
-            key.is_blocking = crate::game::restrictions::is_source_blocking(state, object_id);
-            key.is_blocked = crate::game::restrictions::is_source_blocked(state, object_id);
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode,
+        } => {
+            let mut key = mana_tap_key(state, selection, poison, interner)?;
+            // CR 602.2b + CR 601.2g: the payment mode decides whether the land's
+            // mana ability stops at its own payment window, so Auto and Manual
+            // siblings are judged apart.
+            key.payment_mode = Some(*payment_mode);
             Some(key)
+        }
+        GameAction::ActivateManaSource { selection } => {
+            mana_tap_key(state, selection, poison, interner)
         }
         GameAction::UntapLandForMana { object_id } => {
             if poison.has_activation {
@@ -1658,6 +1644,42 @@ fn legality_equivalence_key(
         // non-object ChooseTarget): fresh per-candidate simulation.
         _ => None,
     }
+}
+
+/// The `ManaTap` legality key shared by both mana-source actions: the source's
+/// class and the activated ability's per-acquisition budget and combat role.
+fn mana_tap_key(
+    state: &GameState,
+    selection: &ManaSourceSelection,
+    poison: &LegalityPoisonGates,
+    interner: &mut FingerprintInterner,
+) -> Option<LegalityKey> {
+    if poison.has_activation {
+        return None;
+    }
+    let object_id = selection.source.object_id;
+    state.objects.get(&object_id)?;
+    let fp = interner.intern(state, object_id)?;
+    let mut key = LegalityKey::new(LegalityClass::ManaTap, fp);
+    let ability_index = selection.ability_index;
+    key.ability_index = ability_index;
+    let lookup_index = ability_index.unwrap_or(0);
+    // CR 602.5c: fold the per-acquisition budget; an unresolvable
+    // slot reads a missing entry as count 0.
+    let usage = crate::game::restrictions::ability_usage_key(state, object_id, lookup_index);
+    key.activations_this_turn = usage
+        .as_ref()
+        .and_then(|usage| state.activated_abilities_this_turn.get(usage).copied())
+        .unwrap_or(0);
+    key.activations_this_game = usage
+        .as_ref()
+        .and_then(|usage| state.activated_abilities_this_game.get(usage).copied())
+        .unwrap_or(0);
+    key.source_attacked_this_turn = state.creatures_attacked_this_turn.contains(&object_id);
+    key.is_attacking = crate::game::restrictions::is_source_attacking(state, object_id);
+    key.is_blocking = crate::game::restrictions::is_source_blocking(state, object_id);
+    key.is_blocked = crate::game::restrictions::is_source_blocked(state, object_id);
+    Some(key)
 }
 
 #[cfg(test)]
@@ -2706,6 +2728,53 @@ mod tests {
         assert_ne!(
             ka, kb,
             "activation count must be folded per acquisition into the key"
+        );
+    }
+
+    /// CR 602.2b + CR 601.2g: a land tap's payment mode decides whether its
+    /// mana ability stops at its own payment window, so the Auto and Manual
+    /// siblings of one land tap never share a memoized legality verdict. An
+    /// `ActivateManaSource` carries no mode.
+    #[test]
+    fn payment_mode_is_folded_into_a_land_tap_key() {
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        let land = make_object(&mut state, 200, 0, "Overflowing Basin");
+        let selection = ManaSourceSelection {
+            source: crate::types::identifiers::ObjectIncarnationRef {
+                object_id: land,
+                incarnation: 0,
+            },
+            ability_index: Some(0),
+            mana_type: ManaType::Green,
+            output: crate::types::mana::ManaSourceOutput::Concrete(ManaType::Green),
+            atomic_combination: Some(vec![ManaType::Green, ManaType::Blue]),
+            restrictions: Vec::new(),
+            penalty: crate::types::mana::ManaSourcePenalty::None,
+            taps_for_mana: Vec::new(),
+        };
+        let poison = LegalityPoisonGates::compute(&state);
+        let mut interner = FingerprintInterner::default();
+        let mut key =
+            |action: GameAction| legality_equivalence_key(&state, &action, &poison, &mut interner);
+        let auto = key(GameAction::TapLandForMana {
+            selection: selection.clone(),
+            payment_mode: CastPaymentMode::Auto,
+        });
+        let manual = key(GameAction::TapLandForMana {
+            selection: selection.clone(),
+            payment_mode: CastPaymentMode::Manual,
+        });
+        let source = key(GameAction::ActivateManaSource { selection });
+        assert!(auto.is_some() && manual.is_some(), "reach guard: keyed");
+        assert_ne!(auto, manual, "the land tap's mode is folded into its key");
+        assert_eq!(
+            source
+                .expect("the mana-source action is keyed")
+                .payment_mode,
+            None
         );
     }
 

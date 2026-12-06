@@ -1812,7 +1812,10 @@ fn representative_mana_action_ends_session_without_resolving_frozen_entry() {
     let result = apply(
         &mut state,
         PlayerId(0),
-        GameAction::TapLandForMana { selection },
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        },
     )
     .unwrap();
 
@@ -1890,7 +1893,10 @@ fn turn_controller_action_ends_controlled_representative_session_without_resolvi
     let result = apply(
         &mut state,
         PlayerId(2),
-        GameAction::TapLandForMana { selection },
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        },
     )
     .unwrap();
 
@@ -5265,7 +5271,10 @@ fn a_mana_ability_keeps_the_auto_pass_interruption() {
     apply(
         runner.state_mut(),
         P0,
-        GameAction::TapLandForMana { selection },
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        },
     )
     .expect("P0 taps the land");
 

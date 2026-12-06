@@ -452,7 +452,13 @@ fn exterminate_reserves_distinct_daleks_then_copies_and_retargets() {
                 .into_iter()
                 .find(|selection| Some(selection.source.object_id) == swamp)
                 .expect("spare black mana");
-            act(&mut runner, GameAction::TapLandForMana { selection });
+            act(
+                &mut runner,
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
             payment_events.extend(act(&mut runner, GameAction::PassPriority));
         }
         for dalek in [mana_dalek, sick_dalek] {
@@ -812,7 +818,13 @@ fn exterminate_can_reserve_pili_pala_after_it_attacks() {
     assert!(runner.state().objects[&pili].tapped);
     for selection in activatable_mana_source_selections(runner.state(), P0) {
         if selection.source.object_id != pili {
-            act(&mut runner, GameAction::TapLandForMana { selection });
+            act(
+                &mut runner,
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
         }
     }
     cast(&mut runner, spell, CastPaymentMode::Auto);

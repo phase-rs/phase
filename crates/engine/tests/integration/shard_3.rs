@@ -477,6 +477,7 @@ mod issue_11594_theorist_jace_draw_step;
 mod issue_11610_big_game_hunter;
 mod issue_11693_coat_of_arms_scute_swarm;
 mod issue_11696_extort_manual_mana_choice;
+mod issue_11862_land_manual_mana_ability_payment;
 mod issue_1202_prepared_spell_cast_timing;
 mod issue_1206_shelob_spider_death_tokens;
 mod issue_1297_venture_initiative_triggers;

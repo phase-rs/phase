@@ -209,13 +209,13 @@ fn land_row(state: &GameState, act: (ObjectId, usize), hint: &str) -> Option<Gam
         .values()
         .flatten()
         .filter(|x| {
-            matches!(x, GameAction::TapLandForMana { selection }
+            matches!(x, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == act.0 && selection.ability_index == Some(act.1))
         })
         .collect();
     rows.iter()
         .find(|x| {
-            matches!(x, GameAction::TapLandForMana { selection }
+            matches!(x, GameAction::TapLandForMana { selection, .. }
                 if !hint.is_empty() && format!("{:?}", selection.mana_type) == hint)
         })
         .or(rows.first())

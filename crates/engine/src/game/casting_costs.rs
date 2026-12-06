@@ -24973,7 +24973,7 @@ mod tests {
                 .iter()
                 .find(|action| {
                     matches!(action,
-                GameAction::TapLandForMana { selection } if selection.mana_type == color)
+                GameAction::TapLandForMana { selection, .. } if selection.mana_type == color)
                 })
                 .unwrap()
                 .clone();
@@ -25873,7 +25873,7 @@ mod tests {
                 .iter()
                 .find(|action| {
                     matches!(action,
-                GameAction::TapLandForMana { selection } if selection.mana_type == color)
+                GameAction::TapLandForMana { selection, .. } if selection.mana_type == color)
                 })
                 .unwrap()
                 .clone();
@@ -26299,7 +26299,7 @@ mod tests {
                     .iter()
                     .find(|action| {
                         matches!(action,
-                    crate::types::actions::GameAction::TapLandForMana { selection }
+                    crate::types::actions::GameAction::TapLandForMana { selection, .. }
                     if selection.mana_type == ManaType::Colorless)
                     })
                     .unwrap()

@@ -464,7 +464,10 @@ fn a_built_land_tap_moves_the_same_record_through_the_same_boundary() {
     assert!(choices(board.runner.state()).is_empty());
     board
         .runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("the engine's own semantic selection is accepted");
     let seq = choices(board.runner.state());
     assert_eq!(

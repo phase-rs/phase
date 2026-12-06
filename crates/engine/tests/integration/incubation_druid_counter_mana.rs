@@ -55,7 +55,10 @@ fn adapt(runner: &mut GameRunner, druid: ObjectId, lands: [ObjectId; 5]) {
             .and_then(|option| option.semantic_selection(runner.state()))
             .expect("each basic land offers its mana ability");
         runner
-            .act(GameAction::TapLandForMana { selection })
+            .act(GameAction::TapLandForMana {
+                selection,
+                payment_mode: CastPaymentMode::Auto,
+            })
             .unwrap();
     }
     runner.activate(druid, 1).resolve();

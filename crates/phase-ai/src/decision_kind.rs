@@ -405,6 +405,7 @@ mod tests {
                         penalty: engine::types::mana::ManaSourcePenalty::None,
                         taps_for_mana: Vec::new(),
                     },
+                    payment_mode: CastPaymentMode::Auto,
                 }
             ),
             DecisionKind::ActivateManaAbility
