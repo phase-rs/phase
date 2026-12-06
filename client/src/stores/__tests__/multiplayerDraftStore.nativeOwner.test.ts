@@ -657,36 +657,48 @@ describe("the native draft owner", () => {
       }
 
       owner.emit({ type: "draftViewUpdated", view: building });
-      store().setWorkspacePlacement(kept, { zone: "deck", row: 0, column: 0, order: 0 });
+      store().setWorkspacePlacement(moved, { zone: "deck", row: 0, column: 0, order: 0 });
       const replyAfterUpdate = held<DraftPlayerView>();
       owner.submitDeck.mockReturnValueOnce(replyAfterUpdate.promise);
       const submissionBeforeUpdate = store().submitDeck();
-      expect(owner.submitDeck).toHaveBeenCalledTimes(2);
+      expect(owner.submitDeck).toHaveBeenNthCalledWith(
+        2, ["Walking Corpse", "Swamp"], [], undefined, [moved, null],
+      );
       const advanced = view({ ...building, status: "MatchInProgress" });
       owner.emit({ type: "draftViewUpdated", view: advanced });
+      const autosavesBeforeAcceptance = vi.mocked(autosaveDraftDeck).mock.calls.length;
       replyAfterUpdate.resolve(accepted);
       await submissionBeforeUpdate;
-      expect(store()).toMatchObject({ view: advanced, phase: "matchInProgress" });
+      const partition = { mainDeck: ["Walking Corpse", "Swamp"], sideboard: ["Walking Corpse"] };
+      expect(store()).toMatchObject({
+        view: advanced, phase: "matchInProgress",
+        submittedPartition: partition,
+        submittedWorkspaceState: { placements: { [moved]: { zone: "deck" }, [kept]: { zone: "sideboard" } } },
+      });
+      expect(autosaveDraftDeck).toHaveBeenCalledTimes(autosavesBeforeAcceptance + 1);
+      expect(autosaveDraftDeck).toHaveBeenLastCalledWith({
+        view: building, setCode: null, partition, commanders: [], companion: null,
+      });
 
       const betweenRounds = view({
         ...building, status: "RoundComplete", pod_policy: "Casual", current_round: 1,
       });
       owner.emit({ type: "draftViewUpdated", view: betweenRounds });
-      store().setWorkspacePlacement(kept, { zone: "sideboard", row: 0, column: 0, order: 1 });
-      store().setWorkspacePlacement(moved, { zone: "deck", row: 0, column: 0, order: 0 });
+      store().setWorkspacePlacement(moved, { zone: "sideboard", row: 0, column: 0, order: 1 });
+      store().setWorkspacePlacement(kept, { zone: "deck", row: 0, column: 0, order: 0 });
       const roundReply = held<DraftPlayerView>();
       owner.submitDeck.mockReturnValueOnce(roundReply.promise);
       const revision = store().submitDeck();
       expect(owner.submitDeck).toHaveBeenNthCalledWith(
-        3, ["Walking Corpse", "Swamp"], [], undefined, [moved, null],
+        3, ["Walking Corpse", "Swamp"], [], undefined, [kept, null],
       );
-      expect(store().submittedWorkspaceState?.placements[kept]?.zone).toBe("deck");
+      expect(store().submittedWorkspaceState?.placements[moved]?.zone).toBe("deck");
       const revised = view({ ...betweenRounds, standings: [] });
       roundReply.resolve(revised);
       await revision;
       expect(store()).toMatchObject({
         view: revised, phase: "roundComplete",
-        submittedWorkspaceState: { placements: { [moved]: { zone: "deck" }, [kept]: { zone: "sideboard" } } },
+        submittedWorkspaceState: { placements: { [kept]: { zone: "deck" }, [moved]: { zone: "sideboard" } } },
       });
 
       owner.emit({ type: "draftViewUpdated", view: building });
