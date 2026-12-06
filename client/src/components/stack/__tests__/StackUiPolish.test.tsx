@@ -416,6 +416,13 @@ describe("one fan step for every row", () => {
     // Back onto the card: the preview opens again.
     fireEvent.mouseEnter(imago, { relatedTarget: callout });
     expect(useUiStore.getState().inspectedObjectId).toBe(1020);
+    // Onto the card's bolt tab, a control of its own: the preview closes; off it, it opens.
+    const tab = within(imago).getByTestId("stack-callout-toggle");
+    fireEvent.mouseOver(tab);
+    act(() => vi.advanceTimersByTime(100));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    fireEvent.mouseOver(imago);
+    expect(useUiStore.getState().inspectedObjectId).toBe(1020);
   });
 });
 

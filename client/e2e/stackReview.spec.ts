@@ -1744,14 +1744,14 @@ test("sixth review: a covered ability's strip opens its bubble on a 320px screen
   await expect(shownCallout(page)).toHaveCount(0);
   await hitTest(page.getByRole("button", { name: "Collapse stack panel", exact: true }));
   for (const entry of entries) await hitTest(entry.getByTestId("stack-controller-name"));
-  // Covered abilities carry a marker on their strip; the marker is not a target.
+  // Every ability carries its bolt tab; the covered ones are those without the Next badge.
   const covered = [];
   for (const entry of entries) {
-    if (await entry.getByTestId("stack-callout-marker").count() > 0) covered.push(entry);
+    await expect(entry.getByTestId("stack-callout-toggle")).toHaveCount(1);
+    if (await entry.getByTestId("stack-next-badge").count() === 0) covered.push(entry);
   }
   expect(covered.length).toBeGreaterThan(0);
   for (const entry of covered) {
-    await expect(entry.getByTestId("stack-callout-marker")).toHaveCSS("pointer-events", "none");
     // First tap on the strip opens this entry's bubble, without the inspector.
     const point = await stripPoint(entry);
     await page.touchscreen.tap(point.x, point.y);
@@ -1794,6 +1794,40 @@ test("sixth review: the game menu opens over an open bubble and stays usable", a
   await tap(page, item);
   await expectLogState(page, "open");
 });
+
+// Howard, 2026-12-06: the bolt tab on an ability card shrinks its bubble back into the card,
+// so the board behind it can be clicked, and opens it again.
+for (const size of [{ width: 1440, height: 900 }, { width: 820, height: 1180 }]) {
+  test(`bolt tab: shrinks the bubble into its card and back, ${size.width}x${size.height}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await loadBoard(page, { scale: 1, logPanelLastChoice: "closed" });
+    const entry = page.locator(`[data-stack-entry="${triggerId}"]`);
+    const toggle = entry.getByTestId("stack-callout-toggle");
+    await openCallout(page, entry);
+    const bubble = shownCallout(page);
+    await waitForStill(bubble);
+    const where = await rectangle(bubble);
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    // A mouse where hover opens bubbles (1024px and wider), a touch below.
+    const press = async () => {
+      await hitTest(toggle);
+      if (size.width >= 1024) await toggle.click();
+      else await tap(page, toggle);
+    };
+    await press();
+    // Gone, its fade included: the board under where it was takes the pointer again.
+    await expect(page.locator("[data-stack-callout]")).toHaveCount(0);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const under = await page.evaluate(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      return hit === null ? null : Boolean(hit.closest("[data-stack-callout], [data-stack-entry]"));
+    }, { x: where.x + where.width / 2, y: where.y + where.height / 2 });
+    expect(under).toBe(false);
+    await press();
+    await expect(shownCallout(page)).toContainText(triggerText);
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+}
 
 /** Open Flex Layout's editor from the game menu; returns its Done button. */
 async function customizeLayout(page: Page) {

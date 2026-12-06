@@ -218,7 +218,7 @@ describe("StackEntry", () => {
         data: { source_id: 42, ability: { targets: [], source_card_id: 7 }, source_name: "Ophiomancer" },
       },
     });
-    const mount = (calloutOpen: boolean, handlers: { onTap?: () => void; onDismissCallout?: () => void } = {}) => {
+    const mount = (calloutOpen: boolean, handlers: { onTap?: () => void; onDismissCallout?: () => void; onAskCallout?: () => void } = {}) => {
       const gameState = createGameState({ objects: {}, stack: [ability] });
       act(() => {
         useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
@@ -251,13 +251,29 @@ describe("StackEntry", () => {
       expect(useUiStore.getState().inspectedObjectId).toBe(42);
     });
 
-    it("shows a bolt marker, with no target of its own, only while its bubble is shut", () => {
-      const { rerender } = mount(false);
-      const marker = screen.getByTestId("stack-callout-marker");
-      expect(marker).toHaveAttribute("aria-hidden", "true");
-      expect(marker).toHaveClass("pointer-events-none");
-      rerender(<StackEntry calloutOpen entry={ability} index={0} isTop={false} cardSize={{ width: 112, height: 156 }} />);
-      expect(screen.queryByTestId("stack-callout-marker")).not.toBeInTheDocument();
+    // Howard, 2026-12-06: the mock-up's bolt tab on the card shrinks its bubble back into the
+    // card and opens it again.
+    it("has a bolt tab that shuts its open bubble and asks for a shut one", () => {
+      const onDismissCallout = vi.fn();
+      const onAskCallout = vi.fn();
+      const onTap = vi.fn();
+      const { rerender } = mount(false, { onDismissCallout, onAskCallout, onTap });
+      const tab = () => screen.getByTestId("stack-callout-toggle");
+      expect(tab()).toHaveAccessibleName("Show ability text");
+      expect(tab()).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(tab());
+      expect(onAskCallout).toHaveBeenCalledTimes(1);
+      expect(onTap).toHaveBeenCalledTimes(1);
+      expect(onDismissCallout).not.toHaveBeenCalled();
+      rerender(<StackEntry calloutOpen entry={ability} index={0} isTop={false} cardSize={{ width: 112, height: 156 }} onDismissCallout={onDismissCallout} onAskCallout={onAskCallout} onTap={onTap} />);
+      expect(tab()).toHaveAccessibleName("Hide ability text");
+      expect(tab()).toHaveAttribute("aria-expanded", "true");
+      expect(tab()).toHaveAttribute("aria-controls", screen.getByTestId("stack-callout").id);
+      fireEvent.click(tab());
+      expect(onDismissCallout).toHaveBeenCalledTimes(1);
+      expect(onAskCallout).toHaveBeenCalledTimes(1);
+      // Its own press: the card's inspect never runs.
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
     });
 
     it("shuts its bubble on Escape from the card, or from inside the bubble back to the card", async () => {

@@ -235,9 +235,19 @@ export function StackCallout({
       className={`fixed z-[36] rounded-[10px] border border-violet-300/55 bg-slate-900/[0.97] shadow-[0_6px_18px_rgba(0,0,0,0.6)] ${isPresent ? "" : "pointer-events-none"}`}
       // Appears and disappears like the board's other hover bubbles (AvatarHoverPreview):
       // a short fade with a slight scale, growing from its tail; reduced motion only fades.
-      initial={{ opacity: 0, scale: shouldReduceMotion ? 1 : 0.94 }}
-      animate={{ opacity: 1, scale: 1 }}
-      exit={{ opacity: 0, scale: shouldReduceMotion ? 1 : 0.96 }}
+      // Shut by its card's bolt tab (AnimatePresence's `custom`), it shrinks back into the
+      // card, toward its tail.
+      variants={{
+        hidden: { opacity: 0, scale: shouldReduceMotion ? 1 : 0.94 },
+        shown: { opacity: 1, scale: 1 },
+        gone: (shrink: boolean | undefined) => ({
+          opacity: 0,
+          scale: shouldReduceMotion ? 1 : shrink ? 0.2 : 0.96,
+        }),
+      }}
+      initial="hidden"
+      animate="shown"
+      exit="gone"
       transition={{ duration: 0.18, ease: [0.22, 0.61, 0.36, 1] }}
       style={{
         left: placement ? placement.left - placement.originLeft : -9999,

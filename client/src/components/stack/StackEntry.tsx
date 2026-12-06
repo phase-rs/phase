@@ -90,6 +90,10 @@ interface StackEntryProps {
   onAskCallout?: () => void;
 }
 
+/** The bolt tab peeking from an ability card's board-side edge (the mock-up's 18x26 tab). */
+const STACK_CALLOUT_TOGGLE_WIDTH_PX = 18;
+const STACK_CALLOUT_TOGGLE_HEIGHT_PX = 26;
+
 export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout, onAskCallout }: StackEntryProps) {
   const { t } = useTranslation(["game", "common"]);
   const isMobile = useIsMobile();
@@ -117,17 +121,25 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // entry by that id.
   const flightHidden = useFlightVeil(entry.id);
 
-  // The card preview opens while the pointer is on the card itself, not on its bubble: native
-  // mouseenter and mouseleave follow the DOM, where the bubble is portaled outside the card.
+  // The card preview opens while the pointer is on the card itself: not on its bubble (native
+  // mouse events follow the DOM, where the bubble is portaled outside the card), and not on its
+  // bolt tab, a control of its own.
   useEffect(() => {
     const card = cardRef.current;
     if (isMobile || !card) return;
-    const enter = () => inspectObject(entry.source_id);
-    const leave = () => inspectObject(null);
-    card.addEventListener("mouseenter", enter);
+    let previewing = false;
+    const preview = (on: boolean) => {
+      if (on === previewing) return;
+      previewing = on;
+      inspectObject(on ? entry.source_id : null);
+    };
+    const over = (event: MouseEvent) =>
+      preview(!(event.target instanceof Element && event.target.closest('[data-testid="stack-callout-toggle"]')));
+    const leave = () => preview(false);
+    card.addEventListener("mouseover", over);
     card.addEventListener("mouseleave", leave);
     return () => {
-      card.removeEventListener("mouseenter", enter);
+      card.removeEventListener("mouseover", over);
       card.removeEventListener("mouseleave", leave);
     };
   }, [isMobile, entry.source_id, inspectObject]);
@@ -331,6 +343,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     return true;
   };
   const showCallout = calloutOpen && !isSpell;
+  // The bolt tab shut the bubble: it shrinks back into its card (StackCallout's exit) rather
+  // than only fading. Any later opening clears it.
+  const [shrinkExit, setShrinkExit] = useState(false);
+  if (showCallout && shrinkExit) setShrinkExit(false);
   // The callout's circles: visible at the chip text's size plus room, inside 44px buttons.
   const calloutIconPx = Math.min(34, stackCalloutFontPx(cardSize.height) + 15);
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -506,6 +522,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     fontSize: stackChipFontPx(cardSize.height),
     lineHeight: `${stackCornerBadgeLineHeightPx(cardSize.width, cardSize.height)}px`,
   };
+  // The Next badge's bottom edge (its line plus 2px padding above and below).
+  const cornerBadgeBottomPx = stackCornerBadgeTopPx(cardSize.width, cardSize.height)
+    + stackCornerBadgeLineHeightPx(cardSize.width, cardSize.height) + 4;
   const metadata = (stormCopyCount !== undefined || revealedLabel !== undefined || paidLabels.length > 0 || contextLabels.length > 0) && (
     <div
       className={`${isSpell ? "" : "mt-1.5 "}flex flex-wrap items-start gap-1`}
@@ -729,20 +748,48 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         </span>
       )}
 
-      {/* A covered ability's marker: a small bolt on the card's outer edge, centred on its
-          visible strip, saying its text is in a bubble. It is only a sign; the strip itself
-          (hover, tap, focus) opens the bubble, so it needs no target of its own. */}
-      {!isSpell && !isTop && !showCallout && (
-        <span
-          aria-hidden="true"
-          data-testid="stack-callout-marker"
-          className="pointer-events-none absolute -right-1.5 z-10 flex h-4 w-4 items-center justify-center rounded-full bg-violet-600 text-white shadow-md ring-1 ring-violet-300/70"
-          style={{ top: Math.round(stackFanStepPx(cardSize.height) / 2) - 10 }}
+      {/* An ability's bolt tab (the mock-up's): it peeks from the card's board-side edge, centred
+          on its name strip (below the Next badge on the top card). It shrinks the open bubble
+          back into its card, so what is behind it can be clicked, and opens it again. */}
+      {!isSpell && (
+        <button
+          type="button"
+          data-testid="stack-callout-toggle"
+          aria-label={t(showCallout ? "stack.hideAbilityText" : "stack.showAbilityText")}
+          aria-expanded={showCallout}
+          aria-controls={showCallout ? calloutId : undefined}
+          className={`absolute z-30 flex items-center justify-center bg-violet-600/95 text-white shadow-md ring-1 ring-violet-300/70 hover:bg-violet-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-white ${calloutSide === "left" ? "rounded-l-full" : "rounded-r-full"}`}
+          style={{
+            [calloutSide]: -STACK_CALLOUT_TOGGLE_WIDTH_PX + 4,
+            top: isTop
+              ? Math.max(stackFanStepPx(cardSize.height) / 2 - STACK_CALLOUT_TOGGLE_HEIGHT_PX / 2, cornerBadgeBottomPx + 2)
+              : stackFanStepPx(cardSize.height) / 2 - STACK_CALLOUT_TOGGLE_HEIGHT_PX / 2,
+            width: STACK_CALLOUT_TOGGLE_WIDTH_PX,
+            height: STACK_CALLOUT_TOGGLE_HEIGHT_PX,
+          }}
+          // Its own control: never the card's inspect, target choice or long-press. A mouse or
+          // tap leaves focus where it was, so the press is not also focus arriving at the
+          // entry (which asks for its bubble again).
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.preventDefault()}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") event.stopPropagation();
+          }}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (showCallout) {
+              setShrinkExit(true);
+              onDismissCallout?.();
+            } else {
+              onAskCallout?.();
+              onTap?.();
+            }
+          }}
         >
-          <svg viewBox="0 0 10 14" className="h-2.5 w-2.5" fill="currentColor">
-            <path d="M6 0 0 8h4l-1 6 6-8H5z" />
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-[11px] w-[11px]" fill="currentColor">
+            <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z" />
           </svg>
-        </span>
+        </button>
       )}
 
       {isSpell && (
@@ -813,7 +860,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           It shows for the entry that resolves next, or the one hovered, focused or tapped,
           and fades in and out (StackCallout's own enter and exit), also when its entry leaves
           the stack (propagate: the card's exit plays the bubble's). */}
-      <AnimatePresence propagate>
+      <AnimatePresence propagate custom={shrinkExit}>
       {showCallout && (
         <StackCallout
           key="callout"

@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { StackDisplay } from "../StackDisplay.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameState, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -268,6 +269,84 @@ describe("StackDisplay revealed cards", () => {
       fireEvent.pointerDown(top, { pointerType });
       fireEvent.click(top);
       expect(shown()).toEqual(["Revealed: Three Drop"]);
+    });
+  }
+
+  // The bolt tab on an ability card (Howard, 2026-12-06): it shrinks the card's open bubble
+  // back into the card, so what is behind it can be clicked, and opens it again. A press on
+  // it is its own: it never inspects or chooses the card, and leaves focus where it was.
+  for (const pointerType of ["mouse", "touch", "pen"] as const) {
+    it(`shuts and reopens a bubble from its card's bolt tab by ${pointerType}`, () => {
+      const reflexive = (id: number) =>
+        buildStackEntry({
+          id,
+          source_id: 0,
+          controller: 0,
+          kind: {
+            type: "TriggeredAbility",
+            data: { source_id: 0, ability: { targets: [] }, source_name: "Calibrated Blast" },
+          },
+        });
+      const gameState = buildGameState({
+        objects: {},
+        stack: [reflexive(6), reflexive(7)],
+        derived: {
+          stack_display_groups: [
+            { representative: 6, count: 1, member_ids: [6] },
+            { representative: 7, count: 1, member_ids: [7] },
+          ],
+          stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] },
+        },
+      });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+      useUiStore.setState({ inspectedObjectId: null });
+      render(
+        <>
+          <button type="button">Elsewhere</button>
+          <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+        </>,
+      );
+      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      act(() => elsewhere.focus());
+
+      const shown = () => screen.queryByTestId("stack-callout") === null
+        ? []
+        : within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+      const top = document.querySelector<HTMLElement>('[data-stack-entry="7"]')!;
+      const covered = document.querySelector<HTMLElement>('[data-stack-entry="6"]')!;
+      const tab = (row: HTMLElement) => within(row).getByTestId("stack-callout-toggle");
+      const press = (button: HTMLElement) => {
+        fireEvent.pointerDown(button, { pointerType });
+        // A mouse press, or a tap's emulated one, would move focus: the tab keeps it where it was.
+        expect(fireEvent.mouseDown(button)).toBe(false);
+        fireEvent.click(button);
+      };
+
+      // The default bubble is open: its card's tab shuts it.
+      expect(shown()).toEqual(["Revealed: Three Drop"]);
+      expect(tab(top)).toHaveAccessibleName("Hide ability text");
+      expect(tab(top)).toHaveAttribute("aria-expanded", "true");
+      press(tab(top));
+      expect(shown()).toEqual([]);
+      expect(tab(top)).toHaveAccessibleName("Show ability text");
+      expect(tab(top)).toHaveAttribute("aria-expanded", "false");
+      expect(elsewhere).toHaveFocus();
+
+      // Pressed again, it opens again.
+      press(tab(top));
+      expect(shown()).toEqual(["Revealed: Three Drop"]);
+
+      // A covered row's tab opens that row's own bubble.
+      press(tab(covered));
+      expect(shown()).toEqual(["Revealed: Two Drop"]);
+      expect(tab(covered)).toHaveAttribute("aria-expanded", "true");
+
+      // None of it inspected a card or chose one.
+      act(() => vi.advanceTimersByTime(600));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      expect(useUiStore.getState().previewSticky).toBe(false);
     });
   }
 });
