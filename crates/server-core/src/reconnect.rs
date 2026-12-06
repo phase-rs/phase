@@ -63,28 +63,42 @@ impl ReconnectManager {
         player: PlayerId,
         received_at: Instant,
     ) -> ReconnectResult {
-        let key = format!("{}:{}", game_code, player.0);
         // Only a successful reconnect consumes the record. An expired one must
         // leave it in place: `check_expired` is what turns it into a forfeit,
         // and removing it here both skipped that forfeit and downgraded every
         // retry to `NotFound` — which callers treat as "was never disconnected,
         // allow the reconnect anyway", re-seating a player who had already
         // timed out.
-        let expired = match self.disconnected.get(&key) {
-            Some(info) => {
-                received_at.saturating_duration_since(info.disconnect_time) > info.grace_period
-            }
-            None => return ReconnectResult::NotFound,
-        };
-        if expired {
-            return ReconnectResult::Expired;
+        let verdict = self.reconnect_verdict(game_code, player, received_at);
+        if let ReconnectResult::Ok { .. } = verdict {
+            self.disconnected
+                .remove(&format!("{}:{}", game_code, player.0));
         }
-        let info = self
-            .disconnected
-            .remove(&key)
-            .expect("entry observed present above");
-        ReconnectResult::Ok {
-            game_code: info.game_code,
+        verdict
+    }
+
+    /// What [`Self::attempt_reconnect`] would answer at `received_at`, without
+    /// consuming the record: the one predicate both share, so a caller that
+    /// must refuse before it changes anything can ask first and consume only
+    /// once its own change has landed.
+    pub fn reconnect_verdict(
+        &self,
+        game_code: &str,
+        player: PlayerId,
+        received_at: Instant,
+    ) -> ReconnectResult {
+        let key = format!("{}:{}", game_code, player.0);
+        match self.disconnected.get(&key) {
+            Some(info)
+                if received_at.saturating_duration_since(info.disconnect_time)
+                    > info.grace_period =>
+            {
+                ReconnectResult::Expired
+            }
+            Some(info) => ReconnectResult::Ok {
+                game_code: info.game_code.clone(),
+            },
+            None => ReconnectResult::NotFound,
         }
     }
 
@@ -443,5 +457,47 @@ mod tests {
         // Seat 1's long grace still active
         let result = mgr.attempt_reconnect("DRAFT01", PlayerId(1), std::time::Instant::now());
         assert!(matches!(result, ReconnectResult::Ok { .. }));
+    }
+
+    #[test]
+    fn a_verdict_consumes_nothing() {
+        let mut mgr = ReconnectManager::new(Duration::from_secs(60));
+        let disconnected_at = Instant::now();
+        mgr.record_disconnect("GAME01", PlayerId(1), mgr.grace_period, disconnected_at);
+        let within = disconnected_at + Duration::from_secs(1);
+
+        assert!(matches!(
+            mgr.reconnect_verdict("GAME01", PlayerId(1), within),
+            ReconnectResult::Ok { .. }
+        ));
+        assert!(mgr.is_disconnected("GAME01", PlayerId(1)));
+        assert!(matches!(
+            mgr.attempt_reconnect("GAME01", PlayerId(1), within),
+            ReconnectResult::Ok { .. }
+        ));
+        assert!(!mgr.is_disconnected("GAME01", PlayerId(1)));
+
+        // An expired record: both answer `Expired`, and the record stays.
+        mgr.record_disconnect("GAME01", PlayerId(2), Duration::ZERO, disconnected_at);
+        let after = disconnected_at + Duration::from_millis(1);
+        assert!(matches!(
+            mgr.reconnect_verdict("GAME01", PlayerId(2), after),
+            ReconnectResult::Expired
+        ));
+        assert!(matches!(
+            mgr.attempt_reconnect("GAME01", PlayerId(2), after),
+            ReconnectResult::Expired
+        ));
+        assert!(mgr.is_disconnected("GAME01", PlayerId(2)));
+
+        // No record: both answer `NotFound`.
+        assert!(matches!(
+            mgr.reconnect_verdict("GAME01", PlayerId(3), after),
+            ReconnectResult::NotFound
+        ));
+        assert!(matches!(
+            mgr.attempt_reconnect("GAME01", PlayerId(3), after),
+            ReconnectResult::NotFound
+        ));
     }
 }

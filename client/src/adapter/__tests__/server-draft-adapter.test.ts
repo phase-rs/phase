@@ -10083,6 +10083,45 @@ describe("ServerDraftAdapter — a seat's saved draft commands", () => {
     await vi.waitFor(async () => expect(await storedCommand()).toBeNull());
   });
 
+  it("a resent legacy action's result never displaces a later view", async () => {
+    const opening = createMockDraftView({ pick_number: 0 });
+    const original = createMockDraftView({ pick_number: 1 });
+    const later = createMockDraftView({ pick_number: 2 });
+    const { adapter, ws } = await joined(3, opening);
+    const views: DraftPlayerView[] = [];
+    adapter.onEvent((event) => {
+      if (event.type === "draftViewUpdated") views.push(event.view);
+    });
+    const outcome = trackRejection(adapter.submitPick(["x"]));
+    await vi.waitFor(() => expect(actionTexts(ws)).toHaveLength(1));
+    refuseCommand(ws, "DraftAction", { type: "ResultUnsaved" });
+    // Another seat's operation released the held result: a later view arrives.
+    receive(ws, "DraftStateUpdate", { view: later });
+    await vi.waitFor(() => expect(adapter.currentDraftView).toEqual(later));
+
+    acceptCommand(ws, "DraftAction", { type: "Applied", data: { prompt_id: null, view: original } });
+    // The command settles with its own result; the later view stays displayed.
+    expect(await outcome()).toEqual({ resolvedWith: original });
+    expect(adapter.currentDraftView).toEqual(later);
+    expect(views).toEqual([later]);
+    // Reach: the durable path ran, so the answer cleared the saved record.
+    await vi.waitFor(async () => expect(await storedCommand()).toBeNull());
+  });
+
+  it("a resent legacy action's result shows when nothing newer arrived", async () => {
+    const opening = createMockDraftView({ pick_number: 0 });
+    const original = createMockDraftView({ pick_number: 1 });
+    const { adapter, ws } = await joined(3, opening);
+    const outcome = trackRejection(adapter.submitPick(["x"]));
+    await vi.waitFor(() => expect(actionTexts(ws)).toHaveLength(1));
+    refuseCommand(ws, "DraftAction", { type: "ResultUnsaved" });
+
+    acceptCommand(ws, "DraftAction", { type: "Applied", data: { prompt_id: null, view: original } });
+    expect(await outcome()).toEqual({ resolvedWith: original });
+    expect(adapter.currentDraftView).toEqual(original);
+    await vi.waitFor(async () => expect(await storedCommand()).toBeNull());
+  });
+
   it("stops resending when the socket closes", async () => {
     const { adapter, ws } = await joined(3);
     const { outcome, record } = await sentSelection(adapter, ws);

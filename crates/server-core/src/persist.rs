@@ -136,7 +136,7 @@ fn default_next_ai_driver_fault_id() -> u64 {
 ///
 /// Fields excluded (reconstructed at restore time):
 /// - `connected` — all players are disconnected on restore
-/// - the schedule — process-local: a legacy pod re-arms its pick timer from `timer_remaining_ms`, and a FIFO session registers a new wake from its core deadlines
+/// - the schedule — process-local: a legacy pod restored mid-draft arms a new pick timer for the full pick window, and the saved `timer_remaining_ms` is not read to set it; a FIFO session registers a new wake from its core deadlines
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedDraftSession {
     pub draft_code: String,
@@ -147,9 +147,9 @@ pub struct PersistedDraftSession {
     pub active_matches: HashMap<String, String>,
     pub lobby_meta: Option<PersistedLobbyMeta>,
     pub timer_remaining_ms: Option<u32>,
-    /// One command stream per seat on a FIFO pod, written by the same save as
-    /// the core result it describes. Absent on every legacy row, so a legacy
-    /// row written now is byte-identical to an earlier build's.
+    /// One command stream per seat, written by the same save as the core
+    /// result it describes. Absent on a row an earlier build wrote, which
+    /// restores with every seat ungranted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_streams: Option<Vec<SeatCommandStream>>,
 }
@@ -695,13 +695,17 @@ mod tests {
         }
 
         #[test]
-        fn a_legacy_row_carries_no_command_streams() {
+        fn every_row_carries_one_command_stream_per_seat() {
             let mut manager = DraftSessionManager::new();
             let (code, _, _) = manager.create_draft(legacy_config(), "Host".to_string());
             let row = serde_json::to_value(manager.sessions[&code].to_persisted()).unwrap();
             assert!(row.as_object().unwrap().contains_key("draft_code"));
-            assert!(!row.as_object().unwrap().contains_key("command_streams"));
-            let decoded: PersistedDraftSession = serde_json::from_value(row).unwrap();
+            assert_eq!(row["command_streams"].as_array().map(Vec::len), Some(8));
+
+            // A row an earlier build wrote, without the key, decodes `None`.
+            let mut earlier = row.clone();
+            earlier.as_object_mut().unwrap().remove("command_streams");
+            let decoded: PersistedDraftSession = serde_json::from_value(earlier).unwrap();
             assert!(decoded.command_streams.is_none());
 
             // A FIFO row writes one stream per seat.

@@ -373,6 +373,8 @@ type DraftCommandOwner =
     prompt: FifoPromptId | null;
     /** The command saved before its send, on a seat holding a granted stream. */
     saved: NativeDraftCommand | null;
+    /** The view displayed when the command was first answered `ResultUnsaved`. */
+    unsaved: { displayed: DraftPlayerView | null } | null;
   }
   | { kind: "matchReattach" };
 
@@ -625,12 +627,17 @@ export class ServerDraftAdapter implements EngineAdapter {
    * The id and expected result of the action the pair owns, once its frame is
    * built, with the prompt it was sent for (`null` for every action but `Select`)
    * and, on a seat holding a granted stream, the command saved before its send.
+   * `unsaved` records the view displayed at the command's first `ResultUnsaved`
+   * answer, and is never overwritten: on a seat whose views carry no revision,
+   * the original result a resend is answered with is not displayed over a view
+   * received after that answer.
    */
   private draftActionCommand: {
     requestId: number;
     answers: DraftActionAnswer;
     prompt: FifoPromptId | null;
     saved: NativeDraftCommand | null;
+    unsaved: { displayed: DraftPlayerView | null } | null;
   } | null = null;
   /** The seat's command stream as this adapter last heard it. */
   private seatStream: NativeSeatStream = { kind: "unattached" };
@@ -1105,7 +1112,7 @@ export class ServerDraftAdapter implements EngineAdapter {
       }
 
       const requestId = this.mintDraftRequestId();
-      this.draftActionCommand = { requestId, answers: "Joined", prompt: null, saved: null };
+      this.draftActionCommand = { requestId, answers: "Joined", prompt: null, saved: null, unsaved: null };
       this.beginAttachment({ type: "join", resolve, reject }, { kind: "ready", frame: {
         type: "JoinDraftWithPassword",
         data: {
@@ -1300,7 +1307,7 @@ export class ServerDraftAdapter implements EngineAdapter {
       return;
     }
     const requestId = this.mintDraftRequestId();
-    this.draftActionCommand = { requestId, answers: "Applied", prompt, saved: null };
+    this.draftActionCommand = { requestId, answers: "Applied", prompt, saved: null, unsaved: null };
     const failure = this.trySend({ type: "DraftAction", data: { draft_code: draftCode, action, request_id: requestId } });
     if (failure === null) return;
     this.settleDraftAction(new AdapterError("WS_CLOSED", "Failed to send draft action", true));
@@ -1348,7 +1355,13 @@ export class ServerDraftAdapter implements EngineAdapter {
       type: "DraftAction",
       data: { draft_code: draftCode, action, request_id: requestId, stream_generation: generation },
     });
-    const command = { requestId, answers: "Applied" as const, prompt, saved: null as NativeDraftCommand | null };
+    const command = {
+      requestId,
+      answers: "Applied" as const,
+      prompt,
+      saved: null as NativeDraftCommand | null,
+      unsaved: null as { displayed: DraftPlayerView | null } | null,
+    };
     this.draftActionCommand = command;
     // Recorded before the save, so the socket's close settles a save that never ends.
     this.draftActionSocket = socket;
@@ -1533,7 +1546,13 @@ export class ServerDraftAdapter implements EngineAdapter {
     if (action !== null && this.draftResolve !== null && this.draftReject !== null
       && this.draftActionStage === "AwaitingReply" && action.requestId === requestId
       && this.draftActionSocket === sourceSocket) {
-      return { kind: "action", answers: action.answers, prompt: action.prompt, saved: action.saved };
+      return {
+        kind: "action",
+        answers: action.answers,
+        prompt: action.prompt,
+        saved: action.saved,
+        unsaved: action.unsaved,
+      };
     }
     const reattach = this.matchReattach;
     if (reattach !== null && reattach.requestId === requestId && reattach.socket === sourceSocket) {
@@ -1636,11 +1655,18 @@ export class ServerDraftAdapter implements EngineAdapter {
             this.seatIndex = result.data.seat_index;
           }
           if (stream !== undefined) this.seatStream = stream;
-          // The recovered result is folded before the reattach's own view, the
-          // newest the server holds, so it never displaces that view.
-          const displayed = recovered === null ? this.draftView : laterNativeDraftView(this.draftView, recovered);
-          this.draftView = laterNativeDraftView(displayed, view);
-          this.updatePhaseFromView(this.draftView);
+          // On a seat whose views carry no revision, a resend's original
+          // result settles its command but is never displayed over a view
+          // received after the command's unsaved answer.
+          const superseded = result.type === "Applied" && owner.kind === "action" && owner.unsaved !== null
+            && view.flow !== "FifoAsync" && this.draftView !== owner.unsaved.displayed;
+          if (!superseded) {
+            // The recovered result is folded before the reattach's own view, the
+            // newest the server holds, so it never displaces that view.
+            const displayed = recovered === null ? this.draftView : laterNativeDraftView(this.draftView, recovered);
+            this.draftView = laterNativeDraftView(displayed, view);
+            this.updatePhaseFromView(this.draftView);
+          }
         }
         if (asked !== null) {
           if (outcome !== null) {
@@ -2418,7 +2444,10 @@ export class ServerDraftAdapter implements EngineAdapter {
         const saved = owner.kind === "action" ? owner.saved : null;
         if (saved !== null && data.refusal.type === "ResultUnsaved") {
           // A saved action's result is not saved yet: the same bytes are sent
-          // again until it is, and nothing settles.
+          // again until it is, and nothing settles. The view displayed at the
+          // first such answer is kept for the resend's result.
+          const command = this.draftActionCommand;
+          if (command !== null && command.unsaved === null) command.unsaved = { displayed: this.draftView };
           this.scheduleResultUnsavedResend();
           break;
         }
