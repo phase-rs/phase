@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { act } from "react";
-import { afterAll, afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -470,6 +470,91 @@ it("keeps an ability bubble's open targets dialog until the stack's exit ends", 
     vi.unstubAllGlobals();
     usePreferencesStore.setState(preferences);
   }
+});
+
+// Sol, 2026-12-06 (eighth round): a bubble that leaves while one of its menus is open (the
+// keyboard moved on to another entry) takes the menu with it, and the menu never reports its
+// close. Its entry stays, and must not go on counting a menu as open: Escape still shuts its
+// bubble, and the stack emptying lets that bubble fade rather than holding it whole.
+describe("an ability bubble that leaves with its menu open, its entry staying", () => {
+  const build = (id: number) => buildStackEntry({ id, source_id: id, controller: 0,
+    kind: { type: "TriggeredAbility", data: { source_id: id, ability: { targets: [] }, source_name: `Source ${id}` } } });
+  const a = build(10);
+  const b = build(11);
+  const card = (id: number) => document.querySelector<HTMLElement>(`[data-stack-entry="${id}"]`)!;
+  const bubbleOf = (id: number) => {
+    const describedBy = card(id).getAttribute("aria-describedby");
+    return describedBy ? document.getElementById(describedBy) : null;
+  };
+  // A's auto-pass menu opened by keyboard, then the keyboard moves to B, whose bubble replaces
+  // A's; then past A's bubble exit.
+  const leaveAWithItsMenuOpen = async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    setGameStoreForTest({ gameState: gameStateFactory.withStack(a, b).build() });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    act(() => card(10).focus());
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    // Reach guard: A's bubble is the one shown.
+    const aBubble = bubbleOf(10);
+    expect(aBubble).toHaveAttribute("data-testid", "stack-callout");
+    const opener = within(aBubble!).getByRole("button", { name: /auto-pass/i });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    act(() => card(11).focus());
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    // Reach guard: B's bubble shows now, A's is gone.
+    expect(bubbleOf(11)).toHaveAttribute("data-testid", "stack-callout");
+    expect(bubbleOf(10)).toBeNull();
+    // (a) A's menu went with its bubble.
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(document.querySelectorAll("[data-stack-callout]")).toHaveLength(1);
+  };
+
+  beforeEach(() => {
+    vi.stubGlobal("jest", { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) });
+    browser.preference.matches = false;
+    act(() => { for (const listener of browser.listeners) listener(); });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("lets Escape shut its bubble again when the keyboard comes back", async () => {
+    await leaveAWithItsMenuOpen();
+    act(() => card(10).focus());
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    // Reach guard: A's bubble is back, with no menu.
+    expect(bubbleOf(10)).toHaveAttribute("data-testid", "stack-callout");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    fireEvent.keyDown(card(10), { key: "Escape" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(bubbleOf(10)).toBeNull();
+    expect(document.querySelectorAll("[data-stack-callout]")).toHaveLength(0);
+  });
+
+  it("lets its bubble fade with the panel when the stack then empties", async () => {
+    await leaveAWithItsMenuOpen();
+    act(() => card(10).focus());
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    const aBubble = bubbleOf(10)!;
+    expect(aBubble).toHaveAttribute("data-testid", "stack-callout");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    setGameStoreForTest({ gameState: gameStateFactory.withStack().build() });
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    // The panel is still leaving, and the bubble leaves with it, not held whole.
+    expect(screen.getByTestId("stack-panel")).toBeInTheDocument();
+    expect(aBubble).toHaveAttribute("data-testid", "stack-callout-leaving");
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    const opacity = Number(aBubble.style.opacity);
+    expect(opacity).toBeGreaterThan(0);
+    expect(opacity).toBeLessThan(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(screen.queryByTestId("stack-panel")).not.toBeInTheDocument();
+    expect(document.querySelector("[data-stack-callout]")).toBeNull();
+  });
 });
 
 // Howard, 2026-12-06: when the stack emptied, the open ability bubble (drawn in the board layer,

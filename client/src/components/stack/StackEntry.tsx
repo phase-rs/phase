@@ -490,9 +490,18 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   useLayoutEffect(() => {
     showCalloutRef.current = showCallout;
   });
-  const handleCalloutExitComplete = useCallback(() => {
-    if (!showCalloutRef.current) setCalloutPresenceMounted(false);
-  }, []);
+  const handleCalloutExitComplete = () => {
+    if (showCalloutRef.current) return;
+    setCalloutPresenceMounted(false);
+    // The bubble has gone with every menu and dialog in it, though a menu that unmounts never
+    // reports its close. Its count goes with it, so Escape, focus leaving and the stack's exit
+    // stop treating a menu as open; and focus already gone from the card ends its hold.
+    if (openCalloutMenus.current === 0) return;
+    openCalloutMenus.current = 0;
+    setCalloutMenuOpen(false);
+    const active = document.activeElement;
+    if (!active || !cardRef.current?.contains(active)) onFocusChange?.(false);
+  };
   // The callout's circles: visible at the chip text's size plus room, inside 44px buttons.
   const calloutIconPx = Math.min(34, stackCalloutFontPx(cardSize.height) + 15);
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
