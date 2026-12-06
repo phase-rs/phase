@@ -20,6 +20,7 @@ use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AttachmentKind, Effect, FilterProp, TargetFilter};
+use engine::types::card_type::CoreType;
 use engine::types::format::FormatConfig;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -34,11 +35,6 @@ const P2: PlayerId = PlayerId(2);
 /// Exhaust ability it also prints must survive parsing for this fixture to
 /// describe the printed card.
 const BITTER_WORK: &str = "Whenever you attack a player with one or more creatures with power 4 or greater, draw a card.\nExhaust — {4}: Earthbend 4. Activate only during your turn. (Target land you control becomes a 0/0 creature with haste that's still a land. Put four +1/+1 counters on it. When it dies or is exiled, return it to the battlefield tapped. Activate each exhaust ability only once.)";
-
-/// Akiri, Fearless Voyager's attack trigger, verbatim. Her "equipped creatures"
-/// rider is the same tail shape as Bitter Work's power rider.
-const AKIRI_ATTACK_TRIGGER: &str =
-    "Whenever you attack a player with one or more equipped creatures, draw a card.";
 
 /// Jace Beleren's printed Oracle text, verbatim from the card data.
 const JACE_BELEREN: &str =
@@ -358,6 +354,33 @@ fn two_headed_giant_board(own_power: i32, teammate_power: i32) -> (GameRunner, O
     (runner, own, teammate)
 }
 
+/// Declare the team's combined attack with the requested submission order and
+/// return how many cards P0 drew. CR 805.10b makes both arrays the same
+/// declaration rules-wise; only the entry order differs, so a gate that reads
+/// the declaration's first attacker changes result between the two calls.
+fn two_headed_giant_attack_draws(
+    own_power: i32,
+    teammate_power: i32,
+    teammate_first: bool,
+) -> usize {
+    let (mut runner, own, teammate) = two_headed_giant_board(own_power, teammate_power);
+    let before = hand_size(&runner, P0);
+    let own_attack = (own, AttackTarget::Player(P2));
+    let teammate_attack = (teammate, AttackTarget::Player(P2));
+    let declaration = if teammate_first {
+        [teammate_attack, own_attack]
+    } else {
+        [own_attack, teammate_attack]
+    };
+
+    runner
+        .declare_attackers(&declaration)
+        .expect("CR 805.10b: one combined team attack on P2 is legal");
+    runner.advance_until_stack_empty();
+
+    hand_size(&runner, P0) - before
+}
+
 /// CR 508.3e + CR 109.5: the trigger reads "you attack", and "you" is the
 /// source's controller — the rule's event is "one or more creatures THE FIRST
 /// PLAYER CONTROLS are declared as attackers attacking the second player".
@@ -365,77 +388,105 @@ fn two_headed_giant_board(own_power: i32, teammate_power: i32) -> (GameRunner, O
 /// (CR 805.10a) and one declaration holds both teammates' creatures
 /// (CR 805.10b), but the condition still names the creatures ONE player
 /// controls, so a teammate's 4-power attacker must not qualify Bitter Work.
-/// Submission order must not change that: P0's own 3/3 is declared first here.
+/// Both submission orders must agree: a gate that reads the declaration's first
+/// attacker admits the declaration when P0's own creature is submitted first,
+/// so the teammate's 4-power creature supplies the qualifier and it draws.
 #[test]
 fn two_headed_giant_teammate_attacker_does_not_qualify() {
     assert_trigger_parsed();
-    let (mut runner, own, teammate) = two_headed_giant_board(3, 4);
-    let before = hand_size(&runner, P0);
-
-    runner
-        .declare_attackers(&[
-            (own, AttackTarget::Player(P2)),
-            (teammate, AttackTarget::Player(P2)),
-        ])
-        .expect("CR 805.10b: one combined team attack on P2 is legal");
-    runner.advance_until_stack_empty();
-
-    assert_eq!(
-        hand_size(&runner, P0),
-        before,
-        "the teammate's 4-power creature is not a creature P0 controls"
-    );
+    for teammate_first in [false, true] {
+        assert_eq!(
+            two_headed_giant_attack_draws(3, 4, teammate_first),
+            0,
+            "the teammate's 4-power creature is not a creature P0 controls \
+             (teammate_first={teammate_first})"
+        );
+    }
 }
 
-/// CR 508.3e + CR 805.10b: the inverse order — the teammate's 3-power creature
-/// is submitted first and P0's own 4-power creature second — must still draw.
-/// A gate that reads the declaration's first attacker suppresses it.
+/// CR 508.3e + CR 805.10b: P0's own 4-power creature qualifies in BOTH
+/// submission orders. A gate that reads the declaration's first attacker
+/// suppresses the draw when the teammate's 3-power creature is submitted first.
 #[test]
 fn two_headed_giant_own_qualifying_attacker_draws_in_either_order() {
-    let (mut runner, own, teammate) = two_headed_giant_board(4, 3);
-    let before = hand_size(&runner, P0);
-
-    runner
-        .declare_attackers(&[
-            (teammate, AttackTarget::Player(P2)),
-            (own, AttackTarget::Player(P2)),
-        ])
-        .expect("CR 805.10b: one combined team attack on P2 is legal");
-    runner.advance_until_stack_empty();
-
-    assert_eq!(
-        hand_size(&runner, P0),
-        before + 1,
-        "P0's own 4-power attacker qualifies regardless of submission order"
-    );
+    assert_trigger_parsed();
+    for teammate_first in [false, true] {
+        assert_eq!(
+            two_headed_giant_attack_draws(4, 3, teammate_first),
+            1,
+            "P0's own 4-power attacker qualifies regardless of submission order \
+             (teammate_first={teammate_first})"
+        );
+    }
 }
 
-/// CR 301.5 + CR 301.5a: P0 controls an UNATTACHED artifact Equipment that
-/// carries Akiri's attack trigger — the shape Bludgeon Brawl gives a
-/// noncreature artifact holding her copied trigger — a Grizzly Bears, and a
-/// Bonesplitter the caller attaches.
-fn unattached_equipment_source_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+/// CR 707.2 + CR 301.5a: the printed witness for the equipped-attacker rider.
+/// P0 casts Machine God's Effigy, whose as-enters copy exception makes it a
+/// noncreature artifact that copies P1's Akiri, Fearless Voyager — so P0 holds
+/// Akiri's copied attack trigger on an artifact it never printed. Bludgeon
+/// Brawl then makes that unattached artifact an Equipment. The attacker is
+/// P0's Grizzly Bears, and the caller attaches Bonesplitter.
+///
+/// The donor is P1's, not P0's: the copy keeps Akiri's name and supertypes, and
+/// two legendary permanents named Akiri under one controller would be removed
+/// by CR 704.5j before combat.
+fn printed_akiri_equipment_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_library_top(P0, &["Mountain", "Mountain"]);
-    let source = scenario
-        .add_artifact_from_oracle(P0, "Copied Akiri", AKIRI_ATTACK_TRIGGER)
-        .with_subtypes(vec!["Equipment"])
-        .id();
-    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
-    let bonesplitter = scenario
-        .add_artifact_from_oracle(
-            P0,
-            "Bonesplitter",
-            "Equipped creature gets +2/+0.\nEquip {1}",
-        )
-        .with_subtypes(vec!["Equipment"])
-        .id();
-    // Enough colorless mana for Bonesplitter's `Equip {1}`, so the attachment the
-    // positive row reads comes from the printed ability.
-    scenario.with_mana_pool(P0, colorless_mana(1));
-    let runner = scenario.build();
-    (runner, source, bears, bonesplitter)
+    let donor = scenario.add_real_card(P1, "Akiri, Fearless Voyager", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Bludgeon Brawl", Zone::Battlefield, db);
+    let effigy = scenario.add_real_card(P0, "Machine God's Effigy", Zone::Hand, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let bonesplitter = scenario.add_real_card(P0, "Bonesplitter", Zone::Battlefield, db);
+    // {4} for Machine God's Effigy, {1} for Bonesplitter's printed Equip.
+    scenario.with_mana_pool(P0, colorless_mana(5));
+    let mut runner = scenario.build();
+    runner
+        .cast(effigy)
+        .replacement_choice(0)
+        .copy_target(donor)
+        .resolve();
+    (runner, effigy, bears, bonesplitter)
+}
+
+/// Reach guard for both printed rows: the board really reached the shape under
+/// test — Akiri's trigger resident on a copied, unattached noncreature artifact
+/// that Bludgeon Brawl has made an Equipment. Without it a "does not draw" row
+/// could pass on a board where the copy or the continuous effect never
+/// happened.
+fn assert_copied_akiri_equipment(runner: &GameRunner, effigy: ObjectId) {
+    let copied = &runner.state().objects[&effigy];
+    assert_eq!(
+        copied.name, "Akiri, Fearless Voyager",
+        "CR 707.2: the Effigy must be a copy of Akiri"
+    );
+    assert!(
+        !copied.card_types.core_types.contains(&CoreType::Creature),
+        "the Effigy copy exception makes it an artifact, not a creature"
+    );
+    assert!(
+        copied
+            .card_types
+            .subtypes
+            .iter()
+            .any(|subtype| subtype == "Equipment"),
+        "Bludgeon Brawl must make the noncreature artifact an Equipment"
+    );
+    assert!(
+        copied
+            .trigger_definitions
+            .as_slice()
+            .iter()
+            .any(|entry| entry.definition.mode == TriggerMode::YouAttack),
+        "CR 707.2: the copy must carry Akiri's attack trigger"
+    );
+    assert!(
+        copied.attached_to.is_none(),
+        "CR 301.5a: the trigger's source is unattached; only the ATTACKER's \
+         Equipment may satisfy the rider"
+    );
 }
 
 /// `count` colorless mana units, enough for a generic cost.
@@ -466,14 +517,19 @@ fn equip(runner: &mut GameRunner, equipment: ObjectId, host: ObjectId) {
     );
 }
 
-/// CR 301.5a: "equipped creatures" names creatures that have an Equipment
-/// attached — not creatures equipped by this ability's own source. The source
-/// here is an Equipment that is itself unattached, so a source-relative
-/// predicate rejects the attacker outright.
+/// CR 707.2 + CR 301.5a: "equipped creatures" names creatures that have an
+/// Equipment attached — not creatures equipped by this ability's own source.
+/// The copied trigger lives on an unattached artifact, and the attacker carries
+/// a different Equipment, so a source-relative predicate rejects it outright.
 #[test]
-fn unattached_equipment_source_counts_an_equipped_attacker() {
-    let (mut runner, _source, bears, bonesplitter) = unattached_equipment_source_board();
+fn printed_effigy_akiri_counts_an_attacker_equipped_by_another_source() {
+    let (mut runner, effigy, bears, bonesplitter) = printed_akiri_equipment_board();
+    assert_copied_akiri_equipment(&runner, effigy);
     equip(&mut runner, bonesplitter, bears);
+    assert!(
+        runner.state().objects[&effigy].attached_to.is_none(),
+        "reach: the trigger's source stays unattached while the attacker is equipped"
+    );
     let before = hand_size(&runner, P0);
 
     attack(&mut runner, &[(bears, AttackTarget::Player(P1))]);
@@ -527,11 +583,12 @@ fn pinned_akiri_fixture_carries_the_corrected_trigger() {
     );
 }
 
-/// CR 301.5a: the same unattached-Equipment source draws nothing when the
-/// attacker carries no Equipment.
+/// CR 707.2 + CR 301.5a: the same printed copy draws nothing when the attacker
+/// carries no Equipment.
 #[test]
-fn unattached_equipment_source_ignores_a_bare_attacker() {
-    let (mut runner, _source, bears, bonesplitter) = unattached_equipment_source_board();
+fn printed_effigy_akiri_ignores_a_bare_attacker() {
+    let (mut runner, effigy, bears, bonesplitter) = printed_akiri_equipment_board();
+    assert_copied_akiri_equipment(&runner, effigy);
     // Reach guard: the Equipment exists but stays unattached, so the positive
     // row above differs from this one only in the attachment relation.
     assert!(
