@@ -11836,6 +11836,17 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
             AutoPassDecision::Break
                 if teammate_on_standing_auto_pass
                     && priority::holds_full_control(state, candidate) => {}
+            // A bounded request that would stop at this window, while a Full Control
+            // member holds it and a standing-`AutoPass` member is still to be
+            // driven: this member keeps waiting for the holder and does not stop
+            // the scan.
+            AutoPassDecision::Break
+                if full_control_holds
+                    && teammate_on_standing_auto_pass
+                    && !standing_auto_pass_passes(state, candidate) =>
+            {
+                skipped += 1;
+            }
             AutoPassDecision::Break => return AutoPassDrive::Stop,
             AutoPassDecision::Exit => {}
         }
