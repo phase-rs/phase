@@ -12,12 +12,14 @@
 //! (CR 702.34a), so the flashback path is exercised through the full cast
 //! pipeline (`runner.cast(..).casting_variant(CastingVariant::Flashback)`.
 
+use super::support::shared_card_db;
 use engine::game::game_object::BackFaceData;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastingVariant, WaitingFor};
+use engine::types::game_state::{CastingVariant, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -34,7 +36,8 @@ Then exile it.)";
 /// Flashback from the Oracle text), its back face (Summon: Esper Maduin, a
 /// 4/4 Enchantment Creature — Saga Elemental), and a pool able to pay the
 /// Flashback cost {3}{G}.
-fn stage_esper_origins_in_graveyard(mut scenario: GameScenario) -> (GameRunner, ObjectId) {
+fn stage_esper_origins_in_graveyard() -> (GameRunner, ObjectId) {
+    let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario
         .add_spell_to_graveyard(P0, "Esper Origins", false)
@@ -98,7 +101,7 @@ fn stage_esper_origins_in_graveyard(mut scenario: GameScenario) -> (GameRunner, 
 /// finality counter.
 #[test]
 fn esper_origins_flashback_cast_enters_transformed_with_finality_counter() {
-    let (mut runner, spell) = stage_esper_origins_in_graveyard(GameScenario::new());
+    let (mut runner, spell) = stage_esper_origins_in_graveyard();
 
     let outcome = runner
         .cast(spell)
@@ -137,30 +140,32 @@ fn esper_origins_flashback_cast_enters_transformed_with_finality_counter() {
 /// instructions, including the return under its owner's control.
 #[test]
 fn stolen_esper_origins_returns_under_its_owners_control() {
-    const SUDDEN_SUBSTITUTION: &str = "Split second (As long as this spell is on the stack, \
-        players can't cast spells or activate abilities that aren't mana abilities.)\nExchange \
-        control of target noncreature spell and target creature. Then the spell's controller may \
-        choose new targets for it.";
-
+    let db = shared_card_db().expect("the committed integration card fixture is required");
     let mut scenario = GameScenario::new();
-    let exchange = scenario
-        .add_spell_to_hand(P0, "Sudden Substitution", true)
-        .from_oracle_text_with_keywords(&["Split second"], SUDDEN_SUBSTITUTION)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Blue; 2],
-            generic: 2,
-        })
-        .id();
-    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
-    let second = scenario.add_land_to_library_top(P1, "Island").id();
-    let first = scenario.add_land_to_library_top(P1, "Forest").id();
-    let (mut runner, origins) = stage_esper_origins_in_graveyard(scenario);
-    for _ in 0..4 {
-        runner.state_mut().add_mana_to_pool(
-            P0,
-            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
-        );
-    }
+    scenario.at_phase(Phase::PreCombatMain);
+    let origins = scenario.add_real_card(P0, "Esper Origins", Zone::Graveyard, db);
+    let exchange = scenario.add_real_card(P0, "Sudden Substitution", Zone::Hand, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let owner_top = scenario.add_land_to_library_top(P0, "Forest").id();
+    let second = scenario.add_land_to_library_top(P1, "Mountain").id();
+    let first = scenario.add_land_to_library_top(P1, "Island").id();
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::Green,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Blue,
+            ManaType::Blue,
+            ManaType::Blue,
+        ]
+        .into_iter()
+        .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+        .collect(),
+    );
+    let mut runner = scenario.build();
 
     runner
         .cast(origins)
@@ -204,6 +209,28 @@ fn stolen_esper_origins_returns_under_its_owners_control() {
     assert_eq!(maduin.counters.get(&CounterType::Finality), Some(&1));
     assert_eq!(runner.life(P0), 20);
     assert_eq!(runner.life(P1), 22);
+
+    // CR 714.3a + CR 714.2b: the lore counter on entry triggers chapter I.
+    let stack = &runner.state().stack;
+    assert_eq!(stack.len(), 1, "Maduin's chapter I must be on the stack");
+    let chapter = stack.back().expect("Maduin's chapter I");
+    assert!(matches!(
+        chapter.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    assert_eq!(chapter.source_id, origins);
+    assert_eq!(chapter.controller, P0);
+    assert_eq!(maduin.counters.get(&CounterType::Lore), Some(&1));
+    assert_eq!(runner.state().players[0].library[0], owner_top);
+
+    runner.resolve_top();
+    let state = runner.state();
+    assert!(state.stack.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(state.players[0].hand.len(), 1);
+    assert_eq!(state.players[0].hand[0], owner_top);
+    assert!(state.players[1].hand.is_empty());
+    assert_eq!(state.players[1].library[0], first);
 }
 
 /// Positive control for the same staged board: a spell with NO cast-from-zone
