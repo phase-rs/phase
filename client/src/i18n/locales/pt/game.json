@@ -902,6 +902,7 @@
     "revealedCards": "Revelada: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} de mana",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}} cores",
     "paidKicked": "kicker",
     "paidKickedTimes": "kicker ×{{count}}",
@@ -2775,7 +2776,8 @@
   "advance": {
     "resolve": "Resolver",
     "passPriority": "Passar prioridade",
-    "toPhase": "Para {{phase}}"
+    "toPhase": "Para {{phase}}",
+    "toNextTurn": "Para o próximo turno"
   },
   "outsideGame": {
     "fromExile": "Do exílio",

@@ -54,6 +54,12 @@ export function isManaObjectAction(action: GameAction, object: GameObject | unde
  * because casting the copy unprepares the permanent, so a lone prepared action
  * needs an explicit "Cast <spell>" affordance instead of a silent click.
  *
+ * CR 702.143a + CR 116.2h: Foretell is a special action that pays {2} and
+ * exiles the card from hand face down. It is gated by action type, like
+ * `CastPreparedCopy`, so a lone Foretell (printed cost unaffordable, or a
+ * sorcery-speed card while the stack is non-empty) asks before exiling the
+ * card. The engine still owns its legality and cost.
+ *
  * Benign repeatable abilities ({T}: Scry 1, pingers, mana dorks) have
  * `consumes_source === false` and, with `confirmActivations` off, continue to
  * auto-dispatch on a single tap.
@@ -84,6 +90,7 @@ export function requiresConfirmation(
   object: GameObject | undefined,
 ): boolean {
   if (action.type === "CastPreparedCopy") return true;
+  if (action.type === "Foretell") return true;
   if (action.type === "ActivateNinjutsu") return usePreferencesStore.getState().confirmActivations;
   if (action.type !== "ActivateAbility") return false;
   const ability = object?.abilities?.[action.data.ability_index];

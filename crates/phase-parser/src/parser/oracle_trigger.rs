@@ -50,8 +50,9 @@ use super::oracle_nom::condition::{parse_source_counters_exist, parse_source_has
 use super::oracle_nom::duration::parse_self_reference_subject;
 use super::oracle_nom::error::{oracle_err, OracleResult};
 use super::oracle_nom::filter::{
-    parse_card_type_count_property, parse_color_property, parse_enters_origin_zone,
-    parse_property_filter, parse_with_property,
+    parse_card_type_count_property, parse_color_property, parse_cost_slot,
+    parse_enters_origin_zone, parse_property_filter, parse_with_property,
+    parse_x_in_cost_predicate, CostSlot,
 };
 use super::oracle_nom::primitives::{
     self as nom_primitives, scan_contains, scan_preceded, scan_split_at_phrase,
@@ -1103,7 +1104,7 @@ pub(crate) fn parse_trigger_lines_at_index_ir(
                     ctx,
                 );
                 if let Some(slot) = half.x_cost_fold {
-                    conjoin_valid_card(&mut ir.partial_def, slot.x_in_cost_filter());
+                    conjoin_valid_card(&mut ir.partial_def, x_in_cost_filter(slot));
                 }
                 ir
             })
@@ -24976,77 +24977,30 @@ pub(crate) fn extract_colored_mana_symbol_spell_qualifier(text: &str) -> Option<
         .map(|(_, color, _)| color)
 }
 
-/// The cost slot an `{X}`-in-cost qualifier names: a spell's mana cost
-/// (CR 202.1) or an ability's activation cost (CR 602.1a: everything before
-/// the colon). A spell qualifier accepts only `Mana` and an activation
-/// qualifier only `Activation`, so the two slots never cross.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CostSlot {
-    Mana,
-    Activation,
+/// The event filter "whose <slot> cost contains `{X}`".
+fn x_in_cost_filter(slot: CostSlot) -> TargetFilter {
+    let prop = match slot {
+        CostSlot::Mana => FilterProp::HasXInManaCost,
+        CostSlot::Activation => FilterProp::HasXInActivationCost,
+    };
+    TargetFilter::Typed(TypedFilter::default().properties(vec![prop]))
 }
 
-impl CostSlot {
-    /// CR 107.3a: the filter property asserting that this slot contains the
-    /// mana symbol `{X}`.
-    const fn x_in_cost_prop(self) -> FilterProp {
-        match self {
-            CostSlot::Mana => FilterProp::HasXInManaCost,
-            CostSlot::Activation => FilterProp::HasXInActivationCost,
-        }
-    }
-
-    /// The event filter "whose <slot> cost contains `{X}`".
-    fn x_in_cost_filter(self) -> TargetFilter {
-        TargetFilter::Typed(TypedFilter::default().properties(vec![self.x_in_cost_prop()]))
-    }
-}
-
-fn parse_cost_slot(input: &str) -> OracleResult<'_, CostSlot> {
-    alt((
-        value(CostSlot::Mana, tag("mana")),
-        value(CostSlot::Activation, tag("activation")),
-    ))
-    .parse(input)
-}
-
-/// CR 107.3a + CR 202.1 / CR 602.1a: The single grammar for an `{X}` in a
-/// spell's mana cost or in an ability's activation cost, in both printed forms:
-/// "with (an) {x} in its <slot> cost" (Brass Infiniscope, Magus Lucea Kane) and
-/// "with a(n) <slot> cost that contains {x}" (Unbound Flourishing). Returns the
-/// named slot; callers decide which slot they accept.
-fn parse_x_in_cost_qualifier(input: &str) -> OracleResult<'_, CostSlot> {
-    preceded(
-        tag("with "),
-        alt((
-            delimited(
-                (opt(tag("an ")), tag("{x} in its ")),
-                parse_cost_slot,
-                tag(" cost"),
-            ),
-            delimited(
-                alt((tag("an "), tag("a "))),
-                parse_cost_slot,
-                tag(" cost that contains {x}"),
-            ),
-        )),
-    )
-    .parse(input)
-}
-
-/// The full-consumption, slot-checked answer of [`parse_x_in_cost_qualifier`]:
+/// The full-consumption, slot-checked answer of [`parse_x_in_cost_predicate`]:
 /// the `{X}`-in-cost filter when `modifier` is exactly a qualifier naming
 /// `slot`, otherwise `None`.
 fn x_in_cost_modifier(modifier: &str, slot: CostSlot) -> Option<TargetFilter> {
-    let (rest, parsed) = parse_x_in_cost_qualifier(modifier).ok()?;
-    (parsed == slot && rest.trim().is_empty()).then(|| slot.x_in_cost_filter())
+    let (rest, parsed) = preceded(tag("with "), parse_x_in_cost_predicate)
+        .parse(modifier)
+        .ok()?;
+    (parsed == slot && rest.trim().is_empty()).then(|| x_in_cost_filter(slot))
 }
 
 /// Parse a post-spell modifier phrase (text between "spell" and the timing tail).
 ///
 /// Supports, among others:
 /// - "with {x} in its mana cost" / "with a mana cost that contains {x}" —
-///   CR 107.3a + CR 202.1, through the shared [`parse_x_in_cost_qualifier`].
+///   CR 107.3a + CR 202.1, through the shared [`parse_x_in_cost_predicate`].
 ///   Produces a `TargetFilter` containing `FilterProp::HasXInManaCost`.
 ///
 /// Extend by adding more combinator branches as additional post-spell modifiers
@@ -25227,7 +25181,7 @@ pub(crate) fn parse_post_spell_modifier(modifier: &str) -> Option<TargetFilter> 
 /// Currently supports:
 /// - "with {x} in its activation cost" / "with an activation cost that contains
 ///   {x}" — CR 107.3a + CR 602.1a, through the shared
-///   [`parse_x_in_cost_qualifier`]. Produces a `TargetFilter` containing
+///   [`parse_x_in_cost_predicate`]. Produces a `TargetFilter` containing
 ///   `FilterProp::HasXInActivationCost`.
 ///
 /// Shared with `oracle_effect::try_parse_when_next_event` — exposed as
