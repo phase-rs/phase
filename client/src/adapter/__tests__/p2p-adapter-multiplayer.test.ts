@@ -13964,6 +13964,29 @@ describe("P2P takeback transport", () => {
         return frames;
       });
       const [firstFrame, secondFrame] = outbound;
+
+      // Hold saying #2 inside the bridge's pre-submit await (`ensureAttached`,
+      // which reattaches a detached seat over the network). In that window the
+      // host has already opened saying #2's echo, but seat 1's socket has not
+      // yet been handed the command, so a seat-1 report landing there is the
+      // ambient view the settlement marker must not mistake for saying #2.
+      const bridge = (t.adapter as unknown as {
+        nativeBridge: { ensureAttached: (playerId: number) => Promise<void> };
+      }).nativeBridge;
+      const ensureAttached = bridge.ensureAttached.bind(bridge);
+      let holdNextSeat1Attach = false;
+      let secondSayingHeld = false;
+      let releaseSecondSaying!: () => void;
+      const secondSayingGate = new Promise<void>((resolve) => { releaseSecondSaying = resolve; });
+      bridge.ensureAttached = async (playerId: number) => {
+        if (holdNextSeat1Attach && playerId === 1) {
+          holdNextSeat1Attach = false;
+          secondSayingHeld = true;
+          await secondSayingGate;
+        }
+        return ensureAttached(playerId);
+      };
+
       const sendingFirst = t.p1.simulateData(firstFrame);
       const sendingSecond = t.p1.simulateData(secondFrame);
 
@@ -13972,6 +13995,7 @@ describe("P2P takeback transport", () => {
       await vi.waitFor(() => expect(commands()).toHaveLength(1));
       const firstCmd = commands()[0];
       if (typeof firstCmd.command_id !== "number") throw new Error("Missing first command id");
+      holdNextSeat1Attach = true;
 
       // Saying #1 settles on StateWithheld(rev=2); seat 1's cachedStateRevision stays 1.
       submitting.frame("StateWithheld", {
@@ -13984,21 +14008,58 @@ describe("P2P takeback transport", () => {
         t.stateUpdate(socket, 2, remoteState("rev2"));
       }
       await sendingFirst;
+      await vi.waitFor(() => expect(secondSayingHeld).toBe(true));
+      expect(commands()).toHaveLength(1);
 
-      // Immediately deliver a replacement StateUpdate(rev=2) on seat 1 while saying #2
-      // is entering handleGuestMessage / awaiting its own command reply. Because
-      // lastSettledSayingRevision was cleared synchronously after StateWithheld's emit,
-      // this ambient rev-2 view must NOT falsely claim saying #2 into sayingEchoes.
+      // Deliver a replacement StateUpdate(rev=2) on seat 1 after saying #2's
+      // echo opened and before saying #2 reaches the server. Saying #1's
+      // settlement revision is scoped to its own emit, so this ambient rev-2
+      // view must NOT claim saying #2 into sayingEchoes.
       submitting.frame("StateUpdate", {
         state_revision: 2,
         state: remoteState("rev2-replacement"),
         events: [],
         full_key: t.fullKey,
       });
+      await flushPromises(20);
+      releaseSecondSaying();
 
       await vi.waitFor(() => expect(commands()).toHaveLength(2));
       const secondCmd = commands()[1];
       if (typeof secondCmd.command_id !== "number") throw new Error("Missing second command id");
+      await flushPromises(20);
+
+      // Saying #2 is still pending at the server. The host holds an echo only
+      // for saying #1; a falsely claimed saying #2 would wait here for the
+      // seat's next publication, where no flush-time check could see it.
+      const host = t.adapter as unknown as {
+        sayingEchoes: Map<number, Map<string, unknown>>;
+        queueLaggingRedeliveries: () => void;
+      };
+      expect([...(host.sayingEchoes.get(1)?.keys() ?? [])]).toEqual(["12:1"]);
+
+      // Drive the seat's next publication while saying #2 is pending: the
+      // redelivery sweep resends the rev-2 notice the guest has not acked. It
+      // completes saying #1 and must not claim saying #2.
+      host.queueLaggingRedeliveries();
+      const redelivered = await vi.waitFor(async () => {
+        const frames = ((await t.p1.getSentMessages()) as P2PMessage[]).filter(
+          (frame) => (frame.type === "state_update" || frame.type === "state_withheld") && frame.revision === 2,
+        );
+        expect(frames.length).toBeGreaterThanOrEqual(2);
+        return frames;
+      });
+      for (const frame of redelivered) {
+        if (frame.type !== "state_update" && frame.type !== "state_withheld") continue;
+        expect(frame.completedSayings).toEqual([{ payment: 12, seq: 1, delivery: "withheld" }]);
+      }
+      const beforeRejection = [...(await t.p1.getSentMessages())] as P2PMessage[];
+      t.p1.sent.length = 0;
+      for (const frame of beforeRejection) await conn.simulateData(frame);
+      await expect(firstPromise).resolves.toEqual({ events: [], log_entries: [], delivery: "withheld" });
+      await flushPromises(20);
+      expect(secondResolved).not.toHaveBeenCalled();
+      expect(secondRejected).not.toHaveBeenCalled();
 
       // Server rejects saying #2.
       submitting.frame("ActionRejected", {
@@ -14011,6 +14072,8 @@ describe("P2P takeback transport", () => {
         full_key: t.fullKey,
       }, secondCmd.command_id);
       await sendingSecond;
+      host.queueLaggingRedeliveries();
+      await flushPromises(20);
 
       const sentToGuest = [...(await t.p1.getSentMessages())] as P2PMessage[];
       // Saying #2 must NOT appear in any state_update/state_withheld completedSayings.
