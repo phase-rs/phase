@@ -569,8 +569,8 @@ pub(crate) enum AttachmentReferentBinding {
     /// the source's own Aura / Equipment subtype, and a source that is neither
     /// searches the candidate's attachments for one (CR 205.3): subtype reads.
     Unbound,
-    /// The source is attached to something, so "equipped creature" /
-    /// "enchanted creature" is the object it is attached to (CR 301.5f). The
+    /// The source is attached to something, so "equipped creature" (CR 301.5f)
+    /// / "enchanted creature" (CR 303.4m) is the object it is attached to. The
     /// matcher compares that object's identity, and no layer writes an
     /// attachment, so the property reads no characteristic.
     SourceAttached,
@@ -878,7 +878,7 @@ fn filter_prop_characteristic_reads_at(
         FilterProp::SharesCreatureTypeWithCommander => {
             CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::ABILITIES)
         }
-        // CR 205.3m + CR 701.23a: whole-zone creature-type tally over the
+        // CR 205.3m: whole-zone creature-type tally over the
         // creatures in the zone, scoped to a player (CR 613.1b).
         FilterProp::MostPrevalentCreatureTypeIn { .. } => CharacteristicKinds::CARD_TYPES
             .union(CharacteristicKinds::ABILITIES)
