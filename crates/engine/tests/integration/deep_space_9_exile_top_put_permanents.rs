@@ -17,18 +17,15 @@
 //!   onto the battlefield, and its enters trigger resolves;
 //! - the upkeep path, with a fixed library order so the card below the top
 //!   four proves only four cards were exiled;
-//! - the upkeep path with Deep Space 9 gone before the trigger resolves, so the
-//!   chain reads a source that changed zones. That branch reads the pile
-//!   through the source's departure and already passed before #11475; it
-//!   guards the other half of the same read.
+//!   A permanent card already in exile before the trigger resolves is not
+//!   "exiled this way" and must stay there. (Source-departure reads are already
+//!   covered by `borg_cube_assimilate.rs` and the exile-link unit tests.)
 //!
 //! CR references (verified against the Comprehensive Rules text):
 //!   - CR 603.6a: enters-the-battlefield abilities trigger when a permanent
 //!     enters, however it entered (here, from a library search).
 //!   - CR 503.1a: "at the beginning of the upkeep" triggers go on the stack
 //!     before the active player gets priority.
-//!   - CR 113.7a: a triggered ability on the stack exists independently of its
-//!     source; removing the source doesn't affect it.
 //!   - CR 701.13a: to exile an object, move it to the exile zone.
 //!   - CR 608.2c: "this way" reads the cards the earlier instruction exiled.
 //!   - CR 110.4a: a "permanent card" is an artifact, battle, creature,
@@ -41,7 +38,6 @@ use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -126,8 +122,8 @@ fn deep_space_9_entering_from_arcum_dagsson_puts_exiled_permanents_onto_battlefi
 
 /// Deep Space 9 on P0's battlefield since before this turn, with P0's library
 /// (top first) Forest, Lightning Bolt, Grizzly Bears, Sol Ring, then the
-/// Ornithopter P0 draws after the upkeep trigger resolves, and a Shatter in
-/// P0's hand. The game is staged at P0's untap step, so advancing reaches the
+/// Ornithopter P0 draws after the upkeep trigger resolves, and a Llanowar Elves
+/// that was already in exile before the trigger (not "exiled this way"). The game is staged at P0's untap step, so advancing reaches the
 /// upkeep trigger.
 struct UpkeepBoard {
     runner: GameRunner,
@@ -137,7 +133,7 @@ struct UpkeepBoard {
     bears: ObjectId,
     sol_ring: ObjectId,
     fifth: ObjectId,
-    shatter: ObjectId,
+    prior_exile: ObjectId,
 }
 
 fn upkeep_board(db: &CardDatabase) -> UpkeepBoard {
@@ -148,7 +144,7 @@ fn upkeep_board(db: &CardDatabase) -> UpkeepBoard {
     let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
     let sol_ring = scenario.add_real_card(P0, "Sol Ring", Zone::Library, db);
     let fifth = scenario.add_real_card(P0, "Ornithopter", Zone::Library, db);
-    let shatter = scenario.add_real_card(P0, "Shatter", Zone::Hand, db);
+    let prior_exile = scenario.add_real_card(P0, "Llanowar Elves", Zone::Exile, db);
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
@@ -170,7 +166,7 @@ fn upkeep_board(db: &CardDatabase) -> UpkeepBoard {
         bears,
         sol_ring,
         fifth,
-        shatter,
+        prior_exile,
     }
 }
 
@@ -195,6 +191,13 @@ fn assert_top_four_resolved(board: &UpkeepBoard) {
             "{name}, a permanent card exiled this way, must be put onto the battlefield"
         );
     }
+    // CR 608.2c: a permanent card exiled before the trigger is not "exiled this
+    // way", so widening the set to every exiled permanent would move it.
+    assert_eq!(
+        zone_of(runner, board.prior_exile),
+        Zone::Exile,
+        "a permanent card already in exile was not exiled this way and must stay there"
+    );
 }
 
 /// CR 503.1a + CR 608.2c + CR 110.4a: at the beginning of P0's upkeep Deep
@@ -217,50 +220,4 @@ fn deep_space_9_upkeep_trigger_puts_only_exiled_permanents_onto_battlefield() {
         Zone::Hand,
         "only the top four cards are exiled; the fifth is drawn in the draw step"
     );
-}
-
-/// CR 113.7a + CR 608.2c + CR 110.4a: Shatter destroys Deep Space 9
-/// while its upkeep trigger is on the stack. The trigger still resolves in
-/// full: it exiles the top four cards and puts the permanent cards among them
-/// onto the battlefield, though its source is no longer the object it was.
-#[test]
-fn deep_space_9_upkeep_trigger_resolves_after_deep_space_9_leaves() {
-    let Some(db) = load_db() else {
-        return;
-    };
-    let mut board = upkeep_board(db);
-
-    board.runner.advance_to_upkeep();
-    assert_eq!(
-        board.runner.state().stack.len(),
-        1,
-        "reach guard: Deep Space 9's upkeep trigger is on the stack"
-    );
-    // P0 holds priority with the trigger on the stack and destroys Deep Space
-    // 9 with Shatter ("Destroy target artifact."), paid from a {1}{R} pool.
-    for kind in [ManaType::Red, ManaType::Colorless] {
-        let _ = board
-            .runner
-            .state_mut()
-            .add_mana_to_pool(P0, ManaUnit::new(kind, ObjectId(0), false, vec![]));
-    }
-    board
-        .runner
-        .cast(board.shatter)
-        .target_object(board.deep_space_9)
-        .commit();
-    board.runner.resolve_top();
-    assert_eq!(
-        zone_of(&board.runner, board.deep_space_9),
-        Zone::Graveyard,
-        "reach guard: Deep Space 9 left the battlefield before its trigger resolved"
-    );
-    board.runner.advance_until_stack_empty();
-
-    assert_eq!(
-        zone_of(&board.runner, board.fifth),
-        Zone::Library,
-        "reach guard: the trigger resolved in the upkeep, before the draw step"
-    );
-    assert_top_four_resolved(&board);
 }
