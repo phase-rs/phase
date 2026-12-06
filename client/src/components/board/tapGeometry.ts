@@ -170,3 +170,17 @@ export function tapRestOverhang(aspect: number, angle: number): { inline: number
     block: Math.max(0, (aspect * Math.sin(a) + Math.cos(a) - 1) / 2),
   };
 }
+
+/** The same resting overhang resolved in the row's own CSS size context from the rendered face (`--card-w/h` or `--art-crop-w/h`, times
+ * the largest group scale in the row), so rows whose face aspect differs from the nominal one (lands and support render art-crop
+ * faces at about 1.18, creatures at 4:3) reserve what they actually paint. `shrink` scales the block reserve (1 = all of it).
+ */
+export function tapRestOverhangCss(face: "--card" | "--art-crop", angle: number, scale: number, shrink = 1) {
+  const a = angle * Math.PI / 180;
+  const w = `(var(${face}-w) * ${scale})`;
+  const h = `(var(${face}-h) * ${scale})`;
+  return {
+    inline: `max(0px, calc((${h} * ${Math.sin(a)} + ${w} * ${Math.cos(a) - 1}) / 2))`,
+    block: `max(0px, calc((${w} * ${Math.sin(a)} + ${h} * ${Math.cos(a) - 1}) / 2 * ${shrink}))`,
+  };
+}

@@ -469,7 +469,7 @@ export function PlayerArea({
     lands: {
       // `flexGrow` overrides `flex-1`'s grow so the lands/support boundary sits
       // at the stored ratio; shrink/basis from `flex-1` are unchanged.
-      className: `z-10 flex min-w-0 basis-0 flex-1 gap-2 pl-2 ${landAlignClass}`,
+      className: `z-10 flex gap-2 pl-2 ${splitOverview ? "min-w-fit basis-auto" : "min-w-0 basis-0"} flex-1 ${landAlignClass}`,
       style: { ...landStyle, flexGrow: landSupportRatio },
       debugLabel: "Lands",
       flexZone: isOwnArea ? "lands-col" : undefined,
@@ -496,7 +496,7 @@ export function PlayerArea({
     // (mirrors the lands column). A thin divider (`supportDividerIndex`) separates
     // the two sub-clusters without stacking them onto a second row.
     support: {
-      className: `z-10 flex min-w-0 basis-0 flex-1 gap-2 ${supportAlignClass}`,
+      className: `z-10 flex gap-2 ${splitOverview ? "min-w-fit basis-auto" : "min-w-0 basis-0"} flex-1 ${supportAlignClass}`,
       style: { ...supportStyle, flexGrow: 1 - landSupportRatio },
       debugLabel: "Support",
       flexZone: isOwnArea ? "support-col" : undefined,
@@ -554,7 +554,9 @@ export function PlayerArea({
   const middleRowGap = "gap-2";
   // Focused opponents keep preference-sized cards in one bounded viewport for
   // every row above creatures. The HUD remains outside the scroller.
-  const middleRowClass = `flex min-h-0 min-w-0 items-stretch justify-between ${middleRowGap}`;
+  // Split panes can be narrower than a lands cell and a support cell side by side (a tilted land then paints into the support card): there
+  // the cells keep their content width and the support cell wraps below the lands instead of overlapping them.
+  const middleRowClass = `flex min-h-0 min-w-0 items-stretch justify-between ${splitOverview ? "flex-wrap " : ""}${middleRowGap}`;
   // Drag-to-reorder is enabled only in the viewer's own area while editing; the
   // resulting order persists globally and applies to every area (incl. plain
   // render below). Framer's Reorder distinguishes a drag from a tap, so cards
@@ -668,7 +670,7 @@ export function PlayerArea({
                 <OpponentRowsScroller gap={areaGap}>
                   {(partitioned?.other.length ?? 0) > 0 && (
                     <OpponentPaintRow row="other" style={otherPaintStyle ?? {}} heightFraction={opponentRowsHeightFraction}>
-                      <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" reserveEdges={false} />
+                      <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" reserveBlock={false} />
                     </OpponentPaintRow>
                   )}
                   {middleRow}

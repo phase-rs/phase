@@ -59,7 +59,7 @@ import {
   collectObjectActions,
   resolveObjectActivation,
 } from "../../viewmodel/cardActionChoice.ts";
-import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle } from "./tapGeometry.ts";
+import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, tapRestOverhangCss } from "./tapGeometry.ts";
 
 interface PermanentCardProps {
   objectId: number;
@@ -468,6 +468,7 @@ export const PermanentCard = memo(function PermanentCard({
   const cardRef = useRef<HTMLDivElement | null>(null);
 
   const tapAngle = permanentTapAngle(isCompactHeight, tapRotation);
+  const useArtCropFace = battlefieldCardDisplay === "art_crop";
 
   const exileLinks = useGameStore(
     (s) => s.gameState?.derived?.linked_exile_ids?.[String(objectId)] ?? EMPTY_LINKED_EXILE_IDS,
@@ -1019,6 +1020,12 @@ export const PermanentCard = memo(function PermanentCard({
         zIndex: attachmentsLifted ? HOVERED_ATTACHMENT_HOST_Z_INDEX : isHovered ? HOVERED_CARD_Z_INDEX : isAttacking ? 50 : undefined,
         visibility: isVeiledByAnimation || flightHidden ? "hidden" : undefined,
         transformOrigin: "center center",
+        // A tapped permanent on the board takes the room its tilt paints into on the inline axis (its own slot grows, untapped cards
+        // keep theirs); the row reserves the block axis once for all its cards so tapped and untapped cards keep one baseline.
+        // Attachments are positioned by their host.
+        ...(isRotatedFull && attachmentRenderPath.length === 0
+          ? { marginInline: tapRestOverhangCss(useArtCropFace ? "--art-crop" : "--card", tapAngle, 1).inline }
+          : {}),
         // Reserve space below for exile ghost cards
         marginBottom:
           visibleExileLinks.length > 0
