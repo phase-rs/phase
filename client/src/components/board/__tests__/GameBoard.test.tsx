@@ -16,7 +16,10 @@ import {
   buildGameState,
   buildPlayers,
   buildPriorityWaitingFor,
+  buildStackEntry,
 } from "../../../test/factories/gameStateFactory.ts";
+import { envelopeAutoPass, passTurnEnvelopes, type PassTurnEnvelope } from "../../../test/factories/passTurnEnvelopes.ts";
+import { resetPriorityPauseClock } from "../../../hooks/useRosePriorityLight.ts";
 import { GameBoard } from "../GameBoard.tsx";
 
 vi.mock("../ArchenemyPanel.tsx", () => ({
@@ -290,5 +293,71 @@ describe("GameBoard table wash under turn control (CR 723.5)", () => {
     expect(wash(0)).toEqual(["emerald/bottom"]);
     cleanup();
     expect(wash(1)).toEqual(["rose/top"]);
+  });
+});
+
+describe("GameBoard wash while Pass turn is armed", () => {
+  // The engine's real envelopes for the viewer (seat 0): held for a response,
+  // and a live request stopped without a reason.
+  function arm(seats: number[], env: PassTurnEnvelope) {
+    const view = env.viewerInteraction;
+    const top = view.passTurnResponseTo ?? 1;
+    const state = buildGameState({
+      players: buildPlayers(seats),
+      seat_order: seats,
+      turn_number: 4,
+      active_player: 0,
+      priority_player: 0,
+      waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }),
+      stack: [buildStackEntry({ id: top, source_id: top, controller: 1 })],
+      auto_pass: envelopeAutoPass(env),
+    });
+    useGameStore.setState({
+      gameMode: "local",
+      gameState: state,
+      waitingFor: state.waiting_for,
+      legalActionsByObject: {},
+      viewerInteraction: view,
+      autoPassRecommended: view.autoPassRecommended,
+    });
+  }
+
+  function litTones() {
+    return Array.from(document.querySelectorAll('[data-state-lit="true"]'),
+      (element) => element.getAttribute("data-state-tone"));
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    resetPriorityPauseClock();
+    useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
+    useUiStore.setState({ focusedOpponent: 1, blockerAssignments: new Map() });
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetPriorityPauseClock();
+    vi.useRealTimers();
+    useGameStore.setState({ gameState: null, viewerInteraction: null, autoPassRecommended: false });
+    useUiStore.setState(useUiStore.getInitialState());
+  });
+
+  it.each([[2], [4]])("%i seats: a held request lights the priority wash, not the amber auto-pass wash", (count) => {
+    arm(Array.from({ length: count }, (_, i) => i), passTurnEnvelopes.heldOwnSeat);
+    render(<GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />);
+
+    act(() => { vi.advanceTimersByTime(3000); });
+
+    expect(litTones()).toEqual(["emerald"]);
+  });
+
+  it.each([[2], [4]])("%i seats: the same request stopped without the engine's hold keeps the amber wash", (count) => {
+    arm(Array.from({ length: count }, (_, i) => i), passTurnEnvelopes.plainOwnRequest);
+    render(<GameBoard effectiveMultiplayerBoardLayout="focused" oppHud={<div />} playerHud={<div />} />);
+
+    act(() => { vi.advanceTimersByTime(3000); });
+
+    expect(litTones()).toEqual(["amber"]);
   });
 });

@@ -3991,9 +3991,7 @@ export type GameAction =
   | {
       type: "SetAutoPass";
       data: {
-        mode:
-          | { type: "UntilStackEmpty" }
-          | { type: "UntilTurnBoundary"; until: TurnBoundary };
+        mode: AutoPassRequest;
       };
     }
   | { type: "CancelAutoPass" }
@@ -5807,6 +5805,10 @@ export function persistedGameStateView(state: PersistedGameState): GameState {
 
 export type TurnBoundary = "EndOfCurrentTurn" | "MyNextTurnStart";
 
+/** Mirrors the engine's `FirstPass` (wire key `first_pass`, omitted when
+ *  `Unconditional`). A hint: only a seat on "Fewer stops" honours `UnlessResponse`. */
+export type FirstPass = "Unconditional" | "UnlessResponse";
+
 /** Mirrors the engine's per-window stack-resolution policy. A missing policy
  * on UntilStackEmpty is the legacy committed behavior. */
 export type StackResolutionPolicy =
@@ -5820,6 +5822,11 @@ export type AutoPassMode =
       policy?: StackResolutionPolicy;
     }
   | { type: "UntilTurnBoundary"; until: TurnBoundary };
+
+/** What `SetAutoPass` asks for; the engine stores it as an `AutoPassMode`. */
+export type AutoPassRequest =
+  | { type: "UntilStackEmpty" }
+  | { type: "UntilTurnBoundary"; until: TurnBoundary; first_pass?: FirstPass };
 
 /**
  * CR 732.2a: user-controllable opt-in gate for the live combo (infinite-loop)

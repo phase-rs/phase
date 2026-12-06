@@ -8,6 +8,7 @@ import {
 import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
 import { actionsEqual, dispatchAction, reportActionError, undoLastAction } from "../game/dispatch";
+import { currentPassTurnRequest } from "../game/passTurnRequest";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
 import { isSpectatorModeNow } from "./useSpectatorMode";
 import { useAltToggle } from "./useAltToggle";
@@ -123,7 +124,22 @@ export function useKeyboardShortcuts({
         adapter,
         gameSessionGeneration,
         pendingUndoId,
+        viewerInteraction,
       } = useGameStore.getState();
+      // CR 723.5: the engine publishes whether this viewer's CancelAutoPass
+      // would withdraw a turn-boundary request (its own, or one it installed
+      // for a seat it controls). The viewer's filtered `auto_pass` carries only
+      // its own entry, so it cannot answer that for a controller.
+      const canCancelPassTurn = (viewerInteraction?.passTurnCancelSeats?.length ?? 0) > 0;
+      // `SetAutoPass` is not a preference action: the engine accepts it only
+      // from an authorized submitter of the window. The viewer's interaction
+      // carries that fact (`canSubmit` + `authorizedSubmitters`, as the pass
+      // admission reads it); a viewer a controller replaced (CR 723.5) cannot
+      // arm one, so Enter does nothing for it. With no interaction published
+      // there is nothing to refuse on, and the engine decides as before.
+      const mayArmPassTurn = viewerInteraction
+        ? viewerInteraction.canSubmit && viewerInteraction.authorizedSubmitters.includes(getPlayerId())
+        : true;
       const uiState = useUiStore.getState();
 
       // The contest overlay is modal and owns the activation keys (Space / Enter click
@@ -183,17 +199,15 @@ export function useKeyboardShortcuts({
 
         case "Enter": {
           e.preventDefault();
-          // Toggle auto-pass: if any auto-pass is active, cancel it; otherwise
-          // set an UntilTurnBoundary session ending at the current turn's end.
-          // Read the LOCAL seat's entry — auto_pass is keyed by the player who
-          // armed it, and in multiplayer the local seat is rarely the active player.
-          const currentAutoPass = gameState?.auto_pass?.[getPlayerId()];
-          if (currentAutoPass) {
+          // Toggle auto-pass: if the engine says a request can be cancelled,
+          // cancel it; otherwise set an UntilTurnBoundary session ending at the
+          // current turn's end.
+          if (canCancelPassTurn) {
             dispatchAction({ type: "CancelAutoPass" });
-          } else {
+          } else if (mayArmPassTurn) {
             dispatchAction({
               type: "SetAutoPass",
-              data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } },
+              data: { mode: currentPassTurnRequest() },
             });
           }
           break;
@@ -251,8 +265,8 @@ export function useKeyboardShortcuts({
 
         case "Escape": {
           e.preventDefault();
-          // Local seat's own session — see the Enter handler note.
-          if (gameState?.auto_pass?.[getPlayerId()]) {
+          // The same engine-published answer as Enter.
+          if (canCancelPassTurn) {
             dispatchAction({ type: "CancelAutoPass" });
           } else if (waitingFor?.type === "ManaPayment") {
             dispatch({ type: "CancelCast" });

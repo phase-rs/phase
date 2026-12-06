@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
 import { usePlayerId, useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
+import { currentPassTurnRequest } from "../../game/passTurnRequest.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -54,6 +55,17 @@ export function ActionButton() {
   const gameState = useGameStore((s) => s.gameState);
   const waitingFor = useGameStore((s) => s.waitingFor);
   const stackLength = useGameStore((s) => s.gameState?.stack.length ?? 0);
+  // CR 723.5: the engine names the seats whose turn-boundary request this
+  // viewer's CancelAutoPass would withdraw (null while no interaction is
+  // published). The viewer's own `auto_pass` entry cannot say: a controlled seat
+  // keeps an entry it cannot cancel, and a controller holds none for the seat
+  // it controls.
+  const cancelSeatCount = useGameStore((s) => s.viewerInteraction
+    ? (s.viewerInteraction.passTurnCancelSeats?.length ?? 0)
+    : null);
+  // A Pass turn the engine holds for a response is a live priority window: no
+  // cancel control beside the real row (PassPriority keeps the armed request).
+  const heldForResponse = useGameStore((s) => s.viewerInteraction?.passTurnResponseTo != null);
   const combatAttackers = useGameStore(
     (s) => s.gameState?.combat?.attackers,
   );
@@ -283,10 +295,20 @@ export function ActionButton() {
   // committed human authorization is visible and revocable; the AI's internal
   // recheck session is a decision policy, not a human-owned UI state, and
   // reads as no auto-pass.
+  // A Pass turn the engine holds for a response is classified as an ordinary
+  // priority window by the shared projection (`passTurnResponseTo`), so it
+  // arrives here as no auto-pass and draws the real priority row with no
+  // cancel control (PassPriority keeps the armed request).
   const isEndingTurn = stateDisplay.autoPass === "turnBoundary" || stateDisplay.autoPass === "myNextTurn";
   const isResolvingStack = stateDisplay.autoPass === "stackResolving";
   const canActDuringAutoPass =
     mode === "combat-attackers" || mode === "combat-blockers";
+  // The cancel control follows the engine's answer; a viewer it cannot cancel
+  // for (the controlled seat) keeps the status as a plain note, not a button.
+  // Without a published interaction the viewer's own request decides, as before.
+  const turnCancelOffered = cancelSeatCount === null ? isEndingTurn : cancelSeatCount > 0 && !heldForResponse;
+  const showCancelButton = !canActDuringAutoPass && (isResolvingStack || turnCancelOffered);
+  const showAutoPassNote = !canActDuringAutoPass && isEndingTurn && !turnCancelOffered && !isResolvingStack;
 
   const actionPending = useMultiplayerStore((s) => s.actionPending);
   const actionBlocked = actionPending;
@@ -500,7 +522,7 @@ export function ActionButton() {
               onClick={() =>
                 dispatchAction({
                   type: "SetAutoPass",
-                  data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } },
+                  data: { mode: currentPassTurnRequest() },
                 })
               }
               aria-describedby={passToEndTooltipId}
@@ -519,7 +541,18 @@ export function ActionButton() {
           </>
         )}
 
-        {(isEndingTurn || isResolvingStack) && !canActDuringAutoPass && (
+        {showAutoPassNote && (
+          <div
+            role="status"
+            className={`${primaryButtonClass} flex min-h-9 items-center justify-center gap-1.5 rounded-[8px] border border-amber-300/25 bg-amber-950/40 px-3 text-sm font-semibold text-amber-200`}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4 animate-spin" aria-hidden>
+              <path fillRule="evenodd" d="M15.312 11.424a5.5 5.5 0 0 1-9.201 2.466l-.312-.311h2.451a.75.75 0 0 0 0-1.5H4.5a.75.75 0 0 0-.75.75v3.75a.75.75 0 0 0 1.5 0v-2.033l.364.363a7 7 0 0 0 11.712-3.138.75.75 0 0 0-1.449-.39Zm-10.624-2.85a5.5 5.5 0 0 1 9.201-2.465l.312.31H11.75a.75.75 0 0 0 0 1.5h3.75a.75.75 0 0 0 .75-.75V3.42a.75.75 0 0 0-1.5 0v2.033l-.364-.364A7 7 0 0 0 3.074 8.227a.75.75 0 0 0 1.449.39l.165-.044Z" clipRule="evenodd" />
+            </svg>
+            {t("actionButton.autoPassing")}
+          </div>
+        )}
+        {showCancelButton && (
           <button
             disabled={actionBlocked}
             onClick={() => dispatchAction({ type: "CancelAutoPass" })}
@@ -529,7 +562,7 @@ export function ActionButton() {
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4 animate-spin">
                 <path fillRule="evenodd" d="M15.312 11.424a5.5 5.5 0 0 1-9.201 2.466l-.312-.311h2.451a.75.75 0 0 0 0-1.5H4.5a.75.75 0 0 0-.75.75v3.75a.75.75 0 0 0 1.5 0v-2.033l.364.363a7 7 0 0 0 11.712-3.138.75.75 0 0 0-1.449-.39Zm-10.624-2.85a5.5 5.5 0 0 1 9.201-2.465l.312.31H11.75a.75.75 0 0 0 0 1.5h3.75a.75.75 0 0 0 .75-.75V3.42a.75.75 0 0 0-1.5 0v2.033l-.364-.364A7 7 0 0 0 3.074 8.227a.75.75 0 0 0 1.449.39l.165-.044Z" clipRule="evenodd" />
               </svg>
-              {isEndingTurn ? t("actionButton.autoPassing") : t("actionButton.resolvingStack")}
+              {isResolvingStack ? t("actionButton.resolvingStack") : t("actionButton.autoPassing")}
             </span>
           </button>
         )}
