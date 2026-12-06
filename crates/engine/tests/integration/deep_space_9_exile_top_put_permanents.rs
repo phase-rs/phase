@@ -39,9 +39,9 @@
 use engine::database::CardDatabase;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::zones::move_to_zone;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -126,8 +126,9 @@ fn deep_space_9_entering_from_arcum_dagsson_puts_exiled_permanents_onto_battlefi
 
 /// Deep Space 9 on P0's battlefield since before this turn, with P0's library
 /// (top first) Forest, Lightning Bolt, Grizzly Bears, Sol Ring, then the
-/// Ornithopter P0 draws after the upkeep trigger resolves. The game is staged
-/// at P0's untap step, so advancing reaches the upkeep trigger.
+/// Ornithopter P0 draws after the upkeep trigger resolves, and a Shatter in
+/// P0's hand. The game is staged at P0's untap step, so advancing reaches the
+/// upkeep trigger.
 struct UpkeepBoard {
     runner: GameRunner,
     deep_space_9: ObjectId,
@@ -136,6 +137,7 @@ struct UpkeepBoard {
     bears: ObjectId,
     sol_ring: ObjectId,
     fifth: ObjectId,
+    shatter: ObjectId,
 }
 
 fn upkeep_board(db: &CardDatabase) -> UpkeepBoard {
@@ -146,6 +148,7 @@ fn upkeep_board(db: &CardDatabase) -> UpkeepBoard {
     let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
     let sol_ring = scenario.add_real_card(P0, "Sol Ring", Zone::Library, db);
     let fifth = scenario.add_real_card(P0, "Ornithopter", Zone::Library, db);
+    let shatter = scenario.add_real_card(P0, "Shatter", Zone::Hand, db);
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
@@ -167,6 +170,7 @@ fn upkeep_board(db: &CardDatabase) -> UpkeepBoard {
         bears,
         sol_ring,
         fifth,
+        shatter,
     }
 }
 
@@ -215,7 +219,7 @@ fn deep_space_9_upkeep_trigger_puts_only_exiled_permanents_onto_battlefield() {
     );
 }
 
-/// CR 113.7a + CR 608.2c + CR 110.4a: Deep Space 9 leaves the battlefield
+/// CR 113.7a + CR 608.2c + CR 110.4a: Shatter destroys Deep Space 9
 /// while its upkeep trigger is on the stack. The trigger still resolves in
 /// full: it exiles the top four cards and puts the permanent cards among them
 /// onto the battlefield, though its source is no longer the object it was.
@@ -232,15 +236,20 @@ fn deep_space_9_upkeep_trigger_resolves_after_deep_space_9_leaves() {
         1,
         "reach guard: Deep Space 9's upkeep trigger is on the stack"
     );
-    // SYNTHETIC STEP: Deep Space 9 goes to the graveyard with its trigger on
-    // the stack, as it would if destroyed in response.
-    let mut events = Vec::new();
-    move_to_zone(
-        board.runner.state_mut(),
-        board.deep_space_9,
-        Zone::Graveyard,
-        &mut events,
-    );
+    // P0 holds priority with the trigger on the stack and destroys Deep Space
+    // 9 with Shatter ("Destroy target artifact."), paid from a {1}{R} pool.
+    for kind in [ManaType::Red, ManaType::Colorless] {
+        let _ = board
+            .runner
+            .state_mut()
+            .add_mana_to_pool(P0, ManaUnit::new(kind, ObjectId(0), false, vec![]));
+    }
+    board
+        .runner
+        .cast(board.shatter)
+        .target_object(board.deep_space_9)
+        .commit();
+    board.runner.resolve_top();
     assert_eq!(
         zone_of(&board.runner, board.deep_space_9),
         Zone::Graveyard,
