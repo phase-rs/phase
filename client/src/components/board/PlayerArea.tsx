@@ -154,8 +154,8 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
   heightFraction: number;
   /** Also shrink a row whose real painted extent exceeds the band (cards wrapped
    * past the one-line footprint, a plain row in a short band, or a row pushed
-   * down by a taller neighbour in the middle row). Lands only: support and
-   * Battle rows keep Card Size and scroll instead. */
+   * down by a taller neighbour in the middle row). Lands and support: the
+   * Battle row keeps Card Size and scrolls instead. */
   fitActual?: boolean;
   children: ReactNode;
 }) {
@@ -513,7 +513,7 @@ export function PlayerArea({
           showCollapseControl={isOwnArea}
           splitOverview={splitOverview}
           renderInlineRow={constrainOpponentRows && supportCount > 0 ? (row) => (
-            <OpponentPaintRow row="support" style={tapPadding(supportGroups)} heightFraction={opponentRowsHeightFraction}>
+            <OpponentPaintRow row="support" style={tapPadding(supportGroups)} heightFraction={opponentRowsHeightFraction} fitActual>
               {row}
             </OpponentPaintRow>
           ) : undefined}
