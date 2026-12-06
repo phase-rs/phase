@@ -560,17 +560,72 @@ pub(crate) fn target_filter_characteristic_reads(filter: &TargetFilter) -> Chara
     target_filter_characteristic_reads_at(filter, CHARACTERISTIC_READ_DEPTH)
 }
 
+/// CR 301.5f + CR 303.4: how a filter's source binds "equipped creature" and
+/// "enchanted creature" (`FilterProp::EquippedBy` / `FilterProp::EnchantedBy`),
+/// which decides what the object matcher inspects for those properties.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttachmentReferentBinding {
+    /// The source is unknown or attached to nothing. The matcher then tests
+    /// the source's own Aura / Equipment subtype, and a source that is neither
+    /// searches the candidate's attachments for one (CR 205.3): subtype reads.
+    Unbound,
+    /// The source is attached to something, so "equipped creature" /
+    /// "enchanted creature" is the object it is attached to (CR 301.5f). The
+    /// matcher compares that object's identity, and no layer writes an
+    /// attachment, so the property reads no characteristic.
+    SourceAttached,
+}
+
+/// CR 613.1 + CR 301.5f + CR 303.4: [`target_filter_characteristic_reads`] for
+/// a filter evaluated from `source_id` in the current state. It differs only in
+/// how `EquippedBy` / `EnchantedBy` are read: for a source attached to an
+/// object they compare identity (`AttachmentReferentBinding::SourceAttached`).
+/// Use it where the question is asked of one effect in the current state (the
+/// layer-4 creature-type-grant dependency gate); a state-blind consumer keeps
+/// [`target_filter_characteristic_reads`].
+pub(crate) fn source_relative_filter_characteristic_reads(
+    state: &GameState,
+    filter: &TargetFilter,
+    source_id: ObjectId,
+) -> CharacteristicKinds {
+    let binding = if state
+        .objects
+        .get(&source_id)
+        .is_some_and(|source| source.attached_to.is_some())
+    {
+        AttachmentReferentBinding::SourceAttached
+    } else {
+        AttachmentReferentBinding::Unbound
+    };
+    target_filter_characteristic_reads_bound(filter, CHARACTERISTIC_READ_DEPTH, binding)
+}
+
 /// CR 202.3 + CR 707.9b: whether a single filter property reads the mana-cost characteristic and
 /// nothing else (`Cmc` with a fixed threshold, `ManaValueParity`, `ManaCostIn`, ...). It reuses the
 /// exhaustive per-property classification, so a new property variant is decided at that one seam.
 pub(crate) fn filter_prop_reads_only_mana_cost(prop: &FilterProp) -> bool {
-    filter_prop_characteristic_reads_at(prop, CHARACTERISTIC_READ_DEPTH)
-        == CharacteristicKinds::MANA_COST
+    filter_prop_characteristic_reads_at(
+        prop,
+        CHARACTERISTIC_READ_DEPTH,
+        AttachmentReferentBinding::Unbound,
+    ) == CharacteristicKinds::MANA_COST
 }
 
 pub(crate) fn target_filter_characteristic_reads_at(
     filter: &TargetFilter,
     depth: u32,
+) -> CharacteristicKinds {
+    target_filter_characteristic_reads_bound(filter, depth, AttachmentReferentBinding::Unbound)
+}
+
+/// The shared walk. `binding` follows the filter's own structure (`Not`, `Or`,
+/// `And`, a typed filter's properties, `AnyOf`, `Not` props); a payload filter
+/// or quantity nested inside a property is read `Unbound`, since nothing here
+/// proves it is evaluated from the same source.
+fn target_filter_characteristic_reads_bound(
+    filter: &TargetFilter,
+    depth: u32,
+    binding: AttachmentReferentBinding,
 ) -> CharacteristicKinds {
     let Some(depth) = depth.checked_sub(1) else {
         return CharacteristicKinds::ALL;
@@ -581,10 +636,12 @@ pub(crate) fn target_filter_characteristic_reads_at(
         // `TargetFilter`), so it is undeterminable here — the same verdict the
         // object-axis mirror `FilterProp::ControllerMatches` already carries.
         TargetFilter::PlayerMatching { .. } => CharacteristicKinds::ALL,
-        TargetFilter::Not { filter: inner } => target_filter_characteristic_reads_at(inner, depth),
+        TargetFilter::Not { filter: inner } => {
+            target_filter_characteristic_reads_bound(inner, depth, binding)
+        }
         TargetFilter::Or { filters } | TargetFilter::And { filters } => {
             filters.iter().fold(CharacteristicKinds::EMPTY, |acc, f| {
-                acc.union(target_filter_characteristic_reads_at(f, depth))
+                acc.union(target_filter_characteristic_reads_bound(f, depth, binding))
             })
         }
         TargetFilter::Typed(TypedFilter {
@@ -606,7 +663,7 @@ pub(crate) fn target_filter_characteristic_reads_at(
                 if kinds.is_all() {
                     break;
                 }
-                kinds = kinds.union(filter_prop_characteristic_reads_at(prop, depth));
+                kinds = kinds.union(filter_prop_characteristic_reads_at(prop, depth, binding));
             }
             kinds
         }
@@ -760,7 +817,11 @@ pub(crate) fn shared_quality_characteristic_reads(quality: &SharedQuality) -> Ch
 /// payload's kinds ON TOP of its own intrinsic reads; a prop that carries a
 /// `ControllerRef` unions [`CharacteristicKinds::CONTROLLER`], because layer 2
 /// can move objects across the scope the prop is asking about.
-fn filter_prop_characteristic_reads_at(prop: &FilterProp, depth: u32) -> CharacteristicKinds {
+fn filter_prop_characteristic_reads_at(
+    prop: &FilterProp,
+    depth: u32,
+    binding: AttachmentReferentBinding,
+) -> CharacteristicKinds {
     let Some(depth) = depth.checked_sub(1) else {
         return CharacteristicKinds::ALL;
     };
@@ -797,12 +858,16 @@ fn filter_prop_characteristic_reads_at(prop: &FilterProp, depth: u32) -> Charact
         }
         // CR 700.6: historic is "the legendary supertype, the artifact card
         // type, or the Saga subtype" — every part of the type line.
-        FilterProp::Historic
-        | FilterProp::NotHistoric
-        // CR 303.4 + CR 301.5: both read the attachment's subtype (Aura /
-        // Equipment) to decide the relationship.
-        | FilterProp::EnchantedBy
-        | FilterProp::EquippedBy => CharacteristicKinds::CARD_TYPES,
+        FilterProp::Historic | FilterProp::NotHistoric => CharacteristicKinds::CARD_TYPES,
+        // CR 301.5f + CR 303.4: "equipped creature" / "enchanted creature" from
+        // an attached source is the object it is attached to, an identity test.
+        // Otherwise the matcher reads an Aura / Equipment subtype (CR 205.3):
+        // the source's own, and the candidate's attachments' when the source
+        // is neither (`attachment_kind_matches`).
+        FilterProp::EnchantedBy | FilterProp::EquippedBy => match binding {
+            AttachmentReferentBinding::SourceAttached => CharacteristicKinds::EMPTY,
+            AttachmentReferentBinding::Unbound => CharacteristicKinds::SUBTYPES,
+        },
         // CR 205.3m + CR 702.73a: creature-type reads see through Changeling, so
         // they read layer 6 as well as layer 4.
         FilterProp::IsChosenCreatureType => {
@@ -887,11 +952,11 @@ fn filter_prop_characteristic_reads_at(prop: &FilterProp, depth: u32) -> Charact
             if acc.is_all() {
                 acc
             } else {
-                acc.union(filter_prop_characteristic_reads_at(p, depth))
+                acc.union(filter_prop_characteristic_reads_at(p, depth, binding))
             }
         }),
         // CR 608.2c: negation does not change WHICH state the inner prop reads.
-        FilterProp::Not { prop } => filter_prop_characteristic_reads_at(prop, depth),
+        FilterProp::Not { prop } => filter_prop_characteristic_reads_at(prop, depth, binding),
         // CR 115.9b/c: the stack entry's targets are matched by the inner filter.
         FilterProp::TargetsOnly { filter } | FilterProp::Targets { filter } => {
             target_filter_characteristic_reads_at(filter, depth)
@@ -31234,6 +31299,108 @@ mod characteristic_read_classification_tests {
             enlist.contains(CharacteristicKinds::CORE_TYPES),
             "CR 302.6: the creature-typeline guard is a layer-4 card-type read"
         );
+    }
+
+    /// CR 301.5f + CR 303.4: `EquippedBy` / `EnchantedBy` read what the object
+    /// matcher inspects. State-blind, or from an unattached source, that is an
+    /// Aura / Equipment subtype (CR 205.3) and no other part of the type line.
+    /// From an attached source it is the identity of the object the source is
+    /// attached to, which no layer writes; the binding follows the filter's
+    /// own structure (`Not`, `Or`, `And`, `AnyOf`, `Not` props), while a payload
+    /// filter nested in a property is read unbound.
+    #[test]
+    fn attachment_referent_reads_follow_the_source_binding() {
+        use crate::game::game_object::AttachTarget;
+        use CharacteristicKinds as K;
+
+        let mut state = GameState::new_two_player(42);
+        let host = crate::game::zones::create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let attached = crate::game::zones::create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Runed Stalactite".to_string(),
+            Zone::Battlefield,
+        );
+        let unattached = crate::game::zones::create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "Amorphous Axe".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&attached).unwrap().attached_to = Some(AttachTarget::Object(host));
+        state
+            .objects
+            .get_mut(&host)
+            .unwrap()
+            .attachments
+            .push(attached);
+
+        for prop in [FilterProp::EquippedBy, FilterProp::EnchantedBy] {
+            let equipped_creature =
+                TargetFilter::Typed(TypedFilter::creature().properties(vec![prop.clone()]));
+            assert_eq!(
+                target_filter_characteristic_reads(&only(prop.clone())),
+                K::SUBTYPES,
+                "{prop:?}: state-blind"
+            );
+            assert_eq!(
+                source_relative_filter_characteristic_reads(&state, &equipped_creature, unattached),
+                K::CORE_TYPES.union(K::SUBTYPES),
+                "{prop:?}: unattached source"
+            );
+            assert_eq!(
+                source_relative_filter_characteristic_reads(&state, &equipped_creature, attached),
+                K::CORE_TYPES,
+                "{prop:?}: attached source"
+            );
+
+            let structural = [
+                TargetFilter::Not {
+                    filter: Box::new(only(prop.clone())),
+                },
+                TargetFilter::Or {
+                    filters: vec![only(prop.clone()), TargetFilter::SelfRef],
+                },
+                TargetFilter::And {
+                    filters: vec![only(prop.clone()), TargetFilter::SelfRef],
+                },
+                only(FilterProp::AnyOf {
+                    props: vec![prop.clone(), FilterProp::Token],
+                }),
+                only(FilterProp::Not {
+                    prop: Box::new(prop.clone()),
+                }),
+            ];
+            for filter in &structural {
+                assert_eq!(
+                    source_relative_filter_characteristic_reads(&state, filter, attached),
+                    K::EMPTY,
+                    "{prop:?}: the binding follows {filter:?}"
+                );
+                assert_eq!(
+                    source_relative_filter_characteristic_reads(&state, filter, unattached),
+                    K::SUBTYPES,
+                    "{prop:?}: unbound through {filter:?}"
+                );
+            }
+
+            let payload = only(FilterProp::Targets {
+                filter: Box::new(only(prop.clone())),
+            });
+            assert_eq!(
+                source_relative_filter_characteristic_reads(&state, &payload, attached),
+                K::SUBTYPES,
+                "{prop:?}: a nested payload filter is read unbound"
+            );
+        }
     }
 }
 

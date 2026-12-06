@@ -18,7 +18,8 @@ use crate::game::conditions::{
 use crate::game::devotion::count_devotion;
 use crate::game::effects::effect::is_live_object_rule_effect;
 use crate::game::filter::{
-    attachment_relation_rejects, matches_target_filter, target_filter_characteristic_reads,
+    attachment_relation_rejects, matches_target_filter,
+    source_relative_filter_characteristic_reads, target_filter_characteristic_reads,
     target_filter_characteristic_reads_at, CharacteristicKinds, FilterContext,
     CHARACTERISTIC_READ_DEPTH, UNPAIRED_READS,
 };
@@ -4250,7 +4251,9 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
                     &mut zone_cache,
                     &mut started_effect_sets,
                 );
-            } else if *layer == Layer::Type && needs_creature_type_grant_selection(&layer_effects) {
+            } else if *layer == Layer::Type
+                && needs_creature_type_grant_selection(state, &layer_effects)
+            {
                 apply_type_effects_with_creature_type_grants(
                     state,
                     &layer_effects,
@@ -7970,7 +7973,9 @@ fn apply_layers_incremental(
                     &mut zone_cache,
                     &mut started_effect_sets,
                 );
-            } else if *layer == Layer::Type && needs_creature_type_grant_selection(&layer_effects) {
+            } else if *layer == Layer::Type
+                && needs_creature_type_grant_selection(state, &layer_effects)
+            {
                 apply_type_effects_with_creature_type_grants(
                     state,
                     &layer_effects,
@@ -10858,42 +10863,54 @@ fn state_blind_node_dependencies(
 /// of those edges is decided only there, in the current state; the
 /// state-blind `depends_on` reports no edge to or from the grant, so a bucket
 /// without one of these pairs orders the grant by timestamp (CR 613.3).
-fn needs_creature_type_grant_selection(effects: &[&ActiveContinuousEffect]) -> bool {
+fn needs_creature_type_grant_selection(
+    state: &GameState,
+    effects: &[&ActiveContinuousEffect],
+) -> bool {
     effects.iter().any(|grant| {
         is_every_creature_type_grant(grant)
             && effects.iter().any(|other| {
                 other.characteristic_defining == grant.characteristic_defining
                     && continuous_effect_identity(other) != continuous_effect_identity(grant)
                     && (may_change_creature_type_ownership(&other.modification)
-                        || type_change_can_change_selection(
-                            &other.modification,
-                            &grant.affected_filter,
-                        )
+                        || type_change_can_change_selection(state, &other.modification, grant)
                         || removes_abilities_in_type_layer(&other.modification)
-                        || type_change_can_change_selection(
-                            &grant.modification,
-                            &other.affected_filter,
-                        ))
+                        || type_change_can_change_selection(state, &grant.modification, other))
             })
     })
 }
 
-/// CR 613.8a: whether applying a layer-4 `modification` can change "what [an
-/// effect] applies to" when that effect's affected filter is `filter`: the
-/// modification writes a characteristic the filter reads. Both sides come from
-/// the shared exhaustive classifiers (`modification_characteristic_writes`,
-/// `target_filter_characteristic_reads`), which split the type line into its
-/// card type, subtype and supertype parts (CR 205.1), so a form neither
-/// classifier can bound reads or writes every kind and keeps the edge.
+/// CR 613.8a: whether applying a layer-4 `modification` can change "what
+/// `effect` applies to": the modification writes a characteristic the effect's
+/// affected filter reads. Both sides come from the shared exhaustive
+/// classifiers (`modification_characteristic_writes`,
+/// `source_relative_filter_characteristic_reads`), which split the type line
+/// into its card type, subtype and supertype parts (CR 205.1), so a form
+/// neither classifier can bound reads or writes every kind and keeps the edge.
 /// Maskwood Nexus's grant writes only subtypes and another Nexus's "Creatures
 /// you control" reads only card types (and control), so neither can change the
-/// other's selection.
+/// other's selection. The filter is read from the effect's own source, so an
+/// attached Equipment's or Aura's "equipped creature" / "enchanted creature"
+/// is the object it is attached to (CR 301.5f + CR 303.4), which no type
+/// change moves: two attached Equipment grants of every creature type read
+/// only the Creature card type.
 fn type_change_can_change_selection(
+    state: &GameState,
     modification: &ContinuousModification,
-    filter: &TargetFilter,
+    effect: &ActiveContinuousEffect,
 ) -> bool {
     modification_characteristic_writes(modification)
-        .intersects(target_filter_characteristic_reads(filter))
+        .intersects(effect_affected_filter_reads(state, effect))
+}
+
+/// The characteristic kinds `effect`'s affected filter reads, evaluated from
+/// the effect's own source in the current state
+/// (`source_relative_filter_characteristic_reads`).
+fn effect_affected_filter_reads(
+    state: &GameState,
+    effect: &ActiveContinuousEffect,
+) -> CharacteristicKinds {
+    source_relative_filter_characteristic_reads(state, &effect.affected_filter, effect.source_id)
 }
 
 /// CR 305.7: a layer-4 modification that sets a land's subtype also removes
@@ -11075,8 +11092,7 @@ fn live_creature_type_grant_dependencies(
             // that can start has a selection a provider can change.
             // A filter reading no layer-writable characteristic (a bound
             // recipient) selects the same objects whatever a provider writes.
-            let selection_open = !target_filter_characteristic_reads(&grant.affected_filter)
-                .is_empty()
+            let selection_open = !effect_affected_filter_reads(state, grant).is_empty()
                 && continuous_effect_group_key(state, grant)
                     .is_none_or(|key| !started_effect_sets.contains_key(&key))
                 && unstarted_effect_can_start(
@@ -11114,25 +11130,23 @@ fn live_creature_type_grant_dependencies(
         // CR 613.8a: only a provider writing a characteristic the grant's
         // filter reads can change what the grant applies to, so only that pair
         // is previewed for it.
-        let can_change_selection = |grant: &PendingCreatureTypeGrant| {
-            grant.selection_open
-                && provider_entries.iter().any(|entry| {
-                    type_change_can_change_selection(
-                        &entry.modification,
-                        &grant.grant().affected_filter,
-                    )
-                })
-        };
-        let candidate_grants: Vec<&PendingCreatureTypeGrant> = grants
+        let candidate_grants: Vec<(&PendingCreatureTypeGrant, bool)> = grants
             .iter()
-            .filter(|grant| {
+            .map(|grant| {
+                let can_change_selection = grant.selection_open
+                    && provider_entries.iter().any(|entry| {
+                        type_change_can_change_selection(state, &entry.modification, grant.grant())
+                    });
+                (grant, can_change_selection)
+            })
+            .filter(|&(grant, can_change_selection)| {
                 grant.position != provider_position
                     // CR 613.8a(c): only effects of the same CDA class can depend.
                     && provider_entries.iter().any(|entry| {
                         entry.characteristic_defining == grant.grant().characteristic_defining
                     })
                     && ((changes_ownership && !grant.recipients.is_empty())
-                        || can_change_selection(grant)
+                        || can_change_selection
                         || removes_abilities)
             })
             .collect();
@@ -11153,7 +11167,7 @@ fn live_creature_type_grant_dependencies(
         if reach.is_empty() {
             continue;
         }
-        for grant in candidate_grants {
+        for (grant, can_change_selection) in candidate_grants {
             let changes_what_it_does = changes_ownership
                 && grant
                     .recipients
@@ -11183,7 +11197,7 @@ fn live_creature_type_grant_dependencies(
                     grant.grant(),
                     &reach.iter().copied().collect(),
                 );
-            let changes_what_it_applies_to = can_change_selection(grant) && {
+            let changes_what_it_applies_to = can_change_selection && {
                 let without: BTreeSet<ObjectId> = grant.recipients.iter().copied().collect();
                 let with = read_with_type_effect_applied(
                     state,
@@ -11223,8 +11237,9 @@ fn live_creature_type_grant_dependencies(
                             && continuous_effect_identity(entry)
                                 != continuous_effect_identity(grant.grant())
                             && type_change_can_change_selection(
+                                state,
                                 &grant.grant().modification,
-                                &entry.affected_filter,
+                                entry,
                             )
                     })
                     .map(|reader| (position, reader))
@@ -31109,7 +31124,7 @@ mod tests {
             let reader = reader(filter.clone());
             assert!(!depends_on(&reader, &grant, &state), "{filter:?}");
             assert_eq!(
-                needs_creature_type_grant_selection(&[&grant, &reader]),
+                needs_creature_type_grant_selection(&state, &[&grant, &reader]),
                 depends,
                 "{filter:?}"
             );
@@ -31345,6 +31360,166 @@ mod tests {
         );
     }
 
+    /// CR 301.5f + CR 613.8a + CR 613.3: an attached Equipment's "equipped
+    /// creature" is the creature it is attached to, which no type change
+    /// moves, so two Equipment grants of every creature type on one creature
+    /// read only its Creature card type and can't change what each other
+    /// applies to. Runed Stalactite ("Equipped creature gets +1/+1 and is every
+    /// creature type.") and Amorphous Axe ("Equipped creature gets +3/+0 and is
+    /// every creature type.") are cast and equipped through their Equip
+    /// abilities: a full recompute takes no preview. Nature's Revolt ("All
+    /// lands are 2/2 creatures that are still lands.") then writes the Creature
+    /// card type both grants read, and opens the live selector: it is previewed
+    /// against each grant still pending, and the two grants are still not
+    /// previewed against each other in either direction.
+    #[test]
+    fn attached_equipment_type_grants_take_no_creature_type_grant_preview() {
+        const RUNED_STALACTITE_ORACLE: &str =
+            "Equipped creature gets +1/+1 and is every creature type.\nEquip {2}";
+        const AMORPHOUS_AXE_ORACLE: &str =
+            "Equipped creature gets +3/+0 and is every creature type.\nEquip {3}";
+        const NATURES_REVOLT_ORACLE: &str = "All lands are 2/2 creatures that are still lands.";
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario
+            .add_creature(P0, "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .id();
+        let forest = scenario.add_basic_land(P0, ManaColor::Green);
+        let equipment = [
+            scenario
+                .add_artifact_to_hand_from_oracle(P0, "Runed Stalactite", RUNED_STALACTITE_ORACLE)
+                .with_subtypes(vec!["Equipment"])
+                .with_mana_cost(ManaCost::generic(1))
+                .id(),
+            scenario
+                .add_artifact_to_hand_from_oracle(P0, "Amorphous Axe", AMORPHOUS_AXE_ORACLE)
+                .with_subtypes(vec!["Equipment"])
+                .with_mana_cost(ManaCost::generic(2))
+                .id(),
+        ];
+        let revolt = scenario
+            .add_enchantment_to_hand_from_oracle(P0, "Nature's Revolt", NATURES_REVOLT_ORACLE)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 3,
+            })
+            .id();
+        // {1} + {2} to cast the Equipment, {2} + {3} to equip them, plus
+        // {3}{G}{G} for Nature's Revolt.
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 13],
+        );
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = vec!["Bear".to_string(), "Merfolk".to_string()];
+        evaluate_layers(runner.state_mut());
+
+        let cast_and_resolve = |runner: &mut crate::game::scenario::GameRunner, id: ObjectId| {
+            let outcome = runner.cast(id).resolve();
+            assert!(
+                matches!(
+                    outcome.final_waiting_for(),
+                    crate::types::game_state::WaitingFor::Priority { .. }
+                ),
+                "{:?}",
+                outcome.final_waiting_for()
+            );
+            runner.advance_until_stack_empty();
+            assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+        };
+        for &gear in &equipment {
+            cast_and_resolve(&mut runner, gear);
+            let equip_index = runner.state().objects[&gear]
+                .abilities
+                .iter()
+                .position(|ability| ability.ability_tag.is_some())
+                .expect("an Equip ability");
+            let outcome = runner
+                .activate(gear, equip_index)
+                .target_object(bears)
+                .resolve();
+            assert!(
+                matches!(
+                    outcome.final_waiting_for(),
+                    crate::types::game_state::WaitingFor::Priority { .. }
+                ),
+                "{:?}",
+                outcome.final_waiting_for()
+            );
+            runner.advance_until_stack_empty();
+            assert_eq!(
+                runner.state().objects[&gear]
+                    .attached_to
+                    .and_then(|target| target.as_object()),
+                Some(bears),
+                "reach: the Equip ability attached the Equipment to the Bears"
+            );
+        }
+        let grant_filters: Vec<TargetFilter> = equipment
+            .iter()
+            .flat_map(|id| runner.state().objects[id].static_definitions.iter_all())
+            .filter(|definition| {
+                definition
+                    .modifications
+                    .iter()
+                    .any(|m| matches!(m, ContinuousModification::AddAllCreatureTypes))
+            })
+            .map(|definition| definition.affected.clone().expect("an affected filter"))
+            .collect();
+        assert_eq!(
+            grant_filters.len(),
+            2,
+            "reach: each Equipment carries its own grant of every creature type"
+        );
+        assert!(
+            grant_filters
+                .iter()
+                .all(|filter| target_filter_characteristic_reads(filter)
+                    .contains(CharacteristicKinds::SUBTYPES)),
+            "reach: state-blind, each grant's \"equipped creature\" reads a subtype"
+        );
+
+        let is_equipped_every_type = |state: &GameState| {
+            let bears = &state.objects[&bears];
+            bears.power == Some(6)
+                && bears.toughness == Some(3)
+                && bears.card_types.core_types.contains(&CoreType::Creature)
+                && ["Bear", "Merfolk"]
+                    .iter()
+                    .all(|subtype| bears.card_types.subtypes.iter().any(|s| s == subtype))
+        };
+
+        reset_creature_type_grant_preview_count();
+        runner.state_mut().layers_dirty.mark_full();
+        evaluate_layers(runner.state_mut());
+        assert!(is_equipped_every_type(runner.state()));
+        assert_eq!(creature_type_grant_preview_count(), 0);
+
+        cast_and_resolve(&mut runner, revolt);
+        reset_creature_type_grant_preview_count();
+        runner.state_mut().layers_dirty.mark_full();
+        evaluate_layers(runner.state_mut());
+        assert!(is_equipped_every_type(runner.state()));
+        assert!(runner.state().objects[&forest]
+            .card_types
+            .core_types
+            .contains(&CoreType::Creature));
+        // Nature's Revolt changes neither grant's selection, so the grants
+        // apply in timestamp order. It is previewed against both pending
+        // grants, then against the Axe's again once the Stalactite's has
+        // applied (CR 613.8c). Previewing the Equipment pair against each other
+        // would add four previews at the first step and one at the second.
+        assert_eq!(
+            creature_type_grant_preview_count(),
+            3,
+            "reach: only Nature's Revolt, which writes the Creature card type both \
+             grants read, is previewed, against each grant still pending; the \
+             Equipment pair is not, in either direction"
+        );
+    }
+
     /// CR 613.8a + CR 205.1a: a layer-4 modification can change what an
     /// effect applies to only through a type-line part it writes and the
     /// effect's filter reads, as the shared characteristic classifiers report
@@ -31390,6 +31565,19 @@ mod tests {
             supertype: Supertype::Legendary,
         };
         let all_types = ContinuousModification::AddAllCreatureTypes;
+        let state = setup();
+        let reading = |filter: &TargetFilter| {
+            let mut effect = entry(
+                ObjectId(901),
+                Some(0),
+                None,
+                0,
+                1,
+                ContinuousModification::AddAllCreatureTypes,
+            );
+            effect.affected_filter = filter.clone();
+            effect
+        };
         for (modification, filter, changes) in [
             (&all_types, &creatures, false),
             (&all_types, &merfolk, true),
@@ -31410,7 +31598,7 @@ mod tests {
             (&add_legendary, &goaded, true),
         ] {
             assert_eq!(
-                type_change_can_change_selection(modification, filter),
+                type_change_can_change_selection(&state, modification, &reading(filter)),
                 changes,
                 "{modification:?} vs {filter:?}"
             );
@@ -31429,7 +31617,75 @@ mod tests {
             grant
         };
         let (older, newer) = (nexus_grant(901), nexus_grant(902));
-        assert!(!needs_creature_type_grant_selection(&[&older, &newer]));
+        assert!(!needs_creature_type_grant_selection(
+            &state,
+            &[&older, &newer]
+        ));
+    }
+
+    /// CR 301.5f + CR 303.4 + CR 613.8a: "equipped creature" / "enchanted
+    /// creature" is read from the effect's own source. From an attached
+    /// source it is the object the source is attached to, an identity no type
+    /// change moves, so a grant of every creature type can change neither
+    /// side's selection through it; the gate opens only through the Creature
+    /// card type the filter also reads. From an unattached source the matcher
+    /// reads an Aura / Equipment subtype, which the grant writes.
+    #[test]
+    fn attachment_referent_reads_follow_the_effect_source() {
+        let mut state = setup();
+        let bears = make_creature(&mut state, "Grizzly Bears", 2, 2, PlayerId(0));
+        let attached_sources = [
+            make_creature(&mut state, "Attached Gear", 0, 0, PlayerId(0)),
+            make_creature(&mut state, "Other Attached Gear", 0, 0, PlayerId(0)),
+        ];
+        let unattached_source = make_creature(&mut state, "Loose Gear", 0, 0, PlayerId(0));
+        for source in attached_sources {
+            state.objects.get_mut(&source).unwrap().attached_to =
+                Some(crate::game::game_object::AttachTarget::Object(bears));
+            state
+                .objects
+                .get_mut(&bears)
+                .unwrap()
+                .attachments
+                .push(source);
+        }
+
+        let all_types = ContinuousModification::AddAllCreatureTypes;
+        let add_creature = ContinuousModification::AddType {
+            core_type: CoreType::Creature,
+        };
+        let grant = |source: ObjectId, timestamp: u64, prop: FilterProp| {
+            let mut effect = entry(source, Some(0), None, 0, timestamp, all_types.clone());
+            effect.affected_filter =
+                TargetFilter::Typed(TypedFilter::creature().properties(vec![prop]));
+            effect
+        };
+        for prop in [FilterProp::EquippedBy, FilterProp::EnchantedBy] {
+            let attached = grant(attached_sources[0], 1, prop.clone());
+            let unattached = grant(unattached_source, 2, prop.clone());
+            assert!(
+                !type_change_can_change_selection(&state, &all_types, &attached),
+                "{prop:?}: an attached source's referent is fixed"
+            );
+            assert!(
+                type_change_can_change_selection(&state, &add_creature, &attached),
+                "{prop:?}: the Creature card type is still read"
+            );
+            assert!(
+                type_change_can_change_selection(&state, &all_types, &unattached),
+                "{prop:?}: an unattached source's referent reads a subtype"
+            );
+
+            let other_attached = grant(attached_sources[1], 3, prop.clone());
+            assert!(
+                !needs_creature_type_grant_selection(&state, &[&attached, &other_attached]),
+                "{prop:?}: two grants from an attached source never need the live selector"
+            );
+            assert!(
+                needs_creature_type_grant_selection(&state, &[&attached, &unattached]),
+                "{prop:?}: the unattached source's filter reads what the grant writes"
+            );
+        }
     }
 
     /// CR 613.8b: the kernel picks the oldest independent effect, a provider before its dependent, and the oldest member of a loop unless an edge leaves the loop.
