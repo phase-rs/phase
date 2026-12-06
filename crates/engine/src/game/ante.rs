@@ -83,9 +83,12 @@ pub(crate) fn policy_of(format_config: &FormatConfig) -> AntePolicy {
         .unwrap_or_default()
 }
 
-/// The ante policy the in-progress game is played under.
-pub(crate) fn policy(state: &GameState) -> AntePolicy {
-    policy_of(&state.format_config)
+/// CR 407.3: A game played without ante excludes ante cards from decks and sideboards.
+pub fn ante_policy_admits_face(format_config: &FormatConfig, face: &CardFace) -> bool {
+    match policy_of(format_config) {
+        AntePolicy::Enabled => true,
+        AntePolicy::Excluded => !face_uses_ante(face),
+    }
 }
 
 /// CR 407.3: "When not playing for ante, players can't include these cards in
@@ -97,9 +100,5 @@ pub(crate) fn policy(state: &GameState) -> AntePolicy {
 /// routes through the materialization authority is covered without being
 /// taught the rule.
 pub(crate) fn admits_face_from_outside_game(state: &GameState, face: &CardFace) -> bool {
-    match policy(state) {
-        // CR 407.2: playing for ante makes the class legal again.
-        AntePolicy::Enabled => true,
-        AntePolicy::Excluded => !face_uses_ante(face),
-    }
+    ante_policy_admits_face(&state.format_config, face)
 }

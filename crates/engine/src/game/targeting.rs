@@ -2,8 +2,8 @@ use crate::game::game_object::{ObjectIdentityBindingExt, ObjectIncarnationRefExt
 use crate::game::keywords::ProtectionSourceRef;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    ControllerRef, FilterProp, ResolvedAbility, TargetChoiceTiming, TargetFilter, TargetRef,
-    TypeFilter, TypedFilter,
+    ChosenGroupId, ControllerRef, FilterProp, ResolvedAbility, TargetChoiceTiming, TargetFilter,
+    TargetRef, TypeFilter, TypedFilter,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -2301,6 +2301,7 @@ pub(crate) struct ParkedSlotCapture {
     pub local_pins: Vec<Option<ObjectIncarnationRef>>,
     pub keyed_target_incarnations: Vec<ObjectIncarnationRef>,
     pub declared_player: super::filter::DeclaredPlayerTarget,
+    pub declared_players: Vec<(ChosenGroupId, PlayerId)>,
 }
 
 /// Capture the slot context for `ability` suspending mid-resolution. With no
@@ -2327,6 +2328,7 @@ pub(crate) fn capture_parked_slot_context(
         // have read without the pause — capture the live verdict itself,
         // not the inputs to re-derive it from a mode-relative list.
         declared_player: super::filter::declared_target_player(state, Some(ability)),
+        declared_players: live_declared_players(state, ability),
     }
 }
 
@@ -2340,6 +2342,7 @@ impl From<&ParkedSlotCapture> for CapturedDeclarationPayload {
             targets: captured.declared_targets.clone(),
             target_pins: captured.declared_pins.clone(),
             ahead: captured.declared_ahead,
+            declared_players: captured.declared_players.clone(),
         }
     }
 }
@@ -5692,6 +5695,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -10727,6 +10731,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

@@ -2839,6 +2839,7 @@ mod tests {
                         description: None,
                         source_name: (*name).to_string(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     },

@@ -104,6 +104,7 @@ mod dandan_shared_pile_storage;
 mod dandan_simultaneous_draw;
 mod dandan_wheel_split;
 mod dandan_zone_change_identity;
+mod dealt_damage_once_per_combat_step;
 mod debug_move_to_zone_simulated_priority;
 mod deck_signals;
 mod deck_signals_no_name_matching;

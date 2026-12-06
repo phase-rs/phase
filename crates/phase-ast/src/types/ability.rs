@@ -13494,8 +13494,8 @@ impl CardTypeSetSource {
 /// channel. Shapes with a parked backstop stay admitted — direct
 /// `ParentTarget` / `ParentTargetSlot` nodes (R1), a direct
 /// `SharesQuality` reference to `ParentTarget` (R2), and the DIRECT
-/// `Typed.controller` target-derived axis (`TargetPlayer` /
-/// `TargetOpponent`, which reads the parked declared-player twin) — while
+/// `Typed.controller` target-derived axis, which reads either the parked
+/// first-player verdict or the parked group-to-player declarations. Other
 /// shapes that read `ability.targets` (or other ability-carried records:
 /// chosen players, declared views, cost stamps) with no parked equivalent
 /// refuse, including the same axis nested in a property or nested scan.
@@ -13842,23 +13842,23 @@ fn player_filter_has_unsupported_selected_ref(player: &PlayerFilter) -> bool {
 /// turn-state axes evaluate identically either way.
 ///
 /// `direct_member` is true only for a direct `Typed.controller` in the
-/// member-evaluation context: the single position the parked
-/// declared-player twin serves. Every property, quantity, and nested-scan
+/// member-evaluation context: the position served by the parked first-player
+/// verdict and declared group table. Every property, quantity, and nested-scan
 /// position passes false, so a target-derived axis there refuses.
 fn controller_ref_is_selected_dependent(reference: &ControllerRef, direct_member: bool) -> bool {
     match reference {
         // MED1 carve-out (direct member-controller position only): the
-        // target-derived axis reads the declared player target, which the
-        // parked quantity path carries through the declared-player twin of
-        // `declared_target_player` — so it is suspension-safe exactly there.
+        // parked quantity path carries the first-player verdict and the exact
+        // group-to-player table, so the direct controller read can resume.
         // Property contexts (`Owned`, `ProtectorMatches`, defenders) and
         // nested scans resolve through the live ability only, with no parked
         // equivalent, and refuse.
-        ControllerRef::TargetPlayer | ControllerRef::TargetOpponent => !direct_member,
+        ControllerRef::TargetPlayer
+        | ControllerRef::TargetOpponent
+        | ControllerRef::DeclaredPlayer { .. } => !direct_member,
         ControllerRef::ParentTargetController
         | ControllerRef::EventTargetController
         | ControllerRef::ParentTargetOwner
-        | ControllerRef::DeclaredPlayer { .. }
         | ControllerRef::ChosenPlayer { .. } => true,
         ControllerRef::You
         | ControllerRef::Opponent
@@ -44829,9 +44829,14 @@ pub enum DamageReceivedGrouping {
     /// CR 603.2c: A collective recipient ("one or more opponents") fires once
     /// for the simultaneous batch.
     WholeBatch,
-    /// CR 603.2c: A singular player recipient with a quantified source fires
-    /// once for each matching damaged player.
-    PerPlayerRecipient,
+    /// CR 603.2c + CR 510.2: One occurrence per damaged recipient. A
+    /// recipient-led `DamageReceived` trigger ("<recipient> is dealt damage")
+    /// groups each player or object's damage from one combat damage step and
+    /// reads each noncombat record on its own. A source-led batched damage
+    /// trigger ("one or more creatures you control deal combat damage to a
+    /// player") fires once for each damaged player.
+    #[serde(alias = "PerPlayerRecipient")]
+    PerRecipient,
 }
 
 impl DamageReceivedGrouping {
@@ -55990,7 +55995,7 @@ mod modal_ability_tests {
     fn damage_received_grouping_migrates_legacy_batching() {
         use serde_json::json;
 
-        use DamageReceivedGrouping::{PerEvent, PerPlayerRecipient, WholeBatch};
+        use DamageReceivedGrouping::{PerEvent, PerRecipient, WholeBatch};
 
         let omitted: TriggerDefinition =
             serde_json::from_value(json!({ "mode": "DamageReceived" })).unwrap();
@@ -56002,7 +56007,7 @@ mod modal_ability_tests {
             (None, None, PerEvent),
             (None, Some(PerEvent), PerEvent),
             (Some(true), Some(PerEvent), PerEvent),
-            (Some(true), Some(PerPlayerRecipient), PerPlayerRecipient),
+            (Some(true), Some(PerRecipient), PerRecipient),
         ] {
             let mut input = json!({ "mode": "DamageReceived" });
             if let Some(batched) = legacy_batched {
@@ -56029,6 +56034,17 @@ mod modal_ability_tests {
                 definition
             );
         }
+
+        let alias: TriggerDefinition = serde_json::from_value(json!({
+            "mode": "DamageReceived",
+            "damage_received_grouping": "PerPlayerRecipient",
+        }))
+        .unwrap();
+        assert_eq!(alias.damage_received_grouping, PerRecipient);
+        assert_eq!(
+            serde_json::to_value(&alias).unwrap()["damage_received_grouping"],
+            "PerRecipient"
+        );
 
         let other: TriggerDefinition =
             serde_json::from_value(json!({ "mode": "ChangesZone", "batched": true })).unwrap();

@@ -5367,7 +5367,8 @@ fn enters_with_counters_outcome(
     // readable "equal to" quantity fails closed instead of publishing one
     // counter ("up to two shoe counters", "each of a … counter", "flying and
     // with X … counters").
-    let (rest, leading_count) = parse_enters_counter_count_head(after_with);
+    let (rest, leading_count) = parse_enters_counter_count_head(after_with)
+        .map_err(|_| EntersWithDecline::FailsClosed(EntersWithGap::Clause))?;
     // CR 107.3 + CR 107.3m + CR 107.1a: Parse the counter count as a full
     // `QuantityExpr`, so "N", "X", "twice X", "three times X", and
     // "half X, rounded up/down" all compose through the same typed arithmetic
@@ -6375,6 +6376,7 @@ fn parse_enters_counter_equal_to_quantity(work_text: &str) -> Option<QuantityExp
         // to the entering object's `CostXPaid`. Require full consumption so a
         // partial parse never silently truncates the quantity.
         crate::parser::oracle_util::parse_count_expr(trimmed)
+            .ok()?
             .filter(|(_, rest_q)| rest_q.trim().is_empty())
             .map(|(qty, _)| qty)
     }
@@ -6396,14 +6398,17 @@ fn parse_enters_counter_equal_to_quantity(work_text: &str) -> Option<QuantityExp
 /// qualifier, so "an additional X +1/+1 counters" (Bloodspore Thrinax) reads
 /// X rather than the article. When no count is read the input is returned
 /// unchanged after any qualifier, with `None`.
-fn parse_enters_counter_count_head(after_with: &str) -> (&str, Option<QuantityExpr>) {
+fn parse_enters_counter_count_head(
+    after_with: &str,
+) -> Result<(&str, Option<QuantityExpr>), super::oracle_nom::quantity::InvalidWhereXPlayerPopulation>
+{
     if let Ok((rest, _)) = (
         tag::<_, _, OracleError<'_>>("a number of "),
         opt(tag("additional ")),
     )
         .parse(after_with)
     {
-        return (rest, None);
+        return Ok((rest, None));
     }
     let (after_qualifier, article_count) = alt((
         value(
@@ -6414,10 +6419,10 @@ fn parse_enters_counter_count_head(after_with: &str) -> (&str, Option<QuantityEx
     ))
     .parse(after_with)
     .unwrap_or((after_with, None));
-    if let Some((count, rest)) = parse_count_expr(after_qualifier) {
-        return (strip_additional_counter_qualifier(rest), Some(count));
+    if let Some((count, rest)) = parse_count_expr(after_qualifier)? {
+        return Ok((strip_additional_counter_qualifier(rest), Some(count)));
     }
-    (after_qualifier, article_count)
+    Ok((after_qualifier, article_count))
 }
 
 /// CR 122.1 + CR 122.1b: Read the counter type of an enters-with counter clause
@@ -7054,7 +7059,7 @@ fn parse_enters_counter_entry(
 
 /// The COUNTED element shape of [`parse_enters_counter_entry`] — see there.
 fn parse_counted_enters_counter_entry(input: &str) -> Option<((CounterType, QuantityExpr), &str)> {
-    let (mut count_expr, rest) = parse_count_expr(input)?;
+    let (mut count_expr, rest) = parse_count_expr(input).ok()??;
     rewrite_variable_x_to_cost_x_paid(&mut count_expr);
     // CR 122.1: strip the "additional" qualifier that follows the count word
     // ("two additional +1/+1 counters") so it doesn't leak into the type.
@@ -7160,9 +7165,13 @@ fn separator_then_counter_placement(after_counter: &str) -> bool {
     else {
         return false;
     };
-    let (after_head, _count) = parse_enters_counter_count_head(after_sep);
+    let Ok((after_head, _count)) = parse_enters_counter_count_head(after_sep) else {
+        return true;
+    };
     parse_enters_counter_type_noun(after_head).is_ok()
         || parse_count_expr(after_sep)
+            .ok()
+            .flatten()
             .is_some_and(|(_count, rest)| parse_counter_noun_within_clause(rest).is_ok())
 }
 
@@ -25749,34 +25758,36 @@ mod tests {
             })
         };
         assert_eq!(
-            parse_enters_counter_count_head("two +1/+1 counters on it"),
+            parse_enters_counter_count_head("two +1/+1 counters on it").unwrap(),
             ("+1/+1 counters on it", fixed(2))
         );
         assert_eq!(
-            parse_enters_counter_count_head("an additional +1/+1 counter on it"),
+            parse_enters_counter_count_head("an additional +1/+1 counter on it").unwrap(),
             ("+1/+1 counter on it", fixed(1))
         );
         // Bloodspore Thrinax: the count follows the qualifier.
         assert_eq!(
-            parse_enters_counter_count_head("an additional x +1/+1 counters on it"),
+            parse_enters_counter_count_head("an additional x +1/+1 counters on it").unwrap(),
             ("+1/+1 counters on it", x())
         );
         assert_eq!(
-            parse_enters_counter_count_head("x additional +1/+1 counters on it"),
+            parse_enters_counter_count_head("x additional +1/+1 counters on it").unwrap(),
             ("+1/+1 counters on it", x())
         );
         assert_eq!(
             parse_enters_counter_count_head(
                 "a number of additional +1/+1 counters on it equal to ~'s power"
-            ),
+            )
+            .unwrap(),
             ("+1/+1 counters on it equal to ~'s power", None)
         );
         assert_eq!(
-            parse_enters_counter_count_head("+1/+1 counters on it equal to the amount of mana"),
+            parse_enters_counter_count_head("+1/+1 counters on it equal to the amount of mana")
+                .unwrap(),
             ("+1/+1 counters on it equal to the amount of mana", None)
         );
         assert_eq!(
-            parse_enters_counter_count_head("up to two shoe counters on it"),
+            parse_enters_counter_count_head("up to two shoe counters on it").unwrap(),
             ("up to two shoe counters on it", None)
         );
     }

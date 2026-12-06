@@ -4125,6 +4125,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     );
                 }
             }
+        } else if let Some(record) = pool
+            .printings
+            .get()
+            .as_ref()
+            .filter(|record| record.has_private_positions())
+        {
+            let mut display_record = (**record).clone();
+            display_record.clear_private_positions();
+            pool.printings = DisplayOnly::new(Some(Arc::new(display_record)));
         }
         // CR 400.2: library and hand are hidden zones. The estimate is computed from the
         // seat's complete submitted deck, so it reveals that deck's strength to anyone but
@@ -6319,6 +6328,7 @@ fn redact_face_down_identity_from_observer(obj: &mut crate::game::game_object::G
 /// "opponent is ordering N triggers" indicator.
 fn redact_pending_trigger_for_observer(pending: &mut crate::game::triggers::PendingTrigger) {
     pending.trigger_event = None;
+    pending.damage_total = None;
     pending.modal = None;
     pending.distribute = None;
     pending.mode_abilities.clear();
@@ -6808,6 +6818,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7245,6 +7256,7 @@ mod tests {
                 description: None,
                 source_name: "Paid Permanent".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7485,6 +7497,7 @@ mod tests {
                     description: None,
                     source_name: "Paid Permanent".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -10747,6 +10760,7 @@ mod tests {
                     description: None,
                     source_name: "Birgi, God of Storytelling".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -14734,6 +14748,7 @@ mod tests {
                         trigger_event: None,
                         trigger_events: Vec::new(),
                         trigger_match_count: None,
+                        damage_total: None,
                         return_result_occurrence: None,
                         replacement_action: None,
                         prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
@@ -17488,6 +17503,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -17526,6 +17542,7 @@ mod tests {
                         description: None,
                         source_name: String::new(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     },

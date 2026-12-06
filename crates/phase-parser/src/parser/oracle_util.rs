@@ -527,7 +527,34 @@ pub fn parse_number(text: &str) -> Option<(u32, &str)> {
 ///
 /// Use this instead of `parse_number` at call sites that represent effect
 /// quantities (draw count, life amount, damage, mill count, scry count, etc.).
-pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
+///
+/// An unresolved player in a recognized definition is a committed error.
+pub fn parse_count_expr(
+    text: &str,
+) -> Result<Option<(QuantityExpr, &str)>, nom_quantity::InvalidWhereXPlayerPopulation> {
+    let parsed = parse_count_expr_prefix(text)?;
+    if let Some((count, rest)) = &parsed {
+        if !rest.is_empty()
+            && count
+                .any_ref(&mut |qty| matches!(qty, QuantityRef::Variable { name } if name == "X"))
+        {
+            let lower = rest.to_lowercase();
+            if let Some(description) = strip_where_x_is_clause(&lower) {
+                if let Some(binding) = nom_quantity::bind_where_x_player_population(
+                    description,
+                    &super::oracle_ir::context::PlayerAntecedents::default(),
+                ) {
+                    binding?;
+                }
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+fn parse_count_expr_prefix(
+    text: &str,
+) -> Result<Option<(QuantityExpr, &str)>, nom_quantity::InvalidWhereXPlayerPopulation> {
     let text = text.trim_start();
     let lower = text.to_lowercase();
     // CR 107.1a: "half X, rounded up/down" — delegate to the nom combinator so
@@ -544,7 +571,7 @@ pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
         // Trim leading whitespace on the remainder to match the rest of
         // `parse_count_expr`'s output shape — all the other branches return
         // `rest.trim_start()`.
-        return Some((expr, rest.trim_start()));
+        return Ok(Some((expr, rest.trim_start())));
     }
 
     // Multiplicative count prefixes. Mirrors the `parse_cda_quantity` branch
@@ -553,14 +580,14 @@ pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
     // inner count recursively delegates back to `parse_count_expr`, so any
     // supported number word or digit composes through the same types.
     if let Some((factor, rest)) = nom_on_lower(text, &lower, parse_count_multiplier) {
-        if let Some((inner, after)) = parse_count_expr(rest) {
-            return Some((
+        if let Some((inner, after)) = parse_count_expr(rest)? {
+            return Ok(Some((
                 QuantityExpr::Multiply {
                     factor,
                     inner: Box::new(inner),
                 },
                 after,
-            ));
+            )));
         }
     }
     // CR 107.1b: "equal to <quantity expr>" — delegate to the shared
@@ -575,7 +602,7 @@ pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
     }) {
         let trimmed = rest_lower.trim_end_matches('.').trim_end();
         if let Some(expr) = parse_cda_quantity(trimmed) {
-            return Some((expr, ""));
+            return Ok(Some((expr, "")));
         }
     }
 
@@ -598,12 +625,12 @@ pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
         )
         .parse(i)
     }) {
-        return Some((
+        return Ok(Some((
             QuantityExpr::Ref {
                 qty: QuantityRef::EventContextAmount,
             },
             rest.trim_start(),
-        ));
+        )));
     }
 
     // CR 121.1: "another" — implicit count of 1 in chained-effect contexts
@@ -617,7 +644,7 @@ pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
         )
         .parse(i)
     }) {
-        return Some((QuantityExpr::Fixed { value: 1 }, rest.trim_start()));
+        return Ok(Some((QuantityExpr::Fixed { value: 1 }, rest.trim_start())));
     }
 
     // CR 107.3a: "X" in Oracle text represents a variable determined at cast time.
@@ -632,8 +659,13 @@ pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
             // falls through to a bare `Variable` ref that always resolves to 0
             // outside an actually-paid-X cost — a silent no-op (issue #720).
             if let Some(description) = strip_where_x_is_clause(rest_lower) {
-                if let Some(expr) = parse_cda_quantity(description) {
-                    return Some((expr, ""));
+                let binding = super::oracle_effect::lower::WhereXBinding::bare(Some(description));
+                let resolved = match binding.resolve_player_population(description) {
+                    Some(bound) => Some(bound?),
+                    None => parse_cda_quantity(description),
+                };
+                if let Some(expr) = resolved {
+                    return Ok(Some((expr, "")));
                 }
             }
             // CR 107.1b + CR 107.3a: variable-first "X plus/minus <literal int N>"
@@ -677,7 +709,7 @@ pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
                 .is_some();
                 if operand_is_literal {
                     if let Some((n, after_n)) = parse_number(after_op) {
-                        return Some((
+                        return Ok(Some((
                             QuantityExpr::Offset {
                                 inner: Box::new(QuantityExpr::Ref {
                                     qty: QuantityRef::Variable {
@@ -687,21 +719,23 @@ pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
                                 offset: sign * i32::try_from(n).unwrap_or(i32::MAX),
                             },
                             after_n,
-                        ));
+                        )));
                     }
                 }
             }
-            return Some((
+            return Ok(Some((
                 QuantityExpr::Ref {
                     qty: QuantityRef::Variable {
                         name: "X".to_string(),
                     },
                 },
                 after_x,
-            ));
+            )));
         }
     }
-    let (n, rest) = parse_number(text)?;
+    let Some((n, rest)) = parse_number(text) else {
+        return Ok(None);
+    };
     // CR 107.3: `Nˣ` (digit(s) followed by U+02E3 MODIFIER LETTER SMALL X)
     // — exponential notation for "base raised to the variable X paid on the
     // spell's cost." Mathemagics ("draws 2ˣ cards") is the canonical case.
@@ -713,7 +747,7 @@ pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
         nom::combinator::value((), nom::bytes::complete::tag::<_, _, OracleError<'_>>("ˣ"))
             .parse(rest)
     {
-        return Some((
+        return Ok(Some((
             QuantityExpr::Power {
                 base,
                 exponent: Box::new(QuantityExpr::Ref {
@@ -723,7 +757,7 @@ pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
                 }),
             },
             after_sup.trim_start(),
-        ));
+        )));
     }
     // CR 107.1b + CR 107.3a: "N plus/minus <inner>" — a leading integer offset
     // over a nested count expression ("three minus X" → Slumbering Trudge,
@@ -748,7 +782,7 @@ pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
     ))
     .parse(rest)
     {
-        if let Some((inner, after_inner)) = parse_count_expr(after_op) {
+        if let Some((inner, after_inner)) = parse_count_expr(after_op)? {
             let inner_expr = if sign < 0 {
                 QuantityExpr::Multiply {
                     factor: -1,
@@ -757,16 +791,16 @@ pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
             } else {
                 inner
             };
-            return Some((
+            return Ok(Some((
                 QuantityExpr::Offset {
                     inner: Box::new(inner_expr),
                     offset: base,
                 },
                 after_inner,
-            ));
+            )));
         }
     }
-    Some((QuantityExpr::Fixed { value: base }, rest))
+    Ok(Some((QuantityExpr::Fixed { value: base }, rest)))
 }
 
 /// Nom adapter over [`parse_count_expr`] — the single combinator-form entry to
@@ -775,6 +809,7 @@ pub fn parse_count_expr(text: &str) -> Option<(QuantityExpr, &str)> {
 /// caller wrapping it locally.
 pub(crate) fn parse_count_expr_combinator(input: &str) -> OracleResult<'_, QuantityExpr> {
     parse_count_expr(input)
+        .map_err(|_| nom::Err::Failure(OracleError::new(input, nom::error::ErrorKind::Verify)))?
         .map(|(quantity, rest)| (rest, quantity))
         .ok_or_else(|| oracle_err(input))
 }
@@ -913,7 +948,7 @@ pub(crate) fn parse_count_expr_with_exclusion(
             CountWord::SourceExclusion,
         ));
     }
-    let (expr, rest) = parse_count_expr(text)?;
+    let (expr, rest) = parse_count_expr(text).ok()??;
     Some((expr, rest, CountWord::Plain))
 }
 
@@ -985,14 +1020,16 @@ fn parse_count_binder(input: &str) -> OracleResult<'_, CountBinder> {
 
 /// The head of a count position ("a number of", a count word, or none) and the
 /// text after it.
-pub(crate) fn parse_count_head(text: &str) -> (CountHead, &str) {
+pub(crate) fn parse_count_head(
+    text: &str,
+) -> Result<(CountHead, &str), nom_quantity::InvalidWhereXPlayerPopulation> {
     let lower = text.to_lowercase();
     if let Some(((), rest)) =
         nom_on_lower(text, &lower, |i| value((), tag("a number of ")).parse(i))
     {
-        return (CountHead::Deferred, rest);
+        return Ok((CountHead::Deferred, rest));
     }
-    match parse_count_expr(text) {
+    Ok(match parse_count_expr(text)? {
         Some((count, rest))
             if count
                 .any_ref(&mut |r| matches!(r, QuantityRef::Variable { name } if name == "X")) =>
@@ -1001,7 +1038,7 @@ pub(crate) fn parse_count_head(text: &str) -> (CountHead, &str) {
         }
         Some((count, rest)) => (CountHead::Counted(count), rest),
         None => (CountHead::Absent, text),
-    }
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1039,7 +1076,7 @@ fn parse_count_slot_with_targeting<'a>(
     targeting: CountTargeting,
 ) -> Option<CountSlot<'a>> {
     let text = normalize_count_slot_text(text);
-    let (head, after_head) = parse_count_head(text);
+    let (head, after_head) = parse_count_head(text).ok()?;
 
     let Some((binder_start, binder, quantity_start)) = find_count_binder(&head, after_head) else {
         let count = match head {
@@ -1098,35 +1135,14 @@ fn parse_count_slot_with_targeting<'a>(
         // CR 107.3c: the where-X clause defines X. The where-X authority binds X
         // inside any composite ("X plus 1"); a bare X falls back to the cda
         // grammar, as the token where-X binder does ("the number of times …").
-        // CR 608.2k: X binds under the characteristic rung only, so "its power"
-        // in a trigger body whose "it" names the event object reads that object,
-        // exactly as the lowering path binds the same tail; the player rungs
-        // stay unthreaded here.
+        // CR 608.2c: player populations read the player antecedents. Other count
+        // slots keep the characteristic rung, so "its power" in a trigger whose
+        // "it" names the event object still reads that object (CR 608.2k).
         CountBinder::WhereX => {
             let CountHead::VariableX(count) = head else {
                 return None;
             };
-            let owner_rung = PlayerAntecedents::characteristic_owner_only(ctx);
-            let x =
-                super::oracle_effect::lower::parse_where_x_quantity_expression_with_antecedents(
-                    quantity,
-                    &owner_rung,
-                )
-                .or_else(|| {
-                    parse_cda_quantity_with_context(quantity, &mut ctx.clone_player_antecedents())
-                })?;
-            let bare_x = matches!(
-                &count,
-                QuantityExpr::Ref { qty: QuantityRef::Variable { name } } if name == "X"
-            );
-            let count = if bare_x {
-                x.clone()
-            } else {
-                super::oracle_effect::lower::apply_where_x_quantity_expression(
-                    count,
-                    super::oracle_effect::lower::WhereXBinding::new(Some(quantity), &owner_rung),
-                )?
-            };
+            let (count, x) = bind_where_x_count_slot(count, quantity, ctx)?;
             (count, Some(x))
         }
         // "<N> <noun> for each <filter>" multiplies the head count by the for-each quantity.
@@ -1150,6 +1166,42 @@ fn parse_count_slot_with_targeting<'a>(
         noun,
         where_x,
     })
+}
+
+#[inline(never)]
+fn bind_where_x_count_slot(
+    count: QuantityExpr,
+    quantity: &str,
+    ctx: &ParseContext,
+) -> Option<(QuantityExpr, QuantityExpr)> {
+    use super::oracle_effect::lower::{
+        apply_where_x_quantity_expression, parse_where_x_quantity_expression_with_antecedents,
+        WhereXBinding,
+    };
+
+    let player_antecedents = ctx.player_antecedents();
+    let player_binding = WhereXBinding::new(Some(quantity), &player_antecedents);
+    let owner_rung;
+    let (x, binding) = match player_binding.resolve_player_population(quantity) {
+        Some(bound) => (bound.ok()?, player_binding),
+        None => {
+            owner_rung = PlayerAntecedents::characteristic_owner_only(ctx);
+            let x = parse_where_x_quantity_expression_with_antecedents(quantity, &owner_rung)
+                .or_else(|| {
+                    parse_cda_quantity_with_context(quantity, &mut ctx.clone_player_antecedents())
+                })?;
+            (x, WhereXBinding::new(Some(quantity), &owner_rung))
+        }
+    };
+    let count = if matches!(
+        &count,
+        QuantityExpr::Ref { qty: QuantityRef::Variable { name } } if name == "X"
+    ) {
+        x.clone()
+    } else {
+        apply_where_x_quantity_expression(count, binding)?
+    };
+    Some((count, x))
 }
 
 #[inline(never)]
@@ -5284,7 +5336,7 @@ mod tests {
 
     #[test]
     fn parse_count_expr_variable_x() {
-        let (qty, rest) = parse_count_expr("X cards").unwrap();
+        let (qty, rest) = parse_count_expr("X cards").unwrap().unwrap();
         assert!(matches!(
             qty,
             QuantityExpr::Ref {
@@ -5296,28 +5348,28 @@ mod tests {
 
     #[test]
     fn parse_count_expr_fixed_number() {
-        let (qty, rest) = parse_count_expr("3 cards").unwrap();
+        let (qty, rest) = parse_count_expr("3 cards").unwrap().unwrap();
         assert!(matches!(qty, QuantityExpr::Fixed { value: 3 }));
         assert_eq!(rest, "cards");
     }
 
     #[test]
     fn parse_count_expr_word_number() {
-        let (qty, rest) = parse_count_expr("two creatures").unwrap();
+        let (qty, rest) = parse_count_expr("two creatures").unwrap().unwrap();
         assert!(matches!(qty, QuantityExpr::Fixed { value: 2 }));
         assert_eq!(rest, "creatures");
     }
 
     #[test]
     fn parse_count_expr_article() {
-        let (qty, rest) = parse_count_expr("a card").unwrap();
+        let (qty, rest) = parse_count_expr("a card").unwrap().unwrap();
         assert!(matches!(qty, QuantityExpr::Fixed { value: 1 }));
         assert_eq!(rest, "card");
     }
 
     #[test]
     fn parse_count_expr_bare_x() {
-        let (qty, rest) = parse_count_expr("X").unwrap();
+        let (qty, rest) = parse_count_expr("X").unwrap().unwrap();
         assert!(matches!(
             qty,
             QuantityExpr::Ref {
@@ -5329,14 +5381,14 @@ mod tests {
 
     #[test]
     fn parse_count_expr_none_for_text() {
-        assert!(parse_count_expr("target creature").is_none());
+        assert!(parse_count_expr("target creature").unwrap().is_none());
     }
 
     #[test]
     fn parse_count_expr_three_minus_x() {
         // CR 107.1b: "three minus X" → Offset { Multiply { -1, X }, offset: 3 }
         // (Slumbering Trudge's stun-counter count). At X=0 this resolves to 3.
-        let (qty, rest) = parse_count_expr("three minus X").unwrap();
+        let (qty, rest) = parse_count_expr("three minus X").unwrap().unwrap();
         match qty {
             QuantityExpr::Offset { inner, offset } => {
                 assert_eq!(offset, 3);
@@ -5361,7 +5413,7 @@ mod tests {
     #[test]
     fn parse_count_expr_two_plus_x() {
         // CR 107.1b: "two plus X" → Offset { X, offset: 2 } (no negation wrapper).
-        let (qty, _rest) = parse_count_expr("two plus X").unwrap();
+        let (qty, _rest) = parse_count_expr("two plus X").unwrap().unwrap();
         match qty {
             QuantityExpr::Offset { inner, offset } => {
                 assert_eq!(offset, 2);
@@ -5382,7 +5434,7 @@ mod tests {
         // (Flame Discharge / Light Up the Night's "deals X plus N damage"). Mirror
         // of the integer-first "two plus X" arm; the literal operand's remainder is
         // preserved for the caller (here the trailing "damage").
-        let (qty, rest) = parse_count_expr("X plus 2 damage").unwrap();
+        let (qty, rest) = parse_count_expr("X plus 2 damage").unwrap().unwrap();
         match qty {
             QuantityExpr::Offset { inner, offset } => {
                 assert_eq!(offset, 2);
@@ -5403,7 +5455,7 @@ mod tests {
         // CR 107.1b + CR 107.3a: variable-first "X minus 1" -> Offset { X, offset: -1 }.
         // The negative offset (stored directly, not an inner Multiply) is clamped to
         // zero by the resolver when X < 1, matching the integer-first arm's math.
-        let (qty, rest) = parse_count_expr("X minus 1 cards").unwrap();
+        let (qty, rest) = parse_count_expr("X minus 1 cards").unwrap().unwrap();
         match qty {
             QuantityExpr::Offset { inner, offset } => {
                 assert_eq!(offset, -1);
@@ -5425,7 +5477,9 @@ mod tests {
         // integer only. A dynamic operand ("X plus the number of ...") must NOT be
         // swallowed into an Offset; it falls through to the bare-X ref with the
         // connective left on the remainder, exactly as before this arm existed.
-        let (qty, rest) = parse_count_expr("X plus the number of creatures you control").unwrap();
+        let (qty, rest) = parse_count_expr("X plus the number of creatures you control")
+            .unwrap()
+            .unwrap();
         assert!(matches!(
             qty,
             QuantityExpr::Ref {
@@ -5442,7 +5496,7 @@ mod tests {
         // swallowed into `Offset { X, +0 }`; the standalone-`X` operand guard rejects
         // it and the count falls through to a bare-X ref, leaving the "plus X ..."
         // connective on the remainder for the outer grammar.
-        let (qty, rest) = parse_count_expr("X plus X damage").unwrap();
+        let (qty, rest) = parse_count_expr("X plus X damage").unwrap().unwrap();
         assert!(
             matches!(
                 qty,
@@ -5460,7 +5514,7 @@ mod tests {
         // CR 107.3a: mirror of the "plus" case for subtraction. "X minus X" must not
         // become `Offset { X, -0 }`; the standalone-`X` operand is excluded from the
         // literal-int offset, leaving the bare-X ref with "minus X ..." on the remainder.
-        let (qty, rest) = parse_count_expr("X minus X counters").unwrap();
+        let (qty, rest) = parse_count_expr("X minus X counters").unwrap().unwrap();
         assert!(
             matches!(
                 qty,
@@ -5475,7 +5529,7 @@ mod tests {
 
     #[test]
     fn parse_count_expr_half_x() {
-        let (qty, rest) = parse_count_expr("half X cards").unwrap();
+        let (qty, rest) = parse_count_expr("half X cards").unwrap().unwrap();
         match qty {
             QuantityExpr::DivideRounded {
                 inner,
@@ -5502,7 +5556,7 @@ mod tests {
 
     #[test]
     fn parse_count_expr_half_x_bare() {
-        let (qty, _rest) = parse_count_expr("half X").unwrap();
+        let (qty, _rest) = parse_count_expr("half X").unwrap().unwrap();
         assert!(matches!(
             qty,
             QuantityExpr::DivideRounded {
@@ -5514,7 +5568,7 @@ mod tests {
 
     #[test]
     fn parse_count_expr_half_x_rounded_up() {
-        let (qty, _rest) = parse_count_expr("half X, rounded up").unwrap();
+        let (qty, _rest) = parse_count_expr("half X, rounded up").unwrap().unwrap();
         match qty {
             QuantityExpr::DivideRounded { rounding, .. } => {
                 assert_eq!(rounding, crate::types::ability::RoundingMode::Up);
@@ -5542,7 +5596,7 @@ mod tests {
     // and not a silent Fixed(0) default.
     #[test]
     fn parse_count_expr_twice_x() {
-        let (qty, rest) = parse_count_expr("twice X stun counters").unwrap();
+        let (qty, rest) = parse_count_expr("twice X stun counters").unwrap().unwrap();
         match qty {
             QuantityExpr::Multiply { factor, inner } => {
                 assert_eq!(factor, 2);
@@ -5572,6 +5626,7 @@ mod tests {
             ("that much life", "life"),
         ] {
             let (qty, rest) = parse_count_expr(text)
+                .unwrap()
                 .unwrap_or_else(|| panic!("{text:?} must parse as a count expression"));
             assert_eq!(
                 qty,
@@ -5591,13 +5646,15 @@ mod tests {
     fn parse_count_expr_equal_to_composed_quantity() {
         use crate::types::ability::{AggregateFunction, ObjectProperty};
 
-        let (qty, rest) =
-            parse_count_expr("equal to twice the number of creatures you control").unwrap();
+        let (qty, rest) = parse_count_expr("equal to twice the number of creatures you control")
+            .unwrap()
+            .unwrap();
         assert!(matches!(qty, QuantityExpr::Multiply { factor: 2, .. }));
         assert!(rest.is_empty());
 
-        let (qty, rest) =
-            parse_count_expr("equal to the greatest mana value among cards in exile").unwrap();
+        let (qty, rest) = parse_count_expr("equal to the greatest mana value among cards in exile")
+            .unwrap()
+            .unwrap();
         assert!(matches!(
             qty,
             QuantityExpr::Ref {
@@ -5610,7 +5667,7 @@ mod tests {
 
     #[test]
     fn parse_count_expr_two_times_x() {
-        let (qty, rest) = parse_count_expr("two times X life").unwrap();
+        let (qty, rest) = parse_count_expr("two times X life").unwrap().unwrap();
         match qty {
             QuantityExpr::Multiply { factor, inner } => {
                 assert_eq!(factor, 2);
@@ -5628,7 +5685,7 @@ mod tests {
 
     #[test]
     fn parse_count_expr_three_times_fixed() {
-        let (qty, rest) = parse_count_expr("three times two cards").unwrap();
+        let (qty, rest) = parse_count_expr("three times two cards").unwrap().unwrap();
         match qty {
             QuantityExpr::Multiply { factor, inner } => {
                 assert_eq!(factor, 3);
@@ -5646,7 +5703,7 @@ mod tests {
             ("five times X damage", 5),
             ("17 times X counters", 17),
         ] {
-            let (qty, rest) = parse_count_expr(text).unwrap();
+            let (qty, rest) = parse_count_expr(text).unwrap().unwrap();
             assert!(
                 matches!(
                     &qty,
@@ -5674,7 +5731,7 @@ mod tests {
             ("one time X damage", "time X damage"),
             ("five timesX damage", "timesX damage"),
         ] {
-            let (qty, rest) = parse_count_expr(text).unwrap();
+            let (qty, rest) = parse_count_expr(text).unwrap().unwrap();
             assert!(
                 !matches!(&qty, QuantityExpr::Multiply { .. }),
                 "{text:?} must not parse as a multiplier, got {qty:?}"
@@ -5688,7 +5745,7 @@ mod tests {
     // not silently drop the superscript and return `Fixed { value: 2 }`.
     #[test]
     fn parse_count_expr_superscript_x_exponent() {
-        let (qty, rest) = parse_count_expr("2ˣ cards").unwrap();
+        let (qty, rest) = parse_count_expr("2ˣ cards").unwrap().unwrap();
         match qty {
             QuantityExpr::Power { base, exponent } => {
                 assert_eq!(base, 2);
@@ -5706,7 +5763,7 @@ mod tests {
 
     #[test]
     fn parse_count_expr_superscript_x_multi_digit_base() {
-        let (qty, _) = parse_count_expr("10ˣ cards").unwrap();
+        let (qty, _) = parse_count_expr("10ˣ cards").unwrap().unwrap();
         assert!(matches!(qty, QuantityExpr::Power { base: 10, .. }));
     }
 

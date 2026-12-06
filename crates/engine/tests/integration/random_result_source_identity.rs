@@ -2536,6 +2536,7 @@ fn synthetic_scoped_actor_survives_identity_transfer_without_borrowing_foreign_h
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -3018,6 +3019,7 @@ fn public_coin_keep_continuation_fixture(
         // of the roll total. Leave it unset here; the caller context still
         // carries `Some(17)` to prove the restoration channels.
         match_count: None,
+        damage_total: None,
         die_result: Some(7),
     };
     state.current_trigger_event = owned.event.clone();
@@ -3077,6 +3079,7 @@ fn public_coin_keep_continuation_fixture(
         event: Some(caller_event.clone()),
         events: vec![caller_event],
         match_count: Some(17),
+        damage_total: None,
         die_result: Some(11),
     };
     state.current_trigger_event = caller.event.clone();

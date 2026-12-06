@@ -1751,6 +1751,7 @@ pub(super) fn prepare_trigger_modal(
             trigger.trigger_event.as_ref(),
             trigger_events,
             trigger.subject_match_count,
+            trigger.damage_total,
         )
     };
     let snapshot = install_context(state);
@@ -15901,6 +15902,7 @@ mod tests {
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         };
@@ -29413,6 +29415,7 @@ mod tests {
                 description: None,
                 source_name: "Stack Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -29466,6 +29469,7 @@ mod tests {
                 description: None,
                 source_name: "Departed Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -29503,6 +29507,7 @@ mod tests {
                 description: None,
                 source_name: "Stacked Spell".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -29570,6 +29575,7 @@ mod tests {
                 description: None,
                 source_name: "Stacked Spell".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

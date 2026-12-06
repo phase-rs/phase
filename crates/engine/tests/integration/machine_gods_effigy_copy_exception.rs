@@ -5,20 +5,29 @@
 //! other types` form used by Copy Artifact and similar cards.
 
 use engine::game::effects::become_copy;
+use engine::game::game_object::GameObject;
 use engine::game::layers::evaluate_layers;
 use engine::game::mana_abilities::is_mana_ability;
-use engine::game::scenario::{GameScenario, P0};
+use engine::game::printed_cards::intrinsic_copiable_values;
+use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
-    AbilityDefinition, AbilityKind, ContinuousModification, CopyRecipient, Duration, Effect,
-    QuantityExpr, ResolvedAbility, StaticDefinition, TargetFilter, TargetRef, TypedFilter,
+    AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, CopyRecipient, Duration,
+    Effect, QuantityExpr, ResolvedAbility, StaticDefinition, TargetFilter, TargetRef, TypedFilter,
 };
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::game_state::WaitingFor;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{ReplacementChoiceKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const MACHINE_GODS_EFFIGY: &str = "You may have this artifact enter as a copy of any creature on the battlefield, except it's an artifact and it has \"{T}: Add {U}.\" (It's not a creature.)\n{T}: Add {U}.";
 const COPY_ARTIFACT: &str = "You may have this enchantment enter as a copy of any artifact on the battlefield, except it's an enchantment in addition to its other types.";
@@ -187,6 +196,448 @@ fn effigy_copies_selected_donor_as_a_noncreature_artifact_with_blue_mana() {
             .mana_pool
             .count_color(ManaType::Blue),
         1
+    );
+}
+
+fn has_changeling_cda(object: &GameObject) -> bool {
+    object.static_definitions.iter_all().any(|definition| {
+        definition.characteristic_defining
+            && definition
+                .modifications
+                .contains(&ContinuousModification::AddAllCreatureTypes)
+    })
+}
+
+// CR 707.9d + CR 702.73a: Effigy's card-type exception keeps Changeling.
+// CR 205.3d: The subtype set needs an eligible card type, which March supplies.
+#[test]
+fn effigy_copy_keeps_changeling_for_later_animation() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let effigy = scenario.add_real_card(P0, "Machine God's Effigy", Zone::Hand, db);
+    let animated_by = scenario.add_real_card(P0, "March of the Machines", Zone::Hand, db);
+    let donor = scenario.add_real_card(P0, "Universal Automaton", Zone::Battlefield, db);
+    let decoy = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        std::iter::repeat_n(ManaType::Colorless, 7)
+            .chain([ManaType::Blue])
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    for subtype in ["Bear", "Dragon"] {
+        assert!(runner
+            .state()
+            .all_creature_types
+            .iter()
+            .any(|name| name == subtype));
+    }
+    assert!(has_changeling_cda(&runner.state().objects[&donor]));
+    let description = runner.state().objects[&effigy]
+        .replacement_definitions
+        .get(0)
+        .and_then(|definition| definition.description.clone())
+        .expect("Effigy's printed entry replacement");
+    let outcome = runner.cast(effigy).resolve();
+    let WaitingFor::ReplacementChoice {
+        player: P0,
+        candidates,
+        kind: ReplacementChoiceKind::OptionalBranch,
+        ..
+    } = outcome.final_waiting_for()
+    else {
+        panic!(
+            "expected Effigy's entry replacement, got {:?}",
+            outcome.final_waiting_for()
+        );
+    };
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0].source_id, effigy);
+    assert_eq!(candidates[0].description, description);
+    assert_eq!(candidates[1].description, "Decline");
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("accept Effigy's copy");
+    let WaitingFor::CopyTargetChoice {
+        player: P0,
+        source_id,
+        valid_targets,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Effigy's creature choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*source_id, effigy);
+    assert_eq!(valid_targets.len(), 2);
+    assert!(valid_targets.contains(&donor));
+    assert!(valid_targets.contains(&decoy));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(donor)),
+        })
+        .expect("choose the offered Universal Automaton");
+    assert_p0_resolution_finished(&runner);
+    let copy = &runner.state().objects[&effigy];
+    assert_eq!(copy.zone, Zone::Battlefield);
+    assert_eq!(copy.name, "Universal Automaton");
+    assert_eq!(copy.card_types.core_types, [CoreType::Artifact]);
+    assert!(copy.card_types.subtypes.is_empty());
+    assert!(copy.has_keyword(&Keyword::Changeling));
+    let before_cda = has_changeling_cda(copy);
+
+    runner.cast(animated_by).resolve();
+    assert_p0_resolution_finished(&runner);
+    assert_eq!(runner.state().objects[&animated_by].zone, Zone::Battlefield);
+    let copy = &runner.state().objects[&effigy];
+    assert_eq!(copy.zone, Zone::Battlefield);
+    assert_eq!(copy.name, "Universal Automaton");
+    assert_eq!(copy.card_types.core_types.len(), 2);
+    assert!(copy.card_types.core_types.contains(&CoreType::Artifact));
+    assert!(copy.card_types.core_types.contains(&CoreType::Creature));
+    assert_eq!((copy.power, copy.toughness), (Some(1), Some(1)));
+    assert!(copy.has_keyword(&Keyword::Changeling));
+    for subtype in ["Bear", "Dragon"] {
+        assert!(copy.card_types.subtypes.iter().any(|name| name == subtype));
+    }
+    assert!(
+        before_cda,
+        "the artifact-only copy must retain the Changeling CDA"
+    );
+    assert!(has_changeling_cda(copy));
+}
+
+fn assert_p0_resolution_finished(runner: &GameRunner) {
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert!(runner.state().stack.is_empty());
+}
+
+fn animate_drowned_jungle(runner: &mut GameRunner, land: ObjectId, nissa: ObjectId) {
+    // CR 305.1 + CR 712.12: Drowned Jungle is the sole land face.
+    assert_eq!(runner.state().objects[&land].name, "Drowner of Truth");
+    assert_eq!(runner.state().objects[&land].zone, Zone::Hand);
+    let card_id = runner.state().objects[&land].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: land,
+            card_id,
+        })
+        .expect("play the modal card's only land face");
+    assert_p0_resolution_finished(runner);
+    let land_before = &runner.state().objects[&land];
+    assert_eq!(land_before.zone, Zone::Battlefield);
+    assert_eq!(land_before.name, "Drowned Jungle");
+    assert!(land_before.modal_back_face);
+    assert_eq!(land_before.card_types.core_types, [CoreType::Land]);
+    assert!(land_before.tapped);
+
+    let index = runner.state().objects[&nissa]
+        .abilities
+        .iter()
+        .position(|ability| ability.cost == Some(AbilityCost::Loyalty { amount: 1 }))
+        .expect("Nissa's +1 loyalty ability");
+    runner.activate(nissa, index).target_object(land).resolve();
+    assert_p0_resolution_finished(runner);
+    let animated = &runner.state().objects[&land];
+    assert_eq!(animated.name, "Drowned Jungle");
+    assert!(!animated.tapped);
+    assert!(animated.modal_back_face);
+    assert_eq!(animated.card_types.core_types.len(), 2);
+    assert!(animated.card_types.core_types.contains(&CoreType::Land));
+    assert!(animated.card_types.core_types.contains(&CoreType::Creature));
+    assert_eq!(animated.card_types.subtypes, ["Elemental"]);
+    assert_eq!(animated.counters.get(&CounterType::Plus1Plus1), Some(&3));
+    assert!(animated.has_keyword(&Keyword::Vigilance));
+    assert!(animated.has_keyword(&Keyword::Haste));
+    assert_eq!((animated.power, animated.toughness), (Some(3), Some(3)));
+}
+
+fn created_copy(outcome: &Outcome, source: ObjectId) -> ObjectId {
+    let created: Vec<_> = outcome
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::TokenCreated {
+                object_id,
+                source_id,
+                ..
+            } if *source_id == source => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    let [id] = created.as_slice() else {
+        panic!("expected one copy created by {source:?}, got {created:?}");
+    };
+    let token = &outcome.state().objects[id];
+    assert_eq!(token.zone, Zone::Battlefield);
+    assert!(token.is_token);
+    assert_eq!(token.controller, P0);
+    *id
+}
+
+fn is_devoid_cda(definition: &StaticDefinition) -> bool {
+    definition.characteristic_defining
+        && matches!(
+            definition.modifications.as_slice(),
+            [ContinuousModification::SetColor { colors }] if colors.is_empty()
+        )
+}
+
+// CR 707.8a + CR 707.9d: The copy exception applies to the face in play and
+// the stored front face, so the latter loses its conflicting Devoid ability.
+#[test]
+fn croaking_counterpart_drops_devoid_from_hidden_mdfc_face() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let land = scenario.add_real_card(P0, "Drowner of Truth", Zone::Hand, db);
+    let nissa = scenario.add_real_card(P0, "Nissa, Who Shakes the World", Zone::Battlefield, db);
+    let croaking = scenario.add_real_card(P0, "Croaking Counterpart", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::Colorless, ManaType::Green, ManaType::Blue]
+            .into_iter()
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    for subtype in ["Eldrazi", "Frog"] {
+        assert!(runner
+            .state()
+            .all_creature_types
+            .iter()
+            .any(|name| name == subtype));
+    }
+    animate_drowned_jungle(&mut runner, land, nissa);
+
+    let original = runner.state().objects[&land]
+        .back_face
+        .as_ref()
+        .expect("the animated land retains its other face");
+    assert_eq!(original.name, "Drowner of Truth");
+    assert_eq!(original.card_types.core_types, [CoreType::Creature]);
+    assert_eq!(original.card_types.subtypes, ["Eldrazi"]);
+    assert!(original.keywords.contains(&Keyword::Devoid));
+    assert!(original.static_definitions.iter_all().any(is_devoid_cda));
+
+    let outcome = runner.cast(croaking).target_object(land).resolve();
+    assert_p0_resolution_finished(&runner);
+    let id = created_copy(&outcome, croaking);
+    let token = &runner.state().objects[&id];
+
+    // CR 707.2 + CR 205.3d: The live face copies the land without Nissa's
+    // animation or counters. Only the creature face can have Frog.
+    assert_eq!(token.name, "Drowned Jungle");
+    assert!(token.modal_back_face);
+    assert!(!token.transformed);
+    assert_eq!(token.card_types.core_types, [CoreType::Land]);
+    assert!(token.card_types.subtypes.is_empty());
+    assert!(token.counters.is_empty());
+    assert!(!token.has_keyword(&Keyword::Vigilance));
+    assert!(!token.has_keyword(&Keyword::Haste));
+    let hidden = token
+        .back_face
+        .as_ref()
+        .expect("the token copies both faces");
+    assert_eq!(hidden.name, "Drowner of Truth");
+    assert_eq!(hidden.card_types.core_types, [CoreType::Creature]);
+    assert_eq!(hidden.card_types.subtypes, ["Frog"]);
+    assert_eq!((hidden.power, hidden.toughness), (Some(1), Some(1)));
+    assert_eq!(hidden.color, [ManaColor::Green]);
+    assert!(
+        !hidden.keywords.contains(&Keyword::Devoid),
+        "the stored creature face must not retain Devoid",
+    );
+    assert!(!hidden.static_definitions.iter_all().any(is_devoid_cda));
+}
+
+fn activate_balloon_copy(runner: &mut GameRunner, jolly: ObjectId, donor: ObjectId) -> ObjectId {
+    let index = runner.state().objects[&jolly]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.effect.as_ref(), Effect::CopyTokenOf { .. }))
+        .expect("The Jolly Balloon Man's printed copy activation");
+    let outcome = runner.activate(jolly, index).target_object(donor).resolve();
+    assert_p0_resolution_finished(runner);
+    assert!(runner.state().objects[&jolly].tapped);
+    assert_eq!(
+        runner.state().players[P0.0 as usize]
+            .mana_pool
+            .count_color(ManaType::Colorless),
+        0,
+        "pay the last generic mana for the Balloon activation",
+    );
+    created_copy(&outcome, jolly)
+}
+
+fn assert_copy_colors(token: &GameObject, expected: &[ManaColor]) {
+    let mut live = token.color.clone();
+    let mut copiable = intrinsic_copiable_values(token).color;
+    let mut expected = expected.to_vec();
+    live.sort_unstable();
+    copiable.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(
+        (&live, &copiable),
+        (&expected, &expected),
+        "live and copiable token colors"
+    );
+}
+
+fn assert_creature_subtypes(token: &GameObject, expected: &[&str]) {
+    assert!(token.card_types.core_types.contains(&CoreType::Creature));
+    let mut subtypes: Vec<_> = token
+        .card_types
+        .subtypes
+        .iter()
+        .map(String::as_str)
+        .collect();
+    subtypes.sort_unstable();
+    assert_eq!(subtypes, expected);
+}
+
+// CR 707.2 + CR 707.9b/d + CR 202.2c: The additive exception keeps a
+// previous copy's copiable color. A printed Devoid donor instead contributes
+// its mana-cost colors once the overriding exception drops the CDA.
+#[test]
+fn additive_copy_colors_respect_prior_copiable_color() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    for use_prior_copy in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let jolly = scenario.add_real_card(P0, "The Jolly Balloon Man", Zone::Battlefield, db);
+        let printed = scenario.add_real_card(P0, "Snapping Voidcraw", Zone::Battlefield, db);
+        let mut mana = vec![ManaType::Colorless];
+        let croaking = use_prior_copy.then(|| {
+            mana.extend([ManaType::Colorless, ManaType::Green, ManaType::Blue]);
+            scenario.add_real_card(P0, "Croaking Counterpart", Zone::Hand, db)
+        });
+        scenario.with_mana_pool(
+            P0,
+            mana.into_iter()
+                .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+        let original = &runner.state().objects[&printed];
+        assert!(original.has_keyword(&Keyword::Devoid));
+        assert!(original.static_definitions.iter_all().any(is_devoid_cda));
+        assert!(original.color.is_empty());
+        let cost = ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Green, ManaCostShard::Blue],
+        };
+        assert_eq!(original.mana_cost, cost);
+
+        let donor = if let Some(spell) = croaking {
+            let outcome = runner.cast(spell).target_object(printed).resolve();
+            assert_p0_resolution_finished(&runner);
+            let id = created_copy(&outcome, spell);
+            let prior = &runner.state().objects[&id];
+            assert_eq!(prior.name, "Snapping Voidcraw");
+            assert_eq!(prior.mana_cost, cost);
+            assert_creature_subtypes(prior, &["Frog"]);
+            assert!(!prior.has_keyword(&Keyword::Devoid));
+            assert_copy_colors(prior, &[ManaColor::Green]);
+            id
+        } else {
+            printed
+        };
+
+        let id = activate_balloon_copy(&mut runner, jolly, donor);
+        assert_ne!(id, donor);
+        let copy = &runner.state().objects[&id];
+        assert_eq!(copy.name, "Snapping Voidcraw");
+        assert_eq!((copy.power, copy.toughness), (Some(1), Some(1)));
+        assert_eq!(copy.mana_cost, cost);
+        assert!(copy.has_keyword(&Keyword::Flying));
+        assert!(copy.has_keyword(&Keyword::Haste));
+        assert!(!copy.has_keyword(&Keyword::Devoid));
+        assert!(!copy.static_definitions.iter_all().any(is_devoid_cda));
+        if use_prior_copy {
+            assert_creature_subtypes(copy, &["Balloon", "Frog"]);
+            assert_copy_colors(copy, &[ManaColor::Red, ManaColor::Green]);
+        } else {
+            assert_creature_subtypes(copy, &["Balloon", "Eldrazi", "Turtle"]);
+            assert_copy_colors(copy, &[ManaColor::Red, ManaColor::Green, ManaColor::Blue]);
+        }
+    }
+}
+
+// CR 707.8a + CR 707.9b/d + CR 202.2d: The visible land face gains red.
+// The stored face loses its Devoid CDA and adds red to its hybrid colors.
+#[test]
+fn jolly_balloon_man_adds_red_to_hidden_mdfc_mana_cost_colors() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let land = scenario.add_real_card(P0, "Drowner of Truth", Zone::Hand, db);
+    let nissa = scenario.add_real_card(P0, "Nissa, Who Shakes the World", Zone::Battlefield, db);
+    let jolly = scenario.add_real_card(P0, "The Jolly Balloon Man", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    animate_drowned_jungle(&mut runner, land, nissa);
+
+    let original = runner.state().objects[&land]
+        .back_face
+        .as_ref()
+        .expect("the animated land retains its other face");
+    let cost = ManaCost::Cost {
+        generic: 5,
+        shards: vec![ManaCostShard::GreenBlue, ManaCostShard::GreenBlue],
+    };
+    assert_eq!(original.name, "Drowner of Truth");
+    assert_eq!(original.mana_cost, cost);
+    assert!(original.color.is_empty());
+    assert!(original.keywords.contains(&Keyword::Devoid));
+    assert!(original.static_definitions.iter_all().any(is_devoid_cda));
+    let id = activate_balloon_copy(&mut runner, jolly, land);
+    let token = &runner.state().objects[&id];
+
+    assert_eq!(token.name, "Drowned Jungle");
+    assert!(token.modal_back_face);
+    assert!(!token.transformed);
+    assert_eq!(token.card_types.core_types.len(), 2);
+    assert!(token.card_types.core_types.contains(&CoreType::Land));
+    assert_creature_subtypes(token, &["Balloon"]);
+    assert_eq!((token.power, token.toughness), (Some(1), Some(1)));
+    assert!(token.counters.is_empty());
+    assert_copy_colors(token, &[ManaColor::Red]);
+
+    let hidden = token
+        .back_face
+        .as_ref()
+        .expect("the token copies both faces");
+    assert_eq!(hidden.name, "Drowner of Truth");
+    assert_eq!(hidden.mana_cost, cost);
+    assert!(!hidden.keywords.contains(&Keyword::Devoid));
+    assert!(!hidden.static_definitions.iter_all().any(is_devoid_cda));
+    let mut colors = hidden.color.clone();
+    let mut expected = [ManaColor::Red, ManaColor::Green, ManaColor::Blue];
+    colors.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(
+        colors, expected,
+        "the stored creature face includes the hybrid mana-cost colors"
     );
 }
 

@@ -1219,11 +1219,6 @@ describe("ServerDraftAdapter", () => {
     // the Rust struct's field order (`seat`, `main_deck`, `commanders`), and
     // the frame's `request_id` follows `action`; serde does not care, but
     // pinning it makes a future reorder visible.
-    //
-    // Reach limitation, stated rather than softened: this row asserts the
-    // payload is EMITTED. It does not, and cannot, prove that any production
-    // path calls the emitter — measured, none does (D5). The row exists so the
-    // seam cannot rot silently.
     ws.send.mockClear();
     const deckPromise = adapter.submitDeck(
       ["Plains", "Island"],
@@ -1347,6 +1342,58 @@ describe("ServerDraftAdapter", () => {
       });
       answerApplied(ws, createMockDraftView());
       await next;
+    });
+
+    it("nativeSubmitSendsCapturedCopiesAndArtOnItsOwnRequest", async () => {
+      const metadata = heldArt<PrintingEntry[]>();
+      const plains: PrintingEntry = {
+        id: "d595ba72-3334-48f4-9ea9-a43f5e824aa8", set: "isd", set_name: "Innistrad",
+        collector_number: "250", released_at: "2011-09-30", border_color: "black",
+        frame_effects: [], full_art: false, faces: [], finishes: ["nonfoil", "foil"],
+      };
+      usePreferencesStore.setState({
+        artOverrides: { Plains: { scryfallId: plains.id, setCode: plains.set, collectorNumber: plains.collector_number } },
+      });
+      artIO.catalog.mockImplementation(async (name: string) => name === "Plains" ? metadata.promise : []);
+      const main = ["Walking Corpse", "Plains", "Walking Corpse"];
+      const commanders: string[] = [];
+      const copies = ["isd-foil", null, "isd-nonfoil"];
+      const settled = vi.fn();
+      const pending = adapter.submitDeck(main, commanders, undefined, copies).then(settled);
+      await drainArt();
+      expect(artIO.catalog).toHaveBeenCalledWith("Plains");
+      expect(ws.send).not.toHaveBeenCalled();
+      main[0] = "Island";
+      commanders.push("Kenrith, the Returned King");
+      copies.reverse();
+      metadata.resolve([plains]);
+      await drainArt();
+      expect(JSON.parse(ws.send.mock.calls[0][0]).data.action).toEqual({
+        type: "SubmitDeck",
+        data: {
+          seat: 0, main_deck: ["Walking Corpse", "Plains", "Walking Corpse"], commanders: [],
+          copy_selection: ["isd-foil", null, "isd-nonfoil"],
+          printings: [{
+            section: "main_deck", name: "Plains", count: 1,
+            printing: { set_code: "isd", collector_number: "250" },
+          }],
+        },
+      });
+      acceptCommand(ws, "DraftAction", { type: "Applied", data: { prompt_id: null, view: createMockDraftView() } },
+        sentRequestId(ws, "DraftAction") + 1);
+      await drainArt();
+      expect(settled).not.toHaveBeenCalled();
+      const accepted = createMockDraftView({ pick_number: 12 });
+      answerApplied(ws, accepted);
+      await pending;
+      expect(settled).toHaveBeenCalledExactlyOnceWith(accepted);
+
+      usePreferencesStore.setState({ artChain: [], artOverrides: {} });
+      const explicitEmpty = adapter.submitDeck([], [], undefined, []);
+      await drainArt();
+      expect(JSON.parse(ws.send.mock.lastCall![0]).data.action.data.copy_selection).toEqual([]);
+      answerApplied(ws, accepted);
+      await expect(explicitEmpty).resolves.toEqual(accepted);
     });
 
     it.each(["lookup", "bounds"])("omits the WHOLE sidecar at the shared deadline with held %s and never sends late art", async (stage) => {

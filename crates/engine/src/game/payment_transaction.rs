@@ -82,6 +82,7 @@ fn restore_trigger_context(state: &mut GameState, context: Option<&ResolvingTrig
     state.current_trigger_event = context.event.clone();
     state.current_trigger_events = context.events.clone();
     state.current_trigger_match_count = context.match_count;
+    state.current_trigger_damage_total = context.damage_total;
     state.die_result_this_resolution = context.die_result;
 }
 

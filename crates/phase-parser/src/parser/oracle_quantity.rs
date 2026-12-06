@@ -3837,10 +3837,9 @@ fn parse_for_each_clause_with_they_controller(
         return Some(qty);
     }
 
-    if let Ok((rest, qty)) = nom_quantity::parse_for_each_clause_ref_with_context(
-        clause,
-        &for_each_anaphor_context(ctx, &antecedents),
-    ) {
+    if let Ok((rest, qty)) =
+        nom_quantity::parse_for_each_clause_ref_with_antecedents(clause, ctx, &antecedents)
+    {
         if rest.is_empty() {
             return Some(qty);
         }
@@ -4277,6 +4276,21 @@ pub(crate) fn parse_for_each_object_filter_clause_with_context(
         QuantityRef::ObjectCount { filter } => Some(filter),
         QuantityRef::EnteredThisTurn { filter } => {
             Some(add_filter_property(filter, FilterProp::EnteredThisTurn))
+        }
+        qty @ QuantityRef::ZoneCardCount {
+            zone: ZoneRef::Graveyard,
+            scope: CountScope::Controller,
+            ..
+        } => {
+            // CR 108.2b + CR 608.2c: Use the controller's graveyard population
+            // as the copy sources. Keep its zone, holder, and qualifier predicates,
+            // and require each source object to be represented by a card.
+            let population = nom_quantity::population_count_filter(&qty)?;
+            let represented =
+                TypedFilter::default().properties(vec![FilterProp::RepresentedByCard]);
+            Some(TargetFilter::And {
+                filters: vec![population, TargetFilter::Typed(represented)],
+            })
         }
         _ => None,
     }
@@ -8132,6 +8146,74 @@ mod tests {
                 scope: CountScope::Controller,
                 filter: None,
             }
+        );
+    }
+
+    #[test]
+    fn grist_copy_uses_its_controllers_graveyard_population() {
+        use crate::parser::oracle::parse_oracle_text;
+        use crate::types::ability::{AbilityCost, ContinuousModification, Effect};
+        use crate::types::card_type::SubtypeSet;
+
+        let parsed = parse_oracle_text(
+            "[−6]: For each creature card in your graveyard, create a token that's a copy of it, except it's a 1/1 black and green Insect.",
+            "Grist, the Plague Swarm",
+            &[],
+            &["Planeswalker".into()],
+            &["Grist".into()],
+        );
+        let [ability] = parsed.abilities.as_slice() else {
+            panic!("expected one loyalty ability, got {:?}", parsed.abilities);
+        };
+        assert_eq!(ability.cost, Some(AbilityCost::Loyalty { amount: -6 }));
+        let Effect::CopyTokenOf {
+            target,
+            owner,
+            source_filter,
+            count,
+            additional_modifications,
+            ..
+        } = &*ability.effect
+        else {
+            panic!("expected a copy-token effect, got {:?}", ability.effect);
+        };
+        let population = TypedFilter::new(TypeFilter::Creature).properties(vec![
+            FilterProp::InZone {
+                zone: ZoneRef::Graveyard.zone(),
+            },
+            FilterProp::Owned {
+                controller: ControllerRef::You,
+            },
+        ]);
+        let represented = TypedFilter::default().properties(vec![FilterProp::RepresentedByCard]);
+        assert_eq!(*target, TargetFilter::None);
+        assert_eq!(*owner, TargetFilter::Controller);
+        assert_eq!(
+            *source_filter,
+            Some(TargetFilter::And {
+                filters: vec![
+                    TargetFilter::Typed(population),
+                    TargetFilter::Typed(represented),
+                ],
+            })
+        );
+        assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
+        assert_eq!(ability.repeat_for, None);
+        assert_eq!(
+            additional_modifications.as_slice(),
+            [
+                ContinuousModification::SetPower { value: 1 },
+                ContinuousModification::SetToughness { value: 1 },
+                ContinuousModification::SetColor {
+                    colors: vec![ManaColor::Black, ManaColor::Green],
+                },
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Creature,
+                },
+                ContinuousModification::AddSubtype {
+                    subtype: "Insect".into(),
+                },
+            ]
         );
     }
 
