@@ -7960,6 +7960,142 @@ mod arena_tests {
         );
     }
 
+    fn assert_no_token_creation_reader(def: &AbilityDefinition) {
+        use crate::types::ability::RepeatContinuation;
+        use crate::types::ability_visit::{nodes, DefinitionNode};
+        use std::ops::ControlFlow;
+
+        assert_eq!(
+            nodes::visit_ability_def(def, &mut |node| {
+                let DefinitionNode::Ability(node) = node else {
+                    return ControlFlow::Continue(());
+                };
+                if node
+                    .condition
+                    .as_ref()
+                    .is_some_and(reads_token_creation_result)
+                    || matches!(
+                        &node.repeat_until,
+                        Some(RepeatContinuation::WhileCondition { condition, .. })
+                            if reads_token_creation_result(condition)
+                    )
+                {
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
+            }),
+            ControlFlow::Continue(()),
+            "{def:?}"
+        );
+    }
+
+    #[test]
+    fn token_creation_result_does_not_escape_into_a_repeat_directive() {
+        use crate::parser::oracle::{has_unimplemented, parse_oracle_text};
+        use crate::types::ability::RepeatContinuation;
+
+        // Claim Jumper supplies the printed repeat condition. These synthetic
+        // sorceries differ only in which condition guards that directive.
+        let parse = |condition| {
+            let text = format!("You gain 1 life. Then if {condition}, repeat this process once.");
+            parse_oracle_text(&text, "Repeat probe", &[], &["Sorcery".into()], &[])
+                .abilities
+                .into_iter()
+                .next()
+                .expect("the spell has an effect")
+        };
+        let control = parse("an opponent controls more lands than you");
+        assert!(matches!(control.effect.as_ref(), Effect::GainLife { .. }));
+        assert!(matches!(
+            control.repeat_until,
+            Some(RepeatContinuation::WhileCondition {
+                max_iterations: Some(1),
+                ..
+            })
+        ));
+        assert!(!has_unimplemented(&control));
+
+        let unbound = parse("you didn't create a token this way");
+        assert_no_token_creation_reader(&unbound);
+        assert!(unbound.repeat_until.is_none(), "{unbound:?}");
+        assert!(has_unimplemented(&unbound), "{unbound:?}");
+    }
+
+    #[test]
+    fn token_creation_result_does_not_escape_into_a_reflexive_modal_guard() {
+        use crate::parser::oracle::parse_oracle_text;
+
+        // The Cobra King supplies the printed text and the control guard.
+        let parse = |condition| {
+            let text = format!(
+                "At the beginning of each player's upkeep, create a 1/1 blue Serpent creature token named Cobra Coil. When you do, if {condition}, choose one —\n\
+                 • Strike first — Target Snake or Serpent you control fights target creature an opponent controls.\n\
+                 • Strike hard — Put a +1/+1 counter on each Snake and Serpent you control."
+            );
+            parse_oracle_text(
+                &text,
+                "The Cobra King",
+                &[],
+                &["Legendary".into(), "Creature".into()],
+                &["Snake".into()],
+            )
+            .triggers
+            .into_iter()
+            .next()
+            .and_then(|trigger| trigger.execute)
+            .expect("the trigger has an effect")
+        };
+        let control = parse("you control five or more Snakes and/or Serpents");
+        assert!(matches!(control.effect.as_ref(), Effect::Token { .. }));
+        let modal = control.sub_ability.as_deref().expect("the reflexive modal");
+        assert!(modal
+            .condition
+            .as_ref()
+            .is_some_and(AbilityCondition::has_when_you_do_marker));
+        assert_eq!(modal.mode_abilities.len(), 2);
+
+        let unbound = parse("you didn't create a token this way");
+        assert_no_token_creation_reader(&unbound);
+        const UNMODELED_GUARD: &str = "modal_reflexive_condition";
+        assert!(
+            matches!(unbound.effect.as_ref(), Effect::Unimplemented { name, .. } if name == UNMODELED_GUARD),
+            "{unbound:?}"
+        );
+    }
+
+    #[test]
+    fn token_creation_result_does_not_escape_into_a_cross_line_instead_selector() {
+        use crate::parser::oracle::parse_oracle_text;
+
+        // The control is Bring the Ending's printed cross-line override. The
+        // synthetic override changes only the condition after "instead if".
+        let parse = |condition| {
+            let text = format!(
+                "Counter target spell unless its controller pays {{2}}.\n\
+                 Corrupted — Counter that spell instead if {condition}."
+            );
+            parse_oracle_text(
+                &text,
+                "Instead selector probe",
+                &[],
+                &["Instant".into()],
+                &[],
+            )
+            .abilities
+        };
+        let control = parse("its controller has three or more poison counters");
+        let (base, _) = instead_antecedent(control.first().expect("the counterspell"));
+        assert!(matches!(base.effect.as_ref(), Effect::Counter { .. }));
+
+        let unbound = parse("you didn't create a token this way");
+        let base = unbound.first().expect("the base counterspell");
+        assert!(matches!(base.effect.as_ref(), Effect::Counter { .. }));
+        for def in &unbound {
+            assert_no_token_creation_reader(def);
+        }
+        instead_antecedent(base);
+    }
+
     /// CR 111.1 + CR 608.2c: Conquest Mission, verbatim. "Create two of those
     /// tokens instead" restates the Borg creation, which the parser declares by
     /// `ClauseId`; the quest-counter instruction, printed first, stays the

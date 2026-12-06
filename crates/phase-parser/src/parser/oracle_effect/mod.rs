@@ -53840,7 +53840,7 @@ fn strip_chain_leading_conditional(
             return (Some((condition, LeadingConditionRoute::General)), body);
         }
     }
-    strip_routed_leading_general_conditional(text, ctx)
+    strip_routed_chain_leading_conditional(text, ctx)
 }
 
 fn parse_effect_chain_ir_body(

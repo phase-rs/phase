@@ -447,6 +447,29 @@ pub(crate) fn strip_routed_leading_general_conditional(
     text: &str,
     ctx: &mut ParseContext,
 ) -> (Option<(AbilityCondition, LeadingConditionRoute)>, String) {
+    strip_routed_leading_conditional(text, ctx, ConditionScope::LeadingWithoutBinding)
+}
+
+/// The ordinary effect-chain parser sends this guard to the flat clause binder.
+pub(super) fn strip_routed_chain_leading_conditional(
+    text: &str,
+    ctx: &mut ParseContext,
+) -> (Option<(AbilityCondition, LeadingConditionRoute)>, String) {
+    strip_routed_leading_conditional(text, ctx, ConditionScope::EffectChain)
+}
+
+#[derive(Clone, Copy)]
+enum ConditionScope {
+    General,
+    LeadingWithoutBinding,
+    EffectChain,
+}
+
+fn strip_routed_leading_conditional(
+    text: &str,
+    ctx: &mut ParseContext,
+    scope: ConditionScope,
+) -> (Option<(AbilityCondition, LeadingConditionRoute)>, String) {
     // CR 508.4 + CR 608.2c + CR 701.42: this condition contains an internal
     // comma before its second conjunct ("are attacking, and you both own and
     // control them"). Peel it through the shared condition production before
@@ -505,10 +528,10 @@ pub(crate) fn strip_routed_leading_general_conditional(
         if let Some(routed) = player_damage_scry
             .or(effect_discard_drain)
             .map(general)
-            .or_else(|| try_routed_nom_condition_as_ability_condition(cond_text, ctx))
+            .or_else(|| try_routed_nom_condition_in_scope(cond_text, ctx, scope))
             .or_else(|| parse_condition_text_in(cond_text, ctx).map(general))
             .or_else(|| parse_control_count_as_ability_condition(cond_text).map(general))
-            .or_else(|| parse_and_conjunction_condition(cond_text, ctx))
+            .or_else(|| parse_and_conjunction_condition(cond_text, ctx, scope))
         {
             return (Some(routed), body);
         }
@@ -528,6 +551,7 @@ pub(crate) fn strip_routed_leading_general_conditional(
 fn parse_and_conjunction_condition(
     cond_text: &str,
     ctx: &mut ParseContext,
+    scope: ConditionScope,
 ) -> Option<(AbilityCondition, LeadingConditionRoute)> {
     // structural top-level conjunction decomposition (each conjunct is parsed by
     // nom-backed dispatchers below), not parsing dispatch.
@@ -539,8 +563,8 @@ fn parse_and_conjunction_condition(
     let mut route = LeadingConditionRoute::General;
     for part in parts {
         let part = part.trim();
-        let (condition, part_route) = try_routed_nom_condition_as_ability_condition(part, ctx)
-            .or_else(|| {
+        let (condition, part_route) =
+            try_routed_nom_condition_in_scope(part, ctx, scope).or_else(|| {
                 parse_condition_text_in(part, ctx)
                     .or_else(|| parse_control_count_as_ability_condition(part))
                     .map(|condition| (condition, LeadingConditionRoute::General))
@@ -9237,8 +9261,9 @@ fn parse_target_cast_variant_paid_condition_text(text: &str) -> Option<AbilityCo
 fn parse_or_if_disjunct(
     text: &str,
     ctx: &mut ParseContext,
+    scope: ConditionScope,
 ) -> Option<(AbilityCondition, LeadingConditionRoute)> {
-    try_routed_nom_condition_as_ability_condition(text, ctx).or_else(|| {
+    try_routed_nom_condition_in_scope(text, ctx, scope).or_else(|| {
         parse_its_a_type_condition(text, ctx)
             .or_else(|| parse_condition_text(text))
             .map(|condition| (condition, LeadingConditionRoute::General))
@@ -9259,6 +9284,7 @@ fn parse_or_if_disjunct(
 fn parse_or_if_disjunction(
     text: &str,
     ctx: &mut ParseContext,
+    scope: ConditionScope,
 ) -> Option<(AbilityCondition, LeadingConditionRoute)> {
     let lower = text.to_lowercase();
     fn split_on_or_if(input: &str) -> Option<(&str, &str)> {
@@ -9273,14 +9299,14 @@ fn parse_or_if_disjunction(
     // The first split doubles as the guard: no " or if " connective means this is
     // not a disjunction, so the single-arm dispatchers should handle the clause.
     let (first_disjunct, mut remaining) = split_on_or_if(lower.as_str())?;
-    let (first, mut route) = parse_or_if_disjunct(first_disjunct.trim(), ctx)?;
+    let (first, mut route) = parse_or_if_disjunct(first_disjunct.trim(), ctx, scope)?;
     let mut conditions = vec![first];
     loop {
         let (disjunct, rest) = match split_on_or_if(remaining) {
             Some((disjunct, rest)) => (disjunct, Some(rest)),
             None => (remaining, None),
         };
-        let (condition, disjunct_route) = parse_or_if_disjunct(disjunct.trim(), ctx)?;
+        let (condition, disjunct_route) = parse_or_if_disjunct(disjunct.trim(), ctx, scope)?;
         route = route.merge(disjunct_route);
         conditions.push(condition);
         match rest {
@@ -9332,6 +9358,14 @@ pub(super) fn try_routed_nom_condition_as_ability_condition(
     text: &str,
     ctx: &mut ParseContext,
 ) -> Option<(AbilityCondition, LeadingConditionRoute)> {
+    try_routed_nom_condition_in_scope(text, ctx, ConditionScope::General)
+}
+
+fn try_routed_nom_condition_in_scope(
+    text: &str,
+    ctx: &mut ParseContext,
+    scope: ConditionScope,
+) -> Option<(AbilityCondition, LeadingConditionRoute)> {
     let lower = text.to_lowercase();
 
     // CR 508.4 + CR 608.2c + CR 701.42: attacking meld-pair conditions are
@@ -9348,8 +9382,22 @@ pub(super) fn try_routed_nom_condition_as_ability_condition(
     // re-introduces "if"), so peel on " or if " and recurse every disjunct through
     // this dispatcher; bind `Or` only when EVERY disjunct parses. Tried first so a
     // disjunction wins over any single-arm match on its leading disjunct.
-    if let Some(routed) = parse_or_if_disjunction(text, ctx) {
+    if let Some(routed) = parse_or_if_disjunction(text, ctx, scope) {
         return Some(routed);
+    }
+
+    // The flat clause binder proves which creation instruction supplied this
+    // result. A leading guard outside that binder must stop here before the
+    // generic "you didn't" fallback can turn it into a repeat or reflexive
+    // condition. Other callers keep their established fallback.
+    if parse_no_token_created_this_way(&lower).is_some() {
+        match scope {
+            ConditionScope::General => {}
+            ConditionScope::LeadingWithoutBinding => return None,
+            ConditionScope::EffectChain => {
+                return Some((no_token_created_this_way(), LeadingConditionRoute::General));
+            }
+        }
     }
 
     // CR 505.1 + CR 102.1 + CR 608.2c: resolution-time "it is[n't] your [phase]"
@@ -11231,9 +11279,6 @@ pub(super) fn parse_zone_change_object_has_keyword_condition(
 ///     unlocks the whole "if you put a [type] onto the battlefield this way,
 ///     [bonus]" fetch/ramp payoff class).
 fn parse_outcome_this_way_condition(lower: &str) -> Option<AbilityCondition> {
-    if let Some(condition) = parse_no_token_created_this_way(lower) {
-        return Some(condition);
-    }
     let (rest, (filter, negated, destination)) = parse_zone_changed_this_way_clause(lower)
         .or_else(|_| {
             parse_you_put_onto_battlefield_this_way_clause(lower)
@@ -11286,7 +11331,7 @@ pub(super) fn reads_token_creation_result(condition: &AbilityCondition) -> bool 
     condition.any_quantity_expr(&|expr| expr == &*OWN_TOKENS_CREATED_THIS_WAY)
 }
 
-fn parse_no_token_created_this_way(lower: &str) -> Option<AbilityCondition> {
+fn parse_no_token_created_this_way(lower: &str) -> Option<()> {
     nom_parse_lower(lower.trim(), |input| {
         all_consuming(value(
             (),
@@ -11301,8 +11346,7 @@ fn parse_no_token_created_this_way(lower: &str) -> Option<AbilityCondition> {
             ),
         ))
         .parse(input)
-    })?;
-    Some(no_token_created_this_way())
+    })
 }
 
 #[test]
@@ -11312,10 +11356,7 @@ fn token_creation_result_condition_consumes_only_the_complete_clause() {
         "you didn’t create a token this way.",
         "you did not create a token this way",
     ] {
-        assert_eq!(
-            parse_outcome_this_way_condition(text),
-            Some(no_token_created_this_way())
-        );
+        assert_eq!(parse_no_token_created_this_way(text), Some(()), "{text}");
     }
     for text in [
         "you didn't create a creature this way",
