@@ -3199,10 +3199,10 @@ pub(super) fn matching_block_events(
                 // CR 509.3b: qualified blocking retains each attacker binding.
                 Some(GameEvent::BlockersDeclared {
                     assignments: vec![(*blocker, *attacker)],
-                    blocker_incarnations: vec![blocker_incarnations
+                    blocker_incarnations: blocker_incarnations
                         .get(assignment_index)
-                        .copied()
-                        .flatten()],
+                        .map(|incarnation| vec![*incarnation])
+                        .unwrap_or_default(),
                 })
             })
             .collect()
@@ -13594,9 +13594,10 @@ mod tests {
         }
         let mut trigger = make_trigger(TriggerMode::Blocks).valid_card(TargetFilter::SelfRef);
         trigger.valid_target = Some(TargetFilter::Typed(TypedFilter::creature()));
+        let blocker_incarnation = state.objects[&blocker].incarnation;
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(blocker, first_attacker), (blocker, second_attacker)],
-            blocker_incarnations: Vec::new(),
+            blocker_incarnations: vec![Some(blocker_incarnation), Some(blocker_incarnation)],
         };
 
         let matched = matching_block_events(
@@ -13612,11 +13613,11 @@ mod tests {
             vec![
                 GameEvent::BlockersDeclared {
                     assignments: vec![(blocker, first_attacker)],
-                    blocker_incarnations: Vec::new(),
+                    blocker_incarnations: vec![Some(blocker_incarnation)],
                 },
                 GameEvent::BlockersDeclared {
                     assignments: vec![(blocker, second_attacker)],
-                    blocker_incarnations: Vec::new(),
+                    blocker_incarnations: vec![Some(blocker_incarnation)],
                 },
             ]
         );
@@ -13648,21 +13649,25 @@ mod tests {
             (ids[1], ids[2]),
         ];
         for ordered in [assignments.clone(), assignments.into_iter().rev().collect()] {
+            let blocker_incarnations: Vec<Option<u64>> = ordered
+                .iter()
+                .map(|(blocker, _)| Some(state.objects[blocker].incarnation))
+                .collect();
             let expected = vec![
                 GameEvent::BlockersDeclared {
                     assignments: vec![ordered[0]],
-                    blocker_incarnations: Vec::new(),
+                    blocker_incarnations: vec![blocker_incarnations[0]],
                 },
                 GameEvent::BlockersDeclared {
                     assignments: vec![ordered[1]],
-                    blocker_incarnations: Vec::new(),
+                    blocker_incarnations: vec![blocker_incarnations[1]],
                 },
             ];
             assert_eq!(
                 matching_block_events(
                     &GameEvent::BlockersDeclared {
                         assignments: ordered,
-                        blocker_incarnations: Vec::new(),
+                        blocker_incarnations,
                     },
                     &all_blockers,
                     &context,

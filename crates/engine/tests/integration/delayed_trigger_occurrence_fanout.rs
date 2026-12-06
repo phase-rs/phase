@@ -31,7 +31,7 @@ const RIGHTEOUS_CAUSE: &str = "Whenever a creature attacks, you gain 1 life.";
 const MAGE_HUNTERS_ONSLAUGHT: &str = "Destroy target creature or planeswalker.\nWhenever a creature blocks this turn, its controller loses 1 life.";
 const CONTROL_MAGIC: &str = "Enchant creature\nYou control enchanted creature.";
 const FLICKER_OF_FATE: &str =
-    "Exile target creature or enchantment, then return that card to the battlefield under its owner's control.";
+    "Exile target creature or enchantment, then return it to the battlefield under its owner's control.";
 const BATTLE_CRY: &str = "Untap all white creatures you control.\nWhenever a creature blocks this turn, it gets +0/+1 until end of turn.";
 const CONSUMING_RAGE: &str = "Whenever a Minotaur attacks this turn, it gets +2/+0 until end of turn. Destroy that creature at end of combat.";
 const GARRUK: &str = "Whenever a creature you control with power 4 or greater enters, draw a card.\n+2: Untap up to two target lands.\n\u{2212}3: Create a 4/4 green Beast creature token with trample.\n\u{2212}4: Until your next turn, whenever one or more creatures attack one of your opponents, those creatures get +2/+2 and gain trample until end of turn.";
@@ -636,6 +636,10 @@ fn mage_hunters_onslaught_uses_blocker_incarnation_after_blink() {
             .act(GameAction::PassPriority)
             .expect("pass to P0's response window");
     }
+    assert!(
+        !runner.state().stack.is_empty(),
+        "the delayed life-loss trigger must be pending before Flicker resolves"
+    );
     let old_incarnation = runner.state().objects[&blocker].incarnation;
     runner.cast(flicker).target_object(blocker).resolve();
     assert_ne!(
@@ -646,9 +650,13 @@ fn mage_hunters_onslaught_uses_blocker_incarnation_after_blink() {
     assert_eq!(runner.state().objects[&blocker].controller, P0);
 
     settle(&mut runner, &[]);
-    assert_eq!(runner.life(P0), 19, "the original P1 controller loses life");
     assert_eq!(
         runner.life(P1),
+        19,
+        "the original P1 controller of the blocking incarnation loses life"
+    );
+    assert_eq!(
+        runner.life(P0),
         20,
         "the returned blocker does not retarget life loss"
     );

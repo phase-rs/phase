@@ -6692,8 +6692,15 @@ fn noxious_assault_binds_delayed_block_controller() {
         "verbatim card must parse without warnings: {:?}",
         parsed.parse_warnings
     );
-    assert_eq!(parsed.abilities.len(), 2);
-    let delayed = &parsed.abilities[1];
+    assert_eq!(parsed.abilities.len(), 1);
+    assert!(matches!(
+        parsed.abilities[0].effect.as_ref(),
+        Effect::PumpAll { .. }
+    ));
+    let delayed = parsed.abilities[0]
+        .sub_ability
+        .as_deref()
+        .expect("PumpAll root must chain into the delayed Blocks payload");
     let Effect::CreateDelayedTrigger { effect, .. } = delayed.effect.as_ref() else {
         panic!("expected CreateDelayedTrigger, got {:?}", delayed.effect);
     };
