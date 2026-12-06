@@ -39845,31 +39845,95 @@ fn mana_value_referent_gate_binds_the_object_the_clause_names() {
     // Claim set: the present-tense possessive "that spell's mana value is N or greater" keeps
     // its quantity route (it is not claimed by the mana-value noun surface), so the printed
     // cards that use it stay as they were (Prismari Pianist, Zaffai, Thunder Conductor).
-    for (name, type_line, text) in [
+    for (name, type_line, text, thresholds) in [
         (
             "Prismari Pianist",
             "Creature — Djinn Bard",
             "Whenever you cast an instant or sorcery spell, create a 1/1 blue and red Elemental creature token. If that spell's mana value is 5 or greater, create three of those tokens instead.",
+            &[5][..],
         ),
         (
             "Zaffai, Thunder Conductor",
             "Legendary Creature — Human Shaman",
             "Magecraft — Whenever you cast or copy an instant or sorcery spell, scry 1. If that spell's mana value is 5 or greater, create a 4/4 blue and red Elemental creature token. If that spell's mana value is 10 or greater, Zaffai deals 10 damage to an opponent chosen at random.",
+            &[5, 10][..],
         ),
     ] {
         assert!(
             gates_of(text, name, type_line, &[]).is_empty(),
             "{name}: the present-tense `is` form is not a TargetMatchesFilter mana-value gate"
         );
-        // Reach guard: the card does parse, with its mana-value clause on the quantity route.
         let (head, subtypes) = type_line.split_once(" — ").unwrap_or((type_line, ""));
         let subtypes: Vec<&str> = subtypes.split_whitespace().collect();
-        let parsed = format!("{:?}", parse(text, name, &[], &[head.trim_start_matches("Legendary ")], &subtypes).triggers);
+        let parsed = parse(
+            text,
+            name,
+            &[],
+            &[head.trim_start_matches("Legendary ")],
+            &subtypes,
+        );
+        let root = parsed.triggers[0].execute.as_deref().expect("trigger body");
+        let actual: Vec<_> = std::iter::successors(Some(root), |step| step.sub_ability.as_deref())
+            .filter_map(|step| match step.condition.as_ref()? {
+                AbilityCondition::ConditionInstead { inner } => Some(inner.as_ref()),
+                condition => Some(condition),
+            })
+            .map(|condition| match condition {
+                AbilityCondition::QuantityCheck {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectManaValue {
+                            scope: ObjectScope::EventSource,
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value },
+                } => *value,
+                other => panic!("{name}: expected an event-spell mana-value guard, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(actual, thresholds, "{name}: event-spell gates");
+        // Reach guard: keeping the guard must not cost the clause its effect.
         assert!(
-            parsed.contains("QuantityCheck") && !parsed.contains("Unimplemented"), // allow-noncombinator: test instrument reading a Debug dump
-            "{name}: reach guard, the mana-value clause parses to a quantity check, got {parsed}"
+            std::iter::successors(Some(root), |step| step.sub_ability.as_deref())
+                .all(|step| !matches!(*step.effect, Effect::Unimplemented { .. })),
+            "{name}: every step of the trigger body parses to an implemented effect"
         );
     }
+}
+
+#[test]
+fn beseech_the_mirror_retains_its_bargained_cast_ceiling() {
+    use crate::types::ability::{CastPermissionConstraint, Comparator};
+
+    let parsed = parse(
+        "Bargain (You may sacrifice an artifact, enchantment, or token as you cast this spell.)\nSearch your library for a card, exile it face down, then shuffle. If this spell was bargained, you may cast the exiled card without paying its mana cost if that spell's mana value is 4 or less. Put the exiled card into your hand if it wasn't cast this way.",
+        "Beseech the Mirror",
+        &[Keyword::Bargain],
+        &["Sorcery"],
+        &[],
+    );
+    let cast = parsed
+        .abilities
+        .iter()
+        .flat_map(|root| {
+            std::iter::successors(Some(root), |ability| ability.sub_ability.as_deref())
+        })
+        .find(|ability| matches!(&*ability.effect, Effect::CastFromZone { .. }))
+        .expect("Beseech offers the cast after searching");
+    assert!(matches!(
+        &*cast.effect,
+        Effect::CastFromZone {
+            constraint: Some(CastPermissionConstraint::ManaValue {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 4 },
+            }),
+            ..
+        }
+    ));
+    assert!(matches!(
+        cast.condition,
+        Some(AbilityCondition::AdditionalCostPaid { .. })
+    ));
 }
 
 /// CR 109.5 + CR 608.2c (#8751): in "Then if you control eight or more artifacts,

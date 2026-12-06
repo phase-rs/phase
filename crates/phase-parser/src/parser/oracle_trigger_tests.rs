@@ -43940,13 +43940,23 @@ fn breaching_dragonstorm_that_card_names_the_exiled_hit() {
             &*cast.effect,
             Effect::CastFromZone {
                 target: TargetFilter::ParentTarget,
+                constraint: Some(crate::types::ability::CastPermissionConstraint::ManaValue {
+                    comparator: Comparator::LE,
+                    value: QuantityExpr::Fixed { value: 8 },
+                }),
                 ..
             }
         ),
-        "the cast link names the hit, got {:?}",
+        "the cast link names the hit and caps the proposed spell at eight, got {:?}",
         cast.effect
     );
+    assert_eq!(cast.condition, None);
     let to_hand = cast.sub_ability.as_deref().expect("decline link");
+    assert_eq!(to_hand.sub_link, SubAbilityLink::SequentialSibling);
+    assert!(to_hand
+        .condition
+        .as_ref()
+        .is_some_and(AbilityCondition::is_not_optional_effect_performed));
     assert!(
         matches!(
             &*to_hand.effect,
