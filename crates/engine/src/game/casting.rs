@@ -10255,7 +10255,7 @@ pub fn project_evoke_entry_state(
 #[derive(Debug, Clone, PartialEq)]
 enum CastPermissionAnnouncement {
     Graveyard(crate::types::game_state::AnnouncedGraveyardPermission),
-    Library(crate::types::game_state::TopOfLibraryCastLatch),
+    Library(Box<crate::types::game_state::TopOfLibraryCastLatch>),
 }
 
 impl CastPermissionAnnouncement {
@@ -10279,7 +10279,12 @@ impl CastPermissionAnnouncement {
             .authority
             .as_ref()
             .map(|authority| Self::Graveyard(authority.announcement.clone()))
-            .or_else(|| option.library_permission.clone().map(Self::Library))
+            .or_else(|| {
+                option
+                    .library_permission
+                    .clone()
+                    .map(|latch| Self::Library(Box::new(latch)))
+            })
     }
 }
 
@@ -10321,7 +10326,7 @@ impl CastingCandidate {
     fn library(latch: crate::types::game_state::TopOfLibraryCastLatch) -> Self {
         Self {
             variant: CastingVariant::Normal,
-            announcement: Some(CastPermissionAnnouncement::Library(latch)),
+            announcement: Some(CastPermissionAnnouncement::Library(Box::new(latch))),
             alternative_cost_keyword: None,
         }
     }
