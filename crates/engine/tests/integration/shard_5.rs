@@ -304,6 +304,7 @@ mod targeted_player_up_to_library_shuffle;
 mod targets_only_counts_different_targets;
 mod tataru_taru;
 mod tchaka_venerable_king;
+mod team_game_winners;
 mod teamwork_aggregate_legal_actions;
 mod teamwork_keyword;
 mod teamwork_origin_composition;
