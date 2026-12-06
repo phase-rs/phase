@@ -1,4 +1,4 @@
-//! CR 116.1: viewer-safe priority window identity (`derived.priority_window_identity`), a
+//! Viewer-safe priority window identity (`derived.priority_window_identity`), a
 //! presentation identity rather than a rules fact. The rules authorities for the boundaries that
 //! open a window are CR 117.3c (after a cast, activation or special action), CR 117.3d (after a
 //! pass) and CR 800.4a (a departing player who held priority). An applied action that ends at ordinary Priority opens a

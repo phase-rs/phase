@@ -3118,8 +3118,9 @@ fn reject_or_publish_departure(
     {
         interaction::preserve_interaction_slots(state, previous_slots);
     }
-    // CR 104.3a + CR 800.4a: a player who concedes leaves the game, and priority moves on, so
-    // the published departure opens a new window when it ends at Priority.
+    // CR 104.3a: a player who concedes leaves the game immediately; CR 800.4a passes priority on
+    // when the departing player held it. The published departure is an applied boundary, so it
+    // opens a new window when it ends at Priority.
     public_state::advance_priority_window(state);
     Ok((result, None))
 }
