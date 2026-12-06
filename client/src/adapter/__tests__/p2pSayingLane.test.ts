@@ -93,7 +93,7 @@ type HostGuestMessageInternals = {
   nativeBridge?: {
     submitAction?: (action: GameAction, player: number) => Promise<{ result: SubmitResult }>;
     submitInteraction?: (submission: unknown, player: number, atMs?: number) => Promise<SubmitResult>;
-    takeSettledCommandRevision?: (player: number) => number | undefined;
+    takeSettledCommandSettlement?: (player: number) => { kind: "publish" | "recovery"; revision: number } | undefined;
   };
   wasm?: {
     submitInteraction?: (submission: unknown, player: number, atMs?: number) => Promise<SubmitResult>;
@@ -490,7 +490,7 @@ describe("P2P saying reply lane", () => {
     host.gameRunState = "running";
     host.guestSessions = new Map([[1, session]]);
     host.applyBrowserMutation = async (run) => ({ result: await run() });
-    host.nativeBridge = { submitAction, takeSettledCommandRevision: () => 2 };
+    host.nativeBridge = { submitAction, takeSettledCommandSettlement: () => ({ kind: "publish", revision: 2 }) };
     host.send = vi.fn((_session: unknown, msg: unknown) => {
       sentMessages.push(msg);
       return Promise.resolve(true);
@@ -546,7 +546,7 @@ describe("P2P saying reply lane", () => {
       submitAction: vi.fn(async () => {
         throw actionRejectionError(rejection);
       }),
-      takeSettledCommandRevision: () => 2,
+      takeSettledCommandSettlement: () => ({ kind: "publish", revision: 2 }),
     };
     host.send = vi.fn(async (_session: unknown, msg: unknown) => {
       await conn.simulateData(msg as P2PMessage);
@@ -576,7 +576,7 @@ describe("P2P saying reply lane", () => {
     // The guest can retry the same saying on a healthy engine:
     host.nativeBridge = {
       submitAction: vi.fn(async () => ({ result: EMPTY })),
-      takeSettledCommandRevision: () => 2,
+      takeSettledCommandSettlement: () => ({ kind: "publish", revision: 2 }),
     };
     host.publishHostSnapshot = vi.fn(async () => true);
     host.broadcastStateUpdate = vi.fn(async () => {});
@@ -616,7 +616,7 @@ describe("P2P saying reply lane", () => {
     host.gameRunState = "running";
     host.guestSessions = new Map([[1, session]]);
     host.applyBrowserMutation = async (run) => ({ result: await run() });
-    host.nativeBridge = { submitAction, takeSettledCommandRevision: () => 2 };
+    host.nativeBridge = { submitAction, takeSettledCommandSettlement: () => ({ kind: "publish", revision: 2 }) };
     host.send = vi.fn((_session: unknown, msg: unknown) => {
       sentMessages.push(msg);
       return Promise.resolve(true);
@@ -683,7 +683,7 @@ describe("P2P saying reply lane", () => {
     nativeHost.guestSessions = new Map([[1, session]]);
     nativeHost.applyBrowserMutation = async (run) => ({ result: await run() });
     nativeHost.nativeBridge = {
-      takeSettledCommandRevision: () => 2,
+      takeSettledCommandSettlement: () => ({ kind: "publish", revision: 2 }),
       submitInteraction: vi.fn(async (sub, player, atMs) => {
         nativeSubmitted.push({ submission: sub, player, atMs });
         return EMPTY;
@@ -1643,6 +1643,12 @@ describe("P2P saying reply lane", () => {
 
     const saidEvent = { type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent;
     let currentBoardLabel = "initial";
+    let parkNextGuest1Projection = false;
+    const guest1ProjectionGate: { onParked: (() => void) | null; release: (() => void) | null } = {
+      onParked: null,
+      release: null,
+    };
+    let aiShouldAdvance = true;
     host.wasm = {
       submitInteraction: vi.fn(async (_sub, _player, _atMs) => {
         currentBoardLabel = `after-saying-${host.authoritativeRevision + 1}`;
@@ -1652,11 +1658,20 @@ describe("P2P saying reply lane", () => {
           is_saying: true,
         };
       }),
-      getViewerTransitionSnapshot: vi.fn(async (_viewer, events) => ({
-        state: remoteState(currentBoardLabel),
-        events,
-        ...EMPTY_LEGAL_ACTIONS,
-      })),
+      getViewerTransitionSnapshot: vi.fn(async (viewer, events) => {
+        if (viewer === 1 && parkNextGuest1Projection) {
+          parkNextGuest1Projection = false;
+          await new Promise<void>((resolve) => {
+            guest1ProjectionGate.release = resolve;
+            guest1ProjectionGate.onParked?.();
+          });
+        }
+        return {
+          state: remoteState(currentBoardLabel),
+          events,
+          ...EMPTY_LEGAL_ACTIONS,
+        };
+      }),
       getViewerSnapshot: vi.fn(async () => ({
         state: remoteState(currentBoardLabel),
         ...EMPTY_LEGAL_ACTIONS,
@@ -1668,6 +1683,7 @@ describe("P2P saying reply lane", () => {
       })),
     };
     host.runAiLoop = vi.fn(async (saying) => {
+      if (!aiShouldAdvance) return false;
       const nextRev = host.authoritativeRevision + 1;
       currentBoardLabel = `ai-followup-${nextRev}`;
       const generation = ++host.browserMutationGeneration;
@@ -1766,13 +1782,82 @@ describe("P2P saying reply lane", () => {
     await deliverGuestAcksToHost(conn1, session1);
     expect(host.settlementEchoes.has(1)).toBe(false);
 
+    // 2b. Overtaken browser projection (all-human, no AI advance): while Guest 1's
+    //     viewer projection is parked, another human mutates preferences
+    //     (SetPhaseStops), advancing browserMutationGeneration. The host falls back
+    //     to a newer replacement snapshot, drops the saying's sidecars, and attaches
+    //     `completedRequestId` (recovery) instead of `requestId` so Guest 1 settles
+    //     with `delivery: "advanced"`.
+    guest1StateChanges.length = 0;
+    aiShouldAdvance = false;
+    parkNextGuest1Projection = true;
+    let projectionParkedResolve!: () => void;
+    const projectionParked = new Promise<void>((resolve) => {
+      projectionParkedResolve = resolve;
+    });
+    guest1ProjectionGate.onParked = projectionParkedResolve;
+
+    const thirdSubmission: InteractionSubmission = {
+      interactionId: "say-boat-overtaken-projection" as InteractionId,
+      response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
+    };
+    const overtakenProjectionPromise = guest1.submitInteraction(thirdSubmission, 1);
+    const thirdRequestId = await vi.waitFor(async () => {
+      const interactions = (await conn1.getSentMessages()).filter(
+        (m) => (m as { type?: string }).type === "interaction",
+      ) as Array<{ requestId: number }>;
+      expect(interactions.length).toBeGreaterThanOrEqual(3);
+      return interactions[interactions.length - 1].requestId;
+    });
+
+    const sentFramesBeforeOvertake = (session1.send as ReturnType<typeof vi.fn>).mock.calls.length;
+    const handlingOvertakenProjection = P2PHostAdapter.prototype["handleGuestMessage"].call(
+      host,
+      session1,
+      {
+        type: "interaction",
+        senderPlayerId: 1,
+        submission: thirdSubmission,
+        requestId: thirdRequestId,
+      },
+      1_730_000_000_250,
+    );
+    await projectionParked;
+
+    // Another human's SetPhaseStops mutates the engine while Guest 1's projection is parked.
+    currentBoardLabel = "after-human-set-phase-stops";
+    host.browserMutationGeneration += 1;
+    guest1ProjectionGate.release?.();
+    await handlingOvertakenProjection;
+
+    const sentForOvertakenProjection = (session1.send as ReturnType<typeof vi.fn>).mock.calls
+      .slice(sentFramesBeforeOvertake)
+      .map((call) => call[0] as P2PMessage);
+    expect(sentForOvertakenProjection).toContainEqual(expect.objectContaining({
+      type: "state_update",
+      completedRequestId: thirdRequestId,
+      events: [],
+      state: remoteState("after-human-set-phase-stops"),
+    }));
+    expect(sentForOvertakenProjection).not.toContainEqual(expect.objectContaining({
+      requestId: thirdRequestId,
+    }));
+    await expect(overtakenProjectionPromise).resolves.toEqual({
+      events: [],
+      log_entries: [],
+      delivery: "advanced",
+    });
+    expect(await guest1.getState()).toEqual(remoteState("after-human-set-phase-stops"));
+    await deliverGuestAcksToHost(conn1, session1);
+    expect(host.settlementEchoes.has(1)).toBe(false);
+
     // 3. Genuine `action_noop` remains distinct (`delivery: "no-op"`).
     const noopPromise = guest1.submitInteraction(secondSubmission, 1);
     const noopRequestId = await vi.waitFor(async () => {
       const interactions = (await conn1.getSentMessages()).filter(
         (m) => (m as { type?: string }).type === "interaction",
       ) as Array<{ requestId: number }>;
-      expect(interactions.length).toBeGreaterThanOrEqual(3);
+      expect(interactions.length).toBeGreaterThanOrEqual(4);
       return interactions[interactions.length - 1].requestId;
     });
     await conn1.simulateData({ type: "action_noop", requestId: noopRequestId });
@@ -1813,11 +1898,13 @@ describe("P2P saying reply lane", () => {
     guest2.dispose();
   });
 
-  it.each(["delivered", "advanced"] as const)(
-    "reports browser P2P guest direct saying delivery disposition (%s) based on whether AI advanced the board",
+  it.each(["delivered", "advanced-ai", "advanced-human"] as const)(
+    "reports browser P2P guest direct saying delivery disposition (%s)",
     async (mode) => {
       const conn = new FakeDataConnection();
       const guest = await authenticatedGuest(conn, 1);
+      const conn2 = mode === "advanced-human" ? new FakeDataConnection() : null;
+      const guest2 = conn2 ? await authenticatedGuest(conn2, 2) : null;
       try {
         const guestEvents: P2PAdapterEvent[] = [];
         guest.onEvent((event) => guestEvents.push(event));
@@ -1832,9 +1919,25 @@ describe("P2P saying reply lane", () => {
           drain: vi.fn(async () => {}),
           latencyMs: 10,
         } as unknown as PeerSession;
+        const session2 = conn2
+          ? ({
+            send: vi.fn(async (msg: P2PMessage) => {
+              await conn2.simulateData(msg);
+              return true;
+            }),
+            drain: vi.fn(async () => {}),
+            latencyMs: 10,
+          } as unknown as PeerSession)
+          : null;
 
         const saidEvent = { type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent;
         let currentBoardLabel = "initial";
+        let parkNextGuest1Projection = mode === "advanced-human";
+        const projectionGate: { onParked: (() => void) | null; release: (() => void) | null } = {
+          onParked: null,
+          release: null,
+        };
+
         const host = Object.create(P2PHostAdapter.prototype) as unknown as {
           disposed: boolean;
           ownsAuthority: () => boolean;
@@ -1883,8 +1986,8 @@ describe("P2P saying reply lane", () => {
         host.eliminatedSeats = new Set();
         host.disconnectedSeats = new Set();
         host.gameRunState = "running";
-        host.guestSessions = new Map([[1, session]]);
-        host.guestAckedRevisions = new Map([[1, 1]]);
+        host.guestSessions = session2 ? new Map([[1, session], [2, session2]]) : new Map([[1, session]]);
+        host.guestAckedRevisions = session2 ? new Map([[1, 1], [2, 1]]) : new Map([[1, 1]]);
         host.browserPublishedViews = new Map();
         host.deliveryQueue = Promise.resolve();
         host.pendingBrowserTerminalTransition = null;
@@ -1895,21 +1998,34 @@ describe("P2P saying reply lane", () => {
         host.settlementEchoes = new Map();
         host.terminalResult = null;
         host.terminalResultReceipts = new Set();
-        host.authenticatedGuestPlayerId = () => 1;
+        host.authenticatedGuestPlayerId = (s) => (s === session2 ? 2 : 1);
         host.handlePendingTerminalReconnectFrame = () => false;
         host.publishHostSnapshot = vi.fn(async () => true);
         host.persistAuthoritativeState = vi.fn();
         host.send = vi.fn(async (s: PeerSession, m: P2PMessage) => s.send(m));
         host.wasm = {
-          submitAction: vi.fn(async () => {
+          submitAction: vi.fn(async (action) => {
+            if (action.type === "SetPhaseStops") {
+              currentBoardLabel = "after-human-preference";
+              return { events: [], log_entries: [] };
+            }
             currentBoardLabel = "after-browser-saying";
             return { events: [saidEvent], log_entries: [] };
           }),
-          getViewerTransitionSnapshot: vi.fn(async (_viewer, events) => ({
-            state: remoteState(currentBoardLabel),
-            events,
-            ...EMPTY_LEGAL_ACTIONS,
-          })),
+          getViewerTransitionSnapshot: vi.fn(async (viewer, events) => {
+            if (viewer === 1 && parkNextGuest1Projection) {
+              parkNextGuest1Projection = false;
+              await new Promise<void>((resolve) => {
+                projectionGate.release = resolve;
+                projectionGate.onParked?.();
+              });
+            }
+            return {
+              state: remoteState(currentBoardLabel),
+              events,
+              ...EMPTY_LEGAL_ACTIONS,
+            };
+          }),
           getViewerSnapshot: vi.fn(async () => ({
             state: remoteState(currentBoardLabel),
             ...EMPTY_LEGAL_ACTIONS,
@@ -1925,7 +2041,7 @@ describe("P2P saying reply lane", () => {
           generation: ++host.browserMutationGeneration,
         });
         host.runAiLoop = vi.fn(async (saying) => {
-          if (mode === "delivered") return false;
+          if (mode !== "advanced-ai") return false;
           currentBoardLabel = "after-browser-ai";
           const generation = ++host.browserMutationGeneration;
           await P2PHostAdapter.prototype["broadcastStateUpdate"].call(
@@ -1956,17 +2072,58 @@ describe("P2P saying reply lane", () => {
           return sent as Extract<P2PMessage, { type: "action" }>;
         });
 
-        await P2PHostAdapter.prototype["handleGuestMessage"].call(
-          host,
-          session,
-          sentAction,
-          1_730_000_000_300,
-        );
+        let prefPromise: Promise<SubmitResult> | null = null;
+        let handlingPref: Promise<void> | null = null;
+        if (mode === "advanced-human" && conn2 && guest2 && session2) {
+          let parkedResolve!: () => void;
+          const parked = new Promise<void>((resolve) => {
+            parkedResolve = resolve;
+          });
+          projectionGate.onParked = parkedResolve;
 
+          const handlingSaying = P2PHostAdapter.prototype["handleGuestMessage"].call(
+            host,
+            session,
+            sentAction,
+            1_730_000_000_300,
+          );
+          await parked;
+
+          // Another human guest changes phase stops while Guest 1's projection is parked.
+          prefPromise = guest2.submitAction({ type: "SetPhaseStops", data: { stops: [] } }, 2);
+          const prefFrame = await vi.waitFor(async () => {
+            const sent = (await conn2.getSentMessages()).find(
+              (m) => (m as { type?: string }).type === "action",
+            );
+            expect(sent).toBeDefined();
+            return sent as Extract<P2PMessage, { type: "action" }>;
+          });
+          handlingPref = P2PHostAdapter.prototype["handleGuestMessage"].call(
+            host,
+            session2,
+            prefFrame,
+            1_730_000_000_350,
+          );
+          await vi.waitFor(() => expect(host.browserMutationGeneration).toBe(2));
+
+          // Release Guest 1's parked projection so the host sends the later board.
+          projectionGate.release?.();
+          await handlingSaying;
+          await handlingPref;
+        } else {
+          await P2PHostAdapter.prototype["handleGuestMessage"].call(
+            host,
+            session,
+            sentAction,
+            1_730_000_000_300,
+          );
+        }
+
+        const expectedAdvanced = mode !== "delivered";
         await expect(submitPromise).resolves.toEqual({
           events: [],
           log_entries: [],
-          ...(mode === "advanced" ? { delivery: "advanced" } : {}),
+          ...(expectedAdvanced ? { delivery: "advanced" } : {}),
         });
         const sayingResult = sentFrames.find(
           (frame): frame is Extract<P2PMessage, { type: "saying_result" }> => frame.type === "saying_result",
@@ -1976,19 +2133,84 @@ describe("P2P saying reply lane", () => {
           payment: 11,
           seq: 1,
           accepted: true,
-          ...(mode === "advanced" ? { delivery: "advanced" } : {}),
+          ...(expectedAdvanced ? { delivery: "advanced" } : {}),
         });
         const stateChanges = guestEvents.filter((event) => event.type === "stateChanged");
-        expect(stateChanges.map((event) => event.events)).toEqual(
-          mode === "advanced"
-            ? [[saidEvent], [{ marker: "browser-ai" }]]
-            : [[saidEvent]],
-        );
+        if (mode === "advanced-human") {
+          expect(await guest.getState()).toEqual(remoteState("after-human-preference"));
+          expect(stateChanges.map((event) => event.events)).toEqual([[], []]);
+          await expect(prefPromise).resolves.toEqual({ events: [], log_entries: [] });
+        } else {
+          expect(stateChanges.map((event) => event.events)).toEqual(
+            mode === "advanced-ai"
+              ? [[saidEvent], [{ marker: "browser-ai" }]]
+              : [[saidEvent]],
+          );
+        }
       } finally {
         guest.dispose();
+        guest2?.dispose();
       }
     },
   );
+
+  it("reports a browser host's direct saying as advanced when a human guest mutation overtakes its projection", async () => {
+    const saidEvent = { type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent;
+    let releaseBroadcast!: () => void;
+    let onBroadcastEntered!: () => void;
+    const broadcastEntered = new Promise<void>((resolve) => {
+      onBroadcastEntered = resolve;
+    });
+
+    const host = Object.create(P2PHostAdapter.prototype) as unknown as {
+      disposed: boolean;
+      nativeBridge: null;
+      ownsAuthority: () => boolean;
+      concedingSeats: Set<number>;
+      gameRunState: string;
+      browserMutationGeneration: number;
+      applyBrowserAction: (action: GameAction, actor: number) => Promise<{ result: SubmitResult; generation: number }>;
+      scheduleSayPhraseExpiry: () => void;
+      broadcastStateUpdate: () => Promise<void>;
+      runAiLoop: () => Promise<boolean>;
+      persistAuthoritativeState: () => void;
+    };
+    host.disposed = false;
+    host.nativeBridge = null;
+    host.ownsAuthority = () => true;
+    host.concedingSeats = new Set();
+    host.gameRunState = "running";
+    host.browserMutationGeneration = 0;
+    host.scheduleSayPhraseExpiry = vi.fn();
+    host.runAiLoop = vi.fn(async () => false);
+    host.persistAuthoritativeState = vi.fn();
+    host.applyBrowserAction = async () => ({
+      result: { events: [saidEvent], log_entries: [] },
+      generation: ++host.browserMutationGeneration,
+    });
+    host.broadcastStateUpdate = vi.fn(async () => {
+      onBroadcastEntered();
+      await new Promise<void>((resolve) => {
+        releaseBroadcast = resolve;
+      });
+    });
+
+    const saying: GameAction = {
+      type: "SayPhrase",
+      data: { payment: 12, seq: 1, at_ms: 100, report: "Saying" },
+    };
+    const hostSubmit = P2PHostAdapter.prototype.submitAction.call(host, saying, 0);
+    await broadcastEntered;
+    // A concurrent human guest preference mutation advances the browser engine generation.
+    host.browserMutationGeneration += 1;
+    releaseBroadcast();
+
+    await expect(hostSubmit).resolves.toEqual({
+      events: [saidEvent],
+      log_entries: [],
+      delivery: "advanced",
+    });
+  });
 
   it("correlates opaque saying in Native P2P mode while another guest's preference command is parked", async () => {
     const conn1 = new FakeDataConnection();
@@ -2033,14 +2255,21 @@ describe("P2P saying reply lane", () => {
       ownsAuthority: () => boolean;
       concedingSeats: Set<number>;
       eliminatedSeats: Set<number>;
+      disconnectedSeats: Set<number>;
       gameRunState: string;
       guestSessions: Map<number, PeerSession>;
       guestAckedRevisions: Map<number, number>;
       authoritativeRevision: number;
       sayingRevisions: Set<number>;
+      deliveryQueue: Promise<void>;
+      nativeDeliveredViews: Map<number, { revision: number; snapshot: { state: GameState; legalResult: typeof EMPTY_LEGAL_ACTIONS; seq: number } }>;
+      nativeWithheldSeats: Map<number, { revision: number; reason: string }>;
+      nativeSentRevisions: Map<number, { session: PeerSession; revision: number; kind: "view" | "withheld" }>;
+      pendingNativeSayingResults: unknown[];
       nativeBridge: {
         submitInteraction: (submission: unknown, player: number, atMs?: number) => Promise<SubmitResult>;
-        takeSettledCommandRevision: (player: number) => number | undefined;
+        takeSettledCommandSettlement: (player: number) => { kind: "publish" | "recovery"; revision: number } | undefined;
+        isGuestAttached: (player: number) => boolean;
       };
       applyBrowserMutation: <T>(fn: () => Promise<T>) => Promise<{ result: T }>;
       publishHostSnapshot: (result: SubmitResult) => Promise<boolean>;
@@ -2059,6 +2288,7 @@ describe("P2P saying reply lane", () => {
     host.ownsAuthority = () => true;
     host.concedingSeats = new Set();
     host.eliminatedSeats = new Set();
+    host.disconnectedSeats = new Set();
     host.gameRunState = "running";
     host.settlementIngress = new Map();
     host.settlementEchoes = new Map();
@@ -2066,6 +2296,11 @@ describe("P2P saying reply lane", () => {
     host.terminalResultReceipts = new Set();
     host.authoritativeRevision = 1;
     host.sayingRevisions = new Set();
+    host.deliveryQueue = Promise.resolve();
+    host.nativeDeliveredViews = new Map();
+    host.nativeWithheldSeats = new Map();
+    host.nativeSentRevisions = new Map();
+    host.pendingNativeSayingResults = [];
     host.guestAckedRevisions = new Map([[1, 1], [2, 1]]);
     host.guestSessions = new Map([
       [1, session1],
@@ -2110,6 +2345,16 @@ describe("P2P saying reply lane", () => {
       host.authoritativeRevision = revision;
       if (saying) host.sayingRevisions.add(revision);
       hostBroadcasts.push({ saying, revision, kind });
+      if (kind === "view") {
+        const snapshot = { state: remoteState(label), legalResult: EMPTY_LEGAL_ACTIONS, seq: revision };
+        host.nativeDeliveredViews.set(1, { revision, snapshot });
+        host.nativeDeliveredViews.set(2, { revision, snapshot });
+        host.nativeWithheldSeats.delete(1);
+        host.nativeWithheldSeats.delete(2);
+      } else {
+        host.nativeWithheldSeats.set(1, { revision, reason: "withheld" });
+        host.nativeWithheldSeats.set(2, { revision, reason: "withheld" });
+      }
       const msg: Extract<P2PMessage, { type: "state_update" | "state_withheld" }> & { revision: number } =
         kind === "withheld"
           ? { type: "state_withheld", revision, ...(saying ? { saying: true } : {}) }
@@ -2128,21 +2373,31 @@ describe("P2P saying reply lane", () => {
     };
 
     const saidEvent = { type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent;
-    let nextNativeMode: "delivered" | "withheld" | "overtaken" | "noop" = "delivered";
-    let settledRevision: number | undefined;
+    let nextNativeMode: "delivered" | "withheld" | "overtaken" | "stale-advanced" | "noop" = "delivered";
+    let settledOutcome: { kind: "publish" | "recovery"; revision: number } | undefined;
     host.nativeBridge = {
-      takeSettledCommandRevision: () => {
-        const rev = settledRevision;
-        settledRevision = undefined;
-        return rev;
+      isGuestAttached: () => true,
+      takeSettledCommandSettlement: () => {
+        const outcome = settledOutcome;
+        settledOutcome = undefined;
+        return outcome;
       },
       submitInteraction: vi.fn(async (_sub, player, _atMs): Promise<SubmitResult> => {
         if (nextNativeMode === "noop") {
-          settledRevision = undefined;
+          settledOutcome = undefined;
           return { events: [], log_entries: [], delivery: "no-op" };
         }
+        if (nextNativeMode === "stale-advanced") {
+          // A newer revision already published before the stale correlated saying
+          // reply returned from WebSocket with `delivery: "advanced"` and no
+          // publishable revision of its own (not preclaimed via onCommandSettled).
+          const newerRev = host.authoritativeRevision + 1;
+          await emitNativeRevision(newerRev, true, "view", [], "native-newer-board");
+          settledOutcome = { kind: "recovery", revision: newerRev };
+          return { events: [saidEvent], log_entries: [], delivery: "advanced", is_saying: true };
+        }
         const revision = host.authoritativeRevision + 1;
-        settledRevision = revision;
+        settledOutcome = { kind: "publish", revision };
         // Exercise the production native report hook (`onCommandSettled` ->
         // `claimSettlementEchoFromReport`) before the bridge fans out the revision.
         P2PHostAdapter.prototype["claimSettlementEchoFromReport"].call(host, player, revision);
@@ -2164,7 +2419,7 @@ describe("P2P saying reply lane", () => {
     };
 
     const submitAndRunGuest1 = async (
-      mode: "delivered" | "withheld" | "overtaken" | "noop",
+      mode: "delivered" | "withheld" | "overtaken" | "stale-advanced" | "noop",
       id: string,
     ) => {
       nextNativeMode = mode;
@@ -2211,9 +2466,16 @@ describe("P2P saying reply lane", () => {
     await deliverGuestAcksToHost(conn1, session1);
     expect(host.settlementEchoes.has(1)).toBe(false);
 
-    // 3. Overtaken saying interaction: settles as `delivery: "advanced"`.
+    // 3. Overtaken saying interaction (dropped own revision): settles as `delivery: "advanced"`.
     const overtakenResult = await submitAndRunGuest1("overtaken", "say-boat-native-3");
     expect(overtakenResult).toEqual({ events: [], log_entries: [], delivery: "advanced" });
+    await deliverGuestAcksToHost(conn1, session1);
+    expect(host.settlementEchoes.has(1)).toBe(false);
+
+    // 3b. Stale native completion (already classified `advanced` by WebSocket with
+    //     no publishable revision): settles as `delivery: "advanced"`, not `"no-op"`.
+    const staleResult = await submitAndRunGuest1("stale-advanced", "say-boat-native-3b");
+    expect(staleResult).toEqual({ events: [], log_entries: [], delivery: "advanced" });
     await deliverGuestAcksToHost(conn1, session1);
     expect(host.settlementEchoes.has(1)).toBe(false);
 

@@ -13493,10 +13493,23 @@ describe("P2P takeback transport", () => {
       command.command_id);
       await sending;
       const frames = await t.p1.getSentMessages();
-      expect(frames).toEqual([expect.objectContaining({ type: "action_noop", requestId })]);
+      // Both stale StateUpdate and stale StateWithheld settled an applied
+      // revision older than rev 5; preserve the overtaken disposition through
+      // a recovery receipt (`completedRequestId` -> `delivery: "advanced"`)
+      // rather than translating it into `action_noop`.
+      expect(frames).toEqual([expect.objectContaining({
+        type: "state_update",
+        revision: 5,
+        completedRequestId: requestId,
+        events: [],
+      })]);
       expect(await t.p2.getSentMessages()).not.toContainEqual(expect.objectContaining({ requestId }));
       for (const frame of frames) await conn.simulateData(frame);
-      await vi.waitFor(() => expect(resolved).toHaveBeenCalledExactlyOnceWith({ events: [], log_entries: [], delivery: "no-op" }));
+      await vi.waitFor(() => expect(resolved).toHaveBeenCalledExactlyOnceWith({
+        events: [],
+        log_entries: [],
+        delivery: "advanced",
+      }));
       expect(rejected).not.toHaveBeenCalled();
       expect((await guest.getSnapshot()).state).toEqual(remoteState("newer board"));
     } finally {
@@ -13551,7 +13564,11 @@ describe("P2P takeback transport", () => {
         };
         const sayingResolved = vi.fn();
         const sayingRejected = vi.fn();
-        void guest.submitAction(saying, 1).then(sayingResolved, sayingRejected);
+        let boardAtSayingSettlement: GameState | null = null;
+        void guest.submitAction(saying, 1).then(async (result) => {
+          boardAtSayingSettlement = await guest.getState();
+          sayingResolved(result);
+        }, sayingRejected);
         // The guest's ordinary command is waiting alongside the saying: both
         // frames are sent, and the host takes them in order on the seat's
         // serialized ingress.
@@ -13594,10 +13611,11 @@ describe("P2P takeback transport", () => {
             log_entries: [saidLog],
             full_key: t.fullKey,
           }, sayingCommand.command_id);
+          await sendingSaying;
         } else {
-          for (const socket of [AuditSocket.sockets[0], AuditSocket.sockets[2]]) {
-            t.stateUpdate(socket, 2, remoteState("said"));
-          }
+          // Deliver the submitting seat's loopback reply FIRST while deliberately
+          // delaying the other seats' reports. The native revision barrier has not
+          // published rev 2 yet, so the host must not acknowledge the saying early.
           submitting.frame(mode === "delivered" ? "StateUpdate" : "StateWithheld", mode === "delivered"
             ? {
               state_revision: 2,
@@ -13608,9 +13626,19 @@ describe("P2P takeback transport", () => {
             }
             : { state_revision: 2, withheld: { type: "StateUpdate" }, reason: "too large", full_key: t.fullKey },
           sayingCommand.command_id);
+          await sendingSaying;
+          await flushPromises(20);
+          expect(await t.p1.getSentMessages()).not.toContainEqual(expect.objectContaining({ type: "saying_result" }));
+          expect(await t.p1.getSentMessages()).not.toContainEqual(expect.objectContaining({ revision: 2 }));
+          expect(sayingResolved).not.toHaveBeenCalled();
+          expect(await guest.getState()).not.toEqual(remoteState("said"));
+
+          // Now release the delayed reports on the other seats so the barrier publishes rev 2.
+          for (const socket of [AuditSocket.sockets[0], AuditSocket.sockets[2]]) {
+            t.stateUpdate(socket, 2, remoteState("said"));
+          }
         }
 
-        await sendingSaying;
         const expectedDelivery = mode === "delivered"
           ? undefined
           : mode === "withheld"
@@ -13623,15 +13651,25 @@ describe("P2P takeback transport", () => {
           accepted: true,
           ...(expectedDelivery !== undefined ? { delivery: expectedDelivery } : {}),
         })));
+        const framesForSaying = (await t.p1.getSentMessages()) as P2PMessage[];
+        if (mode !== "overtaken") {
+          const pubType = mode === "delivered" ? "state_update" : "state_withheld";
+          const pubIdx = framesForSaying.findIndex(
+            (frame) => frame.type === pubType && "revision" in frame && frame.revision === 2,
+          );
+          const resultIdx = framesForSaying.findIndex((frame) => frame.type === "saying_result");
+          expect(pubIdx).toBeGreaterThanOrEqual(0);
+          expect(resultIdx).toBeGreaterThan(pubIdx);
+        }
         if (mode === "delivered") {
-          const sayingResultFrame = ((await t.p1.getSentMessages()) as P2PMessage[]).find(
+          const sayingResultFrame = framesForSaying.find(
             (frame): frame is Extract<P2PMessage, { type: "saying_result" }> => frame.type === "saying_result",
           );
           expect(sayingResultFrame?.delivery).toBeUndefined();
         }
-        expect(await t.p1.getSentMessages()).not.toContainEqual(expect.objectContaining({ type: "action_noop" }));
-        expect(await t.p1.getSentMessages()).not.toContainEqual(expect.objectContaining({ requestId }));
-        for (const frame of await t.p1.getSentMessages()) await conn.simulateData(frame);
+        expect(framesForSaying).not.toContainEqual(expect.objectContaining({ type: "action_noop" }));
+        expect(framesForSaying).not.toContainEqual(expect.objectContaining({ requestId }));
+        for (const frame of framesForSaying) await conn.simulateData(frame);
         t.p1.sent.length = 0;
 
         await vi.waitFor(() => expect(sayingResolved).toHaveBeenCalledExactlyOnceWith({
@@ -13641,9 +13679,11 @@ describe("P2P takeback transport", () => {
         }));
         expect(sayingRejected).not.toHaveBeenCalled();
 
-        // Events travel exclusively on the revision publication path, presented once:
+        // Events travel exclusively on the revision publication path, presented once,
+        // and for a delivered saying the guest could already read its new board when settled:
         const stateChanges = guestEvents.filter((event) => event.type === "stateChanged");
         if (mode === "delivered") {
+          expect(boardAtSayingSettlement).toEqual(remoteState("said"));
           expect(stateChanges).toEqual([expect.objectContaining({
             type: "stateChanged",
             events: [saidEvent],
@@ -13656,6 +13696,7 @@ describe("P2P takeback transport", () => {
             withheld: expect.objectContaining({ revision: 2 }),
           }));
         } else {
+          expect(boardAtSayingSettlement).toEqual(remoteState("newer-board"));
           expect(stateChanges).toEqual([]);
           expect(await guest.getState()).toEqual(remoteState("newer-board"));
         }
@@ -13688,6 +13729,309 @@ describe("P2P takeback transport", () => {
         expect(sayingResolved).toHaveBeenCalledOnce();
       } finally {
         guest.dispose();
+        t.adapter.dispose();
+      }
+    },
+  );
+
+  it(
+    "classifies a stale native guest saying interaction as advanced instead of action_noop while keeping an unrelated guest command parked",
+    async () => {
+      const t = await nativeTable(true);
+      const conn1 = new FakeDataConnection();
+      const conn2 = new FakeDataConnection();
+      const guest1 = new P2PGuestAdapter(
+        { player: { main_deck: [], sideboard: [] } },
+        createFakePeer().peer as unknown as Peer,
+        "host-peer",
+        conn1 as unknown as DataConnection,
+      );
+      const guest2 = new P2PGuestAdapter(
+        { player: { main_deck: [], sideboard: [] } },
+        createFakePeer().peer as unknown as Peer,
+        "host-peer",
+        conn2 as unknown as DataConnection,
+      );
+      try {
+        await guest1.initialize();
+        await guest2.initialize();
+        const setup1 = (await t.p1.getSentMessages()).find((m) => (m as P2PMessage).type === "game_setup");
+        const setup2 = (await t.p2.getSentMessages()).find((m) => (m as P2PMessage).type === "game_setup");
+        if (!setup1 || !setup2) throw new Error("Missing game_setup frames");
+        await conn1.simulateData(setup1);
+        await conn2.simulateData(setup2);
+        await guest1.initializeGame();
+        await guest2.initializeGame();
+        t.p1.sent.length = 0;
+        t.p2.sent.length = 0;
+
+        const guest1Events: P2PAdapterEvent[] = [];
+        guest1.onEvent((event) => guest1Events.push(event));
+
+        // Guest 2 parks an ordinary preference command.
+        const guest2Resolved = vi.fn();
+        const guest2Rejected = vi.fn();
+        void guest2.submitAction({ type: "SetPhaseStops", data: { stops: [] } }, 2).then(
+          guest2Resolved,
+          guest2Rejected,
+        );
+        const guest2RequestId = await lastRequestId(conn2, "action");
+        const guest2Frame = ((await conn2.getSentMessages()) as P2PMessage[]).find(
+          (frame) => frame.type === "action" && frame.requestId === guest2RequestId,
+        );
+        if (!guest2Frame) throw new Error("Missing guest 2 action frame");
+
+        // Guest 1 submits Toy Boat's projected saying interaction.
+        const submission: InteractionSubmission = {
+          interactionId: "say-boat-stale-native" as InteractionId,
+          response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
+        };
+        const stalePromise = guest1.submitInteraction(submission, 1);
+        const guest1RequestId = await lastRequestId(conn1, "interaction");
+        const guest1Frame = ((await conn1.getSentMessages()) as P2PMessage[]).find(
+          (frame) => frame.type === "interaction" && frame.requestId === guest1RequestId,
+        );
+        if (!guest1Frame) throw new Error("Missing guest 1 interaction frame");
+
+        const sendingInteraction = t.p1.simulateData(guest1Frame);
+        const socket1 = AuditSocket.sockets[1];
+        const interactions = () => socket1.sent.filter((frame) => frame.type === "Interaction");
+        await vi.waitFor(() => expect(interactions()).toHaveLength(1));
+        const sayingCommand = interactions()[0];
+        if (typeof sayingCommand.command_id !== "number") throw new Error("Missing loopback command id");
+
+        // A newer board (rev 3) overtakes the saying across all seats before
+        // seat 1's stale correlated rev-2 reply arrives on the loopback socket.
+        for (const socket of AuditSocket.sockets) {
+          t.stateUpdate(socket, 3, remoteState("native-newer-board"));
+        }
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "state_update", revision: 3,
+        })));
+        for (const frame of await t.p1.getSentMessages()) await conn1.simulateData(frame);
+        for (const frame of await t.p2.getSentMessages()) await conn2.simulateData(frame);
+        t.p1.sent.length = 0;
+        t.p2.sent.length = 0;
+        guest1Events.length = 0;
+
+        // Forward guest 1's ACK for rev 3 so its acked revision is already caught up.
+        for (const ack of ((await conn1.getSentMessages()) as P2PMessage[]).filter((m) => m.type === "state_ack")) {
+          await t.p1.simulateData(ack);
+        }
+
+        // Now deliver seat 1's stale correlated StateUpdate (rev 2 < rev 3).
+        const saidEvent = { type: "PhraseSaid", data: { player: 1, phrase: "Toy Boat" } } as unknown as GameEvent;
+        socket1.frame("StateUpdate", {
+          state_revision: 2,
+          state: remoteState("native-stale-said"),
+          events: [saidEvent],
+          saying: true,
+          full_key: t.fullKey,
+        }, sayingCommand.command_id);
+
+        await sendingInteraction;
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "state_update",
+          revision: 3,
+          completedRequestId: guest1RequestId,
+        })));
+        const staleFrames = (await t.p1.getSentMessages()) as P2PMessage[];
+        expect(staleFrames).not.toContainEqual(expect.objectContaining({ type: "action_noop" }));
+        for (const frame of staleFrames) await conn1.simulateData(frame);
+        t.p1.sent.length = 0;
+
+        await expect(stalePromise).resolves.toEqual({
+          events: [],
+          log_entries: [],
+          delivery: "advanced",
+        });
+        expect(guest1Events.filter((event) => event.type === "stateChanged")).toEqual([]);
+        expect(await guest1.getState()).toEqual(remoteState("native-newer-board"));
+
+        // Retire the host's recovery echo via guest 1's state_ack.
+        for (const ack of ((await conn1.getSentMessages()) as P2PMessage[]).filter(
+          (m) => m.type === "state_ack" && m.completedRequestId === guest1RequestId,
+        )) {
+          await t.p1.simulateData(ack);
+        }
+
+        // Guest 2's unrelated command is still parked.
+        await flushPromises(20);
+        expect(guest2Resolved).not.toHaveBeenCalled();
+        expect(guest2Rejected).not.toHaveBeenCalled();
+
+        // A genuine native ActionNoOp still resolves distinctly as `delivery: "no-op"`.
+        const noopPromise = guest1.submitInteraction(submission, 1);
+        const noopRequestId = await lastRequestId(conn1, "interaction", guest1RequestId);
+        const noopFrame = ((await conn1.getSentMessages()) as P2PMessage[]).find(
+          (frame) => frame.type === "interaction" && frame.requestId === noopRequestId,
+        );
+        if (!noopFrame) throw new Error("Missing guest 1 noop interaction frame");
+        const sendingNoop = t.p1.simulateData(noopFrame);
+        await vi.waitFor(() => expect(interactions()).toHaveLength(2));
+        const noopCommand = interactions()[1];
+        if (typeof noopCommand.command_id !== "number") throw new Error("Missing noop loopback command id");
+        socket1.frame("ActionNoOp", {}, noopCommand.command_id);
+        await sendingNoop;
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "action_noop",
+          requestId: noopRequestId,
+        })));
+        for (const frame of await t.p1.getSentMessages()) await conn1.simulateData(frame);
+        t.p1.sent.length = 0;
+        await expect(noopPromise).resolves.toEqual({
+          events: [],
+          log_entries: [],
+          delivery: "no-op",
+        });
+
+        // Guest 2's unrelated command settles only on its own receipt.
+        expect(guest2Resolved).not.toHaveBeenCalled();
+        const sendingGuest2 = t.p2.simulateData(guest2Frame);
+        const socket2 = AuditSocket.sockets[2];
+        await vi.waitFor(() => expect(socket2.sent.some((frame) => frame.type === "Action")).toBe(true));
+        const guest2Command = socket2.sent.find((frame) => frame.type === "Action");
+        if (typeof guest2Command?.command_id !== "number") throw new Error("Missing guest 2 loopback command id");
+        for (const socket of [AuditSocket.sockets[0], AuditSocket.sockets[1]]) {
+          t.stateUpdate(socket, 4, remoteState("guest2-stops-saved"));
+        }
+        socket2.frame("StateUpdate", {
+          state_revision: 4,
+          state: remoteState("guest2-stops-saved"),
+          events: [],
+          full_key: t.fullKey,
+        }, guest2Command.command_id);
+        await sendingGuest2;
+        await vi.waitFor(async () => expect(await t.p2.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "state_update",
+          revision: 4,
+          requestId: guest2RequestId,
+        })));
+        for (const frame of await t.p2.getSentMessages()) await conn2.simulateData(frame);
+        await vi.waitFor(() => expect(guest2Resolved).toHaveBeenCalledOnce());
+        expect(guest2Rejected).not.toHaveBeenCalled();
+      } finally {
+        guest1.dispose();
+        guest2.dispose();
+        t.adapter.dispose();
+      }
+    },
+  );
+
+  it(
+    "delivers a late native recovery echo without deadlocking deliveryQueue when a stale completion arrives mid-publication",
+    async () => {
+      const t = await nativeTable(true);
+      const conn1 = new FakeDataConnection();
+      const guest1 = new P2PGuestAdapter(
+        { player: { main_deck: [], sideboard: [] } },
+        createFakePeer().peer as unknown as Peer,
+        "host-peer",
+        conn1 as unknown as DataConnection,
+      );
+      try {
+        await guest1.initialize();
+        const setup1 = (await t.p1.getSentMessages()).find((m) => (m as P2PMessage).type === "game_setup");
+        if (!setup1) throw new Error("Missing game_setup frame");
+        await conn1.simulateData(setup1);
+        await guest1.initializeGame();
+        for (const ack of ((await conn1.getSentMessages()) as P2PMessage[]).filter((m) => m.type === "state_ack")) {
+          await t.p1.simulateData(ack);
+        }
+        t.p1.sent.length = 0;
+
+        // Guest 1 submits a saying interaction.
+        const submission: InteractionSubmission = {
+          interactionId: "say-boat-inflight-recovery" as InteractionId,
+          response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
+        };
+        const stalePromise = guest1.submitInteraction(submission, 1);
+        const guest1RequestId = await lastRequestId(conn1, "interaction");
+        const guest1Frame = ((await conn1.getSentMessages()) as P2PMessage[]).find(
+          (frame) => frame.type === "interaction" && frame.requestId === guest1RequestId,
+        );
+        if (!guest1Frame) throw new Error("Missing guest 1 interaction frame");
+
+        const sendingInteraction = t.p1.simulateData(guest1Frame);
+        const socket1 = AuditSocket.sockets[1];
+        await vi.waitFor(() => expect(socket1.sent.some((frame) => frame.type === "Interaction")).toBe(true));
+        const sayingCommand = socket1.sent.find((frame) => frame.type === "Interaction");
+        if (typeof sayingCommand?.command_id !== "number") throw new Error("Missing loopback command id");
+
+        // Park handleNativeRevision's sendStatePublication for rev 3 so the stale
+        // rev-2 completion claims its recovery echo while handleNativeRevision is
+        // suspended inside deliveryQueue.
+        let parkNextSend = true;
+        const gate: { onParked: (() => void) | null; release: (() => void) | null } = {
+          onParked: null,
+          release: null,
+        };
+        const parked = new Promise<void>((resolve) => {
+          gate.onParked = resolve;
+        });
+        const hostSessions = (t.adapter as unknown as {
+          guestSessions: Map<number, { send: (msg: P2PMessage) => Promise<boolean> }>;
+        }).guestSessions;
+        const session1 = hostSessions.get(1)!;
+        const origSessionSend = session1.send.bind(session1);
+        session1.send = vi.fn(async (msg: P2PMessage) => {
+          if (parkNextSend && msg.type === "state_update" && msg.revision === 3) {
+            parkNextSend = false;
+            const accepted = await origSessionSend(msg);
+            await new Promise<void>((resolve) => {
+              gate.release = resolve;
+              gate.onParked?.();
+            });
+            return accepted;
+          }
+          return origSessionSend(msg);
+        });
+
+        // Trigger rev 3 across all seats; handleNativeRevision parks inside Promise.all(sends).
+        for (const socket of AuditSocket.sockets) {
+          t.stateUpdate(socket, 3, remoteState("inflight-rev-3"));
+        }
+        await parked;
+
+        // While rev 3 is mid-publication, seat 1's stale rev-2 correlated reply arrives.
+        socket1.frame("StateUpdate", {
+          state_revision: 2,
+          state: remoteState("stale-rev-2"),
+          events: [],
+          saying: true,
+          full_key: t.fullKey,
+        }, sayingCommand.command_id);
+        await sendingInteraction;
+
+        // Release rev 3's parked send: handleNativeRevision must trigger the
+        // recovery redelivery directly without deadlocking deliveryQueue.
+        gate.release?.();
+
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "state_update",
+          revision: 3,
+          completedRequestId: guest1RequestId,
+        })));
+        for (const frame of await t.p1.getSentMessages()) await conn1.simulateData(frame);
+        t.p1.sent.length = 0;
+
+        await expect(stalePromise).resolves.toEqual({
+          events: [],
+          log_entries: [],
+          delivery: "advanced",
+        });
+
+        // Prove deliveryQueue and revisionQueue are not wedged: rev 4 still publishes to all seats.
+        for (const socket of AuditSocket.sockets) {
+          t.stateUpdate(socket, 4, remoteState("post-recovery-rev-4"));
+        }
+        await vi.waitFor(async () => expect(await t.p1.getSentMessages()).toContainEqual(expect.objectContaining({
+          type: "state_update",
+          revision: 4,
+          state: remoteState("post-recovery-rev-4"),
+        })));
+      } finally {
+        guest1.dispose();
         t.adapter.dispose();
       }
     },

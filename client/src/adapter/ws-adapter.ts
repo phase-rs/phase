@@ -2004,6 +2004,9 @@ export class WebSocketAdapter implements EngineAdapter {
     number,
     { resolve: (result: SubmitResult) => void; reject: (error: Error) => void }
   >();
+  /** The server revision that settled a direct saying's SubmitResult, when one
+   *  came from a revision-bearing frame (`StateUpdate` or `StateWithheld`). */
+  private readonly sayingResultRevisions = new WeakMap<SubmitResult, number>();
   /** The answering frame's revision, not the latest ambient publication.
    * Read synchronously by the native P2P bridge before revision fan-out. */
   private settledCommandRevision: number | null = null;
@@ -2185,6 +2188,11 @@ export class WebSocketAdapter implements EngineAdapter {
 
   get lastSettledRevision(): number | null {
     return this.settledCommandRevision;
+  }
+
+  /** The server revision that answered a direct saying's result, if any. */
+  settledSayingRevision(result: SubmitResult): number | undefined {
+    return this.sayingResultRevisions.get(result);
   }
 
   /** Reconnect credentials for this session, or null until the server has
@@ -4587,12 +4595,14 @@ export class WebSocketAdapter implements EngineAdapter {
               this.pendingSayingCommands.delete(msg.command_id);
               // The same stale-frame disposition as an ordinary command: the
               // cached board is newer than this frame's.
-              sayingPending.resolve({
+              const result: SubmitResult = {
                 events: data.events,
                 log_entries: data.log_entries,
                 delivery: "advanced",
                 is_saying: true,
-              });
+              };
+              this.sayingResultRevisions.set(result, data.state_revision);
+              sayingPending.resolve(result);
             }
           }
           if (msg.command_id !== undefined) {
@@ -4640,11 +4650,13 @@ export class WebSocketAdapter implements EngineAdapter {
           const sayingPending = this.pendingSayingCommands.get(msg.command_id);
           if (sayingPending) {
             this.pendingSayingCommands.delete(msg.command_id);
-            sayingPending.resolve({
+            const result: SubmitResult = {
               events: data.events,
               log_entries: data.log_entries,
               is_saying: true,
-            });
+            };
+            this.sayingResultRevisions.set(result, data.state_revision);
+            sayingPending.resolve(result);
             isSaying = true;
             sayingPendingResolved = true;
           }
@@ -4780,12 +4792,14 @@ export class WebSocketAdapter implements EngineAdapter {
               // The same withheld disposition as an ordinary command: only a
               // notice newer than the board already held withholds it.
               const staleNotice = this.cachedStateRevision !== null && data.state_revision <= this.cachedStateRevision;
-              sayingPending.resolve({
+              const result: SubmitResult = {
                 events: [],
                 log_entries: [],
                 ...(staleNotice ? {} : { delivery: "withheld" as const }),
                 is_saying: true,
-              });
+              };
+              this.sayingResultRevisions.set(result, data.state_revision);
+              sayingPending.resolve(result);
               withheldSaying = true;
             }
           }
