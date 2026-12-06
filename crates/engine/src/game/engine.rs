@@ -10743,7 +10743,7 @@ fn reaction_aware_turn_boundary_decision(
     shortcut: &PassTurnShortcut,
 ) -> (AutoPassDecision, Option<ObjectId>) {
     if let Some(top) = state.stack.last() {
-        if shortcut.held_for == Some(top.id) {
+        if shortcut.held_for.is_some() && shortcut.held_for == priority::stack_top_ref(state) {
             return (AutoPassDecision::Break, Some(top.id));
         }
         match priority::standing_priority_pass(state, player, Some(top)) {
@@ -13856,7 +13856,7 @@ fn apply_action(
             AutoPassDecision::Break
         )
     {
-        let top = state.stack.back().map(|entry| entry.id);
+        let top = priority::stack_top_ref(state);
         if let Some(record) = state.pass_turn_shortcuts.get_mut(&session_preference_owner) {
             record.held_for = top;
         }
@@ -13968,6 +13968,7 @@ fn apply_action(
         {
             for member in super::topology::team_members(state, *player) {
                 state.priority_passes.insert(member);
+                super::priority::release_kept_window(state, member);
             }
         }
         // An explicit pass can be the final CR 117.4 pass. Route it through the

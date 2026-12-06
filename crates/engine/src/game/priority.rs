@@ -12,7 +12,7 @@ use crate::types::game_state::{
     AutoPassMode, AutoPassRequest, FirstPass, GameState, PassTurnShortcut, PriorityPassingMode,
     StackEntry, StackEntryKind, TurnBoundary, WaitingFor,
 };
-use crate::types::identifiers::{ObjectId, TrackedSetId};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 
@@ -64,6 +64,27 @@ pub(crate) struct PriorityPassOutcome {
     pub(crate) transition_deferred: bool,
 }
 
+/// The identity of the top stack entry. An ability entry has no object, and its
+/// id is never reused.
+pub(crate) fn stack_top_ref(state: &GameState) -> Option<ObjectIncarnationRef> {
+    let top = state.stack.back()?;
+    Some(state.objects.get(&top.id).map_or_else(
+        || ObjectIncarnationRef::of(top.id, 0),
+        ObjectIncarnationRef::from_object,
+    ))
+}
+
+/// CR 117.3d: a seat's pass over the entry it kept ends the kept window. A pass
+/// over something above that entry leaves it kept.
+pub(crate) fn release_kept_window(state: &mut GameState, seat: PlayerId) {
+    let top = stack_top_ref(state);
+    if let Some(record) = state.pass_turn_shortcuts.get_mut(&seat) {
+        if record.held_for == top {
+            record.held_for = None;
+        }
+    }
+}
+
 /// The pass leaves the step's priority window open while its phase transition
 /// waits for a live resolution to settle.
 fn deferred_transition_outcome(state: &GameState) -> PriorityPassOutcome {
@@ -85,6 +106,7 @@ pub(crate) fn handle_priority_pass_with_limit(
     // player on it wishes to act — so the tracked pass is the INDIVIDUAL
     // seat, and the team advances only when every living member has passed.
     state.priority_passes.insert(current_seat);
+    release_kept_window(state, current_seat);
 
     // Also maintain legacy counter for transition period. Saturating: under
     // unanimous team pass a window legitimately accumulates one pass per

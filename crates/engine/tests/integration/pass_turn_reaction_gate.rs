@@ -1494,3 +1494,96 @@ fn pass_turn_keeps_the_held_window_when_mana_removes_the_response() {
     runner.act(GameAction::PassPriority).expect("P0 passes");
     assert_eq!(runner.life(P0), 17, "P0's own pass resolves Bolt");
 }
+
+/// CR 117.3d + CR 400.7: the kept window ends with the seat's pass. The same
+/// card cast again is a new spell, so a seat with no response is not stopped by
+/// the mana it prepared for the first cast. Snapcaster Mage ("Flash. When this
+/// creature enters, target instant or sorcery card in your graveyard gains
+/// flashback until end of turn.") gives P1 the same Lightning Bolt again.
+#[test]
+fn pass_turn_kept_window_ends_with_the_pass_and_not_on_a_recast() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    let drum = scenario.add_real_card(P0, "Springleaf Drum", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Counterspell", Zone::Hand, db);
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    for _ in 0..4 {
+        scenario.add_basic_land(P1, ManaColor::Red);
+    }
+    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    let mage = scenario.add_real_card(P1, "Snapcaster Mage", Zone::Hand, db);
+    fill_libraries(&mut scenario, db, &[P0, P1]);
+    let mut runner = scenario.build();
+    fewer_stops_p0(&mut runner);
+    install_then_opposing_bolt(&mut runner, bolt, armed());
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: drum,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("P0 activates Springleaf Drum");
+    for _ in 0..4 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => break,
+            WaitingFor::ChooseManaColor { .. } => {
+                runner
+                    .act(GameAction::ChooseManaColor {
+                        choice: ManaChoice::SingleColor(ManaType::Red),
+                        count: 1,
+                    })
+                    .expect("P0 chooses red");
+            }
+            other => {
+                let pick = engine::ai_support::legal_actions(runner.state())
+                    .into_iter()
+                    .find(|action| {
+                        !matches!(action, GameAction::CancelCast | GameAction::PassPriority)
+                    })
+                    .unwrap_or_else(|| panic!("no way forward at {other:?}"));
+                runner.act(pick).expect("answering Drum's cost");
+            }
+        }
+    }
+    assert!(
+        record(&runner, P0).is_some_and(|rec| rec.held_for.is_some()),
+        "reach guard: the window is kept"
+    );
+
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    assert_eq!(runner.life(P0), 17, "reach guard: Bolt resolved");
+    assert_eq!(
+        record(&runner, P0).and_then(|rec| rec.held_for),
+        None,
+        "the pass ends the kept window"
+    );
+    assert_eq!(waiting_player(&runner), P1, "reach guard: P1 may act");
+
+    drop(runner.cast(mage).commit());
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    // Snapcaster's trigger takes the only instant in P1's graveyard.
+    if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        let pick = engine::ai_support::legal_actions(runner.state())
+            .into_iter()
+            .next()
+            .expect("a target for Snapcaster");
+        runner.act(pick).expect("P1 targets Bolt");
+    }
+    if !runner.state().stack.is_empty() {
+        runner.act(GameAction::PassPriority).expect("P1 passes");
+    }
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: the mage is done"
+    );
+    assert_eq!(waiting_player(&runner), P1);
+
+    cast_bolt(&mut runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(runner.life(P0), 14, "P0 has no response and is not stopped");
+    assert!(runner.state().stack.is_empty());
+}

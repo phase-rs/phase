@@ -72,7 +72,7 @@ fn authority_matrix() -> Value {
         .push(serde_json::json!({
             "field": "pass_turn_shortcuts",
             "classification": "out_of_reachable_closure",
-            "reason": "Written only by a player's own SetAutoPass install and cleared with the request it rides on (cancel, finish, turn start, elimination, a deliberate action, probe clear) or by a step or stop-list change; no ability-cost, mana-ability or replacement-resolution writer."
+            "reason": "Written only by a player's own SetAutoPass install and cleared with the request it rides on (cancel, finish, turn start, elimination, a deliberate action, probe clear) or by a step or stop-list change, and the action boundary marks the held entry when the seat starts a mana ability, which the seat's pass clears; no writer inside ability-cost, mana-ability or replacement resolution."
         }));
     matrix
 }

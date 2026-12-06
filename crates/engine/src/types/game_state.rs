@@ -31129,9 +31129,10 @@ pub struct PassTurnShortcut {
     pub consumed_step: Option<Phase>,
     /// CR 117.3d + CR 605.3a: the stack entry whose window the seat kept and
     /// began preparing mana in. That window stays the seat's until it passes,
-    /// even if the mana it produced leaves no response.
+    /// even if the mana it produced leaves no response. CR 400.7: keyed on the
+    /// object's incarnation, so the same card cast again is a new entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub held_for: Option<ObjectId>,
+    pub held_for: Option<ObjectIncarnationRef>,
 }
 
 /// What the engine stores for auto-pass (includes captured state).
