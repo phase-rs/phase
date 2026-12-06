@@ -1,3 +1,4 @@
+use crate::database::synthesis::install_changeling_cda_for_keywords;
 use crate::game::effects::token_copy::{copies_own_source, copy_source, CopySourceReferent};
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::DisplayIdentity;
@@ -14,6 +15,7 @@ use crate::types::game_state::{
     GameState, PendingCounterAddition, PendingEffectResolved, TransientContinuousEffectBindings,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::CounterCause;
 
@@ -192,9 +194,11 @@ pub(crate) fn apply_precomputed_copy_values(
     // a subsequent copy must still not inherit the source P/T CDA.
     let cda_pruning = super::copy_exception::prune_copy_exception_overridden_cdas(
         &values.static_definitions,
+        &values.keywords,
         &additional_modifications,
     );
     values.static_definitions = std::sync::Arc::new(cda_pruning.definitions);
+    values.keywords = cda_pruning.keywords;
 
     // CR 707.9a + CR 707.9b: Ability grants and characteristic modifications
     // made during copying become copiable values. The layer pipeline used to
@@ -658,6 +662,16 @@ impl FoldableCopyException<'_> {
                     |keyword| keyword,
                     crate::game::keywords::RedundantGrant::KeepEarlier,
                 );
+                // CR 702.73a + CR 604.3a: Changeling acquired through a copy effect
+                // (Omni-Changeling's "except it has changeling") is the
+                // characteristic-defining ability, which applies first in layer 4
+                // (CR 613.3), so a later "loses all creature types" outlasts it.
+                if matches!(keyword, Keyword::Changeling) {
+                    install_changeling_cda_for_keywords(
+                        &values.keywords,
+                        std::sync::Arc::make_mut(&mut values.static_definitions),
+                    );
+                }
             }
             Self::GrantAbility { definition } => {
                 let abilities = std::sync::Arc::make_mut(&mut values.abilities);

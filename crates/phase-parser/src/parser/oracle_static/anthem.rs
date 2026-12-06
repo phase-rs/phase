@@ -699,7 +699,10 @@ pub(crate) fn parse_animation_modifications(text: &str) -> Vec<ContinuousModific
     // Parse keywords from keyword part
     if let Some(kw_text) = keyword_part {
         for part in split_keyword_list(kw_text.trim().trim_end_matches('.')) {
-            if let Some(kw) = map_keyword(part.trim().trim_end_matches('.')) {
+            // CR 205.3 + CR 613.1d: "all creature types" is a layer-4 type grant.
+            if is_all_creature_types_phrase(part.as_ref()) {
+                modifications.push(ContinuousModification::AddAllCreatureTypes);
+            } else if let Some(kw) = map_keyword(part.trim().trim_end_matches('.')) {
                 modifications.push(ContinuousModification::AddKeyword { keyword: kw });
             }
         }

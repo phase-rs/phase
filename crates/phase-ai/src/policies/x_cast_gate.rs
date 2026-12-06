@@ -812,9 +812,7 @@ mod tests {
                 ContinuousModification::SetToughnessDynamic {
                     value: cost_x_paid(),
                 },
-                ContinuousModification::AddKeyword {
-                    keyword: Keyword::Changeling,
-                },
+                ContinuousModification::AddAllCreatureTypes,
             ]);
         activated(
             Effect::GenericEffect {

@@ -614,8 +614,11 @@ pub(crate) fn fold_copy_exceptions_into_face(
     crate::game::printed_cards::apply_back_face_to_object(&mut scratch, face.clone());
     let pruned = super::copy_exception::prune_copy_exception_overridden_cdas(
         &scratch.base_static_definitions,
+        &scratch.base_keywords,
         cda_overriding,
     );
+    scratch.base_keywords = pruned.keywords.clone();
+    scratch.keywords = pruned.keywords;
     scratch.base_static_definitions = Arc::new(pruned.definitions.clone());
     scratch.static_definitions = Arc::new(pruned.definitions).into();
     super::token::grant_copy_extra_keywords(&mut scratch, extra_keywords);
@@ -3259,6 +3262,9 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 if !token.base_keywords.contains(keyword) {
                     token.base_keywords.push(keyword.clone());
                 }
+                // CR 702.73a + CR 604.3a: Changeling acquired through a copy
+                // effect is the characteristic-defining ability.
+                super::token::ensure_changeling_cda(token);
             }
             _ => {}
         }

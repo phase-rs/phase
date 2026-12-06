@@ -2170,10 +2170,10 @@ pub(super) fn split_token_keyword_list(text: &str) -> Vec<&str> {
 }
 
 pub(super) fn map_token_keyword(text: &str) -> Option<Keyword> {
+    // "all creature types" is a type grant, never the Changeling keyword
+    // (CR 205.3m + CR 613.1d); animation lists classify it through
+    // `classify_animation_grant`.
     let trimmed = text.trim();
-    if trimmed.eq_ignore_ascii_case("all creature types") {
-        return Some(Keyword::Changeling);
-    }
     match super::super::oracle_keyword::parse_oracle_keyword_from_str(trimmed) {
         Some(Keyword::Unknown(_)) => {
             super::super::oracle_keyword::parse_granted_keyword_fragment(&trimmed.to_lowercase())

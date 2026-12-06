@@ -2480,7 +2480,7 @@ pub fn apply_resolved_token_creation(
 /// already skips objects that carry this CDA, so the token must carry the same
 /// one printed cards synthesize. Idempotent: the two materialization seams
 /// (spec statics, then the keyword merge) may both run.
-fn ensure_changeling_cda(object: &mut GameObject) {
+pub(crate) fn ensure_changeling_cda(object: &mut GameObject) {
     if !object
         .keywords
         .iter()
@@ -2495,12 +2495,7 @@ fn ensure_changeling_cda(object: &mut GameObject) {
         .base_static_definitions
         .iter()
         .chain(object.static_definitions.iter_all())
-        .any(|definition| {
-            definition.characteristic_defining
-                && definition
-                    .modifications
-                    .contains(&ContinuousModification::AddAllCreatureTypes)
-        });
+        .any(crate::database::synthesis::is_changeling_cda);
     if already_present {
         return;
     }
@@ -2668,9 +2663,11 @@ pub(crate) fn materialize_token_copy_body(
     let mut values = copy.values.clone();
     let cda_pruning = super::copy_exception::prune_copy_exception_overridden_cdas(
         &values.static_definitions,
+        &values.keywords,
         &copy.additional_modifications,
     );
     values.static_definitions = Arc::new(cda_pruning.definitions);
+    values.keywords = cda_pruning.keywords;
     apply_copiable_values_to_liminal_object(object, &values, &copy.display);
 
     grant_copy_extra_keywords(object, &copy.extra_keywords);
@@ -2760,6 +2757,10 @@ pub(crate) fn grant_copy_extra_keywords(object: &mut GameObject, keywords: &[Key
             object.base_keywords.push(kw.clone());
         }
     }
+    // CR 702.73a + CR 604.3a: Changeling acquired through a copy effect is the
+    // characteristic-defining ability (Dominion Infiltration's "a copy of that
+    // creature, except it has changeling").
+    ensure_changeling_cda(object);
 }
 
 pub(crate) fn reserve_liminal_token_object(
