@@ -807,9 +807,11 @@ fn stupor_queues_the_land_before_the_forced_instant_replacement() {
 }
 
 /// CR 603.2c and CR 608.2c: the selected discard occurs before the
-/// random discard started by the same answer. The baseline keeps the land
-/// as Rielle's first cause. The new ordering guard leaves both reports
-/// to the action scan, which still owns grouping for this mixed path.
+/// random discard started by the same answer. "That player discards that
+/// card, then discards a card at random" is two written instructions, so
+/// each one's discard is its own occurrence: Rielle's first-discard trigger
+/// sees only the land and draws one card, and Tinybones fires once per
+/// instruction.
 #[test]
 fn tourachs_canticle_preserves_rielles_first_discard_when_both_finish_in_the_reveal_answer() {
     let db = shared_card_db().expect("integration card database for Tourach's Canticle");
@@ -820,9 +822,14 @@ fn tourachs_canticle_preserves_rielles_first_discard_when_both_finish_in_the_rev
         ManaType::Colorless,
     ]);
     let spell = scenario.add_real_card(P0, "Tourach's Canticle", Zone::Hand, db);
+    let tinybones = scenario.add_real_card(P0, "Tinybones, Pocket Nuisance", Zone::Battlefield, db);
     let rielle = add_rielle(&mut scenario);
     let land = scenario.add_real_card(P1, "Island", Zone::Hand, db);
     let instant = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    // Two library cards, so drawing two instead of one stays observable.
+    for name in ["Mountain", "Forest"] {
+        scenario.add_real_card(P1, name, Zone::Library, db);
+    }
     let mut runner = scenario.build();
     runner.cast(spell).target_player(P1).commit();
     let reveal = pass_to_resolve(&mut runner);
@@ -872,16 +879,35 @@ fn tourachs_canticle_preserves_rielles_first_discard_when_both_finish_in_the_rev
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
     );
+    order_observer_if_offered(&mut runner, P0, tinybones);
     let placed = stack_discards(runner.state());
-    let [(source, controller, members)] = placed.as_slice() else {
-        panic!("expected exactly one first-discard Rielle trigger, got {placed:?}");
-    };
-    assert_eq!((*source, *controller), (rielle, P1));
+    let mut expected = vec![
+        (rielle, P1, vec![land_report]),
+        (tinybones, P0, vec![land_report]),
+        (tinybones, P0, vec![instant_report]),
+    ];
+    expected.sort_unstable();
     assert_eq!(
-        members.first(),
-        Some(&land_report),
-        "the earlier revealed land owns Rielle's first-discard allowance"
+        placed, expected,
+        "each written discard instruction is its own occurrence; the earlier \
+         revealed land alone owns Rielle's first-discard allowance"
     );
+
+    let effects = resolve_observers(&mut runner, None);
+    // Rielle: "draw that many cards" — that many is the one card the first
+    // instruction discarded.
+    assert_eq!(
+        drawn_by(&effects, P1).len(),
+        1,
+        "Rielle must draw exactly one card for the first instruction's discard"
+    );
+    assert_eq!(runner.state().players[1].hand.len(), 1);
+    assert_eq!(
+        tinybones_hits(&effects, tinybones),
+        vec![(TargetRef::Player(P1), 1, false); 2],
+        "Tinybones fires once per written discard instruction"
+    );
+    assert_eq!(runner.state().players[1].life, 18);
 }
 
 struct MindRot {

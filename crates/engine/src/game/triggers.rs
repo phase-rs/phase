@@ -115,12 +115,15 @@ pub struct PendingTrigger {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub may_trigger_origin: Option<MayTriggerOrigin>,
     /// CR 603.2c: For batched triggers with a `valid_card` filter, the count
-    /// of subjects in the firing event batch that satisfied the filter. Flows
-    /// from `collect_matching_triggers` →
+    /// of subjects in the firing event batch that satisfied the filter; for an
+    /// unfiltered firing of discard reports, the number of cards discarded in
+    /// that occurrence (CR 701.9a, one instruction's discards — CR 608.2c).
+    /// When `Some`, it overrides the scalar event amount for "that many".
+    /// Flows from `collect_matching_triggers` →
     /// `push_pending_trigger_to_stack_with_event_batch` →
     /// `StackEntryKind::TriggeredAbility.subject_match_count`. `None` for
-    /// non-batched triggers and for batched triggers without a `valid_card`
-    /// filter (or `valid_card: SelfRef`).
+    /// non-batched triggers and for other batched triggers without a
+    /// `valid_card` filter (or with `valid_card: SelfRef`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject_match_count: Option<u32>,
     /// CR 510.2 + CR 603.2c: Damage summed across this firing.
@@ -4780,9 +4783,12 @@ fn collect_matching_triggers_inner(
                 // CR 603.2c: For batched triggers, stash the filtered subject
                 // count so the resolved ability's `EventContextAmount` reads
                 // "that many" as the number of matching subjects (Dragons that
-                // attacked, creatures that ETB'd, etc.). `None` for
-                // non-batched triggers and for batched triggers without a
-                // concrete `valid_card` filter.
+                // attacked, creatures that ETB'd, etc.). An unfiltered discard
+                // firing stashes its card count (CR 701.9a): the discard
+                // resolver already split it at instruction boundaries
+                // (CR 608.2c, `collect_completed_hand_discard`). `None` for
+                // non-batched triggers and for other batched triggers without
+                // a concrete `valid_card` filter.
                 let subject_match_count = if groups_simultaneous_occurrences(trig_def) {
                     super::trigger_matchers::count_trigger_subjects_in_batch(
                         state,

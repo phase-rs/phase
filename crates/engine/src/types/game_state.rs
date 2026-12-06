@@ -31435,10 +31435,13 @@ pub enum StackEntryKind {
         source_name: String,
         /// CR 603.2c: For batched triggers with a `valid_card` filter, the
         /// count of subjects in the firing event batch that satisfied the
-        /// filter. Flows from `collect_matching_triggers` →
+        /// filter; for an unfiltered firing of discard reports, the number of
+        /// cards discarded in that occurrence (CR 701.9a + CR 608.2c). When
+        /// `Some`, it overrides the scalar event amount for "that many".
+        /// Flows from `collect_matching_triggers` →
         /// `push_pending_trigger_to_stack_with_event_batch` →
         /// `state.current_trigger_match_count` at resolution start. `None` for
-        /// non-batched triggers and for batched triggers without a
+        /// non-batched triggers and for other batched triggers without a
         /// `valid_card` filter.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subject_match_count: Option<u32>,
