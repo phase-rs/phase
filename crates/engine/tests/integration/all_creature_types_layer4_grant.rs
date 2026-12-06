@@ -40,8 +40,8 @@ fn mana(colors: &[ManaType], snow: bool) -> Vec<ManaUnit> {
 
 /// CR 205.3m: the game's creature types, as game setup installs them, then
 /// the layers recomputed with them. The trimmed integration fixture omits
-/// token faces, so include Saproling (a token-only CR 205.3m creature type
-/// present in the full card-data vocabulary).
+/// Shroofus Sproutsire (the printed Saproling creature in the full card-data
+/// export), so include Saproling here to match the full vocabulary.
 fn build(scenario: GameScenario) -> GameRunner {
     let mut runner = scenario.build();
     let mut types = db().creature_type_vocabulary().to_vec();
