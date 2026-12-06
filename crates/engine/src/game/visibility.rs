@@ -2771,6 +2771,43 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         }
     }
 
+    // CR 400.2 + CR 103.6: the prompt's display name for its ability source is
+    // the same hidden-identity question, so an opponent must not learn a hand or
+    // library card's name through it. Begin-game, hand-sourced offers (Leyline of
+    // the Void) are the witness: `source_id` stays for provenance, but the name
+    // is exactly what the projected object already hides.
+    let optional_hidden_source = match &filtered.waiting_for {
+        WaitingFor::OptionalEffectChoice {
+            source_id,
+            source_display_name,
+            ..
+        }
+        | WaitingFor::OpponentMayChoice {
+            source_id,
+            source_display_name,
+            ..
+        } => source_display_name
+            .is_some()
+            .then_some(*source_id)
+            .filter(|id| {
+                *id != ObjectId(0) && !interaction_object_identity_is_visible(&filtered, *id)
+            }),
+        _ => None,
+    };
+    if optional_hidden_source.is_some() {
+        match &mut filtered.waiting_for {
+            WaitingFor::OptionalEffectChoice {
+                source_display_name,
+                ..
+            }
+            | WaitingFor::OpponentMayChoice {
+                source_display_name,
+                ..
+            } => *source_display_name = None,
+            _ => {}
+        }
+    }
+
     // A target object is hidden from this viewer iff it sits in a private zone whose
     // owner the viewer can't privately view AND it isn't otherwise revealed/peeked.
     // Hoisted above the CR 732.2a/b blocks below because every pin carrier
@@ -5424,6 +5461,18 @@ fn redact_mana_ability_resume_payment(
         } if hidden_ids.contains(object_id) => {
             *cost = crate::types::mana::ManaCost::generic(0);
         }
+        // CR 400.2 + CR 608.2d: the parked optional offer's source display name
+        // is the same hidden-identity question the live prompt projection answers,
+        // so a viewer who cannot identify the source must not read it here either.
+        ManaAbilityResume::OptionalEffectPayment {
+            source_id,
+            source_display_name,
+            ..
+        } => {
+            if hidden_ids.contains(&*source_id) {
+                *source_display_name = None;
+            }
+        }
         // Keep this complete rather than using a catch-all: a new resume must decide
         // whether it retains an ability. None of these holds one.
         ManaAbilityResume::Priority
@@ -5436,10 +5485,6 @@ fn redact_mana_ability_resume_payment(
         | ManaAbilityResume::ManaPayment { .. }
         | ManaAbilityResume::ManaSourceSelection { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
-        // CR 608.2d: the parked optional-effect prompt carries only its
-        // display fields — the resolution authority stays in the parked
-        // `OptionalEffectFrame` on the resolution stack.
-        | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. } => {}
     }
