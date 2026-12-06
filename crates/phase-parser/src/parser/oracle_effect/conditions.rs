@@ -7477,6 +7477,34 @@ fn is_replacement_marker_tail(after_instead_lower: &str) -> bool {
     .is_some()
 }
 
+// Keep gap construction off the conditional parser's recursive frame.
+#[inline(never)]
+fn unreadable_dig_alternative(
+    text: &str,
+    kind: AbilityKind,
+    fragment: String,
+    condition: Option<AbilityCondition>,
+) -> AbilityIr {
+    AbilityIr {
+        source_text: text.to_owned(),
+        body: EffectChainIr::single_clause(
+            text,
+            kind,
+            parsed_clause(super::sequence::unreadable_dig_filter(fragment)),
+            None,
+            None,
+            false,
+        ),
+        shell: AbilityShellIr::default(),
+        die_results: vec![],
+        root_transforms: condition
+            .into_iter()
+            .map(AbilityRootTransform::AppendCondition)
+            .collect(),
+        modal: None,
+    }
+}
+
 /// CR 608.2c: "If <cond>, you may instead <reveal-N-from-among-body>" — conditional
 /// alternative selection for a preceding `Effect::Dig`. The "instead" body re-uses
 /// the preceding Dig's source (top N cards) but swaps keep_count/up_to/filter/destination.
@@ -7579,6 +7607,24 @@ pub(crate) fn try_parse_dig_instead_alternative(
 
     let body_rest_lower = body_rest.to_lowercase();
     let alt_continuation = parse_dig_from_among(&body_rest_lower, &body_rest, ctx)?;
+    // CR 601.2f + CR 608.2c: a teamwork-gated "put ... from among them ...
+    // instead" alternative reuses the preceding Dig's source; the base
+    // selection runs from else_ability when Teamwork wasn't paid. Appended
+    // last — the teamwork phrase is disjoint from all four arms above, so the
+    // ordering is purely defensive.
+    // CR 608.2c + CR 614.1a: the negated cast-origin fragment rides pole
+    // position, mirroring the additional-cost fragment below — its
+    // anywhere-phrase vocabulary is disjoint from every other rung.
+    let condition = parse_cast_origin_instead_condition_fragment(&cond_text)
+        .or_else(|| parse_additional_cost_instead_condition_fragment(&cond_text))
+        .or_else(|| try_nom_condition_as_ability_condition(&cond_text, ctx))
+        .or_else(|| parse_condition_text_in(&cond_text, ctx))
+        .or_else(|| parse_control_count_as_ability_condition(&cond_text))
+        .or_else(|| parse_cast_using_teamwork_condition_text(&cond_text));
+
+    if let ContinuationAst::DigFromAmongFilterUnreadable { fragment } = alt_continuation {
+        return Some(unreadable_dig_alternative(text, kind, fragment, condition));
+    }
     let ContinuationAst::DigFromAmong {
         quantity: alt_quantity,
         filter: alt_filter,
@@ -7598,21 +7644,7 @@ pub(crate) fn try_parse_dig_instead_alternative(
     // `u32::MAX` is an unbounded parser sentinel; the Dig resolver clamps it
     // to the number of seen cards.
     let (alt_keep_count, alt_keep_count_expr, alt_up_to) = alt_quantity.to_dig_keep();
-
-    // CR 601.2f + CR 608.2c: a teamwork-gated "put ... from among them ...
-    // instead" alternative reuses the preceding Dig's source; the base
-    // selection runs from else_ability when Teamwork wasn't paid. Appended
-    // last — the teamwork phrase is disjoint from all four arms above, so the
-    // ordering is purely defensive.
-    // CR 608.2c + CR 614.1a: the negated cast-origin fragment rides pole
-    // position, mirroring the additional-cost fragment below — its
-    // anywhere-phrase vocabulary is disjoint from every other rung.
-    let condition = parse_cast_origin_instead_condition_fragment(&cond_text)
-        .or_else(|| parse_additional_cost_instead_condition_fragment(&cond_text))
-        .or_else(|| try_nom_condition_as_ability_condition(&cond_text, ctx))
-        .or_else(|| parse_condition_text_in(&cond_text, ctx))
-        .or_else(|| parse_control_count_as_ability_condition(&cond_text))
-        .or_else(|| parse_cast_using_teamwork_condition_text(&cond_text))?;
+    let condition = condition?;
 
     // Clone the preceding Dig's source (top N) and reveal-mode, apply alternative
     // selection parameters. `rest_destination` prefers the alternative's inline value
