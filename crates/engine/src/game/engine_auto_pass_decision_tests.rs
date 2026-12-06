@@ -4554,6 +4554,90 @@ fn a_teammates_bounded_request_still_waits_for_a_full_control_holder() {
         AutoPassDrive::Stop
     ));
     assert!(state.priority_passes.is_empty());
+    // Recommendation equals execution: neither seat is recommended a pass.
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(1)),
+        Some(false)
+    );
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(0)),
+        Some(false)
+    );
+}
+
+/// CR 117.1 + CR 805.5b: the Full Control carve-out is per candidate on a shared
+/// side of three (Archenemy's heroes). P1 holds the window on Full Control, P2 has
+/// only a bounded request, P3 stands on Auto-pass. Only P3 is driven, never P2 and
+/// never P1; the recommendation agrees; the loop records only P3's pass. Without
+/// the standing member the side's window stays the holder's.
+#[test]
+fn the_full_control_carve_out_is_per_candidate_on_a_shared_side_of_three() {
+    let build = |p3_mode: PriorityPassingMode| {
+        let mut state = GameState::new(crate::types::format::FormatConfig::archenemy(), 4, 42);
+        state.turn_number = 1;
+        state.phase = Phase::PreCombatMain;
+        state.active_player = PlayerId(1);
+        state.priority_player = PlayerId(1);
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(1),
+        };
+        state
+            .priority_passing_modes
+            .insert(PlayerId(1), PriorityPassingMode::FullControl);
+        state.priority_passing_modes.insert(PlayerId(3), p3_mode);
+        state.auto_pass.insert(
+            PlayerId(2),
+            AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            },
+        );
+        push_spell(
+            &mut state,
+            ObjectId(40_600),
+            PlayerId(0),
+            draw_ability(ObjectId(40_600), PlayerId(0)),
+        );
+        state
+    };
+
+    let mut state = build(PriorityPassingMode::AutoPass);
+    assert!(
+        crate::game::topology::side_takes_shared_turn(&state, PlayerId(1)),
+        "reach guard: P1, P2 and P3 share one side"
+    );
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(3)),
+        Some(true)
+    );
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(2)),
+        Some(false)
+    );
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(1)),
+        Some(false)
+    );
+    assert!(matches!(
+        select_auto_pass_drive(&mut state.clone(), PlayerId(1)),
+        AutoPassDrive::Drive {
+            seat: PlayerId(3),
+            limit: None
+        }
+    ));
+    let waiting_for = state.waiting_for.clone();
+    let mut result = ActionResult::applied(Vec::new(), waiting_for);
+    run_auto_pass_loop(&mut state, &mut result).expect("the drive is representable");
+    assert!(state.priority_passes.contains(&PlayerId(3)));
+    assert!(!state.priority_passes.contains(&PlayerId(2)));
+    assert!(!state.priority_passes.contains(&PlayerId(1)));
+
+    // No standing member: the holder keeps the whole side's window.
+    let mut none = build(PriorityPassingMode::Standard);
+    assert!(matches!(
+        select_auto_pass_drive(&mut none, PlayerId(1)),
+        AutoPassDrive::Stop
+    ));
+    assert_ne!(automatic_pass_authorization(&none, PlayerId(2)), Some(true));
 }
 
 /// CR 732.2c + CR 117.3d: a standing Auto-pass never passes through a CR 732.2c

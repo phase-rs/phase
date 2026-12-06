@@ -726,28 +726,53 @@ fn precast_shorten_requires_meaningful_divergence_before_manual_or_auto_pass() {
 fn accepting_the_route_with_an_auto_pass_responder_replays_the_transcript() {
     use engine::types::game_state::PriorityPassingMode;
 
-    let (mut runner, chain, _) = setup_shortcut(2);
-    runner
-        .state_mut()
-        .priority_passing_modes
-        .insert(P1, PriorityPassingMode::AutoPass);
-    let epoch = cast_to_offer(&mut runner, chain);
-    runner
-        .act(GameAction::PrecastCopyShortcut {
-            epoch,
-            response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
-        })
-        .expect("declare shortcut");
-    runner
-        .act(GameAction::PrecastCopyShortcut {
-            epoch,
-            response: PrecastCopyShortcutResponse::Accept,
-        })
-        .expect("the Auto-pass responder accepts; the route replays");
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { .. }
-    ));
+    // The same accepted route, with and without P1's standing Auto-pass: the replay
+    // applies the recorded actions exactly, so the resulting game is identical.
+    let play = |auto_pass: bool| {
+        let (mut runner, chain, _) = setup_shortcut(2);
+        if auto_pass {
+            runner
+                .state_mut()
+                .priority_passing_modes
+                .insert(P1, PriorityPassingMode::AutoPass);
+        }
+        let epoch = cast_to_offer(&mut runner, chain);
+        runner
+            .act(GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+            })
+            .expect("declare shortcut");
+        runner
+            .act(GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            })
+            .expect("the responder accepts; the route replays");
+        let state = runner.state();
+        (
+            state.waiting_for.clone(),
+            state.priority_passes.clone(),
+            state.stack.len(),
+            state
+                .players
+                .iter()
+                .map(|player| player.life)
+                .collect::<Vec<_>>(),
+            state
+                .players
+                .iter()
+                .map(|player| player.hand.len())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let plain = play(false);
+    let seeded = play(true);
+    assert!(matches!(plain.0, WaitingFor::Priority { .. }));
+    assert_eq!(
+        seeded, plain,
+        "an Auto-pass responder changes nothing in the replay"
+    );
 }
 
 /// CR 732.2c + CR 117.3d: a standing Auto-pass never passes a shortened shortcut's

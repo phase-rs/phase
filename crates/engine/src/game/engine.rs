@@ -11287,7 +11287,9 @@ pub(crate) fn automatic_pass_authorization(state: &GameState, owner: PlayerId) -
     // CR 805.5b + CR 117.3d: a session records team representatives, so its
     // consent speaks for the representative's own window only. A teammate's
     // window rests on that seat's own preference, as the runner drives it
-    // (`select_auto_pass_drive` scans members' preferences directly).
+    // (`select_auto_pass_drive` scans members' preferences directly), except that
+    // an unpassed Full Control teammate keeps the team's window for a bounded
+    // request (`full_control_teammate_holds_window`).
     let session = if super::topology::priority_pass_representative(state, owner) == owner {
         inspect_stack_resolution_session(state, owner, StackResolutionSessionPassKind::Automatic)
     } else {
@@ -11302,6 +11304,15 @@ pub(crate) fn automatic_pass_authorization(state: &GameState, owner: PlayerId) -
         ) => stopped_request_authorization(state, owner),
         Some(StackResolutionSessionPriorityDecision::NotActive) => {
             match priority_auto_pass_decision(state, owner) {
+                // CR 117.1 + CR 805.5b: an unpassed Full Control teammate keeps the
+                // team's window for a bounded request, as the runner does; a
+                // standing `AutoPass` is still passed.
+                AutoPassDecision::Pass
+                    if full_control_teammate_holds_window(state, owner)
+                        && !standing_auto_pass_passes(state, owner) =>
+                {
+                    Some(false)
+                }
                 AutoPassDecision::Pass => Some(true),
                 AutoPassDecision::Finish | AutoPassDecision::Break => {
                     stopped_request_authorization(state, owner)
@@ -11324,6 +11335,18 @@ fn stopped_request_authorization(state: &GameState, owner: PlayerId) -> Option<b
     // session leaves behind; only its legacy latch or a CR 732.2c shortcut holds.
     priority::auto_pass_standing(state, owner)
         .map(|standing| matches!(standing, priority::StandingAutoPass::Passes))
+}
+
+/// CR 117.1 + CR 805.5b: whether another unpassed member of `seat`'s side holds
+/// Full Control, and so keeps the side's window for a bounded request of `seat`.
+fn full_control_teammate_holds_window(state: &GameState, seat: PlayerId) -> bool {
+    super::topology::team_members(state, seat)
+        .into_iter()
+        .any(|member| {
+            member != seat
+                && !state.priority_passes.contains(&member)
+                && priority::holds_full_control(state, member)
+        })
 }
 
 /// CR 117.3d + CR 723.5: whether the seat's owner stands on `AutoPass` with
@@ -11764,6 +11787,13 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
     let teammate_on_standing_auto_pass = candidates
         .iter()
         .any(|member| standing_auto_pass_passes(state, *member));
+    // While an unpassed member holds Full Control, only a member on a standing
+    // `AutoPass` is driven, per candidate: a bounded request of another member
+    // waits for the holder (it is skipped, never passed, and never blocks a later
+    // standing-`AutoPass` member).
+    let full_control_holds = candidates
+        .iter()
+        .any(|member| priority::holds_full_control(state, *member));
     for candidate in candidates {
         if paused_representative == Some(candidate) && !standing_auto_pass_passes(state, candidate)
         {
@@ -11774,6 +11804,11 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
             continue;
         }
         match priority_auto_pass_decision(state, candidate) {
+            AutoPassDecision::Pass
+                if full_control_holds && !standing_auto_pass_passes(state, candidate) =>
+            {
+                skipped += 1;
+            }
             AutoPassDecision::Pass => {
                 // CR 117.4: one seat per boundary. The drive carries no
                 // session limit, so it records the seat's pass without
