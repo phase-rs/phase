@@ -1,8 +1,9 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { CARD_HOVER_EXEMPT_ATTRIBUTE, elementInCardHover } from "../../utils/cardHoverProbe.ts";
 import {
-  useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode,
+  useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode,
 } from "react";
+import { StackPanelLeavingContext } from "./stackPanelLeaving.ts";
 
 import { AnimatePresence, motion, useIsPresent } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -33,6 +34,7 @@ import {
   stackCalloutFontPx, stackCalloutWidthPx, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
   stackNameTagMaxWidthPx, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
   stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx, stackCornerBadgeTopPx, stackCornerBadgeLineHeightPx,
+  stackCalloutToggleBox,
 } from "./stackLayout.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
@@ -115,9 +117,6 @@ function releaseStackPreview(owner: object) {
   if (ui.previewSource === "stack") ui.dismissPreview();
 }
 
-/** The bolt tab peeking from an ability card's board-side edge (the mock-up's 18x26 tab). */
-const STACK_CALLOUT_TOGGLE_WIDTH_PX = 18;
-const STACK_CALLOUT_TOGGLE_HEIGHT_PX = 26;
 /** How long the pointer rests on a stack card before its preview first opens: long enough to
  *  cross the card to its bolt tab without opening it. */
 const STACK_HOVER_PREVIEW_DELAY_MS = 250;
@@ -419,7 +418,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     onDismissCallout?.();
     return true;
   };
-  const showCallout = calloutOpen && !isSpell;
+  // When the stack empties, the bubble fades out with the panel rather than staying whole
+  // until the panel is gone.
+  const panelLeaving = useContext(StackPanelLeavingContext);
+  const showCallout = calloutOpen && !isSpell && !panelLeaving;
   // The bolt tab shut the bubble: it shrinks back into its card (StackCallout's exit) rather
   // than only fading. Any later opening clears it.
   const [shrinkExit, setShrinkExit] = useState(false);
@@ -600,8 +602,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     lineHeight: `${stackCornerBadgeLineHeightPx(cardSize.width, cardSize.height)}px`,
   };
   // The Next badge's bottom edge (its line plus 2px padding above and below).
-  const cornerBadgeBottomPx = stackCornerBadgeTopPx(cardSize.width, cardSize.height)
-    + stackCornerBadgeLineHeightPx(cardSize.width, cardSize.height) + 4;
+  // The bolt tab peeking from an ability card's board-side edge (the mock-up's 18x26 tab).
+  const toggleBox = stackCalloutToggleBox(cardSize, isTop, calloutSide);
   const metadata = (stormCopyCount !== undefined || revealedLabel !== undefined || paidLabels.length > 0 || contextLabels.length > 0) && (
     <div
       className={`${isSpell ? "" : "mt-1.5 "}flex flex-wrap items-start gap-1`}
@@ -840,12 +842,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           aria-controls={showCallout ? calloutId : undefined}
           className={`absolute z-30 flex items-center justify-center bg-violet-600/95 text-white shadow-md ring-1 ring-violet-300/70 hover:bg-violet-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-white ${calloutSide === "left" ? "rounded-l-full" : "rounded-r-full"}`}
           style={{
-            [calloutSide]: -STACK_CALLOUT_TOGGLE_WIDTH_PX + 4,
-            top: isTop
-              ? Math.max(stackFanStepPx(cardSize.height) / 2 - STACK_CALLOUT_TOGGLE_HEIGHT_PX / 2, cornerBadgeBottomPx + 2)
-              : stackFanStepPx(cardSize.height) / 2 - STACK_CALLOUT_TOGGLE_HEIGHT_PX / 2,
-            width: STACK_CALLOUT_TOGGLE_WIDTH_PX,
-            height: STACK_CALLOUT_TOGGLE_HEIGHT_PX,
+            left: toggleBox.x,
+            top: toggleBox.y,
+            width: toggleBox.width,
+            height: toggleBox.height,
           }}
           // Its own control: never the card's inspect, target choice or long-press. A mouse or
           // tap leaves focus where it was, so the press is not also focus arriving at the

@@ -68,11 +68,81 @@ describe("StackDisplay revealed cards", () => {
     expect(shown()).toEqual(["Revealed: Three Drop"]);
     const covered = document.querySelector<HTMLElement>('[data-stack-entry="6"]')!;
     fireEvent.mouseEnter(covered);
+    // A covered entry takes the hover once the pointer rests on it.
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+    act(() => vi.advanceTimersByTime(200));
     expect(shown()).toEqual(["Revealed: Two Drop"]);
     fireEvent.mouseLeave(covered);
     // The callout is held for a moment so the pointer can reach it, then the top entry's returns.
     act(() => vi.advanceTimersByTime(300));
     expect(shown()).toEqual(["Revealed: Three Drop"]);
+  });
+
+  // Howard, 2026-12-06: crossing the covered card's strip to reach the front card's bolt tab
+  // took the hover, and raised the covered card whole over that tab.
+  it("lets the pointer cross a covered card's strip to the front card's bolt tab", () => {
+    const ability = (id: number, name: string) =>
+      buildStackEntry({
+        id,
+        source_id: id,
+        controller: 0,
+        kind: {
+          type: "TriggeredAbility",
+          data: { source_id: id, ability: { targets: [] }, source_name: name },
+        },
+      });
+    const gameState = buildGameState({
+      objects: {},
+      stack: [ability(6, "Sazh's Chocobo"), ability(7, "Genemorph Imago")],
+      derived: { stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] } },
+    });
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const shown = () => within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+    const covered = document.querySelector<HTMLElement>('[data-stack-entry="6"]')!;
+    const front = document.querySelector<HTMLElement>('[data-stack-entry="7"]')!;
+    const zOf = (element: HTMLElement) => Number(element.style.zIndex);
+
+    // On the front card, across the covered one's strip, onto the front card's tab.
+    fireEvent.mouseEnter(front);
+    fireEvent.mouseLeave(front);
+    fireEvent.mouseEnter(covered);
+    act(() => vi.advanceTimersByTime(60));
+    expect(zOf(front)).toBeGreaterThan(zOf(covered));
+    fireEvent.mouseLeave(covered);
+    fireEvent.mouseEnter(front);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(zOf(front)).toBeGreaterThan(zOf(covered));
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+
+    // From the board, straight across the strip to the tab, the same.
+    fireEvent.mouseLeave(front);
+    act(() => vi.advanceTimersByTime(1000));
+    fireEvent.mouseEnter(covered);
+    act(() => vi.advanceTimersByTime(60));
+    fireEvent.mouseLeave(covered);
+    fireEvent.mouseEnter(front);
+    expect(zOf(front)).toBeGreaterThan(zOf(covered));
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+
+    // Resting on the strip raises the covered card, cut out where the front card's tab is, so
+    // that tab still shows and takes the pointer (the e2e hit-tests it in Chromium).
+    fireEvent.mouseLeave(front);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(covered.style.clipPath).toBe("");
+    fireEvent.mouseEnter(covered);
+    act(() => vi.advanceTimersByTime(200));
+    expect(zOf(covered)).toBeGreaterThan(zOf(front));
+    const tab = within(front).getByTestId("stack-callout-toggle");
+    const fanStep = Number.parseFloat(front.style.top) - Number.parseFloat(covered.style.top);
+    const stagger = Number.parseFloat(front.style.left) - Number.parseFloat(covered.style.left);
+    const holeTop = Number.parseFloat(tab.style.top) + fanStep;
+    const holeLeft = Number.parseFloat(tab.style.left) + stagger;
+    expect(covered.style.clipPath).toContain("evenodd");
+    expect(covered.style.clipPath).toContain(` H ${holeLeft + Number.parseFloat(tab.style.width)} V ${holeTop + Number.parseFloat(tab.style.height)} `);
+    expect(front.style.clipPath).toBe("");
   });
 
   // A narrow phone with large cards: no room beside the panel, so a callout opened unasked
@@ -218,6 +288,7 @@ describe("StackDisplay revealed cards", () => {
     expect(shown()).toEqual([]);
     // Another entry asked for shows its own; when it lets go, the shut one stays shut.
     fireEvent.mouseEnter(covered);
+    act(() => vi.advanceTimersByTime(200));
     expect(shown()).toEqual(["Revealed: Two Drop"]);
     fireEvent.mouseLeave(covered);
     act(() => vi.advanceTimersByTime(300));

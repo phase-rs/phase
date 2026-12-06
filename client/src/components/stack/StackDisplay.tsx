@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next";
 
 import { stackCalloutFitsBeside } from "./stackCalloutArea.ts";
 import { StackEntry } from "./StackEntry.tsx";
-import { stackFanStepPx } from "./stackLayout.ts";
+import { stackCalloutToggleBox, stackFanStepPx, stackToggleHolesClipPath } from "./stackLayout.ts";
+import { StackPanelLeavingContext } from "./stackPanelLeaving.ts";
 import { pressureMultiplier } from "../../utils/stackPressure.ts";
 import { effectiveStackPressure } from "../../utils/stackThroughput.ts";
 import { StackTargetArcs } from "./StackTargetArcs.tsx";
@@ -58,6 +59,8 @@ const STAGGER_X = 10;
 const PANEL_PADDING_X = 16;
 /** How long a card stays hovered after the pointer leaves it, to reach its callout. */
 const STACK_CALLOUT_HOVER_GRACE_MS = 250;
+/** How long the pointer rests on a covered card before it takes the hover (and is raised). */
+const STACK_COVERED_HOVER_REST_MS = 150;
 const PANEL_PADDING_Y = 14;
 const PANEL_HEADER_HEIGHT = 44;
 // The entire collapsed tab remains on screen at either dock edge.
@@ -345,17 +348,45 @@ export function StackDisplay({
   // the gap to the callout beside the panel; entering the callout (a child of the card in React)
   // hovers it again. A card with no callout lets go at once.
   const hoverLeaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const handleStackEntryHover = useCallback((entryId: ObjectId, hovered: boolean, calloutOpen: boolean) => {
-    if (hoverLeaveTimer.current !== null) {
-      clearTimeout(hoverLeaveTimer.current);
-      hoverLeaveTimer.current = null;
-    }
-    if (hovered) {
+  // A covered card takes the hover only once the pointer rests on it. Its visible strip
+  // runs beside the bolt tab of the card over it, and selecting it at once would raise it
+  // whole over that tab while the pointer crosses the strip to reach the tab.
+  const hoverEnterTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverTarget = useRef<ObjectId | null>(null);
+  const handleStackEntryHover = useCallback((entryId: ObjectId, hovered: boolean, calloutOpen: boolean, drawnOnTop: boolean) => {
+    const takeHover = () => {
+      if (hoverLeaveTimer.current !== null) {
+        clearTimeout(hoverLeaveTimer.current);
+        hoverLeaveTimer.current = null;
+      }
+      hoverTarget.current = entryId;
       // Hovering selects; the card itself (not its bolt tab) asks for a shut bubble again
       // through onAskCallout, so returning to the tab to reopen does not reopen it first.
       setHoveredStackEntryId(entryId);
       releaseClaimFor(entryId);
+    };
+    if (hoverEnterTimer.current !== null) {
+      clearTimeout(hoverEnterTimer.current);
+      hoverEnterTimer.current = null;
+    }
+    if (hovered) {
+      if (drawnOnTop) {
+        takeHover();
+        return;
+      }
+      hoverEnterTimer.current = setTimeout(() => {
+        hoverEnterTimer.current = null;
+        takeHover();
+      }, STACK_COVERED_HOVER_REST_MS);
       return;
+    }
+    // Leaving a card that never took the hover (the pointer only crossed it) lets the card
+    // that has it, and that card's leave grace, be.
+    if (hoverTarget.current !== entryId) return;
+    hoverTarget.current = null;
+    if (hoverLeaveTimer.current !== null) {
+      clearTimeout(hoverLeaveTimer.current);
+      hoverLeaveTimer.current = null;
     }
     if (!calloutOpen) {
       setHoveredStackEntryId((current) => current === entryId ? null : current);
@@ -368,6 +399,7 @@ export function StackDisplay({
   }, [releaseClaimFor]);
   useEffect(() => () => {
     if (hoverLeaveTimer.current !== null) clearTimeout(hoverLeaveTimer.current);
+    if (hoverEnterTimer.current !== null) clearTimeout(hoverEnterTimer.current);
   }, []);
 
   // The entry focus is in now, kept beside the state so a focus event can tell arriving
@@ -622,15 +654,34 @@ export function StackDisplay({
   const panelPositionStyle = hasStack ? panelAnchorStyle : lastPanelAnchorStyle.current ?? panelAnchorStyle;
   if (!hasStack && panelExited) return null;
 
-  const entryStyles = displayStack.map((entry, index) => ({
-    position: "absolute" as const,
-    top: entryTops[index],
-    left: index * staggerX,
-    // Cards overlap to form the stack pile. Raise the inspected card above
-    // every sibling so its engine-provided targets, modes, and paid-cost chips
-    // remain readable even when it is below the top stack entry.
-    zIndex: entry.id === inspectedEntryId ? displayStack.length + 1 : index + 1,
-  }));
+  // The card drawn over every other: the inspected one, else the last.
+  const drawnOnTopId = inspectedEntryId ?? displayStack[displayStack.length - 1]?.id;
+  const calloutSide = dockedLeft ? "right" : "left";
+  const entryStyles = displayStack.map((entry, index) => {
+    const raised = entry.id === inspectedEntryId;
+    // A raised card leaves the bolt tabs of the cards drawn after it uncovered and pressable.
+    const tabHoles = raised
+      ? displayStack.flatMap((other, otherIndex) => {
+        if (otherIndex <= index || other.kind.type === "Spell") return [];
+        const box = stackCalloutToggleBox(cardSize, otherIndex === displayStack.length - 1, calloutSide);
+        return [{
+          ...box,
+          x: box.x + (otherIndex - index) * staggerX,
+          y: box.y + entryTops[otherIndex] - entryTops[index],
+        }];
+      })
+      : [];
+    return {
+      position: "absolute" as const,
+      top: entryTops[index],
+      left: index * staggerX,
+      // Cards overlap to form the stack pile. Raise the inspected card above
+      // every sibling so its engine-provided targets, modes, and paid-cost chips
+      // remain readable even when it is below the top stack entry.
+      zIndex: raised ? displayStack.length + 1 : index + 1,
+      clipPath: stackToggleHolesClipPath(tabHoles, calloutSide),
+    };
+  });
 
   return (
     // The DraggableWidget owns the fixed dock anchor so its Flex Layout offset
@@ -665,6 +716,7 @@ export function StackDisplay({
       offsetBounds={offsetBounds}
       resizeCorner={dockedLeft ? "br" : "bl"}
     >
+      <StackPanelLeavingContext.Provider value={!hasStack}>
       <AnimatePresence onExitComplete={() => setPanelExited(!useGameStore.getState().gameState?.stack.length)}>
         {hasStack && (
         <motion.div
@@ -804,10 +856,10 @@ export function StackDisplay({
                         index={index}
                         isTop={index === displayStack.length - 1}
                         calloutOpen={calloutOpen}
-                        calloutSide={dockedLeft ? "right" : "left"}
+                        calloutSide={calloutSide}
                         isPending={stackEntryDetails[String(entry.id)]?.is_pending}
                         cardSize={cardSize}
-                        onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered, calloutOpen)}
+                        onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered, calloutOpen, entry.id === drawnOnTopId)}
                         onFocusChange={(focused) => handleStackEntryFocus(entry.id, focused)}
                         onTap={() => {
                           setPinnedStackEntryId(entry.id);
@@ -847,6 +899,7 @@ export function StackDisplay({
       </motion.div>
         )}
     </AnimatePresence>
+      </StackPanelLeavingContext.Provider>
     </DraggableWidget>
     </div>
   );

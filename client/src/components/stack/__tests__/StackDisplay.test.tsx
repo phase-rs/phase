@@ -472,6 +472,8 @@ describe("StackDisplay real grouped surfaces", () => {
     const hud = document.createElement("div");
     hud.dataset.playerHud = "1";
     document.body.appendChild(hud);
+    // A covered row takes the hover once the pointer rests on it.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
       for (const enabled of [true, false, true]) {
@@ -483,6 +485,7 @@ describe("StackDisplay real grouped surfaces", () => {
         expect(targetArc).toHaveAttribute("d", expect.stringMatching(enabled ? / 440 160$/ : / 140 160$/));
         for (const id of renderedIds()) {
           fireEvent.mouseEnter(row(id));
+          act(() => vi.advanceTimersByTime(200));
           frame();
           expect(row(id)).toHaveStyle({ zIndex: renderedIds().length + 1 });
           const rectX = id === 10 ? 140 : id === 11 ? 440 : 840;
@@ -495,6 +498,7 @@ describe("StackDisplay real grouped surfaces", () => {
         }
       }
     } finally {
+      vi.useRealTimers();
       hud.remove();
     }
   });
@@ -557,6 +561,9 @@ describe("StackDisplay real grouped surfaces", () => {
       expect(active).toHaveLength(1);
       expect(active[0]).toHaveAttribute("d", expect.stringMatching(`^M ${140 + (id - 10) * 300} 160 `));
     };
+    // A covered row takes the hover once the pointer rests on it.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const rest = () => act(() => vi.advanceTimersByTime(200));
     try {
       render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
       expectActive(12);
@@ -565,6 +572,7 @@ describe("StackDisplay real grouped surfaces", () => {
       fireEvent.click(row(10));
       expectActive(pointerType === "mouse" ? 12 : 10);
       fireEvent.mouseEnter(row(11));
+      rest();
       expectActive(11);
       fireEvent.mouseLeave(row(11));
       expectActive(pointerType === "mouse" ? 12 : 10);
@@ -577,9 +585,11 @@ describe("StackDisplay real grouped surfaces", () => {
       expectActive(12);
       // No mouseleave accompanies removal of the hovered top entry.
       fireEvent.mouseEnter(row(12));
+      rest();
       act(() => useGameStore.setState({ gameState: { ...state, stack: [state.stack[1]] } }));
       expectActive(11);
     } finally {
+      vi.useRealTimers();
       hud.remove();
     }
   });

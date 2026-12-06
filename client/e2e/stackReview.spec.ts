@@ -1844,6 +1844,50 @@ for (const size of [{ width: 1440, height: 900 }, { width: 820, height: 1180 }])
   });
 }
 
+// Howard, 2026-12-06: a covered card raised by the pointer resting on its strip (or by focus or a
+// tap) buried the bolt tab of the card over it, which sits beside that strip.
+const raisedOver = (entry: Locator) => entry.evaluate((element) => {
+  const others = Array.from(document.querySelectorAll<HTMLElement>("[data-stack-entry]"), (other) => Number(other.style.zIndex));
+  return Number((element as HTMLElement).style.zIndex) === Math.max(...others);
+});
+test("bolt tab: a raised covered card never covers the tabs of the cards over it, by mouse and keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loadBoard(page, { scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+  await waitForStill(page.getByTestId("stack-panel"));
+  const entries = [200, 201, 202].map((id) => page.locator(`[data-stack-entry="${id}"]`));
+  const tabs = entries.map((entry) => entry.getByTestId("stack-callout-toggle"));
+  for (const [lower, higher] of [[0, 1], [0, 2], [1, 2]]) {
+    // The pointer rests on the lower card's strip, long enough to raise it.
+    const point = await stripPoint(entries[lower]);
+    await page.mouse.move(point.x, point.y);
+    await expect.poll(() => raisedOver(entries[lower])).toBe(true);
+    await hitTest(tabs[higher]);
+    const box = await rectangle(tabs[higher]);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(tabs[higher]).toHaveAttribute("aria-expanded", "true");
+    await page.mouse.move(1, 1);
+    await page.mouse.click(1, 1);
+  }
+  // Focus raises a card too.
+  await openCallout(page, entries[0]);
+  expect(await raisedOver(entries[0])).toBe(true);
+  await hitTest(tabs[1]);
+  await hitTest(tabs[2]);
+});
+
+test("bolt tab: a covered card raised by a tap never covers the tabs of the cards over it", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 1180 });
+  await loadBoard(page, { scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
+  await waitForStill(page.getByTestId("stack-panel"));
+  const entries = [200, 201, 202].map((id) => page.locator(`[data-stack-entry="${id}"]`));
+  const point = await stripPoint(entries[0]);
+  await page.touchscreen.tap(point.x, point.y);
+  await expect.poll(() => raisedOver(entries[0])).toBe(true);
+  const tab = entries[2].getByTestId("stack-callout-toggle");
+  await tap(page, tab);
+  await expect(tab).toHaveAttribute("aria-expanded", "true");
+});
+
 /** Open Flex Layout's editor from the game menu; returns its Done button. */
 async function customizeLayout(page: Page) {
   await page.getByRole("button", { name: "Game menu", exact: true }).click();

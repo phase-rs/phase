@@ -203,9 +203,43 @@ it.each(["click", "Enter", "Space"] as const)("keeps the portaled targets dialog
   }
 });
 
-// Sol, 2026-12-06 (third round): the final entry leaves with the panel, whose exit its own
-// presence never sees (the pile's AnimatePresence does not propagate the panel's). The sticky
-// preview its long press opened still closes once the panel is gone.
+// Howard, 2026-12-06: when the stack emptied, the open ability bubble (drawn in the board layer,
+// outside the panel) stayed whole while the panel faded, then vanished at once.
+it("fades the open ability bubble out with the panel when the stack empties", async () => {
+  const preferences = usePreferencesStore.getState();
+  browser.preference.matches = false;
+  act(() => { for (const listener of browser.listeners) listener(); });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  try {
+    const ability = buildStackEntry({ id: 10, source_id: 10, controller: 0,
+      kind: { type: "TriggeredAbility", data: { source_id: 10, ability: { targets: [] }, source_name: "Genemorph Imago" } } });
+    setGameStoreForTest({ gameState: gameStateFactory.withStack(ability).build() });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    // Reach guard: the bubble is open and whole.
+    const bubble = screen.getByTestId("stack-callout");
+    expect(Number(bubble.style.opacity || 1)).toBe(1);
+    setGameStoreForTest({ gameState: gameStateFactory.withStack().build() });
+    await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    // The panel is still leaving, and the bubble leaves with it.
+    expect(screen.getByTestId("stack-panel")).toBeInTheDocument();
+    expect(screen.queryByTestId("stack-callout")).toBeNull();
+    expect(bubble).toHaveAttribute("data-testid", "stack-callout-leaving");
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    // Part way through its fade.
+    const opacity = Number(bubble.style.opacity);
+    expect(opacity).toBeGreaterThan(0);
+    expect(opacity).toBeLessThan(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(screen.queryByTestId("stack-panel")).not.toBeInTheDocument();
+    expect(document.querySelector("[data-stack-callout]")).toBeNull();
+  } finally {
+    usePreferencesStore.setState(preferences);
+  }
+});
+
+// Sol, 2026-12-06 (third round): the final entry leaves with the panel. The sticky preview its
+// long press opened closes once the panel is gone.
 it("closes the final entry's sticky preview when the stack empties", async () => {
   const preferences = usePreferencesStore.getState();
   browser.preference.matches = false;

@@ -130,6 +130,48 @@ export function stackFanStepPx(cardHeight: number): number {
   ));
 }
 
+export const STACK_CALLOUT_TOGGLE_WIDTH_PX = 18;
+export const STACK_CALLOUT_TOGGLE_HEIGHT_PX = 26;
+
+/** An ability's bolt tab, relative to its card's top-left corner: it peeks 14px out of the
+ *  card's board-side edge, centred on the name strip (below the Next badge on the top card). */
+export function stackCalloutToggleBox(
+  cardSize: { width: number; height: number },
+  isTop: boolean,
+  side: "left" | "right",
+): { x: number; y: number; width: number; height: number } {
+  const centred = stackFanStepPx(cardSize.height) / 2 - STACK_CALLOUT_TOGGLE_HEIGHT_PX / 2;
+  const belowBadge = stackCornerBadgeTopPx(cardSize.width, cardSize.height)
+    + stackCornerBadgeLineHeightPx(cardSize.width, cardSize.height) + 4 + 2;
+  const inset = STACK_CALLOUT_TOGGLE_WIDTH_PX - 4;
+  return {
+    x: side === "left" ? -inset : cardSize.width + inset - STACK_CALLOUT_TOGGLE_WIDTH_PX,
+    y: isTop ? Math.max(centred, belowBadge) : centred,
+    width: STACK_CALLOUT_TOGGLE_WIDTH_PX,
+    height: STACK_CALLOUT_TOGGLE_HEIGHT_PX,
+  };
+}
+
+/** A clip path for a card raised over the cards drawn after it: everything but holes where
+ *  their bolt tabs are, so a raised card never covers a tab (Howard, 2026-12-06). The holes
+ *  are the tabs' own rounded shape; `boxes` are relative to the raised card. */
+export function stackToggleHolesClipPath(
+  boxes: { x: number; y: number; width: number; height: number }[],
+  side: "left" | "right",
+): string | undefined {
+  if (boxes.length === 0) return undefined;
+  // Far enough out for the card's badges, shadow and focus ring.
+  const far = 10_000;
+  const holes = boxes.map(({ x, y, width: w, height: h }) => {
+    const r = Math.min(w, h) / 2;
+    // The rounded end faces the board: left tabs round their left corners, right tabs their right.
+    return side === "left"
+      ? `M ${x + r} ${y} H ${x + w} V ${y + h} H ${x + r} A ${r} ${r} 0 0 1 ${x} ${y + h - r} V ${y + r} A ${r} ${r} 0 0 1 ${x + r} ${y} Z`
+      : `M ${x} ${y} H ${x + w - r} A ${r} ${r} 0 0 1 ${x + w} ${y + r} V ${y + h - r} A ${r} ${r} 0 0 1 ${x + w - r} ${y + h} H ${x} Z`;
+  });
+  return `path(evenodd, "M ${-far} ${-far} H ${far} V ${far} H ${-far} Z ${holes.join(" ")}")`;
+}
+
 /** The callout's text size: one step above the card's chips, so it reads at arm's length. */
 export function stackCalloutFontPx(cardHeight: number): number {
   return stackChipFontPx(cardHeight) + 1;

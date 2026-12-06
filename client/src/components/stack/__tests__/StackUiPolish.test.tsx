@@ -348,7 +348,7 @@ describe("one fan step for every row", () => {
       expect(badgeBottom).toBeLessThanOrEqual(height * 0.05 - width * 0.005 - 1);
     }
   });
-  it("lays Shock out under a Genemorph Imago trigger exactly as under a spell: one name strip down", () => {
+  it("lays Shock out under a Genemorph Imago trigger exactly as under a spell: one name strip down", async () => {
     const ability = buildStackEntry({
       id: 20, source_id: 1020, controller: 0,
       kind: { type: "TriggeredAbility", data: { source_id: 0, source_name: "Genemorph Imago", ability: { targets: [] } } } as never,
@@ -378,8 +378,9 @@ describe("one fan step for every row", () => {
     expect(step).toBe(stackFanStepPx(Number.parseFloat(card.style.height)));
     // Nothing on the trigger's card but its art and name strip: its text opens beside the panel.
     expect(screen.queryByTestId("stack-callout")).toBeNull();
+    // The covered trigger takes the hover once the pointer rests on it.
     fireEvent.mouseEnter(imago);
-    const callout = screen.getByTestId("stack-callout");
+    const callout = await screen.findByTestId("stack-callout");
     expect(imago.contains(callout)).toBe(false);
     expect(callout).toHaveAccessibleName(imago.getAttribute("aria-label")!);
   });
@@ -594,6 +595,8 @@ describe("stack count and fan", () => {
     const hovered = screen.getByRole("group", { name: "Opt" });
     act(() => focused.focus());
     fireEvent.mouseEnter(hovered);
+    // The covered card takes the hover once the pointer rests on it.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
     expect(Number(focused.style.zIndex)).toBeGreaterThan(Number(hovered.style.zIndex));
     act(() => focused.blur());
     const raisedZIndex = Number(hovered.style.zIndex);
