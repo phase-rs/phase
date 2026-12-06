@@ -1476,15 +1476,124 @@ fn parse_you_attack_tail(rest: &str) -> YouAttackTail {
 /// every declaration, so only shapes naming a real restriction are admitted: a
 /// `Typed` filter with a meaningful type constraint, or a non-empty `Or` whose
 /// every arm constrains (one unconstrained arm makes the disjunction match
-/// everything). Anything else — e.g. `Not`, which no card prints in this
-/// position — declines so the head fails closed.
+/// everything).
+///
+/// This match is the gate that decides which filter FORMS may enter the
+/// grammar, so every rejected variant is named explicitly: a new
+/// `TargetFilter` variant must make an admission decision here rather than
+/// inheriting a wildcard `false`.
 fn attacker_filter_constrains(filter: &TargetFilter) -> bool {
     match filter {
         TargetFilter::Typed(typed) => typed.has_meaningful_type_constraint(),
         TargetFilter::Or { filters } => {
             !filters.is_empty() && filters.iter().all(attacker_filter_constrains)
         }
-        _ => false,
+        // Inverting or unsetting shapes: `Not` negates a constraint, `And` is
+        // not printed in this position, and the compound/quantity shapes carry
+        // no attacker-readable restriction.
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Not { .. }
+        | TargetFilter::And { .. }
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::StackAbility { .. }
+        // Player and event-context references: the rider slot is an object
+        // filter, so a referent with no object population cannot constrain it.
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ExiledBySource
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTarget
+        | TargetFilter::EventTargetController
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::HasChosenName
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers
+        | TargetFilter::AttachedTo => false,
+    }
+}
+
+/// CR 301.5a + CR 303.4: the attacker rider is an EVENT filter, so its
+/// attachment adjectives name attachment PRESENCE on the attacker, not a
+/// relation to this ability's own source. `parse_type_phrase_folding` emits the
+/// source-relative `EquippedBy` / `EnchantedBy` (correct for a static "equipped
+/// creature gets +1/+1", CR 301.5f), and the engine reads those against the
+/// ability's source — so an unattached Equipment carrying this trigger (Akiri,
+/// Fearless Voyager copied by Machine God's Effigy under Bludgeon Brawl) would
+/// reject every attacker. Rewrite each attachment adjective to the
+/// source-independent `HasAttachment` builder over the same kinds, via the
+/// shared attachment-presence building block.
+fn attack_rider_source_independent(filter: TargetFilter) -> TargetFilter {
+    match filter {
+        TargetFilter::Typed(mut typed) => {
+            typed.properties = typed
+                .properties
+                .into_iter()
+                .map(|prop| match prop {
+                    FilterProp::EquippedBy => {
+                        attachment_kinds_filter_prop(vec![AttachmentKind::Equipment], None)
+                    }
+                    FilterProp::EnchantedBy => {
+                        attachment_kinds_filter_prop(vec![AttachmentKind::Aura], None)
+                    }
+                    // Every other property is already source-independent.
+                    other => other,
+                })
+                .collect();
+            TargetFilter::Typed(typed)
+        }
+        TargetFilter::Or { filters } => TargetFilter::Or {
+            filters: filters
+                .into_iter()
+                .map(attack_rider_source_independent)
+                .collect(),
+        },
+        // Other shapes do not reach this rider (see
+        // `attacker_filter_constrains`), so they pass through unchanged.
+        other => other,
     }
 }
 
@@ -1517,6 +1626,7 @@ fn attacker_filter_constrains(filter: &TargetFilter) -> bool {
 fn parse_you_attack_attacker_quantifier(input: &str) -> OracleResult<'_, TargetFilter> {
     let (rest, _) = tag("one or more ").parse(input)?;
     let (filter, rest) = parse_type_phrase_folding(rest);
+    let filter = attack_rider_source_independent(filter);
     if !attacker_filter_constrains(&filter) {
         return Err(oracle_err(input));
     }

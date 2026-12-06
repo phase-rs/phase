@@ -5882,38 +5882,37 @@ pub(super) fn matching_you_attack_pairs(
     if attacker_ids.is_empty() {
         return Vec::new();
     }
-    // CR 506.2: the active player is the attacking player. Under shared team
-    // turns one combined declaration can hold several attacking players'
-    // creatures (CR 805.10a + CR 805.10b); the player-scoped gates below read
-    // the first attacker's controller, while the `Player` pass-through admits
-    // every attacking player.
-    let Some(attacking_player) = attacker_ids
-        .iter()
-        .find_map(|id| state.objects.get(id).map(|o| o.controller))
-    else {
-        return Vec::new();
-    };
-    // CR 603.2c: the player-scope gate (valid_target). No filter ⇒ legacy
-    // "attackers controlled by the trigger's source controller" semantics.
-    let player_ok = match trigger.valid_target.as_ref() {
-        // CR 506.2 + CR 303.4e: `valid_target == Player` is purely the permissive
-        // attacking-player pass-through (any attacking player) and carries NO
-        // attack-target narrowing — that lives solely in `attack_target_filter`.
-        // Used by attachment-relation triggers ("enchanted by an Aura you control
-        // attack") whose enchanted/equipped attacker may be opponent-controlled,
-        // and (CR 603.2 + CR 506.2) by unscoped subject-led triggers ("whenever one
-        // or more creatures attack") that watch every attacking player.
-        Some(TargetFilter::Player) => true,
-        Some(_) => valid_player_matches(trigger, state, attacking_player, source_context),
-        None => attacking_player == source_context.source_read(state).controller(),
-    };
-    if !player_ok {
-        return Vec::new();
-    }
+    // CR 506.2 + CR 805.10b: under shared team turns one combined declaration
+    // can hold several attacking players' creatures ("the active team has one
+    // combined attack"), so the acting-player gate is decided PER ATTACKER from
+    // that attacker's own controller (CR 508.1m). Reading the declaration's
+    // first attacker instead let a teammate's creature satisfy "you attack" and
+    // let submission order decide whether the trigger fired.
+    let source_controller = source_context.source_read(state).controller();
 
     attacker_ids
         .iter()
         .filter_map(|id| {
+            // CR 603.2c: the player-scope gate (valid_target). No filter ⇒ legacy
+            // "attackers controlled by the trigger's source controller" semantics.
+            let controller = state.objects.get(id)?.controller;
+            let player_ok = match trigger.valid_target.as_ref() {
+                // CR 506.2 + CR 303.4e: `valid_target == Player` is purely the permissive
+                // attacking-player pass-through (any attacking player) and carries NO
+                // attack-target narrowing — that lives solely in `attack_target_filter`.
+                // Used by attachment-relation triggers ("enchanted by an Aura you control
+                // attack") whose enchanted/equipped attacker may be opponent-controlled,
+                // and (CR 603.2 + CR 506.2) by unscoped subject-led triggers ("whenever one
+                // or more creatures attack") that watch every attacking player.
+                Some(TargetFilter::Player) => true,
+                Some(_) => valid_player_matches(trigger, state, controller, source_context),
+                // CR 109.5 + CR 506.2: "you" is the source's controller, which during
+                // combat is the attacking player.
+                None => controller == source_controller,
+            };
+            if !player_ok {
+                return None;
+            }
             if trigger.valid_card.as_ref().is_some_and(|filter| {
                 !target_filter_matches_object(state, *id, filter, source_context)
             }) {

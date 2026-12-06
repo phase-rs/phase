@@ -35578,17 +35578,21 @@ fn you_attack_trigger_binds_its_attacked_player_object() {
     // the per-attacker gate on `valid_card`. Both cards in the class are
     // checked: the filter differs, the trigger shape does not.
     {
-        use crate::types::ability::{Comparator, FilterProp, PtStat, QuantityExpr};
+        use crate::types::ability::{AttachmentKind, Comparator, FilterProp, PtStat, QuantityExpr};
 
+        // Full PRINTED Oracle text for both cards, not the trigger sentence
+        // alone: a row that stops at the trigger leaves the rest of the printed
+        // card unexercised (Bitter Work also prints an Exhaust ability, Akiri an
+        // unattach ability).
         for (name, text, core_types) in [
             (
                 "Akiri, Fearless Voyager",
-                "Whenever you attack a player with one or more equipped creatures, draw a card.",
+                "Whenever you attack a player with one or more equipped creatures, draw a card.\n{W}: You may unattach an Equipment from a creature you control. If you do, tap that creature and it gains indestructible until end of turn.",
                 &["Creature"][..],
             ),
             (
                 "Bitter Work",
-                "Whenever you attack a player with one or more creatures with power 4 or greater, draw a card.",
+                "Whenever you attack a player with one or more creatures with power 4 or greater, draw a card.\nExhaust — {4}: Earthbend 4. Activate only during your turn. (Target land you control becomes a 0/0 creature with haste that's still a land. Put four +1/+1 counters on it. When it dies or is exiled, return it to the battlefield tapped. Activate each exhaust ability only once.)",
                 &["Enchantment"][..],
             ),
         ] {
@@ -35617,13 +35621,22 @@ fn you_attack_trigger_binds_its_attacked_player_object() {
                 .as_ref()
                 .unwrap_or_else(|| panic!("{name}: expected a per-attacker filter"));
             match name {
+                // CR 301.5a: source-independent attachment presence, not
+                // `EquippedBy` (which the engine reads against this ability's
+                // own source and would deny for an unattached Equipment copy).
                 "Akiri, Fearless Voyager" => assert!(
                     matches!(
                         filter,
                         TargetFilter::Typed(typed)
-                            if typed.properties.contains(&FilterProp::EquippedBy)
+                            if typed.properties.iter().any(|prop| matches!(
+                                prop,
+                                FilterProp::HasAttachment {
+                                    kind: AttachmentKind::Equipment,
+                                    ..
+                                }
+                            ))
                     ),
-                    "{name}: expected the equipped-creature filter, got {filter:?}"
+                    "{name}: expected the source-independent equipped-creature filter, got {filter:?}"
                 ),
                 _ => assert!(
                     matches!(

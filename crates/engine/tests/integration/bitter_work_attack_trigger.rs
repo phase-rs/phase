@@ -14,20 +14,34 @@
 //! `phase-parser/src/parser/oracle_trigger_tests.rs` covers both cards; these
 //! tests exercise the shared trigger.
 
+use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
+use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{AttachmentKind, FilterProp, TargetFilter};
+use engine::types::format::FormatConfig;
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::triggers::{AttackTargetFilter, TriggerMode};
+use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
 
-const BITTER_WORK: &str =
-    "Whenever you attack a player with one or more creatures with power 4 or greater, draw a card.";
+/// The card's complete printed Oracle text, not the trigger sentence alone: the
+/// Exhaust ability it also prints must survive parsing for this fixture to
+/// describe the printed card.
+const BITTER_WORK: &str = "Whenever you attack a player with one or more creatures with power 4 or greater, draw a card.\nExhaust — {4}: Earthbend 4. Activate only during your turn. (Target land you control becomes a 0/0 creature with haste that's still a land. Put four +1/+1 counters on it. When it dies or is exiled, return it to the battlefield tapped. Activate each exhaust ability only once.)";
 
+/// Akiri, Fearless Voyager's attack trigger, verbatim. Her "equipped creatures"
+/// rider is the same tail shape as Bitter Work's power rider.
+const AKIRI_ATTACK_TRIGGER: &str =
+    "Whenever you attack a player with one or more equipped creatures, draw a card.";
+
+/// Jace Beleren's printed Oracle text, verbatim from the card data.
 const JACE_BELEREN: &str =
-    "+2: Each player draws a card.\n-1: Target player draws a card.\n-10: Target player mills twenty cards.";
+    "[+2]: Each player draws a card.\n[−1]: Target player draws a card.\n[−10]: Target player mills twenty cards.";
 
 /// Number of cards in `player`'s hand right now.
 fn hand_size(runner: &GameRunner, player: PlayerId) -> usize {
@@ -279,5 +293,193 @@ fn two_attacked_players_draw_once_each() {
         hand_size(&runner, P0),
         before + 2,
         "one firing per attacked player: the P1 lane and the P2 lane each draw once"
+    );
+}
+
+/// CR 508.3e + CR 805.10b: a Two-Headed Giant board with Bitter Work on P0's
+/// side, one P0 attacker and one teammate (P1) attacker, both able to attack
+/// P2 — the active team declares one combined attack.
+fn two_headed_giant_board(own_power: i32, teammate_power: i32) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Mountain", "Mountain"]);
+    scenario.add_enchantment_from_oracle(P0, "Bitter Work", BITTER_WORK);
+    let own = scenario
+        .add_creature(P0, "P0 attacker", own_power, own_power)
+        .id();
+    let teammate = scenario
+        .add_creature(P1, "P1 attacker", teammate_power, teammate_power)
+        .id();
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    (runner, own, teammate)
+}
+
+/// CR 508.3e + CR 805.10b: the rider reads "creatures YOU control", so a
+/// teammate's 4-power attacker must not qualify Bitter Work. Submission order
+/// must not change that: P0's own 3/3 is declared first here.
+#[test]
+fn two_headed_giant_teammate_attacker_does_not_qualify() {
+    assert_trigger_parsed();
+    let (mut runner, own, teammate) = two_headed_giant_board(3, 4);
+    let before = hand_size(&runner, P0);
+
+    runner
+        .declare_attackers(&[
+            (own, AttackTarget::Player(P2)),
+            (teammate, AttackTarget::Player(P2)),
+        ])
+        .expect("CR 805.10b: one combined team attack on P2 is legal");
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        hand_size(&runner, P0),
+        before,
+        "the teammate's 4-power creature is not a creature P0 controls"
+    );
+}
+
+/// CR 508.3e + CR 805.10b: the inverse order — the teammate's 3-power creature
+/// is submitted first and P0's own 4-power creature second — must still draw.
+/// A gate that reads the declaration's first attacker suppresses it.
+#[test]
+fn two_headed_giant_own_qualifying_attacker_draws_in_either_order() {
+    let (mut runner, own, teammate) = two_headed_giant_board(4, 3);
+    let before = hand_size(&runner, P0);
+
+    runner
+        .declare_attackers(&[
+            (teammate, AttackTarget::Player(P2)),
+            (own, AttackTarget::Player(P2)),
+        ])
+        .expect("CR 805.10b: one combined team attack on P2 is legal");
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        hand_size(&runner, P0),
+        before + 1,
+        "P0's own 4-power attacker qualifies regardless of submission order"
+    );
+}
+
+/// CR 301.5 + CR 301.5a: P0 controls an UNATTACHED artifact Equipment that
+/// carries Akiri's attack trigger — the shape Bludgeon Brawl gives a
+/// noncreature artifact holding her copied trigger — a Grizzly Bears, and a
+/// Bonesplitter the caller attaches.
+fn unattached_equipment_source_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Mountain", "Mountain"]);
+    let source = scenario
+        .add_artifact_from_oracle(P0, "Copied Akiri", AKIRI_ATTACK_TRIGGER)
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let bonesplitter = scenario
+        .add_artifact_from_oracle(
+            P0,
+            "Bonesplitter",
+            "Equipped creature gets +2/+0.\nEquip {1}",
+        )
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    let runner = scenario.build();
+    (runner, source, bears, bonesplitter)
+}
+
+/// CR 301.5: attach `equipment` to `host`, the state a resolved equip leaves.
+fn attach(runner: &mut GameRunner, equipment: ObjectId, host: ObjectId) {
+    let state = runner.state_mut();
+    state.objects.get_mut(&equipment).unwrap().attached_to = Some(AttachTarget::Object(host));
+    state
+        .objects
+        .get_mut(&host)
+        .unwrap()
+        .attachments
+        .push(equipment);
+    state.layers_dirty.mark_full();
+    engine::game::layers::flush_layers(state);
+}
+
+/// CR 301.5a: "equipped creatures" names creatures that have an Equipment
+/// attached — not creatures equipped by this ability's own source. The source
+/// here is an Equipment that is itself unattached, so a source-relative
+/// predicate rejects the attacker outright.
+#[test]
+fn unattached_equipment_source_counts_an_equipped_attacker() {
+    let (mut runner, _source, bears, bonesplitter) = unattached_equipment_source_board();
+    attach(&mut runner, bonesplitter, bears);
+    let before = hand_size(&runner, P0);
+
+    attack(&mut runner, &[(bears, AttackTarget::Player(P1))]);
+
+    assert_eq!(
+        hand_size(&runner, P0),
+        before + 1,
+        "the attacker has an Equipment attached, so it is an equipped creature"
+    );
+}
+
+/// CR 508.3e: the DEFAULT integration database must hold the corrected parse for
+/// the pinned card. A stale fixture row hands every test the old trigger even
+/// once the parser is fixed, so this row reads Akiri straight from the committed
+/// fixture the suite loads by default.
+#[test]
+fn pinned_akiri_fixture_carries_the_corrected_trigger() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    let akiri = scenario.add_real_card(P0, "Akiri, Fearless Voyager", Zone::Battlefield, db);
+    let runner = scenario.build();
+
+    let trigger = runner.state().objects[&akiri]
+        .base_trigger_definitions
+        .iter()
+        .find(|definition| definition.mode == TriggerMode::YouAttack)
+        .unwrap_or_else(|| panic!("Akiri's pinned fixture must carry a YouAttack trigger"));
+    assert_eq!(
+        trigger.attack_target_filter,
+        Some(AttackTargetFilter::Player),
+        "CR 508.3e: the pinned row must bind the attacked player"
+    );
+    assert!(
+        matches!(
+            &trigger.valid_card,
+            Some(TargetFilter::Typed(typed))
+                if typed.properties.iter().any(|prop| matches!(
+                    prop,
+                    FilterProp::HasAttachment {
+                        kind: AttachmentKind::Equipment,
+                        ..
+                    }
+                ))
+        ),
+        "CR 301.5a: the pinned row must carry the equipped-attacker predicate, got {:?}",
+        trigger.valid_card
+    );
+    assert!(
+        !trigger.batched,
+        "CR 508.3e: the per-attacked-player fan-out is the ceiling, not a batch"
+    );
+}
+
+/// CR 301.5a: the same unattached-Equipment source draws nothing when the
+/// attacker carries no Equipment.
+#[test]
+fn unattached_equipment_source_ignores_a_bare_attacker() {
+    let (mut runner, _source, bears, bonesplitter) = unattached_equipment_source_board();
+    // Reach guard: the Equipment exists but stays unattached, so the positive
+    // row above differs from this one only in the attachment relation.
+    assert!(
+        runner.state().objects[&bonesplitter].attached_to.is_none(),
+        "the Bonesplitter must start unattached"
+    );
+    let before = hand_size(&runner, P0);
+
+    attack(&mut runner, &[(bears, AttackTarget::Player(P1))]);
+
+    assert_eq!(
+        hand_size(&runner, P0),
+        before,
+        "a creature with no Equipment attached is not an equipped creature"
     );
 }

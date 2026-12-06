@@ -49114,10 +49114,22 @@ fn you_attack_head_tail_grammar() {
         }
     }
 
+    // CR 301.5a: the rider is an EVENT filter over the attackers, so "equipped"
+    // means the attacker has an Equipment attached — not that it is equipped by
+    // this ability's own source. The generic adjective parser's source-relative
+    // `EquippedBy` is rewritten to the attachment-presence predicate.
     assert!(
         quantified_props("whenever you attack a player with one or more equipped creatures")
-            .contains(&FilterProp::EquippedBy),
-        "Akiri's equipped-creature rider must survive as the per-attacker filter"
+            .iter()
+            .any(|prop| matches!(
+                prop,
+                FilterProp::HasAttachment {
+                    kind: AttachmentKind::Equipment,
+                    ..
+                }
+            )),
+        "Akiri's equipped-creature rider must survive as a source-independent \
+         attachment-presence filter"
     );
     assert!(
         quantified_props(
