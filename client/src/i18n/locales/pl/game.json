@@ -892,6 +892,7 @@
     "revealedCards": "Odkryta: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} many",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}} kolorów",
     "paidKicked": "kicker",
     "paidKickedTimes": "kicker ×{{count}}",

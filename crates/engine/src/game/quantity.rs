@@ -1747,6 +1747,9 @@ fn modal_constraint_is_cast_stable_for_pre_cast(constraint: &ModalSelectionConst
             }
             ModalSelectionCondition::AdditionalCostPaid { .. } => false,
         },
+        ModalSelectionConstraint::ConditionalSelection { condition, .. } => {
+            static_condition_is_cast_stable_for_pre_cast(condition)
+        }
         ModalSelectionConstraint::NoRepeatThisTurn | ModalSelectionConstraint::NoRepeatThisGame => {
             false
         }
@@ -11415,6 +11418,14 @@ pub(crate) fn player_count_matching_ids(
                         .as_ref()
                         .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
                         .is_some_and(|pid| pid == p.id),
+                    // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's
+                    // controller. Delegates to the single-authority predicate in
+                    // `matches_player_scope`.
+                    PlayerFilter::TriggeringSourceController => {
+                        crate::game::effects::matches_player_scope(
+                            state, p.id, filter, controller, source_id,
+                        )
+                    }
                     // CR 120.3 + CR 603.2c: Each opponent other than the triggering opponent.
                     // Falls back to plain Opponent semantics when no trigger event is in scope.
                     PlayerFilter::OpponentOtherThanTriggering => {

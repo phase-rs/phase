@@ -15,6 +15,7 @@ use nom::multi::{many0, many1, separated_list1};
 use nom::sequence::{pair, preceded, terminated};
 use nom::Parser;
 
+use super::condition::{parse_apostrophe, parse_apostrophe_s};
 use super::context::ParseContext;
 use super::duration::parse_cast_snapshot_suffix;
 use super::error::{oracle_err, OracleResult};
@@ -5535,6 +5536,35 @@ fn parse_starting_life_ref(input: &str) -> OracleResult<'_, QuantityRef> {
         ),
     ))
     .parse(input)
+}
+
+/// CR 202.3 + CR 608.2k: a typed demonstrative names the event object when
+/// its noun matches the condition's singular antecedent. Comparisons can omit
+/// the possessive property when the head already says "mana value".
+pub(crate) fn parse_event_subject_mana_value<'a>(
+    input: &'a str,
+    subject_types: &[TypeFilter],
+) -> OracleResult<'a, (QuantityRef, Option<ObjectProperty>)> {
+    let (rest, _) = preceded(
+        tag("that "),
+        verify(parse_type_filter_word, |noun| subject_types.contains(noun)),
+    )
+    .parse(input)?;
+    let (rest, property) = opt(preceded(
+        (parse_apostrophe_s, tag(" ")),
+        parse_mana_value_phrase,
+    ))
+    .parse(rest)?;
+    not(parse_apostrophe).parse(rest)?;
+    Ok((
+        rest,
+        (
+            QuantityRef::ObjectManaValue {
+                scope: ObjectScope::EventSource,
+            },
+            property,
+        ),
+    ))
 }
 
 /// CR 202.3: Object mana value references in continuous effects.

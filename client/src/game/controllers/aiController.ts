@@ -27,7 +27,7 @@ import { stateFingerprint } from "../staleStateWatchdog";
 import { currentEngineClaim, isEngineRecovering } from "../../stores/engineRecoveryGate";
 import type { OpponentController } from "./types";
 
-const beforeRestoreCommit = () => abandonPendingDispatches();
+const beforeRestoreCommit = () => abandonPendingDispatches({ cause: "recovery" });
 
 /**
  * Hard stop on AI controller after this many total consecutive failures on

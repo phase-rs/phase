@@ -630,6 +630,10 @@ fn modal_constraint_history(c: &ModalSelectionConstraint, mode: ScanMode) -> His
             }
             ModalSelectionCondition::AdditionalCostPaid { .. } => HistoryReads::NONE,
         },
+        ModalSelectionConstraint::ConditionalSelection {
+            condition,
+            selection: _,
+        } => scan_static_condition(condition, mode).history,
         ModalSelectionConstraint::NoRepeatThisTurn => {
             HistoryReads::of(HistoryMember::ModalModesChosenThisTurn)
         }
@@ -6894,6 +6898,17 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: true,
+        },
+        // Engine classification: the twin of `TargetFilter::TriggeringSourceController`
+        // (same axes). It reads the event object's controller, not the "that
+        // player" of a per-player instance, so `that_player` stays false.
+        PlayerFilter::TriggeringSourceController => Axes {
+            event: true,
+            sibling: SiblingReads::None,
+            projected: false,
+            source_counters: false,
+            history: HistoryReads::NONE,
+            that_player: false,
         },
         PlayerFilter::OpponentOtherThanTriggering => Axes {
             event: true,
