@@ -26224,7 +26224,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            64,
+            69,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -26232,13 +26232,15 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 11, 49),
-            "the partition, not just the total: four PRODUCTION producers, 11 PRODUCTION \
-             readers (including the two optional-subject projection reads and the two \
-             optional-payment mana-resumption sites), and 49 \
+            (4, 13, 52),
+            "the partition, not just the total: four PRODUCTION producers, 13 PRODUCTION \
+             readers (including the two optional-subject projection reads, the two \
+             source-display-name projection reads and the two \
+             optional-payment mana-resumption sites), and 52 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
-             retained repeat/choice restore fixtures, and the `phase_out` suspension fixture \
-             that parks a typed prompt on a clone, and the legacy-placement predicate fixture that \
+             retained repeat/choice restore fixtures, the `phase_out` suspension fixture \
+             that parks a typed prompt on a clone, the hidden/public/absent source-name \
+             projection fixture, and the legacy-placement predicate fixture that \
              constructs each accepted triggered-mana pause (both test-only: neither mints a producer), \
              plus the three `announcement_in_flight_recipient` accessor fixtures in \
              `types/game_state.rs`, the pending Ascension event fixture's prompt read, the \
