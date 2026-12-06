@@ -526,6 +526,28 @@ async function tabTo(page: Page, control: Locator) {
   await expect(control).toBeFocused();
 }
 
+/** A control the pile scroller holds outside its visible area is still reachable:
+ *  by Tab (the browser scrolls the focused control into view) and by scrolling.
+ *  The panel's top and header stay on screen meanwhile. */
+async function expectReachableInPile(page: Page, control: Locator) {
+  const panel = page.getByTestId("stack-panel");
+  const onScreen = async () => {
+    const frame = await rectangle(panel);
+    const viewport = page.viewportSize()!;
+    expect(frame.y).toBeGreaterThanOrEqual(0);
+    expect(frame.y + 36).toBeLessThanOrEqual(viewport.height);
+  };
+  await onScreen();
+  await tabTo(page, control);
+  await expect(control).toBeFocused();
+  await expect(control).toBeInViewport();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await control.evaluate((element) => element.scrollIntoView({ block: "center" }));
+  await waitForStill(control);
+  await expect(control).toBeInViewport();
+  await onScreen();
+}
+
 test("F1: compact Japanese trigger controls have separate touch hit areas", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 740 });
   await loadBoard(page, { language: "ja" });
@@ -1164,6 +1186,11 @@ test("third review F4: a tap in the top-left corner of a x2 row's name button re
   const badge = row.getByTestId("stack-group-count");
   await expect(badge).toHaveText("\u00D72");
   const tag = row.getByTestId("stack-controller-name");
+  // The action rail's priority-mode control leaves the panel shorter than this
+  // row, so the pile scroller shows the pile's end (#11119) and the button can
+  // sit above the scroller's visible area: bring it into view first, as a
+  // player scrolling the pile would.
+  await expectReachableInPile(page, tag);
   const tagBox = await rectangle(tag);
   const badgeRect = asRect(await rectangle(badge));
   // Premise: the badge really covers part of the button's top-left corner.
@@ -1474,7 +1501,10 @@ for (const dock of ["left", "right"] as const) {
     // below the 400px board, while scrollEnd incorrectly remains zero.
     await expectBoundedHeader(page, 0, "2");
     const nextController = entries[1].getByTestId("stack-controller-name");
-    await waitForStill(nextController);
+    // With the priority-mode control in the action rail the panel has less room,
+    // so the pile scroller shows the pile's end (#11119) and the header can sit
+    // over this controller's top edge: scroll it into view as a player would.
+    await expectReachableInPile(page, nextController);
     await tap(page, nextController);
     await expect(entries[1].getByRole("tooltip")).toHaveText(await nextController.getAttribute("aria-label") ?? "");
     // Make the board smaller than the two compact entries. The log stays open
