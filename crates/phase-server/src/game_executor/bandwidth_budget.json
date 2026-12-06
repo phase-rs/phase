@@ -36,26 +36,26 @@
     {
       "seat": 0,
       "updates": 187,
-      "json_bytes": 890879,
-      "wire_bytes": 270781
+      "json_bytes": 902271,
+      "wire_bytes": 273690
     },
     {
       "seat": 1,
       "updates": 187,
-      "json_bytes": 896515,
-      "wire_bytes": 273574
+      "json_bytes": 907919,
+      "wire_bytes": 276649
     },
     {
       "seat": 2,
       "updates": 187,
-      "json_bytes": 905958,
-      "wire_bytes": 273779
+      "json_bytes": 917253,
+      "wire_bytes": 276821
     },
     {
       "seat": 3,
       "updates": 187,
-      "json_bytes": 934196,
-      "wire_bytes": 276940
+      "json_bytes": 945491,
+      "wire_bytes": 279923
     }
   ]
 }

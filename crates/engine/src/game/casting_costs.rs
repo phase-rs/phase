@@ -18620,10 +18620,14 @@ fn finalize_cast_with_phyrexian_choices_inner(
         .expect("the finalized spell remains at its validated stack position")
         .kind
         .clone();
+    // CR 601.2i + CR 117.3d: the spell became cast, so it is now new opposing
+    // activity for any standing pass (it could be reversed before this point).
+    let interrupted_actors = super::stack::latch_cast_finalization(state, player);
     let cause = state.current_or_begin_rules_execution_node();
     state
         .resolved_rules_journal
         .record_stack_entry_finalize(ResolvedStackEntryFinalizeCommand {
+            interrupted_actors,
             object: object_id,
             entry_position,
             expected_old_kind: Box::new(expected_old_kind),
@@ -26327,6 +26331,7 @@ mod tests {
                     trigger_match_count: None,
                     return_result_occurrence: None,
                     replacement_action: None,
+                    prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                 }),
                 selected,
             },

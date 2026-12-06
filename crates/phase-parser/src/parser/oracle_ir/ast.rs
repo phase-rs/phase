@@ -699,6 +699,8 @@ pub(crate) enum ContinuationAst {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         enter_with_counters: Vec<(CounterType, QuantityExpr)>,
     },
+    /// A bounded selection filter could not be read completely.
+    DigFromAmongFilterUnreadable { fragment: String },
     /// CR 708.2a + CR 205.1a: "They're N/M [types] [subtypes] creatures." after a
     /// put-face-down clause — refines the preceding face-down move's profile.
     FaceDownProfileSpec { profile: FaceDownProfile },

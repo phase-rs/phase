@@ -1208,7 +1208,7 @@ pub(crate) fn parse_equal_to_count(quantity: &str, ctx: &mut ParseContext) -> Op
         .trim_end_matches(['.', ','])
         .trim()
         .to_lowercase();
-    let count = super::oracle_quantity::parse_event_context_quantity(&lower)
+    let count = super::oracle_quantity::parse_event_context_quantity_with_context(&lower, ctx)
         .or_else(|| super::oracle_quantity::parse_cda_quantity_with_context(&lower, ctx))
         .or_else(|| {
             let source = ctx.bare_card_aggregate_source?;

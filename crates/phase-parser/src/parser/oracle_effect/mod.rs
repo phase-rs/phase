@@ -212,9 +212,9 @@ use self::subject::{
 };
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
-    bind_controller_phrase, BodyScope, ChainPriorPublishers, ClauseChooser, PendingTrackedSet,
-    PrintedActivationBody, PriorTriggerBodyTargets, ResolvedChainRoot, TrackedSetProducer,
-    TriggerConditionObjects,
+    bind_controller_phrase, BodyScope, ChainPriorPublishers, ClauseChooser, DemonstrativeObjectPin,
+    PendingTrackedSet, PrintedActivationBody, PriorTriggerBodyTargets, ResolvedChainRoot,
+    TrackedSetProducer, TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
     BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
@@ -4054,11 +4054,11 @@ fn try_parse_whenever_this_turn_from<'a>(
     // condition yields `SelfRef`/`Any`, which keeps "it" bound to the source.
     let anaphors =
         crate::parser::oracle_trigger::trigger_condition_anaphors(condition_text, &mut inner_ctx);
+    inner_ctx.demonstrative_object_ref = anaphors.demonstrative_pin(&trigger_def);
     inner_ctx.subject = Some(anaphors.subject);
     inner_ctx.object_pronoun_ref = anaphors.object_pronoun_ref;
     inner_ctx.object_pronoun_role = anaphors.object_pronoun_role;
     inner_ctx.condition_object_antecedent = anaphors.condition_object_antecedent;
-    inner_ctx.demonstrative_object_ref = anaphors.demonstrative_object_ref;
     let inner_lowered = if strict_body {
         let Some(body) = parse_delayed_player_damage_body(effect_text, &mut inner_ctx) else {
             return Some((
@@ -36019,7 +36019,9 @@ fn lower_subject_predicate_ast(
 ) -> ParsedEffectClause {
     if let Some((_, object)) = subject::owner_subject_seed(&subject, ctx) {
         return ctx.with_object_pronoun_ref(object.clone(), |ctx| {
-            let previous = ctx.demonstrative_object_ref.replace(object);
+            let previous = ctx
+                .demonstrative_object_ref
+                .replace(DemonstrativeObjectPin::object(object));
             let result = lower_subject_predicate_ast_player_seeded(
                 subject,
                 predicate,
@@ -38356,6 +38358,38 @@ fn bind_damage_clause_source(
     }
 }
 
+/// CR 608.2c + CR 120.1: The damage parser lowers every "deals N damage to
+/// itself" to `ParentTarget` + `DamageSource::Target`, because it only sees the
+/// predicate: "itself" names the clause's subject. When that subject is the
+/// ability's own source ("This creature deals 1 damage to itself", Stuffy
+/// Doll), no target is ever declared for that shape to read, so rebind it to
+/// `SelfRef` with no `DamageSource`: the source deals the damage, with its
+/// current keywords, to itself.
+///
+/// Chosen subjects (Justice Strike) and group subjects (Solar Blaze) never reach
+/// this rebinding. An amount already read from the declared target ("equal to its
+/// power") keeps the parsed shape; no printed card pairs it with this subject.
+fn bind_source_reflexive_damage(effect: &mut Effect) -> bool {
+    let Effect::DealDamage {
+        amount,
+        target,
+        damage_source,
+        ..
+    } = effect
+    else {
+        return false;
+    };
+    if *target != TargetFilter::ParentTarget
+        || *damage_source != Some(DamageSource::Target)
+        || crate::types::ability::quantity_expr_contains_scope(amount, ObjectScope::Target)
+    {
+        return false;
+    }
+    *target = TargetFilter::SelfRef;
+    *damage_source = None;
+    true
+}
+
 /// CR 120.1: Set a damage clause's `damage_source` WITHOUT rebinding the
 /// anaphoric amount scope. The one-sided-fight fresh-opponent path keeps "its
 /// power" as `Power{Anaphoric}` (read in `game/quantity.rs`'s `Anaphoric` order,
@@ -39285,6 +39319,12 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         }
     }
     let subject_names_player = subject_player_reference(subject).is_some();
+    if subject.target.is_none()
+        && subject_filter == TargetFilter::SelfRef
+        && bind_source_reflexive_damage(effect)
+    {
+        return;
+    }
     // CR 603.6 + CR 120.1: "that creature/permanent deals damage equal to
     // its power..." in an ETB trigger makes the triggering object, not the
     // trigger source permanent, the damage source. Keep the parsed damage
@@ -43210,6 +43250,14 @@ fn parse_dig_peek_suffix_mv_constraint(lower: &str) -> Option<CastPermissionCons
     })
 }
 
+fn parse_proposed_spell_mana_value(input: &str) -> OracleResult<'_, QuantityExpr> {
+    preceded(
+        tag("if that spell's mana value is "),
+        nom_quantity::parse_quantity_expr_number,
+    )
+    .parse(input)
+}
+
 /// Beseech-family constraint: `... if that spell's mana value is N or less`.
 /// Post-value suffix comparator (`or less`/`or greater`, else equality).
 fn parse_beseech_mv_constraint(lower: &str) -> Option<CastPermissionConstraint> {
@@ -43217,10 +43265,7 @@ fn parse_beseech_mv_constraint(lower: &str) -> Option<CastPermissionConstraint> 
     let (tail, _) = take_until::<_, _, E>("if that spell's mana value is ")
         .parse(lower)
         .ok()?;
-    let (rest, _) = tag::<_, _, E>("if that spell's mana value is ")
-        .parse(tail)
-        .ok()?;
-    let (after_value, value) = nom_quantity::parse_quantity_expr_number(rest).ok()?;
+    let (after_value, value) = parse_proposed_spell_mana_value(tail).ok()?;
     let after_value = after_value.trim_start();
     let comparator = if tag::<_, _, E>("or less").parse(after_value).is_ok() {
         Comparator::LE
@@ -57097,6 +57142,7 @@ fn parse_effect_chain_ir_body(
             // (#8549), which is not a demonstrative grammar.
             demonstrative_object_ref: chunk_object_referent
                 .clone()
+                .map(DemonstrativeObjectPin::object)
                 .or_else(|| ctx.demonstrative_object_ref.clone()),
             // CR 608.2c + CR 601.2c: the chunk's plural-demonstrative antecedent,
             // computed at the top of this iteration (the `..Default::default()`
@@ -57436,7 +57482,7 @@ fn parse_effect_chain_ir_body(
             ctx.object_pronoun_ref = Some(object.clone());
             ctx.object_pronoun_role =
                 crate::parser::oracle_ir::context::ObjectPronounRole::SubjectAndObject;
-            ctx.demonstrative_object_ref = Some(object.clone());
+            ctx.demonstrative_object_ref = Some(DemonstrativeObjectPin::object(object.clone()));
             ctx.condition_object_antecedent = None;
         }
         let deferred_leading_owner_subject = leading_subject_application.is_none()
@@ -59658,6 +59704,9 @@ fn parse_effect_chain_ir_body(
                         match parse_followup_continuation_ast(normalized_text, &deeper, ctx) {
                             Some(
                                 continuation @ (ContinuationAst::DigFromAmong { .. }
+                                | ContinuationAst::DigFromAmongFilterUnreadable {
+                                    ..
+                                }
                                 | ContinuationAst::PutRest { .. }),
                             ) => Some(continuation),
                             _ => None,
@@ -59989,6 +60038,20 @@ fn parse_effect_chain_ir_body(
             {
                 clause.effect =
                     Effect::unimplemented("non_controller_reveal_choice", normalized_text);
+            }
+            // CR 608.2c: A rejected selection produces no remainder for the
+            // next instruction to bind. Keep its gap as a separate clause so
+            // "put the rest" cannot skip over it and patch the original look.
+            if let Some(ContinuationAst::DigFromAmongFilterUnreadable { fragment }) =
+                &followup_continuation
+            {
+                unimplemented_clause(
+                    &mut builder,
+                    sequence::UNREADABLE_DIG_FILTER,
+                    fragment,
+                    chunk.boundary_after,
+                );
+                continue 'chunks;
             }
             let absorb_followup = followup_continuation.as_ref().is_some_and(|continuation| {
                 continuation_absorbs_current(continuation, &clause.effect)
@@ -63642,7 +63705,9 @@ mod trk_phase1_binding_tests {
                 declared_player_scope: Some(ControllerRef::TargetPlayer),
                 prior_player_declaration: true,
                 object_pronoun_ref: Some(TargetFilter::TriggeringSource),
-                demonstrative_object_ref: Some(TargetFilter::SelfRef),
+                demonstrative_object_ref: Some(DemonstrativeObjectPin::object(
+                    TargetFilter::SelfRef,
+                )),
                 condition_object_antecedent: Some(ConditionObjectAntecedent::BlockedAttacker),
                 ..Default::default()
             };
@@ -63652,7 +63717,12 @@ mod trk_phase1_binding_tests {
             assert_eq!(ctx.declared_player_scope, Some(ControllerRef::TargetPlayer));
             assert!(ctx.prior_player_declaration);
             assert_eq!(ctx.object_pronoun_ref, Some(TargetFilter::TriggeringSource));
-            assert_eq!(ctx.demonstrative_object_ref, Some(TargetFilter::SelfRef));
+            assert_eq!(
+                ctx.demonstrative_object_ref
+                    .as_deref()
+                    .and_then(DemonstrativeObjectPin::object_filter),
+                Some(&TargetFilter::SelfRef)
+            );
             assert_eq!(
                 ctx.condition_object_antecedent,
                 Some(ConditionObjectAntecedent::BlockedAttacker)

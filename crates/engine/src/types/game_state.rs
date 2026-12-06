@@ -1238,6 +1238,11 @@ pub struct TriggerSourceContext {
     pub printing: DisplayOnly<Option<SharedPrinting>>,
     #[serde(default)]
     pub is_token: bool,
+    /// CR 601.2a + CR 707.13 + CR 400.11: whether the observed object was
+    /// created outside the game. Its `cast_from_zone` value is only the
+    /// casting pipeline's staging zone and is not a cast origin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub created_outside_game: bool,
     #[serde(default)]
     pub face_down: bool,
     /// CR 202.1 + CR 707.2 + CR 708.2a: The observed object's layered mana cost
@@ -1894,13 +1899,14 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
     }
 
     /// CR 601.2a + CR 707.13: whether the source was cast from OUTSIDE the game,
-    /// so its `cast_from_zone` stamp is only a staging zone. A latched snapshot
-    /// answers `false`: an outside-the-game copy ceases to exist (CR 704.5e) when
-    /// it leaves the stack or battlefield, so no departed incarnation is read.
+    /// so its `cast_from_zone` stamp is only a staging zone. The latched source
+    /// context retains the same bit for the zone-change/LKI evaluation window;
+    /// an outside-the-game copy ceases to exist (CR 704.5e) after it leaves the
+    /// stack or battlefield.
     pub fn cast_from_outside_game(self) -> bool {
         match self {
             Self::ExactLive(object) => object.created_outside_game,
-            Self::Latched(_) => false,
+            Self::Latched(context) => context.created_outside_game,
         }
     }
 
@@ -15869,6 +15875,27 @@ pub enum ManaAbilityResume {
     ManaAbilityManaPayment {
         pending_mana_ability: Box<PendingManaAbility>,
     },
+    /// CR 605.3a + CR 608.2d: A mana ability activated while a
+    /// resolving optional "you may pay {cost}" instruction (a
+    /// [`crate::types::ability::Effect::PayCost`] behind a
+    /// `WaitingFor::OptionalEffectChoice` prompt, e.g. Extort) was pending.
+    /// Mana abilities function while a spell or ability is resolving, so the
+    /// payer may build the pool before answering; the prompt's fields are
+    /// parked verbatim so the completed ability returns to the exact offer.
+    /// The payment itself is spent from that pool when the player answers, so
+    /// no cost travels here.
+    OptionalEffectPayment {
+        player: PlayerId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision_subject_id: Option<ObjectId>,
+        source_id: ObjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        may_trigger_key: Option<MayTriggerAutoChoiceKey>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        same_card_may_trigger_choice_available: bool,
+    },
 }
 
 /// CR 104.4b: the trigger events (and deferred cost events) a paused payment
@@ -15982,6 +16009,10 @@ fn visit_mana_ability_resume_events(
         | ManaAbilityResume::ManaPayment { .. }
         | ManaAbilityResume::ManaSourceSelection { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
+        // CR 608.2d: the parked optional-effect prompt carries no trigger
+        // event — the parked `OptionalEffectFrame` in the resolution stack owns
+        // the resolution's own event context.
+        | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::EffectPayCost { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. } => {}
@@ -16109,6 +16140,7 @@ impl ManaAbilityResume {
             | ManaAbilityResume::RoomUnlock { .. }
             | ManaAbilityResume::Foretell { .. }
             | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. }
             | ManaAbilityResume::CombatTaxPayment { .. }
             | ManaAbilityResume::EffectPayCost { .. } => false,
         }
@@ -16141,7 +16173,8 @@ impl ManaAbilityResume {
             ManaAbilityResume::Priority
             | ManaAbilityResume::ManaPayment { .. }
             | ManaAbilityResume::ManaSourceSelection { .. }
-            | ManaAbilityResume::UnlessPayment { .. } => false,
+            | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. } => false,
         }
     }
 
@@ -16170,6 +16203,7 @@ impl ManaAbilityResume {
             | ManaAbilityResume::ManaSourceSelection { .. }
             | ManaAbilityResume::ManaAbilityManaPayment { .. }
             | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. }
             | ManaAbilityResume::CombatTaxPayment { .. }
             | ManaAbilityResume::EffectPayCost { .. }
             | ManaAbilityResume::PhyrexianCastPayment { .. }
@@ -16230,6 +16264,10 @@ impl ManaAbilityResume {
             ManaAbilityResume::UnlessPayment { .. } | ManaAbilityResume::EffectPayCost { .. } => {
                 false
             }
+            // CR 608.2d + CR 605.3a: the mana ability returns to the parked
+            // optional-effect offer, which resolves like any other resolution
+            // prompt.
+            ManaAbilityResume::OptionalEffectPayment { .. } => false,
             // No outer process: the mana ability itself returns to priority.
             ManaAbilityResume::Priority => false,
         }
@@ -16554,6 +16592,7 @@ impl PendingManaAbility {
             | ManaAbilityResume::ManaPayment { .. }
             | ManaAbilityResume::ManaSourceSelection { .. }
             | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. }
             | ManaAbilityResume::CombatTaxPayment { .. }
             | ManaAbilityResume::EffectPayCost { .. }
             | ManaAbilityResume::PhyrexianCastPayment { .. }
@@ -30983,6 +31022,11 @@ pub enum AutoPassMode {
 /// narrow fast path for the active player's empty-stack Upkeep, Draw, and End
 /// windows. `FullControl` never auto-passes at all.
 ///
+/// `AutoPass` passes every window the player receives until a *new* opposing
+/// stack object or a required choice interrupts it; the interruption is the
+/// per-actor latch `GameState::priority_passing_interrupted`, and the mode
+/// itself stays selected throughout.
+///
 /// `FullControl` is deliberately NOT expressible as a `phase_stops` entry on
 /// every phase: `GameState::phase_stop_hit` is consulted only for empty-stack
 /// initial windows (`ai_support/mod.rs`), whereas Full Control must also hold a
@@ -30992,6 +31036,10 @@ pub enum PriorityPassingMode {
     #[default]
     Standard,
     SkipLowUseWindows,
+    /// CR 117.3d + CR 117.4: standing pre-commitment to pass priority in every
+    /// window except one interrupted by new opposing stack activity. Passes are
+    /// ordinary `PassPriority` passes; nothing is resolved directly.
+    AutoPass,
     /// CR 117.1: hold every priority window this player receives. Outranks any
     /// auto-pass session, including one another player installed.
     FullControl,
@@ -33781,6 +33829,15 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub priority_passing_modes: HashMap<PlayerId, PriorityPassingMode>,
+
+    /// Actors whose [`PriorityPassingMode::AutoPass`] window is interrupted: a
+    /// new object controlled by an opponent was put onto (or copied onto) the
+    /// stack while they held the mode. The mode itself is untouched, so it stays
+    /// the single persisted preference. Cleared when the actor answers priority,
+    /// explicitly authorizes passes, or changes mode. A required pre-priority
+    /// choice or unchanged preference sync does not acknowledge that activity.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub priority_passing_interrupted: BTreeSet<PlayerId>,
 
     /// CR 605.3: Lands manually tapped for mana via TapLandForMana this priority window.
     /// Per-player map enables multiplayer correctness (e.g., UnlessPayment opponent tapping).
@@ -37326,6 +37383,10 @@ fn visit_mana_ability_resume_chains<'a>(
         | ManaAbilityResume::Foretell { .. }
         | ManaAbilityResume::ManaPayment { .. }
         | ManaAbilityResume::ManaSourceSelection { .. }
+        // CR 608.2d: the parked optional-effect prompt holds no suspended
+        // chain — its resolution authority stays in the parked
+        // `OptionalEffectFrame` on the resolution stack.
+        | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. } => Ok(()),
@@ -41245,6 +41306,7 @@ impl GameState {
                 | ManaAbilityResume::UnlessPayment { .. }
                 | ManaAbilityResume::CombatTaxPayment { .. }
                 | ManaAbilityResume::EffectPayCost { .. }
+                | ManaAbilityResume::OptionalEffectPayment { .. }
                 | ManaAbilityResume::PhyrexianCastPayment { .. }
                 | ManaAbilityResume::FinalizePendingManaPayment { .. } => false,
             }
@@ -42313,6 +42375,21 @@ impl GameState {
     /// Mutably accesses only the active optional-effect frame.
     pub fn active_optional_effect_frame_mut(&mut self) -> Option<&mut OptionalEffectFrame> {
         self.resolution_stack.active_optional_effect_mut()
+    }
+
+    /// CR 605.3a + CR 608.2d: hands the active optional-effect offer's prompt
+    /// to `owner`. `ManaAbility` while a mana ability activated at the offer
+    /// asks its own question (the frame then owns no prompt,
+    /// `FrameGate::AfterChild`); `Frame` once that ability's root restores the
+    /// offer (`mana_abilities::restore_optional_effect_offer`). Idempotent; a
+    /// no-op when no optional-effect frame is active.
+    pub fn set_optional_effect_prompt_owner(
+        &mut self,
+        owner: crate::types::resolution::OptionalEffectPromptOwner,
+    ) {
+        if let Some(frame) = self.active_optional_effect_frame_mut() {
+            frame.prompt_owner = owner;
+        }
     }
 
     /// Parks one optional-effect prompt with its trigger context.
@@ -45009,16 +45086,21 @@ impl GameState {
     /// one) means a departed-active-player turn is no one's turn, so both
     /// predicates read false and both directional scopes stay quiet.
     pub fn phase_stop_hit(&self, player: PlayerId) -> bool {
-        self.phase_stops.get(&player).is_some_and(|stops| {
+        // CR 723.5: the decision maker owns the preference, so a controlled
+        // seat's window reads its controller's stops, and the scope is judged
+        // from the controller's seat (CR 102.3, CR 805.4a), never the controlled
+        // seat's own.
+        let owner = crate::game::turn_control::authorized_submitter_for_player(self, player);
+        self.phase_stops.get(&owner).is_some_and(|stops| {
             stops.iter().any(|stop| {
                 stop.phase == self.phase
                     && match stop.scope {
                         PhaseStopScope::AllTurns => true,
                         PhaseStopScope::OwnTurn => {
-                            crate::game::players::is_turn_player(self, player)
+                            crate::game::players::is_turn_player(self, owner)
                         }
                         PhaseStopScope::OpponentsTurns => {
-                            crate::game::players::is_opponents_turn(self, player)
+                            crate::game::players::is_opponents_turn(self, owner)
                         }
                     }
             })
@@ -45033,6 +45115,11 @@ impl GameState {
             .get(&player)
             .copied()
             .unwrap_or_default()
+    }
+
+    /// New opposing activity has not yet been acknowledged by this actor.
+    pub fn priority_passing_interrupted(&self, player: PlayerId) -> bool {
+        self.priority_passing_interrupted.contains(&player)
     }
 
     /// CR 730.2: True if `object_id` is an absorbed (non-surviving) component of
@@ -45494,6 +45581,7 @@ impl GameState {
             auto_pass: HashMap::new(),
             phase_stops: HashMap::new(),
             priority_passing_modes: HashMap::new(),
+            priority_passing_interrupted: BTreeSet::new(),
             lands_tapped_for_mana: HashMap::new(),
             prepaid_mulligan_bottoms: HashMap::new(),
             match_config: MatchConfig::default(),
@@ -48178,6 +48266,7 @@ impl GameState {
                 printed_ref: _,
                 printing: _,
                 is_token: _,
+                created_outside_game: _,
                 face_down: _,
                 mana_cost: _,
                 transformed: _,
@@ -49736,6 +49825,7 @@ impl GameState {
             auto_pass: _,
             phase_stops: _,
             priority_passing_modes: _,
+            priority_passing_interrupted: _,
             lands_tapped_for_mana: _,
             prepaid_mulligan_bottoms: _,
             debug_mode: _,
@@ -51390,6 +51480,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         auto_pass: _,
         phase_stops: _,
         priority_passing_modes: _,
+        priority_passing_interrupted: _,
         lands_tapped_for_mana: _,
         prepaid_mulligan_bottoms: _,
         debug_mode: _,
@@ -52137,6 +52228,7 @@ impl PartialEq for GameState {
             && self.auto_pass == other.auto_pass
             && self.phase_stops == other.phase_stops
             && self.priority_passing_modes == other.priority_passing_modes
+            && self.priority_passing_interrupted == other.priority_passing_interrupted
             && self.lands_tapped_for_mana == other.lands_tapped_for_mana
             && self.match_config == other.match_config
             && self.match_phase == other.match_phase
@@ -68766,6 +68858,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 trigger_match_count: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
             })
         }
 
@@ -79592,6 +79685,7 @@ mod restored_exact_attack_authority_tests {
                             trigger_match_count: None,
                             return_result_occurrence: None,
                             replacement_action: None,
+                            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                         });
                     state
                         .resolution_stack
@@ -79835,6 +79929,7 @@ mod restored_exact_attack_authority_tests {
                 trigger_match_count: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
             });
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: P0,
@@ -79998,6 +80093,7 @@ mod restored_exact_attack_authority_tests {
                         trigger_match_count: None,
                         return_result_occurrence: None,
                         replacement_action: None,
+                        prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                     });
                 state
                     .resolution_stack
@@ -81050,6 +81146,7 @@ mod restored_exact_attack_authority_tests {
                                     trigger_match_count: None,
                                     return_result_occurrence: None,
                                     replacement_action: None,
+                                    prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                                 }),
                                 selected: vec![],
                             },

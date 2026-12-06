@@ -9073,8 +9073,9 @@ fn graveyard_replacement_subject_is_self_referential(subject: &str) -> bool {
 /// claim a milled, discarded, or countered card of the same description.
 ///
 /// The named-zone half composes the shared `parse_zone_word` building block for
-/// every zone whose bare noun it already owns; only "the battlefield" is added
-/// here, because a bare "battlefield" is not a phrase that combinator accepts.
+/// every zone whose bare noun it already owns. The article belongs to this
+/// grammatical caller, so "from a library" and "from a graveyard" consume
+/// `a ` before delegating to the bare zone-name combinator.
 fn parse_graveyard_move_origin(input: &str) -> OracleResult<'_, Option<Zone>> {
     use crate::parser::oracle_nom::filter::parse_zone_word;
     use nom::combinator::map;
@@ -9087,6 +9088,7 @@ fn parse_graveyard_move_origin(input: &str) -> OracleResult<'_, Option<Zone>> {
             map(
                 alt((
                     value(Zone::Battlefield, tag("the battlefield")),
+                    preceded(tag("a "), parse_zone_word),
                     parse_zone_word,
                 )),
                 Some,

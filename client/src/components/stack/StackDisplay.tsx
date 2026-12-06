@@ -3,7 +3,9 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { StackEntry } from "./StackEntry.tsx";
-import { STACK_ABILITY_RAIL_HEIGHT_PX, STACK_ABILITY_RAIL_WIDTH_PX, stackFanStepPx } from "./stackLayout.ts";
+import {
+  STACK_ABILITY_RAIL_HEIGHT_PX, STACK_ABILITY_RAIL_WIDTH_PX, followsAbilityRow, stackFanStepPx,
+} from "./stackLayout.ts";
 import { pressureMultiplier } from "../../utils/stackPressure.ts";
 import { effectiveStackPressure } from "../../utils/stackThroughput.ts";
 import { StackTargetArcs } from "./StackTargetArcs.tsx";
@@ -432,12 +434,13 @@ export function StackDisplay({
     preferredStaggerX, Math.max(0, (panelWidth - panelPaddingX * 2 - abilityRailWidth - cardSize.width - 2) / gaps),
   );
   let nextEntryTop = 0;
-  const entryTops = displayStack.map((entry) => {
+  const entryTops = displayStack.map((entry, index) => {
     const top = nextEntryTop;
     // The outgoing entry's rail must clear its successor, including spells.
     // Keep the in-card text/controller clearance independent of this fan step.
     nextEntryTop += Math.max(
-      stackFanStepPx(cardSize.height), entry.kind.type === "Spell" ? 0 : STACK_ABILITY_RAIL_HEIGHT_PX,
+      stackFanStepPx(cardSize.height, followsAbilityRow(displayStack, index)),
+      entry.kind.type === "Spell" ? 0 : STACK_ABILITY_RAIL_HEIGHT_PX,
     );
     return top;
   });
@@ -636,7 +639,7 @@ export function StackDisplay({
             </button>
           ) : (
 
-          <div className="pointer-events-auto relative flex h-full flex-col overflow-hidden rounded-[10px] border border-white/10 bg-gray-950/40 shadow-[0_16px_36px_rgba(0,0,0,0.25)] backdrop-blur-sm">
+          <div className="pointer-events-auto relative flex h-full flex-col overflow-hidden rounded-[10px] border border-white/10 bg-[rgba(3,7,18,0.55)] shadow-[0_16px_36px_rgba(0,0,0,0.25)] backdrop-blur-sm">
             <div
               className="relative z-20 flex shrink-0 items-center justify-between border-b border-white/10 px-3"
               style={{ height: PANEL_HEADER_HEIGHT }}
@@ -718,6 +721,7 @@ export function StackDisplay({
                         groupedObjectIds={groupedObjectIds}
                         index={index}
                         isTop={index === displayStack.length - 1}
+                        followsAbility={followsAbilityRow(displayStack, index)}
                         isPending={stackEntryDetails[String(entry.id)]?.is_pending}
                         cardSize={cardSize}
                         onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered)}

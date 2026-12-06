@@ -938,6 +938,7 @@
     "revealedCards": "公開中: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}}マナ",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}}色",
     "paidKicked": "キック済み",
     "paidKickedTimes": "キック{{count}}回",
@@ -2796,7 +2797,8 @@
   "advance": {
     "resolve": "解決",
     "passPriority": "優先権をパス",
-    "toPhase": "{{phase}}へ"
+    "toPhase": "{{phase}}へ",
+    "toNextTurn": "次のターンへ"
   },
   "outsideGame": {
     "fromExile": "追放領域から",

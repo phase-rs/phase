@@ -13080,6 +13080,16 @@ pub(crate) fn begin_turn_would_be_prevented(
     !find_applicable_replacements(state, &proposed, registry).is_empty()
 }
 
+/// Test the same proposed beginning the scheduler will submit, without using
+/// up a pending skip or making a replacement-order choice for the viewer.
+pub(super) fn begin_phase_has_replacement(
+    state: &GameState,
+    phase: crate::types::phase::Phase,
+) -> bool {
+    let event = ProposedEvent::begin_phase(state.active_player, phase);
+    !find_applicable_replacements(state, &event, replacement_registry()).is_empty()
+}
+
 const MAX_REPLACEMENT_DEPTH: u16 = 16;
 
 /// The pipeline's pass budget for `proposed`. The bound is an engine guard

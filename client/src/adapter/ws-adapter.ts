@@ -4585,9 +4585,12 @@ export class WebSocketAdapter implements EngineAdapter {
             const sayingPending = this.pendingSayingCommands.get(msg.command_id);
             if (sayingPending) {
               this.pendingSayingCommands.delete(msg.command_id);
+              // The same stale-frame disposition as an ordinary command: the
+              // cached board is newer than this frame's.
               sayingPending.resolve({
                 events: data.events,
                 log_entries: data.log_entries,
+                delivery: "advanced",
                 is_saying: true,
               });
             }
@@ -4599,10 +4602,12 @@ export class WebSocketAdapter implements EngineAdapter {
               // The server marks its reply when the settled command was a
               // spoken payment (the game's own prompt can submit one as an
               // interaction). An unmarked stale reply stays an ordinary
-              // settlement.
+              // settlement. The cached board is newer than this frame's: not
+              // this command's pair.
               stalePending.resolve({
                 events: data.events,
                 log_entries: data.log_entries,
+                delivery: "advanced",
                 ...((data as { saying?: boolean }).saying ? { is_saying: true } : {}),
               });
               this.emit({ type: "actionPendingChanged", pending: false });
@@ -4772,18 +4777,30 @@ export class WebSocketAdapter implements EngineAdapter {
             const sayingPending = this.pendingSayingCommands.get(msg.command_id);
             if (sayingPending) {
               this.pendingSayingCommands.delete(msg.command_id);
-              sayingPending.resolve({ events: [], log_entries: [], is_saying: true });
+              // The same withheld disposition as an ordinary command: only a
+              // notice newer than the board already held withholds it.
+              const staleNotice = this.cachedStateRevision !== null && data.state_revision <= this.cachedStateRevision;
+              sayingPending.resolve({
+                events: [],
+                log_entries: [],
+                ...(staleNotice ? {} : { delivery: "withheld" as const }),
+                is_saying: true,
+              });
               withheldSaying = true;
             }
           }
           const pending = withheldSaying && msg.command_id === undefined ? null : this.submission.take(msg.command_id);
           if (pending) {
             this.settledCommandRevision = data.state_revision;
+            // A notice older than the board already held answers its command, and
+            // that board shows the command: only a newer revision is withheld.
             // Same marker rule as the delivered update: the server marks the
             // frame when the settled command was a spoken payment.
+            const staleNotice = this.cachedStateRevision !== null && data.state_revision <= this.cachedStateRevision;
             pending.resolve({
               events: [],
               log_entries: [],
+              ...(staleNotice ? {} : { delivery: "withheld" as const }),
               ...(withheldSaying ? { is_saying: true } : {}),
             });
             this.emit({ type: "actionPendingChanged", pending: false });
@@ -4816,6 +4833,7 @@ export class WebSocketAdapter implements EngineAdapter {
           pending.resolve({
             events: [],
             log_entries: [],
+            delivery: "no-op",
             ...(isSaying ? { is_saying: true } : {}),
           });
           this.emit({ type: "actionPendingChanged", pending: false });

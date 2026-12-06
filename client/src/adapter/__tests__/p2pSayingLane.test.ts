@@ -1478,7 +1478,7 @@ describe("P2P saying reply lane", () => {
     );
 
     // Guest 1's submission resolves!
-    await expect(guest1Promise).resolves.toEqual({ events: [], log_entries: [] });
+    await expect(guest1Promise).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
 
     // Host updates carry saying: true
     expect(hostBroadcasts.length).toBe(2);
@@ -1662,7 +1662,7 @@ describe("P2P saying reply lane", () => {
     );
 
     // Guest 1 settles:
-    await expect(guest1Promise).resolves.toEqual({ events: [], log_entries: [] });
+    await expect(guest1Promise).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
 
     // Host updates carry saying: true:
     expect(hostBroadcasts.length).toBe(2);
