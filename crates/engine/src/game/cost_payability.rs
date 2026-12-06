@@ -536,9 +536,10 @@ enum ObjectLegDemand {
     /// Exactly this many distinct objects, chosen by the player.
     Exactly(usize),
     /// CR 701.9b + CR 601.2h: exactly this many distinct cards the game selects
-    /// at random. Random costs are paid after every chosen cost, so the leg is
-    /// payable when this many eligible cards remain once the chosen legs have
-    /// taken theirs: the joint assignment reserves this many slots for it. The
+    /// at random. CR 601.2h pays a random cost in its second group, after the
+    /// costs without random elements, so the leg is payable when this many
+    /// eligible cards remain once the chosen legs have taken theirs: the joint
+    /// assignment reserves this many slots for it. The
     /// player can't steer which cards it takes, so it still fails closed when
     /// it shares a candidate with another leg under the overlap policy.
     AtRandom(usize),
@@ -792,7 +793,8 @@ fn object_leg_demand_and_candidates(
                     ObjectLegDemand::Exactly((*value).max(0) as usize)
                 }
                 // CR 701.9b + CR 601.2h: "discard a card at random" takes a
-                // fixed number of cards, after every chosen cost is paid.
+                // fixed number of cards, paid after the costs without random
+                // elements.
                 (QuantityExpr::Fixed { value }, CardSelectionMode::Random) => {
                     ObjectLegDemand::AtRandom((*value).max(0) as usize)
                 }

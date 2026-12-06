@@ -2957,8 +2957,8 @@ fn drive_sonic_seizure(
 }
 
 /// CR 702.81a + CR 601.2h + CR 701.9b: retraced Sonic Seizure owes two discards
-/// — the chosen land for retrace, then (random costs are paid last) one card at
-/// random. With only a Swamp in hand, the one card can't pay both: the cast is
+/// — the chosen land for retrace, paid in CR 601.2h's first group, then one
+/// card at random, paid in its second group. With only a Swamp in hand, the one card can't pay both: the cast is
 /// not offered, and announcing it anyway discards nothing and never reaches
 /// the stack (CR 733.1). With a Swamp and a second card, the land pays retrace
 /// and the random discard takes the other card: each is discarded exactly
