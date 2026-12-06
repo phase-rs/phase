@@ -1,0 +1,445 @@
+[
+  {
+    "name": "Angels",
+    "color": "White",
+    "image": "https://cards.scryfall.io/normal/front/7/6/76ce0bb4-0b40-4304-bfe3-bfe26eb2bbae.jpg?1783908884",
+    "variants": [
+      {"Giada, Font of Hope": 1, "Faithful Pikemaster": 1, "Starnheim Memento": 1, "Celestial Enforcer": 1, "Destroy Evil": 1, "Herald of the Sun": 1, "Inspiring Overseer": 1, "Light of Hope": 1, "Pacifism": 1, "Serra Angel": 1, "Youthful Valkyrie": 1, "Secluded Steppe": 1, "Thriving Heath": 1, "Plains": 7},
+      {"Giada, Font of Hope": 1, "Herald of War": 1, "Faithful Pikemaster": 1, "Starnheim Memento": 1, "Angelic Edict": 1, "Herald of the Sun": 1, "Inspiring Overseer": 1, "Pacifism": 1, "Rally of Wings": 1, "Stalwart Valkyrie": 1, "Youthful Valkyrie": 1, "Secluded Steppe": 1, "Thriving Heath": 1, "Plains": 7}
+    ]
+  },
+  {
+    "name": "Armed",
+    "color": "White",
+    "image": "https://cards.scryfall.io/normal/front/0/6/0682b734-989a-47c7-b445-84b4aa5b997b.jpg?1783908883",
+    "variants": [
+      {"Mace of the Valiant": 1, "Faithful Pikemaster": 1, "Starnheim Memento": 1, "Danitha Capashen, Paragon": 1, "Ancestral Blade": 1, "Divine Arrow": 1, "Fencing Ace": 1, "Mirran Bardiche": 1, "Pacifism": 1, "Starnheim Courser": 1, "Sunspear Shikari": 1, "Valkyrie's Sword": 1, "Thriving Heath": 1, "Plains": 7},
+      {"Stone Haven Outfitter": 1, "Faithful Pikemaster": 1, "Danitha Capashen, Paragon": 1, "Plate Armor": 1, "Ancestral Blade": 1, "Divine Arrow": 1, "Fencing Ace": 1, "Hexgold Hoverwings": 1, "Light the Way": 1, "Militant Inquisitor": 1, "Mirran Bardiche": 1, "Pacifism": 1, "Thriving Heath": 1, "Plains": 7},
+      {"Maul of the Skyclaves": 1, "Faithful Pikemaster": 1, "Danitha Capashen, Paragon": 1, "Ancestral Blade": 1, "Fencing Ace": 1, "Flutterfox": 1, "Militant Inquisitor": 1, "Mirran Bardiche": 1, "Pacifism": 1, "Resistance Reunited": 1, "Trusty Retriever": 1, "Valkyrie's Sword": 1, "Thriving Heath": 1, "Plains": 7},
+      {"Godsend": 1, "Faithful Pikemaster": 1, "Danitha Capashen, Paragon": 1, "Plate Armor": 1, "Ancestral Blade": 1, "Deadly Riposte": 1, "Fencing Ace": 1, "Militant Inquisitor": 1, "Mirran Bardiche": 1, "Pacifism": 1, "Sunspear Shikari": 1, "Thopter Architect": 1, "Thriving Heath": 1, "Plains": 7}
+    ]
+  },
+  {
+    "name": "Enchanted",
+    "color": "White",
+    "image": "https://cards.scryfall.io/normal/front/8/e/8ed56b64-23dc-4e45-a7f9-52b9909ec636.jpg?1783908882",
+    "variants": [
+      {"Eidolon of Astral Winds": 1, "Psemilla, Meletian Poet": 1, "Banishing Light": 1, "Archon of Falling Stars": 1, "Captivating Unicorn": 1, "Chosen by Heliod": 1, "Dreadful Apathy": 1, "Favored of Iroas": 1, "Flutterfox": 1, "Glory Bearers": 1, "Indomitable Will": 1, "Spirited Companion": 1, "Thriving Heath": 1, "Plains": 7},
+      {"Eidolon of Astral Winds": 1, "Psemilla, Meletian Poet": 1, "Banishing Light": 1, "Archon of Falling Stars": 1, "Cage of Hands": 1, "Cartouche of Solidarity": 1, "Flutterfox": 1, "Glory Bearers": 1, "Golden-Tail Disciple": 1, "Indomitable Will": 1, "Nyx-Fleece Ram": 1, "Sunblade Samurai": 1, "Thriving Heath": 1, "Plains": 7},
+      {"Nykthos Paragon": 1, "Starfield Mystic": 1, "Psemilla, Meletian Poet": 1, "Banishing Light": 1, "Divine Favor": 1, "Flutterfox": 1, "Glory Bearers": 1, "Golden-Tail Disciple": 1, "Indomitable Will": 1, "Nyx-Fleece Ram": 1, "Serra's Embrace": 1, "Sunblade Samurai": 1, "Thriving Heath": 1, "Plains": 7},
+      {"Archon of Sun's Grace": 1, "Psemilla, Meletian Poet": 1, "Banishing Light": 1, "Angelic Gift": 1, "Archon of Falling Stars": 1, "Dreadful Apathy": 1, "Favored of Iroas": 1, "Flutterfox": 1, "Golden-Tail Disciple": 1, "Indomitable Will": 1, "Spirited Companion": 1, "Sunblade Samurai": 1, "Thriving Heath": 1, "Plains": 7}
+    ]
+  },
+  {
+    "name": "Giddyap",
+    "color": "White",
+    "image": "https://cards.scryfall.io/normal/front/5/2/52f8e7ef-e84c-4d57-8f1c-83ec4abf5ecc.jpg?1783908883",
+    "variants": [
+      {"Thurid, Mare of Destiny": 1, "Banishing Light": 1, "Celestial Unicorn": 1, "Steadfast Unicorn": 1, "Tenacity": 1, "Brightmare": 1, "Moment of Triumph": 1, "Outflank": 1, "Ronom Unicorn": 1, "Shield Mare": 1, "Sungrace Pegasus": 1, "Sunmane Pegasus": 1, "Thriving Heath": 1, "Plains": 7}
+    ]
+  },
+  {
+    "name": "Healers",
+    "color": "White",
+    "image": "https://cards.scryfall.io/normal/front/2/4/249aab9c-9fa7-4abb-977a-af5b93c4b16d.jpg?1783908882",
+    "variants": [
+      {"Speaker of the Heavens": 1, "Hinterland Sanctifier": 1, "Qala, Ajani's Pridemate": 1, "Ajani's Pridemate": 1, "Angel of Mercy": 1, "Angel of Vitality": 1, "Brightmare": 1, "Desperate Lunge": 1, "Divine Arrow": 1, "Faith's Fetters": 1, "Mesa Unicorn": 1, "Revitalize": 1, "Kabira Crossroads": 1, "Thriving Heath": 1, "Plains": 6},
+      {"Valkyrie Harbinger": 1, "Hinterland Sanctifier": 1, "Qala, Ajani's Pridemate": 1, "Ajani's Pridemate": 1, "Angel of Vitality": 1, "Bishop's Soldier": 1, "Brightmare": 1, "Divine Arrow": 1, "Recumbent Bliss": 1, "Revitalize": 1, "Speakeasy Server": 1, "Take Up the Shield": 1, "Thriving Heath": 1, "Plains": 7},
+      {"Righteous Valkyrie": 1, "Hinterland Sanctifier": 1, "Qala, Ajani's Pridemate": 1, "Ajani's Pridemate": 1, "Angel of Mercy": 1, "Angel of Vitality": 1, "Banisher Priest": 1, "Daybreak Chaplain": 1, "Deadly Riposte": 1, "Moment of Heroism": 1, "Recumbent Bliss": 1, "Revitalize": 1, "Kabira Crossroads": 1, "Thriving Heath": 1, "Plains": 6},
+      {"Felidar Sovereign": 1, "Rhox Faithmender": 1, "Hinterland Sanctifier": 1, "Qala, Ajani's Pridemate": 1, "Ajani's Pridemate": 1, "Angel of Vitality": 1, "Battlefield Promotion": 1, "Brightmare": 1, "Divine Arrow": 1, "Faith's Fetters": 1, "Mesa Unicorn": 1, "Revitalize": 1, "Thriving Heath": 1, "Plains": 7}
+    ]
+  },
+  {
+    "name": "Heroes",
+    "color": "White",
+    "image": "https://cards.scryfall.io/normal/front/3/1/310f8ce9-0f17-4f56-b07f-c74b76e59518.jpg?1783908883",
+    "variants": [
+      {"Brigone, Soldier of Meletis": 1, "Faithful Pikemaster": 1, "Dauntless Onslaught": 1, "Akroan Skyguard": 1, "Chains of Custody": 1, "Defiant Strike": 1, "Favored Hoplite": 1, "Fencing Ace": 1, "Moment of Heroism": 1, "Tethmos High Priest": 1, "Valorous Stance": 1, "Wingsteed Rider": 1, "Thriving Heath": 1, "Plains": 7},
+      {"Brigone, Soldier of Meletis": 1, "Ojutai Exemplars": 1, "Faithful Pikemaster": 1, "Chains of Custody": 1, "Defiant Strike": 1, "Elite Skirmisher": 1, "Favored Hoplite": 1, "Fencing Ace": 1, "Gird for Battle": 1, "Repel the Darkness": 1, "Valorous Stance": 1, "Wingsteed Rider": 1, "Thriving Heath": 1, "Plains": 7}
+    ]
+  },
+  {
+    "name": "Legion",
+    "color": "White",
+    "image": "https://cards.scryfall.io/normal/front/8/0/80c5226d-1b6b-4bc9-9aaf-56eaf728a47c.jpg?1783908882",
+    "variants": [
+      {"Adeline, Resplendent Cathar": 1, "Dawnwing Marshal": 1, "Hinterland Sanctifier": 1, "Mentor of the Meek": 1, "Raise the Alarm": 1, "Ancestral Blade": 1, "Argivian Phalanx": 1, "Dauntless Unity": 1, "Make a Stand": 1, "Pacifism": 1, "Recruitment Officer": 1, "Search Party Captain": 1, "Thriving Heath": 1, "Plains": 7},
+      {"Adeline, Resplendent Cathar": 1, "Venerated Loxodon": 1, "Dawnwing Marshal": 1, "Hinterland Sanctifier": 1, "Mentor of the Meek": 1, "Raise the Alarm": 1, "Ancestral Blade": 1, "Conclave Tribunal": 1, "Dauntless Unity": 1, "Defend the Campus": 1, "Recruitment Officer": 1, "Triplicate Spirits": 1, "Memorial to Glory": 1, "Thriving Heath": 1, "Plains": 6}
+    ]
+  },
+  {
+    "name": "Prideful",
+    "color": "White",
+    "image": "https://cards.scryfall.io/normal/front/f/2/f2c023bf-0f6f-4607-ac30-736fe524d911.jpg?1783908882",
+    "variants": [
+      {"Brimaz, King of Oreskos": 1, "Dawnwing Marshal": 1, "Leonin Scimitar": 1, "Basri's Acolyte": 1, "Impeccable Timing": 1, "Ingenious Leonin": 1, "King of the Pride": 1, "Leonin of the Lost Pride": 1, "Leonin Vanguard": 1, "Pacifism": 1, "Savannah Lions": 1, "Take Up the Shield": 1, "Thriving Heath": 1, "Plains": 7}
+    ]
+  },
+  {
+    "name": "Stalwart",
+    "color": "White",
+    "image": "https://cards.scryfall.io/normal/front/2/1/21c5c68b-cfff-4e8a-8c61-7e57550df3b1.jpg?1783908883",
+    "variants": [
+      {"Generous Pup": 1, "Ajani, Adversary of Tyrants": 1, "Urdnan, Dromoka Warrior": 1, "Banishing Light": 1, "Angelic Cub": 1, "Gavony Silversmith": 1, "Patron of the Valiant": 1, "Sandsteppe Outcast": 1, "Squad Captain": 1, "Steadfast Sentry": 1, "Swift Response": 1, "Take Up the Shield": 1, "Thriving Heath": 1, "Plains": 7},
+      {"Basri's Lieutenant": 1, "Urdnan, Dromoka Warrior": 1, "Banishing Light": 1, "Basri's Acolyte": 1, "Basri's Solidarity": 1, "Battlefield Promotion": 1, "Lightwalker": 1, "Patron of the Valiant": 1, "Sandsteppe Outcast": 1, "Star Pupil": 1, "Steadfast Sentry": 1, "Swift Response": 1, "Cave of Temptation": 1, "Thriving Heath": 1, "Plains": 6},
+      {"Generous Pup": 1, "Urdnan, Dromoka Warrior": 1, "Banishing Light": 1, "Steadfast Unicorn": 1, "Expedition Raptor": 1, "Jubilant Mascot": 1, "Paladin of the Bloodstained": 1, "Relief Captain": 1, "Sandsteppe Outcast": 1, "Shoulder to Shoulder": 1, "Swift Response": 1, "Take Up the Shield": 1, "Thriving Heath": 1, "Plains": 7},
+      {"Light of the Legion": 1, "Mikaeus, the Lunarch": 1, "Urdnan, Dromoka Warrior": 1, "Banishing Light": 1, "Battlefield Promotion": 1, "Gavony Silversmith": 1, "Gird for Battle": 1, "Parhelion Patrol": 1, "Sandsteppe Outcast": 1, "Steadfast Sentry": 1, "Sunhome Stalwart": 1, "Swift Response": 1, "Thriving Heath": 1, "Plains": 7}
+    ]
+  },
+  {
+    "name": "Bookworms",
+    "color": "Blue",
+    "image": "https://cards.scryfall.io/normal/front/3/a/3a725ad9-b02a-4499-a839-028614ccbbee.jpg?1783908880",
+    "variants": [
+      {"Overflowing Insight": 1, "Starlight Snare": 1, "Syr Elenora, the Discerning": 1, "Blink of an Eye": 1, "Cartouche of Knowledge": 1, "Faerie Vandal": 1, "Lat-Nam Adept": 1, "Mystic Skyfish": 1, "Reckless Scholar": 1, "Shore Keeper": 1, "Sky-Eel School": 1, "Trial of Knowledge": 1, "Thriving Isle": 1, "Island": 7},
+      {"Teferi's Ageless Insight": 1, "Phantasmal Shieldback": 1, "Starlight Snare": 1, "Syr Elenora, the Discerning": 1, "Drag Under": 1, "Uncomfortable Chill": 1, "Faerie Vandal": 1, "Muse Drake": 1, "Mystic Skyfish": 1, "Reckless Scholar": 1, "Sky-Eel School": 1, "Witching Well": 1, "Memorial to Genius": 1, "Thriving Isle": 1, "Island": 6},
+      {"Sphinx of Enlightenment": 1, "Starlight Snare": 1, "Syr Elenora, the Discerning": 1, "Drag Under": 1, "Cartouche of Knowledge": 1, "Lat-Nam Adept": 1, "Mystic Skyfish": 1, "Omen of the Sea": 1, "Reckless Scholar": 1, "Shore Keeper": 1, "Thopter Mechanic": 1, "Trial of Knowledge": 1, "Thriving Isle": 1, "Island": 7},
+      {"Nadir Kraken": 1, "Phantasmal Shieldback": 1, "Starlight Snare": 1, "Syr Elenora, the Discerning": 1, "Drag Under": 1, "Faerie Vandal": 1, "Lat-Nam Adept": 1, "Opt": 1, "Reckless Scholar": 1, "Sky-Eel School": 1, "Soul Read": 1, "Tolarian Kraken": 1, "Memorial to Genius": 1, "Thriving Isle": 1, "Island": 6}
+    ]
+  },
+  {
+    "name": "Drowned",
+    "color": "Blue",
+    "image": "https://cards.scryfall.io/normal/front/6/f/6f573891-83f4-44b7-932c-c60134edb10d.jpg?1783908881",
+    "variants": [
+      {"Neerdiv, Devious Diver": 1, "Sudden Insight": 1, "Deep Analysis": 1, "Expendable Lackey": 1, "Locked in the Cemetery": 1, "Merfolk Pupil": 1, "Organ Hoarder": 1, "Screaming Swarm": 1, "Shipwreck Dowser": 1, "Silent Departure": 1, "Stitched Drake": 1, "Wall of Lost Thoughts": 1, "Ipnu Rivulet": 1, "Thriving Isle": 1, "Island": 6},
+      {"Neerdiv, Devious Diver": 1, "Cackling Counterpart": 1, "Sudden Insight": 1, "Cruel Witness": 1, "Deep Analysis": 1, "Draugr Thought-Thief": 1, "Expendable Lackey": 1, "Locked in the Cemetery": 1, "Screaming Swarm": 1, "Towering-Wave Mystic": 1, "Waker of Waves": 1, "Wall of Lost Thoughts": 1, "Thriving Isle": 1, "Island": 7}
+    ]
+  },
+  {
+    "name": "Illusions",
+    "color": "Blue",
+    "image": "https://cards.scryfall.io/normal/front/8/a/8a0596e6-b04d-43d0-96b3-f0588e400f1f.jpg?1783908880",
+    "variants": [
+      {"Pol Jamaar, Illusionist": 1, "Lord of the Unreal": 1, "Phantasmal Shieldback": 1, "Starlight Snare": 1, "Murmuring Mystic": 1, "Haunting Figment": 1, "Krovikan Mist": 1, "Oneirophage": 1, "Opt": 1, "Phantasmal Form": 1, "Phantom Ninja": 1, "Supreme Will": 1, "Thriving Isle": 1, "Island": 7}
+    ]
+  },
+  {
+    "name": "Inventive",
+    "color": "Blue",
+    "image": "https://cards.scryfall.io/normal/front/6/2/625540a7-5bf4-4168-9a66-fa8a74306b59.jpg?1783908879",
+    "variants": [
+      {"Sai, Master Thopterist": 1, "Gilded Scuttler": 1, "Ornithopter of Paradise": 1, "Blink of an Eye": 1, "Bury in Books": 1, "Experimental Aviator": 1, "Filigree Attendant": 1, "Gearseeker Serpent": 1, "Chief of the Foundry": 1, "Eager Construct": 1, "Prophetic Prism": 1, "Whirlermaker": 1, "Seat of the Synod": 1, "Thriving Isle": 1, "Island": 6},
+      {"Sai, Master Thopterist": 1, "Shimmer Dragon": 1, "Gilded Scuttler": 1, "Ornithopter of Paradise": 1, "Experimental Aviator": 1, "Malfunction": 1, "Chief of the Foundry": 1, "Eager Construct": 1, "Fireshrieker": 1, "Prophetic Prism": 1, "Treasure Keeper": 1, "Universal Solvent": 1, "Seat of the Synod": 1, "Thriving Isle": 1, "Island": 6},
+      {"Padeem, Consul of Innovation": 1, "Thought Monitor": 1, "Gilded Scuttler": 1, "Ornithopter of Paradise": 1, "Experimental Aviator": 1, "Fading Hope": 1, "Malfunction": 1, "Thoughtcast": 1, "Chief of the Foundry": 1, "Myr Enforcer": 1, "Patchwork Automaton": 1, "Prophetic Prism": 1, "Seat of the Synod": 1, "Thriving Isle": 1, "Island": 6},
+      {"Padeem, Consul of Innovation": 1, "Gilded Scuttler": 1, "Shardless Outlander": 1, "Ornithopter of Paradise": 1, "Blink of an Eye": 1, "Bury in Books": 1, "Experimental Aviator": 1, "Chief of the Foundry": 1, "Eager Construct": 1, "Guardian Idol": 1, "Prophetic Prism": 1, "Treasure Keeper": 1, "Seat of the Synod": 1, "Thriving Isle": 1, "Island": 6}
+    ]
+  },
+  {
+    "name": "Ninjas",
+    "color": "Blue",
+    "image": "https://cards.scryfall.io/normal/front/f/2/f2c8cf2c-2a2f-4609-baf5-c58da0c91cc2.jpg?1783908880",
+    "variants": [
+      {"Taeko, the Patient Avalanche": 1, "Starlight Snare": 1, "Ninja of the Deep Hours": 1, "Fading Hope": 1, "Moon-Circuit Hacker": 1, "Moonsnare Specialist": 1, "Network Disruptor": 1, "Nightveil Sprite": 1, "Phantom Ninja": 1, "Prosperous Thief": 1, "Smoke Shroud": 1, "Whirlwind Denial": 1, "Thriving Isle": 1, "Island": 7}
+    ]
+  },
+  {
+    "name": "Of the Coast",
+    "color": "Blue",
+    "image": "https://cards.scryfall.io/normal/front/7/9/79f99cfc-543f-40af-afa7-a6557fa8cc1d.jpg?1783908879",
+    "variants": [
+      {"Plagon, Lord of the Beach": 1, "Delightful Discovery": 1, "Gilded Scuttler": 1, "Starlight Snare": 1, "Run Ashore": 1, "Kapsho Kitefins": 1, "Omen of the Sea": 1, "Purple-Crystal Crab": 1, "Shorecomber Crab": 1, "Sigiled Starfish": 1, "Tidepool Turtle": 1, "Yarok's Wavecrasher": 1, "Lonely Sandbar": 1, "Thriving Isle": 1, "Island": 6},
+      {"Plagon, Lord of the Beach": 1, "Delightful Discovery": 1, "Gilded Scuttler": 1, "Starlight Snare": 1, "Run Ashore": 1, "Azure Drake": 1, "Glimmerbell": 1, "Opt": 1, "Shipwreck Dowser": 1, "Shorecomber Crab": 1, "Sigiled Starfish": 1, "Tidepool Turtle": 1, "Lonely Sandbar": 1, "Thriving Isle": 1, "Island": 6}
+    ]
+  },
+  {
+    "name": "Soaring",
+    "color": "Blue",
+    "image": "https://cards.scryfall.io/normal/front/4/a/4a8a0e38-0007-419f-99ba-02c98de40e0a.jpg?1783908879",
+    "variants": [
+      {"Windreader Sphinx": 1, "Starlight Snare": 1, "Cynette, Jelly Drover": 1, "Uncomfortable Chill": 1, "Aerial Guide": 1, "Gust of Wind": 1, "Nightveil Sprite": 1, "Serpentine Ambush": 1, "Tide Skimmer": 1, "Warden of Evos Isle": 1, "Waterkin Shaman": 1, "Winged Words": 1, "Thriving Isle": 1, "Island": 7},
+      {"Cavalier of Gales": 1, "Starlight Snare": 1, "Cynette, Jelly Drover": 1, "Aerial Guide": 1, "Cartouche of Knowledge": 1, "Gust of Wind": 1, "Majestic Metamorphosis": 1, "Owl Familiar": 1, "Shorecomber Crab": 1, "Tide Skimmer": 1, "Trial of Knowledge": 1, "Warden of Evos Isle": 1, "Thriving Isle": 1, "Island": 7},
+      {"Mu Yanling, Sky Dancer": 1, "Starlight Snare": 1, "Cynette, Jelly Drover": 1, "Aerial Guide": 1, "Cloudkin Seer": 1, "Gust of Wind": 1, "Malcator's Watcher": 1, "Serpentine Ambush": 1, "Thopter Mechanic": 1, "Tide Skimmer": 1, "Windstorm Drake": 1, "Winged Words": 1, "Thriving Isle": 1, "Island": 7},
+      {"Sprite Noble": 1, "Stolen by the Fae": 1, "Starlight Snare": 1, "Cynette, Jelly Drover": 1, "Faerie Seer": 1, "Aerial Guide": 1, "Air Elemental": 1, "Majestic Metamorphosis": 1, "Nightveil Sprite": 1, "Opt": 1, "Tide Skimmer": 1, "Winged Words": 1, "Thriving Isle": 1, "Island": 7}
+    ]
+  },
+  {
+    "name": "Surprise!",
+    "color": "Blue",
+    "image": "https://cards.scryfall.io/normal/front/1/d/1dbf2409-0f6b-4053-b4e0-308d3f0b7c31.jpg?1783908879",
+    "variants": [
+      {"Thryx, the Sudden Storm": 1, "Delightful Discovery": 1, "Brineborn Cutthroat": 1, "Capture Sphere": 1, "Chrome Prowler": 1, "Crystacean": 1, "Opt": 1, "Slimebind": 1, "Spectral Sailor": 1, "Stinging Lionfish": 1, "Undersea Invader": 1, "Wind Strider": 1, "Thriving Isle": 1, "Island": 7},
+      {"Thryx, the Sudden Storm": 1, "Voracious Greatshark": 1, "Delightful Discovery": 1, "Brineborn Cutthroat": 1, "Capture Sphere": 1, "Naiad of Hidden Coves": 1, "Opt": 1, "Pestermite": 1, "Spectral Sailor": 1, "Starlit Mantle": 1, "Stinging Lionfish": 1, "Undersea Invader": 1, "Thriving Isle": 1, "Island": 7},
+      {"Venser, Shaper Savant": 1, "Starlight Snare": 1, "Breaching Hippocamp": 1, "Brineborn Cutthroat": 1, "Naiad of Hidden Coves": 1, "Opt": 1, "Pestermite": 1, "Spectral Sailor": 1, "Starlit Mantle": 1, "Stinging Lionfish": 1, "Supreme Will": 1, "Wind Strider": 1, "Thriving Isle": 1, "Island": 7},
+      {"Venser, Shaper Savant": 1, "Wavebreak Hippocamp": 1, "Starlight Snare": 1, "Uncomfortable Chill": 1, "Aven Reedstalker": 1, "Brineborn Cutthroat": 1, "Fading Hope": 1, "Soul Read": 1, "Spectral Sailor": 1, "Stinging Lionfish": 1, "Vexing Gull": 1, "Wind Strider": 1, "Thriving Isle": 1, "Island": 7}
+    ]
+  },
+  {
+    "name": "Wizards",
+    "color": "Blue",
+    "image": "https://cards.scryfall.io/normal/front/f/4/f452c190-2ccb-4cc9-8080-f15f487231bb.jpg?1783908879",
+    "variants": [
+      {"Naban, Dean of Iteration": 1, "Starlight Snare": 1, "Faerie Seer": 1, "Academy Journeymage": 1, "Archaeomancer": 1, "Augur of Bolas": 1, "Choking Tethers": 1, "Cloudkin Seer": 1, "Concentrate": 1, "Exclusion Mage": 1, "Remand": 1, "Windcaller Aven": 1, "Thriving Isle": 1, "Island": 7},
+      {"Naban, Dean of Iteration": 1, "Aether Channeler": 1, "Starlight Snare": 1, "Faerie Seer": 1, "Academy Journeymage": 1, "Augur of Bolas": 1, "Chilling Trap": 1, "Expedition Diviner": 1, "Frost Trickster": 1, "Opportunity": 1, "Remand": 1, "Shipwreck Dowser": 1, "Thriving Isle": 1, "Island": 7}
+    ]
+  },
+  {
+    "name": "Clerics",
+    "color": "Black",
+    "image": "https://cards.scryfall.io/normal/front/1/3/1399bc6c-365e-4597-8a66-3d1ffd24e3cc.jpg?1783908879",
+    "variants": [
+      {"Taborax, Hope's Demise": 1, "Nullpriest of Oblivion": 1, "Revoke Demise": 1, "Bonecaller Cleric": 1, "Dark Bargain": 1, "Agonizing Syphon": 1, "Archfiend's Vessel": 1, "Disfigure": 1, "Eerie Soultender": 1, "Koma's Faithful": 1, "Scion of the Swarm": 1, "Skemfar Shadowsage": 1, "Thriving Moor": 1, "Swamp": 7},
+      {"Taborax, Hope's Demise": 1, "Revoke Demise": 1, "Bonecaller Cleric": 1, "Dark Bargain": 1, "Priest of Gix": 1, "Archfiend's Vessel": 1, "Disfigure": 1, "Elderfang Disciple": 1, "Entomber Exarch": 1, "Koma's Faithful": 1, "Scion of the Swarm": 1, "Severed Strands": 1, "Thriving Moor": 1, "Swamp": 7},
+      {"Vito, Thorn of the Dusk Rose": 1, "Revoke Demise": 1, "Bonecaller Cleric": 1, "Dark Bargain": 1, "Agonizing Syphon": 1, "Dark Supplicant": 1, "Eerie Soultender": 1, "Elderfang Disciple": 1, "Koma's Faithful": 1, "Moment of Craving": 1, "Scion of Darkness": 1, "Skemfar Shadowsage": 1, "Thriving Moor": 1, "Swamp": 7},
+      {"Vito, Thorn of the Dusk Rose": 1, "Priest of Forgotten Gods": 1, "Revoke Demise": 1, "Bonecaller Cleric": 1, "Dark Bargain": 1, "Priest of Gix": 1, "Alchemist's Gift": 1, "Archfiend's Vessel": 1, "Extinguish the Light": 1, "Scion of the Swarm": 1, "Skemfar Shadowsage": 1, "Stronghold Confessor": 1, "Thriving Moor": 1, "Swamp": 7}
+    ]
+  },
+  {
+    "name": "Ghastly",
+    "color": "Black",
+    "image": "https://cards.scryfall.io/normal/front/a/f/af52e749-4716-449a-9b96-d1c67fa98302.jpg?1783908878",
+    "variants": [
+      {"Harvester of Souls": 1, "Ozox, the Clattering King": 1, "Blood Beckoning": 1, "Doomed Dissenter": 1, "Dross Hopper": 1, "Falkenrath Noble": 1, "Moan of the Unhallowed": 1, "Morbid Opportunist": 1, "Murder": 1, "Tragic Slip": 1, "Village Rites": 1, "Wakedancer": 1, "Thriving Moor": 1, "Swamp": 7},
+      {"Bloodgift Demon": 1, "Ozox, the Clattering King": 1, "Blood Beckoning": 1, "Defenestrate": 1, "Doomed Dissenter": 1, "Falkenrath Noble": 1, "Gnawing Zombie": 1, "Moan of the Unhallowed": 1, "Morbid Opportunist": 1, "Tragic Slip": 1, "Typhoid Rats": 1, "Village Rites": 1, "Thriving Moor": 1, "Swamp": 7},
+      {"Reaper from the Abyss": 1, "Wriggling Grub": 1, "Ozox, the Clattering King": 1, "Deadly Dispute": 1, "Blood Beckoning": 1, "Boneclad Necromancer": 1, "Dross Hopper": 1, "Falkenrath Noble": 1, "Morbid Opportunist": 1, "Morkrut Behemoth": 1, "Murder": 1, "Tragic Slip": 1, "Thriving Moor": 1, "Swamp": 7},
+      {"Army of the Damned": 1, "Ozox, the Clattering King": 1, "Deadly Dispute": 1, "Shambling Ghast": 1, "Crawl from the Cellar": 1, "Defenestrate": 1, "Doomed Dissenter": 1, "Falkenrath Noble": 1, "Moan of the Unhallowed": 1, "Morbid Opportunist": 1, "Tragic Slip": 1, "Wakedancer": 1, "Thriving Moor": 1, "Swamp": 7}
+    ]
+  },
+  {
+    "name": "Grave Robbers",
+    "color": "Black",
+    "image": "https://cards.scryfall.io/normal/front/7/c/7c363de3-af48-4e4a-b179-a77f05c06be7.jpg?1783908878",
+    "variants": [
+      {"Gorex, the Tombshell": 1, "Revoke Demise": 1, "Eternal Taskmaster": 1, "Deal Gone Bad": 1, "Diregraf Scavenger": 1, "Eye Collector": 1, "Gorging Vulture": 1, "Grave Strength": 1, "Graveblade Marauder": 1, "Gravedigger": 1, "Murder": 1, "Wailing Ghoul": 1, "Thriving Moor": 1, "Swamp": 7},
+      {"Gorex, the Tombshell": 1, "Doomed Necromancer": 1, "Revoke Demise": 1, "Eternal Taskmaster": 1, "Deal Gone Bad": 1, "Dusk Mangler": 1, "Eye Collector": 1, "Fake Your Own Death": 1, "Gorging Vulture": 1, "Moodmark Painter": 1, "Necrotic Wound": 1, "Undead Butler": 1, "Thriving Moor": 1, "Swamp": 7},
+      {"Isareth the Awakener": 1, "Revoke Demise": 1, "Eternal Taskmaster": 1, "Boneclad Necromancer": 1, "Deal Gone Bad": 1, "Dreadhound": 1, "Gorging Vulture": 1, "Grave Strength": 1, "Gravedigger": 1, "Murder": 1, "Persistent Specimen": 1, "Wailing Ghoul": 1, "Memorial to Folly": 1, "Thriving Moor": 1, "Swamp": 6},
+      {"Isareth the Awakener": 1, "Liliana, Death's Majesty": 1, "Revoke Demise": 1, "Shardless Outlander": 1, "Eternal Taskmaster": 1, "Deal Gone Bad": 1, "Goremand": 1, "Gorging Vulture": 1, "Gravedigger": 1, "Murder": 1, "Persistent Specimen": 1, "Undead Butler": 1, "Thriving Moor": 1, "Swamp": 7}
+    ]
+  },
+  {
+    "name": "Icky",
+    "color": "Black",
+    "image": "https://cards.scryfall.io/normal/front/5/2/520d3b08-bd71-422c-ae6b-d67360a36aca.jpg?1783908879",
+    "variants": [
+      {"Fumulus, the Infestation": 1, "Wriggling Grub": 1, "Eaten Alive": 1, "Devouring Swarm": 1, "Durable Coilbug": 1, "Fretwork Colony": 1, "Go for the Throat": 1, "Heartstabber Mosquito": 1, "Nantuko Husk": 1, "Subtle Strike": 1, "Swarm of Bloodflies": 1, "Village Rites": 1, "Thriving Moor": 1, "Swamp": 7},
+      {"Fumulus, the Infestation": 1, "Endless Cockroaches": 1, "Wriggling Grub": 1, "Eaten Alive": 1, "Devouring Swarm": 1, "Go for the Throat": 1, "Heartstabber Mosquito": 1, "Morkrut Necropod": 1, "Nantuko Husk": 1, "Subtle Strike": 1, "Torment of Scarabs": 1, "Virus Beetle": 1, "Thriving Moor": 1, "Swamp": 7}
+    ]
+  },
+  {
+    "name": "Ne'er-Do-Wells",
+    "color": "Black",
+    "image": "https://cards.scryfall.io/normal/front/8/c/8c9b9aa1-9e51-4d91-a54d-6ea894dd5a2b.jpg?1783908877",
+    "variants": [
+      {"Rev, Tithe Extractor": 1, "Serpent Assassin": 1, "Thieves' Tools": 1, "Audacious Thief": 1, "Crooked Custodian": 1, "Fake Your Own Death": 1, "Foul Play": 1, "Masked Blackguard": 1, "Midnight Assassin": 1, "Morbid Opportunist": 1, "Murder": 1, "Pilfering Imp": 1, "Thriving Moor": 1, "Swamp": 7},
+      {"Rev, Tithe Extractor": 1, "Thieves' Guild Enforcer": 1, "Grim Bounty": 1, "Thieves' Tools": 1, "Audacious Thief": 1, "Balustrade Spy": 1, "Bloodtithe Collector": 1, "Expedition Skulker": 1, "Fake Your Own Death": 1, "Foul Play": 1, "Masked Blackguard": 1, "Morbid Opportunist": 1, "Thriving Moor": 1, "Swamp": 7}
+    ]
+  },
+  {
+    "name": "Nefarious",
+    "color": "Black",
+    "image": "https://cards.scryfall.io/normal/front/f/6/f6570792-4428-4a84-a8e8-8436a459c173.jpg?1783908877",
+    "variants": [
+      {"Vilis, Broker of Blood": 1, "Dark Confidant": 1, "Scourge of the Undercity": 1, "Howling Banshee": 1, "Alchemist's Gift": 1, "Arrogant Outlaw": 1, "Audacious Thief": 1, "Infernal Grasp": 1, "Read the Bones": 1, "Ulcerate": 1, "Vampire Scrivener": 1, "Metalspinner's Puzzleknot": 1, "Thriving Moor": 1, "Swamp": 7}
+    ]
+  },
+  {
+    "name": "Snakes",
+    "color": "Black",
+    "image": "https://cards.scryfall.io/normal/front/3/8/3883b87c-70d2-4dd9-9fe2-4e16e9f570a0.jpg?1783908876",
+    "variants": [
+      {"Aphelia, Viper Whisperer": 1, "Hooded Blightfang": 1, "Scourge of the Undercity": 1, "Killing Glare": 1, "Serpent Assassin": 1, "Coat with Venom": 1, "Night's Whisper": 1, "Pharika's Chosen": 1, "Ukud Cobra": 1, "Venomous Hierophant": 1, "Vraska's Finisher": 1, "Gorgon Flail": 1, "Thriving Moor": 1, "Swamp": 7}
+    ]
+  },
+  {
+    "name": "Treasures",
+    "color": "Black",
+    "image": "https://cards.scryfall.io/normal/front/f/4/f47c2049-a7f3-4a44-b24f-4c5cdf49feac.jpg?1783908876",
+    "variants": [
+      {"Evereth, Viceroy of Plunder": 1, "Ruthless Technomancer": 1, "Deadly Dispute": 1, "Grim Bounty": 1, "Shambling Ghast": 1, "Bastion of Remembrance": 1, "Dire Fleet Hoarder": 1, "Fake Your Own Death": 1, "Pitiless Plunderer": 1, "Reassembling Skeleton": 1, "Ruthless Knave": 1, "Undercity Scrounger": 1, "Thriving Moor": 1, "Swamp": 7},
+      {"Evereth, Viceroy of Plunder": 1, "Deadly Dispute": 1, "Shambling Ghast": 1, "Contract Killing": 1, "Dire Fleet Hoarder": 1, "Dusk Mangler": 1, "Fake Your Own Death": 1, "Pitiless Plunderer": 1, "Powerstone Fracture": 1, "Reassembling Skeleton": 1, "Ruthless Knave": 1, "Undercity Scrounger": 1, "Thriving Moor": 1, "Vault of Whispers": 1, "Swamp": 6}
+    ]
+  },
+  {
+    "name": "Vampires",
+    "color": "Black",
+    "image": "https://cards.scryfall.io/normal/front/8/a/8af84fcb-ab30-4638-9082-f83a6193b3d1.jpg?1783908876",
+    "variants": [
+      {"Sangromancer": 1, "Scourge of the Undercity": 1, "Nazar, the Velvet Fang": 1, "Skymarch Bloodletter": 1, "Bleed Dry": 1, "Blood Burglar": 1, "Blood Fountain": 1, "Bloodtithe Collector": 1, "Gift of Fangs": 1, "Gluttonous Guest": 1, "Urge to Feed": 1, "Vampire of the Dire Moon": 1, "Thriving Moor": 1, "Swamp": 7},
+      {"Crossway Troublemakers": 1, "Sanctum Seeker": 1, "Scourge of the Undercity": 1, "Nazar, the Velvet Fang": 1, "Alchemist's Gift": 1, "Bleed Dry": 1, "Blood Fountain": 1, "Bloodthirsty Aerialist": 1, "Creeping Bloodsucker": 1, "Gluttonous Guest": 1, "Urge to Feed": 1, "Vampire of the Dire Moon": 1, "Thriving Moor": 1, "Swamp": 7},
+      {"Necropolis Regent": 1, "Scourge of the Undercity": 1, "Nazar, the Velvet Fang": 1, "Skymarch Bloodletter": 1, "Bleed Dry": 1, "Blood Fountain": 1, "Creeping Bloodsucker": 1, "Gift of Fangs": 1, "Gluttonous Guest": 1, "Go for the Throat": 1, "Thirsting Bloodlord": 1, "Vicious Conquistador": 1, "Thriving Moor": 1, "Swamp": 7},
+      {"Rodolf Duskbringer": 1, "Scourge of the Undercity": 1, "Nazar, the Velvet Fang": 1, "Bleed Dry": 1, "Blood Burglar": 1, "Blood Fountain": 1, "Epicure of Blood": 1, "Exsanguinate": 1, "Gluttonous Guest": 1, "Moment of Craving": 1, "Vampire Nighthawk": 1, "Vampire of the Dire Moon": 1, "Thriving Moor": 1, "Swamp": 7}
+    ]
+  },
+  {
+    "name": "Bloody",
+    "color": "Red",
+    "image": "https://cards.scryfall.io/normal/front/3/d/3d2ca481-97c2-4753-bf02-f4d6c6aca056.jpg?1783908875",
+    "variants": [
+      {"Anje's Ravager": 1, "Ivora, Insatiable Heir": 1, "Abandon Reason": 1, "Belligerent Guest": 1, "Blood Petal Celebrant": 1, "Falkenrath Celebrants": 1, "Flame-Blessed Bolt": 1, "Incorrigible Youths": 1, "Soul Sear": 1, "Stolen Vitality": 1, "Voldaren Duelist": 1, "Voldaren Epicure": 1, "Thriving Bluff": 1, "Mountain": 7},
+      {"Markov Blademaster": 1, "Markov Enforcer": 1, "Ivora, Insatiable Heir": 1, "Blood Hypnotist": 1, "Blood Petal Celebrant": 1, "Falkenrath Celebrants": 1, "Flame-Blessed Bolt": 1, "Insolent Neonate": 1, "Markov Retribution": 1, "Soul Sear": 1, "Stolen Vitality": 1, "Voldaren Duelist": 1, "Thriving Bluff": 1, "Mountain": 7},
+      {"Scion of Opulence": 1, "Ivora, Insatiable Heir": 1, "Blood Feud": 1, "Belligerent Guest": 1, "Blood Petal Celebrant": 1, "Falkenrath Celebrants": 1, "Flame-Blessed Bolt": 1, "Insolent Neonate": 1, "Markov Warlord": 1, "Soul Sear": 1, "Vampiric Fury": 1, "Voldaren Duelist": 1, "Thriving Bluff": 1, "Mountain": 7},
+      {"Falkenrath Marauders": 1, "Ivora, Insatiable Heir": 1, "Blood Feud": 1, "Belligerent Guest": 1, "Blood Petal Celebrant": 1, "Falkenrath Celebrants": 1, "Neonate's Rush": 1, "Soul Sear": 1, "Stolen Vitality": 1, "Voldaren Ambusher": 1, "Voldaren Duelist": 1, "Voldaren Epicure": 1, "Thriving Bluff": 1, "Mountain": 7}
+    ]
+  },
+  {
+    "name": "Burning",
+    "color": "Red",
+    "image": "https://cards.scryfall.io/normal/front/5/7/572abf8a-777a-46c5-8cf7-939ac6a43ae9.jpg?1783908876",
+    "variants": [
+      {"Rionya, Fire Dancer": 1, "Firespitter Whelp": 1, "Hearts on Fire": 1, "Fathom Fleet Firebrand": 1, "Goblin Fireslinger": 1, "Bloodfire Expert": 1, "Chandra's Spitfire": 1, "Firebrand Archer": 1, "Flames of the Firebrand": 1, "Jaya's Firenado": 1, "Play with Fire": 1, "Wildfire Elemental": 1, "Thriving Bluff": 1, "Mountain": 7}
+    ]
+  },
+  {
+    "name": "Copied",
+    "color": "Red",
+    "image": "https://cards.scryfall.io/normal/front/d/0/d0d61ec8-83c9-40a2-9540-e93a5c574983.jpg?1783908875",
+    "variants": [
+      {"Zada, Hedron Grinder": 1, "Scholar of Combustion": 1, "Guttersnipe": 1, "Kiln Fiend": 1, "Crimson Wisps": 1, "Cyclops Electromancer": 1, "Fire Prophecy": 1, "Fists of Flame": 1, "Invigorated Rampage": 1, "Renegade Tactics": 1, "Spellgorger Weird": 1, "Young Pyromancer": 1, "Thriving Bluff": 1, "Mountain": 7},
+      {"Zada, Hedron Grinder": 1, "Charmbreaker Devils": 1, "Firespitter Whelp": 1, "Hearts on Fire": 1, "Scholar of Combustion": 1, "Kiln Fiend": 1, "Ancestral Anger": 2, "Cyclops Electromancer": 1, "Fire Prophecy": 1, "Uncaged Fury": 1, "Young Pyromancer": 1, "Thriving Bluff": 1, "Mountain": 7}
+    ]
+  },
+  {
+    "name": "Dragons",
+    "color": "Red",
+    "image": "https://cards.scryfall.io/normal/front/8/3/836aff2e-4ef9-48a8-b4c0-5221c5d7b9ad.jpg?1783908877",
+    "variants": [
+      {"Lathliss, Dragon Queen": 1, "Firespitter Whelp": 1, "Carnelian Orb of Dragonkind": 1, "Dragon's Fire": 1, "Seize the Spoils": 1, "Bathe in Dragonfire": 1, "Dragon Hatchling": 1, "Dragon Whelp": 1, "Dragonlord's Servant": 1, "Rapacious Dragon": 1, "Sparktongue Dragon": 1, "Forgotten Cave": 1, "Thriving Bluff": 1, "Mountain": 7},
+      {"Lathliss, Dragon Queen": 1, "Sarkhan, Fireblood": 1, "Firespitter Whelp": 1, "Dragon's Fire": 1, "Seize the Spoils": 1, "Dragon Hatchling": 1, "Dragon Whelp": 1, "Dragonlord's Servant": 1, "Hellkite Whelp": 1, "Sarkhan's Rage": 1, "Sparktongue Dragon": 1, "Forgotten Cave": 1, "Thriving Bluff": 1, "Mountain": 7}
+    ]
+  },
+  {
+    "name": "Goblins",
+    "color": "Red",
+    "image": "https://cards.scryfall.io/normal/front/5/3/53be77ed-45e2-4344-95cc-f6715d79d8ff.jpg?1783908874",
+    "variants": [
+      {"Dropkick Bomber": 1, "Goblin Surprise": 1, "General Kreat, the Boltbringer": 1, "Battle Cry Goblin": 1, "Krenko's Command": 1, "Volley Veteran": 1, "Brute Strength": 1, "Fissure Wizard": 1, "Goblin Researcher": 1, "Open Fire": 1, "Shock": 1, "Weaselback Redcap": 1, "Thriving Bluff": 1, "Mountain": 7},
+      {"Dropkick Bomber": 1, "Goblin Goliath": 1, "Goblin Surprise": 1, "General Kreat, the Boltbringer": 1, "Battle Cry Goblin": 1, "Krenko's Command": 1, "Volley Veteran": 1, "Goblin Arsonist": 1, "Kindled Fury": 1, "Mogg Flunkies": 1, "Open Fire": 1, "Shock": 1, "Thriving Bluff": 1, "Mountain": 7},
+      {"Krenko, Tin Street Kingpin": 1, "Goblin Surprise": 1, "General Kreat, the Boltbringer": 1, "Beetleback Chief": 1, "Goblin Smuggler": 1, "Krenko's Command": 1, "Volley Veteran": 1, "Goblin Trailblazer": 1, "Open Fire": 1, "Scavenged Blade": 1, "Shock": 1, "Weaselback Redcap": 1, "Thriving Bluff": 1, "Mountain": 7},
+      {"Goblin Rabblemaster": 1, "Goblin Surprise": 1, "General Kreat, the Boltbringer": 1, "Battle Cry Goblin": 1, "Destructive Digger": 1, "Krenko's Command": 1, "Volley Veteran": 1, "Brute Strength": 1, "Fanatical Firebrand": 1, "Fire Prophecy": 1, "Fissure Wizard": 1, "Shock": 1, "Thriving Bluff": 1, "Mountain": 7}
+    ]
+  },
+  {
+    "name": "Stoked",
+    "color": "Red",
+    "image": "https://cards.scryfall.io/normal/front/1/3/131af7ec-0d7a-4a9b-98a7-1dc5fdf17011.jpg?1783908875",
+    "variants": [
+      {"Frontline Heroism": 1, "Hearts on Fire": 1, "Scholar of Combustion": 1, "Cleon, Merry Champion": 1, "Kiln Fiend": 1, "Arena Athlete": 1, "Resistance Skywarden": 1, "Roil Eruption": 1, "Satyr Hoplite": 1, "Titan's Strength": 1, "Twinferno": 1, "Uncaged Fury": 1, "Thriving Bluff": 1, "Mountain": 7},
+      {"Dreadhorde Arcanist": 1, "Hearts on Fire": 1, "Cleon, Merry Champion": 1, "Kiln Fiend": 1, "Arena Athlete": 1, "Coordinated Assault": 1, "Hero of the Games": 1, "Resistance Skywarden": 1, "Roil Eruption": 1, "Satyr Hoplite": 1, "Titan's Strength": 1, "Unleash Fury": 1, "Thriving Bluff": 1, "Mountain": 7},
+      {"Frontline Heroism": 1, "Mirrorwing Dragon": 1, "Hearts on Fire": 1, "Scholar of Combustion": 1, "Cleon, Merry Champion": 1, "Akroan Crusader": 1, "Arena Athlete": 1, "Roil Eruption": 1, "Titan's Strength": 1, "Twinferno": 1, "Unleash Fury": 1, "Young Pyromancer": 1, "Thriving Bluff": 1, "Mountain": 7},
+      {"Goblin Dark-Dwellers": 1, "Hearts on Fire": 1, "Cleon, Merry Champion": 1, "Akroan Crusader": 1, "Arena Athlete": 1, "Crimson Wisps": 1, "Hero of the Games": 1, "Infuriate": 1, "Roil Eruption": 1, "Uncaged Fury": 1, "Weaver of Lightning": 1, "Young Pyromancer": 1, "Thriving Bluff": 1, "Mountain": 7}
+    ]
+  },
+  {
+    "name": "Too Many",
+    "color": "Red",
+    "image": "https://cards.scryfall.io/normal/front/4/a/4a304541-a98c-4b27-b9b1-797936d34a7c.jpg?1783908875",
+    "variants": [
+      {"Fiendish Duo": 1, "Goblin Surprise": 1, "Brothers Yamazaki": 2, "Battle-Rattle Shaman": 1, "Krenko's Command": 1, "Furious Reprisal": 1, "Mogg Flunkies": 1, "Pigment Storm": 1, "Reckless Impulse": 1, "Twinferno": 1, "Weaselback Redcap": 1, "Thriving Bluff": 1, "Mountain": 7}
+    ]
+  },
+  {
+    "name": "Warriors",
+    "color": "Red",
+    "image": "https://cards.scryfall.io/normal/front/b/3/b31b927c-80bf-4922-9a36-7c52d3520fd4.jpg?1783908874",
+    "variants": [
+      {"Gornog, the Red Reaper": 1, "Ghitu Encampment": 1, "Boggart Brute": 1, "Boldwyr Intimidator": 1, "Expedition Champion": 1, "Goma Fada Vanguard": 1, "Keldon Raider": 1, "Kindled Fury": 1, "Kruin Striker": 1, "Pyrophobia": 1, "Soul Sear": 1, "Wrecking Crew": 1, "Relic Axe": 1, "Thriving Bluff": 1, "Mountain": 6},
+      {"Gornog, the Red Reaper": 1, "Kargan Intimidator": 1, "Ghitu Encampment": 1, "Boldwyr Intimidator": 1, "Daybreak Combatants": 1, "Goma Fada Vanguard": 1, "Infuriate": 1, "Keldon Raider": 1, "Pyrophobia": 1, "Soul Sear": 1, "Unstoppable Ogre": 1, "Wrecking Crew": 1, "Relic Axe": 1, "Thriving Bluff": 1, "Mountain": 6}
+    ]
+  },
+  {
+    "name": "Zealots",
+    "color": "Red",
+    "image": "https://cards.scryfall.io/normal/front/9/f/9f00851f-3bef-485b-a473-1bd2442f44a4.jpg?1783908874",
+    "variants": [
+      {"Zealous Conscripts": 1, "Anep, Vizier of Hazoret": 1, "Ahn-Crop Crasher": 1, "Battlefield Scavenger": 1, "Bloodlust Inciter": 1, "Brute Strength": 1, "Cartouche of Zeal": 1, "Emberhorn Minotaur": 1, "Flame-Blessed Bolt": 1, "Fling": 1, "Nef-Crop Entangler": 1, "Trial of Zeal": 1, "Desert of the Fervent": 1, "Thriving Bluff": 1, "Mountain": 6},
+      {"Sandstorm Crasher": 1, "Anep, Vizier of Hazoret": 1, "Ahn-Crop Crasher": 1, "Battlefield Scavenger": 1, "Bloodlust Inciter": 1, "Cartouche of Zeal": 1, "Flame-Blessed Bolt": 1, "Fling": 1, "Kindled Fury": 1, "Pathmaker Initiate": 1, "Trial of Zeal": 1, "Zealot of the God-Pharaoh": 1, "Thriving Bluff": 1, "Mountain": 7},
+      {"Combat Celebrant": 1, "Hearts on Fire": 1, "Anep, Vizier of Hazoret": 1, "Battlefield Scavenger": 1, "Bloodlust Inciter": 1, "Cartouche of Zeal": 1, "Emberhorn Minotaur": 1, "Fling": 1, "Nef-Crop Entangler": 1, "Shock": 1, "Trial of Zeal": 1, "Trueheart Twins": 1, "Desert of the Fervent": 1, "Thriving Bluff": 1, "Mountain": 6},
+      {"Sandstorm Crasher": 1, "Zealous Conscripts": 1, "Anep, Vizier of Hazoret": 1, "Battlefield Scavenger": 1, "Bloodlust Inciter": 1, "Cartouche of Zeal": 1, "Fling": 1, "Kindled Fury": 1, "Minotaur Sureshot": 1, "Nef-Crop Entangler": 1, "Trial of Zeal": 1, "Trueheart Twins": 1, "Thriving Bluff": 1, "Mountain": 7}
+    ]
+  },
+  {
+    "name": "Beasts",
+    "color": "Green",
+    "image": "https://cards.scryfall.io/normal/front/6/0/608f0873-49b1-460a-993f-872cefa318da.jpg?1783908874",
+    "variants": [
+      {"Slinza, the Spiked Stampede": 1, "Hungry Megasloth": 1, "Spined Tyrranax": 1, "Woodland Liege": 1, "Explore": 1, "Gift of the Gargantuan": 1, "Advocate of the Beast": 1, "Brushstrider": 1, "Gnarlid Colony": 1, "Obstinate Baloth": 1, "Predator's Strike": 1, "Time to Feed": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Slinza, the Spiked Stampede": 1, "Garruk, Caller of Beasts": 1, "Hungry Megasloth": 1, "Woodland Liege": 1, "Advocate of the Beast": 1, "Baloth Gorger": 1, "Brushstrider": 1, "Bushwhack": 1, "Garruk's Packleader": 1, "Gnarlid Colony": 1, "Predator's Strike": 1, "Time to Feed": 1, "Thriving Grove": 1, "Forest": 7}
+    ]
+  },
+  {
+    "name": "Dinner",
+    "color": "Green",
+    "image": "https://cards.scryfall.io/normal/front/2/4/245cbc1a-2269-4ae7-9752-c6ecc53f0ccf.jpg?1783908873",
+    "variants": [
+      {"Hurska Sweet-Tooth": 1, "Saurian Symbiote": 1, "Bite Down": 1, "Fierce Witchstalker": 1, "Giant Opportunity": 1, "Insatiable Appetite": 1, "Maraleaf Rider": 1, "Orchard Strider": 1, "Tireless Provisioner": 1, "Tough Cookie": 1, "Trail of Crumbs": 1, "Gingerbrute": 1, "Thriving Grove": 1, "Forest": 7}
+    ]
+  },
+  {
+    "name": "Dinosaurs",
+    "color": "Green",
+    "image": "https://cards.scryfall.io/normal/front/f/6/f6493f44-5bff-4b51-ab0d-d9784701a2c9.jpg?1783908873",
+    "variants": [
+      {"Ghalta, Primal Hunger": 1, "Saurian Symbiote": 1, "Armored Kincaller": 1, "Colossal Dreadmaw": 1, "Commune with Dinosaurs": 1, "Drover of the Mighty": 1, "Drowsing Tyrannodon": 1, "Giant Growth": 1, "Rampant Growth": 1, "Savage Stomp": 1, "Thrashing Brontodon": 1, "Thundering Spineback": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Ghalta, Primal Hunger": 1, "Topiary Stomper": 1, "Saurian Symbiote": 1, "Cherished Hatchling": 1, "Colossal Dreadmaw": 1, "Commune with Dinosaurs": 1, "Drowsing Tyrannodon": 1, "Predator's Strike": 1, "Rampant Growth": 1, "Tail Swipe": 1, "Thrashing Brontodon": 1, "Thundering Spineback": 1, "Thriving Grove": 1, "Forest": 7}
+    ]
+  },
+  {
+    "name": "Elves",
+    "color": "Green",
+    "image": "https://cards.scryfall.io/normal/front/e/f/ef7c551f-e1fa-47ca-8658-db3be06434a1.jpg?1783908873",
+    "variants": [
+      {"Leaf-Crowned Visionary": 1, "Razorgrass Invoker": 1, "Dionus, Elvish Archdruid": 1, "Elvish Visionary": 1, "Llanowar Elves": 1, "Arbor Armament": 1, "Band Together": 1, "Bounty of Skemfar": 1, "Ghirapur Guide": 1, "Overcome": 1, "Tajuru Pathwarden": 1, "Thornweald Archer": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Elvish Archdruid": 1, "Razorgrass Invoker": 1, "Dionus, Elvish Archdruid": 1, "Elvish Visionary": 1, "Llanowar Elves": 1, "Bounty of Skemfar": 1, "Dwynen's Elite": 1, "High-Rise Sawjack": 1, "Hunter's Edge": 1, "Kujar Seedsculptor": 1, "Might of the Masses": 1, "Overcome": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Marwyn, the Nurturer": 1, "Go Forth": 1, "Razorgrass Invoker": 1, "Dionus, Elvish Archdruid": 1, "Llanowar Elves": 1, "Band Together": 1, "Bounty of Skemfar": 1, "Dwynen's Elite": 1, "Llanowar Visionary": 1, "Overcome": 1, "Tajuru Pathwarden": 1, "Thornweald Archer": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Tyvar Kell": 1, "Voice of the Woods": 1, "Dionus, Elvish Archdruid": 1, "Llanowar Elves": 1, "Arbor Armament": 1, "Ghirapur Guide": 1, "High-Rise Sawjack": 1, "Hunter's Edge": 1, "Ivy Lane Denizen": 1, "Overcome": 1, "Paradise Druid": 1, "Reckless Amplimancer": 1, "Thriving Grove": 1, "Forest": 7}
+    ]
+  },
+  {
+    "name": "Encounter",
+    "color": "Green",
+    "image": "https://cards.scryfall.io/normal/front/c/7/c7413c72-dace-40a6-b1bc-3d6b5f4a6a4d.jpg?1783908872",
+    "variants": [
+      {"Forgotten Ancient": 1, "Spined Tyrranax": 1, "Mowu, Loyal Companion": 1, "Biogenic Upgrade": 1, "Aggressive Instinct": 1, "Ainok Artillerist": 1, "Deepwood Denizen": 1, "Duskshell Crawler": 1, "Greenwood Sentinel": 1, "Jiang Yanggu, Wildcrafter": 1, "Servant of the Scale": 1, "Snakeskin Veil": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Oran-Rief Ooze": 1, "Saurian Symbiote": 1, "Spined Tyrranax": 1, "Mowu, Loyal Companion": 1, "Aggressive Instinct": 1, "Deepwood Denizen": 1, "Duskshell Crawler": 1, "Greenwood Sentinel": 1, "Invigorating Surge": 1, "Jiang Yanggu, Wildcrafter": 1, "Jungle Delver": 1, "Stony Strength": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Rishkar, Peema Renegade": 1, "Saurian Symbiote": 1, "Spined Tyrranax": 1, "Mowu, Loyal Companion": 1, "Biogenic Upgrade": 1, "Aggressive Instinct": 1, "Deepwood Denizen": 1, "Duskshell Crawler": 1, "Jiang Yanggu, Wildcrafter": 1, "Reckless Amplimancer": 1, "Servant of the Scale": 1, "Snakeskin Veil": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Primeval Bounty": 1, "Quirion Beastcaller": 1, "Hungry Megasloth": 1, "Mowu, Loyal Companion": 1, "Aggressive Instinct": 1, "Armorcraft Judge": 1, "Big Play": 1, "Deepwood Denizen": 1, "Gnarlid Colony": 1, "Jiang Yanggu, Wildcrafter": 1, "Moldgraf Millipede": 1, "Pridemalkin": 1, "Thriving Grove": 1, "Forest": 7}
+    ]
+  },
+  {
+    "name": "Explorers",
+    "color": "Green",
+    "image": "https://cards.scryfall.io/normal/front/5/1/51fb438c-931c-48d8-b925-468c3fef156e.jpg?1783908871",
+    "variants": [
+      {"Realm Seekers": 1, "Go Forth": 1, "Razorgrass Invoker": 1, "Slimy Piper": 1, "Shardless Outlander": 1, "Braulios of Pheres Band": 1, "Explore": 1, "Adventurous Impulse": 1, "Ainok Guide": 1, "Clear Shot": 1, "Ghirapur Guide": 1, "Tireless Provisioner": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Tireless Tracker": 1, "Go Forth": 1, "Razorgrass Invoker": 1, "Slimy Piper": 1, "Shardless Outlander": 1, "Braulios of Pheres Band": 1, "Explore": 1, "Ainok Guide": 1, "Byway Courier": 1, "Clear Shot": 1, "Primeval Herald": 1, "Ulvenwald Mysteries": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Briarbridge Tracker": 1, "Somberwald Beastmaster": 1, "Go Forth": 1, "Slimy Piper": 1, "Shardless Outlander": 1, "Braulios of Pheres Band": 1, "Explore": 1, "Ambassador Oak": 1, "Byway Courier": 1, "Clear Shot": 1, "Ulvenwald Mysteries": 1, "Woodland Champion": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Jadelight Ranger": 1, "Go Forth": 1, "Razorgrass Invoker": 1, "Slimy Piper": 1, "Shardless Outlander": 1, "Braulios of Pheres Band": 1, "Explore": 1, "Adventurous Impulse": 1, "Clear Shot": 1, "Ixalli's Diviner": 1, "Merfolk Branchwalker": 1, "Primeval Herald": 1, "Thriving Grove": 1, "Forest": 7}
+    ]
+  },
+  {
+    "name": "Fun Guys",
+    "color": "Green",
+    "image": "https://cards.scryfall.io/normal/front/5/2/527e1485-6563-42b2-8941-e8e5f73a672d.jpg?1783908871",
+    "variants": [
+      {"Shroofus Sproutsire": 1, "Saurian Symbiote": 1, "Slimy Piper": 1, "Band Together": 1, "Fungal Plots": 1, "Might of the Masses": 1, "Overwhelm": 1, "Saproling Migration": 1, "Spore Crawler": 1, "Spore Swarm": 1, "Sporecrown Thallid": 1, "Tukatongue Thallid": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Shroofus Sproutsire": 1, "Verdeloth the Ancient": 1, "Saurian Symbiote": 1, "Slimy Piper": 1, "Undercellar Myconid": 1, "Band Together": 1, "For the Family": 1, "Fungal Plots": 1, "Overcome": 1, "Saproling Migration": 1, "Spore Swarm": 1, "Sporecrown Thallid": 1, "Thriving Grove": 1, "Forest": 7}
+    ]
+  },
+  {
+    "name": "Landfall",
+    "color": "Green",
+    "image": "https://cards.scryfall.io/normal/front/f/9/f9dfae63-8cbd-48ec-981c-e0b9bbcbe11f.jpg?1783908871",
+    "variants": [
+      {"Lotus Cobra": 1, "Undergrowth Champion": 1, "Sutina, Speaker of the Tajuru": 1, "Adventure Awaits": 1, "Baloth Woodcrasher": 1, "Bite Down": 1, "Canopy Baloth": 1, "Harrow": 1, "Kazandu Stomper": 1, "Skyclave Pick-Axe": 1, "Snapping Gnarlid": 1, "Evolving Wilds": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Ancient Greenwarden": 1, "Sutina, Speaker of the Tajuru": 1, "Bite Down": 1, "Bond of Flourishing": 1, "Canopy Baloth": 1, "Kazandu Nectarpot": 1, "Kazandu Stomper": 1, "Krosan Tusker": 1, "Retreat to Kazandu": 1, "Snapping Gnarlid": 1, "Territorial Scythecat": 1, "Evolving Wilds": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Scythecat Cub": 1, "Sutina, Speaker of the Tajuru": 1, "Bite Down": 1, "Canopy Baloth": 1, "Harrow": 1, "Kazandu Stomper": 1, "Murasa Ranger": 1, "Retreat to Kazandu": 1, "Snapping Gnarlid": 1, "Territorial Scythecat": 1, "Cliffhaven Kitesail": 1, "Evolving Wilds": 1, "Thriving Grove": 1, "Forest": 7},
+      {"Scythecat Cub": 1, "Sutina, Speaker of the Tajuru": 1, "Baloth Woodcrasher": 1, "Bite Down": 1, "Canopy Baloth": 1, "Grazing Gladehart": 1, "Groundswell": 1, "Harrow": 1, "Skyclave Pick-Axe": 1, "Snapping Gnarlid": 1, "Sporemound": 1, "Evolving Wilds": 1, "Thriving Grove": 1, "Forest": 7}
+    ]
+  },
+  {
+    "name": "Modified",
+    "color": "Green",
+    "image": "https://cards.scryfall.io/normal/front/0/f/0f0a52a2-35c3-4475-ad20-f3942152a7f7.jpg?1783908871",
+    "variants": [
+      {"Kodama of the West Tree": 1, "Saurian Symbiote": 1, "Shardless Outlander": 1, "Audacity": 1, "Defend the Celestus": 1, "Gnarlid Colony": 1, "Heir of the Ancient Fang": 1, "Orochi Merge-Keeper": 1, "Reckless Amplimancer": 1, "Snakeskin Veil": 1, "Warbriar Blessing": 1, "Wolfrider's Saddle": 1, "Cave of Temptation": 1, "Thriving Grove": 1, "Forest": 6}
+    ]
+  },
+  {
+    "name": "Chaos",
+    "color": "Multicolor",
+    "image": "https://cards.scryfall.io/normal/front/4/1/41bd9465-abfb-4fbc-b0cf-11682e6d8a5e.jpg?1783908871",
+    "variants": [
+      {"Averna, the Chaos Bloom": 1, "Shardless Outlander": 1, "Chromatic Lantern": 1, "Ash Barrens": 1, "Terramorphic Expanse": 1, "Fiery Fall": 1, "Druid of the Anima": 1, "Bituminous Blast": 1, "Bloodbraid Elf": 1, "Enlisted Wurm": 1, "Fusion Elemental": 1, "Violent Outburst": 1, "Maelstrom Colossus": 1, "Plains": 1, "Island": 1, "Swamp": 1, "Mountain": 2, "Forest": 2}
+    ]
+  }
+]

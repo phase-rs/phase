@@ -14,6 +14,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Trans, useTranslation } from "react-i18next";
 import type { ParseKeys, TFunction } from "i18next";
 
+import type { JumpstartSelection } from "../adapter/engine-queries";
 import type {
   ChallengeDeck,
   CompanionRevealChoice,
@@ -318,7 +319,7 @@ export function GamePage() {
   // Full-mode server would attempt `openBrokerClient` and surface an
   // "Expected LobbyOnly server, got Full" error to the user.
   const locationState = location.state as
-    | { useBroker?: boolean; formatConfig?: FormatConfig }
+    | { useBroker?: boolean; formatConfig?: FormatConfig; jumpstart?: JumpstartSelection }
     | null;
   const cachedServerMode = useMultiplayerStore((s) => s.serverInfo?.mode);
   const useBroker = locationState?.useBroker ?? (cachedServerMode === "LobbyOnly");
@@ -333,7 +334,6 @@ export function GamePage() {
   const loopParam = searchParams.get("loop");
   const firstParam = searchParams.get("first");
   const roomNameParam = searchParams.get("roomName");
-  const sourceParam = searchParams.get("source") ?? undefined;
   const draftIdParam = searchParams.get("draftId") ?? undefined;
   const pileParam = searchParams.get("pile") ?? undefined;
   // The lobby authority this join/spectate was launched from. Produced by
@@ -346,6 +346,9 @@ export function GamePage() {
     () => (gameId ? loadActiveGame() : null),
     [gameId],
   );
+  const jumpstart = (activeGameMeta?.id === gameId ? activeGameMeta?.jumpstart : undefined)
+    ?? locationState?.jumpstart;
+  const sourceParam = jumpstart ? "jumpstart" : searchParams.get("source") ?? undefined;
   const savedFormatConfig =
     activeGameMeta && activeGameMeta.id === gameId
       ? activeGameMeta.formatConfig
@@ -863,6 +866,10 @@ export function GamePage() {
   }, []);
 
   const handleNoDeck = useCallback((reason?: string, bracketViolation?: boolean) => {
+    if (sourceParam === "jumpstart") {
+      navigate("/jumpstart", { state: { setupError: reason } });
+      return;
+    }
     if (sourceParam === "draft" && draftIdParam) {
       navigate("/draft/quick?resume=1", {
         state: { draftStartError: reason ?? null, draftId: draftIdParam },
@@ -915,6 +922,7 @@ export function GamePage() {
       serverUrl={serverParam}
       pile={pileParam}
       launchDeck={location.state?.launchDeck}
+      jumpstart={jumpstart}
       onWsEvent={routesWsEvents ? handleWsEvent : undefined}
       onP2PEvent={routesP2PEvents ? handleP2PEvent : undefined}
       onReady={
@@ -3176,7 +3184,7 @@ export function GameOverScreen({
   gameStartedAt?: number | null;
   terminalReason?: string | null;
 }) {
-  const { t } = useTranslation("game");
+  const { t } = useTranslation(["game", "menu"]);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const difficulty = searchParams.get("difficulty") ?? "Medium";
@@ -3305,6 +3313,10 @@ export function GameOverScreen({
   }, [isDraftPodMatch, resultRecorded, winner, seatKnown]);
 
   const handleRematch = () => {
+    if (searchParams.get("source") === "jumpstart") {
+      navigate("/jumpstart");
+      return;
+    }
     const newId = crypto.randomUUID();
     // Preserve the original launch configuration (format, players, match,
     // first, source, draftId, …) by copying the current URL's searchParams.
@@ -3512,7 +3524,9 @@ export function GameOverScreen({
                     className: "w-full justify-center sm:w-auto sm:min-w-[12rem]",
                   })}
                 >
-                  {t("gamePage.gameOver.rematch")}
+                  {searchParams.get("source") === "jumpstart"
+                    ? t("menu:home.jumpstart.playAgain")
+                    : t("gamePage.gameOver.rematch")}
                 </button>
               </>
             )}

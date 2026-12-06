@@ -805,6 +805,20 @@ fn to_js<T: Serialize + ?Sized>(value: &T) -> JsValue {
     js_sys::JSON::parse(&json).unwrap_or_else(|e| panic!("JSON.parse failed: {e:?}"))
 }
 
+#[wasm_bindgen]
+pub fn jumpstart_offer(seed: u32, bots: u8) -> Result<JsValue, JsValue> {
+    engine::game::jumpstart::offer(seed, bots)
+        .map(|offer| to_js(&offer))
+        .map_err(JsValue::from_str)
+}
+
+#[wasm_bindgen]
+pub fn jumpstart_decks(seed: u32, bots: u8, first: u8, second: u8) -> Result<JsValue, JsValue> {
+    engine::game::jumpstart::decks(seed, bots, first, second)
+        .map(|decks| to_js(&decks))
+        .map_err(JsValue::from_str)
+}
+
 use phase_ai::config::{create_config_for_players, AiDifficulty, Platform};
 use phase_ai::{
     choose_action_with_issued_contract, score_candidates_for_parallel_worker,

@@ -34,6 +34,28 @@
       "titleSaved": "Nova Partida contra IA",
       "description": "Jogue uma partida solo contra um oponente de IA — escolha formato, deck, arquétipo e dificuldade."
     },
+    "jumpstart": {
+      "title": "Batalha de Jumpstart",
+      "description": "Combine dois boosters de Foundations Jumpstart em um deck de 40 cartas e jogue contra bots.",
+      "bots": "Quantidade de bots",
+      "changeBots": "Alterar quantidade de bots",
+      "open": "Abrir boosters",
+      "opening": "Abrindo boosters…",
+      "chooseBoosters": "Escolha duas das três cartas de tema para montar seu deck de 40 cartas.",
+      "picked": "{{count}} de 2 boosters selecionados",
+      "start": "Iniciar partida",
+      "openFailed": "Não foi possível abrir os boosters de Jumpstart. Tente novamente.",
+      "missingSelection": "Escolha seus boosters de Jumpstart para iniciar a partida.",
+      "playAgain": "Nova Batalha de Jumpstart",
+      "colors": {
+        "White": "Branco",
+        "Blue": "Azul",
+        "Black": "Preto",
+        "Red": "Vermelho",
+        "Green": "Verde",
+        "Multicolor": "Multicolorido"
+      }
+    },
     "online": {
       "title": "Jogar Online",
       "description": "Hospede uma sala, entre por código ou reconecte-se ao multijogador."

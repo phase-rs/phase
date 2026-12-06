@@ -16,6 +16,7 @@ import { AdapterError, AdapterErrorCode } from "../adapter/types";
 import { P2PHostAdapter, P2PGuestAdapter } from "../adapter/p2p-adapter";
 import type { P2PAdapterEvent } from "../adapter/p2p-adapter";
 import { WasmAdapter, getSharedAdapter } from "../adapter/wasm-adapter";
+import type { JumpstartSelection } from "../adapter/engine-queries";
 import {
   NativeEngineVersionMismatchError,
   WebSocketAdapter,
@@ -849,6 +850,7 @@ export interface GameProviderProps {
   /** The saved-deck name the host picked as a `HostPile` format's pile; absent = the default pile. */
   pile?: string;
   launchDeck?: LaunchDeckSnapshot;
+  jumpstart?: JumpstartSelection;
   onWsEvent?: (event: WsAdapterEvent) => void;
   onP2PEvent?: (event: P2PAdapterEvent) => void;
   onReady?: () => void;
@@ -879,6 +881,7 @@ export function GameProvider({
   serverUrl: originUrl,
   pile,
   launchDeck,
+  jumpstart,
   onWsEvent,
   onP2PEvent,
   onReady,
@@ -887,7 +890,7 @@ export function GameProvider({
   onResumeReset,
   children,
 }: GameProviderProps) {
-  const { t } = useTranslation(["game", "common", "draft", "multiplayer"]);
+  const { t } = useTranslation(["game", "common", "draft", "multiplayer", "menu"]);
 
   // Sync persistent gameplay preferences into engine-owned state so the
   // engine remains the single authority for priority recommendations.
@@ -994,6 +997,7 @@ export function GameProvider({
       mode === "ai"
       && source !== "draft"
       && source !== "multiplayer"
+      && source !== "jumpstart"
       && firstPlayer === undefined
       && canAttemptNativeEngine(usePreferencesStore.getState().nativeEngineEnabled)
       && nativeEngineKey !== null;
@@ -1838,11 +1842,12 @@ export function GameProvider({
       };
     }
 
-    const activeDeckName = launchDeck ? launchDeck.name : localStorage.getItem(ACTIVE_DECK_KEY);
+    const isJumpstart = source === "jumpstart";
+    const activeDeckName = isJumpstart ? null : launchDeck ? launchDeck.name : localStorage.getItem(ACTIVE_DECK_KEY);
     const randomPlayerDeck = isRandomDeckSelection(activeDeckName);
     const suppliesDeck = formatConfig ? formatSuppliesDeck(formatConfig.format) : false;
     const suppliedPile = pileSourceFromParam(pile);
-    const localSelection = launchDeck ?? (suppliesDeck
+    const localSelection = isJumpstart ? captureLaunchDeck(null) : launchDeck ?? (suppliesDeck
       ? captureLaunchDeck(suppliedPile.type === "SavedDeck" ? suppliedPile.name : null, null)
       : {
           name: activeDeckName,
@@ -1853,6 +1858,12 @@ export function GameProvider({
         });
     activateGameSleeve(gameId);
     const buildLocalDeckList = async () => {
+      if (isJumpstart) {
+        if (!jumpstart) throw new Error(tRef.current("menu:home.jumpstart.missingSelection"));
+        const decks = await getSharedAdapter().query("jumpstartDecks", jumpstart);
+        if (!cancelled) activateOwnGameSleeve(gameId, 0, localSelection.localSleeve);
+        return submitLocalHandoff(decks, localSelection.presentation, null);
+      }
       const localSleeves: GameSleeveBindings = { 0: localSelection.localSleeve };
       const list = await buildLocalAiDeckList(
         tRef.current,
@@ -2089,7 +2100,7 @@ export function GameProvider({
               });
           onResumeResetRef.current?.(reason);
           clearGame(gameId);
-          if (!localSelection.parsedDeck && !suppliesDeck && !randomPlayerDeck) {
+          if (!isJumpstart && !localSelection.parsedDeck && !suppliesDeck && !randomPlayerDeck) {
             onNoDeckRef.current?.();
             return;
           }
@@ -2134,7 +2145,7 @@ export function GameProvider({
       // No saved state — start a new game.
       // Quick drafts and local Commander pods publish their full engine payload
       // in sessionStorage, including opaque original cube metadata.
-      if (!soloDraft) {
+      if (!isJumpstart) {
         try {
           draftDeckRaw = sessionStorage.getItem(draftDeckKey);
         } catch (error) {
@@ -2147,7 +2158,7 @@ export function GameProvider({
         return;
       }
 
-      if (!localSelection.parsedDeck && !suppliesDeck && !randomPlayerDeck) {
+      if (!isJumpstart && !localSelection.parsedDeck && !suppliesDeck && !randomPlayerDeck) {
         onNoDeckRef.current?.();
         return;
       }
@@ -2583,7 +2594,7 @@ export function GameProvider({
       audioManager.setContext("menu");
       resetLocalStore();
     };
-  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, useBroker, roomName, source, draftId, originUrl, pile, launchDeck]);
+  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, useBroker, roomName, source, draftId, originUrl, pile, launchDeck, jumpstart]);
 
   // Seat identities derive AFTER the setup effect above: setup re-seeds the
   // random fallback on every mount, so a derivation placed before it would

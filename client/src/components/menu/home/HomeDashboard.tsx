@@ -33,6 +33,7 @@ interface ActionDef {
 }
 const ACTIONS: ActionDef[] = [
   { key: "setup", to: "/setup", tone: "arcane", icon: "play", motif: "swords", titleKey: "home.setup.title", descKey: "home.setup.description", gated: true },
+  { key: "jumpstart", to: "/jumpstart", tone: "ember", icon: "draft", motif: "swords", titleKey: "home.jumpstart.title", descKey: "home.jumpstart.description", gated: true },
   { key: "online", to: "/multiplayer", tone: "jade", icon: "online", motif: "network", titleKey: "home.online.title", descKey: "home.online.description", gated: true },
   { key: "draft", to: "/draft", tone: "ember", icon: "draft", motif: "pack", titleKey: "home.draft.title", descKey: "home.draft.description", gated: false },
 ];
@@ -83,7 +84,9 @@ function ResumeHero() {
       ? t(`aiDifficulty.levels.${match.difficulty}`)
       : null;
   // GameFormat is PascalCase ("PauperCommander"); space compound names for display.
-  const formatLabel = match?.formatConfig?.format?.replace(/([a-z])([A-Z])/g, "$1 $2");
+  const formatLabel = match?.jumpstart
+    ? t("home.jumpstart.title")
+    : match?.formatConfig?.format?.replace(/([a-z])([A-Z])/g, "$1 $2");
 
   const matchMeta: string[] = [];
   if (matchSummary) {
@@ -357,7 +360,7 @@ export function HomeDashboard() {
     <MenuShell header={masthead} layout="stacked">
       <div className="flex w-full flex-col gap-4">
         <ResumeHero />
-        <div className="grid grid-cols-1 gap-4 min-[680px]:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 min-[680px]:grid-cols-2 min-[1050px]:grid-cols-4">
           {ACTIONS.map((a) => (
             <CardActionButton key={a.key} action={a} disabled={a.gated && cardsPending} />
           ))}

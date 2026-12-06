@@ -735,7 +735,7 @@ export const FORMAT_REGISTRY: readonly FormatMetadata[] = [
       format: "Limited",
       starting_life: 20,
       min_players: 2,
-      max_players: 2,
+      max_players: 4,
       deck_size: { type: "Minimum", data: 40 },
       singleton: false,
       command_zone: false,

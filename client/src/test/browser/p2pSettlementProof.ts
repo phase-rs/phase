@@ -1562,8 +1562,8 @@ Reflect.set(globalThis, "runTerminalRecoveryProof", async (shared: boolean) => {
     return call(method, args);
   };
   let connect!: (connection: TransportConnection) => void;
-  // Limited is capped at two players. Use an actual multiplayer format and
-  // its legal deck minimum for all three independently connected players.
+  // Use Free-for-All and its legal deck minimum for the three independently
+  // connected players.
   const format = formatMetadata("FreeForAll")!.default_config;
   const multiplayerDeck = { player: { ...deck.player, main_deck: Array<string>(60).fill("Mountain") } };
   requirePremise(format.min_players <= 3 && format.max_players >= 3

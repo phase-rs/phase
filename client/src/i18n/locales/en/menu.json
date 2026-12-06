@@ -34,6 +34,28 @@
       "titleSaved": "New AI Match",
       "description": "Play a solo match against an AI opponent — choose format, deck, archetype, and difficulty."
     },
+    "jumpstart": {
+      "title": "Jumpstart Battle",
+      "description": "Combine two Foundations Jumpstart boosters into a 40-card deck and play against bots.",
+      "bots": "Number of bots",
+      "changeBots": "Change bot count",
+      "open": "Open boosters",
+      "opening": "Opening boosters…",
+      "chooseBoosters": "Choose two of the three theme cards to build your 40-card deck.",
+      "picked": "{{count}} of 2 boosters selected",
+      "start": "Start match",
+      "openFailed": "Could not open Jumpstart boosters. Try again.",
+      "missingSelection": "Choose your Jumpstart boosters to start the match.",
+      "playAgain": "New Jumpstart Battle",
+      "colors": {
+        "White": "White",
+        "Blue": "Blue",
+        "Black": "Black",
+        "Red": "Red",
+        "Green": "Green",
+        "Multicolor": "Multicolor"
+      }
+    },
     "online": {
       "title": "Play Online",
       "description": "Host a room, join by code, or reconnect to multiplayer."

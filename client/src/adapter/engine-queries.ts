@@ -45,6 +45,32 @@ export type CommanderInferenceRow = Pick<DeckEntry, "name" | "count">;
 
 export type EngineModule = typeof EngineWasm;
 
+export interface JumpstartThemeCard {
+  name: string;
+  color: "White" | "Blue" | "Black" | "Red" | "Green" | "Multicolor";
+  image: string;
+}
+
+export interface JumpstartOffer {
+  themes: [JumpstartThemeCard, JumpstartThemeCard, JumpstartThemeCard];
+  player_count: number;
+}
+
+export interface JumpstartSelection {
+  seed: number;
+  bots: number;
+  picks: [number, number];
+}
+
+type JumpstartSeatDeck = ExpandedDeck & { bracket_tier: null };
+
+interface JumpstartDecks {
+  player: JumpstartSeatDeck;
+  opponent: JumpstartSeatDeck;
+  ai_decks: JumpstartSeatDeck[];
+  ai_difficulties: string[];
+}
+
 interface EngineQuery {
   /** Whether the answer reads the card database, which must be loaded first. */
   readonly needsCardDb: boolean;
@@ -52,6 +78,16 @@ interface EngineQuery {
 }
 
 export const ENGINE_QUERIES = {
+  jumpstartOffer: {
+    needsCardDb: false,
+    run: (engine: EngineModule, seed: number, bots: number): JumpstartOffer =>
+      engine.jumpstart_offer(seed, bots),
+  },
+  jumpstartDecks: {
+    needsCardDb: false,
+    run: (engine: EngineModule, selection: JumpstartSelection): JumpstartDecks =>
+      engine.jumpstart_decks(selection.seed, selection.bots, ...selection.picks),
+  },
   searchCards: {
     needsCardDb: true,
     run: (engine: EngineModule, query: unknown) => engine.search_cards_js(query),

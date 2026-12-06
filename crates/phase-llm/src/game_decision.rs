@@ -969,7 +969,7 @@ mod tests {
         for (config, expected) in [
             (FormatConfig::commander(), "Commander: allows 2-6 players"),
             (FormatConfig::modern(), "Modern: exactly 2 players"),
-            (FormatConfig::limited(), "Limited: exactly 2 players"),
+            (FormatConfig::limited(), "Limited: allows 2-4 players"),
         ] {
             let state = GameState::new(config, 2, 1);
             let request =

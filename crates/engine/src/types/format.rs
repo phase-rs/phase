@@ -5090,14 +5090,14 @@ impl FormatConfig {
         }
     }
 
-    /// Limited: 40-card minimum, 20 starting life, 2-player, no singleton,
-    /// no command zone. Used by all Draft variants.
+    /// Limited: 40-card minimum, 20 starting life, no singleton or command zone.
+    /// CR 100.1: Limited games can include more than two players.
     pub fn limited() -> Self {
         FormatConfig {
             format: GameFormat::Limited,
             starting_life: 20,
             min_players: 2,
-            max_players: 2,
+            max_players: 4,
             deck_size: DeckSizeRule::Minimum(40),
             singleton: false,
             command_zone: false,

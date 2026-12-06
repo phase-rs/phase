@@ -73,6 +73,8 @@ export interface ActiveGameMeta {
    *  dedicated setup page. URL params carry the format name; this preserves
    *  custom knobs like player count limits, starting life, and deck size. */
   formatConfig?: FormatConfig;
+  /** Compact handoff for reconstructing the same Jumpstart seat decks. */
+  jumpstart?: import("../adapter/engine-queries").JumpstartSelection;
   /** Bare 5-char room code for P2P guest resume. */
   p2pRoomCode?: string;
   /** Present for native-engine solo (AI) games hosted by the local

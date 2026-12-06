@@ -132,6 +132,8 @@ export function checkDeckPrintingsBounds(printings: any): void;
  * Output: `{ archetype, confidence: "Pure" | "Hybrid", secondary? }`.
  */
 export function classify_deck_js(names_js: any): any;
+export function jumpstart_offer(seed: number, bots: number): any;
+export function jumpstart_decks(seed: number, bots: number, first: number, second: number): any;
 
 /**
  * Clear the game state without dropping the WASM instance or card database.
@@ -997,6 +999,8 @@ export interface InitOutput {
     readonly capture_local_checkpoint: (a: number, b: number) => [number, number, number];
     readonly checkDeckPrintingsBounds: (a: any) => [number, number];
     readonly classify_deck_js: (a: any) => [number, number, number];
+    readonly jumpstart_offer: (a: number, b: number) => [number, number, number];
+    readonly jumpstart_decks: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly clear_game_state: () => void;
     readonly clear_replay_playback: () => void;
     readonly commanderCandidates: (a: any, b: any) => [number, number, number];
