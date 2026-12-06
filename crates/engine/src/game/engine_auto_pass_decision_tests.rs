@@ -4855,16 +4855,25 @@ fn an_auto_pass_seat_is_still_asked_for_its_own_copy_retarget() {
         state.priority_passes.clear();
         state.priority_pass_count = 0;
     }
-    idle_turn::opt_in(runner.state_mut(), [0]);
+    // P0 casts both spells while on the default mode (it keeps priority after
+    // each cast), then switches to Auto-pass, which passes for it from here on.
+    let _ = runner.cast(bolt).target_player(P1).commit();
+    let _ = runner.cast(twincast).target_object(bolt).commit();
+    assert_eq!(runner.stack_names(), ["Lightning Bolt", "Twincast"]);
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::AutoPass,
+        },
+    )
+    .expect("P0 selects Auto-pass");
     assert_eq!(
         runner.state().priority_passing_mode(P0),
         PriorityPassingMode::AutoPass
     );
-
-    let _ = runner.cast(bolt).target_player(P1).commit();
-    let _ = runner.cast(twincast).target_object(bolt).commit();
-    // Auto-pass passes for P0 after each cast; run the rest of the window until the
-    // game needs something from a seat that is not driven.
+    // Run the rest of the window until the game needs something from a seat that
+    // is not driven.
     let mut guard = 0;
     while matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1)
         && guard < 4
