@@ -309,14 +309,16 @@ function imagoBoardState() {
 
 test.use({ hasTouch: true });
 
-async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, dy = 0, withShock = false, shockOnly = false, logPanelLastChoice, targetCount = targetIds.length, coveredShock = false, modal, landfall, scale = 0.5, custom }: {
+async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, dy = 0, withShock = false, shockOnly = false, logPanelLastChoice, targetCount = targetIds.length, coveredShock = false, modal, landfall, scale = 0.5, custom, motion = false }: {
   language?: "en" | "ja"; dock?: "left" | "right"; dx?: number; dy?: number; withShock?: boolean; shockOnly?: boolean; logPanelLastChoice?: "open" | "closed";
   targetCount?: number; coveredShock?: boolean; modal?: { targetCount: 1 | 2; paid: boolean };
   landfall?: "hellkites" | "geopede" | "imagos"; scale?: number;
   /** A pre-built native save and its stack-entry count, for boards the named options do not cover. */
   custom?: { state: unknown; count: number };
+  /** Play animations at normal speed with full motion, for tests that watch one. */
+  motion?: boolean;
 } = {}) {
-  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.emulateMedia({ reducedMotion: motion ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/card-data.ja.json", (route) => route.fulfill({ json: {
     "elder deep-fiend": { name: "老いたる深海鬼", oracle_text: elderJapanese },
@@ -324,11 +326,11 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
   } }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ language, dock, dx, dy, logPanelLastChoice, scale }) => {
+  await page.addInitScript(({ language, dock, dx, dy, logPanelLastChoice, scale, motion }) => {
     // Seed schema 41 so the board also exercises the 41 -> 42 preferences migration.
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 41, state: {
       language, stackDockSide: dock, logPanelLastChoice: logPanelLastChoice ?? "open", cardSize: "small", multiplayerBoardLayout: "focused",
-      multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: 0,
+      multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: motion ? 1 : 0,
       battlefieldCardDisplay: "full_card", cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
       priorityPassingMode: "FullControl",
       flexLayout: {
@@ -409,7 +411,7 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
         observed.stackReviewMessages.push(request.action?.type ?? request.type);
       }
     };
-  }, { language, dock, dx, dy, logPanelLastChoice, scale });
+  }, { language, dock, dx, dy, logPanelLastChoice, scale, motion });
   await page.goto("/");
   await page.getByRole("button", { name: language === "ja" ? "ゲーム状態を読み込む" : "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(custom ? custom.state : shockOnly ? shockBoardState() : landfall === "imagos" ? imagoBoardState() : landfall ? landfallBoardState(landfall) : modal ? modalBoardState(modal.targetCount, modal.paid) : boardState(withShock, targetCount, coveredShock)));
@@ -1873,6 +1875,40 @@ test("bolt tab: a raised covered card never covers the tabs of the cards over it
   expect(await raisedOver(entries[0])).toBe(true);
   await hitTest(tabs[1]);
   await hitTest(tabs[2]);
+});
+
+// Howard, 2026-12-06: when the stack emptied, the open bubble stayed whole while the panel
+// faded, then vanished at once. At full motion it now fades out while the panel is still leaving.
+test("the open ability bubble fades out with the panel when the stack empties", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loadBoard(page, { landfall: "geopede", logPanelLastChoice: "closed", motion: true });
+  const bubble = shownCallout(page);
+  // Premise: the only entry is an ability whose bubble is open and whole, with no dialog.
+  await expect(bubble).toContainText(geopedeTrigger);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect.poll(() => bubble.evaluate((element) => Number(getComputedStyle(element).opacity))).toBe(1);
+  // Each frame from the Resolve click until the panel has gone: is the panel mounted, and the
+  // bubble's computed opacity (null once it is gone).
+  await page.evaluate(() => {
+    const frames: { panel: boolean; bubble: number | null }[] = [];
+    (window as unknown as { stackExitFrames: typeof frames }).stackExitFrames = frames;
+    const tick = () => {
+      const bubble = document.querySelector("[data-stack-callout]");
+      const panel = document.querySelector('[data-testid="stack-panel"]') !== null;
+      frames.push({ panel, bubble: bubble ? Number(getComputedStyle(bubble).opacity) : null });
+      if (panel || bubble) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  await page.getByRole("button", { name: "Resolve", exact: true }).click();
+  await expect(page.getByTestId("stack-panel")).toHaveCount(0, { timeout: 15_000 });
+  const frames = await page.evaluate(() =>
+    (window as unknown as { stackExitFrames: { panel: boolean; bubble: number | null }[] }).stackExitFrames);
+  // Mid-exit: the bubble part-way through its fade while the panel is still there.
+  expect(frames.some((frame) => frame.panel && frame.bubble !== null && frame.bubble > 0 && frame.bubble < 1)).toBe(true);
+  // At the end, both are gone.
+  await expect(page.locator("[data-stack-callout]")).toHaveCount(0);
+  await expect(page.getByTestId("stack-panel")).toHaveCount(0);
 });
 
 test("bolt tab: a covered card raised by a tap never covers the tabs of the cards over it", async ({ page }) => {
