@@ -455,6 +455,7 @@ mod issue_1025_rishkars_expertise;
 mod issue_10315_one_ring_attackable;
 mod issue_10401_off_zone_ability_cost_reduction;
 mod issue_10431_resumed_batch_terminal_completion;
+mod issue_10763_pump_target_prompt_restore;
 mod issue_1092_chthonian_nightmare;
 mod issue_11040_darksteel_colossus_mill;
 mod issue_11132_where_x_pt_adjustment;

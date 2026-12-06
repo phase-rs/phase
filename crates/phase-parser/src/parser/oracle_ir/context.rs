@@ -11,6 +11,7 @@ use crate::types::ability::{
     TargetFilter, TargetSelectionMode, TypeFilter, ZoneChoiceCandidateSource,
 };
 use crate::types::card_type::CoreType;
+use crate::types::identifiers::TrackedSetId;
 use crate::types::zones::Zone;
 
 /// CR 608.2d + CR 115.10a: who makes the bare choices of the clause being
@@ -1388,6 +1389,18 @@ pub struct ParseContext {
     /// `ParentTarget` — it must inherit the population FILTER itself. `None` when
     /// no such producer exists in this chain, or during standalone clause parsing.
     pub chain_prior_mass_population: Option<TargetFilter>,
+    /// CR 608.2c: the chain's recorded set that a distributive "each of them"
+    /// names, when the NEAREST ungated earlier clause of this chain records the
+    /// set it affected (a mass effect that records its whole population, or a
+    /// continuous grant, over a broadcast population that is not already a
+    /// tracked set) — Age of Ultron III: "Artifact creatures you control gain
+    /// deathtouch until end of turn. Put a +1/+1 counter on each of them."
+    /// Unlike [`Self::chain_prior_mass_population`], which reaches back past
+    /// intervening clauses, an intervening clause (Suppression Ray's choice of
+    /// "creatures tapped this way") clears it. Only the binding is stored,
+    /// because recursive parser branches copy the context. Seeded per chunk
+    /// from the chain; `None` on every standalone parse.
+    pub chain_nearest_recorded_set: Option<TrackedSetId>,
     /// CR 608.2c: the object set the NEAREST earlier clause of this chain acts on,
     /// when that clause's direct operand is the chain's tracked set ("Untap those
     /// creatures" → `TrackedSet`). A following bare "they" that a continuous
