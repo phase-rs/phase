@@ -1,11 +1,12 @@
 use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
+use engine::game::dungeon::DungeonId;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::static_abilities::player_has_hexproof;
 use engine::types::ability::{ChoiceType, TargetRef};
 use engine::types::actions::GameAction;
-use engine::types::counter::CounterType;
+use engine::types::counter::{parse_counter_type, CounterType};
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -728,4 +729,104 @@ fn guiltfeeder_counts_the_defending_players_graveyard_without_targeting() {
     finish(&mut runner);
     assert_eq!(runner.life(P0), 20);
     assert_eq!(runner.life(P1), 19);
+}
+
+#[test]
+fn ravenloft_adventurer_counts_the_defending_players_exiled_hit_cards() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mut pool = vec![ManaType::Colorless; 16];
+    pool.extend([ManaType::Black; 3]);
+    scenario.with_mana_pool(P0, mana(&pool));
+
+    printed(
+        &mut scenario,
+        P0,
+        "Mari, the Killing Quill",
+        Zone::Battlefield,
+    );
+    let bears = printed(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let murder = printed(&mut scenario, P0, "Murder", Zone::Hand);
+    printed(&mut scenario, P0, "Swamp", Zone::Library);
+    printed(&mut scenario, P0, "Swamp", Zone::Library);
+    let maps = [(); 4].map(|()| printed(&mut scenario, P0, "Dungeon Map", Zone::Battlefield));
+
+    let greaves = printed(&mut scenario, P0, "Lightning Greaves", Zone::Battlefield);
+    let attacker = printed(&mut scenario, P0, "Ravenloft Adventurer", Zone::Hand);
+    let mut runner = scenario.build();
+
+    runner.cast(murder).target_objects(&[bears]).resolve();
+    finish(&mut runner);
+    let hit = parse_counter_type("hit");
+    let hit_cards = runner
+        .state()
+        .exile
+        .iter()
+        .map(|id| &runner.state().objects[id])
+        .filter(|object| object.counters.get(&hit).is_some_and(|&count| count > 0))
+        .collect::<Vec<_>>();
+    assert_eq!(hit_cards.len(), 1);
+    assert_eq!(hit_cards[0].owner, P1);
+    assert_eq!(hit_cards[0].name, "Grizzly Bears");
+
+    let dungeon = DungeonId::LostMineOfPhandelver;
+    runner.activate(maps[0], 1).resolve();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::ChooseDungeon { player: P0, options }
+            if options.iter().any(|option| option.dungeon == dungeon)
+    ));
+    runner.act(GameAction::ChooseDungeon { dungeon }).unwrap();
+    runner.advance_until_stack_empty();
+    let WaitingFor::ScryChoice { player: P0, cards } = &runner.state().waiting_for else {
+        panic!("expected P0's Cave Entrance scry prompt");
+    };
+    runner
+        .act(GameAction::SelectCards {
+            cards: cards.clone(),
+        })
+        .unwrap();
+    finish(&mut runner);
+
+    for (map, room_index) in [(maps[1], 1), (maps[2], 4)] {
+        runner.activate(map, 1).resolve();
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseDungeonRoom { player: P0, dungeon: DungeonId::LostMineOfPhandelver, options, .. }
+                if options.iter().any(|option| option.index == room_index)
+        ));
+        runner
+            .act(GameAction::ChooseDungeonRoom { room_index })
+            .unwrap();
+        finish(&mut runner);
+    }
+
+    runner.activate(maps[3], 1).resolve();
+    finish(&mut runner);
+    // CR 309.6 + CR 309.7: Resolving the final room completes the dungeon.
+    assert!(runner.state().dungeon_progress[&P0]
+        .completed
+        .contains(&dungeon));
+
+    runner.cast(attacker).search_first_legal().resolve();
+    finish(&mut runner);
+    runner
+        .activate(greaves, 0)
+        .target_objects(&[attacker])
+        .resolve();
+    finish(&mut runner);
+
+    let attacker_life = runner.life(P0);
+    let defender_life = runner.life(P1);
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .expect("attack P1 with Ravenloft Adventurer");
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, attacker);
+    finish(&mut runner);
+
+    // CR 508.5 + CR 608.2h: Count the defender's exiled hit cards at resolution.
+    assert_eq!(runner.life(P1), defender_life - 1);
+    assert_eq!(runner.life(P0), attacker_life);
 }

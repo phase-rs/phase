@@ -26502,6 +26502,18 @@ mod tests {
 
     #[test]
     fn monstrosity_count_rejects_a_recognized_unbound_population() {
+        // Maester Seymour supplies an explicit controller for the printed count.
+        assert!(matches!(
+            try_parse_monstrosity(
+                "monstrosity x, where x is the number of counters among creatures you control"
+            ),
+            Some(Effect::Monstrosity {
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::CountersOnObjects { .. }
+                }
+            })
+        ));
+
         for expression in [
             "the greatest power among creatures they control",
             "the number of creatures they control",
