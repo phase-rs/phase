@@ -2592,6 +2592,9 @@ fn a_cost_choice_while_activating_withholds_the_lethal_read() {
         let db = shared_integration_card_db();
         s.at_phase(Phase::PreCombatMain);
         s.with_mana_pool(AI, floating(&[ManaType::Black; 2]));
+        // CR 701.9b: two cards keep the discard a choice; a lone hand card
+        // would be paid without a prompt.
+        s.add_real_card(AI, "Grizzly Bears", Zone::Hand, db);
         s.add_real_card(AI, "Grizzly Bears", Zone::Hand, db);
         vec![s.add_real_card(AI, "Yawgmoth, Thran Physician", Zone::Battlefield, db)]
     });

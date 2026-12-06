@@ -6,9 +6,9 @@
 //!
 //! The permission keeps the spell's printed mana cost (CR 601.2f: an ADDITIONAL
 //! cost, not an alternative one) and requires discarding a card on top. Unlike
-//! Festival of Embers' pay-life cost, the discard is INTERACTIVE — the discarded
-//! card must be declared via `.pay_cost_with(..)` (a bare `.resolve()` submits an
-//! empty selection, which the engine rejects). These tests drive the real cast
+//! Festival of Embers' pay-life cost, the discard is INTERACTIVE when the hand
+//! offers a choice — the discarded card must be declared via `.pay_cost_with(..)`
+//! (a bare `.resolve()` submits an empty selection, which the engine rejects). These tests drive the real cast
 //! pipeline and prove (a) the discard is actually paid, (b) the cast is illegal
 //! with no discardable card, and (c) the discard is mandatory.
 //!
@@ -117,9 +117,10 @@ fn dragon_man_graveyard_cast_blocked_without_discardable_card() {
     );
 }
 
-/// CR 601.2f: the additional discard is MANDATORY. A card IS available to discard
+/// CR 601.2f: the additional discard is MANDATORY. Cards ARE available to discard
 /// (so the cost is payable), but the caster declines to declare one — the driver
-/// then submits an empty discard selection. Discarding nothing cannot satisfy the
+/// then submits an empty discard selection. CR 701.9b + CR 400.2: two cards keep
+/// the discard a choice; a lone hand card would be paid without a prompt. Discarding nothing cannot satisfy the
 /// count-1 cost, so the engine rejects the cast. This proves the `min_count: 0`
 /// lower bound on the `PayCost` window does not permit paying nothing on this
 /// path (enforcement is in `handle_discard_for_cost`, which requires
@@ -130,8 +131,9 @@ fn dragon_man_graveyard_discard_is_mandatory() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain).with_life(P0, 20);
     let dragon_man_id = stage_dragon_man(&mut scenario);
-    // A discardable card exists, so the cost is payable — but we do NOT declare it.
-    let _hand_card = scenario.add_card_to_hand(P0, "Forest");
+    // Discardable cards exist, so the cost is payable — but we do NOT declare one.
+    scenario.add_card_to_hand(P0, "Forest");
+    scenario.add_card_to_hand(P0, "Island");
     scenario.with_mana_pool(P0, full_pool());
     let mut runner = scenario.build();
 

@@ -172,7 +172,6 @@ fn open_offer_card(runner: &engine::game::scenario::GameRunner) -> Option<Object
 fn infamous_cruelclaw_casts_by_discarding_during_resolution() {
     use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::actions::{CastChoice, GameAction};
-    use engine::types::game_state::WaitingFor;
 
     for accept in [true, false] {
         let mut scenario = GameScenario::new();
@@ -203,20 +202,8 @@ fn infamous_cruelclaw_casts_by_discarding_during_resolution() {
         runner
             .act(GameAction::GraveyardPaidCastChoice { choice })
             .expect("answer the offer");
-        if accept {
-            let WaitingFor::PayCost { choices, .. } = runner.state().waiting_for.clone() else {
-                panic!(
-                    "accepting asks which card to discard, found {:?}",
-                    runner.state().waiting_for
-                );
-            };
-            assert_eq!(choices, vec![fodder]);
-            runner
-                .act(GameAction::SelectCards {
-                    cards: vec![fodder],
-                })
-                .expect("discard to pay the alternative cost");
-        }
+        // CR 701.9b: the fodder is the whole hand, so accepting pays the discard
+        // without a selection prompt.
         runner.advance_until_stack_empty();
 
         if accept {
