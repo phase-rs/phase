@@ -16720,7 +16720,99 @@ pub enum TargetEffectDetail {
     /// CR 613.4: Direction of a P/T modification (`Pump`, `PumpAll`). Absent
     /// when the modification is dynamic (X or count-based) or genuinely
     /// opposing ("+2/-2"), because then no direction is true.
-    Modification(PtDirection),
+    ///
+    /// A named field, not a newtype: `PtDirection` is itself internally tagged
+    /// on `"type"`, and a newtype payload would be merged into this map and
+    /// write a second `"type"` key (issue #10763). Nested the same way
+    /// `Effect::SetTapState` carries `TapStateChange`.
+    Modification { direction: PtDirection },
+}
+
+#[cfg(test)]
+mod target_effect_detail_serde_tests {
+    use super::*;
+
+    /// Every `TargetEffectDetail` value: `None`, `Destination` for every zone,
+    /// and `Modification` for both directions.
+    fn every_value() -> Vec<TargetEffectDetail> {
+        // Exhaustive, no wildcard: a new variant fails to compile here until
+        // it is listed below.
+        match TargetEffectDetail::None {
+            TargetEffectDetail::None
+            | TargetEffectDetail::Destination(_)
+            | TargetEffectDetail::Modification { .. } => {}
+        }
+        std::iter::once(TargetEffectDetail::None)
+            .chain(Zone::ALL.into_iter().map(TargetEffectDetail::Destination))
+            .chain(
+                [PtDirection::Increase, PtDirection::Decrease]
+                    .into_iter()
+                    .map(|direction| TargetEffectDetail::Modification { direction }),
+            )
+            .collect()
+    }
+
+    /// Issue #10763: each value survives (a) text decode, (b) text decoded
+    /// through `serde_json::Value` (the restore path, where a duplicate key
+    /// collapses to its last value), and (c) a `Value` round trip.
+    #[test]
+    fn every_target_effect_detail_round_trips_through_text_and_value() {
+        for detail in every_value() {
+            let text = serde_json::to_string(&detail)
+                .unwrap_or_else(|e| panic!("serialize {detail:?}: {e}"));
+
+            let from_text: TargetEffectDetail = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("text decode of {detail:?} ({text}): {e}"));
+            assert_eq!(from_text, detail, "text round trip of {text}");
+
+            let value: Value = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("Value parse of {detail:?} ({text}): {e}"));
+            let from_text_value: TargetEffectDetail = serde_json::from_value(value)
+                .unwrap_or_else(|e| panic!("Value decode of {detail:?} ({text}): {e}"));
+            assert_eq!(
+                from_text_value, detail,
+                "text -> Value round trip of {text}"
+            );
+
+            let direct_value = serde_json::to_value(detail)
+                .unwrap_or_else(|e| panic!("to_value of {detail:?}: {e}"));
+            let from_value: TargetEffectDetail = serde_json::from_value(direct_value)
+                .unwrap_or_else(|e| panic!("from_value of {detail:?}: {e}"));
+            assert_eq!(from_value, detail, "Value round trip of {detail:?}");
+        }
+    }
+
+    /// `None` and `Destination` keep their wire shapes; `Modification` nests
+    /// the direction under a named field instead of merging a second `"type"`.
+    #[test]
+    fn target_effect_detail_wire_shapes_are_pinned() {
+        let pinned = [
+            (
+                TargetEffectDetail::None,
+                serde_json::json!({"type": "None"}),
+            ),
+            (
+                TargetEffectDetail::Destination(Zone::Exile),
+                serde_json::json!({"type": "Destination", "Exile": null}),
+            ),
+            (
+                TargetEffectDetail::Modification {
+                    direction: PtDirection::Decrease,
+                },
+                serde_json::json!({"type": "Modification", "direction": {"type": "Decrease"}}),
+            ),
+        ];
+        for (detail, json) in pinned {
+            assert_eq!(
+                serde_json::to_value(detail).expect("serialize detail"),
+                json,
+                "wire shape of {detail:?}"
+            );
+            let decoded: TargetEffectDetail = serde_json::from_value(json.clone())
+                .unwrap_or_else(|e| panic!("decode {json}: {e}"));
+            assert_eq!(decoded, detail, "decode of pinned {json}");
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
