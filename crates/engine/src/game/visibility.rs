@@ -14696,6 +14696,7 @@ mod tests {
                 requested_cost_count: None,
                 deferred_cost_events: Vec::new(),
                 departure_record_indices: Vec::new(),
+                completed_action: None,
             },
             PendingCostMoveResume::Foretell {
                 player: PlayerId(0),
@@ -14716,6 +14717,7 @@ mod tests {
                 requested_cost_count: None,
                 deferred_cost_events: Vec::new(),
                 departure_record_indices: Vec::new(),
+                completed_action: None,
             },
             PendingCostMoveResume::SacrificeForCost {
                 player: PlayerId(0),
@@ -14742,6 +14744,7 @@ mod tests {
                 },
                 deferred_cost_events: Vec::new(),
                 departure_record_indices: Vec::new(),
+                completed_action: None,
             },
             mana_resume,
         ];

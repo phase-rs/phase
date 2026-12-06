@@ -1748,6 +1748,7 @@ mod tests {
             },
             deferred_cost_events: Vec::new(),
             departure_record_indices: Vec::new(),
+            completed_action: None,
         });
 
         assert_eq!(

@@ -13237,6 +13237,10 @@ pub enum DeferredSpellSacrifice {
         /// First deferred entry of a payment with no additional-cost instance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payment_start: Option<usize>,
+        /// CR 701.61a + CR 118.11: Keyword action this deferred sacrifice pays
+        /// (e.g. Forage), published once the sacrifice settles at commit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completed_action: Option<PlayerActionKind>,
     },
     /// CR 701.21a: "sacrifice all <filter>"; membership is read at the commit.
     All { filter: TargetFilter },
@@ -14211,6 +14215,10 @@ pub enum PendingCostMoveResume {
         /// moves before a replacement-choice boundary.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         departure_record_indices: Vec<usize>,
+        /// CR 701.61a + CR 118.11: Keyword action whose cost move paused here,
+        /// published once every selected move in this component has settled.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completed_action: Option<PlayerActionKind>,
     },
     SacrificeForCost {
         player: PlayerId,
@@ -14233,6 +14241,10 @@ pub enum PendingCostMoveResume {
         /// sacrifices before a replacement-choice boundary.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         departure_record_indices: Vec<usize>,
+        /// CR 701.61a + CR 118.11: Keyword action whose immediate sacrifice
+        /// cost paused here, published once every selected sacrifice settles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completed_action: Option<PlayerActionKind>,
     },
     /// CR 702.21a + CR 701.21 + CR 614.1 + CR 616.1: A ward sacrifice payment
     /// that must wait for a competing replacement choice before its unpaid
@@ -18162,6 +18174,19 @@ pub enum SpellCostSource {
     Other,
     Offering,
     Emerge,
+    /// CR 701.61a + CR 118.11: A keyword action paid as a cost (e.g. Forage)
+    /// whose underlying leaf payment publishes a `PlayerPerformedAction` event
+    /// once it settles.
+    PlayerAction(PlayerActionKind),
+}
+
+impl SpellCostSource {
+    pub(crate) fn player_action(self) -> Option<PlayerActionKind> {
+        match self {
+            Self::PlayerAction(action) => Some(action),
+            Self::Other | Self::Offering | Self::Emerge => None,
+        }
+    }
 }
 
 /// Serde default for offer-payload source fields added after the variant
@@ -64287,6 +64312,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![deferred_event],
             departure_record_indices: vec![],
+            completed_action: None,
         });
         // No stack entry or other carrier names either incarnation.
         state
@@ -64344,6 +64370,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![],
             departure_record_indices: vec![],
+            completed_action: None,
         };
         let json = serde_json::to_string(&root).expect("serialize the root");
         assert!(
@@ -64361,6 +64388,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![],
             departure_record_indices: vec![4, 5],
+            completed_action: None,
         };
         let populated_json = serde_json::to_string(&populated).expect("serialize");
         assert!(populated_json.contains("departure_record_indices"));
@@ -80618,6 +80646,7 @@ mod restored_exact_attack_authority_tests {
                         requested_cost_count: None,
                         deferred_cost_events: vec![],
                         departure_record_indices: vec![],
+                        completed_action: None,
                     });
                     state.waiting_for.clone()
                 }
@@ -80637,6 +80666,7 @@ mod restored_exact_attack_authority_tests {
                         requested_cost_count: None,
                         deferred_cost_events: vec![],
                         departure_record_indices: vec![],
+                        completed_action: None,
                     });
                     state.waiting_for.clone()
                 }
@@ -80655,6 +80685,7 @@ mod restored_exact_attack_authority_tests {
                             },
                             deferred_cost_events: vec![],
                             departure_record_indices: vec![],
+                            completed_action: None,
                         });
                     state.waiting_for.clone()
                 }
@@ -81137,6 +81168,7 @@ mod restored_exact_attack_authority_tests {
                             },
                             deferred_cost_events: vec![],
                             departure_record_indices: vec![],
+                            completed_action: None,
                         });
                 }
                 _ => unreachable!(),

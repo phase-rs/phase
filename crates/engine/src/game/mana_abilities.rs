@@ -11685,6 +11685,7 @@ mod tests {
                 payment_start: None,
                 object_id: reserved,
                 filter: TargetFilter::Typed(TypedFilter::permanent()),
+                completed_action: None,
             });
         state.pending_cast = Some(Box::new(pending));
 

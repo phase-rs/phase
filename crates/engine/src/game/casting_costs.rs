@@ -16,7 +16,7 @@ use crate::types::ability::{
 };
 use crate::types::card_type::CoreType;
 use crate::types::casting_costs::{CostReductionElection, CostReductionEntry, ReductionProvenance};
-use crate::types::events::{GameEvent, ManaTapState};
+use crate::types::events::{GameEvent, ManaTapState, PlayerActionKind};
 use crate::types::game_state::{
     ActivationResidual, ActivationTargetSelection, AssistState, CastOccurrence,
     CastOpponentChoicePurpose, CastPaymentMode, CastTimingRoute, CastingPermissionIndex,
@@ -5458,6 +5458,80 @@ fn record_untracked_cost_exile(
 /// already-raised cost triggers (or withholds them in the ledger while a
 /// simultaneous-departure group can still form), and returns the live prompt; `None`
 /// means every move settled.
+/// CR 701.61a: Recognizes a disjunctive `OneOf` cost that encodes a keyword
+/// action — today Forage ("exile three cards from your graveyard or sacrifice
+/// a Food") — so paying either branch publishes the corresponding
+/// `PlayerPerformedAction` event once the underlying cost move settles.
+fn one_of_cost_player_action(costs: &[AbilityCost]) -> Option<PlayerActionKind> {
+    if costs.len() != 2 {
+        return None;
+    }
+    let is_forage_exile = |cost: &AbilityCost| {
+        matches!(
+            cost,
+            AbilityCost::Exile {
+                count: 3,
+                zone: Some(Zone::Graveyard),
+                filter: None,
+            }
+        )
+    };
+    let is_forage_food_sacrifice = |cost: &AbilityCost| {
+        matches!(
+            cost,
+            AbilityCost::Sacrifice(sac)
+                if sac.requirement
+                    == SacrificeRequirement::ObjectCount {
+                        bounds: CostObjectCount::Exactly { count: 1 },
+                    }
+                    && matches!(
+                        &sac.target,
+                        TargetFilter::Typed(tf)
+                            if tf.type_filters.len() == 2
+                                && tf.type_filters[0] == TypeFilter::Permanent
+                                && matches!(
+                                    &tf.type_filters[1],
+                                    TypeFilter::Subtype(s) if s.eq_ignore_ascii_case("Food")
+                                )
+                                && tf.controller.is_none()
+                                && tf.properties.is_empty()
+                    )
+        )
+    };
+    (costs.iter().any(is_forage_exile) && costs.iter().any(is_forage_food_sacrifice))
+        .then_some(PlayerActionKind::Forage)
+}
+
+/// CR 701.61a + CR 118.11 + CR 603.2: Publish a keyword action performed as a
+/// cost once its underlying cost moves have settled (including after any
+/// replacement choices). Mirrors `collect_evidence::complete_cost_payment`.
+fn publish_cost_player_action(
+    state: &mut GameState,
+    player: PlayerId,
+    action: PlayerActionKind,
+    events: &mut Vec<GameEvent>,
+) {
+    events.push(GameEvent::PlayerPerformedAction {
+        player_id: player,
+        action,
+        look_count: None,
+        scry_bottom_count: None,
+        scry_top_count: None,
+    });
+    super::effects::record_player_action_this_turn(state, player, action);
+}
+
+/// CR 601.2b + CR 601.2h: Only the any-number exile sentinel accepts zero
+/// cards; every fixed-count hand/graveyard exile cost requires its exact count.
+fn exile_from_zone_cost_bounds(count: u32, eligible_len: usize) -> (usize, usize) {
+    if count == EXILE_COST_ANY_NUMBER {
+        (0, eligible_len)
+    } else {
+        let exact = count as usize;
+        (exact, exact)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn move_cost_objects(
     state: &mut GameState,
@@ -5470,6 +5544,7 @@ fn move_cost_objects(
     // CR 118.11: the count this cost called for, carried across every pause so
     // the completion can publish it. `None` for cost shapes that owe no count.
     requested_cost_count: Option<u32>,
+    completed_action: Option<PlayerActionKind>,
     cost_event_start: usize,
     ledger: &mut CostMoveLedger,
     events: &mut Vec<GameEvent>,
@@ -5504,6 +5579,7 @@ fn move_cost_objects(
                     requested_cost_count,
                     deferred_cost_events: std::mem::take(&mut ledger.deferred_cost_events),
                     departure_record_indices: std::mem::take(&mut ledger.departure_record_indices),
+                    completed_action,
                 });
                 // A delivered move can surface its own post-effect prompt; only a live
                 // CR 616.1 ordering choice is synthesized here.
@@ -5542,6 +5618,7 @@ fn finish_cost_object_moves(
     // CR 118.11: the count this cost called for, carried across every pause so
     // the completion can publish it. `None` for cost shapes that owe no count.
     requested_cost_count: Option<u32>,
+    completed_action: Option<PlayerActionKind>,
     cost_event_start: usize,
     park_events_after_completion: bool,
     mut ledger: CostMoveLedger,
@@ -5556,6 +5633,7 @@ fn finish_cost_object_moves(
         destination,
         &completion,
         requested_cost_count,
+        completed_action,
         cost_event_start,
         &mut ledger,
         events,
@@ -5617,6 +5695,10 @@ fn finish_cost_object_moves(
     // untouched.
     if let Some(requested) = requested_cost_count {
         state.last_effect_count = Some(requested as i32);
+    }
+
+    if let Some(action) = completed_action {
+        publish_cost_player_action(state, player, action, events);
     }
 
     let waiting_for = match completion {
@@ -5801,6 +5883,7 @@ fn finish_selected_return_to_hand_after_automatic(
         Zone::Hand,
         PendingCostMoveCompletion::FinishPending,
         None,
+        None,
         cost_event_start,
         park_events_after_completion,
         CostMoveLedger::default(),
@@ -5871,6 +5954,7 @@ pub(crate) fn resume_interrupted_cost_payment(
             requested_cost_count,
             deferred_cost_events,
             departure_record_indices,
+            completed_action,
         }) = state.pending_cost_move_resume.take()
         else {
             unreachable!("matched a cast cost-move continuation")
@@ -5901,6 +5985,7 @@ pub(crate) fn resume_interrupted_cost_payment(
             destination,
             completion,
             requested_cost_count,
+            completed_action,
             replacement_action_cost_event_start.unwrap_or(events.len()),
             true,
             CostMoveLedger {
@@ -6043,6 +6128,11 @@ pub(crate) fn handle_activation_cost_one_of_choice(
         ));
     }
 
+    let one_of_action = pending
+        .activation_cost
+        .as_ref()
+        .and_then(super::casting::find_one_of_cost)
+        .and_then(|costs| one_of_cost_player_action(costs));
     let Some(resolved) = pending
         .activation_cost
         .as_ref()
@@ -6052,6 +6142,9 @@ pub(crate) fn handle_activation_cost_one_of_choice(
             "Pending activation cost no longer has a OneOf branch".to_string(),
         ));
     };
+    if let Some(action) = one_of_action {
+        pending.additional_cost_source = SpellCostSource::PlayerAction(action);
+    }
     // CR 601.2b + CR 118.13a: a manually paid activation announced this
     // alternative while it is proposed, before its cost locks, because the
     // alternative holds a printed Phyrexian symbol. The selected alternative is
@@ -6729,6 +6822,7 @@ fn continue_deferred_spell_sacrifice_batch(
             completion,
             deferred_cost_events,
             departure_record_indices,
+            None,
             events,
             cost_event_start,
             choice_player,
@@ -6742,6 +6836,7 @@ fn continue_deferred_spell_sacrifice_batch(
         completion,
         deferred_cost_events,
         departure_record_indices,
+        None,
         events,
         cost_event_start,
     )
@@ -6915,6 +7010,7 @@ fn pay_delve_at_commit(
         0,
         Zone::Exile,
         &completion,
+        None,
         None,
         events.len(),
         &mut CostMoveLedger::default(),
@@ -7098,6 +7194,7 @@ fn pause_sacrifice_for_cost(
     completion: PendingSacrificeCostCompletion,
     mut deferred_cost_events: Vec<GameEvent>,
     mut departure_record_indices: Vec<usize>,
+    completed_action: Option<PlayerActionKind>,
     events: &[GameEvent],
     cost_event_start: usize,
     choice_player: PlayerId,
@@ -7116,6 +7213,7 @@ fn pause_sacrifice_for_cost(
         completion,
         deferred_cost_events,
         departure_record_indices,
+        completed_action,
     });
     // The inner sacrifice-zone-change pipeline has normally already installed
     // this prompt. Preserve a delivery-tail prompt if one owns the action
@@ -7228,6 +7326,7 @@ fn finish_sacrifice_for_cost(
     completion: PendingSacrificeCostCompletion,
     mut deferred_cost_events: Vec<GameEvent>,
     mut departure_record_indices: Vec<usize>,
+    completed_action: Option<PlayerActionKind>,
     events: &mut Vec<GameEvent>,
     current_start: usize,
 ) -> Result<WaitingFor, EngineError> {
@@ -7268,14 +7367,20 @@ fn finish_sacrifice_for_cost(
         ) {
             for selection in std::mem::take(&mut pending.deferred_sacrificed_permanents) {
                 if let DeferredSpellSacrifice::Selected {
-                    instance: Some(instance),
+                    instance,
+                    completed_action,
                     ..
                 } = selection
                 {
-                    pending
-                        .ability
-                        .context
-                        .record_objects_paid_for_instance(instance, 1);
+                    if let Some(instance) = instance {
+                        pending
+                            .ability
+                            .context
+                            .record_objects_paid_for_instance(instance, 1);
+                    }
+                    if let Some(action) = completed_action {
+                        publish_cost_player_action(state, player, action, events);
+                    }
                 }
             }
         }
@@ -7288,6 +7393,10 @@ fn finish_sacrifice_for_cost(
                     .and_then(super::casting::remove_selected_non_self_sacrifice_cost);
             }
         }
+    }
+
+    if let Some(action) = completed_action {
+        publish_cost_player_action(state, player, action, events);
     }
 
     let waiting_for = match (pending, completion) {
@@ -7409,6 +7518,7 @@ pub(crate) fn resume_sacrifice_for_cost(
         completion,
         deferred_cost_events,
         departure_record_indices,
+        completed_action,
     }) = state.pending_cost_move_resume.take()
     else {
         unreachable!("sacrifice cost-move resume requires its typed continuation")
@@ -7476,6 +7586,7 @@ pub(crate) fn resume_sacrifice_for_cost(
                     completion,
                     deferred_cost_events,
                     departure_record_indices,
+                    completed_action,
                     events,
                     replacement_action_cost_event_start,
                     choice_player,
@@ -7492,6 +7603,7 @@ pub(crate) fn resume_sacrifice_for_cost(
         completion,
         deferred_cost_events,
         departure_record_indices,
+        completed_action,
         events,
         replacement_action_cost_event_start,
     )
@@ -7730,7 +7842,7 @@ pub(crate) fn handle_sacrifice_for_cost(
                     apply_emerge_cost_reduction(state, first, &mut pending.cost);
                     amount
                 }
-                SpellCostSource::Other => None,
+                SpellCostSource::Other | SpellCostSource::PlayerAction(_) => None,
             };
             if pending.deferred_target_selection {
                 if let Some((object, amount)) = state.objects.get(&first).zip(amount) {
@@ -7778,6 +7890,7 @@ pub(crate) fn handle_sacrifice_for_cost(
             .set_chosen_x_recursive(chosen.len().try_into().unwrap_or(u32::MAX));
     }
 
+    let completed_action = paid_cost.and_then(|payment| payment.source.player_action());
     let deferred_sacrifice_filter = paid_cost.and_then(|payment| {
         super::casting::find_non_self_sacrifice_cost(payment.cost).map(|c| c.target.clone())
     });
@@ -7789,17 +7902,15 @@ pub(crate) fn handle_sacrifice_for_cost(
                 .then_some(pending.deferred_sacrificed_permanents.len());
             pending
                 .deferred_sacrificed_permanents
-                .extend(
-                    chosen
-                        .iter()
-                        .copied()
-                        .map(|object_id| DeferredSpellSacrifice::Selected {
-                            object_id,
-                            filter: filter.clone(),
-                            instance,
-                            payment_start,
-                        }),
-                );
+                .extend(chosen.iter().copied().enumerate().map(|(i, object_id)| {
+                    DeferredSpellSacrifice::Selected {
+                        object_id,
+                        filter: filter.clone(),
+                        instance,
+                        payment_start,
+                        completed_action: (i == 0).then_some(completed_action).flatten(),
+                    }
+                }));
             return finish_pending_cost_or_cast(state, player, pending, events);
         }
     }
@@ -7836,6 +7947,7 @@ pub(crate) fn handle_sacrifice_for_cost(
                     PendingSacrificeCostCompletion::SelectedNonSelf,
                     Vec::new(),
                     Vec::new(),
+                    completed_action,
                     events,
                     cost_event_start,
                     choice_player,
@@ -7882,6 +7994,10 @@ pub(crate) fn handle_sacrifice_for_cost(
             .activation_cost
             .take()
             .and_then(super::casting::remove_selected_non_self_sacrifice_cost);
+    }
+
+    if let Some(action) = completed_action {
+        publish_cost_player_action(state, player, action, events);
     }
 
     let waiting_for = finish_pending_cost_or_cast(state, player, pending, events)?;
@@ -7995,6 +8111,7 @@ pub(crate) fn handle_resolution_optional_sacrifice_for_cost(
                     completion,
                     Vec::new(),
                     Vec::new(),
+                    None,
                     events,
                     cost_event_start,
                     choice_player,
@@ -8010,6 +8127,7 @@ pub(crate) fn handle_resolution_optional_sacrifice_for_cost(
         completion,
         Vec::new(),
         Vec::new(),
+        None,
         events,
         cost_event_start,
     )
@@ -8273,6 +8391,7 @@ pub(crate) fn handle_return_to_hand_for_cost(
         0,
         Zone::Hand,
         PendingCostMoveCompletion::FinishPending,
+        None,
         None,
         cost_event_start,
         false,
@@ -9110,6 +9229,7 @@ pub(crate) fn handle_behold_for_cost(
             Zone::Exile,
             PendingCostMoveCompletion::FinishPending,
             None,
+            None,
             cost_event_start,
             false,
             CostMoveLedger::default(),
@@ -9157,15 +9277,17 @@ pub(crate) fn handle_exile_for_cost(
     expected: usize,
     legal_cards: &[ObjectId],
     chosen: &[ObjectId],
-    paid_cost: Option<&AbilityCost>,
+    paid_cost: Option<SpellCostPayment<'_>>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    let paid_ability_cost = paid_cost.map(|payment| payment.cost);
+    let completed_action = paid_cost.and_then(|payment| payment.source.player_action());
     let (bounds, paid_filter, this_way_cause) =
-        match paid_cost.and_then(exile_any_number_cost_parts) {
+        match paid_ability_cost.and_then(exile_any_number_cost_parts) {
             Some((_, filter)) => ((0, expected), filter, Some(ThisWayCause::Exiled)),
             None => (
                 (expected, expected),
-                paid_cost
+                paid_ability_cost
                     .and_then(super::casting::find_non_self_exile)
                     .and_then(|(_, _, filter)| filter),
                 None,
@@ -9180,6 +9302,7 @@ pub(crate) fn handle_exile_for_cost(
         chosen,
         paid_filter,
         this_way_cause,
+        completed_action,
         events,
         "card(s)",
         "Selected card not eligible for exile",
@@ -9232,6 +9355,7 @@ pub(crate) fn handle_exile_permanent_for_cost(
         chosen,
         filter.as_ref(),
         None,
+        None,
         events,
         "permanent(s)",
         "Selected permanent not eligible to exile as a cost",
@@ -9274,6 +9398,7 @@ fn finish_exile_selection_for_cost(
     chosen: &[ObjectId],
     paid_filter: Option<&TargetFilter>,
     this_way_cause: Option<ThisWayCause>,
+    completed_action: Option<PlayerActionKind>,
     events: &mut Vec<GameEvent>,
     object_label: &str,
     illegal_message: &str,
@@ -9394,6 +9519,7 @@ fn finish_exile_selection_for_cost(
         Zone::Exile,
         completion,
         None,
+        completed_action,
         cost_event_start,
         false,
         CostMoveLedger::default(),
@@ -9482,6 +9608,7 @@ pub(crate) fn handle_exile_aggregate_for_cost(
         Zone::Exile,
         PendingCostMoveCompletion::PublishExileTrackedSet,
         None,
+        None,
         cost_event_start,
         false,
         CostMoveLedger::default(),
@@ -9526,6 +9653,7 @@ pub(crate) fn handle_exile_materials_for_cost(
         legal_cards,
         chosen,
         Some(&materials),
+        None,
         None,
         events,
         "material(s)",
@@ -10030,15 +10158,27 @@ fn surface_next_interactive_activation_cost_leg(
                 "Not enough eligible permanents to sacrifice".into(),
             ));
         }
+        let mut pending = pending.clone();
+        let resume = if pending.additional_cost_source.player_action().is_some() {
+            let source =
+                std::mem::replace(&mut pending.additional_cost_source, SpellCostSource::Other);
+            CostResume::SpellCost {
+                spell: Box::new(pending),
+                cost: Box::new(AbilityCost::Sacrifice(sacrifice.clone())),
+                source,
+            }
+        } else {
+            CostResume::Spell {
+                spell: Box::new(pending),
+            }
+        };
         return Ok(Some(WaitingFor::PayCost {
             player,
             kind: PayCostKind::Sacrifice,
             choices: eligible,
             count: max_count,
             min_count,
-            resume: CostResume::Spell {
-                spell: Box::new(pending.clone()),
-            },
+            resume,
         }));
     }
 
@@ -10053,36 +10193,38 @@ fn surface_next_interactive_activation_cost_leg(
             zone,
             filter,
         );
-        // CR 601.2b via CR 602.2b: the any-number sentinel chooses its count
-        // here — the whole eligible set is the maximum and zero is legal.
-        let maximum = if count == EXILE_COST_ANY_NUMBER {
-            eligible.len()
-        } else {
-            count as usize
-        };
-        if eligible.len() < maximum {
+        // CR 601.2b + CR 601.2h via CR 602.2b: the any-number sentinel chooses
+        // its count freely from 0..=eligible.len(); fixed-count exile requires
+        // its exact count so partial payments are never offered.
+        let (min_count, maximum) = exile_from_zone_cost_bounds(count, eligible.len());
+        if eligible.len() < min_count {
             return Err(EngineError::ActionNotAllowed(
                 "Not enough eligible cards to exile".into(),
             ));
         }
-        // An any-number leg attaches itself to the resume so the dispatch
-        // guard routes it to the (0, max) handler even inside a composite —
-        // a zone/count re-derivation at resume time cannot tell two
-        // same-zone legs apart. Fixed legs keep the bare resume; their
-        // exact-count handler reads nothing from an attached cost.
-        let resume = if count == EXILE_COST_ANY_NUMBER {
+        // An any-number leg or keyword-action leg (Forage) attaches itself to
+        // the resume so the dispatch guard sees its bounds and action source.
+        // Ordinary fixed legs keep the bare resume; their exact-count handler
+        // reads nothing from an attached cost.
+        let mut pending = pending.clone();
+        let source = if pending.additional_cost_source.player_action().is_some() {
+            std::mem::replace(&mut pending.additional_cost_source, SpellCostSource::Other)
+        } else {
+            SpellCostSource::Other
+        };
+        let resume = if count == EXILE_COST_ANY_NUMBER || source.player_action().is_some() {
             CostResume::SpellCost {
-                spell: Box::new(pending.clone()),
+                spell: Box::new(pending),
                 cost: Box::new(AbilityCost::Exile {
                     count,
                     zone: Some(zone.as_zone()),
                     filter: filter.cloned(),
                 }),
-                source: SpellCostSource::Other,
+                source,
             }
         } else {
             CostResume::Spell {
-                spell: Box::new(pending.clone()),
+                spell: Box::new(pending),
             }
         };
         return Ok(Some(WaitingFor::PayCost {
@@ -10090,7 +10232,7 @@ fn surface_next_interactive_activation_cost_leg(
             kind: PayCostKind::ExileFromZone { zone },
             choices: eligible,
             count: maximum,
-            min_count: 0,
+            min_count,
             resume,
         }));
     }
@@ -14547,7 +14689,13 @@ fn pay_additional_cost_with_source(
     // without a prompt; otherwise the branches are offered through the same
     // `AdditionalCost::Choice` prompt the parser uses for a printed "A or B"
     // cost (Feed the Cycle's "forage or pay {B}").
+    // CR 701.61a: when the disjunction represents a keyword action (Forage),
+    // preserve that identity on `cost_source` so completing whichever branch
+    // is paid publishes `PlayerPerformedAction`.
     if let AbilityCost::OneOf { costs } = &cost {
+        let cost_source = one_of_cost_player_action(costs)
+            .map(SpellCostSource::PlayerAction)
+            .unwrap_or(cost_source);
         let mut offerable = Vec::new();
         for branch in costs {
             if additional_cost_declaration_is_offerable(state, player, &pending, branch.clone())? {
@@ -14568,6 +14716,7 @@ fn pay_additional_cost_with_source(
             ),
             branches => {
                 let mut pending = pending;
+                pending.additional_cost_source = cost_source;
                 pending.additional_cost_flow = Some(AdditionalCost::Choice(branches.to_vec()));
                 Ok(make_optional_cost_choice(
                     state,
@@ -14849,6 +14998,7 @@ fn pay_additional_cost_with_source(
                             PendingSacrificeCostCompletion::SelfRef,
                             Vec::new(),
                             Vec::new(),
+                            cost_source.player_action(),
                             events,
                             cost_event_start,
                             choice_player,
@@ -15092,12 +15242,8 @@ fn pay_additional_cost_with_source(
                 narrow_zone,
                 filter.as_ref(),
             );
-            let maximum = if count == EXILE_COST_ANY_NUMBER {
-                eligible.len()
-            } else {
-                count as usize
-            };
-            if eligible.len() < maximum {
+            let (min_count, maximum) = exile_from_zone_cost_bounds(count, eligible.len());
+            if eligible.len() < min_count {
                 return Err(EngineError::ActionNotAllowed(format!(
                     "Not enough eligible cards in {zone:?} to exile"
                 )));
@@ -15107,7 +15253,7 @@ fn pay_additional_cost_with_source(
                 kind: PayCostKind::ExileFromZone { zone: narrow_zone },
                 choices: eligible,
                 count: maximum,
-                min_count: 0,
+                min_count,
                 resume: CostResume::SpellCost {
                     spell: Box::new(pending),
                     cost: Box::new(cost.clone()),
@@ -17831,6 +17977,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
                 resolution_success_waiting_for: resolution_success_waiting_for.map(Box::new),
                 prepaid_actual_mana_spent,
             },
+            None,
             None,
             cost_event_start,
             false,
@@ -26397,6 +26544,7 @@ mod tests {
             },
             deferred_cost_events: Vec::new(),
             departure_record_indices: Vec::new(),
+            completed_action: None,
         });
     }
 
@@ -39318,7 +39466,10 @@ its replicate cost was paid.)\nDraw a card.";
                     1,
                     &[white],
                     &[],
-                    Some(&cost),
+                    Some(SpellCostPayment {
+                        cost: &cost,
+                        source: SpellCostSource::Other,
+                    }),
                     &mut events,
                 );
                 assert!(
@@ -39354,7 +39505,10 @@ its replicate cost was paid.)\nDraw a card.";
                     1,
                     &[white],
                     &[white],
-                    Some(&cost),
+                    Some(SpellCostPayment {
+                        cost: &cost,
+                        source: SpellCostSource::Other,
+                    }),
                     &mut events,
                 );
                 assert!(
@@ -40905,6 +41059,7 @@ its replicate cost was paid.)\nDraw a card.";
                 payment_start: None,
                 object_id: victim,
                 filter: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+                completed_action: None,
             }];
             for _ in 0..2 {
                 state.players[0].mana_pool.add(ManaUnit::new(

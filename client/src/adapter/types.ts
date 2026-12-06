@@ -1137,7 +1137,12 @@ export type CollectEvidenceResume =
 // choice. The frontend treats the inner pending payload as opaque pass-through.
 export type CostResume =
   | { type: "Spell"; Spell: PendingCast }
-  | { type: "SpellCost"; Spell: PendingCast; cost: unknown; source: "Other" | "Offering" | "Emerge" }
+  | {
+      type: "SpellCost";
+      Spell: PendingCast;
+      cost: unknown;
+      source: "Other" | "Offering" | "Emerge" | { PlayerAction: PlayerActionKind };
+    }
   | { type: "Resolution" }
   | { type: "ManaAbility"; ManaAbility: unknown }
   | {
@@ -2646,7 +2651,12 @@ export interface StackEntryDisplay {
 // ── Pending Cast (for target selection) ──────────────────────────────────
 
 export type DeferredSpellSacrifice =
-  | { type: "Selected"; object_id: ObjectId; filter: TargetFilter }
+  | {
+      type: "Selected";
+      object_id: ObjectId;
+      filter: TargetFilter;
+      completed_action?: PlayerActionKind;
+    }
   | { type: "All"; filter: TargetFilter };
 
 export interface PendingCast {
