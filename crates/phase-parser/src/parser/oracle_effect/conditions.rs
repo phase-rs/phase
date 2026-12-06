@@ -1,4 +1,5 @@
 use std::str::FromStr;
+use std::sync::LazyLock;
 
 use crate::parser::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use nom::branch::alt;
@@ -11230,6 +11231,9 @@ pub(super) fn parse_zone_change_object_has_keyword_condition(
 ///     unlocks the whole "if you put a [type] onto the battlefield this way,
 ///     [bonus]" fetch/ramp payoff class).
 fn parse_outcome_this_way_condition(lower: &str) -> Option<AbilityCondition> {
+    if let Some(condition) = parse_no_token_created_this_way(lower) {
+        return Some(condition);
+    }
     let (rest, (filter, negated, destination)) = parse_zone_changed_this_way_clause(lower)
         .or_else(|_| {
             parse_you_put_onto_battlefield_this_way_clause(lower)
@@ -11247,6 +11251,81 @@ fn parse_outcome_this_way_condition(lower: &str) -> Option<AbilityCondition> {
         },
         negated,
     ))
+}
+
+// CR 111.2 + CR 608.2c: The created token's owner identifies its creator.
+// CR 111.7 + CR 704.4: A token created off the battlefield still counts during resolution.
+static OWN_TOKENS_CREATED_THIS_WAY: LazyLock<QuantityExpr> = LazyLock::new(|| QuantityExpr::Ref {
+    qty: QuantityRef::ObjectCount {
+        filter: TargetFilter::And {
+            filters: vec![
+                TargetFilter::LastCreated,
+                TargetFilter::Typed(TypedFilter::default().properties(vec![
+                    FilterProp::Owned {
+                        controller: ControllerRef::You,
+                    },
+                    FilterProp::Token,
+                    FilterProp::InAnyZone {
+                        zones: Zone::ALL.to_vec(),
+                    },
+                ])),
+            ],
+        },
+    },
+});
+
+pub(super) fn no_token_created_this_way() -> AbilityCondition {
+    AbilityCondition::QuantityCheck {
+        lhs: (*OWN_TOKENS_CREATED_THIS_WAY).clone(),
+        comparator: Comparator::EQ,
+        rhs: QuantityExpr::Fixed { value: 0 },
+    }
+}
+
+pub(super) fn reads_token_creation_result(condition: &AbilityCondition) -> bool {
+    condition.any_quantity_expr(&|expr| expr == &*OWN_TOKENS_CREATED_THIS_WAY)
+}
+
+fn parse_no_token_created_this_way(lower: &str) -> Option<AbilityCondition> {
+    nom_parse_lower(lower.trim(), |input| {
+        all_consuming(value(
+            (),
+            (
+                tag("you "),
+                alt((nom_condition::parse_didnt, tag("did not"))),
+                tag(" create "),
+                tag("a "),
+                tag("token"),
+                tag(" this way"),
+                opt(char('.')),
+            ),
+        ))
+        .parse(input)
+    })?;
+    Some(no_token_created_this_way())
+}
+
+#[test]
+fn token_creation_result_condition_consumes_only_the_complete_clause() {
+    for text in [
+        "you didn't create a token this way",
+        "you didn’t create a token this way.",
+        "you did not create a token this way",
+    ] {
+        assert_eq!(
+            parse_outcome_this_way_condition(text),
+            Some(no_token_created_this_way())
+        );
+    }
+    for text in [
+        "you didn't create a creature this way",
+        "you didn't create a token this turn",
+        "you don't create a token this way",
+        "you didn't create a token this way under your control",
+        "you created fewer than two tokens this way",
+    ] {
+        assert_eq!(parse_no_token_created_this_way(text), None, "{text}");
+    }
 }
 
 /// CR 608.2c + CR 400.7: which anaphor route may claim a demonstrative noun.

@@ -4,7 +4,7 @@
 //! deployed app uses (serialization → deserialization round-trip).
 
 use super::support::shared_card_db;
-use engine::game::scenario::{GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -36,9 +36,49 @@ fn grizzly_copies(runner: &engine::game::scenario::GameRunner) -> usize {
         .count()
 }
 
+fn resolve_landfall(
+    runner: &mut GameRunner,
+    forest: ObjectId,
+    nantuko: ObjectId,
+    accept: Option<bool>,
+) {
+    let card_id = runner.state().objects[&forest].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: forest,
+            card_id,
+        })
+        .expect("play Forest");
+    assert_eq!(runner.state().stack.len(), 1, "landfall triggers");
+    assert_eq!(runner.state().stack[0].source_id, nantuko);
+    for _ in 0..2 {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass on landfall");
+    }
+    if let Some(accept) = accept {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == nantuko)
+        );
+        runner
+            .act(GameAction::DecideOptionalEffect { accept })
+            .expect("decide on Nantuko's payment");
+    }
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "resolution left {:?}",
+        runner.state().waiting_for
+    );
+}
+
 #[test]
 fn springheart_realdb_attached_accept_makes_copy() {
-    let Some(db) = shared_card_db() else { return };
+    let db = shared_card_db().expect("integration card fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
 
@@ -60,32 +100,7 @@ fn springheart_realdb_attached_accept_makes_copy() {
             .add(ManaUnit::new(ty, ObjectId(0), false, vec![]));
     }
 
-    let card_id = runner.state().objects[&forest].card_id;
-    runner
-        .act(GameAction::PlayLand {
-            object_id: forest,
-            card_id,
-        })
-        .expect("play land");
-
-    let mut prompts = 0;
-    for _ in 0..100 {
-        match &runner.state().waiting_for {
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-            WaitingFor::OptionalEffectChoice { .. } => {
-                prompts += 1;
-                runner
-                    .act(GameAction::DecideOptionalEffect { accept: true })
-                    .expect("accept");
-            }
-            _ => {
-                if runner.act(GameAction::PassPriority).is_err() {
-                    break;
-                }
-            }
-        }
-    }
-    assert_eq!(prompts, 1, "exactly one optional pay prompt when attached");
+    resolve_landfall(&mut runner, forest, sh_id, Some(true));
     assert_eq!(grizzly_copies(&runner), 1, "accept → copy of host");
     assert_eq!(
         insect_tokens(&runner),
@@ -96,7 +111,7 @@ fn springheart_realdb_attached_accept_makes_copy() {
 
 #[test]
 fn springheart_realdb_attached_decline_makes_insect() {
-    let Some(db) = shared_card_db() else { return };
+    let db = shared_card_db().expect("integration card fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
 
@@ -118,46 +133,18 @@ fn springheart_realdb_attached_decline_makes_insect() {
             .add(ManaUnit::new(ty, ObjectId(0), false, vec![]));
     }
 
-    let card_id = runner.state().objects[&forest].card_id;
-    runner
-        .act(GameAction::PlayLand {
-            object_id: forest,
-            card_id,
-        })
-        .expect("play land");
-
-    let mut prompts = 0;
-    for _ in 0..100 {
-        match &runner.state().waiting_for {
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-            WaitingFor::OptionalEffectChoice { .. } => {
-                prompts += 1;
-                runner
-                    .act(GameAction::DecideOptionalEffect { accept: false })
-                    .expect("decline");
-            }
-            _ => {
-                if runner.act(GameAction::PassPriority).is_err() {
-                    break;
-                }
-            }
-        }
-    }
-    assert_eq!(
-        prompts, 1,
-        "attached but declining still offers the pay prompt"
-    );
+    resolve_landfall(&mut runner, forest, sh_id, Some(false));
     assert_eq!(insect_tokens(&runner), 1, "decline → insect fallback token");
     assert_eq!(grizzly_copies(&runner), 0, "no copy when declined");
 }
 
 #[test]
 fn springheart_realdb_unattached_no_prompt_makes_insect() {
-    let Some(db) = shared_card_db() else { return };
+    let db = shared_card_db().expect("integration card fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
 
-    scenario.add_real_card(P0, "Springheart Nantuko", Zone::Battlefield, db);
+    let sh_id = scenario.add_real_card(P0, "Springheart Nantuko", Zone::Battlefield, db);
     let forest = scenario.add_land_to_hand(P0, "Forest").id();
 
     let mut runner = scenario.build();
@@ -168,32 +155,7 @@ fn springheart_realdb_unattached_no_prompt_makes_insect() {
             .add(ManaUnit::new(ty, ObjectId(0), false, vec![]));
     }
 
-    let card_id = runner.state().objects[&forest].card_id;
-    runner
-        .act(GameAction::PlayLand {
-            object_id: forest,
-            card_id,
-        })
-        .expect("play land");
-
-    let mut prompts = 0;
-    for _ in 0..100 {
-        match &runner.state().waiting_for {
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-            WaitingFor::OptionalEffectChoice { .. } => {
-                prompts += 1;
-                runner
-                    .act(GameAction::DecideOptionalEffect { accept: false })
-                    .expect("decide");
-            }
-            _ => {
-                if runner.act(GameAction::PassPriority).is_err() {
-                    break;
-                }
-            }
-        }
-    }
-    assert_eq!(prompts, 0, "unattached → NO optional prompt");
+    resolve_landfall(&mut runner, forest, sh_id, None);
     assert_eq!(
         insect_tokens(&runner),
         1,

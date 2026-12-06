@@ -37,7 +37,9 @@ use crate::types::ability::{
 use crate::types::game_state_kinds::TargetSelectionConstraint;
 use crate::types::zones::Zone;
 
-use super::conditions::ability_condition_to_static_condition;
+use super::conditions::{
+    ability_condition_to_static_condition, no_token_created_this_way, reads_token_creation_result,
+};
 use super::lower::{
     append_remember_card_to_standalone_exiled_choice, apply_where_x_ability_expression,
     apply_where_x_to_latest_def, attach_alt_ability_cost_to_previous_play_from_exile,
@@ -2707,6 +2709,107 @@ fn optional_decline_exile_origin(
     }
 }
 
+const UNPROVED_TOKEN_CREATION_RESULT: &str = "unproved_token_creation_result";
+
+fn is_flat_token_result_clause(clause: &ClauseIr) -> bool {
+    clause.placement == ClausePlacement::Sibling
+        && matches!(
+            clause.disposition,
+            ClauseDisposition::Emit {
+                followup: None,
+                intrinsic: None,
+            }
+        )
+}
+
+fn is_single_token_result_node(def: &AbilityDefinition) -> bool {
+    def.sub_ability.is_none()
+        && def.else_ability.is_none()
+        && def.cost.is_none()
+        && def.unless_pay.is_none()
+        && def.optional_for.is_none()
+        && def.optional_player.is_none()
+        && def.player_scope.is_none()
+        && def.repeat_for.is_none()
+        && def.repeat_until.is_none()
+        && def.modal.is_none()
+        && def.instruction_join == InstructionJoin::Own
+        && def.unlowered_guard.is_none()
+}
+
+/// CR 608.2c: The count belongs to the immediately preceding creation
+/// instruction. Use its settled publication, including an empty batch.
+/// CR 118.12: For a creation gated by an adjacent optional cost, skipping
+/// that cost means that instruction did not create any tokens.
+fn bind_token_creation_result(
+    defs: &[AbilityDefinition],
+    env: &AssemblyEnv,
+    clauses: &[ClauseIr],
+    reader: usize,
+) -> Option<AbilityCondition> {
+    let node_is_from = |index, clause: &ClauseIr| {
+        is_flat_token_result_clause(clause)
+            && env.arena.prov_at(index).is_some_and(|node| {
+                node.origin == Some(clause.id) && node.role == NodeRole::Primary
+            })
+            && index.checked_sub(1).is_none_or(|prior| {
+                env.arena.prov_at(prior).and_then(|node| node.origin) != Some(clause.id)
+            })
+    };
+    let (producer_clause, earlier_clauses) = clauses.split_last()?;
+    let producer_index = reader.checked_sub(1)?;
+    let producer = &defs[producer_index];
+    if !node_is_from(producer_index, producer_clause)
+        || !is_single_token_result_node(producer)
+        || producer.optional
+        || !matches!(
+            &*producer.effect,
+            Effect::Token { .. } | Effect::CopyTokenOf { .. }
+        )
+        || (producer_index != 0 && producer.sub_link != SubAbilityLink::SequentialSibling)
+    {
+        return None;
+    }
+
+    let result = no_token_created_this_way();
+    match producer.condition.as_ref() {
+        None => Some(result),
+        Some(condition) if condition.is_optional_effect_performed() => {
+            let payment_index = producer_index.checked_sub(1)?;
+            let payment = &defs[payment_index];
+            let payment_clause = earlier_clauses.last()?;
+            if !node_is_from(payment_index, payment_clause)
+                || !is_single_token_result_node(payment)
+                || !payment.optional
+                || !matches!(
+                    &*payment.effect,
+                    Effect::PayCost {
+                        payer: TargetFilter::Controller,
+                        ..
+                    }
+                )
+                || (payment_index != 0 && payment.sub_link != SubAbilityLink::SequentialSibling)
+                || payment
+                    .condition
+                    .as_ref()
+                    .is_some_and(AbilityCondition::has_when_you_do_marker)
+            {
+                return None;
+            }
+
+            Some(AbilityCondition::Or {
+                conditions: vec![
+                    AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::effect_performed()),
+                    },
+                    result,
+                ],
+            })
+        }
+        Some(_) => None,
+    }
+}
+
 pub(crate) fn assemble_effect_chain_with_provenance(
     ir: &EffectChainIr,
 ) -> crate::parser::oracle_ir::history_provenance::Lowered<AbilityDefinition> {
@@ -5012,6 +5115,51 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // `resolve_those_tokens_anaphors`, `resolve_populated_unsuspect_anaphors`,
     // `fold_cast_copy_of_card_defs`, `merge_search_tail_into_additional_cost_else`,
     // `normalize_linked_exile_cast_pair`, and `rebind_condition_instead_damage_anaphor`.
+    // Bind before relocation and relinking, while the written instructions and
+    // their flat definition slots are both addressable.
+    for (index, clause) in ir.clauses.iter().enumerate() {
+        let condition = clause
+            .condition
+            .as_ref()
+            .or(clause.parsed.condition.as_ref());
+        if !condition.is_some_and(reads_token_creation_result) {
+            continue;
+        }
+
+        let bound = env
+            .resolve(
+                &defs,
+                AntecedentSelector::Clause(clause.id),
+                None,
+                OnMiss::Ignore,
+            )
+            .filter(|&reader| {
+                let def = &defs[reader];
+                is_flat_token_result_clause(clause)
+                    && ir.repeat_until.is_none()
+                    && def.sub_link == SubAbilityLink::SequentialSibling
+                    && def.player_scope.is_none()
+                    && def.optional_player.is_none()
+                    && def.optional_for.is_none()
+                    && def.repeat_for.is_none()
+                    && def.condition.as_ref() == Some(&no_token_created_this_way())
+            })
+            .and_then(|reader| {
+                bind_token_creation_result(&defs, &env, &ir.clauses[..index], reader)
+                    .map(|condition| (reader, condition))
+            });
+        let Some((reader, condition)) = bound else {
+            return history_transport.finish(AbilityDefinition::new(
+                kind,
+                Effect::unimplemented(
+                    UNPROVED_TOKEN_CREATION_RESULT,
+                    clause.source.fragment().unwrap_or_default(),
+                ),
+            ));
+        };
+        defs[reader].condition = Some(condition);
+    }
+
     let mut shift = 0usize;
     for pending in &pending_relocations {
         let base = pending.base - shift;
@@ -7665,6 +7813,89 @@ mod arena_tests {
                 .then_some((node, sub))
             })
             .expect("the chain carries an instead override")
+    }
+
+    #[test]
+    fn token_creation_result_binds_only_an_adjacent_guaranteed_publication() {
+        use crate::parser::oracle::parse_oracle_text;
+
+        // SHAPE controls. Springheart Nantuko supplies the printed result clause;
+        // no printed card combines it with these candidate antecedents.
+        let parse = |text: &str| {
+            let parsed = parse_oracle_text(text, "Token result", &[], &["Sorcery".into()], &[]);
+            parsed
+                .abilities
+                .into_iter()
+                .next()
+                .expect("the sorcery has an effect")
+        };
+        const TOKEN: &str = "Create a 1/1 green Insect creature token.";
+        const COPY: &str = "Create a token that's a copy of target creature.";
+        const RESULT: &str = "If you didn't create a token this way, draw a card.";
+
+        for producer in [
+            TOKEN,
+            COPY,
+            "You gain 1 life. Create a 1/1 green Insect creature token.",
+        ] {
+            let def = parse(&format!("{producer} {RESULT}"));
+            let nodes = chain_nodes(&def);
+            assert!(
+                matches!(
+                    nodes[nodes.len() - 2].effect.as_ref(),
+                    Effect::Token { .. } | Effect::CopyTokenOf { .. }
+                ),
+                "{def:?}"
+            );
+            let reader = nodes.last().unwrap();
+            assert_eq!(reader.condition, Some(no_token_created_this_way()));
+            assert_eq!(reader.sub_link, SubAbilityLink::SequentialSibling);
+        }
+
+        let gated = parse(&format!(
+            "You may pay {{1}}. If you do, create a 1/1 green Insect creature token. {RESULT}"
+        ));
+        let nodes = chain_nodes(&gated);
+        assert!(
+            gated.optional && matches!(gated.effect.as_ref(), Effect::PayCost { .. }),
+            "{gated:?}"
+        );
+        assert_eq!(
+            nodes[1].condition,
+            Some(AbilityCondition::effect_performed())
+        );
+        assert!(matches!(nodes[1].effect.as_ref(), Effect::Token { .. }));
+        let Some(AbilityCondition::Or { conditions }) = nodes[2].condition.as_ref() else {
+            panic!("expected a payment skip or creation result: {gated:?}");
+        };
+        assert_eq!(conditions.len(), 2);
+        assert!(conditions[0].is_not_optional_effect_performed());
+        assert_eq!(conditions[1], no_token_created_this_way());
+        assert_eq!(nodes[2].sub_link, SubAbilityLink::SequentialSibling);
+
+        for prefix in [
+            "",
+            "Populate.",
+            "You may create a 1/1 green Insect creature token.",
+            "You may create a token that's a copy of target creature.",
+            "Create a 1/1 green Insect creature token. You gain 1 life.",
+            "You may pay {1}. You gain 1 life. If you do, create a 1/1 green Insect creature token.",
+            "You may discard a card. If you do, create a 1/1 green Insect creature token.",
+            "If you control an Island, create a 1/1 green Insect creature token.",
+            "You may pay {1}. If you do or if you control an Island, create a 1/1 green Insect creature token.",
+            "You may pay {1}. When you do, create a 1/1 green Insect creature token.",
+            "You may pay {1}. If you do, draw a card. Otherwise, create a 1/1 green Insect creature token.",
+        ] {
+            let text = format!("{prefix} {RESULT}");
+            let def = parse(text.trim());
+            assert!(matches!(def.effect.as_ref(), Effect::Unimplemented { name, .. } if name == UNPROVED_TOKEN_CREATION_RESULT), "{text}: {def:?}");
+        }
+
+        let composite = parse("Create a 1/1 green Insect creature token. If you didn't create a token this way or if you control an Island, draw a card.");
+        assert!(
+            matches!(composite.effect.as_ref(), Effect::Unimplemented { name, .. } if name == UNPROVED_TOKEN_CREATION_RESULT),
+            "{composite:?}"
+        );
     }
 
     /// CR 111.1 + CR 608.2c: Conquest Mission, verbatim. "Create two of those
