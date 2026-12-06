@@ -77,6 +77,7 @@ fn cast_fling_at(runner: &mut GameRunner, fling: ObjectId, victim: ObjectId, tar
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::CostPaidObject,
+                        ..
                     },
                 },
                 ..

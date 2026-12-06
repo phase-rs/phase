@@ -1041,6 +1041,23 @@ pub(crate) fn parse_count_head(
     })
 }
 
+#[derive(Clone, Copy)]
+enum CountTargeting {
+    Reference,
+    Declaration,
+}
+
+pub(crate) fn parse_count_slot<'a>(text: &'a str, ctx: &mut ParseContext) -> Option<CountSlot<'a>> {
+    parse_count_slot_with_targeting(text, ctx, CountTargeting::Reference)
+}
+
+pub(super) fn parse_target_declaring_count_slot<'a>(
+    text: &'a str,
+    ctx: &mut ParseContext,
+) -> Option<CountSlot<'a>> {
+    parse_count_slot_with_targeting(text, ctx, CountTargeting::Declaration)
+}
+
 /// The one count position every verb shares (draw, mill, scry, surveil,
 /// discard, gain/lose life, reveal from hand, token creation).
 ///
@@ -1053,7 +1070,11 @@ pub(crate) fn parse_count_head(
 /// no caller-bound count (`ParseContext::caller_bound_count`). It never falls
 /// back to a literal. The where-X binder reads a possessive pronoun ("where X is
 /// its power") against the trigger's "it" antecedent, as the lowering path does.
-pub(crate) fn parse_count_slot<'a>(text: &'a str, ctx: &mut ParseContext) -> Option<CountSlot<'a>> {
+fn parse_count_slot_with_targeting<'a>(
+    text: &'a str,
+    ctx: &mut ParseContext,
+    targeting: CountTargeting,
+) -> Option<CountSlot<'a>> {
     let text = normalize_count_slot_text(text);
     let (head, after_head) = parse_count_head(text).ok()?;
 
@@ -1100,7 +1121,17 @@ pub(crate) fn parse_count_slot<'a>(text: &'a str, ctx: &mut ParseContext) -> Opt
         .trim_end();
     let quantity = after_head[quantity_start..].trim();
     let (count, where_x) = match binder {
-        CountBinder::EqualTo => (parse_equal_to_count(quantity, ctx)?, None),
+        CountBinder::EqualTo => {
+            let declaration = match targeting {
+                CountTargeting::Reference => None,
+                CountTargeting::Declaration => parse_named_power_count(quantity),
+            };
+            if let Some(count) = declaration {
+                (count, None)
+            } else {
+                (parse_equal_to_count(quantity, ctx)?, None)
+            }
+        }
         // CR 107.3c: the where-X clause defines X. The where-X authority binds X
         // inside any composite ("X plus 1"); a bare X falls back to the cda
         // grammar, as the token where-X binder does ("the number of times …").
@@ -1171,6 +1202,15 @@ fn bind_where_x_count_slot(
         apply_where_x_quantity_expression(count, binding)?
     };
     Some((count, x))
+}
+
+#[inline(never)]
+fn parse_named_power_count(text: &str) -> Option<QuantityExpr> {
+    let lower = text.trim_end_matches(['.', ',']).trim_end().to_lowercase();
+    let qty = super::oracle_nom::bridge::nom_parse_lower(&lower, |input| {
+        all_consuming(super::oracle_nom::quantity::parse_target_power_quantity).parse(input)
+    })?;
+    Some(QuantityExpr::Ref { qty })
 }
 
 /// CR 614.1a: the count position's text without its trailing period and one
@@ -1289,7 +1329,7 @@ fn mixed_operand_scopes(count: &QuantityExpr) -> bool {
         match expr {
             QuantityExpr::Ref {
                 qty:
-                    QuantityRef::Power { scope }
+                    QuantityRef::Power { scope, .. }
                     | QuantityRef::Toughness { scope }
                     | QuantityRef::ObjectManaValue { scope },
             } => scopes.push(*scope),
@@ -6424,7 +6464,8 @@ mod tests {
             Some((
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::CostPaidObject
+                        scope: ObjectScope::CostPaidObject,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     }
                 },
                 "cards".to_string()
@@ -6593,7 +6634,10 @@ mod tests {
     #[test]
     fn count_slot_where_x_its_power_reads_trigger_event_object() {
         let power = |scope| QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope },
+            qty: QuantityRef::Power {
+                scope,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
         };
         let event_subject = || ParseContext {
             subject: Some(TargetFilter::Typed(

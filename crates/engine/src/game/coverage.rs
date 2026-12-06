@@ -1856,7 +1856,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
         },
         QuantityRef::Variable { name } => name.clone(),
         QuantityRef::Intensity { .. } => "intensity".into(),
-        QuantityRef::Power { scope } => match scope {
+        QuantityRef::Power { scope, .. } => match scope {
             ObjectScope::Source | ObjectScope::Anaphoric | ObjectScope::Demonstrative => {
                 "self power".into()
             }
@@ -2587,6 +2587,9 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
         }
         PlayerFilter::OwnersOfCardsExiledBySource => "owners of cards exiled with source",
         PlayerFilter::TriggeringPlayer => "the triggering player",
+        // Must render distinctly from the triggering player and from the
+        // parent target's controller: each names a different player.
+        PlayerFilter::TriggeringSourceController => "the triggering object's controller",
         PlayerFilter::OpponentOtherThanTriggering => "each other opponent",
         PlayerFilter::OpponentOfTriggeringPlayer => "each of that player's opponents",
         PlayerFilter::OpponentOfTriggeringPlayerNotAttacked => {
@@ -12751,7 +12754,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::Intensity { .. } => ("Intensity", Handled),
         QuantityRef::CountersOnObjects { .. } => ("CountersOnObjects", Handled),
         QuantityRef::Variable { .. } => ("Variable", Handled),
-        QuantityRef::Power { scope } => match scope {
+        QuantityRef::Power { scope, .. } => match scope {
             ObjectScope::Source | ObjectScope::Anaphoric | ObjectScope::Demonstrative => {
                 ("SelfPower", Handled)
             }
@@ -13172,6 +13175,9 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
         PlayerFilter::PerformedActionThisWay { .. } => ("PerformedActionThisWay", Handled),
         PlayerFilter::OwnersOfCardsExiledBySource => ("OwnersOfCardsExiledBySource", Handled),
         PlayerFilter::TriggeringPlayer => ("TriggeringPlayer", Handled),
+        // CR 608.2h: resolved by `matches_player_scope` through
+        // `targeting::event_referent_controller`.
+        PlayerFilter::TriggeringSourceController => ("TriggeringSourceController", Handled),
         PlayerFilter::OpponentOtherThanTriggering => ("OpponentOtherThanTriggering", Handled),
         PlayerFilter::OpponentOfTriggeringPlayer => ("OpponentOfTriggeringPlayer", Handled),
         // CR 506.2 + CR 508.6: count-only filter resolved by `resolve_player_count`
@@ -18586,6 +18592,10 @@ mod tests {
                 &PlayerFilter::ParentObjectTargetController,
             ),
             ("the triggering player", &PlayerFilter::TriggeringPlayer),
+            (
+                "the triggering object's controller",
+                &PlayerFilter::TriggeringSourceController,
+            ),
         ]);
     }
 
@@ -18663,6 +18673,13 @@ mod tests {
             player_filter_feature(&PlayerFilter::Controller),
             ("Controller", FeatureSupport::Handled),
             "a bare Controller scope resolves to the ability's controller"
+        );
+        // CR 608.2h + CR 608.2k: "that creature's controller" (Pandemonium) is
+        // resolved by `matches_player_scope` through the event-object authority.
+        assert_eq!(
+            player_filter_feature(&PlayerFilter::TriggeringSourceController),
+            ("TriggeringSourceController", FeatureSupport::Handled),
+            "the trigger event object's controller is a supported scope"
         );
     }
 
@@ -28059,6 +28076,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     power: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Source,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     },
                     toughness: QuantityExpr::Ref {
