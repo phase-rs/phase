@@ -212,9 +212,9 @@ use self::subject::{
 };
 use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
-    bind_controller_phrase, BodyScope, ChainPriorPublishers, ClauseChooser, PendingTrackedSet,
-    PrintedActivationBody, PriorTriggerBodyTargets, ResolvedChainRoot, TrackedSetProducer,
-    TriggerConditionObjects,
+    bind_controller_phrase, BodyScope, ChainPriorPublishers, ClauseChooser, DemonstrativeObjectPin,
+    PendingTrackedSet, PrintedActivationBody, PriorTriggerBodyTargets, ResolvedChainRoot,
+    TrackedSetProducer, TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
     BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
@@ -4054,11 +4054,11 @@ fn try_parse_whenever_this_turn_from<'a>(
     // condition yields `SelfRef`/`Any`, which keeps "it" bound to the source.
     let anaphors =
         crate::parser::oracle_trigger::trigger_condition_anaphors(condition_text, &mut inner_ctx);
+    inner_ctx.demonstrative_object_ref = anaphors.demonstrative_pin(&trigger_def);
     inner_ctx.subject = Some(anaphors.subject);
     inner_ctx.object_pronoun_ref = anaphors.object_pronoun_ref;
     inner_ctx.object_pronoun_role = anaphors.object_pronoun_role;
     inner_ctx.condition_object_antecedent = anaphors.condition_object_antecedent;
-    inner_ctx.demonstrative_object_ref = anaphors.demonstrative_object_ref;
     let inner_lowered = if strict_body {
         let Some(body) = parse_delayed_player_damage_body(effect_text, &mut inner_ctx) else {
             return Some((
@@ -33242,6 +33242,54 @@ fn chain_prior_mass_tap_selection(clauses: &[ClauseIr]) -> Option<TargetFilter> 
     Some(target.clone())
 }
 
+/// CR 608.2c: the nearest ungated clause's mass or continuous-grant population,
+/// the antecedent of a following distributive "each of them". A pronoun takes
+/// its nearest antecedent, so an intervening clause blocks the read. Only a
+/// producer whose resolution records the whole set it affected qualifies: a
+/// mass effect admitted by [`mass_effect_records_its_population`], or a
+/// continuous grant.
+fn chain_nearest_mass_population(clauses: &[ClauseIr]) -> Option<TargetFilter> {
+    let prev = nearest_ungated_clause(clauses)?;
+    if mass_effect_records_its_population(&prev.parsed.effect) {
+        return clause_ir_mass_population(prev);
+    }
+    clause_ir_continuous_grant_population(prev)
+}
+
+/// CR 608.2c: the recorded set a following distributive "each of them" names:
+/// the chain's set (`TrackedSetId(0)`, the sentinel the bare "they" route
+/// emits) when the nearest ungated clause records a broadcast population
+/// that is not already a tracked set. A tracked-set population keeps its own
+/// tracked identity, so it is not re-bound here.
+fn chain_nearest_recorded_set(clauses: &[ClauseIr]) -> Option<TrackedSetId> {
+    chain_nearest_mass_population(clauses)
+        .filter(|population| {
+            !population.is_tracked_set_population() && is_broadcast_population_filter(population)
+        })
+        .map(|_| TrackedSetId(0))
+}
+
+/// CR 608.2c + CR 611.2c: does this mass effect record, as the chain's tracked
+/// set, every object it applied to? A following "each of them" reads that set,
+/// so only these producers can be its antecedent. A P/T change records the
+/// objects it modifies when it begins, and a mass tap or untap records every
+/// object it selected, including one already in that state. Every other mass
+/// effect records only the objects its action succeeded on (a destroyed
+/// creature, a creature dealt nonzero damage, a counter actually placed, a
+/// controller actually changed) or the new objects a zone change created, which
+/// is not the set the clause named.
+fn mass_effect_records_its_population(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::PumpAll { .. }
+            | Effect::DoublePTAll { .. }
+            | Effect::SetTapState {
+                scope: EffectScope::All,
+                ..
+            }
+    )
+}
+
 /// CR 611.2a + CR 400.7: An `Otherwise, return it ... and it's a <animation>` else
 /// branch (Brilliance Unleashed: "... Otherwise, return it to the battlefield and
 /// it's a 3/3 Robot artifact creature with flying") installs its animation as an
@@ -36019,7 +36067,9 @@ fn lower_subject_predicate_ast(
 ) -> ParsedEffectClause {
     if let Some((_, object)) = subject::owner_subject_seed(&subject, ctx) {
         return ctx.with_object_pronoun_ref(object.clone(), |ctx| {
-            let previous = ctx.demonstrative_object_ref.replace(object);
+            let previous = ctx
+                .demonstrative_object_ref
+                .replace(DemonstrativeObjectPin::object(object));
             let result = lower_subject_predicate_ast_player_seeded(
                 subject,
                 predicate,
@@ -38356,6 +38406,38 @@ fn bind_damage_clause_source(
     }
 }
 
+/// CR 608.2c + CR 120.1: The damage parser lowers every "deals N damage to
+/// itself" to `ParentTarget` + `DamageSource::Target`, because it only sees the
+/// predicate: "itself" names the clause's subject. When that subject is the
+/// ability's own source ("This creature deals 1 damage to itself", Stuffy
+/// Doll), no target is ever declared for that shape to read, so rebind it to
+/// `SelfRef` with no `DamageSource`: the source deals the damage, with its
+/// current keywords, to itself.
+///
+/// Chosen subjects (Justice Strike) and group subjects (Solar Blaze) never reach
+/// this rebinding. An amount already read from the declared target ("equal to its
+/// power") keeps the parsed shape; no printed card pairs it with this subject.
+fn bind_source_reflexive_damage(effect: &mut Effect) -> bool {
+    let Effect::DealDamage {
+        amount,
+        target,
+        damage_source,
+        ..
+    } = effect
+    else {
+        return false;
+    };
+    if *target != TargetFilter::ParentTarget
+        || *damage_source != Some(DamageSource::Target)
+        || crate::types::ability::quantity_expr_contains_scope(amount, ObjectScope::Target)
+    {
+        return false;
+    }
+    *target = TargetFilter::SelfRef;
+    *damage_source = None;
+    true
+}
+
 /// CR 120.1: Set a damage clause's `damage_source` WITHOUT rebinding the
 /// anaphoric amount scope. The one-sided-fight fresh-opponent path keeps "its
 /// power" as `Power{Anaphoric}` (read in `game/quantity.rs`'s `Anaphoric` order,
@@ -39285,6 +39367,12 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         }
     }
     let subject_names_player = subject_player_reference(subject).is_some();
+    if subject.target.is_none()
+        && subject_filter == TargetFilter::SelfRef
+        && bind_source_reflexive_damage(effect)
+    {
+        return;
+    }
     // CR 603.6 + CR 120.1: "that creature/permanent deals damage equal to
     // its power..." in an ETB trigger makes the triggering object, not the
     // trigger source permanent, the damage source. Keep the parsed damage
@@ -57102,6 +57190,7 @@ fn parse_effect_chain_ir_body(
             // (#8549), which is not a demonstrative grammar.
             demonstrative_object_ref: chunk_object_referent
                 .clone()
+                .map(DemonstrativeObjectPin::object)
                 .or_else(|| ctx.demonstrative_object_ref.clone()),
             // CR 608.2c + CR 601.2c: the chunk's plural-demonstrative antecedent,
             // computed at the top of this iteration (the `..Default::default()`
@@ -57274,6 +57363,10 @@ fn parse_effect_chain_ir_body(
             chain_prior_mass_population: builder.clauses().iter().rev().find_map(|d| {
                 clause_ir_mass_population(d).or_else(|| clause_ir_continuous_grant_population(d))
             }),
+            // CR 608.2c: the recorded set the nearest ungated clause's
+            // population names, for a distributive "each of them" counter
+            // recipient.
+            chain_nearest_recorded_set: chain_nearest_recorded_set(builder.clauses()),
             // CR 608.2c: bind a bare "it" in this chunk's counter/anaphor to the
             // token created by an earlier clause when that token is the chain's
             // most-recent object referent (Esper Terra's "put up to three lore
@@ -57441,7 +57534,7 @@ fn parse_effect_chain_ir_body(
             ctx.object_pronoun_ref = Some(object.clone());
             ctx.object_pronoun_role =
                 crate::parser::oracle_ir::context::ObjectPronounRole::SubjectAndObject;
-            ctx.demonstrative_object_ref = Some(object.clone());
+            ctx.demonstrative_object_ref = Some(DemonstrativeObjectPin::object(object.clone()));
             ctx.condition_object_antecedent = None;
         }
         let deferred_leading_owner_subject = leading_subject_application.is_none()
@@ -59663,6 +59756,9 @@ fn parse_effect_chain_ir_body(
                         match parse_followup_continuation_ast(normalized_text, &deeper, ctx) {
                             Some(
                                 continuation @ (ContinuationAst::DigFromAmong { .. }
+                                | ContinuationAst::DigFromAmongFilterUnreadable {
+                                    ..
+                                }
                                 | ContinuationAst::PutRest { .. }),
                             ) => Some(continuation),
                             _ => None,
@@ -59994,6 +60090,20 @@ fn parse_effect_chain_ir_body(
             {
                 clause.effect =
                     Effect::unimplemented("non_controller_reveal_choice", normalized_text);
+            }
+            // CR 608.2c: A rejected selection produces no remainder for the
+            // next instruction to bind. Keep its gap as a separate clause so
+            // "put the rest" cannot skip over it and patch the original look.
+            if let Some(ContinuationAst::DigFromAmongFilterUnreadable { fragment }) =
+                &followup_continuation
+            {
+                unimplemented_clause(
+                    &mut builder,
+                    sequence::UNREADABLE_DIG_FILTER,
+                    fragment,
+                    chunk.boundary_after,
+                );
+                continue 'chunks;
             }
             let absorb_followup = followup_continuation.as_ref().is_some_and(|continuation| {
                 continuation_absorbs_current(continuation, &clause.effect)
@@ -63649,7 +63759,9 @@ mod trk_phase1_binding_tests {
                 declared_player_scope: Some(ControllerRef::TargetPlayer),
                 prior_player_declaration: true,
                 object_pronoun_ref: Some(TargetFilter::TriggeringSource),
-                demonstrative_object_ref: Some(TargetFilter::SelfRef),
+                demonstrative_object_ref: Some(DemonstrativeObjectPin::object(
+                    TargetFilter::SelfRef,
+                )),
                 condition_object_antecedent: Some(ConditionObjectAntecedent::BlockedAttacker),
                 ..Default::default()
             };
@@ -63659,7 +63771,12 @@ mod trk_phase1_binding_tests {
             assert_eq!(ctx.declared_player_scope, Some(ControllerRef::TargetPlayer));
             assert!(ctx.prior_player_declaration);
             assert_eq!(ctx.object_pronoun_ref, Some(TargetFilter::TriggeringSource));
-            assert_eq!(ctx.demonstrative_object_ref, Some(TargetFilter::SelfRef));
+            assert_eq!(
+                ctx.demonstrative_object_ref
+                    .as_deref()
+                    .and_then(DemonstrativeObjectPin::object_filter),
+                Some(&TargetFilter::SelfRef)
+            );
             assert_eq!(
                 ctx.condition_object_antecedent,
                 Some(ConditionObjectAntecedent::BlockedAttacker)
@@ -64844,8 +64961,9 @@ mod change_targets_stack_object_tests {
 #[cfg(test)]
 mod chain_declared_object_target_tests {
     use super::{
-        chain_declared_object_target, chain_plural_target_antecedent,
-        chain_prior_mass_tap_selection, chain_prior_object_set,
+        chain_declared_object_target, chain_nearest_mass_population,
+        chain_plural_target_antecedent, chain_prior_mass_tap_selection, chain_prior_object_set,
+        clause_ir_mass_population,
     };
     use crate::parser::oracle_ir::ast::parsed_clause;
     use crate::parser::oracle_ir::effect_chain::{ClauseDisposition, ClauseIrBuilder};
@@ -65577,6 +65695,80 @@ mod chain_declared_object_target_tests {
             )
             .push();
         assert_eq!(chain_prior_mass_tap_selection(builder.clauses()), None);
+    }
+
+    /// CR 608.2c: `chain_nearest_mass_population` reads only the NEAREST
+    /// ungated clause, and only a producer that records the whole set it
+    /// affected. Every clause below is printed text from the named card, and
+    /// its effect and condition are the parser's own lowering of that clause.
+    #[test]
+    fn chain_nearest_mass_population_reads_only_the_nearest_clause() {
+        use super::parse_effect_chain;
+        use crate::types::ability::AbilityKind;
+
+        // Push one printed clause, lowered by the production parser.
+        fn push_printed(builder: &mut ClauseIrBuilder, text: &str) {
+            let def = parse_effect_chain(text, AbilityKind::Spell);
+            builder
+                .clause(text, parsed_clause((*def.effect).clone()), None, emit())
+                .condition(def.condition.clone())
+                .push();
+        }
+        fn nearest_of(texts: &[&str]) -> (Option<TargetFilter>, Option<TargetFilter>) {
+            let mut builder = ClauseIrBuilder::new(texts[0]);
+            for text in texts {
+                push_printed(&mut builder, text);
+            }
+            let far = builder
+                .clauses()
+                .iter()
+                .rev()
+                .find_map(clause_ir_mass_population);
+            (chain_nearest_mass_population(builder.clauses()), far)
+        }
+
+        // (a) Summon: Knights of Round V's first sentence: a P/T change records
+        // the creatures it modifies.
+        let (nearest, _) =
+            nearest_of(&["Other creatures you control get +2/+2 until end of turn."]);
+        assert!(nearest.is_some(), "Knights V's pump is an antecedent");
+
+        // (b) Age of Ultron III's first sentence: a continuous grant.
+        let (nearest, _) =
+            nearest_of(&["Artifact creatures you control gain deathtouch until end of turn."]);
+        assert!(nearest.is_some(), "Ultron III's grant is an antecedent");
+
+        // (c) Suppression Ray: the energy payment intervenes, so the mass tap is
+        // not the nearest clause, while the far-reaching scan still finds it.
+        let (nearest, far) = nearest_of(&[
+            "Tap all creatures target player controls.",
+            "You may pay any amount of {E}.",
+        ]);
+        assert!(
+            far.is_some(),
+            "reach: Suppression Ray's mass tap is in the chain"
+        );
+        assert_eq!(nearest, None);
+
+        // (d) No clause yet: the chain every card's first sentence is read
+        // against, so there is no clause text to print. (A gated nearest clause
+        // is `nearest_ungated_clause`'s refusal, pinned by
+        // `chain_prior_mass_tap_selection_reads_only_the_nearest_mass_tap`.)
+        let builder = ClauseIrBuilder::new("");
+        assert_eq!(chain_nearest_mass_population(builder.clauses()), None);
+
+        // (e) Producers that record only the objects their action succeeded on
+        // (Wrath of God, Call for Aid, Basri's Solidarity) are not antecedents,
+        // while the shared population authority still reports a population.
+        for text in [
+            "Destroy all creatures.",
+            "Gain control of all creatures target opponent controls until end of turn.",
+            "Put a +1/+1 counter on each creature you control.",
+        ] {
+            let (nearest, far) = nearest_of(&[text]);
+            assert!(far.is_some(), "reach: {text} is a mass population");
+            assert_eq!(nearest, None, "{text}");
+        }
     }
 }
 

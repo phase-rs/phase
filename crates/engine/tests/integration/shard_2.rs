@@ -44,6 +44,7 @@ mod adventure_offer_castable_faces;
 mod affinity_payload_grammar;
 mod affinity_plural_subtype;
 mod afterlife_plural_arrival_rider;
+mod age_of_ultron;
 mod agency_coroner_suspected_cost_paid;
 mod ai_decision_contract;
 mod ai_multi_target_selection;

@@ -693,7 +693,7 @@ pub fn unsupported_protocol_capabilities() -> &'static [UnsupportedCapability] {
 /// `upstream.` = the protocol has no primitive for something the engine can do.
 /// `local.` = the protocol has the primitive but this engine cannot source it,
 /// or a documented adapter-local extension is intentionally in use.
-static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 97] = [
+static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "upstream.object-selection-missing",
         area: "prompts",
@@ -771,6 +771,12 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 97] = [
         area: "combat",
         reason: "Current upstream combat damage assignment input is attacker-oriented and cannot safely express blocker/banding damage assignment.",
         suggested_protocol_extension: "Generalize combat damage assignment around damageSourceId, assigneeIds, assignmentControllerId, and reason.",
+    },
+    UnsupportedCapability {
+        code: "local.trample-damage-split-unsupported",
+        area: "combat",
+        reason: "ChooseCombatDamageAssignment has no assignee for the attacked player/planeswalker or a planeswalker's controller, so a trample split (CR 702.19b/c) cannot be expressed; with no blockers every legal answer needs one.",
+        suggested_protocol_extension: "Add attack-target and planeswalker-controller assignees (or the generalized assigneeIds shape already proposed for banding).",
     },
     UnsupportedCapability {
         code: "local.pass-until-unsupported",
@@ -1621,6 +1627,13 @@ fn build_prompt_input(
         }
         WaitingFor::NamedChoice { .. } | WaitingFor::CostTypeChoice { .. } => {
             unsupported_prompt(waiting_for, "local.named-choice-unsupported")
+        }
+        WaitingFor::AssignCombatDamage {
+            blockers,
+            trample: Some(_),
+            ..
+        } if blockers.is_empty() => {
+            unsupported_prompt(waiting_for, "local.trample-damage-split-unsupported")
         }
         WaitingFor::AssignCombatDamage {
             attacker_id,
@@ -4979,6 +4992,7 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    use engine::game::combat::TrampleKind;
     use engine::game::conspiracy::{pending_agenda_choice, start_with_conspiracy};
     use engine::game::engine::apply_as_current;
     use engine::game::game_object::BackFaceData;
@@ -4991,7 +5005,7 @@ mod tests {
     use engine::types::card_type::CoreType;
     use engine::types::counter::CounterType;
     use engine::types::game_state::{
-        MulliganDecisionEntry, MulliganDecisionPhase, OutsideGameChoiceEntry,
+        DamageSlot, MulliganDecisionEntry, MulliganDecisionPhase, OutsideGameChoiceEntry,
         OutsideGameChoiceSource, PayableResource, PendingCast, PendingMulliganAction, PtDirection,
         StackEntry, TargetEffectDetail, TargetSelectionProgress, TargetSelectionSlot,
     };
@@ -6132,7 +6146,9 @@ mod tests {
     fn a_signed_pump_resolves_to_its_actual_direction() {
         let buff = board_target_prompt_detailed(
             EffectKind::Pump,
-            TargetEffectDetail::Modification(PtDirection::Increase),
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Increase,
+            },
         );
         assert_eq!(buff["input"]["intent"], "buff");
         assert_eq!(
@@ -6142,7 +6158,9 @@ mod tests {
 
         let debuff = board_target_prompt_detailed(
             EffectKind::Pump,
-            TargetEffectDetail::Modification(PtDirection::Decrease),
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Decrease,
+            },
         );
         assert_eq!(debuff["input"]["intent"], "debuff");
         assert_eq!(debuff["input"]["hostile"], true);
@@ -6490,6 +6508,44 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// CR 702.19c + CR 702.19d: an attacker with trample over planeswalkers and
+    /// no creature blocking it splits damage between the attacked planeswalker
+    /// and its controller. `ChooseCombatDamageAssignment` has no assignee for
+    /// either, so the prompt fails closed instead of opening one no answer can
+    /// satisfy. A trample prompt that has blockers keeps its existing mapping.
+    #[test]
+    fn unblocked_trample_damage_split_prompt_is_explicitly_unsupported() {
+        let assign = |blockers: Vec<DamageSlot>| WaitingFor::AssignCombatDamage {
+            player: PlayerId(0),
+            attacker_id: ObjectId(1),
+            total_damage: 7,
+            blockers,
+            assignment_modes: vec![],
+            trample: Some(TrampleKind::OverPlaneswalkers),
+            defending_player: PlayerId(1),
+            attack_target: AttackTarget::Planeswalker(ObjectId(2)),
+            pw_loyalty: Some(3),
+            pw_controller: Some(PlayerId(1)),
+        };
+
+        let result = build_prompt(&prepared_for(assign(vec![])), &lookup);
+        assert!(matches!(
+            result,
+            Err(AdapterError::UnsupportedPrompt {
+                code: "local.trample-damage-split-unsupported",
+                ..
+            })
+        ));
+
+        let blocked = assign(vec![DamageSlot {
+            blocker_id: ObjectId(3),
+            lethal_minimum: 2,
+        }]);
+        let json =
+            serde_json::to_value(build_prompt(&prepared_for(blocked), &lookup).unwrap()).unwrap();
+        assert_eq!(json["input"]["type"], "chooseCombatDamageAssignment");
     }
 
     const AGENDA_CARD_NAMES: [&str; 3] = ["Grizzly Bears", "Lightning Bolt", "Opt"];
@@ -9268,15 +9324,15 @@ mod tests {
     #[test]
     fn unsupported_capability_registry_is_well_formed() {
         let capabilities = unsupported_protocol_capabilities();
-        // 97: + `local.library-arrangement-unsupported` (the ordered top and bottom
-        // piles of `GameAction::ArrangeLibraryTop` have no ManaBrew action kind).
-        assert_eq!(capabilities.len(), 97);
+        // 98: + `local.trample-damage-split-unsupported` (an unblocked trample
+        // split has no assignee for the attacked planeswalker or its controller).
+        assert_eq!(capabilities.len(), 98);
 
         let codes: HashSet<_> = capabilities
             .iter()
             .map(|capability| capability.code)
             .collect();
-        assert_eq!(codes.len(), 97, "capability codes must be unique");
+        assert_eq!(codes.len(), 98, "capability codes must be unique");
 
         for capability in capabilities {
             assert!(

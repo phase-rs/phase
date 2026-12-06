@@ -3135,12 +3135,29 @@ enum ReferentTense {
 ///   - `is not` / `'s not` / `isn't` → present, negated
 ///   - `was` → past, positive
 ///   - `was not` / `wasn't` → past, negated
+///   - `had` → past, positive (possession; no negated form)
 ///
-/// Past-tense forms set the AST's LKI hint. Listed longest-first so
-/// `is not` wins over `is`.
+/// Past-tense forms set the AST's LKI hint. The copula forms (and their
+/// longest-first ordering) come from [`parse_copula_tense_polarity`].
 fn parse_target_anaphoric_tense_polarity(
     input: &str,
 ) -> OracleResult<'_, (ReferentPolarity, ReferentTense)> {
+    alt((
+        parse_copula_tense_polarity,
+        // Past-tense possession ("it had mana value 3 or less", "that creature
+        // had power 2 or less"). This vocabulary has no negated form.
+        value(
+            (ReferentPolarity::Affirmative, ReferentTense::Past),
+            tag(" had "),
+        ),
+    ))
+    .parse(input)
+}
+
+/// The copula ("is"/"was", with their negations and the "'s" contraction) of a
+/// referent clause, without the possession verb "had". Listed longest-first so
+/// `is not` wins over `is`; past-tense forms set the AST's LKI hint.
+fn parse_copula_tense_polarity(input: &str) -> OracleResult<'_, (ReferentPolarity, ReferentTense)> {
     alt((
         // Negated past — must precede positive past
         value(
@@ -3151,12 +3168,6 @@ fn parse_target_anaphoric_tense_polarity(
         value(
             (ReferentPolarity::Affirmative, ReferentTense::Past),
             tag(" was "),
-        ),
-        // Past-tense possession ("it had mana value 3 or less", "that creature
-        // had power 2 or less"). This vocabulary has no negated form.
-        value(
-            (ReferentPolarity::Affirmative, ReferentTense::Past),
-            tag(" had "),
         ),
         // Negated present — must precede positive present
         value(
@@ -3442,6 +3453,11 @@ enum ReferentSurface {
     /// possessive "that spell's mana value is N or greater" keeps its quantity route
     /// (`parse_inner_condition`; Prismari Pianist, Zaffai), so this surface does not claim it.
     NounManaValue,
+    /// `that spell` + copula (`is|was [not]`, `isn't|wasn't`, `'s`) + either an `a|an` type
+    /// phrase ("that spell is a Lesson", Toph, Hardheaded Teacher) or a color-set predicate
+    /// ("that spell was all colors", Jenson Carthalion, Druid Exile). Possession ("had") and
+    /// event outcomes ("was kicked", "is countered this way") are not claimed.
+    SpellCopula,
 }
 
 /// The noun of a demonstrative referent whose binding depends on the clause context.
@@ -3633,6 +3649,20 @@ fn parse_referent_predicate(
                         QuantityExpr::Fixed { value: threshold },
                     )),
                     noun: Some(noun),
+                },
+            ))
+        }
+        ReferentSurface::SpellCopula => {
+            let (predicate, (polarity, tense)) =
+                preceded(tag("that spell"), parse_copula_tense_polarity).parse(input)?;
+            let filter = parse_spell_copula_filter(predicate).ok_or_else(|| oracle_err(input))?;
+            Ok((
+                "",
+                ReferentClause {
+                    polarity,
+                    tense,
+                    predicate: ReferentPredicate::Filter(filter),
+                    noun: Some(ReferentNoun::Spell),
                 },
             ))
         }
@@ -3899,6 +3929,21 @@ fn spell_referent_scope(ctx: &ParseContext) -> ObjectScope {
     }
 }
 
+/// The predicate after "that spell <copula> " ([`ReferentSurface::SpellCopula`]): a color-set
+/// predicate through the shared [`parse_color_property_predicate`] ("all colors",
+/// "multicolored", a named color), else an `a|an` type phrase through the strict
+/// [`zone_change_object_predicate_filter`], which rejects a match-anything filter and any
+/// unconsumed remainder, so a disjunction ("an instant or sorcery spell") keeps every leg.
+fn parse_spell_copula_filter(predicate: &str) -> Option<TargetFilter> {
+    if let Some(prop) = parse_color_property_predicate(predicate) {
+        return Some(TargetFilter::Typed(
+            TypedFilter::default().properties(vec![prop]),
+        ));
+    }
+    let (type_phrase, _) = nom_primitives::parse_article(predicate).ok()?;
+    zone_change_object_predicate_filter(ZoneChangeObjectPredicate::Type(type_phrase))
+}
+
 /// Whether a type phrase names a spell ("saga spell", "creature or enchantment spell").
 fn names_spell_phrase(phrase: &str) -> bool {
     all_consuming(terminated(
@@ -3909,21 +3954,26 @@ fn names_spell_phrase(phrase: &str) -> bool {
     .is_ok()
 }
 
-/// CR 202.3 + CR 608.2c: "that spell's mana value was N or less" / "that permanent's mana
-/// value was N or less" / "that spell has mana value N or greater" / "that card has mana
-/// value N or less" — the owner's noun surface. `that permanent` reads the earlier
-/// instruction's declared target (the P/T threshold family's binding guard applies);
-/// `that card` reads the same target chain, which in its dig/reveal class names the
-/// selected card (`ParentTarget`); `that spell` binds through [`spell_referent_scope`].
-fn parse_referent_noun_mana_value_condition_text(
+/// CR 202.3 + CR 608.2c: the owner's noun surfaces. Mana value
+/// ([`ReferentSurface::NounManaValue`]): "that spell's mana value was N or less" / "that
+/// permanent's mana value was N or less" / "that spell has mana value N or greater" / "that
+/// card has mana value N or less". Copula ([`ReferentSurface::SpellCopula`], CR 608.2c +
+/// CR 603.2): "that spell is a Lesson" (Toph, Hardheaded Teacher) / "that spell was all
+/// colors" (Jenson Carthalion, Druid Exile). `that permanent` reads the earlier instruction's
+/// declared target (the P/T threshold family's binding guard applies); `that card` reads the
+/// same target chain, which in its dig/reveal class names the selected card (`ParentTarget`);
+/// `that spell` binds through [`spell_referent_scope`].
+fn parse_referent_noun_condition_text(
     text: &str,
     ctx: &ParseContext,
 ) -> Option<(AbilityCondition, LeadingConditionRoute)> {
     let lower = text.trim().trim_end_matches('.').to_ascii_lowercase();
-    let (_, clause) =
-        all_consuming(|input| parse_referent_predicate(input, ReferentSurface::NounManaValue))
-            .parse(lower.as_str())
-            .ok()?;
+    let (_, clause) = all_consuming(alt((
+        |input| parse_referent_predicate(input, ReferentSurface::NounManaValue),
+        |input| parse_referent_predicate(input, ReferentSurface::SpellCopula),
+    )))
+    .parse(lower.as_str())
+    .ok()?;
     let subject = match clause.noun? {
         ReferentNoun::Spell => spell_referent_scope(ctx),
         ReferentNoun::Object | ReferentNoun::Card => ObjectScope::Target,
@@ -7477,6 +7527,34 @@ fn is_replacement_marker_tail(after_instead_lower: &str) -> bool {
     .is_some()
 }
 
+// Keep gap construction off the conditional parser's recursive frame.
+#[inline(never)]
+fn unreadable_dig_alternative(
+    text: &str,
+    kind: AbilityKind,
+    fragment: String,
+    condition: Option<AbilityCondition>,
+) -> AbilityIr {
+    AbilityIr {
+        source_text: text.to_owned(),
+        body: EffectChainIr::single_clause(
+            text,
+            kind,
+            parsed_clause(super::sequence::unreadable_dig_filter(fragment)),
+            None,
+            None,
+            false,
+        ),
+        shell: AbilityShellIr::default(),
+        die_results: vec![],
+        root_transforms: condition
+            .into_iter()
+            .map(AbilityRootTransform::AppendCondition)
+            .collect(),
+        modal: None,
+    }
+}
+
 /// CR 608.2c: "If <cond>, you may instead <reveal-N-from-among-body>" — conditional
 /// alternative selection for a preceding `Effect::Dig`. The "instead" body re-uses
 /// the preceding Dig's source (top N cards) but swaps keep_count/up_to/filter/destination.
@@ -7579,6 +7657,24 @@ pub(crate) fn try_parse_dig_instead_alternative(
 
     let body_rest_lower = body_rest.to_lowercase();
     let alt_continuation = parse_dig_from_among(&body_rest_lower, &body_rest, ctx)?;
+    // CR 601.2f + CR 608.2c: a teamwork-gated "put ... from among them ...
+    // instead" alternative reuses the preceding Dig's source; the base
+    // selection runs from else_ability when Teamwork wasn't paid. Appended
+    // last — the teamwork phrase is disjoint from all four arms above, so the
+    // ordering is purely defensive.
+    // CR 608.2c + CR 614.1a: the negated cast-origin fragment rides pole
+    // position, mirroring the additional-cost fragment below — its
+    // anywhere-phrase vocabulary is disjoint from every other rung.
+    let condition = parse_cast_origin_instead_condition_fragment(&cond_text)
+        .or_else(|| parse_additional_cost_instead_condition_fragment(&cond_text))
+        .or_else(|| try_nom_condition_as_ability_condition(&cond_text, ctx))
+        .or_else(|| parse_condition_text_in(&cond_text, ctx))
+        .or_else(|| parse_control_count_as_ability_condition(&cond_text))
+        .or_else(|| parse_cast_using_teamwork_condition_text(&cond_text));
+
+    if let ContinuationAst::DigFromAmongFilterUnreadable { fragment } = alt_continuation {
+        return Some(unreadable_dig_alternative(text, kind, fragment, condition));
+    }
     let ContinuationAst::DigFromAmong {
         quantity: alt_quantity,
         filter: alt_filter,
@@ -7598,21 +7694,7 @@ pub(crate) fn try_parse_dig_instead_alternative(
     // `u32::MAX` is an unbounded parser sentinel; the Dig resolver clamps it
     // to the number of seen cards.
     let (alt_keep_count, alt_keep_count_expr, alt_up_to) = alt_quantity.to_dig_keep();
-
-    // CR 601.2f + CR 608.2c: a teamwork-gated "put ... from among them ...
-    // instead" alternative reuses the preceding Dig's source; the base
-    // selection runs from else_ability when Teamwork wasn't paid. Appended
-    // last — the teamwork phrase is disjoint from all four arms above, so the
-    // ordering is purely defensive.
-    // CR 608.2c + CR 614.1a: the negated cast-origin fragment rides pole
-    // position, mirroring the additional-cost fragment below — its
-    // anywhere-phrase vocabulary is disjoint from every other rung.
-    let condition = parse_cast_origin_instead_condition_fragment(&cond_text)
-        .or_else(|| parse_additional_cost_instead_condition_fragment(&cond_text))
-        .or_else(|| try_nom_condition_as_ability_condition(&cond_text, ctx))
-        .or_else(|| parse_condition_text_in(&cond_text, ctx))
-        .or_else(|| parse_control_count_as_ability_condition(&cond_text))
-        .or_else(|| parse_cast_using_teamwork_condition_text(&cond_text))?;
+    let condition = condition?;
 
     // Clone the preceding Dig's source (top N) and reveal-mode, apply alternative
     // selection parameters. `rest_destination` prefers the alternative's inline value
@@ -9303,8 +9385,10 @@ pub(super) fn try_routed_nom_condition_as_ability_condition(
     // Vindictive Triumph), "that spell has mana value 5 or greater" (Prismari Apprentice,
     // Herald of Ilharg), "that card has mana value N or less" (Break Out, Turntimber
     // Symbiosis): the mana-value leaf of the threshold family, with the demonstrative
-    // noun deciding the referent.
-    if let Some(routed) = parse_referent_noun_mana_value_condition_text(lower.as_str(), ctx) {
+    // noun deciding the referent. CR 608.2c + CR 603.2: the same noun router reads the
+    // copula of "that spell" ("that spell is a Lesson", Toph, Hardheaded Teacher; "that
+    // spell was all colors", Jenson Carthalion, Druid Exile).
+    if let Some(routed) = parse_referent_noun_condition_text(lower.as_str(), ctx) {
         return Some(routed);
     }
 
@@ -10527,7 +10611,8 @@ fn parse_article_type_predicate(rest: &str) -> Option<TypeFilter> {
 
 /// CR 105.2: Parse a color-set property predicate as a `FilterProp`. Covers
 /// "multicolored" (>= 2 colors), "monocolored" (exactly 1), "colorless"
-/// (zero), and named colors (`white`/`blue`/`black`/`red`/`green`).
+/// (zero), "all colors" (exactly 5), and named colors
+/// (`white`/`blue`/`black`/`red`/`green`).
 fn parse_color_property_predicate(input: &str) -> Option<FilterProp> {
     let trimmed = input.trim().trim_end_matches('.').trim();
     if let Ok((rest, prop)) = alt((
@@ -10551,6 +10636,14 @@ fn parse_color_property_predicate(input: &str) -> Option<FilterProp> {
                 count: 0,
             },
             tag("colorless"),
+        ),
+        // CR 105.1 + CR 105.2: "all colors" is all five.
+        value(
+            FilterProp::ColorCount {
+                comparator: Comparator::EQ,
+                count: 5,
+            },
+            tag("all colors"),
         ),
     ))
     .parse(trimmed)
@@ -20193,6 +20286,16 @@ mod referent_owner_tests {
             "that card has mana value 3 or less",
             ReferentSurface::NounManaValue,
         ),
+        (
+            "Toph, Hardheaded Teacher",
+            "that spell is a lesson",
+            ReferentSurface::SpellCopula,
+        ),
+        (
+            "Jenson Carthalion, Druid Exile",
+            "that spell was all colors",
+            ReferentSurface::SpellCopula,
+        ),
     ];
 
     fn owner_condition(text: &str, surface: ReferentSurface) -> Option<AbilityCondition> {
@@ -20231,7 +20334,8 @@ mod referent_owner_tests {
                 | ReferentSurface::ManaValueDynamic
                 | ReferentSurface::NonbasicLand
                 | ReferentSurface::ItsStat
-                | ReferentSurface::NounManaValue => continue,
+                | ReferentSurface::NounManaValue
+                | ReferentSurface::SpellCopula => continue,
             };
             assert_eq!(entry, Some(expected), "{card}: router entry for {clause:?}");
         }
@@ -20892,5 +20996,279 @@ mod you_reveal_this_way_tests {
                 "{guard}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod spell_copula_tests {
+    //! [`ReferentSurface::SpellCopula`]: "that spell <copula> <predicate>" read through the
+    //! noun router, bound by [`spell_referent_scope`].
+
+    use super::*;
+
+    fn trigger_ctx() -> ParseContext {
+        ParseContext {
+            in_trigger: true,
+            ..Default::default()
+        }
+    }
+
+    fn gate(filter: TargetFilter, use_lki: bool, subject: ObjectScope) -> AbilityCondition {
+        AbilityCondition::TargetMatchesFilter {
+            filter,
+            use_lki,
+            subject_slot: None,
+            subject,
+        }
+    }
+
+    fn color_count(comparator: Comparator, count: u8) -> TargetFilter {
+        TargetFilter::Typed(
+            TypedFilter::default().properties(vec![FilterProp::ColorCount { comparator, count }]),
+        )
+    }
+
+    fn lesson() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::default().subtype("Lesson".to_string()))
+    }
+
+    /// CR 608.2c + CR 603.2: in a trigger body "that spell" is the event's spell. Each shape
+    /// lowers to the exact filter, so a dropped qualifier or a narrowed disjunction fails.
+    /// Printed rows name their card; a SYNTHETIC row is on no printed card and only guards a
+    /// grammar boundary.
+    #[test]
+    fn spell_copula_reads_type_and_color_predicates_on_the_event_spell() {
+        let ctx = trigger_ctx();
+        let event = ObjectScope::EventSource;
+        let cases = [
+            // CR 205.3k: Lesson is a spell subtype (Toph, Hardheaded Teacher).
+            ("that spell is a lesson", gate(lesson(), false, event)),
+            // SYNTHETIC: the "<type> spell" noun phrase. Nearest printed: Vivien, Champion of the
+            // Wilds ("you may cast it if it's a creature spell").
+            (
+                "that spell is a creature spell",
+                gate(TargetFilter::Typed(TypedFilter::creature()), false, event),
+            ),
+            // SYNTHETIC: a disjunction keeps every leg. Nearest printed: Galvanoth ("if it's
+            // an instant or sorcery spell").
+            (
+                "that spell is an instant or sorcery spell",
+                gate(
+                    TargetFilter::Or {
+                        filters: vec![
+                            TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant)),
+                            TargetFilter::Typed(TypedFilter::new(TypeFilter::Sorcery)),
+                        ],
+                    },
+                    false,
+                    event,
+                ),
+            ),
+            // SYNTHETIC: a negated copula wraps the gate in Not instead of dropping the
+            // negation. Nearest printed: Toph, Hardheaded Teacher ("If that spell is a
+            // Lesson").
+            (
+                "that spell isn't a lesson",
+                AbilityCondition::Not {
+                    condition: Box::new(gate(lesson(), false, event)),
+                },
+            ),
+            // CR 105.1 + CR 105.2 (Jenson Carthalion, Druid Exile): "all colors" means all five
+            // colors. The past tense sets the parser's LKI hint; CR 608.2h governs the
+            // runtime read.
+            (
+                "that spell was all colors",
+                gate(color_count(Comparator::EQ, 5), true, event),
+            ),
+            // SYNTHETIC: another predicate of the shared color authority, in the present
+            // tense (no LKI hint). Nearest printed: Jenson Carthalion, Druid Exile ("If that
+            // spell was all colors").
+            (
+                "that spell is multicolored",
+                gate(color_count(Comparator::GE, 2), false, event),
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(
+                parse_referent_noun_condition_text(text, &ctx),
+                Some((expected, LeadingConditionRoute::General)),
+                "{text}"
+            );
+        }
+        // SYNTHETIC context (Toph's clause outside a trigger body): the anaphor reads the
+        // announced target and the threshold route's binding guard applies. Nearest printed:
+        // Commandeer's reminder text ("If that spell is an artifact, enchantment, or
+        // planeswalker").
+        assert_eq!(
+            parse_referent_noun_condition_text("that spell is a lesson", &ParseContext::default()),
+            Some((
+                gate(lesson(), false, ObjectScope::Target),
+                LeadingConditionRoute::TargetPtThreshold
+            ))
+        );
+    }
+
+    /// The full router reaches the copula surface for both printed clauses (no earlier arm
+    /// claims them).
+    #[test]
+    fn router_reads_the_printed_spell_copula_clauses() {
+        let mut ctx = trigger_ctx();
+        assert_eq!(
+            try_routed_nom_condition_as_ability_condition("that spell is a Lesson", &mut ctx),
+            Some((
+                gate(lesson(), false, ObjectScope::EventSource),
+                LeadingConditionRoute::General
+            ))
+        );
+        let mut ctx = trigger_ctx();
+        assert_eq!(
+            try_routed_nom_condition_as_ability_condition("that spell was all colors", &mut ctx),
+            Some((
+                gate(
+                    color_count(Comparator::EQ, 5),
+                    true,
+                    ObjectScope::EventSource
+                ),
+                LeadingConditionRoute::General
+            ))
+        );
+    }
+
+    /// Event outcomes, possession, an unconsumed remainder and the possessive mana-value
+    /// wording are not claimed by the copula surface.
+    #[test]
+    fn spell_copula_declines_outcomes_possession_and_residue() {
+        let ctx = trigger_ctx();
+        // Reach guard: the same router accepts Toph's printed clause.
+        assert!(parse_referent_noun_condition_text("that spell is a lesson", &ctx).is_some());
+        for text in [
+            // Printed in a trigger body: Bloodstone Goblin (a cast fact, not a characteristic).
+            "that spell was kicked",
+            // Printed in a trigger body: Kheru Spellsnatcher (an event outcome).
+            "that spell is countered this way",
+            // SYNTHETIC: possession is not a copula. Nearest printed: Toph, Hardheaded Teacher.
+            "that spell had a lesson",
+            // SYNTHETIC: unconsumed residue rejects the whole clause. Nearest printed: Toph,
+            // Hardheaded Teacher.
+            "that spell is a lesson and something unreadable",
+        ] {
+            assert_eq!(
+                parse_referent_noun_condition_text(text, &ctx),
+                None,
+                "{text}"
+            );
+        }
+        // Printed: Prismari Pianist (the possessive mana-value wording).
+        assert!(parse_referent_predicate(
+            "that spell's mana value is 5 or greater",
+            ReferentSurface::SpellCopula
+        )
+        .is_err());
+    }
+
+    fn chain(def: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+        std::iter::successors(Some(def), |node| node.sub_ability.as_deref()).collect()
+    }
+
+    fn trigger_chains(
+        parsed: &crate::parser::oracle::ParsedAbilities,
+    ) -> Vec<Vec<&AbilityDefinition>> {
+        parsed
+            .triggers
+            .iter()
+            .filter_map(|trigger| trigger.execute.as_deref())
+            .map(chain)
+            .collect()
+    }
+
+    fn assert_no_unimplemented(parsed: &crate::parser::oracle::ParsedAbilities, card: &str) {
+        let nodes = trigger_chains(parsed)
+            .into_iter()
+            .flatten()
+            .chain(parsed.abilities.iter().flat_map(chain))
+            .collect::<Vec<_>>();
+        assert!(!nodes.is_empty(), "{card}: parsed abilities");
+        for node in nodes {
+            assert!(
+                !matches!(*node.effect, Effect::Unimplemented { .. }),
+                "{card}: {:?}",
+                node.effect
+            );
+        }
+    }
+
+    /// Toph, Hardheaded Teacher (verbatim Oracle text): earthbend's own counter is
+    /// unconditional; the additional counter is gated on the event spell being a Lesson.
+    #[test]
+    fn toph_gates_only_the_additional_counter_on_the_cast_spell() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "When Toph enters, you may discard a card. If you do, return target instant or sorcery card from your graveyard to your hand.\nWhenever you cast a spell, earthbend 1. If that spell is a Lesson, put an additional +1/+1 counter on that land. (Target land you control becomes a 0/0 creature with haste that's still a land. Put a +1/+1 counter on it. When it dies or is exiled, return it to the battlefield tapped.)",
+            "Toph, Hardheaded Teacher",
+            &[],
+            &["Creature".to_string()],
+            &["Human".to_string(), "Warrior".to_string(), "Ally".to_string()],
+        );
+        let cast_chain = trigger_chains(&parsed)
+            .into_iter()
+            .find(|nodes| {
+                nodes
+                    .iter()
+                    .any(|node| matches!(*node.effect, Effect::PutCounter { .. }))
+            })
+            .expect("the cast trigger puts counters");
+        let puts: Vec<_> = cast_chain
+            .iter()
+            .filter(|node| matches!(*node.effect, Effect::PutCounter { .. }))
+            .collect();
+        assert_eq!(puts.len(), 2, "earthbend's counter and the additional one");
+        assert_eq!(
+            puts[0].condition, None,
+            "earthbend's counter is unconditional"
+        );
+        assert_eq!(
+            puts[1].condition,
+            Some(gate(lesson(), false, ObjectScope::EventSource))
+        );
+        assert_no_unimplemented(&parsed, "Toph");
+    }
+
+    /// Jenson Carthalion, Druid Exile (verbatim Oracle text): the scry is unconditional; the
+    /// Angel token is gated on the event spell being all five colors.
+    #[test]
+    fn jenson_gates_the_angel_on_an_all_color_spell() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Whenever you cast a multicolored spell, scry 1. If that spell was all colors, create a 4/4 white Angel creature token with flying and vigilance.\n{5}, {T}: Add {W}{U}{B}{R}{G}.",
+            "Jenson Carthalion, Druid Exile",
+            &[],
+            &["Creature".to_string()],
+            &["Human".to_string(), "Druid".to_string()],
+        );
+        let cast_chain = trigger_chains(&parsed)
+            .into_iter()
+            .next()
+            .expect("the cast trigger");
+        let [scry, token] = cast_chain.as_slice() else {
+            panic!("expected scry then token, got {cast_chain:?}");
+        };
+        assert!(
+            matches!(*scry.effect, Effect::Scry { .. }),
+            "{:?}",
+            scry.effect
+        );
+        assert_eq!(scry.condition, None);
+        assert!(
+            matches!(*token.effect, Effect::Token { .. }),
+            "{:?}",
+            token.effect
+        );
+        assert_eq!(
+            token.condition,
+            Some(gate(
+                color_count(Comparator::EQ, 5),
+                true,
+                ObjectScope::EventSource
+            ))
+        );
+        assert_no_unimplemented(&parsed, "Jenson");
     }
 }
