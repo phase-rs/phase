@@ -68,8 +68,13 @@ use crate::types::zones::{CastProvenance, Zone};
 /// - [`Self::NAME_TEXT`] — CR 613.1c (layer 3) + CR 612.8 (an effect that sets
 ///   an object's name is a text-changing effect).
 /// - [`Self::CARD_TYPES`] — CR 613.1d (layer 4), which is card type, subtype
-///   AND supertype; all three fold into one kind because CR 613.1d is one
-///   sublayer.
+///   AND supertype. It is the union of three part kinds, one per part of the
+///   type line (CR 205.1): [`Self::CORE_TYPES`] (CR 205.2), [`Self::SUBTYPES`]
+///   (CR 205.3) and [`Self::SUPERTYPES`] (CR 205.4). CR 613.1d is one
+///   sublayer, so a caller that only needs layer precision tests the union; a
+///   caller deciding whether one type change can change what another effect
+///   applies to (CR 613.8a) intersects the parts, since a type change that
+///   writes only subtypes can't change a selection that reads only card types.
 /// - [`Self::COLOR`] — CR 613.1e (layer 5).
 /// - [`Self::ABILITIES`] — CR 613.1f (layer 6).
 /// - [`Self::POWER_TOUGHNESS`] — CR 613.1g (layer 7), sublayers CR 613.4a-d.
@@ -85,7 +90,7 @@ use crate::types::zones::{CastProvenance, Zone};
 /// not duplicates: "the number of tapped permanents" USES the object population
 /// but reads NO layer-writable kind, and this relation correctly ignores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CharacteristicKinds(u8);
+pub(crate) struct CharacteristicKinds(u16);
 
 impl CharacteristicKinds {
     /// Reads (or writes) nothing that a continuous effect can rewrite.
@@ -94,8 +99,17 @@ impl CharacteristicKinds {
     pub(crate) const CONTROLLER: Self = Self(1 << 0);
     /// CR 613.1c + CR 612.8: layer 3, text-changing effects (names).
     pub(crate) const NAME_TEXT: Self = Self(1 << 1);
-    /// CR 613.1d: layer 4, card type / subtype / supertype.
-    pub(crate) const CARD_TYPES: Self = Self(1 << 2);
+    /// CR 613.1d + CR 205.2: layer 4, the card types (`CoreType`).
+    pub(crate) const CORE_TYPES: Self = Self(1 << 2);
+    /// CR 613.1d + CR 205.3: layer 4, the subtypes.
+    pub(crate) const SUBTYPES: Self = Self(1 << 7);
+    /// CR 613.1d + CR 205.4: layer 4, the supertypes.
+    pub(crate) const SUPERTYPES: Self = Self(1 << 8);
+    /// CR 613.1d: layer 4, the whole type line — card type, subtype and
+    /// supertype.
+    pub(crate) const CARD_TYPES: Self = Self::CORE_TYPES
+        .union(Self::SUBTYPES)
+        .union(Self::SUPERTYPES);
     /// CR 613.1e: layer 5, color-changing effects.
     pub(crate) const COLOR: Self = Self(1 << 3);
     /// CR 613.1f: layer 6, ability-adding and ability-removing effects.
@@ -107,7 +121,7 @@ impl CharacteristicKinds {
     /// Every kind — the conservative answer for any form whose reads or writes
     /// cannot be determined structurally. Over-approximating here can only
     /// over-escalate (a full re-evaluation is slower, never wrong).
-    pub(crate) const ALL: Self = Self(0b0111_1111);
+    pub(crate) const ALL: Self = Self(0b1_1111_1111);
 
     pub(crate) const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -676,14 +690,16 @@ pub(crate) fn target_filter_characteristic_reads_at(
     }
 }
 
-/// CR 613.1d + CR 613.1f: a type constraint reads the layer-4 typeline; a
-/// SUBTYPE constraint additionally reads layer-6 abilities, because Changeling
-/// (CR 702.73a) makes an object every creature type and the live check reads the
-/// keyword set (`subtype_matches_with_changeling`).
+/// CR 613.1d + CR 613.1f: a type constraint reads the part of the layer-4
+/// typeline it names; a SUBTYPE constraint additionally reads layer-6
+/// abilities, because Changeling (CR 702.73a) makes an object every creature
+/// type and the live check reads the keyword set
+/// (`subtype_matches_with_changeling`).
 fn type_filter_characteristic_reads(tf: &TypeFilter) -> CharacteristicKinds {
     match tf {
+        // CR 205.3.
         TypeFilter::Subtype(_) => {
-            CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::ABILITIES)
+            CharacteristicKinds::SUBTYPES.union(CharacteristicKinds::ABILITIES)
         }
         TypeFilter::Non(inner) => type_filter_characteristic_reads(inner),
         TypeFilter::AnyOf(inners) => inners.iter().fold(CharacteristicKinds::EMPTY, |acc, t| {
@@ -699,9 +715,11 @@ fn type_filter_characteristic_reads(tf: &TypeFilter) -> CharacteristicKinds {
         | TypeFilter::Battle
         | TypeFilter::Kindred
         | TypeFilter::Permanent
-        | TypeFilter::Card
-        | TypeFilter::Scheme
-        | TypeFilter::Any => CharacteristicKinds::CARD_TYPES,
+        | TypeFilter::Scheme => CharacteristicKinds::CORE_TYPES,
+        // Matches every object whatever its type line (`type_filter_matches`),
+        // so it reads none of it. `Card` excludes tokens only for a spell
+        // record, and token identity isn't layer-writable.
+        TypeFilter::Card | TypeFilter::Any => CharacteristicKinds::EMPTY,
     }
 }
 
@@ -724,12 +742,12 @@ pub(crate) fn shared_quality_characteristic_reads(quality: &SharedQuality) -> Ch
         // CR 205.3m + CR 702.73a: creature types see through Changeling, which
         // is a layer-6 ability.
         SharedQuality::CreatureType => {
-            CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::ABILITIES)
+            CharacteristicKinds::SUBTYPES.union(CharacteristicKinds::ABILITIES)
         }
-        // CR 205.2 / CR 205.3.
-        SharedQuality::CardType | SharedQuality::LandType | SharedQuality::PermanentType => {
-            CharacteristicKinds::CARD_TYPES
-        }
+        // CR 205.2.
+        SharedQuality::CardType | SharedQuality::PermanentType => CharacteristicKinds::CORE_TYPES,
+        // CR 205.3i: land types are subtypes.
+        SharedQuality::LandType => CharacteristicKinds::SUBTYPES,
     }
 }
 
@@ -764,29 +782,39 @@ fn filter_prop_characteristic_reads_at(prop: &FilterProp, depth: u32) -> Charact
         // CR 302.6 + CR 702.10: haste is a keyword read; the creature check is a
         // typeline read; and the `summoning_sick` continuity fallback is re-armed
         // by every layer-2 control change (CR 613.1b).
-        FilterProp::HasHasteOrControlledSinceTurnBegan => CharacteristicKinds::CARD_TYPES
+        FilterProp::HasHasteOrControlledSinceTurnBegan => CharacteristicKinds::CORE_TYPES
             .union(CharacteristicKinds::ABILITIES)
             .union(CharacteristicKinds::CONTROLLER),
 
         // ---- CR 613.1d (layer 4): typeline reads. ----
-        FilterProp::HasSupertype { .. }
-        | FilterProp::NotSupertype { .. }
-        | FilterProp::Historic
+        // CR 205.4: supertype tests.
+        FilterProp::HasSupertype { .. } | FilterProp::NotSupertype { .. } => {
+            CharacteristicKinds::SUPERTYPES
+        }
+        // CR 205.2a: the chosen card type, and the distinct card-type count.
+        FilterProp::IsChosenCardType | FilterProp::CardTypeCount { .. } => {
+            CharacteristicKinds::CORE_TYPES
+        }
+        // CR 700.6: historic is "the legendary supertype, the artifact card
+        // type, or the Saga subtype" — every part of the type line.
+        FilterProp::Historic
         | FilterProp::NotHistoric
-        | FilterProp::IsChosenCardType
-        // CR 205.2a: distinct core card-type count.
-        | FilterProp::CardTypeCount { .. }
         // CR 303.4 + CR 301.5: both read the attachment's subtype (Aura /
         // Equipment) to decide the relationship.
         | FilterProp::EnchantedBy
         | FilterProp::EquippedBy => CharacteristicKinds::CARD_TYPES,
         // CR 205.3m + CR 702.73a: creature-type reads see through Changeling, so
         // they read layer 6 as well as layer 4.
-        FilterProp::IsChosenCreatureType | FilterProp::SharesCreatureTypeWithCommander => {
+        FilterProp::IsChosenCreatureType => {
+            CharacteristicKinds::SUBTYPES.union(CharacteristicKinds::ABILITIES)
+        }
+        // CR 205.3m + CR 205.2a: also requires the object to be a creature, a
+        // card-type read (`matches_filter_prop`).
+        FilterProp::SharesCreatureTypeWithCommander => {
             CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::ABILITIES)
         }
-        // CR 205.3m + CR 701.23a: whole-zone creature-type tally, scoped to a
-        // player (CR 613.1b).
+        // CR 205.3m + CR 701.23a: whole-zone creature-type tally over the
+        // creatures in the zone, scoped to a player (CR 613.1b).
         FilterProp::MostPrevalentCreatureTypeIn { .. } => CharacteristicKinds::CARD_TYPES
             .union(CharacteristicKinds::ABILITIES)
             .union(CharacteristicKinds::CONTROLLER),
@@ -31099,6 +31127,70 @@ mod characteristic_read_classification_tests {
         }
     }
 
+    /// CR 205.1 + CR 613.1d: the layer-4 kind is the union of the type line's
+    /// three parts, and each type read reports the part it tests: card types
+    /// (CR 205.2), subtypes (CR 205.3, which also see through Changeling,
+    /// CR 702.73a) and supertypes (CR 205.4). Historic reads all three
+    /// (CR 700.6), and a type filter matching every object reads none.
+    #[test]
+    fn type_reads_report_the_type_line_part_they_test() {
+        use CharacteristicKinds as K;
+        assert_eq!(
+            K::CARD_TYPES,
+            K::CORE_TYPES.union(K::SUBTYPES).union(K::SUPERTYPES)
+        );
+        for part in [K::CORE_TYPES, K::SUBTYPES, K::SUPERTYPES] {
+            assert!(K::ALL.contains(part));
+            for other in [K::CORE_TYPES, K::SUBTYPES, K::SUPERTYPES] {
+                assert_eq!(part.intersects(other), part == other);
+            }
+        }
+
+        let typed = |type_filter: TypeFilter| {
+            target_filter_characteristic_reads(&TargetFilter::Typed(TypedFilter {
+                type_filters: vec![type_filter],
+                ..TypedFilter::default()
+            }))
+        };
+        assert_eq!(typed(TypeFilter::Creature), K::CORE_TYPES);
+        assert_eq!(
+            typed(TypeFilter::Non(Box::new(TypeFilter::Permanent))),
+            K::CORE_TYPES
+        );
+        assert_eq!(
+            typed(TypeFilter::Subtype("Merfolk".to_string())),
+            K::SUBTYPES.union(K::ABILITIES)
+        );
+        assert_eq!(typed(TypeFilter::Card), K::EMPTY);
+        assert_eq!(typed(TypeFilter::Any), K::EMPTY);
+
+        let reads = |prop: FilterProp| target_filter_characteristic_reads(&only(prop));
+        assert_eq!(
+            reads(FilterProp::HasSupertype {
+                value: Supertype::Legendary
+            }),
+            K::SUPERTYPES
+        );
+        assert_eq!(reads(FilterProp::IsChosenCardType), K::CORE_TYPES);
+        assert_eq!(reads(FilterProp::Historic), K::CARD_TYPES);
+        assert_eq!(
+            reads(FilterProp::SharesQuality {
+                quality: SharedQuality::LandType,
+                reference: None,
+                relation: SharedQualityRelation::Shares,
+            }),
+            K::SUBTYPES
+        );
+        assert_eq!(
+            reads(FilterProp::SharesQuality {
+                quality: SharedQuality::CardType,
+                reference: None,
+                relation: SharedQualityRelation::Shares,
+            }),
+            K::CORE_TYPES
+        );
+    }
+
     /// CR 702.95e: a soulbond pair breaks when either half changes controller
     /// (layer 2, CR 613.1b) or stops being a creature (layer 4, CR 613.1d).
     #[test]
@@ -31139,8 +31231,8 @@ mod characteristic_read_classification_tests {
             "CR 702.10: the haste branch is a keyword read"
         );
         assert!(
-            enlist.contains(CharacteristicKinds::CARD_TYPES),
-            "CR 302.6: the creature-typeline guard is a layer-4 read"
+            enlist.contains(CharacteristicKinds::CORE_TYPES),
+            "CR 302.6: the creature-typeline guard is a layer-4 card-type read"
         );
     }
 }
@@ -32125,11 +32217,11 @@ mod entry_projection_tests {
                 .condition(StaticCondition::ChosenLabelIs {
                     label: "1/6".to_string(),
                 }),
-                CharacteristicKinds::CARD_TYPES,
+                CharacteristicKinds::CORE_TYPES,
             ),
             (
                 chosen_subtype().condition(StaticCondition::SourceIsAttacking),
-                CharacteristicKinds::CARD_TYPES,
+                CharacteristicKinds::SUBTYPES,
             ),
             // Painter's Servant: an absent affected set is every object.
             (

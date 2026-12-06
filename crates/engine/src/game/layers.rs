@@ -41,9 +41,8 @@ use crate::types::ability::{
     AttackedYouScope, BasicLandType, CardTypeSetSource, CastingPermission, ChosenSubtypeKind,
     CommanderOwnership, ContinuousModification, CopiableValues, DefinitionOrigin, Designation,
     Duration, Effect, FilterGrammarNode, FilterProp, ManaContribution, ManaProduction,
-    PlayerFilter, PlayerScope, QuantityExpr, QuantityRef, SharedQuality, StaticCondition,
-    StaticDefinition, TargetFilter, TriggerGrantProducerKey, TriggerProducerOrigin, TypeFilter,
-    TypedFilter,
+    PlayerFilter, PlayerScope, QuantityExpr, QuantityRef, StaticCondition, StaticDefinition,
+    TargetFilter, TriggerGrantProducerKey, TriggerProducerOrigin, TypedFilter,
 };
 use crate::types::ability_visit::{
     each_granter_symbol, granter_symbols_mut, names_unbound_granter, own_fields_name_granter,
@@ -6919,36 +6918,49 @@ fn modification_characteristic_writes_at(
         return CharacteristicKinds::ALL;
     };
     match m {
-        // ---- CR 613.1d (layer 4): typeline. ----
+        // ---- CR 613.1d (layer 4): typeline, by the parts each one writes. ----
         // CR 305.6: a land has the intrinsic mana ability of each basic land type
         // it has, so a type write that can change whether an object is a land or
         // which basic land types it has also writes its abilities.
-        ContinuousModification::AddType { core_type }
-        | ContinuousModification::RemoveType { core_type } => {
-            land_type_line_writes(*core_type == CoreType::Land)
+        ContinuousModification::AddType { core_type } => {
+            land_type_line_writes(CharacteristicKinds::CORE_TYPES, *core_type == CoreType::Land)
         }
+        // CR 205.1a: removing or replacing card types also removes the subtypes
+        // no remaining card type owns (`remove_core_type`, `SetCardTypes`).
+        ContinuousModification::RemoveType { core_type } => land_type_line_writes(
+            CharacteristicKinds::CORE_TYPES.union(CharacteristicKinds::SUBTYPES),
+            *core_type == CoreType::Land,
+        ),
+        ContinuousModification::SetCardTypes { .. } => land_type_line_writes(
+            CharacteristicKinds::CORE_TYPES.union(CharacteristicKinds::SUBTYPES),
+            true,
+        ),
         ContinuousModification::AddSubtype { subtype }
-        | ContinuousModification::RemoveSubtype { subtype } => {
-            land_type_line_writes(subtype.parse::<BasicLandType>().is_ok())
-        }
+        | ContinuousModification::RemoveSubtype { subtype } => land_type_line_writes(
+            CharacteristicKinds::SUBTYPES,
+            subtype.parse::<BasicLandType>().is_ok(),
+        ),
         ContinuousModification::RemoveAllSubtypes { set } => {
-            land_type_line_writes(*set == SubtypeSet::Land)
+            land_type_line_writes(CharacteristicKinds::SUBTYPES, *set == SubtypeSet::Land)
         }
-        ContinuousModification::AddChosenSubtype { kind } => {
-            land_type_line_writes(*kind == ChosenSubtypeKind::BasicLandType)
+        ContinuousModification::AddChosenSubtype { kind } => land_type_line_writes(
+            CharacteristicKinds::SUBTYPES,
+            *kind == ChosenSubtypeKind::BasicLandType,
+        ),
+        ContinuousModification::AddAllBasicLandTypes
+        | ContinuousModification::AddAllLandTypes => {
+            land_type_line_writes(CharacteristicKinds::SUBTYPES, true)
         }
-        ContinuousModification::SetCardTypes { .. }
-        | ContinuousModification::AddAllBasicLandTypes
-        | ContinuousModification::AddAllLandTypes => land_type_line_writes(true),
-        ContinuousModification::AddAllCreatureTypes
-        | ContinuousModification::AddSupertype { .. }
-        | ContinuousModification::RemoveSupertype { .. } => CharacteristicKinds::CARD_TYPES,
+        ContinuousModification::AddAllCreatureTypes => CharacteristicKinds::SUBTYPES,
+        ContinuousModification::AddSupertype { .. }
+        | ContinuousModification::RemoveSupertype { .. } => CharacteristicKinds::SUPERTYPES,
         // CR 305.7: setting a basic land type replaces the land's subtypes AND
         // removes its abilities (the Song of the Dryads / Blood Moon class), so
-        // it is a genuine two-kind writer.
+        // it is a genuine two-kind writer. It adds or removes no card type or
+        // supertype.
         ContinuousModification::SetBasicLandType { .. }
         | ContinuousModification::SetChosenBasicLandType => {
-            CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::ABILITIES)
+            CharacteristicKinds::SUBTYPES.union(CharacteristicKinds::ABILITIES)
         }
 
         // ---- CR 613.1c (layer 3) + CR 612.8: name. ----
@@ -7056,13 +7068,17 @@ fn modification_characteristic_writes_at(
     }
 }
 
-/// CR 613.1d + CR 305.6: a typeline write; one that can change a land's basic
-/// land types also writes the intrinsic mana abilities they give it.
-fn land_type_line_writes(can_change_basic_land_types: bool) -> CharacteristicKinds {
+/// CR 613.1d + CR 305.6: a write of the type-line `parts`; one that can change
+/// a land's basic land types also writes the intrinsic mana abilities they give
+/// it.
+fn land_type_line_writes(
+    parts: CharacteristicKinds,
+    can_change_basic_land_types: bool,
+) -> CharacteristicKinds {
     if can_change_basic_land_types {
-        CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::ABILITIES)
+        parts.union(CharacteristicKinds::ABILITIES)
     } else {
-        CharacteristicKinds::CARD_TYPES
+        parts
     }
 }
 
@@ -10834,14 +10850,14 @@ fn state_blind_node_dependencies(
 /// another effect of the same CDA class (CR 613.8a(c)) that the grant can
 /// depend on or that can depend on the grant. The grant can depend on an
 /// effect that can decide whether its recipients own creature types ("what it
-/// does"), on a type change that writes a type-line part the grant's own
+/// does"), on a type change that writes a characteristic the grant's own
 /// affected filter reads (`type_change_can_change_selection`: "what it applies
 /// to"), and on a land-type setting that removes abilities
 /// (CR 305.7: "the existence of" the grant). An effect whose affected filter
-/// reads subtypes can depend on the grant. Every one of those edges is decided
-/// only there, in the current state; the state-blind `depends_on` reports no
-/// edge to or from the grant, so a bucket without one of these pairs orders the
-/// grant by timestamp (CR 613.3).
+/// reads what the grant writes (subtypes) can depend on the grant. Every one
+/// of those edges is decided only there, in the current state; the
+/// state-blind `depends_on` reports no edge to or from the grant, so a bucket
+/// without one of these pairs orders the grant by timestamp (CR 613.3).
 fn needs_creature_type_grant_selection(effects: &[&ActiveContinuousEffect]) -> bool {
     effects.iter().any(|grant| {
         is_every_creature_type_grant(grant)
@@ -10862,85 +10878,22 @@ fn needs_creature_type_grant_selection(effects: &[&ActiveContinuousEffect]) -> b
     })
 }
 
-/// CR 205.2a + CR 205.3 + CR 205.4: whether an affected filter tests any part
-/// of an object's type line, so some type-changing effect can change what it
-/// applies to.
-fn filter_reads_types(filter: &TargetFilter) -> bool {
-    TypeLinePart::ALL
-        .into_iter()
-        .any(|part| filter_reads_type_line_part(filter, part))
-}
-
-/// CR 205.1: the parts of an object's type line. A layer-4 type-changing
-/// effect writes some of them (CR 613.1d) and an affected filter reads some of
-/// them; an effect can change what another applies to only through a part the
-/// one writes and the other reads (CR 613.8a).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TypeLinePart {
-    CardType,
-    Subtype,
-    Supertype,
-}
-
-impl TypeLinePart {
-    const ALL: [TypeLinePart; 3] = [
-        TypeLinePart::CardType,
-        TypeLinePart::Subtype,
-        TypeLinePart::Supertype,
-    ];
-}
-
-/// CR 613.1d: the type-line parts a layer-4 modification can change.
-/// CR 205.1a: removing or replacing card types also removes the subtypes no
-/// remaining card type owns (`remove_core_type`, `SetCardTypes`), so those
-/// write subtypes too; adding a card type removes none.
-fn type_line_parts_written(modification: &ContinuousModification) -> &'static [TypeLinePart] {
-    match modification {
-        ContinuousModification::AddType { .. } => &[TypeLinePart::CardType],
-        ContinuousModification::RemoveType { .. } | ContinuousModification::SetCardTypes { .. } => {
-            &[TypeLinePart::CardType, TypeLinePart::Subtype]
-        }
-        ContinuousModification::AddSubtype { .. }
-        | ContinuousModification::RemoveSubtype { .. }
-        | ContinuousModification::RemoveAllSubtypes { .. }
-        | ContinuousModification::AddAllCreatureTypes
-        | ContinuousModification::AddAllBasicLandTypes
-        | ContinuousModification::AddAllLandTypes
-        | ContinuousModification::AddChosenSubtype { .. }
-        | ContinuousModification::SetBasicLandType { .. }
-        | ContinuousModification::SetChosenBasicLandType => &[TypeLinePart::Subtype],
-        ContinuousModification::AddSupertype { .. }
-        | ContinuousModification::RemoveSupertype { .. } => &[TypeLinePart::Supertype],
-        // A layer-4 bucket holds only the type-changing modifications above
-        // (`ContinuousModification::layer`). One added there later and not
-        // classified here is taken to write every part, so the live check
-        // still previews it rather than missing an edge.
-        _ => &TypeLinePart::ALL,
-    }
-}
-
-/// CR 205.2a / CR 205.3 / CR 205.4: whether an affected filter tests `part`
-/// of an object's type line.
-fn filter_reads_type_line_part(filter: &TargetFilter, part: TypeLinePart) -> bool {
-    match part {
-        TypeLinePart::CardType => filter_references_card_type(filter),
-        TypeLinePart::Subtype => filter_references_subtype(filter),
-        TypeLinePart::Supertype => filter_references_supertype(filter),
-    }
-}
-
 /// CR 613.8a: whether applying a layer-4 `modification` can change "what [an
 /// effect] applies to" when that effect's affected filter is `filter`: the
-/// modification writes a type-line part the filter reads. Maskwood Nexus's
-/// grant writes only subtypes and another Nexus's "Creatures you control"
-/// reads only card types, so neither can change the other's selection.
+/// modification writes a characteristic the filter reads. Both sides come from
+/// the shared exhaustive classifiers (`modification_characteristic_writes`,
+/// `target_filter_characteristic_reads`), which split the type line into its
+/// card type, subtype and supertype parts (CR 205.1), so a form neither
+/// classifier can bound reads or writes every kind and keeps the edge.
+/// Maskwood Nexus's grant writes only subtypes and another Nexus's "Creatures
+/// you control" reads only card types (and control), so neither can change the
+/// other's selection.
 fn type_change_can_change_selection(
     modification: &ContinuousModification,
     filter: &TargetFilter,
 ) -> bool {
-    type_line_parts_written(modification)
-        .iter()
-        .any(|&part| filter_reads_type_line_part(filter, part))
+    modification_characteristic_writes(modification)
+        .intersects(target_filter_characteristic_reads(filter))
 }
 
 /// CR 305.7: a layer-4 modification that sets a land's subtype also removes
@@ -11063,7 +11016,7 @@ fn apply_type_effects_with_creature_type_grants(
 /// - "what it does to any of the things it applies to": whether one of the
 ///   grant's recipients has a card type that owns creature types;
 /// - "what it applies to": the objects the grant's affected filter selects,
-///   read only when the effect writes a type-line part that filter tests
+///   read only when the effect writes a characteristic that filter reads
 ///   (`type_change_can_change_selection`; a bound recipient never changes);
 /// - "the existence of" the grant: a land-type setting removes the abilities
 ///   of the land whose static ability generates the grant (CR 305.7).
@@ -11120,7 +11073,10 @@ fn live_creature_type_grant_dependencies(
             // CR 613.6: a grant that has started keeps its affected set, and
             // one that can't start selects nothing, so only an unstarted grant
             // that can start has a selection a provider can change.
-            let selection_open = filter_reads_types(&grant.affected_filter)
+            // A filter reading no layer-writable characteristic (a bound
+            // recipient) selects the same objects whatever a provider writes.
+            let selection_open = !target_filter_characteristic_reads(&grant.affected_filter)
+                .is_empty()
                 && continuous_effect_group_key(state, grant)
                     .is_none_or(|key| !started_effect_sets.contains_key(&key))
                 && unstarted_effect_can_start(
@@ -11155,7 +11111,7 @@ fn live_creature_type_grant_dependencies(
         let removes_abilities = provider_entries
             .iter()
             .any(|entry| removes_abilities_in_type_layer(&entry.modification));
-        // CR 613.8a: only a provider writing a type-line part the grant's
+        // CR 613.8a: only a provider writing a characteristic the grant's
         // filter reads can change what the grant applies to, so only that pair
         // is previewed for it.
         let can_change_selection = |grant: &PendingCreatureTypeGrant| {
@@ -12310,153 +12266,6 @@ fn filter_references_type(filter: &TargetFilter) -> bool {
         }
         TargetFilter::Not { filter } => filter_references_type(filter),
         _ => false,
-    }
-}
-
-/// CR 613.8a: Whether a `TargetFilter` tests an object's subtypes (used for
-/// dependency ordering against subtype-only changes). An opaque `Other`
-/// property counts, so a filter the engine can't read keeps the dependency.
-/// CR 700.6: historic reads the Saga subtype.
-fn filter_references_subtype(filter: &TargetFilter) -> bool {
-    fn prop_references_subtype(property: &FilterProp) -> bool {
-        match property {
-            FilterProp::IsChosenCreatureType
-            | FilterProp::MostPrevalentCreatureTypeIn { .. }
-            | FilterProp::SharesCreatureTypeWithCommander
-            | FilterProp::SharesQuality {
-                quality: SharedQuality::CreatureType | SharedQuality::LandType,
-                ..
-            }
-            | FilterProp::Historic
-            | FilterProp::NotHistoric
-            | FilterProp::Other { .. } => true,
-            FilterProp::AnyOf { props } => props.iter().any(prop_references_subtype),
-            FilterProp::Not { prop } => prop_references_subtype(prop),
-            _ => false,
-        }
-    }
-    match filter {
-        TargetFilter::Typed(TypedFilter {
-            type_filters,
-            properties,
-            ..
-        }) => {
-            type_filters.iter().any(type_filter_references_subtype)
-                || properties.iter().any(prop_references_subtype)
-        }
-        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
-            filters.iter().any(filter_references_subtype)
-        }
-        TargetFilter::Not { filter } => filter_references_subtype(filter),
-        _ => false,
-    }
-}
-
-/// CR 205.2a + CR 613.8a: Whether a `TargetFilter` tests an object's card
-/// types ("creature", "permanent", "noncreature"), as distinct from a filter
-/// whose type constraints name only subtypes ("Merfolk"). An opaque `Other`
-/// property counts, as for subtypes. CR 700.6: historic reads the artifact
-/// card type.
-fn filter_references_card_type(filter: &TargetFilter) -> bool {
-    fn prop_references_card_type(property: &FilterProp) -> bool {
-        match property {
-            FilterProp::CardTypeCount { .. }
-            | FilterProp::IsChosenCardType
-            | FilterProp::Historic
-            | FilterProp::NotHistoric
-            | FilterProp::SharesQuality {
-                quality: SharedQuality::CardType | SharedQuality::PermanentType,
-                ..
-            }
-            | FilterProp::Other { .. } => true,
-            FilterProp::AnyOf { props } => props.iter().any(prop_references_card_type),
-            FilterProp::Not { prop } => prop_references_card_type(prop),
-            _ => false,
-        }
-    }
-    fn type_filter_references_card_type(type_filter: &TypeFilter) -> bool {
-        match type_filter {
-            TypeFilter::Creature
-            | TypeFilter::Land
-            | TypeFilter::Artifact
-            | TypeFilter::Enchantment
-            | TypeFilter::Instant
-            | TypeFilter::Sorcery
-            | TypeFilter::Planeswalker
-            | TypeFilter::Battle
-            | TypeFilter::Kindred
-            | TypeFilter::Scheme
-            | TypeFilter::Permanent => true,
-            TypeFilter::Non(inner) => type_filter_references_card_type(inner),
-            TypeFilter::AnyOf(inner) => inner.iter().any(type_filter_references_card_type),
-            TypeFilter::Subtype(_) | TypeFilter::Card | TypeFilter::Any => false,
-        }
-    }
-    match filter {
-        TargetFilter::Typed(TypedFilter {
-            type_filters,
-            properties,
-            ..
-        }) => {
-            type_filters.iter().any(type_filter_references_card_type)
-                || properties.iter().any(prop_references_card_type)
-        }
-        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
-            filters.iter().any(filter_references_card_type)
-        }
-        TargetFilter::Not { filter } => filter_references_card_type(filter),
-        _ => false,
-    }
-}
-
-/// CR 205.4 + CR 613.8a: Whether a `TargetFilter` tests an object's
-/// supertypes ("legendary", "nonbasic"), so a supertype change can change what
-/// it applies to. An opaque `Other` property counts, as for subtypes.
-/// CR 700.6: historic reads the legendary supertype.
-fn filter_references_supertype(filter: &TargetFilter) -> bool {
-    fn prop_references_supertype(property: &FilterProp) -> bool {
-        match property {
-            FilterProp::HasSupertype { .. }
-            | FilterProp::NotSupertype { .. }
-            | FilterProp::Historic
-            | FilterProp::NotHistoric
-            | FilterProp::Other { .. } => true,
-            FilterProp::AnyOf { props } => props.iter().any(prop_references_supertype),
-            FilterProp::Not { prop } => prop_references_supertype(prop),
-            _ => false,
-        }
-    }
-    match filter {
-        TargetFilter::Typed(TypedFilter { properties, .. }) => {
-            properties.iter().any(prop_references_supertype)
-        }
-        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
-            filters.iter().any(filter_references_supertype)
-        }
-        TargetFilter::Not { filter } => filter_references_supertype(filter),
-        _ => false,
-    }
-}
-
-/// CR 205.3: Whether a type filter names a subtype, directly or nested.
-fn type_filter_references_subtype(type_filter: &TypeFilter) -> bool {
-    match type_filter {
-        TypeFilter::Subtype(_) => true,
-        TypeFilter::Non(inner) => type_filter_references_subtype(inner),
-        TypeFilter::AnyOf(inner) => inner.iter().any(type_filter_references_subtype),
-        TypeFilter::Creature
-        | TypeFilter::Land
-        | TypeFilter::Artifact
-        | TypeFilter::Enchantment
-        | TypeFilter::Instant
-        | TypeFilter::Sorcery
-        | TypeFilter::Planeswalker
-        | TypeFilter::Battle
-        | TypeFilter::Kindred
-        | TypeFilter::Scheme
-        | TypeFilter::Permanent
-        | TypeFilter::Card
-        | TypeFilter::Any => false,
     }
 }
 
@@ -31538,8 +31347,10 @@ mod tests {
 
     /// CR 613.8a + CR 205.1a: a layer-4 modification can change what an
     /// effect applies to only through a type-line part it writes and the
-    /// effect's filter reads. Removing or replacing card types also removes
-    /// uncorrelated subtypes; adding one doesn't.
+    /// effect's filter reads, as the shared characteristic classifiers report
+    /// them. Removing or replacing card types also removes uncorrelated
+    /// subtypes; adding one doesn't. A nested reference filter's reads count,
+    /// and a filter form the classifier can't bound keeps every edge.
     #[test]
     fn type_change_can_change_selection_matches_written_and_read_parts() {
         let creatures = TargetFilter::Typed(TypedFilter::creature());
@@ -31556,6 +31367,19 @@ mod tests {
         // supertype and the Saga subtype.
         let historic =
             TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Historic]));
+        // CR 201.2: "shares a name with a Merfolk" names no type itself; its
+        // reference set reads subtypes.
+        let shares_name_with_merfolk =
+            TargetFilter::Typed(TypedFilter::default().properties(vec![
+                FilterProp::SharesQuality {
+                    quality: crate::types::ability::SharedQuality::Name,
+                    reference: Some(Box::new(merfolk.clone())),
+                    relation: crate::types::ability::SharedQualityRelation::Shares,
+                },
+            ]));
+        // CR 701.15b: an unbounded read is every kind.
+        let goaded =
+            TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Goaded]));
         let add_creature = ContinuousModification::AddType {
             core_type: CoreType::Creature,
         };
@@ -31580,6 +31404,10 @@ mod tests {
             (&add_creature, &historic, true),
             (&all_types, &historic, true),
             (&add_legendary, &historic, true),
+            (&all_types, &shares_name_with_merfolk, true),
+            (&add_creature, &shares_name_with_merfolk, false),
+            (&all_types, &goaded, true),
+            (&add_legendary, &goaded, true),
         ] {
             assert_eq!(
                 type_change_can_change_selection(modification, filter),
@@ -34135,11 +33963,14 @@ mod tests {
             ])
     }
 
-    fn subtype_writer(subtype: &str) -> StaticDefinition {
+    /// A layer-4 writer of a card type, the type-line part a creature or land
+    /// host filter reads (`CharacteristicKinds::CORE_TYPES`). A subtype writer
+    /// can't move an object across those filters.
+    fn card_type_writer() -> StaticDefinition {
         StaticDefinition::continuous()
             .affected(TargetFilter::SelfRef)
-            .modifications(vec![ContinuousModification::AddSubtype {
-                subtype: subtype.to_string(),
+            .modifications(vec![ContinuousModification::AddType {
+                core_type: CoreType::Artifact,
             }])
     }
 
@@ -34204,7 +34035,7 @@ mod tests {
         // 2. Clause 1: a foreign layer-4 writer makes every object a candidate.
         let (mut state, host, recipient, artifact) = late_grant_board();
         push_static_def(&mut state, host, grant_of(creature_host.clone(), &inner));
-        push_static_def(&mut state, artifact, subtype_writer("Gold"));
+        push_static_def(&mut state, artifact, card_type_writer());
         assert_eq!(
             granted_children(&state, None),
             [(host, 2), (recipient, 2), (artifact, 2)].into(),
@@ -34275,7 +34106,7 @@ mod tests {
             host,
             grant_of(
                 TargetFilter::Typed(TypedFilter::land()),
-                &subtype_writer("Gold"),
+                &card_type_writer(),
             ),
         );
         assert_eq!(
@@ -34312,7 +34143,7 @@ mod tests {
                 ),
             );
             let expected: HashMap<ObjectId, usize> = if with_writer {
-                push_static_def(&mut state, artifact, subtype_writer("Gold"));
+                push_static_def(&mut state, artifact, card_type_writer());
                 [(host, 2), (recipient, 2), (artifact, 2)].into()
             } else {
                 HashMap::new()
@@ -37244,8 +37075,10 @@ mod tests {
                 );
                 continue;
             };
+            // A layer's write kinds include its characteristic; layer 4's is
+            // the type line, of which a modification can write only some parts.
             assert!(
-                writes.contains(implied),
+                writes.intersects(implied),
                 "{m:?} is applied in {layer:?} but its write kinds {writes:?} do not \
                  include the characteristic that layer exists to rewrite ({implied:?})"
             );
