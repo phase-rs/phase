@@ -628,53 +628,86 @@ fn the_basic_land_board_opens_the_basins_window_in_manual() {
     assert!(!tapped(&runner, basin) && !tapped(&runner, plains));
 }
 
+/// Sunken Ruins with an Island and a Swamp tapped for mana ({U}{B} floating),
+/// its {U}{U} ability tapped in Manual: the Ruins' window is open, nothing paid.
+fn manual_sunken_ruins_window() -> (GameRunner, ObjectId) {
+    let mut scenario = scenario_at_main();
+    let ruins = add(&mut scenario, P0, "Sunken Ruins", Zone::Battlefield);
+    let island = add(&mut scenario, P0, "Island", Zone::Battlefield);
+    let swamp = add(&mut scenario, P0, "Swamp", Zone::Battlefield);
+    let mut runner = build(scenario);
+    float(&mut runner, island);
+    float(&mut runner, swamp);
+    assert_eq!(pool(&runner), mana(&[(U, 1), (B, 1)]), "reach guard");
+
+    let tap = offered_taps(&runner, ruins)
+        .into_iter()
+        .find(|action| {
+            matches!(action, GameAction::TapLandForMana { selection, .. }
+                if selection.atomic_combination.as_deref() == Some(&[U, U][..]))
+        })
+        .expect("reach guard: the Ruins offer {U}{U}");
+    let waiting_for = act(&mut runner, stamped(&tap, CastPaymentMode::Manual));
+    assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
+    assert!(!tapped(&runner, ruins), "nothing is paid yet");
+    (runner, ruins)
+}
+
 /// CR 107.4e (Graven Cairns ruling: a hybrid `{U/B}` cost may be paid with
-/// either half): Sunken Ruins' "{U/B}, {T}: Add {U}{U}, {U}{B}, or {B}{B}."
-/// tapped manually for {U}{U} is paid with the unit the player pins.
+/// either half) + CR 118.3a via CR 601.2h + CR 602.2b: Sunken Ruins' "{U/B},
+/// {T}: Add {U}{U}, {U}{B}, or {B}{B}." tapped manually for {U}{U} is paid
+/// with the unit the player pins. The pin answers which half pays, so no
+/// hybrid-assignment prompt asks it again.
 #[test]
 fn a_manual_filter_land_pays_its_hybrid_cost_with_the_pinned_unit() {
     for (pinned, left) in [(B, mana(&[(U, 3)])), (U, mana(&[(B, 1), (U, 2)]))] {
-        let mut scenario = scenario_at_main();
-        let ruins = add(&mut scenario, P0, "Sunken Ruins", Zone::Battlefield);
-        let island = add(&mut scenario, P0, "Island", Zone::Battlefield);
-        let swamp = add(&mut scenario, P0, "Swamp", Zone::Battlefield);
-        let mut runner = build(scenario);
-        float(&mut runner, island);
-        float(&mut runner, swamp);
-        assert_eq!(pool(&runner), mana(&[(U, 1), (B, 1)]), "reach guard");
-
-        let tap = offered_taps(&runner, ruins)
-            .into_iter()
-            .find(|action| {
-                matches!(action, GameAction::TapLandForMana { selection, .. }
-                    if selection.atomic_combination.as_deref() == Some(&[U, U][..]))
-            })
-            .expect("reach guard: the Ruins offer {U}{U}");
-        let waiting_for = act(&mut runner, stamped(&tap, CastPaymentMode::Manual));
-        assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
-        assert!(!tapped(&runner, ruins), "nothing is paid yet");
-
+        let (mut runner, ruins) = manual_sunken_ruins_window();
         let pip = pip_of(&runner, pinned);
-        pin(&mut runner, pip);
-        let mut waiting_for = pass(&mut runner);
-        // The filter ability's existing hybrid-assignment prompt may still ask
-        // which half pays `{U/B}`; the player answers with the half they pinned.
-        if let WaitingFor::PayManaAbilityMana { options, .. } = &waiting_for {
-            assert!(
-                options.contains(&vec![pinned]),
-                "the pinned {pinned:?} is a legal assignment: {options:?}"
-            );
-            waiting_for = act(
-                &mut runner,
-                GameAction::PayManaAbilityMana {
-                    payment: vec![pinned],
-                },
-            );
-        }
+        let waiting_for = pin(&mut runner, pip);
+        assert_eq!(window_source(&waiting_for), Some(ruins), "{waiting_for:?}");
+
+        let waiting_for = pass(&mut runner);
+        assert!(
+            !matches!(waiting_for, WaitingFor::PayManaAbilityMana { .. }),
+            "the pinned {pinned:?} already chose the half that pays {{U/B}}: {waiting_for:?}"
+        );
         assert!(is_priority(&waiting_for), "{pinned:?}: {waiting_for:?}");
         assert!(tapped(&runner, ruins), "the Ruins paid {{T}}");
         assert_eq!(pool(&runner), left, "the pinned {pinned:?} paid {{U/B}}");
     }
+}
+
+/// CR 107.4e: with no pin, confirming the same manual Sunken Ruins still asks
+/// which half pays `{U/B}`, and the answer is the unit spent.
+#[test]
+fn a_manual_filter_land_without_a_pin_asks_which_half_pays() {
+    let (mut runner, ruins) = manual_sunken_ruins_window();
+    let waiting_for = pass(&mut runner);
+    let WaitingFor::PayManaAbilityMana {
+        player, options, ..
+    } = &waiting_for
+    else {
+        panic!("CR 107.4e: either half can pay {{U/B}}, got {waiting_for:?}");
+    };
+    assert_eq!(*player, P0);
+    let mut sorted = options.clone();
+    sorted.sort();
+    let mut expected = vec![vec![U], vec![B]];
+    expected.sort();
+    assert_eq!(sorted, expected, "both halves are offered: {options:?}");
+    assert!(!tapped(&runner, ruins), "nothing is paid before the answer");
+
+    let waiting_for = act(
+        &mut runner,
+        GameAction::PayManaAbilityMana { payment: vec![U] },
+    );
+    assert!(is_priority(&waiting_for), "{waiting_for:?}");
+    assert!(tapped(&runner, ruins), "the Ruins paid {{T}}");
+    assert_eq!(
+        pool(&runner),
+        mana(&[(B, 1), (U, 2)]),
+        "the {{U}} paid {{U/B}}"
+    );
 }
 
 /// CR 605.1b + CR 605.4a + CR 603.2: Wild Growth's "Whenever enchanted land is

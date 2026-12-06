@@ -12,8 +12,9 @@ export function applySpellPaymentPreference(action: GameAction): GameAction {
   // preference. Otherwise stamp every cast-family action, and every ability
   // activation, land mana taps included, with the exact engine mode so all
   // casting and activation routes share the same payment semantics. The engine
-  // decides whether the activated ability pays mana at all (a mana ability or a
-  // mana-free cost has no window), so the mode is forwarded unconditionally.
+  // decides whether the activated ability pays mana at all (a cost with no mana
+  // in it, such as Sol Ring's or a basic land's {T}, has no window), so the mode
+  // is forwarded unconditionally.
   const preference = usePreferencesStore.getState().spellPaymentMode;
   const mode = useUiStore.getState().manualManaOverride || preference === "manual"
     ? MANUAL_CAST_PAYMENT_MODE

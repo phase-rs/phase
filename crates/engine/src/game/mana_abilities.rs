@@ -1464,8 +1464,9 @@ pub fn activate_mana_ability_with_payment_mode(
     )
 }
 
-/// CR 605.3a + CR 602.2b: a land's mana ability activated with the player's
-/// payment mode; Manual stops before its mana sub-cost is paid (see
+/// CR 605.3a + CR 602.2b: an engine-authored mana-source option's indexed mana
+/// ability activated in `payment_mode` (the player's mode for a land tap, Auto
+/// for every other caller); Manual stops before its mana sub-cost is paid (see
 /// `advance_mana_ability_activation`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn activate_mana_ability_with_selected_taps(
@@ -3426,10 +3427,12 @@ pub(crate) fn confirm_manual_mana_ability_payment(
     })?;
     let activation_context =
         super::casting::activation_payment_context(state, pending.source_id, pending.ability_index);
+    let activation_ctx = activation_context.as_payment_context();
+    let pool = &state.players[pending.player.0 as usize].mana_pool;
     let plans = enumerate_hybrid_payment_plans(
-        &state.players[pending.player.0 as usize].mana_pool,
+        pool,
         &sub_cost,
-        &activation_context.as_payment_context(),
+        &activation_ctx,
         &pending.pinned_pool_units,
     );
     if plans.is_empty() {
@@ -3437,7 +3440,46 @@ pub(crate) fn confirm_manual_mana_ability_payment(
             "The mana pool does not cover this mana ability's cost".to_string(),
         ));
     }
+    let plans = plans_spending_every_pin(
+        pool,
+        &sub_cost,
+        &activation_ctx,
+        &pending.pinned_pool_units,
+        plans,
+    );
     route_pool_payment_plans(state, pending, plans, events)
+}
+
+/// CR 107.4e + CR 118.3a via CR 601.2h + CR 602.2b: in a manual window the
+/// player's pins direct which pool mana pays, so they also answer which half
+/// pays a hybrid shard. Of the payable hybrid assignments, keep those whose
+/// payment spends every pinned unit; when none does (a pin this cost can't
+/// spend), every payable assignment stays and the player is asked.
+fn plans_spending_every_pin(
+    pool: &ManaPool,
+    cost: &ManaCost,
+    ctx: &PaymentContext<'_>,
+    pins: &[ManaPipId],
+    plans: Vec<Vec<ManaType>>,
+) -> Vec<Vec<ManaType>> {
+    if pins.is_empty() {
+        return plans;
+    }
+    let spending_every_pin: Vec<Vec<ManaType>> = plans
+        .iter()
+        .filter(|plan| {
+            select_cost_with_plan(pool, cost, plan, Some(ctx), pins).is_ok_and(|spent| {
+                pins.iter()
+                    .all(|pin| spent.iter().any(|unit| unit.pip_id == *pin))
+            })
+        })
+        .cloned()
+        .collect();
+    if spending_every_pin.is_empty() {
+        plans
+    } else {
+        spending_every_pin
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
