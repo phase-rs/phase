@@ -381,10 +381,10 @@ export function StackDisplay({
     // Focus arriving at the shut bubble's own entry asks for it again (as hovering, clicking
     // or tapping it does). Focus leaving, or moving inside the entry and its bubble (Escape inside a bubble
     // focuses its card first), keeps it shut.
-    if (arriving) {
-      clearCalloutDismissal(entryId);
-      releaseClaimFor(entryId);
-    }
+    // Any focus in an entry, arriving or moving within it (Tab back into keyboard use), takes
+    // the selection back from another entry's bolt-tab claim.
+    if (focused) releaseClaimFor(entryId);
+    if (arriving) clearCalloutDismissal(entryId);
   }, [clearCalloutDismissal, releaseClaimFor]);
 
   useEffect(() => {

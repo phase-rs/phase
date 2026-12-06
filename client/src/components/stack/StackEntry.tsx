@@ -1,7 +1,7 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { CARD_HOVER_EXEMPT_ATTRIBUTE, elementInCardHover } from "../../utils/cardHoverProbe.ts";
 import {
-  useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode,
+  useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode,
 } from "react";
 
 import { AnimatePresence, motion, useIsPresent } from "framer-motion";
@@ -135,10 +135,29 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
 
   // False once the entry has left the stack, while its exit still plays under the pointer.
   const isPresent = useIsPresent();
+  const isPresentRef = useRef(isPresent);
   const askCalloutRef = useRef(onAskCallout);
   useLayoutEffect(() => {
+    isPresentRef.current = isPresent;
     askCalloutRef.current = onAskCallout;
   });
+  // Every card preview this entry opens (hover, click, keyboard focus, long-press) is marked as
+  // the stack's, so the entry can close its own when it leaves the stack, and only its own: a
+  // triggered ability's source on the battlefield previews the same card.
+  const previewOpened = useRef(false);
+  const openPreview = useCallback(() => {
+    previewOpened.current = true;
+    inspectObject(entry.source_id, undefined, undefined, undefined, "stack");
+  }, [inspectObject, entry.source_id]);
+  useEffect(() => {
+    if (isPresent || !previewOpened.current) return;
+    previewOpened.current = false;
+    const ui = useUiStore.getState();
+    // Shown, or still waiting out the preview's hover delay.
+    if (ui.previewSource === "stack" && (ui.inspectedObjectId === entry.source_id || ui.inspectedObjectId === null)) {
+      ui.dismissPreview();
+    }
+  }, [isPresent, entry.source_id]);
   // The pointer on the card itself: not on its bubble (native mouse events follow the DOM,
   // where the bubble is portaled outside the card), and not on its bolt tab, a control of its
   // own. Arriving there asks for the bubble again (after Escape) and opens the card preview. The
@@ -164,11 +183,11 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       }
       askCalloutRef.current?.();
       if (useUiStore.getState().inspectedObjectId !== null) {
-        inspectObject(entry.source_id);
+        openPreview();
       } else {
         pending = setTimeout(() => {
           pending = null;
-          inspectObject(entry.source_id);
+          openPreview();
         }, STACK_HOVER_PREVIEW_DELAY_MS);
       }
     };
@@ -183,7 +202,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       card.removeEventListener("mouseover", over);
       card.removeEventListener("mouseleave", leave);
     };
-  }, [isMobile, isPresent, entry.source_id, inspectObject]);
+  }, [isMobile, isPresent, inspectObject, openPreview]);
 
   const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
   const priorityYields = useGameStore((s) => s.gameState?.priority_yields);
@@ -196,7 +215,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     handlers: { onPointerDown: onLongPressPointerDown, ...longPressHandlers },
     firedRef: longPressFired,
   } = useLongPress(() => {
-    inspectObject(entry.source_id);
+    // A hold that began before the entry left the stack opens nothing.
+    if (!isPresentRef.current) return;
+    openPreview();
     setPreviewSticky(true);
     onHoverChange?.(true);
   });
@@ -352,7 +373,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     if (isValidTarget) {
       dispatchAction({ type: "ChooseTarget", data: { target: { Object: choiceObjectId } } });
     } else {
-      inspectObject(entry.source_id);
+      openPreview();
     }
   };
   const handleClick = () => {
@@ -444,7 +465,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     onFocusChange?.(true);
     const fromTouch = touchFocusPending.current;
     touchFocusPending.current = false;
-    if (event.target === event.currentTarget && !(fromTouch && tapOpensCalloutOnly())) inspectObject(entry.source_id);
+    if (event.target === event.currentTarget && !(fromTouch && tapOpensCalloutOnly())) openPreview();
   };
   // While one of the callout's menus or dialogs is open the entry stays focused, so its callout,
   // which holds the menu's trigger, stays too. When it closes, focus that left the entry and its

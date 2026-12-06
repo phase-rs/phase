@@ -46,7 +46,7 @@ describe("a stack entry leaving the stack", () => {
     act(() => {
       useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     });
-    useUiStore.setState({ inspectedObjectId: null });
+    useUiStore.getState().dismissPreview();
   });
 
   afterEach(() => {
@@ -66,6 +66,51 @@ describe("a stack entry leaving the stack", () => {
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
     // Nor is it a card the preview may stay open for.
     expect(card()).not.toHaveAttribute("data-card-hover");
+  });
+
+  // Sol, 2026-12-06 (second round): the other preview paths too.
+  it("opens no sticky preview from a touch hold that began before it left", () => {
+    const { rerender } = render(view());
+    fireEvent.pointerDown(card(), { pointerType: "touch", pointerId: 1, isPrimary: true, button: 0 });
+    act(() => vi.advanceTimersByTime(200));
+    presence.present = false;
+    rerender(view());
+    act(() => vi.advanceTimersByTime(1000));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    expect(useUiStore.getState().previewSticky).toBe(false);
+  });
+
+  it("closes a preview opened by keyboard focus when it leaves", () => {
+    const { rerender } = render(view());
+    act(() => card().focus());
+    expect(useUiStore.getState().inspectedObjectId).toBe(42);
+    presence.present = false;
+    rerender(view());
+    act(() => vi.advanceTimersByTime(1000));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+
+  it("closes a sticky preview from a completed touch hold when it leaves", () => {
+    const { rerender } = render(view());
+    fireEvent.pointerDown(card(), { pointerType: "touch", pointerId: 1, isPrimary: true, button: 0 });
+    act(() => vi.advanceTimersByTime(600));
+    expect(useUiStore.getState().inspectedObjectId).toBe(42);
+    expect(useUiStore.getState().previewSticky).toBe(true);
+    presence.present = false;
+    rerender(view());
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    expect(useUiStore.getState().previewSticky).toBe(false);
+  });
+
+  // The ability's source previews the same card from the battlefield: leaving the stack does
+  // not close a preview the stack entry did not open.
+  it("leaves a preview it did not open", () => {
+    const { rerender } = render(view());
+    act(() => useUiStore.getState().inspectObject(42, undefined, "immediate"));
+    presence.present = false;
+    rerender(view());
+    act(() => vi.advanceTimersByTime(1000));
+    expect(useUiStore.getState().inspectedObjectId).toBe(42);
   });
 
   it("closes the card preview it opened when it leaves", () => {

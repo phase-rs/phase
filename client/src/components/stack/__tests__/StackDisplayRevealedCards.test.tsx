@@ -404,6 +404,57 @@ describe("StackDisplay revealed cards", () => {
     });
   }
 
+  // Sol, 2026-12-06 (second round): back to the keyboard after the tab's claim, focus moving
+  // within the focused entry takes the selection back, so its own bubble and controls return.
+  it("gives the selection back to the focused entry when focus moves within it after a tab's claim", () => {
+    const reflexive = (id: number) =>
+      buildStackEntry({
+        id,
+        source_id: 0,
+        controller: 0,
+        kind: {
+          type: "TriggeredAbility",
+          data: { source_id: 0, ability: { targets: [] }, source_name: "Calibrated Blast" },
+        },
+      });
+    const gameState = buildGameState({
+      objects: {},
+      stack: [reflexive(6), reflexive(7)],
+      derived: {
+        stack_display_groups: [
+          { representative: 6, count: 1, member_ids: [6] },
+          { representative: 7, count: 1, member_ids: [7] },
+        ],
+        stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] },
+      },
+    });
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+
+    const shown = () => screen.queryByTestId("stack-callout") === null
+      ? []
+      : within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+    const top = document.querySelector<HTMLElement>('[data-stack-entry="7"]')!;
+    const covered = document.querySelector<HTMLElement>('[data-stack-entry="6"]')!;
+    act(() => top.focus());
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+    const coveredTab = within(covered).getByTestId("stack-callout-toggle");
+    fireEvent.pointerDown(coveredTab, { pointerType: "mouse" });
+    fireEvent.mouseDown(coveredTab);
+    fireEvent.click(coveredTab);
+    expect(shown()).toEqual(["Revealed: Two Drop"]);
+    expect(top).toHaveFocus();
+
+    // Tab on to the focused entry's own controls.
+    const ownTab = within(top).getByTestId("stack-callout-toggle");
+    act(() => ownTab.focus());
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+    expect(ownTab).toHaveAttribute("aria-expanded", "true");
+    expect(within(covered).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "false");
+  });
+
   // Sol, 2026-12-06: shut by its tab, then the pointer goes to the board and comes back onto
   // the tab to reopen it. Reaching the tab is not asking for the bubble, so the click opens it
   // rather than finding it already open and shutting it.
