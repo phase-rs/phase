@@ -11344,7 +11344,7 @@ fn full_control_teammate_holds_window(state: &GameState, seat: PlayerId) -> bool
     if !state
         .priority_passing_modes
         .values()
-        .any(|mode| *mode == PriorityPassingMode::FullControl)
+        .any(|mode| *mode == crate::types::game_state::PriorityPassingMode::FullControl)
     {
         return false;
     }
