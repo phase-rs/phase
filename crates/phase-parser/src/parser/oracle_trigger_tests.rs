@@ -49058,10 +49058,11 @@ fn where_x_pump_clamp_wraps_every_signed_x() {
 /// word-boundary guard sits outside the classification (`None`).
 #[test]
 fn you_attack_head_tail_grammar() {
-    use YouAttackTail::{
-        AttackedPlayer, AttackedPlayerWithFilter, Bare, EnchantedPlayer, Unrecognized,
-    };
-    let player = Some(AttackedPlayer(AttackTargetFilter::Player));
+    use YouAttackTail::{AttackedPlayer, Bare, EnchantedPlayer, Unrecognized};
+    let player = Some(AttackedPlayer {
+        target: AttackTargetFilter::Player,
+        attacker_filter: None,
+    });
     let rows: &[(&str, Option<YouAttackTail>)] = &[
         ("whenever you attack", Some(Bare)),
         ("when you attack", Some(Bare)),
@@ -49072,7 +49073,10 @@ fn you_attack_head_tail_grammar() {
         ("whenever you attack a player,", player),
         (
             "whenever you attack the monarch",
-            Some(AttackedPlayer(AttackTargetFilter::Monarch)),
+            Some(AttackedPlayer {
+                target: AttackTargetFilter::Monarch,
+                attacker_filter: None,
+            }),
         ),
         (
             "whenever you attack enchanted player",
@@ -49094,14 +49098,15 @@ fn you_attack_head_tail_grammar() {
 
     // CR 508.3e + CR 603.2c: a quantified attacker rider keeps the
     // attacked-player object and carries the per-attacker filter on the same
-    // tail. Both cards in the class are checked, because the shape — not the
-    // card — is what the tail model owns.
+    // tail. Both cards with this exact head are checked, because the shape —
+    // not the card — is what the tail model owns. Rigo, Streetwise Mentor's
+    // "a player or planeswalker" object is a sibling this tail does not admit
+    // (see `parse_you_attack_attacker_quantifier`).
     fn quantified_props(head: &str) -> Vec<FilterProp> {
         match parse_you_attack_head(head) {
-            Some(AttackedPlayerWithFilter {
+            Some(AttackedPlayer {
                 target: AttackTargetFilter::Player,
-                filter: TargetFilter::Typed(typed),
-                ..
+                attacker_filter: Some(TargetFilter::Typed(typed)),
             }) => typed.properties,
             other => {
                 panic!("{head}: expected a quantified attacked-player tail, got {other:?}")

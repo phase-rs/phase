@@ -1417,14 +1417,14 @@ fn try_parse_attached_player_attack(lower: &str) -> Option<(TriggerMode, Trigger
 enum YouAttackTail {
     /// CR 508.3d: no attacked object; fires once per declaration.
     Bare,
-    /// CR 508.3e: "a player" / "the monarch".
-    AttackedPlayer(AttackTargetFilter),
-    /// CR 508.3e + CR 603.2c: "a player with one or more <filtered creatures>"
-    /// — the attacked-player object plus the per-attacker filter the
-    /// quantifier applies to (Bitter Work, Akiri, Fearless Voyager).
-    AttackedPlayerWithFilter {
+    /// CR 508.3e: "a player" / "the monarch", optionally narrowed by an
+    /// attacker rider — "with one or more <filtered creatures>" — carried as
+    /// the per-attacker gate (Bitter Work, Akiri, Fearless Voyager). The rider
+    /// is CR 603.2c: one filter applies to every attacker contributing to the
+    /// attacked-player occurrence.
+    AttackedPlayer {
         target: AttackTargetFilter,
-        filter: TargetFilter,
+        attacker_filter: Option<TargetFilter>,
     },
     /// CR 303.4b: "enchanted player", owned by subject+event decomposition.
     EnchantedPlayer,
@@ -1456,9 +1456,9 @@ fn parse_you_attack_tail(rest: &str) -> YouAttackTail {
                 ),
                 parse_you_attack_tail_end,
             ),
-            |(target, quantified)| match quantified {
-                Some(filter) => YouAttackTail::AttackedPlayerWithFilter { target, filter },
-                None => YouAttackTail::AttackedPlayer(target),
+            |(target, attacker_filter)| YouAttackTail::AttackedPlayer {
+                target,
+                attacker_filter,
             },
         ),
         value(
@@ -1470,13 +1470,13 @@ fn parse_you_attack_tail(rest: &str) -> YouAttackTail {
     .map_or(YouAttackTail::Unrecognized, |(_, tail)| tail)
 }
 
-/// CR 508.1a: whether an attacker rider actually narrows who may attack. A
-/// filter that constrains nothing would bind the trigger to every declaration,
-/// so only shapes naming a real restriction are admitted: a `Typed` filter with
-/// a meaningful type constraint, or a non-empty `Or` whose every arm constrains
-/// (one unconstrained arm makes the disjunction match everything). Anything
-/// else — e.g. `Not`, which no card prints in this position — declines so the
-/// head fails closed.
+/// CR 508.3e: whether an attacker rider actually narrows which declared
+/// attackers count. A filter that constrains nothing would bind the trigger to
+/// every declaration, so only shapes naming a real restriction are admitted: a
+/// `Typed` filter with a meaningful type constraint, or a non-empty `Or` whose
+/// every arm constrains (one unconstrained arm makes the disjunction match
+/// everything). Anything else — e.g. `Not`, which no card prints in this
+/// position — declines so the head fails closed.
 fn attacker_filter_constrains(filter: &TargetFilter) -> bool {
     match filter {
         TargetFilter::Typed(typed) => typed.has_meaningful_type_constraint(),
@@ -1487,21 +1487,32 @@ fn attacker_filter_constrains(filter: &TargetFilter) -> bool {
     }
 }
 
-/// CR 508.1a + CR 603.2c: the attacker rider on an attacked-player tail —
+/// CR 508.3e + CR 603.2c: the attacker rider on an attacked-player tail —
 /// "with one or more <type phrase>". The type phrase is the per-attacker gate
 /// carried by `valid_card`. No count is parsed and no `batched` flag is set: a
 /// "you attack a player" trigger is CR 508.3e, whose event occurs once per
 /// attacked player however many creatures attacked them, so the per-player
 /// fan-out in `matching_you_attack_events_by_attacked_player` already is the
-/// "one or more" ceiling. Both cards in the class print "one or more" (corpus
-/// census 2026-12-05: 2 cards). A different threshold ("two or more ...") is
-/// not modelled HERE yet, and the head fails closed as `Unknown` rather than
-/// guessing; the matcher can enforce a count
-/// (`TriggerCondition::AttackersDeclaredCount`), so the follow-up is to extend
-/// the player-led `try_parse_attack_with_n_creatures` — which already
-/// parameterizes actor × count × comparator × head noun — to accept the
-/// attacked-player object before " with ", then delete this tail. The
-/// subject-led `try_parse_n_or_more_attacks` is the sibling shape.
+/// "one or more" ceiling. The corpus census 2026-12-05 finds 2 cards with this
+/// exact head — Bitter Work ("creatures with power 4 or greater") and Akiri,
+/// Fearless Voyager ("equipped creatures") — both printing "one or more". The
+/// open sibling is Rigo, Streetwise Mentor ("you attack a player or
+/// planeswalker with one or more creatures with power 1 or less"): this tail
+/// does not admit it, because its attacked object is `PlayerOrPlaneswalker`
+/// and `you_attack_binds_attacked_player` deliberately keeps that out of the
+/// per-object fan-out, so covering it is a follow-up, not a one-liner.
+///
+/// A different threshold ("two or more ...") is not modelled HERE yet, and the
+/// head fails closed as `Unknown` rather than guessing; the matcher can
+/// enforce a count (`TriggerCondition::AttackersDeclaredCount`), so the
+/// follow-up is to extend the player-led `try_parse_attack_with_n_creatures` —
+/// which already parameterizes actor × count × comparator × head noun — to
+/// accept the attacked-player object before " with ", then delete this tail.
+/// That builder sets `def.batched = true` unconditionally, which is right for
+/// its whole-declaration heads but would collapse this head's
+/// per-attacked-player firings (CR 508.3e), so the extension must
+/// parameterize batching too. The subject-led `try_parse_n_or_more_attacks` is
+/// the sibling shape.
 fn parse_you_attack_attacker_quantifier(input: &str) -> OracleResult<'_, TargetFilter> {
     let (rest, _) = tag("one or more ").parse(input)?;
     let (filter, rest) = parse_type_phrase_folding(rest);
@@ -24004,21 +24015,23 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         // `attack_target_filter`; `None` keeps the CR 508.3d any-defender
         // semantics.
         Some(YouAttackTail::Bare) => return Some(you_attack(None)),
-        Some(YouAttackTail::AttackedPlayer(filter)) => return Some(you_attack(Some(filter))),
         // CR 508.3e + CR 603.2c: the attacked-player object keeps its
-        // restriction and per-firing binding, while "one or more <filter>"
-        // becomes the per-attacker gate (`valid_card`). `valid_target` stays
-        // `None`: the acting player is "you", the source's controller
-        // (CR 109.5), which during combat is the attacking player (CR 506.2);
-        // that matches the plain `AttackedPlayer` arm. `batched` stays false on
-        // purpose — the CR 508.3e fan-out already splits one declaration into
-        // one occurrence per attacked player, which IS the "one or more"
-        // ceiling. Setting it would route the trigger through the
-        // whole-declaration batch (`contextual_batched_trigger_event`) and
-        // collapse every attacked player into a single firing.
-        Some(YouAttackTail::AttackedPlayerWithFilter { target, filter }) => {
+        // restriction and per-firing binding, while an optional "one or more
+        // <filter>" rider becomes the per-attacker gate (`valid_card`).
+        // `valid_target` stays `None`: the acting player is "you", the
+        // source's controller (CR 109.5), which during combat is the attacking
+        // player (CR 506.2). `batched` stays false on purpose — the CR 508.3e
+        // fan-out already splits one declaration into one occurrence per
+        // attacked player, which IS the "one or more" ceiling. Setting it would
+        // route the trigger through the whole-declaration batch
+        // (`contextual_batched_trigger_event`) and collapse every attacked
+        // player into a single firing.
+        Some(YouAttackTail::AttackedPlayer {
+            target,
+            attacker_filter,
+        }) => {
             let (mode, mut def) = you_attack(Some(target));
-            def.valid_card = Some(filter);
+            def.valid_card = attacker_filter;
             return Some((mode, def));
         }
         // CR 603.2: fail closed. `parse_trigger_condition` claims this case first

@@ -1,7 +1,7 @@
 //! Bitter Work — "Whenever you attack a player with one or more creatures with
 //! power 4 or greater, draw a card."
 //!
-//! CR 508.1a + CR 508.3e + CR 603.2c: the head names an attacked PLAYER, so a
+//! CR 508.3e + CR 603.2c: the head names an attacked PLAYER, so a
 //! creature sent only at a planeswalker neither satisfies it nor lends its
 //! power to another attacker's qualifier, and the per-attacker filter is
 //! "power 4 or greater" (a 3-power creature does not qualify). "One or more"
@@ -122,7 +122,7 @@ fn attack(runner: &mut GameRunner, attacks: &[(ObjectId, AttackTarget)]) {
     runner.advance_until_stack_empty();
 }
 
-/// CR 508.1a: a 4-power attacker satisfies "one or more creatures with power 4
+/// CR 508.3e: a 4-power attacker satisfies "one or more creatures with power 4
 /// or greater".
 #[test]
 fn power_four_attacker_draws() {
@@ -146,7 +146,7 @@ fn power_four_attacker_draws() {
     );
 }
 
-/// CR 508.1a: a 3-power attacker does not satisfy "power 4 or greater". The
+/// CR 508.3e: a 3-power attacker does not satisfy "power 4 or greater". The
 /// reach guard keeps this negative from passing vacuously if the head regresses
 /// to `Unknown`.
 #[test]
