@@ -9836,6 +9836,13 @@ pub fn derive_viewer_interaction(
     // place allowed to decide what an unbounded projection becomes.
     let attachment_views = attachment_views_for_viewer(filtered_state);
     let authorized_submitters = interaction_authorized_submitters(authoritative_state);
+    // CR 723.5: what the viewer's `CancelAutoPass` would withdraw, from the
+    // authoritative state (the viewer's filtered state carries only its own entry).
+    let pass_turn_cancel_seats: Vec<u8> =
+        crate::game::priority::pass_turn_cancel_seats(authoritative_state, viewer)
+            .into_iter()
+            .map(|seat| seat.0)
+            .collect();
     let can_submit = authorized_submitters.contains(&viewer);
     let kind = waiting_for_kind(&authoritative_state.waiting_for);
     if kind.terminal {
@@ -9845,6 +9852,8 @@ pub fn derive_viewer_interaction(
                 authorized_submitters: Vec::new(),
                 can_submit: false,
                 auto_pass_recommended: false,
+                pass_turn_response_to: None,
+                pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -9865,6 +9874,8 @@ pub fn derive_viewer_interaction(
                     .collect(),
                 can_submit: false,
                 auto_pass_recommended: false,
+                pass_turn_response_to: None,
+                pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -9887,6 +9898,8 @@ pub fn derive_viewer_interaction(
                     .collect(),
                 can_submit: true,
                 auto_pass_recommended: false,
+                pass_turn_response_to: None,
+                pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -9907,6 +9920,8 @@ pub fn derive_viewer_interaction(
                     .collect(),
                 can_submit: true,
                 auto_pass_recommended: false,
+                pass_turn_response_to: None,
+                pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -9936,6 +9951,8 @@ pub fn derive_viewer_interaction(
                     .collect(),
                 can_submit: true,
                 auto_pass_recommended: false,
+                pass_turn_response_to: None,
+                pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -9991,6 +10008,14 @@ pub fn derive_viewer_interaction(
         bind_attachment_view_submissions(&mut views, &attachment_fans);
         views
     });
+    // CR 117.3d: the recommendation and the object a reaction-aware Pass turn
+    // is held for come from one evaluation of the authoritative state.
+    let (auto_pass_recommended, pass_turn_response_to) =
+        crate::ai_support::viewer_pass_recommendation_with_reason(
+            authoritative_state,
+            viewer,
+            None,
+        );
     finalize_viewer_interaction(
         ViewerInteraction {
             waiting_for_kind: kind,
@@ -9999,11 +10024,9 @@ pub fn derive_viewer_interaction(
                 .map(|player| player.0)
                 .collect(),
             can_submit: true,
-            auto_pass_recommended: crate::ai_support::viewer_pass_recommendation(
-                authoritative_state,
-                viewer,
-                None,
-            ),
+            auto_pass_recommended,
+            pass_turn_response_to: pass_turn_response_to.map(|id| id.0),
+            pass_turn_cancel_seats,
             opportunities,
             attachment_fans,
             attachment_views: BTreeMap::new(),

@@ -30735,7 +30735,38 @@ pub enum AutoPassRequest {
     UntilTurnBoundary {
         #[serde(default)]
         until: TurnBoundary,
+        /// Whether the install also passes the first priority window
+        /// unconditionally. The wire key is the Rust field name `first_pass`
+        /// (this enum carries no `rename_all`); an absent key means
+        /// `Unconditional`, and an `Unconditional` value is not serialized, so
+        /// existing requests, action logs and replays are byte-identical.
+        #[serde(default, skip_serializing_if = "FirstPass::is_unconditional")]
+        first_pass: FirstPass,
     },
+}
+
+/// How a turn-boundary auto-pass request treats its own first priority window.
+///
+/// CR 117.3d + CR 117.4: a player who may respond holds priority until they
+/// pass; this only selects whether the request passes that first window
+/// without regard to a possible response (`Unconditional`, the historical
+/// behaviour) or holds it when the requesting seat can respond
+/// (`UnlessResponse`). The request is a hint: a seat whose own priority-passing
+/// mode is not "Fewer stops" treats `UnlessResponse` as `Unconditional`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+pub enum FirstPass {
+    #[default]
+    Unconditional,
+    UnlessResponse,
+}
+
+impl FirstPass {
+    /// `skip_serializing_if` predicate: the default is never written.
+    pub fn is_unconditional(&self) -> bool {
+        matches!(self, Self::Unconditional)
+    }
 }
 
 /// Per-window continuation rule for a stack-resolution session.
@@ -31075,6 +31106,27 @@ pub struct StackResolutionSession {
     #[serde(default)]
     pub policy: StackResolutionPolicy,
     pub auto_pass_overlay: StackResolutionAutoPassOverlay,
+}
+
+/// The record behind a "Pass turn" request armed with
+/// [`FirstPass::UnlessResponse`] by a seat on the "Fewer stops" priority mode.
+///
+/// It lives beside `GameState::auto_pass` rather than inside [`AutoPassMode`]
+/// so the stored mode, and every consumer that matches on it, is unchanged.
+/// The record is honoured only while the seat's live `auto_pass` entry still
+/// equals `mode` and the seat's own priority-passing mode is still "Fewer
+/// stops"; anything else reads as no record at all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassTurnShortcut {
+    /// The authorized submitter that installed the request (CR 723.5: the
+    /// controller, while another player's turn is controlled).
+    pub installer: PlayerId,
+    /// The `auto_pass` entry stored when this record was written.
+    pub mode: AutoPassMode,
+    /// The phase whose stop already held once this step, so it is not hit a
+    /// second time before the step changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumed_step: Option<Phase>,
 }
 
 /// What the engine stores for auto-pass (includes captured state).
@@ -33958,6 +34010,12 @@ declare_game_state! {
     /// choice or unchanged preference sync does not acknowledge that activity.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub priority_passing_interrupted: BTreeSet<PlayerId>,
+
+    /// Per-seat records of "Pass turn" requests armed with
+    /// [`FirstPass::UnlessResponse`] (see [`PassTurnShortcut`]). Private to the
+    /// seat and to the installer, like `auto_pass`; absent means base behaviour.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pass_turn_shortcuts: BTreeMap<PlayerId, PassTurnShortcut>,
 
     /// CR 605.3: Lands manually tapped for mana via TapLandForMana this priority window.
     /// Per-player map enables multiplayer correctness (e.g., UnlessPayment opponent tapping).
@@ -45698,6 +45756,7 @@ impl GameState {
             phase_stops: HashMap::new(),
             priority_passing_modes: HashMap::new(),
             priority_passing_interrupted: BTreeSet::new(),
+            pass_turn_shortcuts: BTreeMap::new(),
             lands_tapped_for_mana: HashMap::new(),
             prepaid_mulligan_bottoms: HashMap::new(),
             match_config: MatchConfig::default(),
@@ -49942,6 +50001,7 @@ impl GameState {
             phase_stops: _,
             priority_passing_modes: _,
             priority_passing_interrupted: _,
+            pass_turn_shortcuts: _,
             lands_tapped_for_mana: _,
             prepaid_mulligan_bottoms: _,
             debug_mode: _,
@@ -51600,6 +51660,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         phase_stops: _,
         priority_passing_modes: _,
         priority_passing_interrupted: _,
+        pass_turn_shortcuts: _,
         lands_tapped_for_mana: _,
         prepaid_mulligan_bottoms: _,
         debug_mode: _,
@@ -52351,6 +52412,7 @@ impl PartialEq for GameState {
             && self.phase_stops == other.phase_stops
             && self.priority_passing_modes == other.priority_passing_modes
             && self.priority_passing_interrupted == other.priority_passing_interrupted
+            && self.pass_turn_shortcuts == other.pass_turn_shortcuts
             && self.lands_tapped_for_mana == other.lands_tapped_for_mana
             && self.match_config == other.match_config
             && self.match_phase == other.match_phase
@@ -63073,8 +63135,90 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<AutoPassRequest>(r#"{"type":"UntilEndOfTurn"}"#).unwrap(),
             AutoPassRequest::UntilTurnBoundary {
-                until: TurnBoundary::EndOfCurrentTurn
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::Unconditional,
             }
+        );
+    }
+
+    /// A request written before `first_pass` existed carries no such key and
+    /// means `Unconditional`.
+    #[test]
+    fn auto_pass_request_without_first_pass_is_unconditional() {
+        assert_eq!(
+            serde_json::from_str::<AutoPassRequest>(
+                r#"{"type":"UntilTurnBoundary","until":"EndOfCurrentTurn"}"#
+            )
+            .unwrap(),
+            AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::Unconditional,
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<AutoPassRequest>(r#"{"type":"UntilTurnBoundary"}"#).unwrap(),
+            AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::Unconditional,
+            }
+        );
+    }
+
+    /// The wire key is `first_pass`; `UnlessResponse` arms it.
+    #[test]
+    fn auto_pass_request_first_pass_unless_response_arms() {
+        assert_eq!(
+            serde_json::from_str::<AutoPassRequest>(
+                r#"{"type":"UntilTurnBoundary","until":"EndOfCurrentTurn","first_pass":"UnlessResponse"}"#
+            )
+            .unwrap(),
+            AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::UnlessResponse,
+            }
+        );
+    }
+
+    /// The camelCase spelling is an unknown key and must not arm the request.
+    #[test]
+    fn auto_pass_request_camel_case_first_pass_does_not_arm() {
+        assert_eq!(
+            serde_json::from_str::<AutoPassRequest>(
+                r#"{"type":"UntilTurnBoundary","until":"EndOfCurrentTurn","firstPass":"UnlessResponse"}"#
+            )
+            .unwrap(),
+            AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::Unconditional,
+            }
+        );
+    }
+
+    /// An `Unconditional` request serializes exactly as before the field
+    /// existed (replays and action logs stay byte-identical); `UnlessResponse`
+    /// is written and round-trips.
+    #[test]
+    fn auto_pass_request_serializes_first_pass_only_when_armed() {
+        let plain = AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: FirstPass::Unconditional,
+        };
+        assert_eq!(
+            serde_json::to_string(&plain).unwrap(),
+            r#"{"type":"UntilTurnBoundary","until":"EndOfCurrentTurn"}"#
+        );
+        let armed = AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: FirstPass::UnlessResponse,
+        };
+        let json = serde_json::to_string(&armed).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"UntilTurnBoundary","until":"EndOfCurrentTurn","first_pass":"UnlessResponse"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<AutoPassRequest>(&json).unwrap(),
+            armed
         );
     }
 

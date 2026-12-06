@@ -4006,6 +4006,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered
         .priority_passing_interrupted
         .retain(|pid| viewer.is_some_and(|viewer| *pid == viewer));
+    // A reaction-aware Pass turn record is private to its seat and to the
+    // player who installed it (a controller, while it controls the seat).
+    filtered.pass_turn_shortcuts.retain(|seat, record| {
+        viewer.is_some_and(|viewer| *seat == viewer || record.installer == viewer)
+    });
     filtered
         .replacement_auto_choices
         .retain(|record| viewer == Some(record.key.player));
@@ -9870,6 +9875,44 @@ mod tests {
         );
         let spectator = filter_state_for_unseated_viewer(&state);
         assert!(spectator.priority_passing_interrupted.is_empty());
+    }
+
+    /// The reaction-aware Pass turn record is visible to its seat and to the
+    /// player who installed it (a controller), and to nobody else.
+    #[test]
+    fn pass_turn_shortcut_is_visible_only_to_its_seat_and_installer() {
+        use crate::types::game_state::{AutoPassMode, PassTurnShortcut, TurnBoundary};
+
+        let record = |installer| PassTurnShortcut {
+            installer,
+            mode: AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            },
+            consumed_step: None,
+        };
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        // Seat 0 installed its own request; seat 1's request was installed by
+        // seat 2 (a controller).
+        state
+            .pass_turn_shortcuts
+            .insert(PlayerId(0), record(PlayerId(0)));
+        state
+            .pass_turn_shortcuts
+            .insert(PlayerId(1), record(PlayerId(2)));
+
+        let seats = |viewer: PlayerId| -> Vec<PlayerId> {
+            filter_state_for_viewer(&state, viewer)
+                .pass_turn_shortcuts
+                .keys()
+                .copied()
+                .collect()
+        };
+        assert_eq!(seats(PlayerId(0)), vec![PlayerId(0)]);
+        assert_eq!(seats(PlayerId(1)), vec![PlayerId(1)]);
+        assert_eq!(seats(PlayerId(2)), vec![PlayerId(1)]);
+        assert!(filter_state_for_unseated_viewer(&state)
+            .pass_turn_shortcuts
+            .is_empty());
     }
 
     fn dummy_pending_cast(

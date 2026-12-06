@@ -1,0 +1,219 @@
+//! CR 117.3d + CR 723.5: the real viewer-filtered envelope the engine publishes
+//! for a held reaction-aware "Pass turn" and for a plain end-of-turn request,
+//! written to committed JSON fixtures the client's keyboard, board and automatic
+//! controller tests mount. A test that hand-builds these fields can drift from
+//! what the engine actually emits (an omitted optional field, a contradictory
+//! combination); a fixture that this test compares byte for byte cannot.
+//!
+//! Each fixture is the fragment a viewer reads: the viewer's `ViewerInteraction`
+//! (so `passTurnResponseTo`, `passTurnCancelSeats` and `autoPassRecommended`
+//! exactly as derived) and the `auto_pass` map of the viewer's filtered client
+//! state. Regenerate after an intended change with
+//! `PHASE_UPDATE_PASS_TURN_FIXTURES=1` (the files are rewritten and the test
+//! passes), then review the diff.
+//!
+//! Printed cards from the integration fixture: Counterspell ("Counter target
+//! spell."), Lightning Bolt ("Lightning Bolt deals 3 damage to any target."),
+//! Mindslaver ("{4}, {T}, Sacrifice Mindslaver: You control target player
+//! during that player's next turn.").
+
+use super::pass_turn_siblings::{held_with_extra_card, p0_arms, two_seat_board, UU};
+use super::pass_turn_teams::mindslaver_run;
+use super::support::shared_card_db;
+use engine::game::derived_views::ClientGameStateRef;
+use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
+use engine::game::scenario::{GameRunner, P0, P1};
+use engine::game::visibility::filter_state_for_viewer;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{
+    AutoPassRequest, FirstPass, PriorityPassingMode, TurnBoundary, WaitingFor,
+};
+use engine::types::interaction::InteractionSessionId;
+use engine::types::mana::ManaColor;
+use engine::types::player::PlayerId;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+const UPDATE_VAR: &str = "PHASE_UPDATE_PASS_TURN_FIXTURES";
+
+fn fixture_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("client")
+        .join("src")
+        .join("test-fixtures")
+        .join("pass-turn-envelopes")
+}
+
+/// The fragment `viewer` reads from the engine's envelope for the current state.
+fn fragment(runner: &mut GameRunner, viewer: PlayerId, scenario: &str) -> Value {
+    let _ = bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("pass-turn-envelopes".to_string()),
+    );
+    let state = runner.state();
+    let filtered = filter_state_for_viewer(state, viewer);
+    let interaction = derive_viewer_interaction(state, &filtered, viewer);
+    let wire =
+        serde_json::to_value(ClientGameStateRef::wrap(state, Some(viewer))).expect("serializes");
+    json!({
+        "scenario": scenario,
+        "viewer": viewer.0,
+        "autoPass": wire["state"].get("auto_pass").cloned().unwrap_or(Value::Null),
+        "viewerInteraction": serde_json::to_value(&interaction).expect("serializes"),
+    })
+}
+
+/// Compares `value` with the committed fixture `name`; with the update variable
+/// set, rewrites it instead. A missing or different file fails with the
+/// freshly generated text in the message.
+fn check_fixture(name: &str, value: &Value) {
+    let mut text = serde_json::to_string_pretty(value).expect("serializes");
+    text.push('\n');
+    let path = fixture_dir().join(format!("{name}.json"));
+    if std::env::var_os(UPDATE_VAR).is_some() {
+        std::fs::create_dir_all(fixture_dir()).expect("fixture directory");
+        std::fs::write(&path, &text).expect("fixture written");
+        return;
+    }
+    let committed = std::fs::read_to_string(&path)
+        .map(|text| text.replace("\r\n", "\n"))
+        .unwrap_or_default();
+    assert!(
+        committed == text,
+        "the engine's envelope for `{name}` differs from {} (regenerate with {UPDATE_VAR}=1 \
+         after review).\n<<<FIXTURE {name}\n{text}>>>",
+        path.display()
+    );
+}
+
+fn plain() -> GameAction {
+    GameAction::SetAutoPass {
+        mode: AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: FirstPass::Unconditional,
+        },
+    }
+}
+
+fn cancel_seats(value: &Value) -> Vec<u64> {
+    value["viewerInteraction"]["passTurnCancelSeats"]
+        .as_array()
+        .map(|seats| seats.iter().filter_map(Value::as_u64).collect())
+        .unwrap_or_default()
+}
+
+fn response_to(value: &Value) -> Option<u64> {
+    value["viewerInteraction"]["passTurnResponseTo"].as_u64()
+}
+
+fn auto_pass_seats(value: &Value) -> Vec<String> {
+    value["autoPass"]
+        .as_object()
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// A seat on "Fewer stops" holds its armed Pass turn for an opposing Bolt it can
+/// answer: the response reason and the viewer's own cancel seat travel together
+/// with the live request.
+#[test]
+fn envelope_of_a_held_reaction_aware_pass_turn() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, _counterspell, _plains, bolt) = held_with_extra_card(db);
+    let value = fragment(&mut runner, P0, "held reaction-aware Pass turn, own seat");
+    assert_eq!(response_to(&value), Some(bolt.0), "held for the Bolt");
+    assert_eq!(
+        cancel_seats(&value),
+        vec![0],
+        "the viewer can cancel its own request"
+    );
+    assert_eq!(auto_pass_seats(&value), vec!["0".to_string()]);
+    check_fixture("held-own-seat", &value);
+}
+
+/// A plain end-of-turn request (no reaction-aware hint) stopped at an opposing
+/// Bolt: no response reason, but the viewer's own request is live and
+/// cancellable.
+#[test]
+fn envelope_of_a_plain_end_of_turn_request_stopped_at_an_opposing_object() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, _p0, p1) = two_seat_board(
+        db,
+        &UU,
+        &["Counterspell", "Plains"],
+        &[ManaColor::Red],
+        &["Lightning Bolt"],
+    );
+    runner.act(plain()).expect("P0 installs a plain request");
+    drop(runner.cast(p1[0]).target_player(P0).commit());
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "reach guard: the opposing object ended the run at P0's window"
+    );
+    let value = fragment(&mut runner, P0, "plain end-of-turn request, own seat");
+    assert_eq!(response_to(&value), None, "no reaction-aware reason");
+    assert_eq!(cancel_seats(&value), vec![0]);
+    assert_eq!(auto_pass_seats(&value), vec!["0".to_string()]);
+    check_fixture("plain-own-request", &value);
+}
+
+/// The controller armed the controlled seat, which holds a Bolt it can answer
+/// with: the controller is told what the window is held for and can cancel the
+/// controlled seat's request; its filtered state carries no entry for it.
+#[test]
+fn envelope_of_a_delegated_request_for_the_controller() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = mindslaver_run(
+        db,
+        PriorityPassingMode::SkipLowUseWindows,
+        PriorityPassingMode::Standard,
+        true,
+    );
+    let value = fragment(&mut runner, P0, "delegated request, controller's view");
+    assert_eq!(response_to(&value), Some(bolt.0));
+    assert_eq!(cancel_seats(&value), vec![1]);
+    check_fixture("delegated-controller", &value);
+}
+
+/// The same state for the controlled seat's own viewer: nothing to cancel and no
+/// reason (the decision is the controller's).
+#[test]
+fn envelope_of_a_delegated_request_for_the_controlled_seat() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, _bolt) = mindslaver_run(
+        db,
+        PriorityPassingMode::SkipLowUseWindows,
+        PriorityPassingMode::Standard,
+        true,
+    );
+    let value = fragment(&mut runner, P1, "delegated request, controlled seat's view");
+    assert_eq!(response_to(&value), None);
+    assert_eq!(cancel_seats(&value), Vec::<u64>::new());
+    check_fixture("delegated-controlled", &value);
+}
+
+/// An armed install that has not yet held anything: still the viewer's own
+/// cancellable request with no reason (the window passed to the opponent).
+#[test]
+fn envelope_of_an_armed_install_that_has_not_held() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, _p0, _p1) = two_seat_board(
+        db,
+        &UU,
+        &["Counterspell", "Plains"],
+        &[ManaColor::Red],
+        &["Lightning Bolt"],
+    );
+    p0_arms(&mut runner);
+    let value = fragment(
+        &mut runner,
+        P0,
+        "armed Pass turn, window passed to the opponent",
+    );
+    assert_eq!(response_to(&value), None);
+    assert_eq!(cancel_seats(&value), vec![0]);
+    check_fixture("armed-not-held", &value);
+}

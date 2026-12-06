@@ -1182,6 +1182,7 @@ fn teammate_direct_auto_pass_stores_own_key_and_passes_own_seat() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -1689,6 +1690,7 @@ fn teammate_cancel_removes_only_own_key_session_survives() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -2157,6 +2159,7 @@ fn declare_prompts_store_under_prompt_seat() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -2208,6 +2211,7 @@ fn declare_prompts_store_under_prompt_seat() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )

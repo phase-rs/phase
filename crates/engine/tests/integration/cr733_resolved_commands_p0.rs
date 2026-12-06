@@ -61,6 +61,19 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Serde-skipped presentation counter written only by the action boundary (advance_priority_window), the concession departure, takeback, the between-games carry and the payment-recovery shadow hydration; no ability-cost, mana-ability or replacement-resolution writer."
         }));
+    // The compressed P0 snapshot also predates the reaction-aware Pass turn
+    // record. Its writers are the direct auto-pass install (a player's own
+    // action) and the scrubs that end the request with it (cancel, finish, turn
+    // start, elimination, a deliberate action, a probe clear); the step and stop
+    // edits only clear a consumed-stop marker. None is a rules-resolution effect.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "pass_turn_shortcuts",
+            "classification": "out_of_reachable_closure",
+            "reason": "Written only by a player's own SetAutoPass install and cleared with the request it rides on (cancel, finish, turn start, elimination, a deliberate action, probe clear) or by a step or stop-list change; no ability-cost, mana-ability or replacement-resolution writer."
+        }));
     matrix
 }
 

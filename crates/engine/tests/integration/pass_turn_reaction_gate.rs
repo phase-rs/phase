@@ -1,0 +1,1423 @@
+//! CR 117.3d + CR 117.4 + CR 723.5 + CR 805.5a/b: a "Pass turn" request armed
+//! with `FirstPass::UnlessResponse` by a seat on the "Fewer stops" priority mode
+//! holds the window only when that seat can respond to what is on the stack.
+//!
+//! Cards (printed text, from the integration fixture): Lightning Bolt
+//! ("Lightning Bolt deals 3 damage to any target."), Counterspell ("Counter
+//! target spell."). Every other mode, and every request that is not armed, is
+//! the request it always was: its first window is passed unconditionally and an
+//! opposing object on top ends the run.
+
+use super::support::shared_card_db;
+use engine::database::card_db::CardDatabase;
+use engine::game::engine::apply;
+use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
+use engine::game::perf_counters;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::turns::start_next_turn;
+use engine::game::visibility::filter_state_for_viewer;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
+use engine::types::game_state::{
+    AutoPassMode, AutoPassRequest, CastPaymentMode, FirstPass, ManaChoice, ManaChoicePrompt,
+    PassTurnShortcut, PriorityPassingMode, TurnBoundary, WaitingFor,
+};
+use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{InteractionSessionId, ViewerInteraction};
+use engine::types::mana::{ManaColor, ManaType};
+use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+const P2: PlayerId = PlayerId(2);
+
+fn request(first_pass: FirstPass) -> GameAction {
+    GameAction::SetAutoPass {
+        mode: AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+            first_pass,
+        },
+    }
+}
+
+fn armed() -> GameAction {
+    request(FirstPass::UnlessResponse)
+}
+
+fn plain() -> GameAction {
+    request(FirstPass::Unconditional)
+}
+
+fn set_mode(runner: &mut GameRunner, seat: PlayerId, mode: PriorityPassingMode) {
+    runner.state_mut().priority_passing_modes.insert(seat, mode);
+}
+
+/// Two seats. P0 (active, precombat main) holds two Islands and, when asked,
+/// Counterspell; P1 holds a Mountain and Lightning Bolt.
+fn board(db: &CardDatabase, p0_counterspell: bool) -> (GameRunner, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    if p0_counterspell {
+        scenario.add_real_card(P0, "Counterspell", Zone::Hand, db);
+    }
+    scenario.add_basic_land(P1, ManaColor::Red);
+    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    fill_libraries(&mut scenario, db, &[P0, P1]);
+    (scenario.build(), bolt)
+}
+
+/// Six Plains in each seat's library so that a turn can be played through.
+fn fill_libraries(scenario: &mut GameScenario, db: &CardDatabase, seats: &[PlayerId]) {
+    for &seat in seats {
+        for _ in 0..6 {
+            scenario.add_real_card(seat, "Plains", Zone::Library, db);
+        }
+    }
+}
+
+fn waiting_player(runner: &GameRunner) -> PlayerId {
+    match runner.state().waiting_for {
+        WaitingFor::Priority { player } => player,
+        ref other => panic!("expected a priority window, got {other:?}"),
+    }
+}
+
+/// `caster` casts Lightning Bolt at `target` and keeps priority.
+fn cast_bolt(runner: &mut GameRunner, bolt: ObjectId, target: PlayerId) {
+    let commit = runner.cast(bolt).target_player(target).commit();
+    drop(commit);
+}
+
+/// P0 installs `action` at its own empty-stack window (which passes the first
+/// window), then P1 casts Bolt at P0 and passes, handing P0 the window with
+/// Bolt on top.
+fn install_then_opposing_bolt(runner: &mut GameRunner, bolt: ObjectId, action: GameAction) {
+    runner.act(action).expect("P0 installs the request");
+    assert_eq!(
+        waiting_player(runner),
+        P1,
+        "reach guard: the empty-stack first window was passed to P1"
+    );
+    cast_bolt(runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+}
+
+fn record(runner: &GameRunner, seat: PlayerId) -> Option<&PassTurnShortcut> {
+    runner.state().pass_turn_shortcuts.get(&seat)
+}
+
+fn fewer_stops_p0(runner: &mut GameRunner) {
+    set_mode(runner, P0, PriorityPassingMode::SkipLowUseWindows);
+}
+
+/// New behaviour: a "Fewer stops" seat that can respond keeps the window at an
+/// opposing Bolt, with its request and record intact.
+#[test]
+fn pass_turn_reaction_holds_the_window_when_a_response_exists() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, true);
+    fewer_stops_p0(&mut runner);
+
+    install_then_opposing_bolt(&mut runner, bolt, armed());
+
+    // Reach guards: the record exists, names the live request, and the seat is
+    // on "Fewer stops"; the top is an object P0 does not control.
+    let rec = record(&runner, P0).expect("the armed request left a record");
+    assert_eq!(runner.state().auto_pass.get(&P0), Some(&rec.mode));
+    assert_eq!(
+        runner.state().priority_passing_mode(P0),
+        PriorityPassingMode::SkipLowUseWindows
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_ne!(runner.state().stack[0].controller, P0);
+
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "the run stops for the response"
+    );
+    assert_eq!(runner.state().stack.len(), 1, "Bolt has not resolved");
+    assert_eq!(runner.life(P0), 20);
+    assert!(
+        runner.state().auto_pass.contains_key(&P0),
+        "the request stays armed for the rest of the turn"
+    );
+}
+
+/// New behaviour: the same seat with nothing to respond with passes through
+/// Bolt, and the request stays armed.
+#[test]
+fn pass_turn_reaction_passes_through_when_there_is_no_response() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, false);
+    fewer_stops_p0(&mut runner);
+
+    install_then_opposing_bolt(&mut runner, bolt, armed());
+
+    assert!(
+        record(&runner, P0).is_some(),
+        "reach guard: the record exists"
+    );
+    assert_eq!(runner.life(P0), 17, "Bolt resolved: the window was passed");
+    assert!(runner.state().stack.is_empty());
+    assert!(runner.state().auto_pass.contains_key(&P0));
+}
+
+/// Parity: a seat that is not on "Fewer stops" sends the same armed request
+/// and gets the base behaviour, whatever it holds: the run stops at the
+/// opposing object even with nothing to respond with.
+#[test]
+fn pass_turn_standard_seat_still_stops_at_an_opposing_object() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, false);
+
+    install_then_opposing_bolt(&mut runner, bolt, armed());
+
+    assert!(record(&runner, P0).is_none());
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "base: an opposing top ends the run"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.life(P0), 20);
+}
+
+/// New behaviour at install: with an opposing Bolt already on the stack, an
+/// armed request from a seat that can respond keeps the first window.
+#[test]
+fn pass_turn_install_holds_the_first_window_when_a_response_exists() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, true);
+    fewer_stops_p0(&mut runner);
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    cast_bolt(&mut runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "reach guard: P0 holds with Bolt on top"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+
+    runner.act(armed()).expect("P0 installs the request");
+
+    assert!(record(&runner, P0).is_some());
+    assert_eq!(waiting_player(&runner), P0, "the first window is kept");
+    assert_eq!(runner.state().stack.len(), 1, "Bolt has not resolved");
+    assert_eq!(runner.life(P0), 20);
+    assert!(runner.state().auto_pass.contains_key(&P0));
+}
+
+/// New behaviour at install: the same request without a response passes the
+/// first window, so Bolt resolves.
+#[test]
+fn pass_turn_install_passes_the_first_window_when_there_is_no_response() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, false);
+    fewer_stops_p0(&mut runner);
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    cast_bolt(&mut runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(waiting_player(&runner), P0);
+
+    runner.act(armed()).expect("P0 installs the request");
+
+    assert!(record(&runner, P0).is_some());
+    assert_eq!(
+        runner.life(P0),
+        17,
+        "the first window was passed, Bolt resolved"
+    );
+}
+
+/// Parity for every other mode: the armed request is the plain request, so its
+/// first window is passed whatever the seat holds. (UnlessResponse from a seat
+/// not on "Fewer stops" is Unconditional.)
+#[test]
+fn pass_turn_other_modes_pass_the_first_window_unconditionally() {
+    let Some(db) = shared_card_db() else { return };
+    for mode in [
+        PriorityPassingMode::Standard,
+        PriorityPassingMode::FullControl,
+        PriorityPassingMode::AutoPass,
+    ] {
+        let (mut runner, bolt) = board(db, true);
+        set_mode(&mut runner, P0, mode);
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        cast_bolt(&mut runner, bolt, P0);
+        runner.act(GameAction::PassPriority).expect("P1 passes");
+        assert_eq!(waiting_player(&runner), P0, "{mode:?}: reach guard");
+
+        runner.act(armed()).expect("P0 installs the request");
+
+        assert!(record(&runner, P0).is_none(), "{mode:?}: no record");
+        assert_eq!(
+            runner.life(P0),
+            17,
+            "{mode:?}: the first window was passed although Counterspell was castable"
+        );
+    }
+}
+
+/// Parity: a plain request from a "Fewer stops" seat is the base request.
+#[test]
+fn pass_turn_fewer_stops_without_unless_response_is_unchanged() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, true);
+    fewer_stops_p0(&mut runner);
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    cast_bolt(&mut runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(waiting_player(&runner), P0);
+
+    runner.act(plain()).expect("P0 installs the plain request");
+
+    assert!(record(&runner, P0).is_none());
+    assert_eq!(runner.life(P0), 17, "the first window was passed");
+}
+
+/// A stop that held when the request was installed is not hit a second time in
+/// the same step: with a stop on the main phase, Bolt (no response) is passed
+/// through and the request survives. Without the consumed stop the request
+/// would end at the stop.
+#[test]
+fn pass_turn_consumed_stop_is_not_hit_twice_in_a_step() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, false);
+    fewer_stops_p0(&mut runner);
+    runner
+        .act(GameAction::SetPhaseStops {
+            stops: vec![PhaseStop {
+                phase: Phase::PreCombatMain,
+                scope: PhaseStopScope::AllTurns,
+            }],
+        })
+        .expect("P0 sets a stop");
+    assert!(
+        runner.state().phase_stop_hit(P0),
+        "reach guard: the stop is live"
+    );
+
+    runner.act(armed()).expect("P0 installs the request");
+    assert_eq!(
+        record(&runner, P0).and_then(|rec| rec.consumed_step),
+        Some(Phase::PreCombatMain),
+        "the stop the request passed from is consumed"
+    );
+    assert_eq!(waiting_player(&runner), P1);
+    cast_bolt(&mut runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(runner.life(P0), 17, "Bolt was passed through");
+    assert!(
+        runner.state().auto_pass.contains_key(&P0),
+        "the consumed stop did not end the request"
+    );
+}
+
+/// The consumed stop is cleared when the step changes, and when the stops are
+/// edited.
+#[test]
+fn pass_turn_consumed_stop_clears_on_step_change_and_on_stop_edit() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, _bolt) = board(db, false);
+    fewer_stops_p0(&mut runner);
+    let stop = PhaseStop {
+        phase: Phase::PreCombatMain,
+        scope: PhaseStopScope::AllTurns,
+    };
+    runner
+        .act(GameAction::SetPhaseStops { stops: vec![stop] })
+        .expect("P0 sets a stop");
+    runner.act(armed()).expect("P0 installs the request");
+    assert!(
+        record(&runner, P0).is_some_and(|rec| rec.consumed_step.is_some()),
+        "reach guard: the stop is consumed"
+    );
+
+    // Editing the stops makes the stop eligible again.
+    // P1 holds priority, so P0's preference edit goes in as P0's own action.
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPhaseStops {
+            stops: vec![
+                stop,
+                PhaseStop {
+                    phase: Phase::End,
+                    scope: PhaseStopScope::AllTurns,
+                },
+            ],
+        },
+    )
+    .expect("P0 edits the stops");
+    assert_eq!(record(&runner, P0).and_then(|rec| rec.consumed_step), None);
+
+    // Re-consume, then change the step.
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPhaseStops { stops: vec![stop] },
+    )
+    .expect("P0 resets the stops");
+    runner
+        .state_mut()
+        .pass_turn_shortcuts
+        .get_mut(&P0)
+        .unwrap()
+        .consumed_step = Some(Phase::PreCombatMain);
+    assert_eq!(waiting_player(&runner), P1);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes: the step ends");
+    assert_ne!(
+        runner.state().phase,
+        Phase::PreCombatMain,
+        "reach guard: the step changed"
+    );
+    assert_eq!(
+        record(&runner, P0).and_then(|rec| rec.consumed_step),
+        None,
+        "a new step starts with no consumed stop"
+    );
+}
+
+/// A record whose live request was replaced by a different one never revives:
+/// with `MyNextTurnStart` live and a stale end-of-turn record, the base run
+/// still stops at an opposing object even though the seat could pass.
+#[test]
+fn pass_turn_stale_record_reads_as_base_behaviour() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, false);
+    fewer_stops_p0(&mut runner);
+    runner.act(armed()).expect("P0 installs the request");
+    // The seat replaces its live request; the old record is left behind.
+    runner.state_mut().auto_pass.insert(
+        P0,
+        AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::MyNextTurnStart,
+        },
+    );
+    assert!(
+        record(&runner, P0).is_some(),
+        "reach guard: the stale record exists"
+    );
+    cast_bolt(&mut runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "base: the opposing top ends the run"
+    );
+    assert_eq!(runner.life(P0), 20);
+}
+
+/// The record follows the seat's live mode: switching away from "Fewer stops"
+/// after installing returns the seat to the base behaviour at the next window.
+#[test]
+fn pass_turn_follows_the_live_mode_after_install() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, false);
+    fewer_stops_p0(&mut runner);
+    runner.act(armed()).expect("P0 installs the request");
+    assert!(record(&runner, P0).is_some());
+    set_mode(&mut runner, P0, PriorityPassingMode::Standard);
+    cast_bolt(&mut runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(waiting_player(&runner), P0, "base: the mode was read live");
+    assert_eq!(runner.life(P0), 20);
+}
+
+/// Sync lag: an armed request that arrives before the seat's mode does is the
+/// plain request, and stays so even once the mode arrives.
+#[test]
+fn pass_turn_request_before_the_mode_is_plain_and_stays_plain() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, false);
+    runner
+        .act(armed())
+        .expect("P0 installs the request under Standard");
+    assert!(record(&runner, P0).is_none());
+    fewer_stops_p0(&mut runner);
+    cast_bolt(&mut runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "base behaviour: no record, the run stops"
+    );
+    assert_eq!(runner.life(P0), 20);
+}
+
+/// Three seats, one on "Fewer stops": only that seat gets the new behaviour.
+/// P2 casts Bolt at P0; P0 (Fewer stops, nothing to respond with) passes it
+/// through, and P1 (Standard, same armed request) stops the run.
+fn three_seat_run(modes: [PriorityPassingMode; 3]) -> GameRunner {
+    let Some(db) = shared_card_db() else {
+        panic!("integration card fixture is required")
+    };
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P2, ManaColor::Red);
+    let bolt = scenario.add_real_card(P2, "Lightning Bolt", Zone::Hand, db);
+    let mut runner = scenario.build();
+    for (index, mode) in modes.into_iter().enumerate() {
+        set_mode(&mut runner, PlayerId(index as u8), mode);
+    }
+    runner.act(armed()).expect("P0 installs");
+    assert_eq!(waiting_player(&runner), P1);
+    runner.act(armed()).expect("P1 installs");
+    assert_eq!(
+        waiting_player(&runner),
+        P2,
+        "reach guard: P2 holds priority"
+    );
+    cast_bolt(&mut runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P2 passes");
+    runner
+}
+
+#[test]
+fn pass_turn_three_seats_only_the_fewer_stops_seat_passes_through() {
+    if shared_card_db().is_none() {
+        return;
+    }
+    let runner = three_seat_run([
+        PriorityPassingMode::SkipLowUseWindows,
+        PriorityPassingMode::Standard,
+        PriorityPassingMode::Standard,
+    ]);
+    assert!(record(&runner, P0).is_some() && record(&runner, P1).is_none());
+    assert_eq!(
+        waiting_player(&runner),
+        P1,
+        "P0 passed the top through; P1 (Standard) stops the run"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(runner.state().auto_pass.contains_key(&P0));
+}
+
+#[test]
+fn pass_turn_three_seats_the_other_seat_on_fewer_stops_leaves_p0_at_base() {
+    if shared_card_db().is_none() {
+        return;
+    }
+    let runner = three_seat_run([
+        PriorityPassingMode::Standard,
+        PriorityPassingMode::SkipLowUseWindows,
+        PriorityPassingMode::Standard,
+    ]);
+    assert!(record(&runner, P0).is_none() && record(&runner, P1).is_some());
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "P0 (Standard) stops the run at the opposing Bolt"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+}
+
+/// P0 activates the mana ability of `source` the way the client does: a land
+/// through `TapLandForMana`, any other source through `ActivateManaSource`.
+fn tap_for_mana(runner: &mut GameRunner, source: ObjectId) {
+    let selection =
+        engine::game::mana_sources::activatable_mana_source_selections(runner.state(), P0)
+            .into_iter()
+            .find(|selection| selection.source.object_id == source)
+            .expect("the source exposes its mana action");
+    let is_land = runner.state().objects[&source]
+        .card_types
+        .core_types
+        .contains(&CoreType::Land);
+    let action = if is_land {
+        GameAction::TapLandForMana { selection }
+    } else {
+        GameAction::ActivateManaSource { selection }
+    };
+    runner.act(action).expect("P0 activates the mana ability");
+}
+
+/// P0 holds Counterspell with two Islands, plus Llanowar Elves and Prodigal
+/// Pyromancer in play; P1 holds Lightning Bolt.
+fn mana_board(db: &CardDatabase) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let island = scenario.add_basic_land(P0, ManaColor::Blue);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    scenario.add_real_card(P0, "Counterspell", Zone::Hand, db);
+    let elves = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+    let pyromancer = scenario.add_real_card(P0, "Prodigal Pyromancer", Zone::Battlefield, db);
+    scenario.add_basic_land(P1, ManaColor::Red);
+    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    (scenario.build(), bolt, elves, pyromancer, island)
+}
+
+/// P0 holds the window over an opposing Bolt with a stop consumed.
+fn held_with_consumed_stop(runner: &mut GameRunner, bolt: ObjectId) {
+    runner
+        .act(GameAction::SetPhaseStops {
+            stops: vec![PhaseStop {
+                phase: Phase::PreCombatMain,
+                scope: PhaseStopScope::AllTurns,
+            }],
+        })
+        .expect("P0 sets a stop");
+    install_then_opposing_bolt(runner, bolt, armed());
+    assert_eq!(
+        waiting_player(runner),
+        P0,
+        "reach guard: P0 holds for its response"
+    );
+    assert_eq!(
+        record(runner, P0).and_then(|rec| rec.consumed_step),
+        Some(Phase::PreCombatMain),
+        "reach guard: the stop is consumed"
+    );
+}
+
+/// CR 605.3a: preparing mana for the response keeps the Pass turn, its record
+/// and the consumed stop.
+#[test]
+fn pass_turn_survives_a_mana_ability() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt, elves, _pyromancer, _island) = mana_board(db);
+    fewer_stops_p0(&mut runner);
+    held_with_consumed_stop(&mut runner, bolt);
+
+    tap_for_mana(&mut runner, elves);
+
+    assert!(
+        runner.state().auto_pass.contains_key(&P0),
+        "the request is kept"
+    );
+    assert_eq!(
+        record(&runner, P0).and_then(|rec| rec.consumed_step),
+        Some(Phase::PreCombatMain),
+        "the record and its consumed stop are kept"
+    );
+    assert_eq!(waiting_player(&runner), P0);
+}
+
+/// An activation that is not a mana ability is a deliberate action and ends
+/// the request, as it does at the base.
+#[test]
+fn pass_turn_ends_with_a_non_mana_activation() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt, _elves, pyromancer, _island) = mana_board(db);
+    fewer_stops_p0(&mut runner);
+    held_with_consumed_stop(&mut runner, bolt);
+    assert!(runner.state().auto_pass.contains_key(&P0), "reach guard");
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: pyromancer,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("P0 activates Prodigal Pyromancer");
+
+    assert!(!runner.state().auto_pass.contains_key(&P0));
+    assert!(record(&runner, P0).is_none());
+}
+
+/// Reversing a tap is not a mana ability, so it ends the request.
+#[test]
+fn pass_turn_ends_with_an_untap_of_a_land() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt, _elves, _pyromancer, island) = mana_board(db);
+    fewer_stops_p0(&mut runner);
+    held_with_consumed_stop(&mut runner, bolt);
+    tap_for_mana(&mut runner, island);
+    assert!(
+        runner.state().auto_pass.contains_key(&P0),
+        "reach guard: tapping kept the request"
+    );
+
+    runner
+        .act(GameAction::UntapLandForMana { object_id: island })
+        .expect("P0 reverses the tap");
+
+    assert!(!runner.state().auto_pass.contains_key(&P0));
+    assert!(record(&runner, P0).is_none());
+}
+
+/// Parity: a Standard seat's plain request is still ended by a mana ability.
+#[test]
+fn pass_turn_standard_seat_request_is_still_ended_by_a_mana_ability() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt, elves, _pyromancer, _island) = mana_board(db);
+    install_then_opposing_bolt(&mut runner, bolt, plain());
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "reach guard: the opposing top ends the run"
+    );
+    assert!(runner.state().auto_pass.contains_key(&P0), "reach guard");
+
+    tap_for_mana(&mut runner, elves);
+
+    assert!(!runner.state().auto_pass.contains_key(&P0));
+}
+
+/// CR 732.2a + CR 732.2b: two turn-boundary requests are not a mutual yield to
+/// a trigger. P1 (active) casts Elvish Visionary; P0 (Fewer stops, nothing to
+/// respond with) passes the creature spell; its "When this creature enters,
+/// draw a card." trigger goes on the stack; P1 then installs a request of its
+/// own. P0's run ends at the trigger (the batch, not the request) instead of
+/// passing it on P1's behalf.
+#[test]
+fn pass_turn_two_requests_are_not_a_mutual_yield_to_a_trigger() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P1, ManaColor::Green);
+    scenario.add_basic_land(P1, ManaColor::Green);
+    let visionary = scenario.add_real_card(P1, "Elvish Visionary", Zone::Hand, db);
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        state.priority_passes.clear();
+        state.priority_pass_count = 0;
+    }
+    fewer_stops_p0(&mut runner);
+    let commit = runner.cast(visionary).commit();
+    drop(commit);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes the creature spell");
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "reach guard: P0 answers the creature spell"
+    );
+
+    runner.act(armed()).expect("P0 installs the request");
+    assert_eq!(
+        waiting_player(&runner),
+        P1,
+        "reach guard: the trigger waits on P1"
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach guard: the trigger is on the stack"
+    );
+    let hand_before = runner.state().players[1].hand.len();
+
+    runner.act(plain()).expect("P1 installs a request");
+
+    assert!(
+        runner.state().auto_pass.contains_key(&P0),
+        "the batch ended, the request did not"
+    );
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "P0 holds the window at the trigger"
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the trigger was not passed on P1's behalf"
+    );
+    assert_eq!(runner.state().players[1].hand.len(), hand_before);
+}
+
+fn view_of(runner: &mut GameRunner, viewer: PlayerId) -> ViewerInteraction {
+    // A second view of the same runner finds the authority already bound.
+    let _ = bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("pass-turn".to_string()),
+    );
+    let state = runner.state();
+    let filtered = filter_state_for_viewer(state, viewer);
+    derive_viewer_interaction(state, &filtered, viewer)
+}
+
+/// The viewer's interaction names the object its armed Pass turn is held for,
+/// and only that viewer's, and only for a seat on "Fewer stops". CR 117.3d.
+#[test]
+fn pass_turn_publishes_the_object_it_is_held_for() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, true);
+    fewer_stops_p0(&mut runner);
+    install_then_opposing_bolt(&mut runner, bolt, armed());
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "reach guard: held for the response"
+    );
+
+    let view = view_of(&mut runner, P0);
+    assert_eq!(view.pass_turn_response_to, Some(bolt.0));
+    assert!(!view.auto_pass_recommended, "the window is the viewer's");
+
+    let opponent = view_of_unbound_opponent(&runner);
+    assert_eq!(
+        opponent.pass_turn_response_to, None,
+        "another viewer is told nothing"
+    );
+}
+
+fn view_of_unbound_opponent(runner: &GameRunner) -> ViewerInteraction {
+    let state = runner.state();
+    let filtered = filter_state_for_viewer(state, P1);
+    derive_viewer_interaction(state, &filtered, P1)
+}
+
+/// Parity: the same window for a Standard seat publishes no reason.
+#[test]
+fn pass_turn_publishes_nothing_for_a_standard_seat() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, true);
+    install_then_opposing_bolt(&mut runner, bolt, armed());
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "reach guard: the base run stops"
+    );
+    assert!(record(&runner, P0).is_none());
+
+    let view = view_of(&mut runner, P0);
+    assert_eq!(view.pass_turn_response_to, None);
+}
+
+/// Budget: one evaluation of the viewer's interaction runs the response probe
+/// once for the armed seat, and never for a seat that is not armed.
+#[test]
+fn pass_turn_response_probe_runs_once_per_evaluation_and_only_when_armed() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, true);
+    fewer_stops_p0(&mut runner);
+    install_then_opposing_bolt(&mut runner, bolt, armed());
+    assert!(
+        record(&runner, P0).is_some(),
+        "reach guard: the seat is armed"
+    );
+
+    perf_counters::reset_pass_turn_response_probes();
+    let view = view_of(&mut runner, P0);
+    assert!(view.pass_turn_response_to.is_some());
+    assert_eq!(perf_counters::pass_turn_response_probes(), 1);
+
+    let (mut standard, bolt) = board(db, true);
+    install_then_opposing_bolt(&mut standard, bolt, armed());
+    perf_counters::reset_pass_turn_response_probes();
+    let _ = view_of(&mut standard, P0);
+    assert_eq!(
+        perf_counters::pass_turn_response_probes(),
+        0,
+        "a seat that is not armed never probes"
+    );
+}
+
+/// CancelAutoPass removes the record with the request (a seat cancels its own
+/// request as ever: its installer is the seat itself).
+#[test]
+fn pass_turn_record_is_removed_by_cancel() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, _bolt) = board(db, false);
+    fewer_stops_p0(&mut runner);
+    runner.act(armed()).expect("P0 installs the request");
+    assert_eq!(
+        record(&runner, P0).map(|rec| rec.installer),
+        Some(P0),
+        "reach guard: the seat installed its own request"
+    );
+    assert!(runner.state().auto_pass.contains_key(&P0));
+
+    apply(runner.state_mut(), P0, GameAction::CancelAutoPass).expect("cancel is always legal");
+
+    assert!(runner.state().auto_pass.is_empty());
+    assert!(runner.state().pass_turn_shortcuts.is_empty());
+}
+
+/// An end-of-turn request ends at the next turn start; its record goes with it.
+#[test]
+fn pass_turn_record_ends_at_the_next_turn_start() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, _bolt) = board(db, false);
+    fewer_stops_p0(&mut runner);
+    runner.act(armed()).expect("P0 installs the request");
+    assert!(
+        record(&runner, P0).is_some() && runner.state().auto_pass.contains_key(&P0),
+        "reach guard: the record is live before the boundary"
+    );
+
+    // Play the turn out with real passes until the next turn starts.
+    let turn = runner.state().turn_number;
+    for _ in 0..80 {
+        if runner.state().turn_number != turn {
+            break;
+        }
+        runner
+            .pass_holding_team()
+            .expect("the turn advances through public passes");
+    }
+    assert_ne!(
+        runner.state().turn_number,
+        turn,
+        "reach guard: the next turn began"
+    );
+
+    assert!(runner.state().auto_pass.is_empty());
+    assert!(runner.state().pass_turn_shortcuts.is_empty());
+}
+
+/// DEFENSIVE (the shape is not produced by a play-through): a record whose live
+/// request is an `UntilStackEmpty` does not survive the turn-start retain.
+/// The only writer of "record + `UntilStackEmpty` under one key" is the
+/// stack-resolution session overlay (`install_stack_resolution_session` in
+/// `store_direct_auto_pass_request`), and a session is stack-bound and is torn
+/// down when the stack empties, while `start_next_turn` requires an empty stack;
+/// so no engine path reaches a turn start in this state. The test pins the
+/// retain predicate itself (mode equality, not mere presence of the key).
+#[test]
+fn pass_turn_record_does_not_outlive_its_request_at_turn_start() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, _bolt) = board(db, false);
+    fewer_stops_p0(&mut runner);
+    runner.act(armed()).expect("P0 installs the request");
+    let kept = AutoPassMode::UntilStackEmpty {
+        initial_stack_len: 0,
+        policy: Default::default(),
+    };
+    runner.state_mut().auto_pass.insert(P0, kept);
+    assert!(
+        record(&runner, P0).is_some_and(|rec| rec.mode != kept),
+        "reach guard: the live request is not the one the record was written for"
+    );
+
+    let mut events = Vec::new();
+    start_next_turn(runner.state_mut(), &mut events);
+
+    assert_eq!(
+        runner.state().auto_pass.get(&P0),
+        Some(&kept),
+        "reach guard: the turn-start retain kept the overlay request"
+    );
+    assert!(
+        runner.state().pass_turn_shortcuts.is_empty(),
+        "a record never outlives the request it was written for"
+    );
+}
+
+/// CR 117.3d + CR 117.4: an armed Pass turn survives a Resolve-style session.
+/// While P0 holds the window over an opposing Bolt, P0 sends `UntilStackEmpty`
+/// (the request Resolve All installs through the same session type). The
+/// session overlays the standing request and its record; when the session
+/// ends the standing request returns WITH its record, and the armed behaviour
+/// resumes: over the next opposing Bolt the window is kept for the response and
+/// the held object is published (a plain request would publish nothing).
+#[test]
+fn pass_turn_armed_request_returns_after_a_resolve_session() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    scenario.add_real_card(P0, "Counterspell", Zone::Hand, db);
+    scenario.add_basic_land(P1, ManaColor::Red);
+    scenario.add_basic_land(P1, ManaColor::Red);
+    let first_bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    let second_bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    let mut runner = scenario.build();
+    fewer_stops_p0(&mut runner);
+
+    install_then_opposing_bolt(&mut runner, first_bolt, armed());
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "reach guard: held for the response"
+    );
+    let standing = record(&runner, P0)
+        .expect("reach guard: the armed request left a record")
+        .mode;
+    assert_eq!(runner.state().auto_pass.get(&P0), Some(&standing));
+
+    runner
+        .act(GameAction::SetAutoPass {
+            mode: AutoPassRequest::UntilStackEmpty,
+        })
+        .expect("P0 starts a session that resolves the stack");
+
+    assert!(
+        runner.state().stack.is_empty(),
+        "the session resolved the Bolt"
+    );
+    assert_eq!(runner.life(P0), 17);
+    assert_eq!(
+        runner.state().auto_pass.get(&P0),
+        Some(&standing),
+        "the standing request returned when the session ended"
+    );
+    assert!(
+        record(&runner, P0).is_some_and(|rec| rec.mode == standing),
+        "and its record came back with it"
+    );
+
+    // The armed behaviour resumes: over the next Bolt the window is kept for
+    // the response and the held object is published.
+    assert_eq!(
+        waiting_player(&runner),
+        P1,
+        "reach guard: P1 holds the window"
+    );
+    cast_bolt(&mut runner, second_bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(waiting_player(&runner), P0, "the window is kept");
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert_eq!(
+        view_of(&mut runner, P0).pass_turn_response_to,
+        Some(second_bolt.0),
+        "the armed request is live again: the held Bolt is published"
+    );
+}
+
+/// Prodigal Pyromancer ("{T}: Prodigal Pyromancer deals 1 damage to any
+/// target.") on `P1`'s side, `P0` on "Fewer stops" with Lightning Bolt and a
+/// Mountain when `p0_bolt`. Returns the runner and the Pyromancer.
+fn pyromancer_board(db: &CardDatabase, p0_bolt: bool) -> (GameRunner, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    if p0_bolt {
+        scenario.add_basic_land(P0, ManaColor::Red);
+        scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    }
+    let pyromancer = scenario.add_real_card(P1, "Prodigal Pyromancer", Zone::Battlefield, db);
+    fill_libraries(&mut scenario, db, &[P0, P1]);
+    let mut runner = scenario.build();
+    fewer_stops_p0(&mut runner);
+    (runner, pyromancer)
+}
+
+/// P1 activates `pyromancer` at P0 and passes, handing P0 the window with the
+/// ability on top of the stack.
+fn pyromancer_pings_p0(runner: &mut GameRunner, pyromancer: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: pyromancer,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("P1 activates Prodigal Pyromancer");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P0)),
+            })
+            .expect("P1 targets P0");
+    }
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach guard: the activated ability is on the stack"
+    );
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+}
+
+/// An opposing ACTIVATED ability on top, response possible (P0 holds a
+/// castable Lightning Bolt): the armed request keeps the window and the held
+/// stack entry is published, whatever its id is (an ability entry is not an
+/// object).
+#[test]
+fn pass_turn_holds_for_an_opposing_activated_ability_it_can_respond_to() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, pyromancer) = pyromancer_board(db, true);
+    // P0 arms at its empty window; P1 then activates.
+    runner.act(armed()).expect("P0 installs the request");
+    assert_eq!(
+        waiting_player(&runner),
+        P1,
+        "reach guard: P1 holds the window"
+    );
+    pyromancer_pings_p0(&mut runner, pyromancer);
+
+    assert_eq!(waiting_player(&runner), P0, "the window is kept");
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the ability has not resolved"
+    );
+    assert!(record(&runner, P0).is_some() && runner.state().auto_pass.contains_key(&P0));
+    let entry = runner.state().stack.back().expect("the ability").id;
+    assert_eq!(
+        view_of(&mut runner, P0).pass_turn_response_to,
+        Some(entry.0),
+        "the held stack entry is published"
+    );
+}
+
+/// The same board where P0 holds nothing: the activated ability is passed.
+#[test]
+fn pass_turn_passes_an_opposing_activated_ability_it_cannot_respond_to() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, pyromancer) = pyromancer_board(db, false);
+    runner.act(armed()).expect("P0 installs the request");
+    let life_before = runner.life(P0);
+    pyromancer_pings_p0(&mut runner, pyromancer);
+
+    assert!(runner.state().stack.is_empty(), "the ability was passed");
+    assert_eq!(runner.life(P0), life_before - 1);
+    assert!(runner.state().auto_pass.contains_key(&P0));
+}
+
+/// An opposing TRIGGERED ability on top, response possible: P1 casts Elvish
+/// Visionary on its own turn (reached through real passes), P0 passes the
+/// creature spell by hand, and when P0 arms its Pass turn over the "When this
+/// creature enters, draw a card." trigger, the install keeps the window for
+/// P0's Lightning Bolt and publishes the held entry.
+#[test]
+fn pass_turn_install_holds_for_an_opposing_trigger_it_can_respond_to() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P0, ManaColor::Red);
+    scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    scenario.add_basic_land(P1, ManaColor::Green);
+    scenario.add_basic_land(P1, ManaColor::Green);
+    let visionary = scenario.add_real_card(P1, "Elvish Visionary", Zone::Hand, db);
+    fill_libraries(&mut scenario, db, &[P0, P1]);
+    let mut runner = scenario.build();
+    fewer_stops_p0(&mut runner);
+
+    for _ in 0..80 {
+        let state = runner.state();
+        if state.active_player == P1
+            && state.phase == Phase::PreCombatMain
+            && state.stack.is_empty()
+            && matches!(state.waiting_for, WaitingFor::Priority { player } if player == P1)
+        {
+            break;
+        }
+        runner
+            .pass_holding_team()
+            .expect("the window advances toward P1's main phase");
+    }
+    assert_eq!(
+        runner.state().active_player,
+        P1,
+        "reach guard: P1's main phase"
+    );
+    drop(runner.cast(visionary).commit());
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "reach guard: P0 holds the creature spell"
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes the creature spell by hand");
+    assert_eq!(
+        waiting_player(&runner),
+        P1,
+        "reach guard: P1 holds the window over its own trigger"
+    );
+    assert_eq!(runner.state().stack.len(), 1, "reach guard: the trigger");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "reach guard: P0 holds over the trigger"
+    );
+
+    runner.act(armed()).expect("P0 installs the request");
+
+    assert_eq!(waiting_player(&runner), P0, "the install kept the window");
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the trigger has not resolved"
+    );
+    assert!(record(&runner, P0).is_some());
+    let entry = runner.state().stack.back().expect("the trigger").id;
+    assert_eq!(
+        view_of(&mut runner, P0).pass_turn_response_to,
+        Some(entry.0)
+    );
+}
+
+/// P0 (on "Fewer stops", armed, with a stop on the main phase consumed at
+/// install) holds two Islands and Counterspell against P1's Lightning Bolt, and
+/// `extra` adds the mana source under test to P0's side. Returns the runner at
+/// P0's held window over the Bolt.
+fn mana_prep_board(
+    db: &CardDatabase,
+    extra: impl FnOnce(&mut GameScenario, &CardDatabase),
+) -> GameRunner {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    scenario.add_real_card(P0, "Counterspell", Zone::Hand, db);
+    scenario.add_basic_land(P1, ManaColor::Red);
+    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    extra(&mut scenario, db);
+    fill_libraries(&mut scenario, db, &[P0, P1]);
+    let mut runner = scenario.build();
+    fewer_stops_p0(&mut runner);
+    runner
+        .act(GameAction::SetPhaseStops {
+            stops: vec![PhaseStop {
+                phase: Phase::PreCombatMain,
+                scope: PhaseStopScope::AllTurns,
+            }],
+        })
+        .expect("P0 sets a stop");
+    install_then_opposing_bolt(&mut runner, bolt, armed());
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "reach guard: held for the response"
+    );
+    assert_kept(&runner);
+    runner
+}
+
+/// The armed request, its record and the consumed stop are all still there.
+fn assert_kept(runner: &GameRunner) {
+    assert!(
+        runner.state().auto_pass.contains_key(&P0),
+        "the request is kept ({:?})",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        record(runner, P0).and_then(|rec| rec.consumed_step),
+        Some(Phase::PreCombatMain),
+        "the record and its consumed stop are kept ({:?})",
+        runner.state().waiting_for
+    );
+}
+
+/// CR 605.3a + CR 605.3b: the rule is "until the mana ability completes". Brigid,
+/// Doun's Mind ("{T}: Add X {G} or X {W}, where X is the number of other
+/// creatures you control.") asks for a colour: the activation, the colour
+/// prompt and its answer all keep the armed request.
+#[test]
+fn pass_turn_survives_a_mana_ability_colour_choice() {
+    let Some(db) = shared_card_db() else { return };
+    let mut brigid = None;
+    let mut runner = mana_prep_board(db, |scenario, db| {
+        brigid = Some(scenario.add_real_card(P0, "Brigid, Doun's Mind", Zone::Battlefield, db));
+        scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+    });
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: brigid.unwrap(),
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("P0 activates Brigid");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseManaColor { .. }
+        ),
+        "reach guard: the colour prompt is open, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_kept(&runner);
+
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Green),
+            count: 1,
+        })
+        .expect("P0 chooses green");
+
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Green),
+        2,
+        "reach guard: the mana ability completed"
+    );
+    assert_eq!(waiting_player(&runner), P0);
+    assert_kept(&runner);
+}
+
+/// A mana ability with a cost choice: Springleaf Drum ("{T}, Tap an untapped
+/// creature you control: Add one mana of any color.") asks which creature to tap
+/// and which colour; every step keeps the armed request.
+#[test]
+fn pass_turn_survives_a_mana_ability_cost_choice() {
+    let Some(db) = shared_card_db() else { return };
+    let mut drum = None;
+    let mut runner = mana_prep_board(db, |scenario, db| {
+        drum = Some(scenario.add_real_card(P0, "Springleaf Drum", Zone::Battlefield, db));
+        scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+    });
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: drum.unwrap(),
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("P0 activates Springleaf Drum");
+    for _ in 0..6 {
+        assert_kept(&runner);
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => break,
+            WaitingFor::ChooseManaColor {
+                choice: ManaChoicePrompt::SingleColor { options },
+                ..
+            } => {
+                runner
+                    .act(GameAction::ChooseManaColor {
+                        choice: ManaChoice::SingleColor(options[0]),
+                        count: 1,
+                    })
+                    .expect("P0 chooses a colour");
+            }
+            other => {
+                let actions = engine::ai_support::legal_actions(runner.state());
+                let pick = actions
+                    .into_iter()
+                    .find(|action| {
+                        !matches!(action, GameAction::CancelCast | GameAction::PassPriority)
+                    })
+                    .unwrap_or_else(|| panic!("no way forward at {other:?}"));
+                runner
+                    .act(pick)
+                    .unwrap_or_else(|err| panic!("answering {other:?}: {err:?}"));
+            }
+        }
+    }
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "the mana ability completed back at P0's window"
+    );
+    assert!(
+        runner.state().players[0].mana_pool.total() >= 1,
+        "reach guard: Drum's mana was added"
+    );
+    assert_kept(&runner);
+}
+
+/// Manual payment inside a mana ability, and cancelling it: Cabal Coffers
+/// ("{2}, {T}: Add {B} for each Swamp you control.") paid by hand with
+/// Mountains. The payment window, a payment step and the cancel all keep the
+/// armed request.
+#[test]
+fn pass_turn_survives_manual_payment_and_cancel_inside_a_mana_ability() {
+    let Some(db) = shared_card_db() else { return };
+    let mut coffers = None;
+    let mut runner = mana_prep_board(db, |scenario, db| {
+        coffers = Some(scenario.add_real_card(P0, "Cabal Coffers", Zone::Battlefield, db));
+        scenario.add_basic_land(P0, ManaColor::Red);
+        scenario.add_basic_land(P0, ManaColor::Red);
+    });
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: coffers.unwrap(),
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("P0 starts Cabal Coffers with manual payment");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ManaAbilityManaPayment { .. }
+        ),
+        "reach guard: the mana ability's payment window is open, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_kept(&runner);
+
+    let mountain = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == "Mountain" && object.controller == P0)
+        .map(|object| object.id)
+        .expect("P0 has a Mountain");
+    let selection =
+        engine::game::mana_sources::activatable_mana_source_selections(runner.state(), P0)
+            .into_iter()
+            .find(|selection| selection.source.object_id == mountain)
+            .expect("the Mountain can pay");
+    runner
+        .act(GameAction::TapLandForMana { selection })
+        .expect("P0 pays with a Mountain");
+    assert_kept(&runner);
+
+    runner
+        .act(GameAction::CancelCast)
+        .expect("P0 cancels the mana ability");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "reach guard: back at P0's window, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_kept(&runner);
+}
+
+/// CR 605.3a + CR 605.3b + CR 616.1: a cost that is paused for a replacement
+/// choice is still part of the mana ability. Basal Thrull ("{T}, Sacrifice this
+/// creature: Add {B}{B}.") sacrificed under Rest in Peace ("If a card or token
+/// would be put into a graveyard from anywhere, exile it instead.") and Leyline
+/// of the Void ("If a card would be put into an opponent's graveyard from
+/// anywhere, exile it instead.") parks the activation behind a replacement
+/// order choice; the choice and its answer keep the armed request.
+#[test]
+fn pass_turn_survives_a_replacement_choice_inside_a_mana_ability_cost() {
+    use engine::types::game_state::PendingCostMoveResume;
+    let Some(db) = shared_card_db() else { return };
+    let mut thrull = None;
+    let mut runner = mana_prep_board(db, |scenario, db| {
+        thrull = Some(scenario.add_real_card(P0, "Basal Thrull", Zone::Battlefield, db));
+        scenario.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db);
+        scenario.add_real_card(P1, "Leyline of the Void", Zone::Battlefield, db);
+    });
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: thrull.unwrap(),
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("P0 activates Basal Thrull");
+    let paused = matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    );
+    let parked = matches!(
+        runner.state().pending_cost_move_resume,
+        Some(PendingCostMoveResume::ManaAbilityPayment { .. })
+    );
+    assert!(
+        paused && parked,
+        "reach guard: the sacrifice is paused for a replacement order choice, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_kept(&runner);
+
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("P0 orders the replacements");
+    assert!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Black)
+            >= 2,
+        "reach guard: the mana ability completed"
+    );
+    assert_kept(&runner);
+}

@@ -208,7 +208,27 @@ export type InteractionAttachmentView = { hostId: number, cards: Array<Interacti
 
 export type InteractionAvailability = { "type": "progressAvailable", "data": { witness: InteractionSubmission, } } | { "type": "inputRequired" } | { "type": "escapeOnly", "data": { reason: InteractionReasonCode, } } | { "type": "waiting" } | { "type": "terminal", "data": { outcome: InteractionOutcomeCode, } } | { "type": "unsupported", "data": { reason: InteractionReasonCode, } } | { "type": "stuck", "data": { reason: InteractionReasonCode, } };
 
-export type ViewerInteraction = { waitingForKind: InteractionWaitingForKind, authorizedSubmitters: Array<number>, canSubmit: boolean, autoPassRecommended: boolean, opportunities: Array<InteractionOpportunity>, attachmentFans: Record<number, InteractionAttachmentFan>, 
+export type ViewerInteraction = { waitingForKind: InteractionWaitingForKind, authorizedSubmitters: Array<number>, canSubmit: boolean, autoPassRecommended: boolean, 
+/**
+ * The id of the STACK ENTRY a reaction-aware "Pass turn" request is being
+ * held for (a spell's entry id is its object id; an activated or triggered
+ * ability's entry id is not an object): set exactly while the viewer's armed
+ * request has stopped on the top of the stack because the ordinary Standard
+ * ladder would keep that window. That ladder counts any meaningful action,
+ * including a land play or a special action such as Foretell, so the entry
+ * is the top of the stack, not necessarily an object the viewer's response
+ * answers. Absent for every other request, mode and window.
+ */
+passTurnResponseTo?: number, 
+/**
+ * The seats whose turn-boundary request the viewer's `CancelAutoPass` would
+ * withdraw (CR 723.5): the viewer's own request, and every request the
+ * viewer installed for a seat it controls. The viewer's filtered state
+ * carries only its own `auto_pass` entry, so this is the engine's answer to
+ * "can this viewer cancel a request": empty when it cannot (a spectator, a
+ * controlled seat whose request its controller installed, nobody armed).
+ */
+passTurnCancelSeats?: Array<number>, opportunities: Array<InteractionOpportunity>, attachmentFans: Record<number, InteractionAttachmentFan>, 
 /**
  * What is attached to each visible object, keyed by that object. Published
  * on every projection, including the ones that carry no opportunity at all.

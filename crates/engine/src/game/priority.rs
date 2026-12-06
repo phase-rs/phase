@@ -9,7 +9,8 @@ use crate::types::ability::{
 use crate::types::actions::GameAction;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    AutoPassMode, GameState, PriorityPassingMode, StackEntry, StackEntryKind, WaitingFor,
+    AutoPassMode, AutoPassRequest, FirstPass, GameState, PassTurnShortcut, PriorityPassingMode,
+    StackEntry, StackEntryKind, TurnBoundary, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::phase::Phase;
@@ -398,6 +399,154 @@ pub(crate) fn holds_full_control(state: &GameState, player: PlayerId) -> bool {
 pub(crate) fn holds_auto_pass(state: &GameState, player: PlayerId) -> bool {
     state.priority_passing_mode(turn_control::authorized_submitter_for_player(state, player))
         == PriorityPassingMode::AutoPass
+}
+
+/// CR 723.5 + CR 805.5a + CR 805.5b: whether `seat`'s "Pass turn" request may
+/// hold a window for a possible response, the behaviour the "Fewer stops"
+/// priority mode opts into. The preference belongs to the authorized submitter
+/// (a controlling player owns the controlled turn's preferences), and each
+/// semantic seat of a shared team turn is read on its own, never the viewer's
+/// mode and never a team-wide one. Read live at every use.
+pub(crate) fn reaction_aware_pass_turn(state: &GameState, seat: PlayerId) -> bool {
+    state.priority_passing_mode(turn_control::authorized_submitter_for_player(state, seat))
+        == PriorityPassingMode::SkipLowUseWindows
+}
+
+/// Rewrite the [`PassTurnShortcut`] record of `seat` after a direct request was
+/// stored into `auto_pass`. Every install replaces the record: it exists only
+/// for a request armed with [`FirstPass::UnlessResponse`] that ends at the end
+/// of the current turn, from a seat for which [`reaction_aware_pass_turn`]
+/// holds. A request that carries `UnlessResponse` from any other seat is the
+/// plain request it always was (`Unconditional`), so no record is written.
+///
+/// The hint is read once, here, at install: a request sent before the seat's
+/// "Fewer stops" mode reaches the engine (the client syncs the mode and sends
+/// the request separately) stays a plain request for the rest of its life, even
+/// if the mode arrives a moment later. The opposite order is live: once a record
+/// exists it follows the seat's mode at every decision (a mode change away
+/// returns the seat to base behaviour and a change back revives the record).
+/// Both fall back to base behaviour, never to a new one.
+pub(crate) fn record_pass_turn_shortcut(
+    state: &mut GameState,
+    seat: PlayerId,
+    request: AutoPassRequest,
+) {
+    state.pass_turn_shortcuts.remove(&seat);
+    let AutoPassRequest::UntilTurnBoundary {
+        until: TurnBoundary::EndOfCurrentTurn,
+        first_pass: FirstPass::UnlessResponse,
+    } = request
+    else {
+        return;
+    };
+    if !reaction_aware_pass_turn(state, seat) {
+        return;
+    }
+    let Some(mode) = state.auto_pass.get(&seat).copied() else {
+        return;
+    };
+    let installer = turn_control::authorized_submitter_for_player(state, seat);
+    state.pass_turn_shortcuts.insert(
+        seat,
+        PassTurnShortcut {
+            installer,
+            mode,
+            consumed_step: None,
+        },
+    );
+}
+
+/// The reaction-aware Pass turn record that governs `seat`'s windows right now.
+///
+/// `Some` only while the seat's own priority-passing mode is still "Fewer
+/// stops" (read live, so a mode change takes effect at the next decision), the
+/// record exists, and the seat's live request is still the end-of-turn request
+/// the record was written for. Anything else (no record, a different or
+/// replaced request, another mode) is `None`: base behaviour.
+pub(crate) fn pass_turn_shortcut(state: &GameState, seat: PlayerId) -> Option<&PassTurnShortcut> {
+    if !reaction_aware_pass_turn(state, seat) {
+        return None;
+    }
+    let record = state.pass_turn_shortcuts.get(&seat)?;
+    (state.auto_pass.get(&seat) == Some(&record.mode)
+        && matches!(
+            record.mode,
+            AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn
+            }
+        ))
+    .then_some(record)
+}
+
+/// The reaction-aware record of `seat` whose end-of-turn request is still the
+/// live one, whatever the seat's current mode: the fact of who installed the
+/// request, which cancellation follows. [`pass_turn_shortcut`] is this plus the
+/// mode gate, for behaviour; ownership of a request does not depend on the
+/// mode, so a mode change cannot move a delegated request out of its
+/// installer's reach.
+///
+/// CR 723.1 + CR 723.5: the installer's authority over the seat is part of the
+/// record being live. Once the installer is no longer the seat's submitter
+/// (control ended, the controller conceded or was eliminated), the record is
+/// [`pass_turn_record_expired`], not anyone's to cancel through a delegation,
+/// and the seat answers for itself again.
+///
+/// Scope: reaction-aware records only. A plain request (no `UnlessResponse`
+/// hint, or a controller not on "Fewer stops") writes no record, so nothing
+/// here knows who installed it; it keeps the behaviour it has on main (the
+/// owner inherits it when control ends and cancels it as its own).
+pub(crate) fn pass_turn_record(state: &GameState, seat: PlayerId) -> Option<&PassTurnShortcut> {
+    let record = pass_turn_record_any_authority(state, seat)?;
+    (record.installer == turn_control::authorized_submitter_for_player(state, seat))
+        .then_some(record)
+}
+
+/// Whether `seat`'s reaction-aware end-of-turn record was written by a player
+/// who no longer has authority over the seat (CR 723.1 + CR 723.5: a
+/// controlling player's decisions end with the control). Independent of the
+/// seat's own priority-passing mode: such a record is not honoured whatever the
+/// seat now prefers. Only requests that carry a record are covered; a plain
+/// request has no installer on record and is not expired by this.
+pub(crate) fn pass_turn_record_expired(state: &GameState, seat: PlayerId) -> bool {
+    pass_turn_record_any_authority(state, seat).is_some_and(|record| {
+        record.installer != turn_control::authorized_submitter_for_player(state, seat)
+    })
+}
+
+fn pass_turn_record_any_authority(state: &GameState, seat: PlayerId) -> Option<&PassTurnShortcut> {
+    let record = state.pass_turn_shortcuts.get(&seat)?;
+    (state.auto_pass.get(&seat) == Some(&record.mode)
+        && matches!(
+            record.mode,
+            AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn
+            }
+        ))
+    .then_some(record)
+}
+
+/// The seats whose turn-boundary request `actor`'s `CancelAutoPass` would
+/// withdraw (CR 723.5): the actor's own request, unless a controlling player
+/// installed it for the actor's seat, and every request the actor installed
+/// for a seat it controls. The single source of both the cancel handler and
+/// the published `passTurnCancelSeats`.
+pub(crate) fn pass_turn_cancel_seats(state: &GameState, actor: PlayerId) -> Vec<PlayerId> {
+    let delegated_in =
+        pass_turn_record(state, actor).is_some_and(|record| record.installer != actor);
+    let mut seats: Vec<PlayerId> = Vec::new();
+    if !delegated_in
+        && matches!(
+            state.auto_pass.get(&actor),
+            Some(AutoPassMode::UntilTurnBoundary { .. })
+        )
+    {
+        seats.push(actor);
+    }
+    seats.extend(state.pass_turn_shortcuts.keys().copied().filter(|&seat| {
+        seat != actor
+            && pass_turn_record(state, seat).is_some_and(|record| record.installer == actor)
+    }));
+    seats
 }
 
 /// CR 117.3d: whether `player`'s `AutoPass` window is interrupted by new
@@ -896,6 +1045,7 @@ pub(crate) fn clear_priority_passes(state: &mut GameState) {
 /// may execute a live shortcut as an implicit second action on the scratch state.
 pub(crate) fn clear_pass_automation_for_probe(state: &mut GameState) {
     state.auto_pass.clear();
+    state.pass_turn_shortcuts.clear();
     state.priority_passing_modes.clear();
     state.priority_passing_interrupted.clear();
     state.stack_resolution_session = None;
