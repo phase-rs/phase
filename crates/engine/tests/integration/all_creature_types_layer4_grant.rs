@@ -846,3 +846,137 @@ fn permanent_copy_that_sets_card_types_does_not_copy_changeling() {
     assert!(copy.card_types.subtypes.is_empty());
     assert!(!has_keyword(&runner, effigy, &Keyword::Changeling));
 }
+
+/// Cast Conspiracy ("As this enchantment enters, choose a creature type.
+/// Creatures you control are the chosen type. ...") naming Bear.
+fn cast_conspiracy_naming_bear(runner: &mut GameRunner, conspiracy: ObjectId) {
+    runner.cast(conspiracy).choose_option("Bear").resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&conspiracy].zone,
+        Zone::Battlefield,
+        "reach: Conspiracy resolved"
+    );
+}
+
+/// CR 613.8a + CR 613.3 + CR 205.1a: Maskwood Nexus ("Creatures you control
+/// are every creature type.") and Conspiracy ("Creatures you control are the
+/// chosen type.") apply to the same creatures, and neither changes card types,
+/// so neither changes what the other applies to or what it does. They apply in
+/// timestamp order, and the newer one decides Grizzly Bears' creature types:
+/// Conspiracy's chosen type replaces every creature type, while a newer Nexus
+/// adds every creature type over the chosen one.
+#[test]
+fn every_creature_type_grant_and_chosen_type_setting_apply_in_timestamp_order() {
+    // Older Maskwood Nexus, newer Conspiracy naming Bear: the Bears are a Bear only.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Maskwood Nexus", Zone::Battlefield, db());
+    let conspiracy = scenario.add_real_card(P0, "Conspiracy", Zone::Hand, db());
+    scenario.with_mana_pool(P0, mana(&[ManaType::Black; 5], false));
+    let mut runner = build(scenario);
+    assert!(
+        has_subtype(&runner, bears, "Merfolk"),
+        "reach: Maskwood Nexus gives the Bears every creature type"
+    );
+
+    cast_conspiracy_naming_bear(&mut runner, conspiracy);
+
+    assert_eq!(
+        runner.state().objects[&bears].card_types.subtypes,
+        vec!["Bear".to_string()]
+    );
+
+    // Older Conspiracy naming Bear, newer Maskwood Nexus: every creature type.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let conspiracy = scenario.add_real_card(P0, "Conspiracy", Zone::Hand, db());
+    let nexus = scenario.add_real_card(P0, "Maskwood Nexus", Zone::Hand, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(
+            &[
+                ManaType::Black,
+                ManaType::Black,
+                ManaType::Black,
+                ManaType::Black,
+                ManaType::Black,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+            ],
+            false,
+        ),
+    );
+    let mut runner = build(scenario);
+
+    cast_conspiracy_naming_bear(&mut runner, conspiracy);
+    assert_eq!(
+        runner.state().objects[&bears].card_types.subtypes,
+        vec!["Bear".to_string()]
+    );
+    runner.cast(nexus).resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&nexus].zone, Zone::Battlefield);
+
+    for subtype in ["Bear", "Merfolk", "Goblin"] {
+        assert!(has_subtype(&runner, bears, subtype), "{subtype}");
+    }
+}
+
+/// CR 613.8a: the grant's other dependencies are decided by the same live
+/// check. An older Maskwood Nexus depends on a newer Nature's Revolt ("All
+/// lands are 2/2 creatures that are still lands."), which changes what the
+/// Nexus applies to: the Forest becomes a creature you control and gets every
+/// creature type. A newer Song of the Dryads ("Enchanted permanent is a
+/// colorless Forest land.") on an older Nexus removes the abilities of the
+/// Nexus (CR 305.7), which changes the existence of its effect, so Song applies
+/// first and Grizzly Bears keep only Bear.
+#[test]
+fn every_creature_type_grant_waits_for_effects_that_change_its_set_or_existence() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Maskwood Nexus", Zone::Battlefield, db());
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let revolt = scenario.add_real_card(P0, "Nature's Revolt", Zone::Hand, db());
+    scenario.with_mana_pool(P0, mana(&[ManaType::Green; 5], false));
+    let mut runner = build(scenario);
+    assert!(!has_subtype(&runner, forest, "Merfolk"));
+
+    runner.cast(revolt).resolve();
+    runner.advance_until_stack_empty();
+
+    let core_types = &runner.state().objects[&forest].card_types.core_types;
+    assert!(
+        core_types.contains(&CoreType::Land) && core_types.contains(&CoreType::Creature),
+        "{core_types:?}"
+    );
+    for subtype in ["Forest", "Merfolk", "Goblin"] {
+        assert!(has_subtype(&runner, forest, subtype), "{subtype}");
+    }
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let nexus = scenario.add_real_card(P0, "Maskwood Nexus", Zone::Battlefield, db());
+    let song = scenario.add_real_card(P0, "Song of the Dryads", Zone::Hand, db());
+    scenario.with_mana_pool(P0, mana(&[ManaType::Green; 3], false));
+    let mut runner = build(scenario);
+    assert!(has_subtype(&runner, bears, "Merfolk"));
+
+    runner.cast(song).target_object(nexus).resolve();
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        runner.state().objects[&nexus].card_types.subtypes,
+        vec!["Forest".to_string()],
+        "reach: Song of the Dryads made the Nexus a Forest"
+    );
+    assert_eq!(
+        runner.state().objects[&bears].card_types.subtypes,
+        vec!["Bear".to_string()]
+    );
+}
