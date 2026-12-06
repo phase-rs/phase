@@ -285,6 +285,14 @@ export function ActionButton() {
   // reads as no auto-pass.
   const isEndingTurn = stateDisplay.autoPass === "turnBoundary" || stateDisplay.autoPass === "myNextTurn";
   const isResolvingStack = stateDisplay.autoPass === "stackResolving";
+  // CR 117.1 + CR 117.4: Full Control is never auto-passed, not even by the
+  // player's own Resolve All, so the engine hands each stack window of that
+  // run back to this player and resolves one entry per explicit pass. While
+  // the engine waits on that pass, the Resolve control stays beside the
+  // run's cancel; without it the run could never move on.
+  const stepsOwnStackRun = isResolvingStack &&
+    mode === "priority-stack" &&
+    gameState?.priority_passing_modes?.[playerId] === "FullControl";
   const canActDuringAutoPass =
     mode === "combat-attackers" || mode === "combat-blockers";
 
@@ -517,6 +525,20 @@ export function ActionButton() {
               </GameplayTooltip>
             </button>
           </>
+        )}
+
+        {stepsOwnStackRun && (
+          <button
+            disabled={actionBlocked || destination === null}
+            onClick={() => dispatchAction({ type: "PassPriority" })}
+            aria-describedby={resolveTooltipId}
+            className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || destination === null, className: `${primaryButtonClass} group relative ${attentionClass}` })}
+          >
+            {t("actionButton.resolve")}
+            <GameplayTooltip id={resolveTooltipId}>
+              {t("actionButton.resolveTooltip")}
+            </GameplayTooltip>
+          </button>
         )}
 
         {(isEndingTurn || isResolvingStack) && !canActDuringAutoPass && (
