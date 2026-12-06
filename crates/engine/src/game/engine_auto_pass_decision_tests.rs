@@ -6117,7 +6117,7 @@ fn a_legacy_latch_and_mode_are_private_to_their_seat_in_every_projection() {
         );
         assert_eq!(
             filtered.priority_passing_modes,
-            std::collections::BTreeMap::from([(viewer, mode)]),
+            std::collections::HashMap::from([(viewer, mode)]),
             "{viewer:?} sees only its own mode"
         );
     }
@@ -6140,7 +6140,7 @@ fn a_legacy_latch_and_mode_are_private_to_their_seat_in_every_projection() {
     assert!(teammate.priority_passing_interrupted.is_empty());
     assert_eq!(
         teammate.priority_passing_modes,
-        std::collections::BTreeMap::from([(PlayerId(1), PriorityPassingMode::FullControl)])
+        std::collections::HashMap::from([(PlayerId(1), PriorityPassingMode::FullControl)])
     );
 
     // Turn control (CR 723.5): the controlling seat sees only its own entries, not
@@ -6151,7 +6151,7 @@ fn a_legacy_latch_and_mode_are_private_to_their_seat_in_every_projection() {
     assert!(controller.priority_passing_interrupted.is_empty());
     assert_eq!(
         controller.priority_passing_modes,
-        std::collections::BTreeMap::from([(PlayerId(1), PriorityPassingMode::SkipLowUseWindows)])
+        std::collections::HashMap::from([(PlayerId(1), PriorityPassingMode::SkipLowUseWindows)])
     );
 }
 
