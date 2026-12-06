@@ -13493,23 +13493,13 @@ describe("P2P takeback transport", () => {
       command.command_id);
       await sending;
       const frames = await t.p1.getSentMessages();
-      // Both stale StateUpdate and stale StateWithheld settled an applied
-      // revision older than rev 5; preserve the overtaken disposition through
-      // a recovery receipt (`completedRequestId` -> `delivery: "advanced"`)
-      // rather than translating it into `action_noop`.
-      expect(frames).toEqual([expect.objectContaining({
-        type: "state_update",
-        revision: 5,
-        completedRequestId: requestId,
-        events: [],
-      })]);
+      // An ordinary command keeps `main`'s contract: a stale reply that cannot
+      // fan out is answered with `action_noop`. Only a saying interaction is
+      // answered as recovery (see the saying-lane overlap tests).
+      expect(frames).toEqual([expect.objectContaining({ type: "action_noop", requestId })]);
       expect(await t.p2.getSentMessages()).not.toContainEqual(expect.objectContaining({ requestId }));
       for (const frame of frames) await conn.simulateData(frame);
-      await vi.waitFor(() => expect(resolved).toHaveBeenCalledExactlyOnceWith({
-        events: [],
-        log_entries: [],
-        delivery: "advanced",
-      }));
+      await vi.waitFor(() => expect(resolved).toHaveBeenCalledExactlyOnceWith({ events: [], log_entries: [], delivery: "no-op" }));
       expect(rejected).not.toHaveBeenCalled();
       expect((await guest.getSnapshot()).state).toEqual(remoteState("newer board"));
     } finally {

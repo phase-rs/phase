@@ -1642,6 +1642,8 @@ describe("P2P saying reply lane", () => {
     };
 
     const saidEvent = { type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent;
+    const ORDINARY_CHOICE = "ordinary-choice" as InteractionId;
+    const ordinaryEvent = { marker: "ordinary-choice-made" } as unknown as GameEvent;
     let currentBoardLabel = "initial";
     let parkNextGuest1Projection = false;
     const guest1ProjectionGate: { onParked: (() => void) | null; release: (() => void) | null } = {
@@ -1650,7 +1652,11 @@ describe("P2P saying reply lane", () => {
     };
     let aiShouldAdvance = true;
     host.wasm = {
-      submitInteraction: vi.fn(async (_sub, _player, _atMs) => {
+      submitInteraction: vi.fn(async (sub, _player, _atMs) => {
+        if ((sub as InteractionSubmission).interactionId === ORDINARY_CHOICE) {
+          currentBoardLabel = `after-ordinary-${host.authoritativeRevision + 1}`;
+          return { events: [ordinaryEvent], log_entries: [] };
+        }
         currentBoardLabel = `after-saying-${host.authoritativeRevision + 1}`;
         return {
           events: [saidEvent],
@@ -1851,13 +1857,67 @@ describe("P2P saying reply lane", () => {
     await deliverGuestAcksToHost(conn1, session1);
     expect(host.settlementEchoes.has(1)).toBe(false);
 
+    // 2c. An ordinary interaction overtaken the same way keeps `main`'s contract:
+    //     its answer frame carries `requestId` on the replacement snapshot. Only a
+    //     saying's receipt is turned into recovery.
+    parkNextGuest1Projection = true;
+    const ordinaryParked = new Promise<void>((resolve) => {
+      guest1ProjectionGate.onParked = resolve;
+    });
+    const ordinarySubmission: InteractionSubmission = {
+      interactionId: ORDINARY_CHOICE,
+      response: { type: "choose", data: { choiceId: "ordinary" as InteractionChoiceId } },
+    };
+    const ordinaryPromise = guest1.submitInteraction(ordinarySubmission, 1);
+    const ordinaryRequestId = await vi.waitFor(async () => {
+      const interactions = (await conn1.getSentMessages()).filter(
+        (m) => (m as { type?: string }).type === "interaction",
+      ) as Array<{ requestId: number }>;
+      expect(interactions.length).toBeGreaterThanOrEqual(4);
+      return interactions[interactions.length - 1].requestId;
+    });
+    const sentFramesBeforeOrdinary = (session1.send as ReturnType<typeof vi.fn>).mock.calls.length;
+    const handlingOrdinary = P2PHostAdapter.prototype["handleGuestMessage"].call(
+      host,
+      session1,
+      {
+        type: "interaction",
+        senderPlayerId: 1,
+        submission: ordinarySubmission,
+        requestId: ordinaryRequestId,
+      },
+      1_730_000_000_275,
+    );
+    await ordinaryParked;
+    currentBoardLabel = "after-second-human-set-phase-stops";
+    host.browserMutationGeneration += 1;
+    guest1ProjectionGate.release?.();
+    await handlingOrdinary;
+
+    const sentForOrdinary = (session1.send as ReturnType<typeof vi.fn>).mock.calls
+      .slice(sentFramesBeforeOrdinary)
+      .map((call) => call[0] as P2PMessage);
+    expect(sentForOrdinary).toContainEqual(expect.objectContaining({
+      type: "state_update",
+      requestId: ordinaryRequestId,
+      state: remoteState("after-second-human-set-phase-stops"),
+    }));
+    expect(sentForOrdinary).not.toContainEqual(expect.objectContaining({
+      completedRequestId: ordinaryRequestId,
+    }));
+    expect(sentForOrdinary).not.toContainEqual(expect.objectContaining({ saying: true }));
+    const ordinaryResult = await ordinaryPromise;
+    expect(ordinaryResult.delivery).toBeUndefined();
+    await deliverGuestAcksToHost(conn1, session1);
+    expect(host.settlementEchoes.has(1)).toBe(false);
+
     // 3. Genuine `action_noop` remains distinct (`delivery: "no-op"`).
     const noopPromise = guest1.submitInteraction(secondSubmission, 1);
     const noopRequestId = await vi.waitFor(async () => {
       const interactions = (await conn1.getSentMessages()).filter(
         (m) => (m as { type?: string }).type === "interaction",
       ) as Array<{ requestId: number }>;
-      expect(interactions.length).toBeGreaterThanOrEqual(4);
+      expect(interactions.length).toBeGreaterThanOrEqual(5);
       return interactions[interactions.length - 1].requestId;
     });
     await conn1.simulateData({ type: "action_noop", requestId: noopRequestId });
@@ -2154,8 +2214,14 @@ describe("P2P saying reply lane", () => {
     },
   );
 
-  it("reports a browser host's direct saying as advanced when a human guest mutation overtakes its projection", async () => {
-    const saidEvent = { type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent;
+  // A saying is classified against every later board; an ordinary command keeps
+  // `main`'s AI-only contract, so the saying lane never reclassifies it.
+  it.each(["saying", "ordinary"] as const)(
+    "classifies a browser host's direct %s overtaken by a human guest mutation",
+    async (kind) => {
+    const saidEvent = kind === "saying"
+      ? { type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent
+      : { marker: "passed" } as unknown as GameEvent;
     let releaseBroadcast!: () => void;
     let onBroadcastEntered!: () => void;
     const broadcastEntered = new Promise<void>((resolve) => {
@@ -2195,11 +2261,10 @@ describe("P2P saying reply lane", () => {
       });
     });
 
-    const saying: GameAction = {
-      type: "SayPhrase",
-      data: { payment: 12, seq: 1, at_ms: 100, report: "Saying" },
-    };
-    const hostSubmit = P2PHostAdapter.prototype.submitAction.call(host, saying, 0);
+    const action: GameAction = kind === "saying"
+      ? { type: "SayPhrase", data: { payment: 12, seq: 1, at_ms: 100, report: "Saying" } }
+      : { type: "PassPriority" };
+    const hostSubmit = P2PHostAdapter.prototype.submitAction.call(host, action, 0);
     await broadcastEntered;
     // A concurrent human guest preference mutation advances the browser engine generation.
     host.browserMutationGeneration += 1;
@@ -2208,9 +2273,10 @@ describe("P2P saying reply lane", () => {
     await expect(hostSubmit).resolves.toEqual({
       events: [saidEvent],
       log_entries: [],
-      delivery: "advanced",
+      ...(kind === "saying" ? { delivery: "advanced" } : {}),
     });
-  });
+    },
+  );
 
   it("correlates opaque saying in Native P2P mode while another guest's preference command is parked", async () => {
     const conn1 = new FakeDataConnection();

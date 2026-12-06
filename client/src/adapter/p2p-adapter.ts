@@ -277,6 +277,13 @@ interface SettlementEcho extends SettlementIngress {
   recovery?: boolean;
 }
 
+/** Whether an authority's reply settles a spoken payment (a saying). The
+ *  adapters mark it; an older reply without the marker is recognised by the
+ *  engine's `PhraseSaid` event. */
+function isSayingResult(result: SubmitResult): boolean {
+  return result.is_saying ?? result.events.some((e) => e.type === "PhraseSaid");
+}
+
 /** How a native loopback command settled relative to its seat's revision stream. */
 export type NativeCommandSettlement =
   | { kind: "publish"; revision: number }
@@ -551,11 +558,16 @@ export class NativeP2PBridge {
   ): void {
     const revision = client.lastSettledRevision;
     const seatRev = this.seatRevision(playerId);
-    if (result.delivery === "advanced" || (revision !== null && revision < seatRev)) {
-      // A stale or microtask-overtaken correlated reply settles the loopback
+    if (
+      isSayingResult(result)
+      && (result.delivery === "advanced" || (revision !== null && revision < seatRev))
+    ) {
+      // A stale or microtask-overtaken saying interaction settles the loopback
       // command without a fresh revision to publish for itself. Bind completion
       // to the overtaking revision as a recovery receipt (`completedRequestId`
       // -> `delivery: "advanced"`) instead of translating it into `action_noop`.
+      // Ordinary commands keep `main`'s contract below: a reply that cannot
+      // fan out stays absent, so the host answers it with `action_noop`.
       const targetRevision = revision !== null ? Math.max(revision + 1, seatRev) : seatRev;
       if (targetRevision >= 0) {
         this.settledCommandSettlements.set(playerId, { kind: "recovery", revision: targetRevision });
@@ -3748,14 +3760,31 @@ export class P2PHostAdapter implements EngineAdapter {
     await this.broadcastStateUpdate(transition, undefined, isSaying);
     const advanced = await this.runAiLoop(isSaying);
     void this.persistAuthoritativeState();
+    return this.hostSubmissionResult(transition, isSaying, advanced);
+  }
+
+  /**
+   * The result of the host's own submission. The AI's own boards are published
+   * to this host's screen as they happen, so after an AI follow-up the snapshot
+   * the caller reads next is the follow-up's, not this one's (`advanced`).
+   *
+   * A saying is classified against every later board: in a browser-hosted game a
+   * concurrent human mutation (another seat's phase stops, say) can also overtake
+   * it. Ordinary commands keep the AI-only contract above, so the saying lane
+   * never changes how an ordinary command settles.
+   */
+  private hostSubmissionResult(
+    transition: BrowserTransition,
+    isSaying: boolean,
+    aiAdvanced: boolean,
+  ): SubmitResult {
     if (this.nativeBridge && isSaying) {
       return this.nativeSayingSubmitResult(transition.result);
     }
-    // A later board from either the AI loop or a concurrent human mutation means
-    // the snapshot the caller reads next is no longer this submission's own pair.
     const overtaken =
-      advanced
-      || (this.nativeBridge === null
+      aiAdvanced
+      || (isSaying
+        && this.nativeBridge === null
         && transition.generation !== undefined
         && this.browserMutationGeneration !== transition.generation);
     return overtaken ? { ...transition.result, delivery: "advanced" } : transition.result;
@@ -3799,22 +3828,12 @@ export class P2PHostAdapter implements EngineAdapter {
     const transition = await this.applyBrowserMutation(() => this.nativeBridge
       ? this.nativeBridge.submitInteraction(submission, actor)
       : this.wasm.submitInteraction(submission, actor));
-    const isSaying = transition.result.is_saying ?? transition.result.events.some((e) => e.type === "PhraseSaid");
+    const isSaying = isSayingResult(transition.result);
     this.scheduleSayPhraseExpiry();
     await this.broadcastStateUpdate(transition, undefined, isSaying);
     const advanced = await this.runAiLoop(isSaying);
     void this.persistAuthoritativeState();
-    if (this.nativeBridge && isSaying) {
-      return this.nativeSayingSubmitResult(transition.result);
-    }
-    // A later board from either the AI loop or a concurrent human mutation means
-    // the snapshot the caller reads next is no longer this submission's own pair.
-    const overtaken =
-      advanced
-      || (this.nativeBridge === null
-        && transition.generation !== undefined
-        && this.browserMutationGeneration !== transition.generation);
-    return overtaken ? { ...transition.result, delivery: "advanced" } : transition.result;
+    return this.hostSubmissionResult(transition, isSaying, advanced);
   }
 
   async previewManaPayment(action: GameAction, actor: PlayerId): Promise<ObjectId[]> {
@@ -4507,10 +4526,13 @@ export class P2PHostAdapter implements EngineAdapter {
           transition.result.events,
           transition.generation,
         );
-        if (!projected.fresh) {
-          // Another browser mutation overtook this projection: the guest is
-          // receiving a newer replacement snapshot, not this transition's own
-          // board, so any correlated receipt must travel as recovery (`completedRequestId`).
+        // Another browser mutation overtook this saying's projection: the guest
+        // receives a newer replacement snapshot, not the saying's own board, so
+        // its correlated receipt travels as recovery (`completedRequestId`).
+        // An ordinary command keeps `main`'s contract: its answer frame carries
+        // `requestId` even when the snapshot is a replacement.
+        const overtakenSaying = saying === true && !projected.fresh;
+        if (overtakenSaying) {
           seatDelivery.set(pid, "advanced");
           const echo = this.settlementEchoes.get(pid);
           if (echo && echo.session === session && echo.revision === revision) {
@@ -4533,7 +4555,7 @@ export class P2PHostAdapter implements EngineAdapter {
           logEntries: projected.fresh ? transition.result.log_entries : undefined,
           ...(saying ? { saying: true } : {}),
           ...legalActionsToWire(projected.snapshot),
-        }, !projected.fresh));
+        }, overtakenSaying));
       } catch (err) {
         console.error(`[P2PHost] viewer snapshot for seat ${pid} failed; the redelivery sweep resyncs it:`, err);
       }
@@ -6091,7 +6113,13 @@ export class P2PHostAdapter implements EngineAdapter {
       this.claimSettlementEcho(ingress, settlement.revision);
       return;
     }
-    if (settlement?.kind === "recovery" || result.delivery === "advanced") {
+    // Only a saying interaction is answered as recovery when its own board was
+    // overtaken; the bridge records no recovery settlement for an ordinary
+    // command, which keeps `main`'s `action_noop` for a reply that cannot fan out.
+    if (
+      settlement?.kind === "recovery"
+      || (isSayingResult(result) && result.delivery === "advanced")
+    ) {
       const targetRevision = settlement?.revision ?? Math.max(this.authoritativeRevision, 1);
       this.claimSettlementEcho(ingress, targetRevision, true);
       if (this.nativePublishedRevision(pid) >= targetRevision) {
@@ -6311,7 +6339,7 @@ export class P2PHostAdapter implements EngineAdapter {
         // PhraseSaid (CR 702.24a), so event-based classification fails for
         // lapses. The bridge returns the authoritative classification from the
         // engine's action type.
-        const isSaying = transition.result.is_saying ?? transition.result.events.some((e) => e.type === "PhraseSaid");
+        const isSaying = isSayingResult(transition.result);
         if (this.nativeBridge) {
           await this.settleNativeGuestSubmission(pid, session, ingress, transition.result, requestId);
           break;

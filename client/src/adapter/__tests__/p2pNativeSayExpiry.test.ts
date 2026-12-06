@@ -32,6 +32,12 @@ class FakeSeatClient {
   readonly submitAction = vi.fn<(action: GameAction, actor: number) => Promise<SubmitResult>>(
     async () => ({ events: [], log_entries: [] }),
   );
+  /** The bridge reads the revision that answered a direct saying; these fakes
+   *  answer with no revision-bearing frame, as an `ActionNoOp` does. */
+  readonly settledSayingRevision = vi.fn<(result: SubmitResult) => number | undefined>(
+    () => undefined,
+  );
+  readonly lastSettledRevision: number | null = null;
   readonly exportPersistenceState = vi.fn(async () => {
     throw new Error("a projected read must not export trusted state");
   });
