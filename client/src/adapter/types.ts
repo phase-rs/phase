@@ -6259,6 +6259,19 @@ export interface SubmitResult {
   log_entries?: GameLogEntry[];
   /** Present when the action ended a takeback vote (a browser-hosted concession). */
   takeback?: TakebackNotice;
+  /**
+   * `withheld`: the command was applied, but this client was handed no board for
+   * it (the state frame was too large to send, or a dropped older view answered
+   * it before a delivered board covered it). `no-op`: the command was
+   * acknowledged without a board for it (an accepted no-op, or a stale
+   * correlated completion the host answers with `action_noop`). Either way the events
+   * are empty and the adapter's snapshot is the one from before the command, so
+   * a caller must not take it as the board this command produced.
+   * `advanced`: the command was answered, but a newer board than its own is
+   * the one a caller reads (an AI follow-up the same host ran before returning,
+   * or a later frame that also acknowledged it), not the board this command produced.
+   */
+  delivery?: "withheld" | "no-op" | "advanced";
 }
 
 /** The `SubmitResult` of an applied `submit_action` outcome. */

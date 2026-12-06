@@ -1,10 +1,39 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { EngineAdapter, GameState } from "../../adapter/types";
+import type { EngineAdapter, GameState, SubmitResult } from "../../adapter/types";
+import { nextSnapshotSeq } from "../../adapter/types";
 import { useGameStore } from "../../stores/gameStore";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory";
-import { buildGameState } from "../../test/factories/gameStateFactory";
-import { dispatchAction } from "../dispatch";
+import { gameObjectFactory } from "../../test/factories/gameObjectFactory";
+import { buildGameState, buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { abandonPendingDispatches, dispatchAction, dispatchActionWithOutcome, isDispatchIdle } from "../dispatch";
+import { clearPromptOverlayState } from "../sessionCleanup";
+
+// Scryfall Oracle: Ob Nixilis, the Fallen (154104b7-4125-4276-8bc7-9a6edfe48cb9).
+const printedText = "Landfall — Whenever a land you control enters, you may have target player lose 3 life. If you do, put three +1/+1 counters on Ob Nixilis.";
+const source = gameObjectFactory.creature(3, 3).legendary().onBattlefield()
+  .named("Ob Nixilis, the Fallen").withId(100).build();
+const checkpointState = gameStateFactory.withPlayers(0, 1).withObjects(source).onTurn(2).priority(0).build();
+const choiceState = gameStateFactory.withPlayers(0, 1).withObjects(source).onTurn(2)
+  .optionalEffectChoice({ player: 0, source_id: source.id, description: printedText }).build();
+
+function deferred<T>() {
+  // The client's ES2020 library predates Promise.withResolvers.
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+async function flushDispatchContinuations() {
+  // Drain the fulfilled submit/snapshot chain up to the still-pending checkpoint.
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+afterEach(() => {
+  abandonPendingDispatches();
+  vi.restoreAllMocks();
+});
 
 /**
  * Undo checkpoints must be engine-authored trusted envelopes captured before
@@ -78,4 +107,108 @@ describe("undo checkpoints", () => {
     expect(useGameStore.getState().stateHistory).toHaveLength(0);
     expect(useGameStore.getState().gameState).toBe(state);
   });
+  describe.each(["abandoned", "undo"] as const)("%s during checkpoint capture", (cause) => {
+    it.each(["resolve", "reject"] as const)("settles before capture can %s and preserves the replacement checkpoint", async (completion) => {
+      const checkpointGate = deferred<string>();
+      const replacementGate = deferred<SubmitResult>();
+      const oldEnvelope = { state: checkpointState, precast_shortcut_runtime: null };
+      const replacementEnvelope = { state: choiceState, precast_shortcut_runtime: null };
+      const oldSnapshot = {
+        state: checkpointState, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
+      };
+      const replacementSnapshot = {
+        state: choiceState, legalResult: buildLegalActionsResult({ actions: [] }), seq: nextSnapshotSeq(),
+        // The store keeps a checkpoint only when the snapshot's scope matches it.
+        localPosition: mockLocalPosition(choiceState),
+      };
+      const exportPersistenceState = vi.fn<NonNullable<EngineAdapter["exportPersistenceState"]>>()
+        .mockReturnValueOnce(checkpointGate.promise)
+        .mockResolvedValue(JSON.stringify(replacementEnvelope));
+      const adapter = buildEngineAdapterMock(checkpointState, {
+        exportPersistenceState,
+        submitAction: vi.fn().mockResolvedValueOnce({ events: [] }).mockReturnValueOnce(replacementGate.promise),
+        getSnapshot: vi.fn().mockResolvedValueOnce(oldSnapshot).mockResolvedValue(replacementSnapshot),
+      });
+      seedStore(checkpointState, adapter);
+      useGameStore.setState({
+        gameId: null, pendingUndoId: null, lastCommittedSeq: 0, turnCheckpoints: [],
+        waitingFor: checkpointState.waiting_for, legalActions: oldSnapshot.legalResult.actions,
+        events: [], eventHistory: [], logHistory: [], nextLogSeq: 0,
+      });
+      const commit = vi.spyOn(useGameStore.getState(), "commitEngineSnapshot");
+      const settled = vi.fn();
+      const outcome = dispatchActionWithOutcome({ type: "PassPriority" }, 0).then((result) => {
+        settled(result);
+        return result;
+      });
+      const captureSettled = vi.fn();
+      void checkpointGate.promise.then(captureSettled, captureSettled);
+      await flushDispatchContinuations();
+      // Submit and atomic fetch have finished; only the pre-action capture is outstanding.
+      expect(adapter.submitAction).toHaveBeenCalledOnce();
+      expect(adapter.getSnapshot).toHaveBeenCalledOnce();
+      expect(exportPersistenceState).toHaveBeenCalledOnce();
+      expect(exportPersistenceState.mock.invocationCallOrder[0]).toBeLessThan(
+        adapter.submitAction.mock.invocationCallOrder[0],
+      );
+      expect(settled).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+      expect(isDispatchIdle()).toBe(false);
+
+      if (cause === "abandoned") clearPromptOverlayState();
+      else abandonPendingDispatches({ cause: "undo" });
+      await expect(outcome).resolves.toEqual({ status: "superseded", cause });
+      expect(captureSettled).not.toHaveBeenCalled();
+      expect(settled).toHaveBeenCalledExactlyOnceWith({ status: "superseded", cause });
+      expect(commit).not.toHaveBeenCalled();
+      expect(useGameStore.getState().stateHistory).toEqual([]);
+      expect(isDispatchIdle()).toBe(true);
+      abandonPendingDispatches({ cause: cause === "undo" ? "abandoned" : "undo" });
+
+      const replacementSettled = vi.fn();
+      const replacement = dispatchActionWithOutcome({ type: "PassPriority" }, 0).then((result) => {
+        replacementSettled(result);
+        return result;
+      });
+      expect(adapter.submitAction).toHaveBeenCalledTimes(2);
+      expect(exportPersistenceState).toHaveBeenCalledTimes(2);
+      if (completion === "resolve") checkpointGate.resolve(JSON.stringify(oldEnvelope));
+      else checkpointGate.reject(new Error("late checkpoint failure"));
+      await flushDispatchContinuations();
+      expect(captureSettled).toHaveBeenCalledOnce();
+      expect(settled).toHaveBeenCalledExactlyOnceWith({ status: "superseded", cause });
+      expect(replacementSettled).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+      expect(useGameStore.getState().gameState).toBe(checkpointState);
+      expect(useGameStore.getState().lastCommittedSeq).toBe(0);
+      expect(useGameStore.getState().stateHistory).toEqual([]);
+      expect(useGameStore.getState().turnCheckpoints).toEqual([]);
+      expect(isDispatchIdle()).toBe(false);
+      await expect(dispatchActionWithOutcome({ type: "PassPriority" }, 0))
+        .resolves.toEqual({ status: "superseded", cause: "duplicate" });
+      expect(adapter.submitAction).toHaveBeenCalledTimes(2);
+
+      replacementGate.resolve({ events: [] });
+      await expect(replacement).resolves.toEqual({ status: "applied" });
+      await flushDispatchContinuations();
+      expect(commit).toHaveBeenCalledExactlyOnceWith(replacementSnapshot, expect.objectContaining({
+        undoCheckpoint: { state: replacementEnvelope, scope: mockLocalPosition(choiceState).scope },
+      }));
+      expect(adapter.getSnapshot).toHaveBeenCalledTimes(2);
+      expect(settled).toHaveBeenCalledExactlyOnceWith({ status: "superseded", cause });
+      expect(replacementSettled).toHaveBeenCalledExactlyOnceWith({ status: "applied" });
+      expect(useGameStore.getState().gameState).toBe(choiceState);
+      expect(useGameStore.getState().waitingFor).toEqual(choiceState.waiting_for);
+      expect(useGameStore.getState().legalActions).toEqual(replacementSnapshot.legalResult.actions);
+      expect(useGameStore.getState().lastCommittedSeq).toBe(replacementSnapshot.seq);
+      expect(useGameStore.getState().turnCheckpoints).toEqual([]);
+      // The replacement's own pre-action checkpoint is kept; the abandoned one never lands.
+      expect(useGameStore.getState().stateHistory).toEqual([
+        expect.objectContaining({ state: replacementEnvelope, scope: mockLocalPosition(choiceState).scope }),
+      ]);
+      expect(useGameStore.getState().stateHistory.map((entry) => entry.state)).not.toContainEqual(oldEnvelope);
+      expect(isDispatchIdle()).toBe(true);
+    });
+  });
+
 });
