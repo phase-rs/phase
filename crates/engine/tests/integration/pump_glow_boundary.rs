@@ -1443,3 +1443,97 @@ fn ready_prefix_publishes_per_applied_boundary_and_a_refusal_publishes_none() {
     ));
     assert_eq!(state.priority_windows_opened, c);
 }
+
+#[test]
+fn ready_prefix_with_accepted_items_owes_one_extra_window_only_if_the_remainder_advances() {
+    // Giant Growth: "Target creature gets +3/+3 until end of turn."
+    // Lightning Bolt: "Lightning Bolt deals 3 damage to any target."
+    // Doomed Traveler: "When this creature dies, create a 1/1 white Spirit creature token with flying."
+
+    // (a) Accepted prefix, then a remainder that advances. Giant Growth (top of the stack) is
+    // proven and resolved by the prefix; the Bolt on Doomed Traveler then queues a dies trigger,
+    // so the proof refuses it (CR 603.3b) and the Auto-pass remainder resolves it.
+    let mut s = scenario();
+    let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let traveler = s.add_real_card(P0, "Doomed Traveler", Zone::Battlefield, db());
+    let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db());
+    let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+    mana(&mut s, &[(ManaType::Green, 1), (ManaType::Red, 1)]);
+    let mut r = s.build();
+    r.cast(bolt).target_object(traveler).commit();
+    r.cast(growth).target_object(bear).commit();
+    let mut state = r.state().clone();
+    legacy_ready(&mut state);
+
+    let mut stopped = state.clone();
+    let prefix =
+        resolve_all_ready_prefix_with(&mut stopped, P0, ResolveAllContinuation::StopAtPriority)
+            .unwrap();
+    assert_eq!(
+        prefix.items_resolved, 1,
+        "reach: the prefix accepted Giant Growth and refused the Bolt"
+    );
+    assert_eq!(stopped.stack.len(), 1, "reach: the Bolt is still pending");
+
+    let c = state.priority_windows_opened;
+    let result =
+        resolve_all_ready_prefix_with(&mut state, P0, ResolveAllContinuation::AutoPassRemainder)
+            .unwrap();
+    assert!(
+        result.items_resolved > prefix.items_resolved,
+        "reach: the remainder's drive advanced and resolved the Bolt"
+    );
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(
+        state.priority_windows_opened,
+        c + u64::from(prefix.items_resolved) + 1,
+        "one window per proven item plus one for the advancing remainder"
+    );
+    windows_agree(&state);
+
+    // (b) Accepted prefix, then an idle remainder: the prefix resolves the whole stack, so the
+    // Auto-pass remainder has nothing to drive and owes no window of its own.
+    let build = || {
+        let mut s = scenario();
+        let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+        let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db());
+        let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+        mana(&mut s, &[(ManaType::Green, 1), (ManaType::Red, 1)]);
+        let mut r = s.build();
+        r.cast(growth).target_object(bear).commit();
+        r.cast(bolt).target_player(P1).commit();
+        r.state().clone()
+    };
+    let mut state = build();
+    legacy_ready(&mut state);
+    let mut stopped = state.clone();
+    let prefix =
+        resolve_all_ready_prefix_with(&mut stopped, P0, ResolveAllContinuation::StopAtPriority)
+            .unwrap();
+    assert_eq!(
+        prefix.items_resolved, 2,
+        "reach: the prefix took both items"
+    );
+    complete(&stopped);
+
+    let c = state.priority_windows_opened;
+    let result =
+        resolve_all_ready_prefix_with(&mut state, P0, ResolveAllContinuation::AutoPassRemainder)
+            .unwrap();
+    assert_eq!(
+        result.items_resolved, prefix.items_resolved,
+        "reach: the remainder resolved nothing further"
+    );
+    complete(&state);
+    assert_eq!(
+        (state.turn_number, state.phase),
+        (stopped.turn_number, stopped.phase),
+        "reach: the idle remainder did not advance the game"
+    );
+    assert_eq!(
+        state.priority_windows_opened,
+        c + u64::from(prefix.items_resolved),
+        "an idle remainder adds nothing beyond the per-item windows"
+    );
+    windows_agree(&state);
+}
