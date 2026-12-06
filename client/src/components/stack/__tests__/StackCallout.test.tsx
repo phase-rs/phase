@@ -169,6 +169,20 @@ describe("StackCallout placement", () => {
 
   // It fades out rather than vanishing; while it does, it is only a picture: not read, not
   // focusable or clickable, and not the open bubble (another may already be fading in).
+  // With no room beside, below or above the panel, a card scrolled up out of the pile (an older
+  // entry kept focused while the pile scrolls) must not take its bubble off the board.
+  it("stays on the board when its card has scrolled above the pile and nothing fits beside it", () => {
+    setViewport(390, 844);
+    panelRect = new DOMRect(12, 60, 366, 724);
+    cardRect = new DOMRect(28, -900, 334, 156);
+    render(<Harness side="left" cardHeight={156} />);
+    const box = placed();
+    // Reach guard: the fallback placement, not beside the panel.
+    expect(box.beside).toBe(false);
+    expect(box.top).toBeGreaterThanOrEqual(8);
+    expect(box.bottom).toBeLessThanOrEqual(844 - 8);
+  });
+
   it("stays visible but inert while it fades out", () => {
     setViewport(1440, 900);
     panelRect = new DOMRect(1200, 60, 200, 700);

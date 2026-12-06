@@ -336,3 +336,55 @@ describe("a stack entry leaving the stack", () => {
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
   });
 });
+
+describe("a stack card's preview from the pointer resting on it", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    presence.present = true;
+    useGameStore.getState().reset();
+    const gameState = buildGameState({ objects: {}, stack: [ability] });
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    useUiStore.getState().dismissPreview();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    useUiStore.getState().dismissPreview();
+  });
+
+  // A preview opened elsewhere while the pointer waits out the rest (keyboard focus on another
+  // card, a click on the battlefield) is the newer request: the rest must not replace it.
+  it.each([
+    { elsewhere: false, preview: 42 },
+    { elsewhere: true, preview: 99 },
+  ])("does not replace a preview opened while it waited (opened elsewhere: $elsewhere)", ({ elsewhere, preview }) => {
+    render(view());
+    fireEvent.mouseOver(card());
+    act(() => vi.advanceTimersByTime(100));
+    if (elsewhere) act(() => useUiStore.getState().inspectObject(99));
+    act(() => vi.advanceTimersByTime(1000));
+    expect(useUiStore.getState().inspectedObjectId).toBe(preview);
+  });
+
+  // A tap's emulated mouse events (a touch screen 1024px or wider) are not a mouse resting on
+  // the card: the first tap on a shut ability opens its bubble and no preview. A mouse still
+  // does, after its rest.
+  it.each([
+    { pointerType: "mouse", preview: 42 },
+    { pointerType: "touch", preview: null },
+    { pointerType: "pen", preview: null },
+  ])("opens a preview after the rest only for a mouse ($pointerType)", ({ pointerType, preview }) => {
+    render(view());
+    // The browser's order for a press: pointer events, then (for touch and pen) the emulated
+    // mouse events.
+    fireEvent.pointerOver(card(), { pointerType });
+    fireEvent.pointerDown(card(), { pointerType, pointerId: 1, isPrimary: true, button: 0 });
+    fireEvent.pointerUp(card(), { pointerType, pointerId: 1, isPrimary: true, button: 0 });
+    fireEvent.mouseOver(card());
+    act(() => vi.advanceTimersByTime(1000));
+    expect(useUiStore.getState().inspectedObjectId).toBe(preview);
+  });
+});

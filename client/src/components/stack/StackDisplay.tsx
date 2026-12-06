@@ -307,12 +307,17 @@ export function StackDisplay({
     if (!liveEntryIds.current.has(entryId)) return;
     setClaimedStackEntryId((current) => current === null || current === entryId ? current : null);
   }, []);
-  // The entry whose bubble Escape shut. It stays shut, also as the default bubble, until that
-  // entry itself is asked for again (hovered, clicked or tapped, or focus arriving at it); focus or hover
-  // leaving, or another entry asked for, does not reopen it.
-  const [dismissedCalloutEntryId, setDismissedCalloutEntryId] = useState<ObjectId | null>(null);
+  // The entries whose bubbles Escape or the bolt tab shut. Each stays shut, also as the default
+  // bubble, until that entry itself is asked for again (hovered, clicked or tapped, or focus
+  // arriving at it); focus or hover leaving, or another entry asked for or shut, does not reopen it.
+  const [dismissedCalloutEntryIds, setDismissedCalloutEntryIds] = useState<ReadonlySet<ObjectId>>(() => new Set());
   const clearCalloutDismissal = useCallback((entryId: ObjectId) => {
-    setDismissedCalloutEntryId((current) => current === entryId ? null : current);
+    setDismissedCalloutEntryIds((current) => {
+      if (!current.has(entryId)) return current;
+      const next = new Set(current);
+      next.delete(entryId);
+      return next;
+    });
   }, []);
   // Whether an ability callout fits beside the panel, measured after every render (resize,
   // dock and scale all re-render), on each frame of a drag (see useStackBoardBounds), and
@@ -526,7 +531,9 @@ export function StackDisplay({
   const calloutRepresentative = calloutEntry === undefined
     ? null
     : stackEntryRepresentatives.get(calloutEntry) ?? calloutEntry;
-  const calloutEntryId = calloutRepresentative === dismissedCalloutEntryId ? null : calloutRepresentative;
+  const calloutEntryId = calloutRepresentative !== null && dismissedCalloutEntryIds.has(calloutRepresentative)
+    ? null
+    : calloutRepresentative;
   const widthScale =
     viewport.width < 640 ? 0.58 :
       viewport.width < 1024 ? 0.72 :
@@ -900,7 +907,7 @@ export function StackDisplay({
                           setClaimedStackEntryId(entry.id);
                         }}
                         onDismissCallout={() => {
-                          setDismissedCalloutEntryId(entry.id);
+                          setDismissedCalloutEntryIds((current) => current.has(entry.id) ? current : new Set(current).add(entry.id));
                           setPinnedStackEntryId((current) => current === entry.id ? null : current);
                           setClaimedStackEntryId((current) => current === entry.id ? null : current);
                         }}

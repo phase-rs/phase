@@ -361,6 +361,52 @@ describe("StackEntry", () => {
     rects.mockRestore();
   });
 
+  // A row hidden while its card flies (the flight veil hides it with visibility) cannot take
+  // focus, so Tab out of the bubble skips it, as the browser's own Tab would.
+  it("skips a row hidden by a card flight when Tab leaves the callout", async () => {
+    const rects = vi.spyOn(Element.prototype, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+    const entry: StackEntryType = buildStackEntry({
+      id: 77,
+      source_id: 42,
+      controller: 0,
+      kind: {
+        type: "TriggeredAbility",
+        data: { source_id: 42, ability: { targets: [], source_card_id: 7 }, source_name: "Ophiomancer" },
+      },
+    });
+    const gameState = createGameState({ objects: {}, stack: [entry] });
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    render(
+      <>
+        <StackEntry calloutOpen entry={entry} index={0} isTop isPending cardSize={{ width: 120, height: 168 }} />
+        <div style={{ visibility: "hidden" }}>
+          <button type="button">Veiled row</button>
+        </div>
+        <button type="button">After the stack</button>
+      </>,
+    );
+    await screen.findByRole("button", { name: /auto-pass/i });
+    const tabbable = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const card = document.querySelector<HTMLElement>('[data-stack-entry="77"]')!;
+    const callout = screen.getByTestId("stack-callout");
+    const inCard = [card, ...card.querySelectorAll<HTMLElement>(tabbable)];
+    const inCallout = [...callout.querySelectorAll<HTMLElement>(tabbable)];
+    const lastInCard = inCard[inCard.length - 1];
+    const lastInCallout = inCallout[inCallout.length - 1];
+
+    act(() => lastInCard.focus());
+    fireEvent.keyDown(lastInCard, { key: "Tab" });
+    // Reach guard: the bridge took focus into the callout.
+    expect(document.activeElement).toBe(inCallout[0]);
+    fireEvent.focusIn(inCallout[0], { relatedTarget: lastInCard });
+    act(() => lastInCallout.focus());
+    fireEvent.keyDown(lastInCallout, { key: "Tab" });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "After the stack" }));
+    rects.mockRestore();
+  });
+
   // An ability's text longer than its 40vh cap scrolls, so the keyboard must reach it: the
   // card's Tab bridge stops on the text before the bubble's controls, and only when it
   // overflows (short text adds no tab stop).

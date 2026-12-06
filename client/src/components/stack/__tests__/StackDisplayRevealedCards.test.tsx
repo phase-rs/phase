@@ -338,6 +338,115 @@ describe("StackDisplay revealed cards", () => {
     expect(shown()).toEqual(["Revealed: Three Drop"]);
   });
 
+  // Every bubble Escape shut stays shut, not only the latest: shut one, then another, and when the
+  // first becomes the one that resolves next, it does not reopen unasked.
+  it("keeps each Escaped bubble shut, not only the last one", () => {
+    const reflexive = (id: number) =>
+      buildStackEntry({
+        id,
+        source_id: 0,
+        controller: 0,
+        kind: {
+          type: "TriggeredAbility",
+          data: { source_id: 0, ability: { targets: [] }, source_name: "Calibrated Blast" },
+        },
+      });
+    const state = (ids: number[]) => buildGameState({
+      objects: {},
+      stack: ids.map(reflexive),
+      derived: {
+        stack_display_groups: ids.map((id) => ({ representative: id, count: 1, member_ids: [id] })),
+        stack_revealed_cards: { "5": ["One Drop"], "6": ["Two Drop"], "7": ["Three Drop"] },
+      },
+    });
+    const show = (ids: number[]) => {
+      const gameState = state(ids);
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+    };
+    show([5, 6, 7]);
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+      </>,
+    );
+    const shown = () => screen.queryByTestId("stack-callout") === null
+      ? []
+      : within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+    const entry = (id: number) => document.querySelector<HTMLElement>(`[data-stack-entry="${id}"]`)!;
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+
+    // Reach guard: the entry that resolves next shows its bubble unasked.
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+    act(() => entry(6).focus());
+    expect(shown()).toEqual(["Revealed: Two Drop"]);
+    fireEvent.keyDown(entry(6), { key: "Escape" });
+    expect(shown()).toEqual([]);
+    act(() => entry(7).focus());
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+    fireEvent.keyDown(entry(7), { key: "Escape" });
+    act(() => elsewhere.focus());
+    expect(shown()).toEqual([]);
+
+    // The top one resolves: the first shut one now resolves next, and stays shut.
+    show([5, 6]);
+    act(() => vi.advanceTimersByTime(2000));
+    expect(shown()).toEqual([]);
+    // Asked for again, it opens.
+    act(() => entry(6).focus());
+    expect(shown()).toEqual(["Revealed: Two Drop"]);
+  });
+
+  // The bolt tab leaves focus where it was, but not inside the bubble it shuts: focus there
+  // goes to the tab, so the keyboard keeps its place in the stack.
+  it("moves focus from inside a bubble to its bolt tab when the tab shuts it", () => {
+    const reflexive = (id: number) =>
+      buildStackEntry({
+        id,
+        source_id: 0,
+        controller: 0,
+        kind: {
+          type: "TriggeredAbility",
+          data: { source_id: 0, ability: { targets: [] }, source_name: "Calibrated Blast" },
+        },
+      });
+    const gameState = buildGameState({
+      objects: {},
+      stack: [reflexive(6), reflexive(7)],
+      derived: {
+        stack_display_groups: [
+          { representative: 6, count: 1, member_ids: [6] },
+          { representative: 7, count: 1, member_ids: [7] },
+        ],
+        stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] },
+      },
+    });
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    useUiStore.setState({ inspectedObjectId: null });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const top = document.querySelector<HTMLElement>('[data-stack-entry="7"]')!;
+    const tab = within(top).getByTestId("stack-callout-toggle");
+    const control = within(screen.getByTestId("stack-callout")).getByRole("button", { name: /auto-pass/i });
+    act(() => control.focus());
+    // Reach guard: focus is inside the open bubble.
+    expect(control).toHaveFocus();
+
+    fireEvent.pointerDown(tab, { pointerType: "mouse" });
+    expect(fireEvent.mouseDown(tab)).toBe(false);
+    fireEvent.click(tab);
+    expect(screen.queryByTestId("stack-callout")).toBeNull();
+    expect(tab).toHaveFocus();
+    // Focus moving to the tab is not focus arriving at the entry: the bubble stays shut, and
+    // no preview opens.
+    act(() => vi.advanceTimersByTime(600));
+    expect(screen.queryByTestId("stack-callout")).toBeNull();
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+
   // Escape leaves focus on the card, so a click on it fires no focus or hover: the click
   // itself, by any pointer, asks for the bubble again.
   for (const pointerType of ["mouse", "touch", "pen"] as const) {

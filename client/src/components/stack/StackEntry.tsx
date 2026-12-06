@@ -252,18 +252,30 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       } else {
         pending = setTimeout(() => {
           pending = null;
+          // A preview opened while it waited (a tap or another card) stays: the rest does
+          // not replace it.
+          if (useUiStore.getState().inspectedObjectId !== null) return;
           openPreview();
         }, STACK_HOVER_PREVIEW_DELAY_MS);
       }
     };
-    const over = (event: MouseEvent) =>
+    // A touch or pen tap also fires a compatibility mouseover; only a mouse rests on the card.
+    let overPointerType: string | null = null;
+    const pointerOver = (event: PointerEvent) => {
+      overPointerType = event.pointerType || null;
+    };
+    const over = (event: MouseEvent) => {
+      if (overPointerType === "touch" || overPointerType === "pen") return;
       setOnSurface(event.target instanceof Element && elementInCardHover(event.target));
+    };
     const leave = () => setOnSurface(false);
+    card.addEventListener("pointerover", pointerOver);
     card.addEventListener("mouseover", over);
     card.addEventListener("mouseleave", leave);
     return () => {
       cancelPending();
       if (onSurface) closeOwnPreview();
+      card.removeEventListener("pointerover", pointerOver);
       card.removeEventListener("mouseover", over);
       card.removeEventListener("mouseleave", leave);
     };
@@ -944,6 +956,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           onClick={(event) => {
             event.stopPropagation();
             if (showCallout) {
+              // Focus inside the bubble would go to the page when it closes; keep it on the tab.
+              if (calloutRef.current?.contains(document.activeElement)) event.currentTarget.focus();
               setShrinkExit(true);
               onDismissCallout?.();
             } else {
@@ -1305,7 +1319,10 @@ const TABBABLE = 'button:not([disabled]), [href], input:not([disabled]), select:
 /** Elements Tab reaches inside `root`, in document order; `withRoot` counts `root` itself first. */
 function tabbables(root: HTMLElement, withRoot: boolean): HTMLElement[] {
   const inside = Array.from(root.querySelectorAll<HTMLElement>(TABBABLE))
-    .filter((element) => !element.closest("[inert]") && element.getClientRects().length > 0);
+    // A row veiled for a card flight (visibility: hidden) is laid out but takes no focus.
+    .filter((element) => !element.closest("[inert]")
+      && element.getClientRects().length > 0
+      && getComputedStyle(element).visibility !== "hidden");
   return withRoot && root.tabIndex >= 0 ? [root, ...inside] : inside;
 }
 

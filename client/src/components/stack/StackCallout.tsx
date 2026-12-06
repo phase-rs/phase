@@ -191,6 +191,9 @@ export function StackCallout({
           } else {
             [top, below] = [Math.max(areaTop, cardBox.top - STACK_CALLOUT_GAP_PX - height), false];
           }
+          // On the board whatever the card's place: a card scrolled out of the pile (an older
+          // entry kept focused) would otherwise take the bubble off it.
+          top = Math.max(areaTop, Math.min(top, areaBottom - height));
           const tailAt = Math.round(Math.max(TAIL_INSET_PX, Math.min(anchorX - left, width - TAIL_INSET_PX)));
           next = { left, top: Math.round(top), width, tailAt, tailEdge: below ? "top" : "bottom", originLeft, originTop, maxContentHeight };
         }
