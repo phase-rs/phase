@@ -255,6 +255,12 @@ fn cleanup_discard_batches_two_cards_into_one_magmakin_trigger() {
         runner.state().stack.is_empty(),
         "Magmakin trigger must resolve"
     );
+    // CR 603.2c: "that much" is the number of cards discarded in the one event.
+    assert_eq!(
+        runner.state().players[1].life,
+        18,
+        "two cards discarded at once deal two damage"
+    );
 }
 
 #[test]

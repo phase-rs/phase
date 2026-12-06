@@ -1292,6 +1292,16 @@ pub(crate) fn count_trigger_subjects_in_batch(
 ) -> Option<u32> {
     let filter = match valid_card {
         Some(f) if !matches!(f, TargetFilter::SelfRef) => f,
+        // CR 701.9a + CR 603.2c: "Whenever you discard one or more cards, ...
+        // that much" (Magmakin Artillerist) has no card filter — every
+        // discard in the matched batch counts, one card per `Discarded` event.
+        None if !events.is_empty()
+            && events
+                .iter()
+                .all(|event| matches!(event, GameEvent::Discarded { .. })) =>
+        {
+            return Some(usize_to_u32_saturating(events.len()));
+        }
         _ => return None,
     };
     let count = events.iter().fold(0u32, |acc, event| {
