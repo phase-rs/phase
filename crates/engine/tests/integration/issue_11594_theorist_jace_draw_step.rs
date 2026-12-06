@@ -304,6 +304,12 @@ fn theorist_draws_at_opposing_team_shared_draw_step() {
          with P2 as chooser and [P2, P3] as candidates; got {:?}",
         runner.state().waiting_for
     );
+    assert!(
+        runner.state().stack.is_empty(),
+        "CR 603.3 + CR 504.1: The Theorist's trigger must not be placed on the stack before \
+         the active team's turn-based draws complete; got {:?}",
+        runner.state().stack
+    );
     assert_eq!(player_hand_count(&runner, P0), p0_before);
     assert_eq!(player_hand_count(&runner, P2), p2_before);
     assert_eq!(player_hand_count(&runner, P3), p3_before);
