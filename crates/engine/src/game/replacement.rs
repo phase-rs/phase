@@ -9755,7 +9755,10 @@ fn evaluate_replacement_condition(
             };
             match ctrl_ref {
                 ControllerRef::You => event_source_controller == controller,
-                ControllerRef::Opponent => event_source_controller != controller,
+                // CR 102.3: a teammate is not an opponent.
+                ControllerRef::Opponent => {
+                    super::topology::is_opponent(state, controller, event_source_controller)
+                }
                 ControllerRef::ScopedPlayer
                 | ControllerRef::TargetPlayer
                 | ControllerRef::TargetOpponent

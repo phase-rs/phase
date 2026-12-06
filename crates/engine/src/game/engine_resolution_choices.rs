@@ -1236,6 +1236,7 @@ pub(crate) fn settle_player_choice_after_departure(
         return Ok(DepartureSettlement::NotSettled);
     };
     if !choice_type.chooses_player()
+        || (source.is_none() && effects::scoped_library_search::awaits_team_order(state))
         || source.as_ref().is_some_and(|source| {
             source.binding == crate::types::game_state::NamedChoiceSourceBinding::PendingEntry
         })
@@ -10340,10 +10341,12 @@ pub(super) fn handle_resolution_choice(
                 ..
             },
             GameAction::ChooseOption { choice },
-        ) if state
-            .pending_cleanup_discards
-            .as_ref()
-            .is_some_and(|batch| !batch.choices.is_empty())
+        ) if effects::scoped_discard::awaits_team_order(state)
+            || effects::scoped_library_search::awaits_team_order(state)
+            || state
+                .pending_cleanup_discards
+                .as_ref()
+                .is_some_and(|batch| !batch.choices.is_empty())
             || zone_pipeline::staged_discard_replacement_order_pending(state) =>
         {
             let seat = choice
@@ -10356,6 +10359,20 @@ pub(super) fn handle_resolution_choice(
                         "Choose a player with an outstanding decision".into(),
                     )
                 })?;
+            if effects::scoped_discard::awaits_team_order(state) {
+                effects::scoped_discard::choose_team_order(state, seat)
+                    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+                return Ok(ResolutionChoiceOutcome::WaitingFor(
+                    state.waiting_for.clone(),
+                ));
+            }
+            if effects::scoped_library_search::awaits_team_order(state) {
+                effects::scoped_library_search::choose_team_order(state, seat)
+                    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+                return Ok(ResolutionChoiceOutcome::WaitingFor(
+                    state.waiting_for.clone(),
+                ));
+            }
             let next = turns::choose_cleanup_discarder(state, seat)
                 .or_else(|| {
                     zone_pipeline::choose_staged_discard_replacement_player(state, seat, events)

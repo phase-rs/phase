@@ -4113,6 +4113,24 @@ pub(super) fn next_cleanup_prompt(
     }
 }
 
+/// CR 805.6: the first unfinished APNAP group orders its eligible members.
+pub(super) fn apnap_team_order_prompt(
+    state: &GameState,
+    eligible: &[PlayerId],
+) -> Option<WaitingFor> {
+    let &first = eligible.first()?;
+    if !super::topology::side_takes_shared_turn(state, first) {
+        return None;
+    }
+    let members = super::topology::team_members(state, first);
+    let candidates: Vec<_> = eligible
+        .iter()
+        .copied()
+        .filter(|seat| members.contains(seat))
+        .collect();
+    (candidates.len() > 1).then(|| team_order_prompt(state, first, candidates.into_iter()))
+}
+
 pub(super) fn team_order_prompt(
     state: &GameState,
     member: PlayerId,

@@ -463,6 +463,58 @@ fn relative_discard_this_way_borderland_keeps_the_trigger_controller_after_theft
     ));
 }
 
+fn choose_active_team_order(runner: &mut GameRunner, first: PlayerId) {
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::NamedChoice { player: P0, options, .. }
+            if options.len() == 2 && options.iter().any(|option| option == "0")
+                && options.iter().any(|option| option == "1")),
+        "expected both active teammates, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseOption {
+            choice: first.0.to_string(),
+        })
+        .unwrap();
+}
+
+#[test]
+fn relative_discard_this_way_borderland_teammate_baloth_goes_to_graveyard() {
+    let mut scenario = GameScenario::new_with_format(
+        engine::types::format::FormatConfig::two_headed_giant(),
+        4,
+        56,
+    );
+    scenario.at_phase(Phase::PreCombatMain);
+    let explorer = add_explorer(&mut scenario);
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let baloth = scenario.add_real_card(P1, "Obstinate Baloth", Zone::Hand, db);
+    scenario.add_real_card(P1, "Forest", Zone::Library, db);
+    let mut runner = scenario.build();
+
+    runner.cast(explorer).commit().stop_at_optional().resolve();
+    assert_discard_prompt(&runner, P1, baloth);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![baloth],
+        })
+        .unwrap();
+    // CR 102.3: P0 controls the trigger and is P1's teammate.
+    assert_eq!(runner.state().objects[&baloth].zone, Zone::Graveyard);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P1, source_id, .. } if source_id == explorer
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(runner.state().stack.is_empty());
+}
+
 #[test]
 fn relative_discard_this_way_borderland_teammates_choose_replacement_order() {
     for (first, second) in [(P0, P1), (P1, P0)] {
@@ -491,8 +543,8 @@ fn relative_discard_this_way_borderland_teammates_choose_replacement_order() {
         );
         let swamp = scenario.add_land_to_hand(P0, "Swamp").id();
         let mountain = scenario.add_land_to_hand(P1, "Mountain").id();
-        scenario.add_real_card(P0, "Forest", Zone::Library, db);
-        scenario.add_real_card(P1, "Island", Zone::Library, db);
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db);
+        let island = scenario.add_real_card(P1, "Island", Zone::Library, db);
         let mut runner = scenario.build();
         runner
             .cast(mirrormade)
@@ -503,30 +555,30 @@ fn relative_discard_this_way_borderland_teammates_choose_replacement_order() {
         assert_eq!(runner.state().objects[&mirrormade].zone, Zone::Battlefield);
         assert_eq!(runner.state().objects[&mirrormade].name, "Library of Leng");
         runner.cast(explorer).commit().stop_at_optional().resolve();
-        for (player, card) in [(P0, swamp), (P1, mountain)] {
+        // CR 805.6 + CR 101.4a: choose whose private discard decision comes first.
+        choose_active_team_order(&mut runner, first);
+        let hand_card = |player| if player == P0 { swamp } else { mountain };
+        for player in [first, second] {
+            let card = hand_card(player);
             assert_discard_prompt(&runner, player, card);
-            runner
+            if player == second {
+                let view = filter_state_for_viewer(runner.state(), second);
+                assert!(view
+                    .pending_player_scope_choice
+                    .unwrap()
+                    .selections
+                    .is_empty());
+            }
+            let answer = runner
                 .act(GameAction::SelectCards { cards: vec![card] })
                 .unwrap();
+            assert!(!answer
+                .events
+                .iter()
+                .any(|event| matches!(event, GameEvent::Discarded { .. })));
         }
 
-        // CR 805.6: both heads can be selected to decide first.
-        let WaitingFor::NamedChoice {
-            player, options, ..
-        } = &runner.state().waiting_for
-        else {
-            panic!(
-                "expected a team order, got {:?}",
-                runner.state().waiting_for
-            );
-        };
-        assert_eq!(*player, P0);
-        assert_eq!(options, &["0".to_string(), "1".to_string()]);
-        runner
-            .act(GameAction::ChooseOption {
-                choice: first.0.to_string(),
-            })
-            .unwrap();
+        choose_active_team_order(&mut runner, first);
 
         for player in [first, second] {
             let WaitingFor::ReplacementChoice {
@@ -561,15 +613,69 @@ fn relative_discard_this_way_borderland_teammates_choose_replacement_order() {
         };
         assert_eq!(runner.state().objects[&on_top].zone, Zone::Library);
         assert_eq!(runner.state().objects[&discarded].zone, Zone::Graveyard);
-        for player in [P0, P1] {
+        // The team may order the offers and the private card choices independently.
+        choose_active_team_order(&mut runner, first);
+        for player in [first, second] {
             assert!(matches!(
                 runner.state().waiting_for,
                 WaitingFor::OptionalEffectChoice { player: chooser, source_id, .. }
                     if chooser == player && source_id == explorer
             ));
             runner
-                .act(GameAction::DecideOptionalEffect { accept: false })
+                .act(GameAction::DecideOptionalEffect { accept: true })
                 .unwrap();
+        }
+
+        choose_active_team_order(&mut runner, second);
+        // The Leng replacement put a basic land on top of the first head's library.
+        let basic = |player| if player == P0 { forest } else { island };
+        let first_find = basic(second);
+        let second_find = basic(first);
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::SearchChoice { player, cards, .. }
+            if *player == second && cards.contains(&first_find))
+        );
+        let first_pick = runner
+            .act(GameAction::SelectCards {
+                cards: vec![first_find],
+            })
+            .unwrap();
+        assert_eq!(runner.state().objects[&first_find].zone, Zone::Library);
+        assert_eq!(runner.state().objects[&second_find].zone, Zone::Library);
+        assert!(!first_pick
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::CardsRevealed { .. })));
+        let view = filter_state_for_viewer(runner.state(), first);
+        let engine::types::game_state::ScopedLibrarySearchPhase::CollectSelections {
+            selections,
+            ..
+        } = view.pending_scoped_library_search.unwrap().phase
+        else {
+            panic!("expected private collected selection");
+        };
+        assert_eq!(selections.len(), 1);
+        assert_eq!(selections[0].0, second);
+        assert_eq!(selections[0].1[0].object_id, ObjectId(0));
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::SearchChoice { player, cards, .. }
+            if *player == first && cards.contains(&second_find))
+        );
+        let delivery = runner
+            .act(GameAction::SelectCards {
+                cards: vec![second_find],
+            })
+            .unwrap();
+        assert_eq!(
+            delivery
+                .events
+                .iter()
+                .filter(|event| matches!(event, GameEvent::CardsRevealed { .. }))
+                .count(),
+            2
+        );
+        for card in [first_find, second_find] {
+            assert_eq!(runner.state().objects[&card].zone, Zone::Hand);
         }
         assert!(runner.state().stack.is_empty());
         assert!(matches!(

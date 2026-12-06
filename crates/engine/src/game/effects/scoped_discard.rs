@@ -264,8 +264,7 @@ fn collect_scoped_discard_choices(
     events: &mut Vec<GameEvent>,
     depth: u32,
 ) -> Result<Option<super::ResolutionProgress>, EffectError> {
-    while !remaining.is_empty() {
-        let seat = remaining.remove(0);
+    while let Some(&seat) = remaining.first() {
         match scoped_discard_step(state, template, original_controller, seat) {
             ScopedDiscardStep::Noop => {}
             ScopedDiscardStep::Forced(cards) => {
@@ -277,18 +276,79 @@ fn collect_scoped_discard_choices(
                 up_to,
                 cards,
             } => {
+                let order = if crate::game::topology::side_takes_shared_turn(state, seat) {
+                    let eligible: Vec<_> = remaining
+                        .iter()
+                        .copied()
+                        .filter(|&seat| {
+                            matches!(
+                                scoped_discard_step(state, template, original_controller, seat),
+                                ScopedDiscardStep::Prompt { .. }
+                            )
+                        })
+                        .collect();
+                    crate::game::turns::apnap_team_order_prompt(state, &eligible)
+                } else {
+                    None
+                };
+                if let Some(prompt) = order {
+                    state.waiting_for = prompt;
+                } else {
+                    remaining.remove(0);
+                    set_scoped_discard_waiting_for(state, template, player, count, up_to, cards);
+                }
                 state.pending_player_scope_choice = Some(PendingPlayerScopeChoice {
                     ability: Box::new(template.clone()),
                     remaining_players: remaining,
                     selections,
                     announced_discarders: Default::default(),
                 });
-                set_scoped_discard_waiting_for(state, template, player, count, up_to, cards);
                 return Ok(None);
             }
         }
+        remaining.remove(0);
     }
     deliver_scoped_discards(state, template, selections, events, depth).map(Some)
+}
+
+pub(crate) fn awaits_team_order(state: &GameState) -> bool {
+    state
+        .pending_player_scope_choice
+        .as_ref()
+        .is_some_and(|pending| matches!(pending.ability.effect, Effect::Discard { .. }))
+}
+
+pub(crate) fn choose_team_order(state: &mut GameState, seat: PlayerId) -> Result<(), EffectError> {
+    let pending = state
+        .pending_player_scope_choice
+        .as_ref()
+        .expect("discard order requires the scoped carrier");
+    let template = &pending.ability;
+    let ScopedDiscardStep::Prompt {
+        player,
+        count,
+        up_to,
+        cards,
+    } = scoped_discard_step(state, template, template.controller, seat)
+    else {
+        return Err(EffectError::InvalidParam(
+            "No discard choice for that player".into(),
+        ));
+    };
+    if !pending.remaining_players.contains(&seat) || !crate::game::players::is_alive(state, seat) {
+        return Err(EffectError::InvalidParam(
+            "No remaining discard choice for that player".into(),
+        ));
+    }
+    let template = template.clone();
+    state
+        .pending_player_scope_choice
+        .as_mut()
+        .expect("carrier stays installed")
+        .remaining_players
+        .retain(|&player| player != seat);
+    set_scoped_discard_waiting_for(state, &template, player, count, up_to, cards);
+    Ok(())
 }
 
 /// Entry from the `player_scope` fan-out for a bare scoped discard.
@@ -409,6 +469,15 @@ pub(crate) fn reconcile_player_scope_discard(
         return PlayerScopeDiscardReconciliation::Unchanged;
     };
     let source_id = pending.ability.source_id;
+    let order_chooser = match &state.waiting_for {
+        WaitingFor::NamedChoice {
+            player,
+            choice_type: crate::types::ability::ChoiceType::Player { .. },
+            source: None,
+            ..
+        } => Some(*player),
+        _ => None,
+    };
     let open_chooser = match &state.waiting_for {
         WaitingFor::DiscardChoice {
             player,
@@ -424,6 +493,13 @@ pub(crate) fn reconcile_player_scope_discard(
     pending.selections.retain(|(chooser, pin)| {
         crate::game::players::is_alive(state, *chooser) && selection_is_in_hand(state, pin)
     });
+    // CR 800.4a + CR 805.6: replay a team order after pruning the roster.
+    // An empty internal answer records no discard and reuses the same drain.
+    if let Some(chooser) = order_chooser {
+        set_scoped_discard_waiting_for(state, &pending.ability, chooser, 0, false, Vec::new());
+        state.pending_player_scope_choice = Some(pending);
+        return PlayerScopeDiscardReconciliation::Settle;
+    }
     let Some(chooser) = open_chooser else {
         let actor_departed = state
             .waiting_for
