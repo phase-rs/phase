@@ -33,7 +33,7 @@ function setViewport(width: number, height: number) {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
 }
 
-function Harness({ side, cardHeight, open = true }: { side: "left" | "right"; cardHeight: number; open?: boolean }) {
+function Harness({ side, cardHeight, open = true, id = "callout" }: { side: "left" | "right"; cardHeight: number; open?: boolean; id?: string }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const calloutRef = useRef<HTMLDivElement>(null);
   // The game board StackDisplay measures (`.contain-paint`), when the case gives one.
@@ -44,7 +44,7 @@ function Harness({ side, cardHeight, open = true }: { side: "left" | "right"; ca
         <AnimatePresence>
         {open && <StackCallout
           key="callout"
-          id="callout"
+          id={id}
           anchorRef={cardRef}
           anchorOffsetPx={Math.round(cardHeight / 4)}
           side={side}
@@ -179,10 +179,34 @@ describe("StackCallout placement", () => {
     rerender(<Harness side="left" cardHeight={232} open={false} />);
     expect(screen.queryByTestId("stack-callout")).not.toBeInTheDocument();
     const leaving = screen.getByTestId("stack-callout-leaving");
+    // No other bubble opened: it stays on screen while it fades.
+    expect(leaving.style.visibility).toBe("visible");
     expect(leaving).toHaveAttribute("aria-hidden", "true");
     expect(leaving).toHaveAttribute("inert");
     expect(leaving).toHaveClass("pointer-events-none");
     expect(screen.queryByRole("group", { name: "Primeval Titan" })).not.toBeInTheDocument();
+  });
+
+  // One bubble at a time: when the next entry's bubble opens as the stack resolves, the
+  // resolved entry's bubble (whose exit waits for its card's) hides at once, never lingering
+  // beside the new one while the stack moves.
+  it("hides a leaving bubble at once when another bubble takes its place", () => {
+    setViewport(1440, 900);
+    panelRect = new DOMRect(1200, 60, 200, 700);
+    cardRect = new DOMRect(1216, 300, 168, 232);
+    const { rerender } = render(<>
+      <Harness id="resolving" side="left" cardHeight={232} />
+      <Harness id="next" side="left" cardHeight={232} open={false} />
+    </>);
+    placed();
+    rerender(<>
+      <Harness id="resolving" side="left" cardHeight={232} open={false} />
+      <Harness id="next" side="left" cardHeight={232} />
+    </>);
+    const next = placed().bubble;
+    expect(next).toHaveAttribute("id", "next");
+    expect(next.style.visibility).toBe("visible");
+    expect(screen.getByTestId("stack-callout-leaving").style.visibility).toBe("hidden");
   });
 
   // The open game log takes the lower half of a landscape screen, or a column beside the

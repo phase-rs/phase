@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { motion, useIsPresent, useReducedMotion } from "framer-motion";
 
@@ -56,6 +56,24 @@ interface StackCalloutProps {
   children: ReactNode;
 }
 
+// The bubbles open now (not leaving), by id: one bubble shows at a time, so a leaving bubble
+// whose place another has taken (the next entry's, as the stack resolves) hides at once instead
+// of lingering beside it while its card's exit plays.
+const openCallouts = new Set<string>();
+const openCalloutListeners = new Set<() => void>();
+function setCalloutOpen(id: string, open: boolean) {
+  if (open === openCallouts.has(id)) return;
+  if (open) openCallouts.add(id);
+  else openCallouts.delete(id);
+  for (const listener of openCalloutListeners) listener();
+}
+function subscribeOpenCallouts(listener: () => void) {
+  openCalloutListeners.add(listener);
+  return () => {
+    openCalloutListeners.delete(listener);
+  };
+}
+
 function samePlacement(a: CalloutPlacement | null, b: CalloutPlacement): boolean {
   return a !== null && a.left === b.left && a.top === b.top && a.width === b.width
     && a.tailAt === b.tailAt && a.tailEdge === b.tailEdge
@@ -85,6 +103,17 @@ export function StackCallout({
   // False while AnimatePresence (in StackEntry) plays the exit.
   const isPresent = useIsPresent();
   const shouldReduceMotion = useReducedMotion();
+  useLayoutEffect(() => {
+    if (!isPresent) return;
+    setCalloutOpen(id, true);
+    return () => setCalloutOpen(id, false);
+  }, [id, isPresent]);
+  // Leaving while another bubble is open: replaced, so hidden at once (it still unmounts when
+  // its exit ends). Leaving with none open, it fades out.
+  const replaced = useSyncExternalStore(
+    subscribeOpenCallouts,
+    () => !isPresent && [...openCallouts].some((open) => open !== id),
+  );
 
   useLayoutEffect(() => {
     let frame = 0;
@@ -214,7 +243,7 @@ export function StackCallout({
         left: placement ? placement.left - placement.originLeft : -9999,
         top: placement ? placement.top - placement.originTop : 0,
         width: placement?.width ?? preferredWidthPx,
-        visibility: placement ? "visible" : "hidden",
+        visibility: placement && !replaced ? "visible" : "hidden",
         transformOrigin: placement ? TAIL_ORIGIN[placement.tailEdge](placement.tailAt) : "50% 50%",
       }}
     >

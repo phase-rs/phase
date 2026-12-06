@@ -383,6 +383,40 @@ describe("one fan step for every row", () => {
     expect(imago.contains(callout)).toBe(false);
     expect(callout).toHaveAccessibleName(imago.getAttribute("aria-label")!);
   });
+
+  // The card preview is the card's: the pointer on the bubble (a React child of the card,
+  // portaled beside the panel) keeps the bubble open but never opens the preview.
+  it("opens the card preview from the card, never from its bubble", () => {
+    const ability = buildStackEntry({
+      id: 20, source_id: 1020, controller: 0,
+      kind: { type: "TriggeredAbility", data: { source_id: 0, source_name: "Genemorph Imago", ability: { targets: [] } } } as never,
+    });
+    const state = gameStateFactory.withStack(ability).params({ derived: {
+      stack_display_groups: [{ representative: 20, count: 1, member_ids: [20] }],
+      stack_entry_details: { "20": { source_name: "Genemorph Imago", kind_label: "Triggered", controller: 0 } },
+    } }).build();
+    setGameStoreForTest({ gameState: state });
+    vi.useFakeTimers();
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const imago = document.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
+    fireEvent.mouseEnter(imago);
+    expect(useUiStore.getState().inspectedObjectId).toBe(1020);
+    // Off the card onto its bubble: the preview closes (its clear waits 50ms), the bubble stays.
+    const callout = screen.getByTestId("stack-callout");
+    fireEvent.mouseLeave(imago, { relatedTarget: callout });
+    fireEvent.mouseEnter(callout, { relatedTarget: imago });
+    act(() => vi.advanceTimersByTime(100));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    expect(screen.getByTestId("stack-callout")).toBe(callout);
+    // From outside straight onto the bubble: still no preview.
+    fireEvent.mouseLeave(callout);
+    fireEvent.mouseEnter(callout);
+    act(() => vi.advanceTimersByTime(100));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    // Back onto the card: the preview opens again.
+    fireEvent.mouseEnter(imago, { relatedTarget: callout });
+    expect(useUiStore.getState().inspectedObjectId).toBe(1020);
+  });
 });
 
 describe("stack keyboard and name controls", () => {

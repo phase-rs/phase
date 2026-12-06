@@ -1,6 +1,6 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import {
-  useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode,
+  useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode,
 } from "react";
 
 import { AnimatePresence, motion } from "framer-motion";
@@ -116,6 +116,21 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // A spell's stack entry id is its object id, so a card flight veils the
   // entry by that id.
   const flightHidden = useFlightVeil(entry.id);
+
+  // The card preview opens while the pointer is on the card itself, not on its bubble: native
+  // mouseenter and mouseleave follow the DOM, where the bubble is portaled outside the card.
+  useEffect(() => {
+    const card = cardRef.current;
+    if (isMobile || !card) return;
+    const enter = () => inspectObject(entry.source_id);
+    const leave = () => inspectObject(null);
+    card.addEventListener("mouseenter", enter);
+    card.addEventListener("mouseleave", leave);
+    return () => {
+      card.removeEventListener("mouseenter", enter);
+      card.removeEventListener("mouseleave", leave);
+    };
+  }, [isMobile, entry.source_id, inspectObject]);
 
   const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
   const priorityYields = useGameStore((s) => s.gameState?.priority_yields);
@@ -620,14 +635,11 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       onKeyDown={handleKeyDown}
       onFocus={handleEntryFocus}
       onBlur={handleEntryBlur}
-      onMouseEnter={isMobile ? undefined : () => {
-        inspectObject(entry.source_id);
-        onHoverChange?.(true);
-      }}
-      onMouseLeave={isMobile ? undefined : () => {
-        inspectObject(null);
-        onHoverChange?.(false);
-      }}
+      // Hover keeps the bubble open: React counts the bubble (a portaled child) as part of the
+      // card. The card preview follows the card's own DOM instead (the effect above), so the
+      // pointer on the bubble never opens it.
+      onMouseEnter={isMobile ? undefined : () => onHoverChange?.(true)}
+      onMouseLeave={isMobile ? undefined : () => onHoverChange?.(false)}
       {...longPressHandlers}
       onPointerDown={(event) => {
         lastPointerType.current = event.pointerType;
