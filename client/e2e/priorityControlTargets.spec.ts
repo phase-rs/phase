@@ -126,8 +126,11 @@ for (const layout of LAYOUTS) {
     await expect(tiles.nth(1)).toHaveAttribute("aria-pressed", "true");
 
     // The badge itself opens help, and so does the part of its target to its
-    // right (the target grows only rightward: about 43 px wide by the button's
-    // 16 px height; the status row above and the tiles below leave no vertical room).
+    // right. The target grows only rightward (the status row above and the tiles
+    // below leave no vertical room), and most of that growth falls off-screen or
+    // under the game log, so the usable target is far below 44 px: a one-off
+    // viewport-clipped scan measured 23-27 x 17 px. This test checks where taps
+    // land, not the target's size; the probe below is kept inside the viewport.
     const badgeBox = await badge.boundingBox();
     if (!badgeBox) throw new Error("badge has no box");
     const helpAt = async (x: number, y: number) => page.evaluate(([px, py]) =>
