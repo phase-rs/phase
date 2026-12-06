@@ -11279,10 +11279,9 @@ fn owns_creature_types_after<'m>(
 /// CR 613.1d + CR 613.8a: `read` of the state as it stands with one effect's
 /// layer-4 modifications (`entries`, in written order) applied to
 /// `recipients` through the per-object layer-4 authority, then those
-/// recipients restored. Layer-4 modifications change only an object's card
-/// types, so restoring them restores the state. A modification the per-object
-/// authority leaves to the layer pass (CR 305.7 land-type setting) is not
-/// previewed; the state-blind relation orders it.
+/// recipients restored. The preview restores each recipient's card types.
+/// Basic land-type setters run in the full apply path. The live grant check
+/// accounts for their ability suppression separately (CR 305.7).
 fn read_with_type_effect_applied<R>(
     state: &mut GameState,
     recipients: &[ObjectId],
@@ -13508,8 +13507,8 @@ fn prospective_affected_ids(
 /// read from the effect's source: `AddChosenSubtype { kind }` (additive,
 /// creature type or basic land type) and `SetChosenBasicLandType` (the land's
 /// subtype is replaced with the source's chosen basic land type). `None` for
-/// every other modification. The apply path and the layer-4 dependency
-/// preview both read it here, so a preview writes what the apply writes.
+/// every other modification. The apply path uses both choices. The layer-4
+/// recipient preview uses this helper for `AddChosenSubtype`.
 fn effect_chosen_subtype(state: &GameState, effect: &ActiveContinuousEffect) -> Option<String> {
     let kind = match effect.modification {
         ContinuousModification::AddChosenSubtype { ref kind } => kind,
