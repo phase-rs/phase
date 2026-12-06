@@ -1,11 +1,13 @@
 //! The Theorist, Jace Beleren — "At the beginning of each opponent's draw step,
 //! you draw a card." (issue #11594).
 //!
-//! CR 603.2b + CR 102.2 + CR 102.3 + CR 504.2: a beginning-of-opponent's-draw-step
-//! trigger fires during each opponent's draw step — and NOT during its controller's
-//! own draw step — putting its controller's draw on the stack above the turn-based
-//! draw the active player makes (CR 504.1 + CR 703.4d). CR 102.2 defines the
-//! opponent in a two-player game; CR 102.3 in a game between teams.
+//! CR 603.2b: a beginning-of-opponent's-draw-step trigger triggers when each
+//! opponent's draw step begins — and NOT during its controller's own draw step.
+//! The active player's normal draw is a turn-based action that doesn't use the
+//! stack (CR 504.1 + CR 703.4d); the trigger goes on the stack the next time a
+//! player would receive priority (CR 603.3), before the active player gets
+//! priority (CR 504.2). CR 102.2 defines the opponent in a two-player game;
+//! CR 102.3 in a game between teams.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;

@@ -48260,7 +48260,7 @@ pub mod tests {
         );
     }
 
-    /// CR 603.2b + CR 102.3 + CR 504.2: The Theorist, Jace Beleren —
+    /// CR 603.2b + CR 102.2 + CR 603.3: The Theorist, Jace Beleren —
     /// "At the beginning of each opponent's draw step, you draw a card." A
     /// permanent its controller (P0) controls must fire during an opponent's
     /// (P1's) draw step, and must NOT fire during its controller's own draw step.
