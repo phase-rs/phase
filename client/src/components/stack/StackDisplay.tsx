@@ -2,10 +2,9 @@ import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEf
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
+import { stackCalloutFitsBeside } from "./stackCalloutArea.ts";
 import { StackEntry } from "./StackEntry.tsx";
-import {
-  STACK_ABILITY_RAIL_HEIGHT_PX, STACK_ABILITY_RAIL_WIDTH_PX, followsAbilityRow, stackFanStepPx,
-} from "./stackLayout.ts";
+import { stackFanStepPx } from "./stackLayout.ts";
 import { pressureMultiplier } from "../../utils/stackPressure.ts";
 import { effectiveStackPressure } from "../../utils/stackThroughput.ts";
 import { StackTargetArcs } from "./StackTargetArcs.tsx";
@@ -57,6 +56,8 @@ function shouldSplitStackGroup(
 
 const STAGGER_X = 10;
 const PANEL_PADDING_X = 16;
+/** How long a card stays hovered after the pointer leaves it, to reach its callout. */
+const STACK_CALLOUT_HOVER_GRACE_MS = 250;
 const PANEL_PADDING_Y = 14;
 const PANEL_HEADER_HEIGHT = 44;
 // The entire collapsed tab remains on screen at either dock edge.
@@ -283,6 +284,14 @@ export function StackDisplay({
   const [hoveredStackEntryId, setHoveredStackEntryId] = useState<ObjectId | null>(null);
   const [focusedStackEntryId, setFocusedStackEntryId] = useState<ObjectId | null>(null);
   const [pinnedStackEntryId, setPinnedStackEntryId] = useState<ObjectId | null>(null);
+  // Whether an ability callout fits beside the panel, measured after every render (resize,
+  // dock, drag and scale all re-render) and when the panel's slide-in or collapse settles.
+  const stackPanelRef = useRef<HTMLDivElement>(null);
+  const [calloutFitsBeside, setCalloutFitsBeside] = useState(true);
+  const measureCalloutFit = useCallback(() => {
+    if (stackPanelRef.current) setCalloutFitsBeside(stackCalloutFitsBeside(stackPanelRef.current));
+  }, []);
+  useLayoutEffect(measureCalloutFit);
   // User-chosen dock edge. Lives in preferences (not local state) because this
   // component unmounts whenever the stack empties — local state would reset the
   // choice on every resolution.
@@ -307,8 +316,30 @@ export function StackDisplay({
 
   useEffect(() => observeViewportSize(() => setViewport(getViewportSize())), []);
 
-  const handleStackEntryHover = useCallback((entryId: ObjectId, hovered: boolean) => {
-    setHoveredStackEntryId((current) => hovered ? entryId : current === entryId ? null : current);
+  // Leaving a card whose callout is open keeps it hovered for a moment, so the pointer can cross
+  // the gap to the callout beside the panel; entering the callout (a child of the card in React)
+  // hovers it again. A card with no callout lets go at once.
+  const hoverLeaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handleStackEntryHover = useCallback((entryId: ObjectId, hovered: boolean, calloutOpen: boolean) => {
+    if (hoverLeaveTimer.current !== null) {
+      clearTimeout(hoverLeaveTimer.current);
+      hoverLeaveTimer.current = null;
+    }
+    if (hovered) {
+      setHoveredStackEntryId(entryId);
+      return;
+    }
+    if (!calloutOpen) {
+      setHoveredStackEntryId((current) => current === entryId ? null : current);
+      return;
+    }
+    hoverLeaveTimer.current = setTimeout(() => {
+      hoverLeaveTimer.current = null;
+      setHoveredStackEntryId((current) => current === entryId ? null : current);
+    }, STACK_CALLOUT_HOVER_GRACE_MS);
+  }, []);
+  useEffect(() => () => {
+    if (hoverLeaveTimer.current !== null) clearTimeout(hoverLeaveTimer.current);
   }, []);
 
   const handleStackEntryFocus = useCallback((entryId: ObjectId, focused: boolean) => {
@@ -323,7 +354,7 @@ export function StackDisplay({
     if (pinnedStackEntryId === null) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
-      if (target instanceof Element && target.closest("[data-stack-entry]")) return;
+      if (target instanceof Element && target.closest("[data-stack-entry], [data-stack-callout]")) return;
       setPinnedStackEntryId(null);
     };
     window.addEventListener("pointerdown", onPointerDown, true);
@@ -380,10 +411,18 @@ export function StackDisplay({
   const hoveredEntry = displayStack.find((entry) => entry.id === hoveredStackEntryId);
   const focusedEntry = displayStack.find((entry) => entry.id === focusedStackEntryId);
   const inspectedEntryId = focusedEntry?.id ?? hoveredEntry?.id;
-  const activeEntry = inspectedEntryId ?? pinnedEntry?.id ?? stack[stack.length - 1]?.id;
+  const askedEntry = inspectedEntryId ?? pinnedEntry?.id;
+  const activeEntry = askedEntry ?? stack[stack.length - 1]?.id;
   const activeStackEntryId = activeEntry === undefined
     ? null
     : stackEntryRepresentatives.get(activeEntry) ?? activeEntry;
+  // The entry whose ability callout shows: the active one while a callout fits beside the
+  // panel; otherwise only one hovered, focused or tapped, since a callout anywhere else
+  // would cover other rows or controls (see stackCalloutFitsBeside).
+  const calloutEntry = calloutFitsBeside ? activeEntry : askedEntry;
+  const calloutEntryId = calloutEntry === undefined
+    ? null
+    : stackEntryRepresentatives.get(calloutEntry) ?? calloutEntry;
   const widthScale =
     viewport.width < 640 ? 0.58 :
       viewport.width < 1024 ? 0.72 :
@@ -413,38 +452,28 @@ export function StackDisplay({
     : viewport.width < 640 ? 0.38 :
       viewport.width < 1024 ? 0.43 : 0.5;
 
-  const abilityRailWidth = displayStack.some((entry) => entry.kind.type !== "Spell")
-    ? STACK_ABILITY_RAIL_WIDTH_PX
-    : 0;
   const gaps = Math.max(0, displayStack.length - 1);
   const preferredPanelWidth = Math.max(
-    200, preferredCardSize.width + preferredStaggerX * gaps + abilityRailWidth + panelPaddingX * 2 + 2,
+    200, preferredCardSize.width + preferredStaggerX * gaps + panelPaddingX * 2 + 2,
   );
   const panelWidth = Math.min(preferredPanelWidth, anchorWidth ?? preferredPanelWidth);
-  // Fit the card and rail first, then spend remaining room on the fan. Neither
-  // scaling nor a deep stack may put controls beyond the panel's clipped body.
+  // Fit the card first, then spend remaining room on the fan. Neither scaling
+  // nor a deep stack may put controls beyond the panel's clipped body.
   const cardWidth = Math.min(
-    preferredCardSize.width, Math.max(112, Math.floor(panelWidth - panelPaddingX * 2 - abilityRailWidth - 2)),
+    preferredCardSize.width, Math.max(112, Math.floor(panelWidth - panelPaddingX * 2 - 2)),
   );
   const cardSize = {
     width: cardWidth,
     height: Math.max(156, Math.round(preferredCardSize.height * cardWidth / preferredCardSize.width)),
   };
   const staggerX = gaps === 0 ? 0 : Math.min(
-    preferredStaggerX, Math.max(0, (panelWidth - panelPaddingX * 2 - abilityRailWidth - cardSize.width - 2) / gaps),
+    preferredStaggerX, Math.max(0, (panelWidth - panelPaddingX * 2 - cardSize.width - 2) / gaps),
   );
-  let nextEntryTop = 0;
-  const entryTops = displayStack.map((entry, index) => {
-    const top = nextEntryTop;
-    // The outgoing entry's rail must clear its successor, including spells.
-    // Keep the in-card text/controller clearance independent of this fan step.
-    nextEntryTop += Math.max(
-      stackFanStepPx(cardSize.height, followsAbilityRow(displayStack, index)),
-      entry.kind.type === "Spell" ? 0 : STACK_ABILITY_RAIL_HEIGHT_PX,
-    );
-    return top;
-  });
-  const pileWidth = cardSize.width + staggerX * gaps + abilityRailWidth;
+  // Every row, spell or ability, steps by the same strip: an ability's text and
+  // controls are in its callout beside the panel, never over its card.
+  const fanStep = stackFanStepPx(cardSize.height);
+  const entryTops = displayStack.map((_, index) => index * fanStep);
+  const pileWidth = cardSize.width + staggerX * gaps;
   const pileHeight = cardSize.height + (entryTops.at(-1) ?? 0);
   // The height that shows the whole pile.
   const fullPanelHeight = pileHeight + panelPaddingY * 2 + PANEL_HEADER_HEIGHT;
@@ -599,11 +628,14 @@ export function StackDisplay({
             ? { opacity: 0, transition: { duration: 0 } }
             : { opacity: 0, x: dockedLeft ? -60 : 60 }}
           transition={{ type: "spring", stiffness: 300, damping: 30 }}
+          onAnimationComplete={measureCalloutFit}
           className="pointer-events-none"
         >
           <motion.div
+          ref={stackPanelRef}
           animate={{ x: isCollapsed ? collapsedX : 0 }}
           transition={{ type: "spring", stiffness: 340, damping: 34 }}
+          onAnimationComplete={measureCalloutFit}
           data-testid="stack-panel"
           onKeyDown={(event) => {
             if (event.key === "Enter" || event.key === " " || event.key === "Spacebar") {
@@ -713,7 +745,9 @@ export function StackDisplay({
                     const pacing = pressureMultiplier(
                       effectiveStackPressure(displayStack.length),
                     );
-                    return groupedStack.map(({ entry, choiceObjectId, groupedObjectIds, groupCount }, index) => (
+                    return groupedStack.map(({ entry, choiceObjectId, groupedObjectIds, groupCount }, index) => {
+                      const calloutOpen = !isCollapsed && entry.kind.type !== "Spell" && entry.id === calloutEntryId;
+                      return (
                       <StackEntry
                         key={entry.id}
                         entry={entry}
@@ -721,10 +755,11 @@ export function StackDisplay({
                         groupedObjectIds={groupedObjectIds}
                         index={index}
                         isTop={index === displayStack.length - 1}
-                        followsAbility={followsAbilityRow(displayStack, index)}
+                        calloutOpen={calloutOpen}
+                        calloutSide={dockedLeft ? "right" : "left"}
                         isPending={stackEntryDetails[String(entry.id)]?.is_pending}
                         cardSize={cardSize}
-                        onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered)}
+                        onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered, calloutOpen)}
                         onFocusChange={(focused) => handleStackEntryFocus(entry.id, focused)}
                         onTap={() => setPinnedStackEntryId(entry.id)}
                         style={entryStyles[index]}
@@ -732,7 +767,8 @@ export function StackDisplay({
                         groupCount={groupCount}
                         details={stackEntryDetails[String(entry.id)]}
                       />
-                    ));
+                      );
+                    });
                   })()}
                 </AnimatePresence>
               </div>

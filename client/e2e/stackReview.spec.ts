@@ -421,9 +421,23 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
   } else if (shockOnly) {
     await expect(page.locator('[data-stack-entry="2"]')).toHaveAccessibleName("Shock");
   } else {
-    await expect(page.locator(`[data-stack-entry="${landfall ? 200 : triggerId}"]`)).toContainText(
+    // The ability's text is in its callout beside the panel, which hovering its card opens.
+    // Focus opens it at every width (hover is off below 1024px, where a tap opens it).
+    const entry = page.locator(`[data-stack-entry="${landfall ? 200 : triggerId}"]`);
+    const bubble = await openCallout(page, entry);
+    await expect(bubble).toContainText(
       landfall ? landfall === "hellkites" ? hellkiteTrigger : landfall === "imagos" ? imagoTrigger : geopedeTrigger : triggerText,
     );
+    // Move focus off the entry and put the browser's Tab starting point back at the top of
+    // the page, as on a fresh load: a blurred entry would otherwise stay the starting point.
+    await page.evaluate(() => {
+      const start = document.createElement("span");
+      start.tabIndex = -1;
+      document.body.prepend(start);
+      start.focus();
+      start.remove();
+    });
+    await expect(entry).not.toBeFocused();
   }
   await expect.poll(() => page.evaluate(() => {
     const observation = window as unknown as EngineObservation;
@@ -520,10 +534,29 @@ async function tap(page: Page, control: Locator) {
 
 async function tabTo(page: Page, control: Locator) {
   for (let index = 0; index < 150; index++) {
-    if (await control.evaluate((element) => element === document.activeElement)) return;
+    // A control in an ability's callout exists only while that entry is active.
+    if (await control.count() > 0 && await control.evaluate((element) => element === document.activeElement)) return;
     await page.keyboard.press("Tab");
   }
   await expect(control).toBeFocused();
+}
+
+/** The open ability callout: one at a time, beside the panel, holding an ability's text and controls. */
+function shownCallout(page: Page) {
+  return page.getByTestId("stack-callout");
+}
+
+/** Open an ability entry's callout the way a keyboard user does (focus, without scrolling the pile). */
+async function openCallout(page: Page, entry: Locator) {
+  await entry.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }));
+  await expect(entry).toHaveAttribute("aria-describedby", /.+/);
+  const bubble = page.locator(`[id="${await entry.getAttribute("aria-describedby")}"]`);
+  await expect(bubble).toBeVisible();
+  return bubble;
+}
+
+async function closeCallout(entry: Locator) {
+  await entry.evaluate((element) => (element as HTMLElement).blur());
 }
 
 test("F1: compact Japanese trigger controls have separate touch hit areas", async ({ page }) => {
@@ -531,9 +564,12 @@ test("F1: compact Japanese trigger controls have separate touch hit areas", asyn
   await loadBoard(page, { language: "ja" });
   const entry = page.locator(`[data-stack-entry="${triggerId}"]`);
   await expectCompactEntry(entry);
-  const reader = entry.getByRole("button", { name: "能力の原文とカード本文を見る", exact: true });
-  const more = entry.getByRole("button", { name: "他1件", exact: true });
-  const yieldControl = entry.getByRole("button", { name: "この誘発を自動パス", exact: true });
+  // The trigger resolves next, so its callout is open beside the panel.
+  const bubble = shownCallout(page);
+  await expect(entry).toHaveAttribute("aria-describedby", await bubble.getAttribute("id") ?? "");
+  const reader = bubble.getByRole("button", { name: "能力の原文とカード本文を見る", exact: true });
+  const more = bubble.getByRole("button", { name: "他1件", exact: true });
+  const yieldControl = bubble.getByRole("button", { name: "この誘発を自動パス", exact: true });
   await tap(page, more);
   const targets = page.getByRole("dialog", { name: "すべての対象", exact: true });
   await expect(targets.locator("li")).toHaveText(targetIds.map(() => `→ ${mountainName}`));
@@ -652,7 +688,8 @@ for (const dismiss of ["Escape", "Close"] as const) {
     const shock = page.locator('[data-stack-entry="2"]');
     expect(await entry.evaluate((element) => Number(getComputedStyle(element).zIndex)))
       .toBeLessThan(await shock.evaluate((element) => Number(getComputedStyle(element).zIndex)));
-    const more = entry.getByRole("button", { name: "+1 more", exact: true });
+    // Tab from the covered trigger's card goes on into its callout beside the panel.
+    const more = shownCallout(page).getByRole("button", { name: "+1 more", exact: true });
     await tabTo(page, more);
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "All targets", exact: true });
@@ -670,7 +707,8 @@ for (const dismiss of ["Escape", "Close"] as const) {
       .toBeGreaterThan(await shock.evaluate((element) => Number(getComputedStyle(element).zIndex)));
     await hitTest(more);
     await page.keyboard.press("Tab");
-    await expect(entry.getByRole("button", { name: "Auto-pass this trigger", exact: true })).toBeFocused();
+    await expect(shownCallout(page).getByRole("button", { name: "Auto-pass this trigger", exact: true })).toBeFocused();
+    await expect(entry).toHaveAttribute("aria-describedby", await shownCallout(page).getAttribute("id") ?? "");
   });
 }
 
@@ -716,9 +754,10 @@ for (const count of [1, 2]) {
     await loadBoard(page, { targetCount: count });
     const entry = page.locator(`[data-stack-entry="${triggerId}"]`);
     await expectCompactEntry(entry);
-    // Premise: real WASM projected exactly the selected long permanent labels.
-    const chips = entry.getByText(`→ ${mountainName}`, { exact: true });
-    await expect(chips).toHaveCount(count);
+    // Premise: real WASM projected exactly the selected long permanent labels, named in one chip.
+    const bubble = shownCallout(page);
+    const chips = bubble.getByTestId("stack-targets-chip");
+    await expect(chips).toHaveText(`→ ${Array.from({ length: count }, () => mountainName).join(", ")}`);
     expect(await chips.first().evaluate((element) => {
       const range = document.createRange();
       range.selectNodeContents(element);
@@ -726,7 +765,7 @@ for (const count of [1, 2]) {
     })).toBeGreaterThan(56); // the reviewed compact row's available width
     await page.evaluate(() => { (window as unknown as EngineObservation).stackReviewMessages = []; });
     await expect(page.locator("[data-card-preview]")).toHaveCount(0);
-    const all = entry.getByRole("button", { name: "All targets", exact: true });
+    const all = bubble.getByRole("button", { name: "All targets", exact: true });
     await tap(page, all);
     await expect(page.locator("[data-card-preview]")).toHaveCount(0);
     const dialog = page.getByRole("dialog", { name: "All targets", exact: true });
@@ -753,18 +792,19 @@ test("review F2: compact English ability glyphs stay readable beside both touch 
   await loadBoard(page);
   const entry = page.locator(`[data-stack-entry="${triggerId}"]`);
   await expectCompactEntry(entry);
-  // The save selects three distinct permanents; real WASM projects two chips
-  // and one additional target into the production entry.
-  await expect(entry.getByText(`→ ${mountainName}`, { exact: true })).toHaveCount(2);
-  await expect(entry.getByTestId("stack-read-ability")).toHaveCount(0);
-  const more = entry.getByRole("button", { name: "+1 more", exact: true });
-  const yieldControl = entry.getByRole("button", { name: "Auto-pass this trigger", exact: true });
+  // The save selects three distinct permanents; real WASM projects two names
+  // and one additional target into the trigger's callout chip.
+  const bubble = shownCallout(page);
+  await expect(bubble.getByTestId("stack-targets-chip")).toHaveText(`→ ${mountainName}, ${mountainName} +1`);
+  await expect(bubble.getByTestId("stack-read-ability")).toHaveCount(0);
+  const more = bubble.getByRole("button", { name: "+1 more", exact: true });
+  const yieldControl = bubble.getByRole("button", { name: "Auto-pass this trigger", exact: true });
   await hitTest(more);
   await hitTest(yieldControl);
-  const description = entry.getByText(triggerText, { exact: true });
+  const description = bubble.getByText(triggerText, { exact: true });
   await expect(description).toBeVisible();
   // Inspect every non-space glyph's painted location. Text presence alone
-  // passes when z-30 corner buttons cover the z-10 description at this head.
+  // passes when a control or a card covers the description.
   expect(await description.evaluate((element) => {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     let glyphs = 0;
@@ -784,6 +824,12 @@ test("review F2: compact English ability glyphs stay readable beside both touch 
     }
     return glyphs > 0;
   })).toBe(true);
+  const card = await rectangle(entry);
+  const bubbleBox = await rectangle(bubble);
+  expect(Math.min(
+    Math.min(card.x + card.width, bubbleBox.x + bubbleBox.width) - Math.max(card.x, bubbleBox.x),
+    Math.min(card.y + card.height, bubbleBox.y + bubbleBox.height) - Math.max(card.y, bubbleBox.y),
+  )).toBeLessThanOrEqual(0.05);
   await tap(page, more);
   const targets = page.getByRole("dialog", { name: "All targets", exact: true });
   await expect(targets.locator("li")).toHaveText(targetIds.map(() => `→ ${mountainName}`));
@@ -1123,26 +1169,32 @@ for (const { label, viewport, scale, cardHeight } of [
   // 170px: the overlap reaches the 26px cap while the pill's usual top is 25px.
   { label: "170px cards", viewport: { width: 768, height: 1024 }, scale: 1.02, cardHeight: 170 },
 ]) {
-  test(`second and third review F4/F2: the whole target of Shock is hittable under a focused Imago row, ${label}`, async ({ page }) => {
+  test(`second and third review F4/F2: the whole target of Shock is hittable under an Imago row whose text is in its callout, ${label}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await loadBoard(page, { scale, custom: { state: shockAfterImagoState(), count: 3 } });
     const imago = page.locator('[data-stack-entry="201"]');
     const shock = page.locator('[data-stack-entry="2"]');
-    await imago.focus();
-    expect(await imago.evaluate((element) => Number(getComputedStyle(element).zIndex)))
-      .toBeGreaterThan(await shock.evaluate((element) => Number(getComputedStyle(element).zIndex)));
-    // Premise: the raised Imago card reaches into Shock's row by (card height - 144)px.
+    // Imago's text and controls open beside the panel, off every card.
+    const bubble = await openCallout(page, imago);
+    await expect(bubble).toContainText(imagoTrigger);
+    const bubbleBox = await rectangle(bubble);
+    const panelBox = await rectangle(page.getByTestId("stack-panel"));
+    expect(bubbleBox.x + bubbleBox.width <= panelBox.x + 0.05 || bubbleBox.x >= panelBox.x + panelBox.width - 0.05).toBe(true);
+    await closeCallout(imago);
+    await page.mouse.move(0, 0);
+    // Premise: an ability row now steps like a spell's, by its name strip alone, so Imago's card
+    // reaches past Shock's top edge and nothing of Imago is drawn over Shock unless it is raised.
     const imagoBox = await rectangle(imago);
     const shockBox = await rectangle(shock);
     expect(Math.round(imagoBox.height)).toBe(cardHeight);
-    expect(Math.round(imagoBox.y + imagoBox.height - shockBox.y)).toBe(cardHeight - 144);
+    expect(shockBox.y - imagoBox.y).toBeLessThan(64);
+    expect(await imago.evaluate((element) => Number(getComputedStyle(element).zIndex)))
+      .toBeLessThan(await shock.evaluate((element) => Number(getComputedStyle(element).zIndex)));
     const tag = shock.getByTestId("stack-controller-name");
     const box = await rectangle(tag);
     expect(box.height).toBeGreaterThanOrEqual(43.99);
     await hitTest(tag);
-    // The whole button starts below the raised Imago card, and every pixel row of it, at its
-    // left edge, middle and right edge, reaches the button.
-    expect(box.y).toBeGreaterThanOrEqual(imagoBox.y + imagoBox.height - 0.01);
+    // Every pixel row of the button, at its left edge, middle and right edge, reaches it.
     expect(await tag.evaluate((element) => {
       const rect = element.getBoundingClientRect();
       const misses: string[] = [];
@@ -1302,25 +1354,29 @@ for (const { dock, scale, width } of [
         const label = labels[index];
         return typeof label === "string" ? `→ ${label}` : new RegExp(`^→ ${label.source.slice(1)}`);
       };
-      const controls = entries.map((entry) => [
-        entry.getByRole("button", { name: "能力の原文とカード本文を見る", exact: true }),
-        entry.getByRole("button", { name: "すべての対象", exact: true }),
-        entry.getByRole("button", { name: "この誘発を自動パス", exact: true }),
-        entry.getByTestId("stack-controller-name"),
-      ]);
+      // Each entry's reader, targets and yield sit in its own callout beside the panel, which
+      // shows for one entry at a time; its controller pill stays on its card.
+      const bubble = shownCallout(page);
+      const calloutControls = [
+        bubble.getByRole("button", { name: "能力の原文とカード本文を見る", exact: true }),
+        bubble.getByRole("button", { name: "すべての対象", exact: true }),
+        bubble.getByRole("button", { name: "この誘発を自動パス", exact: true }),
+      ];
+      const tags = entries.map((entry) => entry.getByTestId("stack-controller-name"));
       // Reach: separate WASM-authored groups, not three fabricated display rows.
       for (const [index, entry] of entries.entries()) {
-        await expect(entry).toContainText(hellkiteTrigger);
+        const own = await openCallout(page, entry);
+        await expect(own).toContainText(hellkiteTrigger);
         const expected = arrowLabel(index);
-        const chip = typeof expected === "string" ? entry.getByText(expected, { exact: true }) : entry.getByText(expected);
-        await expect(chip).toHaveCount(1);
+        await expect(own.getByTestId("stack-targets-chip")).toHaveText(expected);
+        await closeCallout(entry);
       }
       if (scale === 0.5) for (const entry of entries) await expectCompactEntry(entry);
       await page.evaluate(() => { (window as unknown as EngineObservation).stackReviewMessages = []; });
         await expectLogState(page, logPanelLastChoice, "ja");
         await waitForStill(entries[2]);
-        // All pairs, not just the reported lower-yield/upper-target pair.
-        const boxes = await Promise.all(controls.flat().map(rectangle));
+        // All pairs: every controller pill and the open callout's controls.
+        const boxes = await Promise.all([...tags, ...calloutControls].map(rectangle));
         for (const [index, a] of boxes.entries()) {
           expect(a.width).toBeGreaterThanOrEqual(43.99);
           expect(a.height).toBeGreaterThanOrEqual(43.99);
@@ -1331,20 +1387,19 @@ for (const { dock, scale, width } of [
             )).toBeLessThanOrEqual(0.05);
           }
         }
-        for (const [entryIndex, row] of controls.entries()) {
-          // Release the previous entry's raised focus before touching the next
-          // controller inside its card. The fan intentionally overlaps artwork.
+        for (const [entryIndex, entry] of entries.entries()) {
+          // Release the previous entry's raised focus, then make this entry the active one.
           await page.touchscreen.tap(0, 0);
-          for (const [slot, control] of row.entries()) {
+          await openCallout(page, entries[entryIndex]);
+          for (const [slot, control] of [...calloutControls, tags[entryIndex]].entries()) {
             await control.scrollIntoViewIfNeeded();
             await waitForStill(control);
             await tap(page, control);
-            // An adjacent entry opening an identically named surface is wrong.
+            // The open surface belongs to this entry: its callout is the one the card names.
             if (slot < 3) {
               await expect(control).toHaveAttribute("aria-expanded", "true");
-              for (const other of controls.filter((_, index) => index !== entryIndex)) {
-                await expect(other[slot]).toHaveAttribute("aria-expanded", "false");
-              }
+              await expect(entry).toHaveAttribute("aria-describedby", await bubble.getAttribute("id") ?? "");
+              await expect(page.getByTestId("stack-callout")).toHaveCount(1);
             }
             if (slot === 0) {
               await expect(page.getByRole("dialog")).toContainText(hellkiteJapanese);
@@ -1370,7 +1425,7 @@ for (const dock of ["left", "right"] as const) {
       await page.setViewportSize({ width: 320, height: 844 });
       await loadBoard(page, { dock, scale, landfall: "geopede", logPanelLastChoice: "closed" });
       const entry = page.locator('[data-stack-entry="200"]');
-      await expect(entry).toContainText(geopedeTrigger);
+      await expect(shownCallout(page)).toContainText(geopedeTrigger);
       await expect(entry).toHaveAccessibleName(/Tunneling Geopede/);
       // Premise: the persisted supported 2x setting really reached a large
       // card. Do not let a preference-migration/reset silently test 0.5x.
@@ -1400,8 +1455,11 @@ for (const dock of ["left", "right"] as const) {
         }
         await hitTest(swap);
         await hitTest(collapse);
-        const yieldControl = entry.getByRole("button", { name: "Auto-pass this trigger", exact: true });
-        await yieldControl.scrollIntoViewIfNeeded();
+        // The single trigger resolves next: its callout is open, inside the viewport.
+        const yieldControl = shownCallout(page).getByRole("button", { name: "Auto-pass this trigger", exact: true });
+        const bubbleBox = await rectangle(shownCallout(page));
+        expect(bubbleBox.x).toBeGreaterThanOrEqual(-0.05);
+        expect(bubbleBox.x + bubbleBox.width).toBeLessThanOrEqual(320.05);
         await waitForStill(yieldControl);
         await tap(page, yieldControl);
         await expect(page.getByRole("menu", { name: "Auto-pass this trigger", exact: true })).toBeVisible();
@@ -1464,8 +1522,10 @@ for (const dock of ["left", "right"] as const) {
     const entries = [200, 201].map((id) => page.locator(`[data-stack-entry="${id}"]`));
     for (const entry of entries) {
       await expectCompactEntry(entry);
-      await expect(entry).toContainText(imagoTrigger);
-      await expect(entry.getByText("→ Genemorph Imago", { exact: true })).toHaveCount(1);
+      const own = await openCallout(page, entry);
+      await expect(own).toContainText(imagoTrigger);
+      await expect(own.getByTestId("stack-targets-chip")).toHaveText("→ Genemorph Imago");
+      await closeCallout(entry);
     }
     const rail = await rectangle(page.locator('[data-flex-zone="actionRail"]'));
     const frame = await rectangle(panel);
@@ -1477,9 +1537,9 @@ for (const dock of ["left", "right"] as const) {
     await waitForStill(nextController);
     await tap(page, nextController);
     await expect(entries[1].getByRole("tooltip")).toHaveText(await nextController.getAttribute("aria-label") ?? "");
-    // Make the board smaller than the two compact entries. The log stays open
-    // and the production pile scroller, not an ancestor, must expose both.
-    await page.setViewportSize({ width: 900, height: 720 });
+    // Make the board smaller than the two compact entries (one 48px name strip and a 156px
+    // card). The log stays open and the production pile scroller, not an ancestor, must expose both.
+    await page.setViewportSize({ width: 900, height: 540 });
     await waitForStill(panel);
     const scroller = page.getByTestId("stack-pile-scroller");
     expect(await scroller.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(20);
@@ -1487,6 +1547,8 @@ for (const dock of ["left", "right"] as const) {
     await expect(scroller).toHaveCSS("touch-action", "pan-y");
     await scroller.evaluate((element) => { element.scrollTop = 0; });
     for (const entry of entries) {
+      // Release the previous entry's raised focus before touching the next controller.
+      await page.touchscreen.tap(0, 0);
       const controller = entry.getByTestId("stack-controller-name");
       await controller.scrollIntoViewIfNeeded();
       await waitForStill(controller);
@@ -1499,11 +1561,12 @@ for (const dock of ["left", "right"] as const) {
       await expect(entry.getByRole("tooltip")).toBeVisible();
     }
     // A controller near the top of the next card can fit without scrolling;
-    // the lowest rail control proves the actual pile scroll range is usable.
-    const yieldControl = entries[1].getByRole("button", { name: "Auto-pass this trigger", exact: true });
-    await yieldControl.scrollIntoViewIfNeeded();
-    await waitForStill(yieldControl);
+    // the next card's foot proves the actual pile scroll range is usable.
+    await entries[1].evaluate((element) => element.scrollIntoView({ block: "end" }));
+    await waitForStill(entries[1]);
     expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(10);
+    const yieldControl = shownCallout(page).getByRole("button", { name: "Auto-pass this trigger", exact: true });
+    await waitForStill(yieldControl);
     await tap(page, yieldControl);
     await expect(yieldControl).toHaveAttribute("aria-expanded", "true");
     await page.keyboard.press("Escape");
@@ -1521,7 +1584,7 @@ for (const dock of ["left", "right"] as const) {
           await loadBoard(page, { dock, scale, dx, dy, landfall: "geopede", logPanelLastChoice });
           const entry = page.locator('[data-stack-entry="200"]');
           await expect(entry).toHaveAccessibleName(/Tunneling Geopede/);
-          await expect(entry).toContainText(geopedeTrigger);
+          await expect(shownCallout(page)).toContainText(geopedeTrigger);
           expect(await page.evaluate(() => {
             const saved = JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout;
             return { offset: saved.widgets.stackPanel, scale: saved.scales.stack };
@@ -1570,22 +1633,23 @@ for (const dock of ["left", "right"] as const) {
       const trigger = page.locator(`[data-stack-entry="${triggerId}"]`);
       await expect(shock).toHaveAccessibleName("Shock");
       await expect(elder).toHaveAccessibleName("Elder Deep-Fiend");
-      await expect(trigger).toContainText(triggerText);
+      await expect(shownCallout(page)).toContainText(triggerText);
       const controls = [
         { row: shock, control: shock.getByTestId("stack-controller-name"), surface: "controller" },
         { row: shock, control: shock.getByRole("button", { name: "All targets", exact: true }), surface: "targets" },
         { row: elder, control: elder.getByTestId("stack-controller-name"), surface: "controller" },
         // No printed-text reader in English: it appears only with a localized
         // card text, and the Japanese compact-controls case covers it.
-        { row: trigger, control: trigger.getByRole("button", { name: "+1 more", exact: true }), surface: "targets" },
-        { row: trigger, control: trigger.getByRole("button", { name: "Auto-pass this trigger", exact: true }), surface: "yield" },
+        // The trigger resolves next; its targets and yield are in its callout beside the panel.
+        { row: trigger, control: shownCallout(page).getByRole("button", { name: "+1 more", exact: true }), surface: "targets" },
+        { row: trigger, control: shownCallout(page).getByRole("button", { name: "Auto-pass this trigger", exact: true }), surface: "yield" },
         { row: trigger, control: trigger.getByTestId("stack-controller-name"), surface: "controller" },
       ];
         await expectLogState(page, "open");
         await expectBoundedHeader(page, 0, "3");
         // Spell details intentionally overlap in the fan; the controller tag
         // raises a covered spell before its target button is used. Controller
-        // tags and the ability rail themselves must clear every adjacent pair.
+        // tags and the trigger's callout controls must clear every adjacent pair.
         const boxes = await Promise.all(controls
           .filter(({ row, surface }) => row === trigger || surface !== "targets")
           .map(({ control }) => rectangle(control)));

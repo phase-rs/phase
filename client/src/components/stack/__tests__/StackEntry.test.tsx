@@ -170,7 +170,7 @@ describe("StackEntry", () => {
     expect(document.querySelector('[data-stack-entry="77"]')).toHaveAttribute("data-grouped-ids", "77 78");
   });
 
-  it("offers Revoke for an AllCopies yield after the source token has ceased", () => {
+  it("offers Revoke for an AllCopies yield after the source token has ceased", async () => {
     // CR 400.7 + CR 704.5d: a ceased token is gone from `objects`, so the entry
     // has no live source object to read a card_id from — the menu must match the
     // standing AllCopies yield via the engine-stamped `source_card_id` instead.
@@ -198,14 +198,65 @@ describe("StackEntry", () => {
     });
 
     render(
-      <StackEntry entry={entry} index={0} isTop isPending cardSize={{ width: 120, height: 168 }} />,
+      <StackEntry calloutOpen entry={entry} index={0} isTop isPending cardSize={{ width: 120, height: 168 }} />,
     );
 
-    // The always-visible yield button opens the menu on a plain tap — no hidden
-    // long-press. Its label reflects the standing yield ("Auto-passing…").
-    fireEvent.click(screen.getByRole("button", { name: /auto-pass/i }));
+    // The yield button in the ability's open callout opens the menu on a plain tap — no
+    // hidden long-press. Its label reflects the standing yield ("Auto-passing…").
+    fireEvent.click(await screen.findByRole("button", { name: /auto-pass/i }));
 
     expect(screen.getByText("Revoke")).toBeInTheDocument();
+  });
+
+  // The callout is portaled to the end of <body>, so the browser's own Tab order reaches it
+  // last. Tab bridges card -> callout -> after the card only when focus came from the card;
+  // focus that arrived from the page's last control must leave natively, or Tab loops forever.
+  it("bridges Tab through the callout only when focus came from its card", async () => {
+    const rects = vi.spyOn(Element.prototype, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+    const entry: StackEntryType = buildStackEntry({
+      id: 77,
+      source_id: 42,
+      controller: 0,
+      kind: {
+        type: "TriggeredAbility",
+        data: { source_id: 42, ability: { targets: [], source_card_id: 7 }, source_name: "Ophiomancer" },
+      },
+    });
+    const gameState = createGameState({ objects: {}, stack: [entry] });
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    render(
+      <>
+        <StackEntry calloutOpen entry={entry} index={0} isTop isPending cardSize={{ width: 120, height: 168 }} />
+        <button type="button">After the stack</button>
+      </>,
+    );
+    await screen.findByRole("button", { name: /auto-pass/i });
+    const tabbable = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const card = document.querySelector<HTMLElement>('[data-stack-entry="77"]')!;
+    const callout = screen.getByTestId("stack-callout");
+    const after = screen.getByRole("button", { name: "After the stack" });
+    const inCard = [card, ...card.querySelectorAll<HTMLElement>(tabbable)];
+    const inCallout = [...callout.querySelectorAll<HTMLElement>(tabbable)];
+    const lastInCard = inCard[inCard.length - 1];
+    const lastInCallout = inCallout[inCallout.length - 1];
+
+    // From the card: Tab goes into the callout, and out of its last control to after the card.
+    act(() => lastInCard.focus());
+    fireEvent.keyDown(lastInCard, { key: "Tab" });
+    expect(document.activeElement).toBe(inCallout[0]);
+    fireEvent.focusIn(inCallout[0], { relatedTarget: lastInCard });
+    act(() => lastInCallout.focus());
+    fireEvent.keyDown(lastInCallout, { key: "Tab" });
+    expect(document.activeElement).toBe(after);
+
+    // From the page's last control: the browser moves focus on, so nothing is intercepted.
+    act(() => lastInCallout.focus());
+    fireEvent.focusIn(lastInCallout, { relatedTarget: after });
+    expect(fireEvent.keyDown(lastInCallout, { key: "Tab" })).toBe(true);
+    expect(document.activeElement).toBe(lastInCallout);
+    rects.mockRestore();
   });
 
   it("labels a sourceless rule ability with the engine's name and invents nothing", () => {
@@ -275,11 +326,11 @@ describe("StackEntry", () => {
     });
 
     const { rerender } = render(
-      <StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />,
+      <StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />,
     );
     expect(screen.getByTestId("stack-revealed-cards")).toHaveTextContent("Revealed: Three Drop");
 
-    rerender(<StackEntry entry={other} index={1} isTop={false} cardSize={{ width: 120, height: 168 }} />);
+    rerender(<StackEntry calloutOpen entry={other} index={1} isTop={false} cardSize={{ width: 120, height: 168 }} />);
     expect(screen.queryByTestId("stack-revealed-cards")).not.toBeInTheDocument();
   });
 
@@ -315,7 +366,7 @@ describe("StackEntry", () => {
     expect(screen.queryByAltText("Unknown")).not.toBeInTheDocument();
   });
 
-  it("shows a discoverable yield button on a triggered ability and opens the menu on tap", () => {
+  it("shows a discoverable yield button on a triggered ability and opens the menu on tap", async () => {
     const entry: StackEntryType = buildStackEntry({
       id: 88,
       source_id: 50,
@@ -340,11 +391,11 @@ describe("StackEntry", () => {
       useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     });
 
-    render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+    render(<StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
 
     // Discoverable: the control is present with no hidden gesture, and the menu
     // stays closed until the button is tapped.
-    const button = screen.getByRole("button", { name: /auto-pass/i });
+    const button = await screen.findByRole("button", { name: /auto-pass/i });
     expect(screen.queryByText("Only this one")).not.toBeInTheDocument();
 
     fireEvent.click(button);
@@ -353,7 +404,7 @@ describe("StackEntry", () => {
     expect(screen.getByText("All copies")).toBeInTheDocument();
   });
 
-  it("dispatches a scoped SetPriorityYield when a menu option is chosen", () => {
+  it("dispatches a scoped SetPriorityYield when a menu option is chosen", async () => {
     const entry: StackEntryType = buildStackEntry({
       id: 88,
       source_id: 50,
@@ -378,9 +429,9 @@ describe("StackEntry", () => {
       useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     });
 
-    render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+    render(<StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
 
-    fireEvent.click(screen.getByRole("button", { name: /auto-pass/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /auto-pass/i }));
 
     // Realistic pointer sequence: pointerdown fires PopoverMenu's window-level
     // outside-click listener BEFORE the click. If that listener wrongly treats a
@@ -420,7 +471,7 @@ describe("StackEntry", () => {
       useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     });
 
-    render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+    render(<StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
 
     expect(screen.queryByRole("button", { name: /auto-pass/i })).not.toBeInTheDocument();
   });
@@ -465,7 +516,7 @@ describe("StackEntry", () => {
     expect(screen.getAllByText("Brotherhood's End deals 3 damage.")).toHaveLength(2);
 
     rerender(
-      <StackEntry entry={trigger} index={0} isTop cardSize={{ width: 120, height: 168 }} details={details} />,
+      <StackEntry calloutOpen entry={trigger} index={0} isTop cardSize={{ width: 120, height: 168 }} details={details} />,
     );
     expect(screen.queryByRole("region", { name: "Selected modes" })).not.toBeInTheDocument();
 

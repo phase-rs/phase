@@ -124,7 +124,7 @@ it("shows the full Japanese reference beside the original ability and preserves 
     ability_kind: { type: "Triggered" as const },
     ability_description: "When ~ enters, draw a card.",
   };
-  const stack = render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} details={details} />);
+  const stack = render(<StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} details={details} />);
   expect(await screen.findByAltText("神憑く相棒")).toBeInTheDocument();
   expect(screen.getByText("誘発型能力")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "能力の原文とカード本文を見る" }));
@@ -136,11 +136,11 @@ it("shows the full Japanese reference beside the original ability and preserves 
   const activated = buildStackEntry({ kind: { type: "ActivatedAbility", data: { source_id: 2, ability: { targets: [] } } } });
   // The label comes from the engine's typed `ability_kind`, so any change to
   // the English `kind_label` wording cannot drop the localized template.
-  stack.rerender(<StackEntry entry={activated} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{ ...details, kind_label: "activated ABILITY #3", ability_kind: { type: "Activated", data: { number: 3 } } }} />);
+  stack.rerender(<StackEntry calloutOpen entry={activated} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{ ...details, kind_label: "activated ABILITY #3", ability_kind: { type: "Activated", data: { number: 3 } } }} />);
   expect(screen.getByText("起動型能力 3")).toBeInTheDocument();
-  stack.rerender(<StackEntry entry={activated} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{ ...details, kind_label: "Activated", ability_kind: { type: "Activated", data: {} } }} />);
+  stack.rerender(<StackEntry calloutOpen entry={activated} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{ ...details, kind_label: "Activated", ability_kind: { type: "Activated", data: {} } }} />);
   expect(screen.getByText(japanese.stack.activatedAbility)).toBeInTheDocument();
-  stack.rerender(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{ ...details, kind_label: "Triggered", ability_kind: { type: "Triggered" } }} />);
+  stack.rerender(<StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{ ...details, kind_label: "Triggered", ability_kind: { type: "Triggered" } }} />);
   expect(screen.getByText("誘発型能力")).toBeInTheDocument();
 });
 
@@ -148,7 +148,7 @@ it("shows the engine's kind_label verbatim when no typed ability kind is sent", 
   // An older engine sends no `ability_kind`. Even a label matching the engine's
   // English template stays as sent: the client never parses `kind_label`.
   const activated = buildStackEntry({ kind: { type: "ActivatedAbility", data: { source_id: 2, ability: { targets: [] } } } });
-  const stack = render(<StackEntry entry={activated} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{ source_name: "Spirited Companion", kind_label: "Activated ability 3" }} />);
+  const stack = render(<StackEntry calloutOpen entry={activated} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{ source_name: "Spirited Companion", kind_label: "Activated ability 3" }} />);
   expect(await screen.findByText("Activated ability 3")).toBeInTheDocument();
   expect(screen.queryByText("起動型能力 3")).not.toBeInTheDocument();
 
@@ -158,7 +158,7 @@ it("shows the engine's kind_label verbatim when no typed ability kind is sent", 
       data: { source_id: 2, source_name: "Spirited Companion", ability: { targets: [] } },
     },
   });
-  stack.rerender(<StackEntry entry={triggered} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{ source_name: "Spirited Companion", kind_label: "Triggered ability" }} />);
+  stack.rerender(<StackEntry calloutOpen entry={triggered} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{ source_name: "Spirited Companion", kind_label: "Triggered ability" }} />);
   expect(screen.getByText("Triggered ability")).toBeInTheDocument();
   expect(screen.queryByText("誘発型能力")).not.toBeInTheDocument();
 });
@@ -178,7 +178,7 @@ it("opens the printed text without choosing the eligible stack entry", async () 
   act(() => {
     useGameStore.setState({ gameState, waitingFor });
   });
-  render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{
+  render(<StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{
     source_name: "Elder Deep-Fiend", kind_label: "Triggered ability", ability_kind: { type: "Triggered" },
     ability_description: "When you cast this spell, tap up to four target permanents.",
     targets: [90, 91, 92].map((id) => ({ target: { Object: id }, label: "Snow-Covered Mountain" })),
@@ -187,12 +187,16 @@ it("opens the printed text without choosing the eligible stack entry", async () 
   // Reach guard: the entry really is an eligible target in this scenario.
   expect(document.querySelector('[data-stack-entry="7"] div.overflow-hidden')!.className).toContain("ring-cyan-300");
   expect(screen.getByTestId("stack-controller-name")).toBeInTheDocument();
-  const row = button.closest<HTMLElement>("[data-stack-entry]")!;
+  // The ability's controls sit in its callout beside the panel; the name strip stays on the card.
+  const callout = button.closest<HTMLElement>("[data-stack-callout]")!;
+  expect(callout).toHaveAttribute("role", "group");
+  const row = document.querySelector<HTMLElement>('[data-stack-entry="7"]')!;
   expect(row).toHaveAttribute("role", "group");
+  expect(row.contains(callout)).toBe(false);
   const controls = [
-    within(row).getByRole("button", { name: "能力の原文とカード本文を見る" }),
-    within(row).getByRole("button", { name: i18n.t("game:stack.moreTargets", { count: 1 }) }),
-    within(row).getByRole("button", { name: i18n.t("game:priorityYield.menuButton") }),
+    within(callout).getByRole("button", { name: "能力の原文とカード本文を見る" }),
+    within(callout).getByRole("button", { name: i18n.t("game:stack.moreTargets", { count: 1 }) }),
+    within(callout).getByRole("button", { name: i18n.t("game:priorityYield.menuButton") }),
     within(row).getByRole("button", { name: screen.getByTestId("stack-controller-name").getAttribute("aria-label")! }),
   ];
   for (const control of controls) {
@@ -257,7 +261,7 @@ describe("global activation boundary", () => {
     });
     render(<>
       <KeyboardHarness />
-      <StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{
+      <StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} details={{
         source_name: "Spirited Companion",
         kind_label: "Triggered ability",
         ability_kind: { type: "Triggered" },
@@ -269,7 +273,7 @@ describe("global activation boundary", () => {
 
   async function focusReader() {
     const reader = await screen.findByTestId("stack-read-ability");
-    expect(reader.closest("[data-stack-entry]")).not.toBeNull();
+    expect(reader.closest("[data-stack-callout]")).not.toBeNull();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     reader.focus();
     expect(reader).toHaveFocus();

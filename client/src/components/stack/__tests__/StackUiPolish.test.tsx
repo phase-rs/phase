@@ -5,8 +5,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { StackDisplay } from "../StackDisplay.tsx";
 import { StackEntry } from "../StackEntry.tsx";
 import {
-  followsAbilityRow, stackFanStepPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
-  stackNameTagTopPx, stackNameTitleFontPx, abilityOverlapHitTopPx, stackTargetsChipHeightPx, stackChipFontPx,
+  stackFanStepPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
+  stackNameTagTopPx, stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx,
   stackNameTagPillOffsetPx, stackCornerBadgeTopPx, stackNameTagPillHeightPx, stackCornerBadgeLineHeightPx,
 } from "../stackLayout.ts";
 import i18n from "../../../i18n/index.ts";
@@ -322,43 +322,20 @@ describe("repeat-count badge", () => {
   });
 });
 
-describe("spell target under an ability row", () => {
-  it("starts the spell's target below the ability card's 12px overlap and steps further to hold it", () => {
-    for (const height of [156, 331, 402, 464, 570]) {
-      const plain = stackFanStepPx(height);
-      const under = stackFanStepPx(height, true);
-      expect(under).toBeGreaterThanOrEqual(plain);
-      expect(stackNameTagHitTopPx(height, true, true)).toBeGreaterThanOrEqual(16);
-      expect(stackNameTagHitTopPx(height, true, true) + stackNameTagHitHeightPx(height) + 4).toBe(under);
-      // Behind a spell the target keeps its tighter placement.
-      expect(stackNameTagHitTopPx(height, true, false) + stackNameTagHitHeightPx(height) + 4).toBe(plain);
-    }
-    expect(stackFanStepPx(156, true)).toBe(64);
-  });
-  it("uses the real overlap (card height beyond the 144px step), from 16px up to the 26px main clears", () => {
-    // A 768x1024 tablet at stack scale 0.988 draws 165px cards: Imago covers Shock's first 21px.
-    expect(abilityOverlapHitTopPx(156)).toBe(16);
-    expect(abilityOverlapHitTopPx(165)).toBe(21);
-    expect(abilityOverlapHitTopPx(335)).toBe(26);
-    expect(stackNameTagHitTopPx(165, true, true)).toBe(21);
-    expect(stackFanStepPx(165, true)).toBe(21 + 44 + 4);
-    // 170px: the overlap reaches the 26px cap while the pill's usual top is 25px, so the pill moves down with its box.
-    expect(abilityOverlapHitTopPx(170)).toBe(26);
-    expect(stackNameTagTopPx(170)).toBe(25);
-    expect(stackNameTagHitTopPx(170, true, true)).toBe(26);
-    expect(stackNameTagPillOffsetPx(170, true, true)).toBe(0);
-    // At every size the box under an ability row, and the pill inside it, start at or below the
-    // ability overlap clamped to 16-26px, and the pill stays inside its box.
+describe("one fan step for every row", () => {
+  it("ends each row's 44px hit strip 4px above the next row, with its pill inside, at every card size", () => {
     for (let height = 100; height <= 700; height += 1) {
-      for (const [isSpell, follows] of [[true, true], [false, false], [false, true], [true, false]] as const) {
-        const top = stackNameTagHitTopPx(height, isSpell, follows);
-        const offset = stackNameTagPillOffsetPx(height, isSpell, follows);
-        if (!isSpell || follows) expect(top).toBeGreaterThanOrEqual(abilityOverlapHitTopPx(height));
-        expect(offset).toBeGreaterThanOrEqual(0);
-        expect(offset + stackNameTagPillHeightPx(height)).toBeLessThanOrEqual(stackNameTagHitHeightPx(height));
-        if (isSpell) expect(top + stackNameTagHitHeightPx(height) + 4).toBeLessThanOrEqual(stackFanStepPx(height, follows));
-      }
+      const step = stackFanStepPx(height);
+      const top = stackNameTagHitTopPx(height);
+      const offset = stackNameTagPillOffsetPx(height);
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(top + stackNameTagHitHeightPx(height) + 4).toBe(step);
+      expect(offset).toBeGreaterThanOrEqual(0);
+      expect(offset + stackNameTagPillHeightPx(height)).toBeLessThanOrEqual(stackNameTagHitHeightPx(height));
+      // The pill still sits below the printed title bar.
+      expect(top + offset).toBeGreaterThanOrEqual(stackNameTagTopPx(height));
     }
+    expect(stackFanStepPx(156)).toBe(48);
   });
   it("keeps the Next badge 8px above the card and tightens its line height on a small card so it clears the printed cost", () => {
     // 8px above, as on main: a phone's stack panel leaves only 10px above its first card.
@@ -371,14 +348,7 @@ describe("spell target under an ability row", () => {
       expect(badgeBottom).toBeLessThanOrEqual(height * 0.05 - width * 0.005 - 1);
     }
   });
-  it("only an ability row above triggers the larger step", () => {
-    const spell = { kind: { type: "Spell" } };
-    const ability = { kind: { type: "TriggeredAbility" } };
-    expect(followsAbilityRow([spell, spell], 1)).toBe(false);
-    expect(followsAbilityRow([ability, spell], 1)).toBe(true);
-    expect(followsAbilityRow([ability, spell], 0)).toBe(false);
-  });
-  it("lays Shock out below an Imago-style ability row with its whole target clear of the 12px overlap", () => {
+  it("lays Shock out under a Genemorph Imago trigger exactly as under a spell: one name strip down", () => {
     const ability = buildStackEntry({
       id: 20, source_id: 1020, controller: 0,
       kind: { type: "TriggeredAbility", data: { source_id: 0, source_name: "Genemorph Imago", ability: { targets: [] } } } as never,
@@ -402,11 +372,16 @@ describe("spell target under an ability row", () => {
     render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
     const imago = document.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
     const shockRow = document.querySelector<HTMLElement>('[data-stack-entry="21"]')!;
-    const tag = within(shockRow).getByTestId("stack-controller-name");
-    const hitTop = Number.parseFloat(tag.style.top);
-    // The hit box starts 16px or more into Shock's row, below the raised ability card's overlap.
-    expect(hitTop).toBeGreaterThanOrEqual(16);
-    expect(Number.parseFloat(shockRow.style.top)).toBeGreaterThan(Number.parseFloat(imago.style.top));
+    // The card box: the first child sized by inline width and height.
+    const card = [...imago.querySelectorAll<HTMLElement>("div")].find((el) => el.style.height !== "" && el.style.width !== "")!;
+    const step = Number.parseFloat(shockRow.style.top) - Number.parseFloat(imago.style.top);
+    expect(step).toBe(stackFanStepPx(Number.parseFloat(card.style.height)));
+    // Nothing on the trigger's card but its art and name strip: its text opens beside the panel.
+    expect(screen.queryByTestId("stack-callout")).toBeNull();
+    fireEvent.mouseEnter(imago);
+    const callout = screen.getByTestId("stack-callout");
+    expect(imago.contains(callout)).toBe(false);
+    expect(callout).toHaveAccessibleName(imago.getAttribute("aria-label")!);
   });
 });
 

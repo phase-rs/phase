@@ -31,7 +31,7 @@ const VIEWPORT_WIDTH = 844;
 const VIEWPORT_HEIGHT = 390;
 // At 844x390 the cards scale by 0.648 (0.72 for the width times 0.9 for the
 // height): two entries draw 132x185 cards, and three or more draw the 112x156
-// size floor. Ability rails reserve 144px down; the pile has 14px of
+// size floor. Each covered entry steps 48px down; the pile has 14px of
 // padding above and below, the header is 44px tall, the border takes 2px, and
 // a right-docked panel ends 28px from the right edge.
 const PADDING_Y = 14;
@@ -46,13 +46,13 @@ const FLOOR_CARD_HEIGHT = 156;
 const NEXT_TO_RESOLVE_ID = 100 + DEEP_STACK - 1;
 // The deep panel pins at the top inset and ends above the rail.
 const DEEP_CAPPED_HEIGHT = 280;
-const DEEP_SCROLL_END = 1388;
+const DEEP_SCROLL_END = 428;
 // With nothing under it, the deep panel runs to the bottom inset: 366px.
 const DEEP_INSET_HEIGHT = VIEWPORT_HEIGHT - VIEWPORT_INSET - VIEWPORT_INSET;
-// Two ability entries make a 401px panel; a short viewport caps it.
+// Two ability entries make a 305px panel; a short viewport caps it.
 const SHORT_STACK = 2;
 const SHORT_CARD_HEIGHT = 185;
-const SHORT_PANEL_HEIGHT = 401;
+const SHORT_PANEL_HEIGHT = 305;
 // The rail's top as a landscape phone docks it, with the status row above
 // Resolve and Resolve All, and its span: the bottom-right corner in
 // landscape, the whole width in portrait.
@@ -396,9 +396,9 @@ describe("StackDisplay with a stack taller than its room", () => {
 
     // A rail above the centred panel leaves it alone; one below caps it.
     it.each([
-      ["80px, above the panel", 80, 100.5, SHORT_PANEL_HEIGHT],
-      ["100px, just above the panel's top", 100, 100.5, SHORT_PANEL_HEIGHT],
-      ["101px, just below the panel's top", 101, VIEWPORT_INSET, 101 - RAIL_GAP - VIEWPORT_INSET],
+      ["128px, above the panel", 128, 148.5, SHORT_PANEL_HEIGHT],
+      ["148px, just above the panel's top", 148, 148.5, SHORT_PANEL_HEIGHT],
+      ["149px, just below the panel's top", 149, VIEWPORT_INSET, 149 - RAIL_GAP - VIEWPORT_INSET],
     ] as const)("with a rail starting at %s, places a short panel accordingly", (_case, railTop, top, height) => {
       setViewport(VIEWPORT_WIDTH, 700);
       railTopPx = railTop;
@@ -710,9 +710,9 @@ describe("StackDisplay with a stack taller than its room", () => {
       }
     });
 
-    // At the oldest entries, the second entry crosses the band's bottom.
+    // At the oldest entries, the third entry crosses the band's bottom.
     it.each([
-      ["partly", 101],
+      ["partly", 102],
       ["wholly", NEXT_TO_RESOLVE_ID],
     ] as const)("draws a target arc from an entry scrolled %s below the pile's band", (extent, entryId) => {
       vi.useFakeTimers();
