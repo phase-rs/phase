@@ -1,4 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useNudgeYieldsToOpponentRows, type Box } from "../useNudgeYieldsToOpponentRows.ts";
@@ -90,6 +91,29 @@ function hideHint() {
   hint?.remove();
   hint = null;
   rects.set(rail, { ...RAIL, top: 200 + HINT_HEIGHT * railScale });
+}
+
+/**
+ * GamePage's part on a split board: the hint is in the rail exactly while the
+ * hook does not yield. Hidden, the rail starts at y 250.2, not 250: layout
+ * rounding between the drawn rail and the one its footprint predicts.
+ * `onDrawn` runs in the same commit, as a re-render that moves a card would.
+ * A loop would never return to the test, so past 50 renders it throws.
+ */
+function useDrawnHint(onRender: () => void, onDrawn: (drawn: boolean) => void = () => {}) {
+  const yields = useNudgeYieldsToOpponentRows("flow", "split");
+  onRender();
+  useLayoutEffect(() => {
+    if (yields) {
+      hint?.remove();
+      hint = null;
+      rects.set(rail, { ...RAIL, top: 250.2 });
+    } else if (!hint) {
+      showHint();
+    }
+    onDrawn(!yields);
+  }, [yields, onDrawn]);
+  return yields;
 }
 
 function moveRows(bottom: number) {
@@ -358,6 +382,66 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     });
     await flushMutations();
     expect(result.current).toBe(false);
+  });
+
+  it("stays yielded when a card's edge lies between the drawn band and the one predicted hidden", async () => {
+    // A split pane's card whose bottom (y 200.1) lies between the drawn hint's
+    // band (from y 200) and the one predicted while hidden: layout rounding puts
+    // the hidden rail at y 250.2, so that band starts at 200.2.
+    rows.removeAttribute("data-opponent-rows");
+    rows.setAttribute("data-opponent-cards", "");
+    const card = element({ "data-permanent-card": "7" }, rows);
+    rects.set(card, { left: 1400, right: 1460, top: 116.1, bottom: 200.1 });
+    let renders = 0;
+    const { result } = renderHook(() => useDrawnHint(() => {
+      renders += 1;
+      if (renders > 50) throw new Error("the hint went back and forth");
+    }));
+    await flushMutations();
+    await flushMutations();
+    expect(result.current).toBe(true);
+    expect(hint).toBeNull();
+    const settled = renders;
+    // Remeasures keep it yielded without drawing the hint again.
+    act(() => window.dispatchEvent(new Event("resize")));
+    reportResize(rail);
+    card.setAttribute("style", "transform: none");
+    await flushMutations();
+    expect(result.current).toBe(true);
+    expect(renders).toBe(settled);
+    // The card moves clear: the hint returns and stays.
+    rects.set(card, { left: 1400, right: 1460, top: 106, bottom: 190 });
+    card.setAttribute("style", "transform: translateY(-10px)");
+    await flushMutations();
+    expect(result.current).toBe(false);
+    expect(hint).not.toBeNull();
+  });
+
+  it("yields at once when drawing the hint re-renders a card under it, and does not go back and forth", async () => {
+    // A card that a re-render moves: under the hint's band while it is drawn
+    // (bottom 205), clear of it while it is hidden (bottom 190).
+    rows.removeAttribute("data-opponent-rows");
+    rows.setAttribute("data-opponent-cards", "");
+    const card = element({ "data-permanent-card": "7" }, rows);
+    const place = (drawn: boolean) => {
+      const bottom = drawn ? 205 : 190;
+      rects.set(card, { left: 1400, right: 1460, top: bottom - 84, bottom });
+      card.setAttribute("style", `transform: translateY(${bottom}px)`);
+    };
+    place(true);
+    let renders = 0;
+    const onRender = () => {
+      renders += 1;
+      if (renders > 50) throw new Error("the hint went back and forth");
+    };
+    const { result } = renderHook(() => useDrawnHint(onRender, place));
+    await flushMutations();
+    await flushMutations();
+    // Hidden it reads clear and is drawn; drawn it covers the card and yields
+    // in the same measure. It ends yielded, never left over the card.
+    expect(result.current).toBe(true);
+    expect(hint).toBeNull();
+    expect(renders).toBeLessThan(8);
   });
 
   it("measures afresh when the board layout switches, before any observer fires", () => {

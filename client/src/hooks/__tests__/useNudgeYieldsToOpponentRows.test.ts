@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { nudgeFootprint, nudgeWouldCoverOpponentRows, type Box, type RailScale } from "../useNudgeYieldsToOpponentRows.ts";
+import { HIDDEN_ROUNDING_PX, nudgeFootprint, nudgeWouldCoverOpponentRows, type Box, type RailScale } from "../useNudgeYieldsToOpponentRows.ts";
 
 // The 844 x 330 board measured in gameChromeScale's 4K Wild Growth case: the
 // opponent's rows end at y 79, the rail (hint, status row, priority control,
@@ -31,17 +31,21 @@ describe("nudgeWouldCoverOpponentRows", () => {
     expect(nudgeWouldCoverOpponentRows(railWithNudge, false, null, AT(1), rows)).toBe(false);
   });
 
-  it("gives the same answer shown and hidden at a 2x rail scale, a 1 px overlap and room", () => {
+  it("gives the same answer shown and hidden at a 2x rail scale, a 1 px overlap and room, and holds a yield inside the rounding sliver", () => {
     // A 86 px hint and a 6 px layout gap on a rail scaled 2x: 172 + 12 viewport px.
     const shownHint: Box = { left: 500, right: 838, top: 200, bottom: 372 };
     const shownRail: Box = { left: 454, right: 838, top: 200, bottom: 700 };
     const footprint = nudgeFootprint(shownHint, shownRail, 6, AT(2));
     expect(footprint).toEqual({ height: 92, width: 169 });
     const hiddenRail: Box = { ...shownRail, top: shownRail.top + 184 };
-    for (const [overlap, covers] of [[1, true], [0, false], [-4, false]] as const) {
+    expect(HIDDEN_ROUNDING_PX).toBe(1);
+    // A row edge at the band's top or less than 1 px above it reads as clear
+    // drawn but covered hidden: a yielded hint stays yielded there, since the
+    // rail laid out without it can sit a fraction of a pixel off the prediction.
+    for (const [overlap, shown, hidden] of [[1, true, true], [0, false, true], [-0.5, false, true], [-1, false, false], [-4, false, false]] as const) {
       const row: Box[] = [{ left: 0, right: 900, top: 0, bottom: shownRail.top + overlap }];
-      expect(nudgeWouldCoverOpponentRows(shownRail, true, footprint, AT(2), row)).toBe(covers);
-      expect(nudgeWouldCoverOpponentRows(hiddenRail, false, footprint, AT(2), row)).toBe(covers);
+      expect(nudgeWouldCoverOpponentRows(shownRail, true, footprint, AT(2), row)).toBe(shown);
+      expect(nudgeWouldCoverOpponentRows(hiddenRail, false, footprint, AT(2), row)).toBe(hidden);
     }
     // Adding the layout-pixel gap to the viewport height (the old reading,
     // 172 + 6 = 178 viewport px) predicts room while hidden at a 1 px overlap,

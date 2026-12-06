@@ -1049,15 +1049,19 @@ async function dragRail(page: Page, dy: number) {
   await page.mouse.up();
 }
 
+// The 2x rail reaches up to the opponent's creature row: at 1600 x 1200 its
+// hint starts 0.5 px below that row, so every park position below lies inside
+// the rail's home snap (28 px) and a release puts it back home. At 1600 x 1400
+// the hint starts 100 px below the row.
 const railHintCases = [
-  { hint: "flow", railScale: 1, dismissedHints: [] },
-  { hint: "flow", railScale: 2, dismissedHints: [] },
-  { hint: "sandbox", railScale: 1, dismissedHints: ["flow"] },
-  { hint: "report", railScale: 1, dismissedHints: ["flow", "sandbox"] },
+  { hint: "flow", railScale: 1, dismissedHints: [], viewport: { width: 1600, height: 1200 } },
+  { hint: "flow", railScale: 2, dismissedHints: [], viewport: { width: 1600, height: 1400 } },
+  { hint: "sandbox", railScale: 1, dismissedHints: ["flow"], viewport: { width: 1600, height: 1200 } },
+  { hint: "report", railScale: 1, dismissedHints: ["flow", "sandbox"], viewport: { width: 1600, height: 1200 } },
 ] as const;
-for (const { hint: hintName, railScale, dismissedHints } of railHintCases) {
+for (const { hint: hintName, railScale, dismissedHints, viewport } of railHintCases) {
   test(`${railScale}x rail, ${hintName} hint: a first-run hint yields while a dragged rail would cover an opponent's rows and returns with room`, async ({ page }) => {
-    await page.setViewportSize({ width: 1600, height: 1200 });
+    await page.setViewportSize(viewport);
     await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused", railScale, dismissedHints });
     const rail = page.locator("[data-mobile-action-right]");
     const hint = rail.locator("[data-rail-nudge]");
@@ -1073,7 +1077,7 @@ for (const { hint: hintName, railScale, dismissedHints } of railHintCases) {
     await expect(settings).toHaveCount(0);
     // Premise: the hint starts clear of the opponent's rows (which span the
     // rail's column) and of every opponent card in its column. At 2x its
-    // column takes in the opponent's creature, just above it.
+    // column takes in the opponent's creature, which sets that edge.
     await expect(hint).toHaveCount(1);
     const rowsBox = (await rows.boundingBox())!;
     const hintBox = (await hint.boundingBox())!;
@@ -1081,6 +1085,9 @@ for (const { hint: hintName, railScale, dismissedHints } of railHintCases) {
     const rowsBottom = await protectedBottom(page.getByTestId("player-area-1"), hintBox);
     expect(rowsBottom).toBeGreaterThanOrEqual(rowsBox.y + rowsBox.height);
     expect(hintBox.y).toBeGreaterThanOrEqual(rowsBottom);
+    // Each park position below (42 and 2 px over, 6 px of room) lies outside the
+    // rail's home snap, so a release leaves the rail where it was dropped.
+    expect(hintBox.y - (rowsBottom + 6), "premise: every park lies outside the home snap").toBeGreaterThan(28);
     expect(rowsBox.x).toBeLessThan(railBox.x);
     expect(rowsBox.x + rowsBox.width).toBeGreaterThan(railBox.x + railBox.width / 2);
     if (railScale !== 1) {
@@ -1478,19 +1485,22 @@ test("a first-run hint yields when a band resize carries an opponent's rows unde
   expect(Math.abs(back.y - rowsBox.y)).toBeLessThan(2);
 });
 
-// Portrait 700 x 740 against a landscape board that is wider (760 x 740) or,
-// at the same width, shorter (700 x 650): the hint's footprint follows the
-// viewport's height as well as its width.
+// A narrow-rail board against a wide-rail one that is wider (700 x 740, then
+// 900 x 740) or, at the same width, shorter (900 x 900, then 900 x 800): the
+// hint's footprint follows the viewport's height as well as its width. At each
+// pair the wide hint's column is clear of the opponent's creatures, so one park
+// position meets all three conditions below (measured: 80 px and 21.8 px of
+// room); at 760 x 740 the wide column takes in a creature the narrow one does
+// not, and no park position exists.
 const orientationCases = [
-  { change: "a wider", landscape: { width: 760, height: 740 } },
-  { change: "a shorter, same-width", landscape: { width: 700, height: 650 } },
+  { change: "a wider", portrait: { width: 700, height: 740 }, landscape: { width: 900, height: 740 } },
+  { change: "a shorter, same-width", portrait: { width: 900, height: 900 }, landscape: { width: 900, height: 800 } },
 ] as const;
-for (const { change, landscape } of orientationCases) test(`a first-run hint measures afresh at a new viewport size: yielded in portrait, shown once ${change} landscape board fits it, yielded again in portrait`, async ({ page }) => {
-  // The rail keeps one Customize Layout offset across orientations. In phone
-  // portrait the rail is narrow and the hint wraps tall; in landscape it is
-  // short. Park the rail where the tall hint covers the rows but the short one
-  // fits, and where the tall hint's footprint would still predict a covering.
-  const portrait = { width: 700, height: 740 };
+for (const { change, portrait, landscape } of orientationCases) test(`a first-run hint measures afresh at a new viewport size: yielded where the rail is narrow, shown once ${change} wide-rail board fits it, yielded again where it is narrow`, async ({ page }) => {
+  // The rail keeps one Customize Layout offset across viewport sizes. Where
+  // the rail is narrow the hint wraps tall; where it is wide the hint is short.
+  // Park the rail where the tall hint covers the rows but the short one fits,
+  // and where the tall hint's footprint would still predict a covering.
   const rail = page.locator("[data-mobile-action-right]");
   const hint = rail.locator("[data-rail-nudge]");
   // The lowest protected edge in the hint's column: the rows viewport, and
@@ -1507,11 +1517,11 @@ for (const { change, landscape } of orientationCases) test(`a first-run hint mea
   const wide = await measure();
   await page.setViewportSize(portrait);
   const tall = await measure();
-  expect(tall.height, "premise: the hint wraps taller in portrait").toBeGreaterThan(wide.height + 48);
+  expect(tall.height, "premise: the hint wraps taller where the rail is narrow").toBeGreaterThan(wide.height + 48);
 
   // dy keeps the short hint clear (wide.top + dy >= rows bottom), puts the tall
   // hint over the rows (tall.top + dy < rows bottom) and keeps the tall
-  // footprint's prediction a covering in landscape.
+  // footprint's prediction a covering on the wide-rail board.
   const lowest = wide.rowsBottom - wide.top + 8;
   const highest = Math.min(tall.rowsBottom - tall.top, wide.rowsBottom - wide.top - wide.height + tall.height) - 8;
   expect(highest - lowest, "premise: a park position meets all three").toBeGreaterThan(16);
@@ -1520,20 +1530,20 @@ for (const { change, landscape } of orientationCases) test(`a first-run hint mea
   await dragRail(page, dy);
   await expect(hint).toHaveCount(0);
   await page.getByRole("button", { name: "Done", exact: true }).click();
-  expect(new Set(await railHintCountsOverFrames(page)), "yielded in portrait").toEqual(new Set([0]));
+  expect(new Set(await railHintCountsOverFrames(page)), "yielded where the rail is narrow").toEqual(new Set([0]));
 
   await page.setViewportSize(landscape);
   await expect(hint).toHaveCount(1);
-  expect(new Set(await railHintCountsOverFrames(page)), "shown in landscape, measured afresh").toEqual(new Set([1]));
+  expect(new Set(await railHintCountsOverFrames(page)), "shown on the wide-rail board, measured afresh").toEqual(new Set([1]));
   const shown = await measure();
   expect(shown.top, "it fits clear of the rows").toBeGreaterThanOrEqual(shown.rowsBottom);
-  // Premise: the portrait footprint would have kept it yielded here.
+  // Premise: the narrow-rail footprint would have kept it yielded here.
   const hiddenRailTop = shown.top + shown.height + shown.gap;
   expect(hiddenRailTop - (tall.height + tall.gap)).toBeLessThan(shown.rowsBottom);
 
   await page.setViewportSize(portrait);
   await expect(hint).toHaveCount(0);
-  expect(new Set(await railHintCountsOverFrames(page)), "yielded again in portrait").toEqual(new Set([0]));
+  expect(new Set(await railHintCountsOverFrames(page)), "yielded again where the rail is narrow").toEqual(new Set([0]));
 });
 
 test("a first-run hint follows a split/focused board switch: shown clear of the split rows, yielded again over the focused rows", async ({ page }) => {

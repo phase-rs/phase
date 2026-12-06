@@ -41,12 +41,24 @@ export function nudgeFootprint(nudge: Box, rail: Box, layoutRowGap: number, scal
 }
 
 /**
+ * How far past its predicted band a hidden reading reaches: more than the
+ * layout rounding between the rail laid out with and without the hint (0.11 px
+ * measured on a 4-seat split board at 1600 x 1200), in viewport pixels.
+ */
+export const HIDDEN_ROUNDING_PX = 1;
+
+/**
  * Whether a first-run hint in the action rail would sit over an opponent's
  * battlefield rows. The rail is bottom- and right-anchored, so the hint's band
  * is its footprint (at the rail's live scale) on top of the rest of the rail,
  * against the rail's right edge. The band includes the gap below the hint, so
- * the shown and hidden readings cover the same pixels (no flicker). Only that
- * band counts: the rail's own controls are not the hint's to clear.
+ * the shown and hidden readings cover the same pixels (no flicker), up to
+ * layout rounding: the rail laid out without the hint can sit a fraction of a
+ * pixel off the one its footprint predicts. A hidden reading's band reaches
+ * `HIDDEN_ROUNDING_PX` further up, so a row edge inside that sliver reads as
+ * covered both ways and the hint stays yielded instead of returning and
+ * yielding again. Only that band counts: the rail's own controls are not the
+ * hint's to clear.
  */
 export function nudgeWouldCoverOpponentRows(
   rail: Box,
@@ -57,8 +69,9 @@ export function nudgeWouldCoverOpponentRows(
 ): boolean {
   if (footprint === null || footprint.height <= 0) return false;
   const height = footprint.height * scale.y;
-  const top = nudgeShown ? rail.top : rail.top - height;
-  const band: Box = { left: rail.right - footprint.width * scale.x, right: rail.right, top, bottom: top + height };
+  const top = nudgeShown ? rail.top : rail.top - height - HIDDEN_ROUNDING_PX;
+  const bottom = nudgeShown ? rail.top + height : rail.top;
+  const band: Box = { left: rail.right - footprint.width * scale.x, right: rail.right, top, bottom };
   return opponentRows.some((row) =>
     row.right > band.left && row.left < band.right
     && row.bottom > band.top && row.top < band.bottom);
@@ -173,6 +186,17 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
  * `class` and children too; that measure runs as the change is written, before
  * the frame is painted, and applies its answer at once, so a turning card or a
  * new decoration is never painted under the hint.
+ *
+ * A measure applies at most two answers and never leaves the hint painted over
+ * a card. The mutation records its own commit writes (the hint mounting or
+ * unmounting) are dropped rather than measured again, and a hint just drawn is
+ * read again: drawing it re-renders the page, which can move a card, and if it
+ * now covers it yields in the same measure. A hidden reading takes the layout
+ * rounding as covered (`nudgeWouldCoverOpponentRows`), so an edge between the
+ * drawn and the predicted band does not draw it again. The rail's resize after
+ * such a commit still reaches the size observer on the next frame, so a card
+ * whose box changes with each draw is measured again each frame while that
+ * lasts, each time ending yielded.
  */
 export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLayout: string): boolean {
   const [yields, setYields] = useState(false);
@@ -222,9 +246,10 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
         if (element === board) break;
       }
     };
-    const measure = () => {
+    /** Whether the hint, drawn or not as it is now, would sit over an opponent's rows; null with no rail. */
+    const read = (): boolean | null => {
       const rail = document.querySelector<HTMLElement>(RAIL_SELECTOR);
-      if (!rail) return;
+      if (!rail) return null;
       observePath(rail);
       const railRect = rail.getBoundingClientRect();
       // offsetWidth/offsetHeight are untransformed; the rect carries the wrapper's scale.
@@ -260,12 +285,33 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
         ...rows.map((row) => row.getBoundingClientRect()),
         ...cardHolders.flatMap(paintedBoxes),
       ];
-      const next = nudgeWouldCoverOpponentRows(
+      return nudgeWouldCoverOpponentRows(
         railRect, nudge !== null, rememberedFootprint(footprints.get(wantedNudge), viewport), scale, boxes);
-      // From an observer, apply a change before the frame is painted.
-      if (next !== current && applyNow) flushSync(() => setYields(next));
-      else setYields(next);
+    };
+    // From an observer, apply a change before the frame is painted. The commit
+    // (the hint mounting or unmounting, and what renders with it) writes to
+    // observed elements: those records echo this answer, so they are dropped.
+    const apply = (next: boolean) => {
+      flushSync(() => setYields(next));
       current = next;
+      mutationObserver?.takeRecords();
+      cardObserver?.takeRecords();
+    };
+    const measure = () => {
+      const covers = read();
+      if (covers === null) return;
+      if (!applyNow) {
+        setYields(covers);
+        current = covers;
+        return;
+      }
+      if (covers === current) return;
+      apply(covers);
+      // A hint just drawn is read again: drawing it re-renders the page, which
+      // can move what is read (a card re-rendered mid-turn). If it now covers,
+      // it yields, so it is never painted over a card, and a measure applies at
+      // most two answers instead of going back and forth.
+      if (!covers && read() === true) apply(true);
     };
     measure();
     const stopViewport = observeViewportSize(measure);
