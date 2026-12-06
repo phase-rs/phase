@@ -10624,28 +10624,21 @@ enum ProvenanceTime {
 /// "that was put there from <zone> this turn" history owns the trailing
 /// "this turn", read with the same zone-suffix and provenance grammar
 /// `fold_type_phrase_zone` applies, so the duration stripper leaves it there.
-pub(crate) fn zone_provenance_suffix_at_end(text: &str) -> bool {
-    nom_primitives::scan_last_valid_at_word_boundaries_with_offset(
-        text,
-        |suffix| {
-            let (props, _, consumed) =
-                parse_zone_suffix_with_ownership(suffix, NounPhraseOwnership::Unestablished)
-                    .ok_or_else(|| oracle_err(suffix))?;
-            let zone = zone_for_scope(&props).ok_or_else(|| oracle_err(suffix))?;
-            let history = &suffix[consumed..];
-            let consumed = if zone == Zone::Graveyard {
-                parse_graveyard_pool_provenance_suffix(history, Some(zone))
-                    .map(|(_, consumed)| consumed)
-            } else {
-                parse_zone_changed_this_turn_suffix(history, Some(zone))
-                    .map(|(_, consumed)| consumed)
-            }
-            .ok_or_else(|| oracle_err(history))?;
-            all_consuming((multispace0, opt(alt((tag("."), tag(",")))), multispace0))
-                .parse(&history[consumed..])
-        },
-        |_| true,
-    )
+pub(crate) fn zone_provenance_suffix_at_end(lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(lower, |suffix| {
+        let (history, (props, _, _)) =
+            parse_zone_suffix_nom(suffix, NounPhraseOwnership::Unestablished)?;
+        let zone = zone_for_scope(&props).ok_or_else(|| oracle_err(suffix))?;
+        let consumed = if zone == Zone::Graveyard {
+            parse_graveyard_pool_provenance_suffix(history, Some(zone))
+                .map(|(_, consumed)| consumed)
+        } else {
+            parse_zone_changed_this_turn_suffix(history, Some(zone)).map(|(_, consumed)| consumed)
+        }
+        .ok_or_else(|| oracle_err(history))?;
+        all_consuming((multispace0, opt(alt((tag("."), tag(",")))), multispace0))
+            .parse(&history[consumed..])
+    })
     .is_some()
 }
 

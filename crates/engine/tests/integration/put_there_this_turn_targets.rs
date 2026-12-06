@@ -372,14 +372,18 @@ fn garna_returns_itself_after_murder_resolves_above_its_etb() {
     let garna = scenario.add_real_card(P0, "Garna, the Bloodflame", Zone::Hand, db);
     let fresh = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
     let old = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let milled = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
     let opposing = scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
     let noncreature = scenario.add_real_card(P0, "Murder", Zone::Hand, db);
-    let mill = scenario.add_real_card(P0, "Tome Scour", Zone::Hand, db);
+    let own_mill = scenario.add_real_card(P0, "Tome Scour", Zone::Hand, db);
+    let opposing_mill = scenario.add_real_card(P0, "Tome Scour", Zone::Hand, db);
     let response = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
     let mut runner = scenario.build();
 
     murder(&mut runner, P0, noncreature, fresh);
-    scour(&mut runner, mill, P1);
+    scour(&mut runner, own_mill, P0);
+    assert_zone(&runner, milled, Zone::Graveyard);
+    scour(&mut runner, opposing_mill, P1);
     assert_zone(&runner, opposing, Zone::Graveyard);
     fund(
         &mut runner,
@@ -414,7 +418,7 @@ fn garna_returns_itself_after_murder_resolves_above_its_etb() {
 
     runner.advance_until_stack_empty();
     assert_resolved(&runner);
-    for id in [garna, fresh] {
+    for id in [garna, fresh, milled] {
         assert_zone(&runner, id, Zone::Hand);
     }
     for id in [old, noncreature, opposing] {
