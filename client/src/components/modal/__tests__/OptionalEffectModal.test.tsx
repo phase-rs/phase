@@ -230,24 +230,23 @@ describe("OptionalEffectModalContent", () => {
   });
 
   it("substitutes the source name for the engine's self-reference in the description", () => {
-    const bre = gameObjectFactory
+    const solemn = gameObjectFactory
       .creature(2, 2)
-      .legendary()
-      .named("Bre of Clan Stoutarm")
+      .named("Solemn Simulacrum")
       .withId(100)
       .build();
     const waitingFor = optionalEffectChoiceWaitingForFactory
       .withData({
         player: 0,
-        source_id: bre.id,
-        description: "When ~ enters, you may draw a card.",
+        source_id: solemn.id,
+        description: "When ~ dies, you may draw a card.",
       })
       .build();
 
-    renderModal(waitingFor, { [bre.id]: bre });
+    renderModal(waitingFor, { [solemn.id]: solemn });
 
     expect(
-      screen.getByText("When Bre of Clan Stoutarm enters, you may draw a card."),
+      screen.getByText("When Solemn Simulacrum dies, you may draw a card."),
     ).toBeInTheDocument();
   });
 });

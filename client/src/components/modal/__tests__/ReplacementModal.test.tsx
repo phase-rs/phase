@@ -131,24 +131,76 @@ describe("ReplacementModal", () => {
     expect(dispatchMock).toHaveBeenCalledWith({ type: "ChooseReplacement", data: { index: 0 } });
   });
 
-  it("substitutes each candidate's own source name for the engine's self-reference", () => {
-    const optional = prompt({ type: "OptionalBranch" });
-    if (optional.type !== "ReplacementChoice") throw new Error("fixture");
-    optional.data.candidate_count = 2;
-    optional.data.candidates = [
-      { source_id: 10, source_name: "Soul Warden", description: "When ~ enters, you gain 1 life." },
-      { source_id: 11, source_name: "Blood Artist", description: "Whenever ~ or another creature dies, target player loses 1 life." },
-    ];
+  it("substitutes each ordering candidate's own source name", () => {
+    // CR 616.1: Rest in Peace and Nexus of Fate's self-replacement both apply
+    // to the same graveyard move, so the affected player orders them.
+    const order: WaitingFor = {
+      type: "ReplacementChoice",
+      data: {
+        player: 0,
+        candidate_count: 2,
+        candidates: [
+          {
+            source_id: 10,
+            source_name: "Rest in Peace",
+            description: "If a card or token would be put into a graveyard from anywhere, exile it instead.",
+          },
+          {
+            source_id: 11,
+            source_name: "Nexus of Fate",
+            description: "If ~ would be put into a graveyard from anywhere, reveal ~ and shuffle it into its owner's library instead.",
+          },
+        ],
+        kind: { type: "Order" },
+      },
+    };
+    seed(order);
+    render(<ReplacementModal />);
+
+    expect(
+      screen.getByText(
+        "If Nexus of Fate would be put into a graveyard from anywhere, reveal Nexus of Fate and shuffle it into its owner's library instead.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/If a card or token would be put into a graveyard from anywhere/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/~/)).not.toBeInTheDocument();
+  });
+
+  it("keeps a same-source accept/decline pair on one replacement source", () => {
+    // Clone's optional enter-as-a-copy replacement is one source shown as two
+    // branches; its accept label is the card's replacement description.
+    const optional: WaitingFor = {
+      type: "ReplacementChoice",
+      data: {
+        player: 0,
+        candidate_count: 2,
+        candidates: [
+          {
+            source_id: 10,
+            source_name: "Clone",
+            description: "You may have ~ enter as a copy of any creature on the battlefield.",
+          },
+          {
+            source_id: 10,
+            source_name: "Clone",
+            description: "Decline",
+          },
+        ],
+        kind: { type: "OptionalBranch" },
+      },
+    };
     seed(optional);
     render(<ReplacementModal />);
 
     expect(
-      screen.getByRole("button", { name: /When Soul Warden enters, you gain 1 life\./ }),
-    ).toBeInTheDocument();
-    expect(
       screen.getByRole("button", {
-        name: /Whenever Blood Artist or another creature dies, target player loses 1 life\./,
+        name: /You may have Clone enter as a copy of any creature on the battlefield\./,
       }),
     ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Decline/ })).toBeInTheDocument();
+    expect(screen.queryByText(/~/)).not.toBeInTheDocument();
+    expect(screen.getAllByText("Clone")).toHaveLength(2);
   });
 });
