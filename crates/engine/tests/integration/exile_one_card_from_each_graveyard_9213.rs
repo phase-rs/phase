@@ -8,8 +8,8 @@
 //! { TrackedSet }` pair Kaya, Spirits' Justice already uses, and the exiled
 //! cards stay linked to the source (CR 607.2a) for the card's next ability.
 //!
-//! These tests parse the trigger from Oracle text and use the committed card
-//! fixture for its cast candidates. Summon: Esper Valigarmanda's chapter I is covered in
+//! The first Kefka test loads the trigger and its cast candidates from the
+//! committed card fixture. Summon: Esper Valigarmanda's chapter I is covered in
 //! `summon_esper_valigarmanda_9213.rs`.
 
 use engine::game::casting::spell_objects_available_to_cast;
@@ -68,7 +68,7 @@ fn kefka_exiles_one_random_card_from_each_opponents_graveyard() {
     let db = crate::support::shared_card_db().expect("committed card fixture");
     let mut scenario = GameScenario::new_n_player(4, 42);
     scenario.at_phase(Phase::PostCombatMain);
-    scenario.add_creature_from_oracle(P0, "Kefka, Dancing Mad", 6, 6, KEFKA);
+    scenario.add_real_card(P0, "Kefka, Dancing Mad", Zone::Battlefield, db);
     for player in [P0, P1, P2, P3] {
         scenario.with_library_top(player, &["Forest"; 10]);
     }
