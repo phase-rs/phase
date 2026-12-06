@@ -8,7 +8,7 @@ import type {
   InteractionChoiceId,
   InteractionId,
 } from "../generated/interaction/index.ts";
-import { NativeP2PBridge, P2PGuestAdapter, P2PHostAdapter } from "../p2p-adapter.ts";
+import { NativeP2PBridge, P2PGuestAdapter, P2PHostAdapter, type P2PAdapterEvent } from "../p2p-adapter.ts";
 import {
   AdapterError,
   AdapterErrorCode,
@@ -1550,17 +1550,33 @@ describe("P2P saying reply lane", () => {
       ownsAuthority: () => boolean;
       concedingSeats: Set<number>;
       eliminatedSeats: Set<number>;
+      disconnectedSeats: Set<number>;
       gameRunState: string;
       guestSessions: Map<number, PeerSession>;
       guestAckedRevisions: Map<number, number>;
+      browserPublishedViews: Map<number, unknown>;
+      deliveryQueue: Promise<void>;
+      pendingBrowserTerminalTransition: unknown;
+      browserMutationGeneration: number;
       authoritativeRevision: number;
       sayingRevisions: Set<number>;
       wasm: {
         submitInteraction: (submission: unknown, player: number, atMs?: number) => Promise<SubmitResult>;
+        getViewerTransitionSnapshot: (viewer: number, events: GameEvent[]) => Promise<{
+          state: GameState;
+          events: GameEvent[];
+          actions: GameAction[];
+          autoPassRecommended: boolean;
+        }>;
+        getViewerSnapshot: (viewer: number) => Promise<{
+          state: GameState;
+          actions: GameAction[];
+          autoPassRecommended: boolean;
+        }>;
+        getSnapshot: () => Promise<{ state: GameState; legalResult: typeof EMPTY_LEGAL_ACTIONS; seq: number }>;
       };
-      applyBrowserMutation: <T>(fn: () => Promise<T>) => Promise<{ result: T }>;
+      applyBrowserMutation: <T>(fn: () => Promise<T>) => Promise<{ result: T; generation: number }>;
       publishHostSnapshot: (result: SubmitResult) => Promise<boolean>;
-      broadcastStateUpdate: (transition: { result: SubmitResult }, terminalReason?: string, saying?: boolean, answered?: unknown) => Promise<void>;
       runAiLoop: (saying?: boolean) => Promise<boolean>;
       persistAuthoritativeState: () => void;
       send: (s: PeerSession, m: P2PMessage) => Promise<boolean>;
@@ -1575,6 +1591,7 @@ describe("P2P saying reply lane", () => {
     host.ownsAuthority = () => true;
     host.concedingSeats = new Set();
     host.eliminatedSeats = new Set();
+    host.disconnectedSeats = new Set();
     host.gameRunState = "running";
     host.settlementIngress = new Map();
     host.settlementEchoes = new Map();
@@ -1583,6 +1600,10 @@ describe("P2P saying reply lane", () => {
     host.authoritativeRevision = 1;
     host.sayingRevisions = new Set();
     host.guestAckedRevisions = new Map([[1, 1], [2, 1]]);
+    host.browserPublishedViews = new Map();
+    host.deliveryQueue = Promise.resolve();
+    host.pendingBrowserTerminalTransition = null;
+    host.browserMutationGeneration = 0;
     host.guestSessions = new Map([
       [1, session1],
       [2, session2],
@@ -1593,10 +1614,16 @@ describe("P2P saying reply lane", () => {
       return (m as { senderPlayerId?: number }).senderPlayerId ?? null;
     };
     host.handlePendingTerminalReconnectFrame = () => false;
-    host.applyBrowserMutation = async (fn) => ({ result: await fn() });
+    host.applyBrowserMutation = async (fn) => ({
+      result: await fn(),
+      generation: ++host.browserMutationGeneration,
+    });
     host.publishHostSnapshot = vi.fn(async () => true);
     host.persistAuthoritativeState = vi.fn();
     host.send = vi.fn(async (s: PeerSession, m: P2PMessage) => {
+      if (s === session1 && m.type === "state_update" && m.revision !== undefined) {
+        hostBroadcasts.push({ saying: m.saying, revision: m.revision });
+      }
       if (s === session1 && dropNextGuest1Update && m.type === "state_update") {
         dropNextGuest1Update = false;
         return false;
@@ -1615,50 +1642,49 @@ describe("P2P saying reply lane", () => {
     };
 
     const saidEvent = { type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent;
-    host.broadcastStateUpdate = vi.fn(async (_transition, _terminalReason, saying, answered) => {
-      const revision = ++host.authoritativeRevision;
-      if (saying) host.sayingRevisions.add(revision);
-      P2PHostAdapter.prototype["claimSettlementEcho"].call(host, answered, revision);
-      hostBroadcasts.push({ saying, revision });
-      const baseMsg = {
-        type: "state_update" as const,
-        revision,
-        ...(saying ? { saying: true } : {}),
-        state: remoteState(`after-saying-${revision}`),
-        events: [saidEvent],
-        logEntries: [],
-        legalActions: [],
-        ...EMPTY_LEGAL_ACTIONS,
-      };
-      await P2PHostAdapter.prototype["sendStatePublication"].call(host, 1, session1, baseMsg);
-      await P2PHostAdapter.prototype["sendStatePublication"].call(host, 2, session2, baseMsg);
-    });
-    host.runAiLoop = vi.fn(async (saying) => {
-      const revision = ++host.authoritativeRevision;
-      if (saying) host.sayingRevisions.add(revision);
-      hostBroadcasts.push({ saying, revision });
-      const aiMsg = {
-        type: "state_update" as const,
-        revision,
-        ...(saying ? { saying: true } : {}),
-        state: remoteState(`ai-followup-${revision}`),
-        events: [{ marker: `ai-${revision}` } as unknown as GameEvent],
-        logEntries: [],
-        legalActions: [],
-        ...EMPTY_LEGAL_ACTIONS,
-      };
-      await P2PHostAdapter.prototype["sendStatePublication"].call(host, 1, session1, aiMsg);
-      await P2PHostAdapter.prototype["sendStatePublication"].call(host, 2, session2, aiMsg);
-      return true;
-    });
-
+    let currentBoardLabel = "initial";
     host.wasm = {
-      submitInteraction: vi.fn(async (_sub, _player, _atMs) => ({
-        events: [saidEvent],
-        log_entries: [],
-        is_saying: true,
+      submitInteraction: vi.fn(async (_sub, _player, _atMs) => {
+        currentBoardLabel = `after-saying-${host.authoritativeRevision + 1}`;
+        return {
+          events: [saidEvent],
+          log_entries: [],
+          is_saying: true,
+        };
+      }),
+      getViewerTransitionSnapshot: vi.fn(async (_viewer, events) => ({
+        state: remoteState(currentBoardLabel),
+        events,
+        ...EMPTY_LEGAL_ACTIONS,
+      })),
+      getViewerSnapshot: vi.fn(async () => ({
+        state: remoteState(currentBoardLabel),
+        ...EMPTY_LEGAL_ACTIONS,
+      })),
+      getSnapshot: vi.fn(async () => ({
+        state: remoteState(currentBoardLabel),
+        legalResult: EMPTY_LEGAL_ACTIONS,
+        seq: host.authoritativeRevision,
       })),
     };
+    host.runAiLoop = vi.fn(async (saying) => {
+      const nextRev = host.authoritativeRevision + 1;
+      currentBoardLabel = `ai-followup-${nextRev}`;
+      const generation = ++host.browserMutationGeneration;
+      await P2PHostAdapter.prototype["broadcastStateUpdate"].call(
+        host,
+        {
+          result: {
+            events: [{ marker: `ai-${nextRev}` } as unknown as GameEvent],
+            log_entries: [],
+          },
+          generation,
+        },
+        undefined,
+        saying,
+      );
+      return true;
+    });
 
     // 1. Delivered saying interaction: Guest 1 receives its own revision (with
     //    requestId) and settles as delivered (no `delivery: "no-op"`), with
@@ -1786,6 +1812,183 @@ describe("P2P saying reply lane", () => {
     guest1.dispose();
     guest2.dispose();
   });
+
+  it.each(["delivered", "advanced"] as const)(
+    "reports browser P2P guest direct saying delivery disposition (%s) based on whether AI advanced the board",
+    async (mode) => {
+      const conn = new FakeDataConnection();
+      const guest = await authenticatedGuest(conn, 1);
+      try {
+        const guestEvents: P2PAdapterEvent[] = [];
+        guest.onEvent((event) => guestEvents.push(event));
+
+        const sentFrames: P2PMessage[] = [];
+        const session = {
+          send: vi.fn(async (msg: P2PMessage) => {
+            sentFrames.push(msg);
+            await conn.simulateData(msg);
+            return true;
+          }),
+          drain: vi.fn(async () => {}),
+          latencyMs: 10,
+        } as unknown as PeerSession;
+
+        const saidEvent = { type: "PhraseSaid", phrase: "Toy Boat" } as unknown as GameEvent;
+        let currentBoardLabel = "initial";
+        const host = Object.create(P2PHostAdapter.prototype) as unknown as {
+          disposed: boolean;
+          ownsAuthority: () => boolean;
+          concedingSeats: Set<number>;
+          eliminatedSeats: Set<number>;
+          disconnectedSeats: Set<number>;
+          gameRunState: string;
+          guestSessions: Map<number, PeerSession>;
+          guestAckedRevisions: Map<number, number>;
+          browserPublishedViews: Map<number, unknown>;
+          deliveryQueue: Promise<void>;
+          pendingBrowserTerminalTransition: unknown;
+          browserMutationGeneration: number;
+          authoritativeRevision: number;
+          sayingRevisions: Set<number>;
+          settlementIngress: Map<number, unknown>;
+          settlementEchoes: Map<number, unknown>;
+          terminalResult: null;
+          terminalResultReceipts: Set<number>;
+          wasm: {
+            submitAction: (action: GameAction, player: number) => Promise<SubmitResult>;
+            getViewerTransitionSnapshot: (viewer: number, events: GameEvent[]) => Promise<{
+              state: GameState;
+              events: GameEvent[];
+              actions: GameAction[];
+              autoPassRecommended: boolean;
+            }>;
+            getViewerSnapshot: (viewer: number) => Promise<{
+              state: GameState;
+              actions: GameAction[];
+              autoPassRecommended: boolean;
+            }>;
+            getSnapshot: () => Promise<{ state: GameState; legalResult: typeof EMPTY_LEGAL_ACTIONS; seq: number }>;
+          };
+          applyBrowserAction: (action: GameAction, player: number) => Promise<{ result: SubmitResult; generation: number }>;
+          publishHostSnapshot: (result: SubmitResult) => Promise<boolean>;
+          runAiLoop: (saying?: boolean) => Promise<boolean>;
+          persistAuthoritativeState: () => void;
+          send: (s: PeerSession, m: P2PMessage) => Promise<boolean>;
+          authenticatedGuestPlayerId: (s: unknown, m: unknown) => number | null;
+          handlePendingTerminalReconnectFrame: (s: unknown, m: unknown) => boolean;
+        };
+        host.disposed = false;
+        host.ownsAuthority = () => true;
+        host.concedingSeats = new Set();
+        host.eliminatedSeats = new Set();
+        host.disconnectedSeats = new Set();
+        host.gameRunState = "running";
+        host.guestSessions = new Map([[1, session]]);
+        host.guestAckedRevisions = new Map([[1, 1]]);
+        host.browserPublishedViews = new Map();
+        host.deliveryQueue = Promise.resolve();
+        host.pendingBrowserTerminalTransition = null;
+        host.browserMutationGeneration = 0;
+        host.authoritativeRevision = 1;
+        host.sayingRevisions = new Set();
+        host.settlementIngress = new Map();
+        host.settlementEchoes = new Map();
+        host.terminalResult = null;
+        host.terminalResultReceipts = new Set();
+        host.authenticatedGuestPlayerId = () => 1;
+        host.handlePendingTerminalReconnectFrame = () => false;
+        host.publishHostSnapshot = vi.fn(async () => true);
+        host.persistAuthoritativeState = vi.fn();
+        host.send = vi.fn(async (s: PeerSession, m: P2PMessage) => s.send(m));
+        host.wasm = {
+          submitAction: vi.fn(async () => {
+            currentBoardLabel = "after-browser-saying";
+            return { events: [saidEvent], log_entries: [] };
+          }),
+          getViewerTransitionSnapshot: vi.fn(async (_viewer, events) => ({
+            state: remoteState(currentBoardLabel),
+            events,
+            ...EMPTY_LEGAL_ACTIONS,
+          })),
+          getViewerSnapshot: vi.fn(async () => ({
+            state: remoteState(currentBoardLabel),
+            ...EMPTY_LEGAL_ACTIONS,
+          })),
+          getSnapshot: vi.fn(async () => ({
+            state: remoteState(currentBoardLabel),
+            legalResult: EMPTY_LEGAL_ACTIONS,
+            seq: host.authoritativeRevision,
+          })),
+        };
+        host.applyBrowserAction = async (action, player) => ({
+          result: await host.wasm.submitAction(action, player),
+          generation: ++host.browserMutationGeneration,
+        });
+        host.runAiLoop = vi.fn(async (saying) => {
+          if (mode === "delivered") return false;
+          currentBoardLabel = "after-browser-ai";
+          const generation = ++host.browserMutationGeneration;
+          await P2PHostAdapter.prototype["broadcastStateUpdate"].call(
+            host,
+            {
+              result: {
+                events: [{ marker: "browser-ai" } as unknown as GameEvent],
+                log_entries: [],
+              },
+              generation,
+            },
+            undefined,
+            saying,
+          );
+          return true;
+        });
+
+        const saying: GameAction = {
+          type: "SayPhrase",
+          data: { payment: 11, seq: 1, at_ms: 100, report: "Saying" },
+        };
+        const submitPromise = guest.submitAction(saying, 1);
+        const sentAction = await vi.waitFor(async () => {
+          const sent = (await conn.getSentMessages()).find(
+            (m) => (m as { type?: string }).type === "action",
+          );
+          expect(sent).toBeDefined();
+          return sent as Extract<P2PMessage, { type: "action" }>;
+        });
+
+        await P2PHostAdapter.prototype["handleGuestMessage"].call(
+          host,
+          session,
+          sentAction,
+          1_730_000_000_300,
+        );
+
+        await expect(submitPromise).resolves.toEqual({
+          events: [],
+          log_entries: [],
+          ...(mode === "advanced" ? { delivery: "advanced" } : {}),
+        });
+        const sayingResult = sentFrames.find(
+          (frame): frame is Extract<P2PMessage, { type: "saying_result" }> => frame.type === "saying_result",
+        );
+        expect(sayingResult).toEqual({
+          type: "saying_result",
+          payment: 11,
+          seq: 1,
+          accepted: true,
+          ...(mode === "advanced" ? { delivery: "advanced" } : {}),
+        });
+        const stateChanges = guestEvents.filter((event) => event.type === "stateChanged");
+        expect(stateChanges.map((event) => event.events)).toEqual(
+          mode === "advanced"
+            ? [[saidEvent], [{ marker: "browser-ai" }]]
+            : [[saidEvent]],
+        );
+      } finally {
+        guest.dispose();
+      }
+    },
+  );
 
   it("correlates opaque saying in Native P2P mode while another guest's preference command is parked", async () => {
     const conn1 = new FakeDataConnection();

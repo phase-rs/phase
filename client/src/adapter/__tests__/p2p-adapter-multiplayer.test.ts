@@ -13780,6 +13780,103 @@ describe("P2P takeback transport", () => {
     },
   );
 
+  it.each(["delivered", "withheld", "overtaken"] as const)(
+    "preserves the sidecar's delivery disposition on a native host's saying interaction with events presented once (%s)",
+    async (mode) => {
+      const t = await nativeTable(true);
+      try {
+        const hostEvents: P2PAdapterEvent[] = [];
+        t.adapter.onEvent((event) => hostEvents.push(event));
+
+        const submission: InteractionSubmission = {
+          interactionId: "say-boat-host" as InteractionId,
+          response: { type: "choose", data: { choiceId: "say-toy-boat" as InteractionChoiceId } },
+        };
+        const hostSocket = AuditSocket.sockets[0];
+        const submitPromise = t.adapter.submitInteraction(submission, 0);
+        await vi.waitFor(() => expect(hostSocket.sent.some((frame) => frame.type === "Interaction")).toBe(true));
+        const sayingCommand = hostSocket.sent.find((frame) => frame.type === "Interaction");
+        if (typeof sayingCommand?.command_id !== "number") throw new Error("Missing host loopback command id");
+
+        const saidEvent = { type: "PhraseSaid", data: { player: 0, phrase: "Toy Boat" } } as unknown as GameEvent;
+        const saidLog = debugLogEntry("host-interaction-said-toy-boat");
+
+        if (mode === "overtaken") {
+          for (const socket of AuditSocket.sockets) {
+            t.stateUpdate(socket, 3, remoteState("host-interaction-newer"));
+          }
+          await vi.waitFor(() => expect(hostEvents).toContainEqual(expect.objectContaining({
+            type: "stateChanged",
+          })));
+          hostEvents.length = 0;
+          hostSocket.frame("StateUpdate", {
+            state_revision: 2,
+            state: remoteState("host-interaction-stale-said"),
+            events: [saidEvent],
+            log_entries: [saidLog],
+            saying: true,
+            full_key: t.fullKey,
+          }, sayingCommand.command_id);
+        } else {
+          for (const socket of [AuditSocket.sockets[1], AuditSocket.sockets[2]]) {
+            t.stateUpdate(socket, 2, remoteState("host-interaction-said"));
+          }
+          hostSocket.frame(mode === "delivered" ? "StateUpdate" : "StateWithheld", mode === "delivered"
+            ? {
+              state_revision: 2,
+              state: remoteState("host-interaction-said"),
+              events: [saidEvent],
+              log_entries: [saidLog],
+              saying: true,
+              full_key: t.fullKey,
+            }
+            : {
+              state_revision: 2,
+              withheld: { type: "StateUpdate" },
+              reason: "too large",
+              saying: true,
+              full_key: t.fullKey,
+            },
+          sayingCommand.command_id);
+        }
+
+        const expectedDelivery = mode === "delivered"
+          ? undefined
+          : mode === "withheld"
+            ? "withheld"
+            : "advanced";
+        // The native revision barrier (`handleNativeRevision`) is the single presenter
+        // for host sayings, so submitInteraction returns empty events/logs and preserves delivery.
+        await expect(submitPromise).resolves.toEqual({
+          events: [],
+          log_entries: [],
+          ...(expectedDelivery !== undefined ? { delivery: expectedDelivery } : {}),
+        });
+
+        await flushPromises(20);
+        const stateChanges = hostEvents.filter((event) => event.type === "stateChanged");
+        if (mode === "delivered") {
+          expect(stateChanges).toEqual([expect.objectContaining({
+            type: "stateChanged",
+            events: [saidEvent],
+            logEntries: [saidLog],
+          })]);
+        } else if (mode === "withheld") {
+          expect(stateChanges).toEqual([]);
+          expect(hostEvents).toContainEqual(expect.objectContaining({
+            type: "stateDelivery",
+            withheld: expect.objectContaining({ revision: 2 }),
+          }));
+        } else {
+          expect(stateChanges).toEqual([]);
+          expect(await t.adapter.getState()).toEqual(remoteState("host-interaction-newer"));
+        }
+      } finally {
+        t.adapter.dispose();
+      }
+    },
+  );
+
   it("N1: every takeback control reaches the seat's own loopback socket with no target", async () => {
     const t = await nativeTable();
     try {

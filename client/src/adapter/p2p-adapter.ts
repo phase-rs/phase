@@ -3678,23 +3678,29 @@ export class P2PHostAdapter implements EngineAdapter {
     await this.broadcastStateUpdate(transition, undefined, isSaying);
     const advanced = await this.runAiLoop(isSaying);
     void this.persistAuthoritativeState();
-    if (this.nativeBridge && action.type === "SayPhrase") {
-      // The sidecar's correlated reply to a saying also releases the host seat's
-      // view through the native revision barrier (`handleNativeRevision`),
-      // which presents its events and log to the host and fans the revision out
-      // to the guests. That barrier is the saying's one presenter: returning the
-      // same events here would commit them to the host's history twice, while
-      // carrying the sidecar's delivery disposition tells dispatch whether the
-      // board was delivered, withheld, overtaken, or a no-op.
-      return {
-        events: [],
-        log_entries: [],
-        ...(transition.result.delivery !== undefined ? { delivery: transition.result.delivery } : {}),
-      };
+    if (this.nativeBridge && isSaying) {
+      return this.nativeSayingSubmitResult(transition.result);
     }
     // The AI's own boards are published to this host's screen as they happen, so the
     // snapshot the caller reads after this returns is the follow-up's, not this one's.
     return advanced ? { ...transition.result, delivery: "advanced" } : transition.result;
+  }
+
+  /**
+   * The sidecar's correlated reply to a saying also releases the host seat's
+   * view through the native revision barrier (`handleNativeRevision`), which
+   * presents its events and log to the host and fans the revision out to the
+   * guests. That barrier is the saying's one presenter: returning the same
+   * events here would commit them to the host's history twice, while carrying
+   * the sidecar's delivery disposition tells dispatch whether the board was
+   * delivered, withheld, overtaken, or a no-op.
+   */
+  private nativeSayingSubmitResult(result: SubmitResult): SubmitResult {
+    return {
+      events: [],
+      log_entries: [],
+      ...(result.delivery !== undefined ? { delivery: result.delivery } : {}),
+    };
   }
 
   async submitInteraction(
@@ -3723,6 +3729,9 @@ export class P2PHostAdapter implements EngineAdapter {
     await this.broadcastStateUpdate(transition, undefined, isSaying);
     const advanced = await this.runAiLoop(isSaying);
     void this.persistAuthoritativeState();
+    if (this.nativeBridge && isSaying) {
+      return this.nativeSayingSubmitResult(transition.result);
+    }
     // The AI's own boards are published to this host's screen as they happen, so the
     // snapshot the caller reads after this returns is the follow-up's, not this one's.
     return advanced ? { ...transition.result, delivery: "advanced" } : transition.result;
