@@ -119,11 +119,11 @@ fn assert_cast_committed(runner: &GameRunner, spell: ObjectId) {
     assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
 }
 
-/// CR 601.2b: the printed "forage or pay {B}" Choice offers the
-/// forage branch; choosing it offers the two forage modes, and exiling three
-/// cards pays the cost before the target is declared.
+/// CR 601.2b + CR 601.2h: after the target is declared, the printed "forage or
+/// pay {B}" Choice offers the forage branch; choosing it offers the two forage
+/// modes, and exiling three cards pays the cost and commits the spell.
 #[test]
-fn forage_branch_exiles_three_cards_then_declares_the_target() {
+fn target_then_forage_branch_exiles_three_cards() {
     let Board {
         mut runner,
         spell,
@@ -226,8 +226,8 @@ fn forage_branch_exiles_three_cards_then_declares_the_target() {
 }
 
 /// CR 601.2b + CR 601.2h: with no cards to exile and no Food, the forage
-/// branch is unpayable and the printed pay-{B} branch is applied without a
-/// prompt. The target declaration still follows.
+/// branch is unpayable, so after the target is declared the printed pay-{B}
+/// branch is applied without a prompt.
 #[test]
 fn pay_branch_is_applied_when_only_it_is_offerable() {
     let Board {
