@@ -39,10 +39,16 @@ fn mana(colors: &[ManaType], snow: bool) -> Vec<ManaUnit> {
 }
 
 /// CR 205.3m: the game's creature types, as game setup installs them, then
-/// the layers recomputed with them.
+/// the layers recomputed with them. The trimmed integration fixture omits
+/// token faces, so include Saproling (a token-only CR 205.3m creature type
+/// present in the full card-data vocabulary).
 fn build(scenario: GameScenario) -> GameRunner {
     let mut runner = scenario.build();
-    runner.state_mut().all_creature_types = db().creature_type_vocabulary().to_vec();
+    let mut types = db().creature_type_vocabulary().to_vec();
+    if !types.iter().any(|t| t == "Saproling") {
+        types.push("Saproling".to_string());
+    }
+    runner.state_mut().all_creature_types = types;
     evaluate_layers(runner.state_mut());
     runner
 }
@@ -706,6 +712,65 @@ fn type_grant_waits_for_a_later_subtype_reading_animation() {
     assert_eq!(pt(&runner, amoeboid), (Some(1), Some(1)));
     for subtype in ["Forest", "Saproling", "Merfolk", "Goblin"] {
         assert!(has_subtype(&runner, amoeboid, subtype), "{subtype}");
+    }
+}
+
+/// CR 613.8a + CR 613.8b + CR 613.6: the positive direction of the live
+/// reverse edge. With Life and Limb ("All Forests and all Saprolings are 1/1
+/// green Saproling creatures and Forest lands in addition to their other
+/// types") already on the battlefield, Amoeboid Changeling's grant gives
+/// Grizzly Bears Saproling, changing what Life and Limb applies to. Life and
+/// Limb waits for the grant in layer 4, so the Bears enter its set and end a
+/// 1/1 Forest land creature (and the same holds for a self-animating Mutavault
+/// whose own layer-4 effect makes it a creature with Saproling).
+#[test]
+fn older_subtype_reading_animation_waits_for_a_type_grant() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // Life and Limb enters first so timestamp order alone would skip the Bears.
+    scenario.add_real_card(P0, "Life and Limb", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let amoeboid = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db());
+    let mutavault = scenario.add_real_card(P0, "Mutavault", Zone::Battlefield, db());
+    scenario.with_mana_pool(P0, mana(&[ManaType::Colorless], false));
+    let mut runner = build(scenario);
+    assert!(!runner.state().objects[&bears]
+        .card_types
+        .core_types
+        .contains(&CoreType::Land));
+    assert_eq!(pt(&runner, bears), (Some(2), Some(2)));
+    assert!(!has_subtype(&runner, mutavault, "Forest"));
+
+    runner.activate(amoeboid, 0).target_object(bears).resolve();
+    runner.advance_until_stack_empty();
+
+    let bears_types = &runner.state().objects[&bears].card_types;
+    assert!(
+        bears_types.core_types.contains(&CoreType::Land)
+            && bears_types.core_types.contains(&CoreType::Creature),
+        "{bears_types:?}"
+    );
+    assert_eq!(pt(&runner, bears), (Some(1), Some(1)));
+    for subtype in ["Forest", "Saproling", "Bear", "Merfolk"] {
+        assert!(has_subtype(&runner, bears, subtype), "{subtype}");
+    }
+
+    // Sibling: a land animation whose own layer-4 effect establishes Creature
+    // before AddAllCreatureTypes also brings itself into an older Life and
+    // Limb's set (becoming a Forest land creature with Saproling; its later
+    // layer-7b 2/2 timestamp still wins over Life and Limb's 1/1).
+    runner.activate(mutavault, 1).resolve();
+    runner.advance_until_stack_empty();
+
+    let vault_types = &runner.state().objects[&mutavault].card_types;
+    assert!(
+        vault_types.core_types.contains(&CoreType::Land)
+            && vault_types.core_types.contains(&CoreType::Creature),
+        "{vault_types:?}"
+    );
+    assert_eq!(pt(&runner, mutavault), (Some(2), Some(2)));
+    for subtype in ["Forest", "Saproling", "Merfolk"] {
+        assert!(has_subtype(&runner, mutavault, subtype), "{subtype}");
     }
 }
 

@@ -31008,81 +31008,117 @@ mod tests {
         }
     }
 
-    /// CR 613.8a + CR 613.8c: two lands that each "become a creature with all
-    /// creature types" don't reach each other, so the live dependency check
-    /// rejects each as the other's provider without a preview. An effect that
-    /// does reach a granted land ("Lands are creatures") is previewed, and since
-    /// each land's own effect makes it a creature before its grant applies, it
-    /// changes nothing the grants do.
+    /// CR 613.8a + CR 613.8c: two activated Mutavaults resolve into independent
+    /// `SpecificObject` transient effects grouped by transient id. Neither
+    /// reaches the other, so the live dependency check rejects each as the
+    /// other's provider without a preview. Printed Nature's Revolt ("All lands
+    /// are 2/2 creatures that are still lands.") does reach both animated
+    /// Mutavaults and is previewed, while each Mutavault's own earlier
+    /// `AddType(Creature)` keeps its grant's outcome unchanged.
     #[test]
     fn independent_land_animations_take_no_creature_type_grant_preview() {
-        let mut state = setup();
-        state.all_creature_types = vec!["Goblin".to_string(), "Merfolk".to_string()];
-        let animate = || {
-            StaticDefinition::continuous()
-                .affected(TargetFilter::SelfRef)
-                .modifications(vec![
-                    ContinuousModification::AddType {
-                        core_type: CoreType::Creature,
-                    },
-                    ContinuousModification::AddAllCreatureTypes,
-                ])
-        };
-        let lands: Vec<ObjectId> = ["Vault A", "Vault B"]
-            .into_iter()
-            .map(|name| {
-                let id = create_object(
-                    &mut state,
-                    CardId(0),
-                    PlayerId(0),
-                    name.to_string(),
-                    Zone::Battlefield,
-                );
-                let obj = state.objects.get_mut(&id).unwrap();
-                obj.card_types.core_types.push(CoreType::Land);
-                obj.base_card_types = obj.card_types.clone();
-                obj.base_static_definitions = Arc::new(vec![animate()]);
-                obj.static_definitions.push(animate());
-                id
+        const MUTAVAULT_ORACLE: &str = "{T}: Add {C}.\n\
+            {1}: This land becomes a 2/2 creature with all creature types until end of turn. \
+            It's still a land.";
+        const NATURES_REVOLT_ORACLE: &str = "All lands are 2/2 creatures that are still lands.";
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let lands = [
+            scenario
+                .add_land_from_oracle(P0, "Mutavault", MUTAVAULT_ORACLE)
+                .id(),
+            scenario
+                .add_land_from_oracle(P0, "Mutavault", MUTAVAULT_ORACLE)
+                .id(),
+        ];
+        let revolt = scenario
+            .add_enchantment_to_hand_from_oracle(P0, "Nature's Revolt", NATURES_REVOLT_ORACLE)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 3,
             })
-            .collect();
+            .id();
+        // {1} + {1} for the two Mutavault activations, plus {3}{G}{G} for Nature's Revolt.
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 7],
+        );
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = vec!["Goblin".to_string(), "Merfolk".to_string()];
+        evaluate_layers(runner.state_mut());
+
+        for &vault in &lands {
+            let object = &runner.state().objects[&vault];
+            assert!(
+                object.static_definitions.is_empty(),
+                "printed Mutavault animates through an activated ability, not a static"
+            );
+            assert!(!object.card_types.core_types.contains(&CoreType::Creature));
+        }
+
+        for &vault in &lands {
+            let outcome = runner.activate(vault, 1).resolve();
+            assert!(
+                matches!(
+                    outcome.final_waiting_for(),
+                    crate::types::game_state::WaitingFor::Priority { .. }
+                ),
+                "{:?}",
+                outcome.final_waiting_for()
+            );
+            runner.advance_until_stack_empty();
+        }
+        assert!(
+            runner
+                .state()
+                .transient_continuous_effects
+                .iter()
+                .any(|effect| matches!(effect.affected, TargetFilter::SpecificObject { .. })),
+            "reach: Mutavault activations resolved into SpecificObject transient effects"
+        );
+
         let is_every_type_creature = |state: &GameState, id: ObjectId| {
-            let types = &state.objects[&id].card_types;
-            types.core_types.contains(&CoreType::Creature)
+            let object = &state.objects[&id];
+            let types = &object.card_types;
+            types.core_types.contains(&CoreType::Land)
+                && types.core_types.contains(&CoreType::Creature)
+                && object.power == Some(2)
+                && object.toughness == Some(2)
                 && ["Goblin", "Merfolk"]
                     .iter()
                     .all(|subtype| types.subtypes.iter().any(|s| s == subtype))
         };
 
         reset_creature_type_grant_preview_count();
-        state.layers_dirty.mark_full();
-        evaluate_layers(&mut state);
-        assert!(lands.iter().all(|&id| is_every_type_creature(&state, id)));
+        runner.state_mut().layers_dirty.mark_full();
+        evaluate_layers(runner.state_mut());
+        assert!(lands
+            .iter()
+            .all(|&id| is_every_type_creature(runner.state(), id)));
         assert_eq!(creature_type_grant_preview_count(), 0);
 
-        let anthem = create_object(
-            &mut state,
-            CardId(0),
-            PlayerId(0),
-            "Lands Are Creatures".to_string(),
-            Zone::Battlefield,
+        let outcome = runner.cast(revolt).resolve();
+        assert!(
+            matches!(
+                outcome.final_waiting_for(),
+                crate::types::game_state::WaitingFor::Priority { .. }
+            ),
+            "{:?}",
+            outcome.final_waiting_for()
         );
-        let lands_are_creatures = StaticDefinition::continuous()
-            .affected(TargetFilter::Typed(TypedFilter::new(TypeFilter::Land)))
-            .modifications(vec![ContinuousModification::AddType {
-                core_type: CoreType::Creature,
-            }]);
-        let obj = state.objects.get_mut(&anthem).unwrap();
-        obj.base_static_definitions = Arc::new(vec![lands_are_creatures.clone()]);
-        obj.static_definitions.push(lands_are_creatures);
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&revolt].zone, Zone::Battlefield);
 
         reset_creature_type_grant_preview_count();
-        state.layers_dirty.mark_full();
-        evaluate_layers(&mut state);
-        assert!(lands.iter().all(|&id| is_every_type_creature(&state, id)));
+        runner.state_mut().layers_dirty.mark_full();
+        evaluate_layers(runner.state_mut());
+        assert!(lands
+            .iter()
+            .all(|&id| is_every_type_creature(runner.state(), id)));
         assert!(
             creature_type_grant_preview_count() > 0,
-            "reach: a provider reaching a granted land is previewed"
+            "reach: Nature's Revolt reaches both animated Mutavaults and is previewed"
         );
     }
 
