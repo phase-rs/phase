@@ -1,6 +1,7 @@
 use std::str::FromStr;
 use std::sync::LazyLock;
 
+use crate::parser::oracle_ir::effect_chain::TokenCreationResultGuard;
 use crate::parser::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_until, take_while};
@@ -447,14 +448,30 @@ pub(crate) fn strip_routed_leading_general_conditional(
     text: &str,
     ctx: &mut ParseContext,
 ) -> (Option<(AbilityCondition, LeadingConditionRoute)>, String) {
-    strip_routed_leading_conditional(text, ctx, ConditionScope::LeadingWithoutBinding)
+    let (leading, body) =
+        strip_routed_leading_conditional(text, ctx, ConditionScope::LeadingWithoutBinding);
+    (leading.and_then(LeadingCondition::ordinary), body)
+}
+
+pub(super) enum LeadingCondition {
+    Ordinary(AbilityCondition, LeadingConditionRoute),
+    TokenCreationResult(TokenCreationResultGuard),
+}
+
+impl LeadingCondition {
+    fn ordinary(self) -> Option<(AbilityCondition, LeadingConditionRoute)> {
+        match self {
+            Self::Ordinary(condition, route) => Some((condition, route)),
+            Self::TokenCreationResult(_) => None,
+        }
+    }
 }
 
 /// The ordinary effect-chain parser sends this guard to the flat clause binder.
 pub(super) fn strip_routed_chain_leading_conditional(
     text: &str,
     ctx: &mut ParseContext,
-) -> (Option<(AbilityCondition, LeadingConditionRoute)>, String) {
+) -> (Option<LeadingCondition>, String) {
     strip_routed_leading_conditional(text, ctx, ConditionScope::EffectChain)
 }
 
@@ -469,7 +486,8 @@ fn strip_routed_leading_conditional(
     text: &str,
     ctx: &mut ParseContext,
     scope: ConditionScope,
-) -> (Option<(AbilityCondition, LeadingConditionRoute)>, String) {
+) -> (Option<LeadingCondition>, String) {
+    let general = |condition| LeadingCondition::Ordinary(condition, LeadingConditionRoute::General);
     // CR 508.4 + CR 608.2c + CR 701.42: this condition contains an internal
     // comma before its second conjunct ("are attacking, and you both own and
     // control them"). Peel it through the shared condition production before
@@ -477,7 +495,7 @@ fn strip_routed_leading_conditional(
     // normal effect-chain parser.
     if let Some((condition, _, _, partner, body)) = super::meld::strip_live_pair_conditional(text) {
         ctx.pending_meld_partner = Some(partner);
-        return (Some((condition, LeadingConditionRoute::General)), body);
+        return (Some(general(condition)), body);
     }
     // CR 603.4: an inline `If` in an activated ability has its normal English
     // meaning. Parse the shared own/control pair grammar as an AbilityCondition;
@@ -486,7 +504,7 @@ fn strip_routed_leading_conditional(
     if let Some((condition, _, _, partner, body)) = super::meld::strip_owned_pair_conditional(text)
     {
         ctx.pending_meld_partner = Some(partner);
-        return (Some((condition, LeadingConditionRoute::General)), body);
+        return (Some(general(condition)), body);
     }
     if let Some((condition_fragment, body)) = split_leading_conditional(text) {
         // CR 608.2c + CR 109.4 (R2 object-controller binding): seed BEFORE
@@ -512,6 +530,12 @@ fn strip_routed_leading_conditional(
         .unwrap_or(&condition_fragment)
         .trim();
 
+        if matches!(scope, ConditionScope::EffectChain) {
+            if let Some(guard) = token_creation_result_guard(cond_text) {
+                return (Some(LeadingCondition::TokenCreationResult(guard)), body);
+            }
+        }
+
         let body_lower = body.to_lowercase();
         let player_damage_scry = tag::<_, _, OracleError<'_>>("scry ")
             .parse(body_lower.as_str())
@@ -533,7 +557,7 @@ fn strip_routed_leading_conditional(
             .or_else(|| parse_control_count_as_ability_condition(cond_text).map(general))
             .or_else(|| parse_and_conjunction_condition(cond_text, ctx, scope))
         {
-            return (Some(routed), body);
+            return (Some(LeadingCondition::Ordinary(routed.0, routed.1)), body);
         }
     }
     (None, text.to_string())
@@ -555,7 +579,7 @@ fn parse_and_conjunction_condition(
 ) -> Option<(AbilityCondition, LeadingConditionRoute)> {
     // structural top-level conjunction decomposition (each conjunct is parsed by
     // nom-backed dispatchers below), not parsing dispatch.
-    let parts: Vec<&str> = cond_text.split(" and ").collect(); // allow-noncombinator: structural conjunction split, conjuncts parsed by nom dispatchers
+    let parts: Vec<&str> = condition_conjuncts(cond_text).collect();
     if parts.len() < 2 {
         return None;
     }
@@ -9255,6 +9279,20 @@ fn parse_target_cast_variant_paid_condition_text(text: &str) -> Option<AbilityCo
     parsed
 }
 
+fn condition_conjuncts(text: &str) -> impl Iterator<Item = &str> {
+    text.split(" and ") // allow-noncombinator: structural conjunction split, conjuncts parsed by nom dispatchers
+}
+
+fn split_on_or_if(input: &str) -> Option<(&str, &str)> {
+    terminated(
+        take_until::<_, _, OracleError<'_>>(" or if "),
+        tag::<_, _, OracleError<'_>>(" or if "),
+    )
+    .parse(input)
+    .ok()
+    .map(|(rest, disjunct)| (disjunct, rest))
+}
+
 /// One disjunct of an " or if " chain. Beyond the shared dispatcher it accepts
 /// the target-anaphoric "it's a <type>" gate and the symbolic "{G}{W} was spent
 /// to cast this spell" gate, which the effect-suffix path owns.
@@ -9287,15 +9325,6 @@ fn parse_or_if_disjunction(
     scope: ConditionScope,
 ) -> Option<(AbilityCondition, LeadingConditionRoute)> {
     let lower = text.to_lowercase();
-    fn split_on_or_if(input: &str) -> Option<(&str, &str)> {
-        terminated(
-            take_until::<_, _, OracleError<'_>>(" or if "),
-            tag::<_, _, OracleError<'_>>(" or if "),
-        )
-        .parse(input)
-        .ok()
-        .map(|(rest, disjunct)| (disjunct, rest))
-    }
     // The first split doubles as the guard: no " or if " connective means this is
     // not a disjunction, so the single-arm dispatchers should handle the clause.
     let (first_disjunct, mut remaining) = split_on_or_if(lower.as_str())?;
@@ -9386,18 +9415,12 @@ fn try_routed_nom_condition_in_scope(
         return Some(routed);
     }
 
-    // The flat clause binder proves which creation instruction supplied this
-    // result. A leading guard outside that binder must stop here before the
-    // generic "you didn't" fallback can turn it into a repeat or reflexive
-    // condition. Other callers keep their established fallback.
-    if parse_no_token_created_this_way(&lower).is_some() {
-        match scope {
-            ConditionScope::General => {}
-            ConditionScope::LeadingWithoutBinding => return None,
-            ConditionScope::EffectChain => {
-                return Some((no_token_created_this_way(), LeadingConditionRoute::General));
-            }
-        }
+    // A leading token-result guard outside the ordinary chain registration
+    // must stop before the generic "you didn't" fallback can claim it.
+    if !matches!(scope, ConditionScope::General)
+        && parse_no_token_created_this_way(&lower).is_some()
+    {
+        return None;
     }
 
     // CR 505.1 + CR 102.1 + CR 608.2c: resolution-time "it is[n't] your [phase]"
@@ -11327,8 +11350,24 @@ pub(super) fn no_token_created_this_way() -> AbilityCondition {
     }
 }
 
-pub(super) fn reads_token_creation_result(condition: &AbilityCondition) -> bool {
-    condition.any_quantity_expr(&|expr| expr == &*OWN_TOKENS_CREATED_THIS_WAY)
+/// Retain the result read independently of which ordinary recognizer would
+/// win the compound route. Only a standalone guard can name one creation.
+fn token_creation_result_guard(text: &str) -> Option<TokenCreationResultGuard> {
+    let lower = text.to_lowercase();
+    if parse_no_token_created_this_way(&lower).is_some() {
+        return Some(TokenCreationResultGuard::Standalone);
+    }
+    let mut remaining = lower.as_str();
+    while let Some((disjunct, rest)) = split_on_or_if(remaining) {
+        if condition_conjuncts(disjunct).any(|part| parse_no_token_created_this_way(part).is_some())
+        {
+            return Some(TokenCreationResultGuard::Unproved);
+        }
+        remaining = rest;
+    }
+    let compound =
+        condition_conjuncts(remaining).any(|part| parse_no_token_created_this_way(part).is_some());
+    compound.then_some(TokenCreationResultGuard::Unproved)
 }
 
 fn parse_no_token_created_this_way(lower: &str) -> Option<()> {

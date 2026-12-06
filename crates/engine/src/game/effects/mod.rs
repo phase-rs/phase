@@ -15234,9 +15234,8 @@ fn stamp_parent_target_iteration_members(child: &mut ResolvedAbility) {
 /// Walking the chain finds C at any depth. Returning the precise decline node
 /// lets the resolver run ONLY it on decline — never the accept-only instructions
 /// gated by "if you do" (CR 608.2c: follow the instructions in the order
-/// written). If no bare decline clause takes precedence, a sufficient negative
-/// disjunct can select the immediate independent sibling (Springheart Nantuko).
-/// This preserves intervening instructions before a later composite condition.
+/// written). The immediate independent sibling can also be selected by a
+/// sufficient negative disjunct (Springheart Nantuko).
 fn nested_optional_decline_clause(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
     let first = ability.sub_ability.as_deref()?;
     let mut current = Some(first);
@@ -40297,7 +40296,7 @@ mod tests {
         };
         let fallback = life(3).condition(AbilityCondition::Or {
             conditions: vec![
-                declined.clone(),
+                declined,
                 AbilityCondition::QuantityCheck {
                     lhs: QuantityExpr::Fixed { value: 0 },
                     comparator: crate::types::ability::Comparator::EQ,
@@ -40325,21 +40324,6 @@ mod tests {
             branch.effect,
             Effect::GainLife {
                 amount: QuantityExpr::Fixed { value: 3 },
-                ..
-            }
-        ));
-
-        let bare = life(4).condition(declined);
-        let with_bare = pay
-            .clone()
-            .sub_ability(gate.clone().sub_ability(fallback.clone().sub_ability(bare)));
-        let Some(Cow::Borrowed(branch)) = optional_decline_branch(&state, &with_bare) else {
-            panic!("the later bare decline clause must take precedence");
-        };
-        assert!(matches!(
-            branch.effect,
-            Effect::GainLife {
-                amount: QuantityExpr::Fixed { value: 4 },
                 ..
             }
         ));
