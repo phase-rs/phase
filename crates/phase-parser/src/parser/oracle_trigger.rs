@@ -1556,7 +1556,7 @@ fn attacker_filter_constrains(filter: &TargetFilter) -> bool {
     }
 }
 
-/// CR 301.5a + CR 303.4: the attacker rider is an EVENT filter, so its
+/// CR 301.5a + CR 303.4b: the attacker rider is an EVENT filter, so its
 /// attachment adjectives name attachment PRESENCE on the attacker, not a
 /// relation to this ability's own source. `parse_type_phrase_folding` emits the
 /// source-relative `EquippedBy` / `EnchantedBy` (correct for a static "equipped
@@ -21597,7 +21597,7 @@ fn subject_attack_scope(subject_scope: Option<&ControllerRef>) -> Option<Subject
         // on the active team is an attacking player and the team makes one
         // combined attack (CR 805.10a + CR 805.10b), so one declaration can
         // hold several players' attackers.
-        // CR 303.4e: this arm also covers attachment-relation subjects
+        // CR 303.4e + CR 301.5d: this arm also covers attachment-relation subjects
         // ("enchanted by an Aura / equipped by an Equipment you control"):
         // "you control" binds to the attachment (carried as a `HasAttachment`
         // property on `valid_card`), not the attacker — the enchanted/equipped
@@ -24136,13 +24136,14 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         // declared as attackers attacking the second player", with "you" being
         // the source's controller (CR 109.5). Under shared team turns it stays
         // per-player: CR 805.10a makes each active-team player an attacking
-        // player, but CR 805.10c resolves a reference to "an attacking player" to
-        // ONE specific attacking player, so a teammate's creature does not
-        // satisfy this controller's "you attack". That is the opposite of an
-        // UNSUBJECTED head ("whenever one or more creatures attack"): with no
-        // player subject the event is the team's one combined attack
-        // (CR 805.10a + CR 805.10b), and `subject_attack_scope(None)` passes every
-        // attacking player through (`valid_target = Player`).
+        // player and CR 805.10b lets one declaration hold both teammates'
+        // creatures, but this condition names the creatures ONE player controls,
+        // so a teammate's creature does not satisfy this controller's "you
+        // attack". That is the opposite of an UNSUBJECTED head ("whenever one or
+        // more creatures attack"): with no player subject the event is the team's
+        // one combined attack (CR 805.10a + CR 805.10b), and
+        // `subject_attack_scope(None)` passes every attacking player through
+        // (`valid_target = Player`).
         //
         // `batched` stays false on purpose — the CR 508.3e fan-out already splits
         // one declaration into one occurrence per attacked player, which IS the

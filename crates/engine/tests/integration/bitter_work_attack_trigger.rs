@@ -357,14 +357,14 @@ fn two_headed_giant_board(own_power: i32, teammate_power: i32) -> (GameRunner, O
     (runner, own, teammate)
 }
 
-/// CR 508.3e + CR 805.10c: the trigger reads "you attack", and "you" is the
-/// source's controller (CR 109.5) — the rule's event is "one or more creatures
-/// THE FIRST PLAYER CONTROLS are declared as attackers attacking the second
-/// player". Under shared team turns each active-team player is an attacking
-/// player (CR 805.10a), but a reference to "an attacking player" resolves to one
-/// specific attacking player (CR 805.10c), so a teammate's 4-power attacker must
-/// not qualify Bitter Work. Submission order must not change that: P0's own 3/3
-/// is declared first here.
+/// CR 508.3e + CR 109.5: the trigger reads "you attack", and "you" is the
+/// source's controller — the rule's event is "one or more creatures THE FIRST
+/// PLAYER CONTROLS are declared as attackers attacking the second player".
+/// Under shared team turns each active-team player is an attacking player
+/// (CR 805.10a) and one declaration holds both teammates' creatures
+/// (CR 805.10b), but the condition still names the creatures ONE player
+/// controls, so a teammate's 4-power attacker must not qualify Bitter Work.
+/// Submission order must not change that: P0's own 3/3 is declared first here.
 #[test]
 fn two_headed_giant_teammate_attacker_does_not_qualify() {
     assert_trigger_parsed();

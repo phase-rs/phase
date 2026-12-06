@@ -49131,8 +49131,9 @@ fn you_attack_head_tail_grammar() {
         "Akiri's equipped-creature rider must survive as a source-independent \
          attachment-presence filter"
     );
-    // CR 303.4 + CR 303.4e: "enchanted" is the sibling attachment adjective on
-    // the same rider, so it takes the same event-filter reading — the attacker
+    // CR 303.4b + CR 301.5a: "enchanted" (an Aura is attached) is the sibling of
+    // "equipped" (an Equipment is attached) on the same rider, so it takes the
+    // same event-filter reading — the attacker
     // has an Aura attached, whichever player controls that Aura and whatever the
     // trigger's own source is.
     assert!(

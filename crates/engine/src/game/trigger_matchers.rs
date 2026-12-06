@@ -5795,15 +5795,20 @@ pub(super) fn match_excess_damage_all(
 /// every attacking player qualifies — and it carries no attacked-target
 /// narrowing (that lives solely in `attack_target_filter`, CR 508.3a).
 ///
-/// CR 109.5 + CR 508.3e: with no `valid_target`, "you attack" means the attacker
+/// CR 508.3e + CR 109.5: with no `valid_target`, "you attack" means the attacker
 /// is controlled by the source's controller — CR 508.3e's "one or more creatures
 /// the first player controls are declared as attackers attacking the second
-/// player". That stays per-player under shared team turns: CR 805.10a makes each
-/// active-team player an attacking player, but CR 805.10c resolves a reference to
-/// "an attacking player" to ONE specific attacking player, so a teammate's
-/// creature does not satisfy this controller's "you attack". The permissive
-/// `Player` pass-through above belongs to UNSUBJECTED heads, whose event is the
-/// team's one combined attack (CR 805.10b).
+/// player", with "you" resolved by CR 109.5. That stays per-player under shared
+/// team turns: CR 805.10a makes every active-team player an attacking player and
+/// CR 805.10b lets one declaration hold both teammates' creatures, but the
+/// condition names the creatures ONE player controls, so a teammate's creature
+/// does not satisfy this controller's "you attack". (CR 805.10c points the same
+/// way but does none of this work: CR 508.3e's condition contains no reference to
+/// "an attacking player", and CR 805.10a makes a player an attacking player with
+/// no attackers at all.) The permissive `Player` pass-through above belongs to
+/// unscoped subjects, and to attachment-relation subjects whose attacker may be
+/// opponent-controlled; for the unscoped heads the event is the team's one
+/// combined attack (CR 805.10b).
 ///
 /// CR 506.2 + CR 603.2c: If `trigger.valid_card` is set, the trigger is an
 /// "attack with one or more <TYPE>" form — it fires iff at least one declared
@@ -5913,17 +5918,19 @@ pub(super) fn matching_you_attack_pairs(
             // ⇒ CR 508.3e own-controller semantics.
             let controller = state.objects.get(id)?.controller;
             let player_ok = match trigger.valid_target.as_ref() {
-                // CR 506.2 + CR 303.4e: `valid_target == Player` is purely the permissive
+                // CR 506.2 + CR 303.4b: `valid_target == Player` is purely the permissive
                 // attacking-player pass-through (any attacking player) and carries NO
                 // attack-target narrowing — that lives solely in `attack_target_filter`.
                 // Used by attachment-relation triggers ("enchanted by an Aura you control
-                // attack") whose enchanted/equipped attacker may be opponent-controlled,
+                // attack") whose enchanted (CR 303.4b) or equipped (CR 301.5a) attacker
+                // may be opponent-controlled,
                 // and (CR 603.2 + CR 506.2) by unscoped subject-led triggers ("whenever one
                 // or more creatures attack") that watch every attacking player.
                 Some(TargetFilter::Player) => true,
                 Some(_) => valid_player_matches(trigger, state, controller, source_context),
-                // CR 109.5 + CR 506.2: "you" is the source's controller, which during
-                // combat is the attacking player.
+                // CR 508.3e + CR 109.5: "you" is the source's controller — CR 508.3e's
+                // own "creatures the first player controls" — which during combat is
+                // the attacking player (CR 506.2).
                 None => controller == source_controller,
             };
             if !player_ok {
