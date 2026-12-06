@@ -11,10 +11,12 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::game_state::CastPaymentMode;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -27,6 +29,9 @@ Ward {2}";
 const STEADY_PROGRESS: &str = "Proliferate.\nDraw a card.";
 const RIGHTEOUS_CAUSE: &str = "Whenever a creature attacks, you gain 1 life.";
 const MAGE_HUNTERS_ONSLAUGHT: &str = "Destroy target creature or planeswalker.\nWhenever a creature blocks this turn, its controller loses 1 life.";
+const CONTROL_MAGIC: &str = "Enchant creature\nYou control enchanted creature.";
+const FLICKER_OF_FATE: &str =
+    "Exile target creature or enchantment, then return that card to the battlefield under its owner's control.";
 const BATTLE_CRY: &str = "Untap all white creatures you control.\nWhenever a creature blocks this turn, it gets +0/+1 until end of turn.";
 const CONSUMING_RAGE: &str = "Whenever a Minotaur attacks this turn, it gets +2/+0 until end of turn. Destroy that creature at end of combat.";
 const GARRUK: &str = "Whenever a creature you control with power 4 or greater enters, draw a card.\n+2: Untap up to two target lands.\n\u{2212}3: Create a 4/4 green Beast creature token with trample.\n\u{2212}4: Until your next turn, whenever one or more creatures attack one of your opponents, those creatures get +2/+2 and gain trample until end of turn.";
@@ -566,6 +571,86 @@ fn mage_hunters_onslaught_drains_each_blocker_and_expires_at_cleanup() {
     assert!(
         runner.state().delayed_triggers.is_empty(),
         "end-of-turn cleanup removes the delayed watcher"
+    );
+}
+
+/// CR 400.7 + CR 608.2h + CR 509.3a + CR 119.3: Mage Hunters' Onslaught
+/// ("Whenever a creature blocks this turn, its controller loses 1 life") keeps
+/// the controller of the blocker that caused the firing, even when that
+/// blocker is blinked before the delayed ability resolves. The whole sequence
+/// after setup uses public cast, priority, combat, and resolution actions.
+#[test]
+fn mage_hunters_onslaught_uses_blocker_incarnation_after_blink() {
+    let mut scenario = board();
+    let target = scenario.add_creature(P1, "Glory Seeker", 2, 2).id();
+    let attacker = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+    let blocker = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let control_magic = scenario
+        .add_artifact_to_hand_from_oracle(P1, "Control Magic", CONTROL_MAGIC)
+        .with_subtypes(vec!["Aura"])
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let onslaught = free_spell(
+        &mut scenario,
+        P0,
+        "Mage Hunters' Onslaught",
+        false,
+        MAGE_HUNTERS_ONSLAUGHT,
+    );
+    let flicker = free_spell(&mut scenario, P0, "Flicker of Fate", true, FLICKER_OF_FATE);
+    let mut runner = scenario.build();
+    {
+        let object = runner.state_mut().objects.get_mut(&control_magic).unwrap();
+        object.card_types.core_types = vec![CoreType::Enchantment];
+        object.base_card_types = object.card_types.clone();
+        let enchant = Keyword::Enchant(engine::types::ability::TargetFilter::Typed(
+            engine::types::ability::TypedFilter::creature(),
+        ));
+        object.keywords.push(enchant.clone());
+        object.base_keywords.push(enchant);
+    }
+
+    // P1 controls the original blocker through a real Aura cast.
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    runner.cast(control_magic).target_object(blocker).resolve();
+    assert_eq!(runner.state().objects[&blocker].controller, P1);
+
+    // P0 casts Onslaught at a separate P1 creature, then attacks with Hill Giant.
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    runner.cast(onslaught).target_object(target).resolve();
+    attack(&mut runner, &[attacker], P1);
+    block(&mut runner, &[(blocker, attacker)]);
+
+    // The delayed life-loss trigger is on the stack. P0 responds with Flicker,
+    // which returns the blocker under its owner's control and creates a new
+    // incarnation at the same storage id.
+    while !matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ) {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to P0's response window");
+    }
+    let old_incarnation = runner.state().objects[&blocker].incarnation;
+    runner.cast(flicker).target_object(blocker).resolve();
+    assert_ne!(
+        runner.state().objects[&blocker].incarnation,
+        old_incarnation,
+        "reach guard: Flicker of Fate created a new blocker object"
+    );
+    assert_eq!(runner.state().objects[&blocker].controller, P0);
+
+    settle(&mut runner, &[]);
+    assert_eq!(runner.life(P0), 19, "the original P1 controller loses life");
+    assert_eq!(
+        runner.life(P1),
+        20,
+        "the returned blocker does not retarget life loss"
     );
 }
 

@@ -10771,7 +10771,7 @@ fn collect_ring_emblem_triggers(
                     ));
                 };
                 match event {
-                    GameEvent::BlockersDeclared { assignments } => {
+                    GameEvent::BlockersDeclared { assignments, .. } => {
                         for &(blocker, attacker) in assignments {
                             collect_blocker(blocker, attacker);
                         }
@@ -31240,6 +31240,7 @@ pub mod tests {
         std::sync::Arc::make_mut(&mut obj.base_trigger_definitions).push(trigger);
         let events = vec![GameEvent::BlockersDeclared {
             assignments: vec![(first_blocker, attacker), (second_blocker, attacker)],
+            blocker_incarnations: Vec::new(),
         }];
 
         let pending = collect_pending_triggers(&mut state, &events);
@@ -31340,6 +31341,7 @@ pub mod tests {
                 (second_blocker, attacker),
                 (flanking_blocker, attacker),
             ],
+            blocker_incarnations: Vec::new(),
         }];
 
         let pending = collect_pending_triggers(&mut state, &events);
@@ -32969,6 +32971,7 @@ pub mod tests {
 
         let events = vec![GameEvent::BlockersDeclared {
             assignments: vec![],
+            blocker_incarnations: Vec::new(),
         }];
         process_triggers(&mut state, &events);
 

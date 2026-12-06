@@ -26292,6 +26292,7 @@ mod afflict_training_poisonous_synthesis_tests {
             &mut state,
             &[GameEvent::BlockersDeclared {
                 assignments: vec![(blocker_id, attacker_id)],
+                blocker_incarnations: Vec::new(),
             }],
         );
 
@@ -26394,6 +26395,7 @@ mod afflict_training_poisonous_synthesis_tests {
             &mut state,
             &[GameEvent::BlockersDeclared {
                 assignments: vec![(blocker_id, attacker_id)],
+                blocker_incarnations: Vec::new(),
             }],
         );
 

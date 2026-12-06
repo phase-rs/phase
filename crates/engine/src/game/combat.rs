@@ -8199,6 +8199,15 @@ pub fn declare_blockers_for_player(
 
     let event = GameEvent::BlockersDeclared {
         assignments: assignments.to_vec(),
+        blocker_incarnations: assignments
+            .iter()
+            .map(|(blocker_id, _)| {
+                state
+                    .objects
+                    .get(blocker_id)
+                    .map(|object| object.incarnation)
+            })
+            .collect(),
     };
     combat
         .pending_blocker_declaration_events

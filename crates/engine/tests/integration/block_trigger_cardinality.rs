@@ -204,7 +204,7 @@ fn qualified_blocks_once_per_attacker() {
         .filter(|entry| entry.source_id == sources[0])
         .map(|entry| match &entry.kind {
             StackEntryKind::TriggeredAbility {
-                trigger_event: Some(GameEvent::BlockersDeclared { assignments }),
+                trigger_event: Some(GameEvent::BlockersDeclared { assignments, .. }),
                 ..
             } => {
                 assert_eq!(assignments.len(), 1);

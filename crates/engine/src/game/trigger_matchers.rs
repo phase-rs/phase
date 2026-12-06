@@ -3155,12 +3155,17 @@ pub(super) fn matching_block_events(
     state: &GameState,
 ) -> Vec<GameEvent> {
     let source_id = source_event_subject_id(source_context);
-    if let GameEvent::BlockersDeclared { assignments } = event {
+    if let GameEvent::BlockersDeclared {
+        assignments,
+        blocker_incarnations,
+    } = event
+    {
         let attacker_filter = combat_filter(trigger);
         let mut emitted_blockers: Vec<ObjectId> = Vec::new();
         assignments
             .iter()
-            .filter_map(|(blocker, attacker)| {
+            .enumerate()
+            .filter_map(|(assignment_index, (blocker, attacker))| {
                 let blocker_matches = if trigger.valid_card.is_some() {
                     valid_card_matches(trigger, state, *blocker, source_context)
                 } else {
@@ -3194,6 +3199,10 @@ pub(super) fn matching_block_events(
                 // CR 509.3b: qualified blocking retains each attacker binding.
                 Some(GameEvent::BlockersDeclared {
                     assignments: vec![(*blocker, *attacker)],
+                    blocker_incarnations: vec![blocker_incarnations
+                        .get(assignment_index)
+                        .copied()
+                        .flatten()],
                 })
             })
             .collect()
@@ -4189,7 +4198,7 @@ pub(super) fn match_attacker_blocked(
     state: &GameState,
 ) -> bool {
     let source_id = source_event_subject_id(source_context);
-    if let GameEvent::BlockersDeclared { assignments } = event {
+    if let GameEvent::BlockersDeclared { assignments, .. } = event {
         // Check if source is among the attackers that got blocked
         assignments
             .iter()
@@ -5319,7 +5328,7 @@ pub(super) fn matching_becomes_blocked_events(
             Vec::new()
         };
     }
-    if let GameEvent::BlockersDeclared { assignments } = event {
+    if let GameEvent::BlockersDeclared { assignments, .. } = event {
         // CR 509.3d: the "becomes blocked by a creature [with quality]" form
         // (carries a `valid_target` blocker filter) triggers once for each
         // matching blocker. CR 509.3c: the bare "becomes blocked" form (no
@@ -5362,6 +5371,7 @@ pub(super) fn matching_becomes_blocked_events(
                 } else {
                     GameEvent::BlockersDeclared {
                         assignments: vec![(*blocker, *attacker)],
+                        blocker_incarnations: Vec::new(),
                     }
                 })
             })
@@ -5448,7 +5458,7 @@ fn matching_blocker_count_events(
         })
     };
     match event {
-        GameEvent::BlockersDeclared { assignments } => {
+        GameEvent::BlockersDeclared { assignments, .. } => {
             let mut attackers: Vec<ObjectId> = Vec::new();
             for (_, attacker) in assignments {
                 if !attackers.contains(attacker) {
@@ -7995,6 +8005,7 @@ mod tests {
         assert!(match_blockers_declared(
             &GameEvent::BlockersDeclared {
                 assignments: vec![(attacker, attacker)],
+                blocker_incarnations: Vec::new(),
             },
             &blocks,
             &test_trigger_source_context(&state, attacker),
@@ -13519,6 +13530,7 @@ mod tests {
 
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(blocker, attacker)],
+            blocker_incarnations: Vec::new(),
         };
         let trigger = make_trigger(TriggerMode::AttackerBlocked);
         assert!(match_attacker_blocked(
@@ -13537,6 +13549,7 @@ mod tests {
 
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(blocker, other)],
+            blocker_incarnations: Vec::new(),
         };
         let trigger = make_trigger(TriggerMode::AttackerBlocked);
         assert!(!match_attacker_blocked(
@@ -13583,6 +13596,7 @@ mod tests {
         trigger.valid_target = Some(TargetFilter::Typed(TypedFilter::creature()));
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(blocker, first_attacker), (blocker, second_attacker)],
+            blocker_incarnations: Vec::new(),
         };
 
         let matched = matching_block_events(
@@ -13597,10 +13611,12 @@ mod tests {
             matched,
             vec![
                 GameEvent::BlockersDeclared {
-                    assignments: vec![(blocker, first_attacker)]
+                    assignments: vec![(blocker, first_attacker)],
+                    blocker_incarnations: Vec::new(),
                 },
                 GameEvent::BlockersDeclared {
-                    assignments: vec![(blocker, second_attacker)]
+                    assignments: vec![(blocker, second_attacker)],
+                    blocker_incarnations: Vec::new(),
                 },
             ]
         );
@@ -13635,15 +13651,18 @@ mod tests {
             let expected = vec![
                 GameEvent::BlockersDeclared {
                     assignments: vec![ordered[0]],
+                    blocker_incarnations: Vec::new(),
                 },
                 GameEvent::BlockersDeclared {
                     assignments: vec![ordered[1]],
+                    blocker_incarnations: Vec::new(),
                 },
             ];
             assert_eq!(
                 matching_block_events(
                     &GameEvent::BlockersDeclared {
-                        assignments: ordered
+                        assignments: ordered,
+                        blocker_incarnations: Vec::new(),
                     },
                     &all_blockers,
                     &context,
@@ -13713,6 +13732,7 @@ mod tests {
                 (second_blocker, attacker),
                 (flanking_blocker, attacker),
             ],
+            blocker_incarnations: Vec::new(),
         };
 
         let matched = matching_becomes_blocked_events(
@@ -13784,6 +13804,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::BecomesBlocked).valid_card(TargetFilter::SelfRef);
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(first_blocker, attacker), (second_blocker, attacker)],
+            blocker_incarnations: Vec::new(),
         };
 
         let matched = matching_becomes_blocked_events(
@@ -13796,7 +13817,8 @@ mod tests {
         assert_eq!(
             matched,
             vec![GameEvent::BlockersDeclared {
-                assignments: vec![(first_blocker, attacker)]
+                assignments: vec![(first_blocker, attacker)],
+                blocker_incarnations: Vec::new(),
             }],
             "CR 509.3c: bare 'becomes blocked' fires once per combat, not once per blocker"
         );
@@ -13853,6 +13875,7 @@ mod tests {
         );
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(blocker, attacker), (blocker, second_attacker)],
+            blocker_incarnations: Vec::new(),
         };
         let no_filter = make_trigger(TriggerMode::Blocks).valid_card(TargetFilter::SelfRef);
         let mut player_filter = make_trigger(TriggerMode::Blocks).valid_card(TargetFilter::SelfRef);
@@ -13912,6 +13935,7 @@ mod tests {
         );
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(first_blocker, attacker), (second_blocker, attacker)],
+            blocker_incarnations: Vec::new(),
         };
         let bare = make_trigger(TriggerMode::BecomesBlocked).valid_card(TargetFilter::SelfRef);
         let mut player_filter =
@@ -13928,7 +13952,8 @@ mod tests {
         assert_eq!(
             baseline,
             vec![GameEvent::BlockersDeclared {
-                assignments: vec![(first_blocker, attacker)]
+                assignments: vec![(first_blocker, attacker)],
+                blocker_incarnations: Vec::new(),
             }],
             "reach guard: bare becomes-blocked fires once per combat"
         );
@@ -13982,6 +14007,7 @@ mod tests {
                 .iter()
                 .map(|blocker| (*blocker, attacker))
                 .collect(),
+            blocker_incarnations: Vec::new(),
         };
         let context = test_trigger_source_context(&state, attacker);
         let mut trigger =
@@ -14083,6 +14109,7 @@ mod tests {
         // No blockers assigned to attacker
         let event = GameEvent::BlockersDeclared {
             assignments: vec![],
+            blocker_incarnations: Vec::new(),
         };
         let trigger = make_trigger(TriggerMode::AttackerUnblocked);
         assert!(match_attacker_unblocked(
@@ -14114,6 +14141,7 @@ mod tests {
 
         let event = GameEvent::BlockersDeclared {
             assignments: vec![],
+            blocker_incarnations: Vec::new(),
         };
         let trigger = make_trigger(TriggerMode::AttackerUnblocked);
         assert!(!match_attacker_unblocked(
@@ -14164,6 +14192,7 @@ mod tests {
         trigger.valid_target = Some(TargetFilter::Controller);
         let event = GameEvent::BlockersDeclared {
             assignments: vec![],
+            blocker_incarnations: Vec::new(),
         };
         assert!(match_you_attack_unblocked(
             &event,
@@ -14213,6 +14242,7 @@ mod tests {
         trigger.valid_target = Some(TargetFilter::Controller);
         let event = GameEvent::BlockersDeclared {
             assignments: vec![],
+            blocker_incarnations: Vec::new(),
         };
 
         assert!(
@@ -14272,6 +14302,7 @@ mod tests {
         trigger.attack_target_filter = Some(crate::types::triggers::AttackTargetFilter::Player);
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(blocker, attacker)],
+            blocker_incarnations: Vec::new(),
         };
         assert!(!match_you_attack_unblocked(
             &event,

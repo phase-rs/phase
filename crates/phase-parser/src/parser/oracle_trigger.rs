@@ -4661,91 +4661,17 @@ fn rebind_dealer_anaphor_to_triggering_source(ability: &mut AbilityDefinition) {
 /// `BlockersDeclared` event and therefore remains correct even when the first
 /// clause destroyed a different creature.
 pub(crate) fn rebind_delayed_block_controller(ability: &mut AbilityDefinition) {
-    for mode in &mut ability.mode_abilities {
-        rebind_delayed_block_controller(mode);
-    }
-
-    rebind_delayed_block_controller_in_effect(ability.effect.as_mut());
-    if let Some(sub) = ability.sub_ability.as_deref_mut() {
-        rebind_delayed_block_controller(sub);
-    }
-    if let Some(else_branch) = ability.else_ability.as_deref_mut() {
-        rebind_delayed_block_controller(else_branch);
-    }
-}
-
-fn rebind_delayed_block_controller_in_effect(effect: &mut Effect) {
-    crate::parser::oracle_effect::each_target_filter_mut(effect, &mut |filter| {
-        rebind_delayed_block_controller_in_filter(filter);
+    let _ = crate::types::ability_visit::effects_mut::visit_ability_def(ability, &mut |effect| {
+        if let Some(target) = effect.target_filter_mut() {
+            if matches!(
+                target,
+                TargetFilter::ParentTargetController | TargetFilter::TriggeringSpellController
+            ) {
+                *target = TargetFilter::TriggeringSourceController;
+            }
+        }
+        std::ops::ControlFlow::Continue(())
     });
-
-    // Population filters are not target slots, but a delayed payload can still
-    // say that the blocker's controller affects a population. Keep this mirror
-    // of the shared event-target rebind complete for those effect arms.
-    match effect {
-        Effect::PutCounterAll { target, .. }
-        | Effect::PumpAll { target, .. }
-        | Effect::DamageAll { target, .. }
-        | Effect::DestroyAll { target, .. }
-        | Effect::GainControlAll { target, .. }
-        | Effect::BounceAll { target, .. }
-        | Effect::CounterAll { target, .. }
-        | Effect::ChangeZoneAll { target, .. }
-        | Effect::RemoveCounter {
-            scope: EffectScope::All,
-            target,
-            ..
-        }
-        | Effect::DoublePTAll { target, .. } => {
-            rebind_delayed_block_controller_in_filter(target);
-        }
-        _ => {}
-    }
-}
-
-fn rebind_delayed_block_controller_in_filter(filter: &mut TargetFilter) {
-    match filter {
-        TargetFilter::ParentTargetController | TargetFilter::TriggeringSpellController => {
-            *filter = TargetFilter::TriggeringSourceController;
-        }
-        TargetFilter::Typed(typed) => {
-            for prop in &mut typed.properties {
-                rebind_delayed_block_controller_in_prop(prop);
-            }
-        }
-        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
-            for filter in filters {
-                rebind_delayed_block_controller_in_filter(filter);
-            }
-        }
-        TargetFilter::Not { filter } | TargetFilter::TrackedSetFiltered { filter, .. } => {
-            rebind_delayed_block_controller_in_filter(filter);
-        }
-        _ => {}
-    }
-}
-
-fn rebind_delayed_block_controller_in_prop(prop: &mut FilterProp) {
-    match prop {
-        FilterProp::CanEnchant { target }
-        | FilterProp::DifferentNameFrom { filter: target }
-        | FilterProp::DistinctFrom { reference: target }
-        | FilterProp::TargetsOnly { filter: target }
-        | FilterProp::Targets { filter: target } => {
-            rebind_delayed_block_controller_in_filter(target);
-        }
-        FilterProp::SharesQuality {
-            reference: Some(reference),
-            ..
-        } => rebind_delayed_block_controller_in_filter(reference),
-        FilterProp::AnyOf { props } => {
-            for prop in props {
-                rebind_delayed_block_controller_in_prop(prop);
-            }
-        }
-        FilterProp::Not { prop } => rebind_delayed_block_controller_in_prop(prop),
-        _ => {}
-    }
 }
 
 fn rebind_parent_target_controller_in_effect(effect: &mut Effect) {

@@ -6674,6 +6674,39 @@ fn mage_hunters_onslaught_builds_end_of_turn_block_delayed_trigger() {
     assert_no_unimplemented(delayed);
 }
 
+/// SHAPE — Noxious Assault (verbatim Oracle text). The same delayed `Blocks`
+/// antecedent also binds a poison-counter recipient through the shared mutable
+/// effect accessor, not a card-specific `LoseLife` case. CR 122.1 + CR 603.7b.
+#[test]
+fn noxious_assault_binds_delayed_block_controller() {
+    let parsed = parse_oracle_text(
+        "Creatures you control get +2/+2 until end of turn. Whenever a creature blocks this turn, its controller gets a poison counter.",
+        "Noxious Assault",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "verbatim card must parse without warnings: {:?}",
+        parsed.parse_warnings
+    );
+    assert_eq!(parsed.abilities.len(), 2);
+    let delayed = &parsed.abilities[1];
+    let Effect::CreateDelayedTrigger { effect, .. } = delayed.effect.as_ref() else {
+        panic!("expected CreateDelayedTrigger, got {:?}", delayed.effect);
+    };
+    let Effect::GivePlayerCounter { target, .. } = effect.effect.as_ref() else {
+        panic!(
+            "expected GivePlayerCounter delayed payload, got {:?}",
+            effect.effect
+        );
+    };
+    assert_eq!(target, &TargetFilter::TriggeringSourceController);
+    assert_no_unimplemented(delayed);
+}
+
 // Thrummingbird: pins the trigger event shape AND the parsed execute body
 // (Effect::Proliferate) — siblings above only assert the event shape.
 // CR 603.2 + CR 701.34a.
