@@ -276,7 +276,10 @@ interface UiStoreState {
   previewSticky: boolean;
   /** Object id of the hand card the on-screen hand zoom grew out of, or null.
    *  Published by the preview while it renders; the hand fan reads it to hide
-   *  that one card (its zoom replaces it) while neighbours stay visible. */
+   *  that one card (its zoom replaces it) while neighbours stay visible.
+   *  Single-owner: only the in-game `GameCardPreview` passes a hand source, so
+   *  one writer exists. A second writer would need an owner token, since a
+   *  cleanup only compares ids. */
   handZoomSourceId: ObjectId | null;
   isDragging: boolean;
   showTurnBanner: boolean;

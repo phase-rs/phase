@@ -837,7 +837,10 @@ function CardPreviewInner({
   // has shrunk the zoom back onto the card.
   const setHandZoomSourceId = useUiStore((s) => s.setHandZoomSourceId);
   const handZoomSourceId = handPreview ? handOrigin.objectId : null;
-  useEffect(() => {
+  // Layout effect, like the geometry reset above: publish and clear land in the
+  // same commit as the zoom, so no frame shows the source card at the zoom's
+  // new position, or neither the card nor the zoom.
+  useLayoutEffect(() => {
     if (handZoomSourceId == null) return undefined;
     setHandZoomSourceId(handZoomSourceId);
     return () => {

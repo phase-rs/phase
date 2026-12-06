@@ -50,4 +50,7 @@ export function clearPromptOverlayState(options: { keepPresentation?: boolean } 
   useUiStore.getState().setManualManaOverride(false);
   // The ephemeral hand hide-filter is a per-game focus aid — reset it too.
   useUiStore.getState().setHandFilter("none");
+  // The hand zoom's hidden source card is per-view state; a game boundary must
+  // not carry an object id into a game where ids restart.
+  useUiStore.getState().setHandZoomSourceId(null);
 }
