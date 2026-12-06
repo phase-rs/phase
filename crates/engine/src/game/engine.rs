@@ -10612,7 +10612,11 @@ fn drain_pending_deferred_life_cost_resume(
 enum AutoPassDecision {
     /// No active auto-pass — leave the loop and let the frontend take over.
     Exit,
-    /// Auto-pass completed at a terminal stop. Clear the flag and exit.
+    /// Auto-pass completed at a terminal stop (an empty stack for `UntilStackEmpty`,
+    /// a phase stop for a turn-boundary request). Clear the seat's request. The
+    /// individual-seat runner then stops; the shared-side scan continues past a
+    /// non-standing member's `Finish` while a Full Control member holds the window
+    /// and a standing-`AutoPass` member is still to be driven.
     Finish,
     /// Pause this auto-pass run without clearing the session. The next normal
     /// action boundary will re-enter the loop and re-evaluate the same mode.
@@ -11340,8 +11344,8 @@ fn stopped_request_authorization(state: &GameState, owner: PlayerId) -> Option<b
 /// CR 117.1 + CR 805.5b: whether another unpassed member of `seat`'s side holds
 /// Full Control, and so keeps the side's window for a bounded request of `seat`.
 fn full_control_teammate_holds_window(state: &GameState, seat: PlayerId) -> bool {
-    // Cheap exit before the side list is built: no seat has a stored preference.
-    if state.priority_passing_modes.is_empty() {
+    // Cheap exit before the side list is built.
+    if !priority::any_seat_holds_full_control(state) {
         return false;
     }
     super::topology::team_members(state, seat)

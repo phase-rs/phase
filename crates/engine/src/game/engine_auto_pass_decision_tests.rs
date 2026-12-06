@@ -4343,10 +4343,10 @@ fn auto_pass_outranks_every_session_that_would_hold_its_window() {
                 push_first,
             );
             assert!(!drives(&mut held), "control must hold: {label}");
-            assert_ne!(
+            assert_eq!(
                 automatic_pass_authorization(&held, PlayerId(0)),
-                Some(true),
-                "control must not recommend a pass: {label}"
+                None,
+                "control leaves the window to the ladder, never passes it: {label}"
             );
 
             // Auto-pass: the window is driven and the recommendation passes.
@@ -4410,9 +4410,10 @@ fn a_paused_representative_does_not_block_its_auto_pass_teammate() {
         automatic_pass_authorization(&state, PlayerId(1)),
         Some(true)
     );
-    assert_ne!(
+    assert_eq!(
         automatic_pass_authorization(&state, PlayerId(0)),
-        Some(true)
+        None,
+        "the paused representative has no authorization of its own"
     );
     let drive = select_auto_pass_drive(&mut state.clone(), PlayerId(0));
     assert!(
@@ -4711,12 +4712,68 @@ fn a_request_that_finishes_here_does_not_stop_a_standing_member_behind_it() {
     );
 }
 
-/// CR 117.1 + CR 805.5b: the public action path for the state the runner tests
-/// pin. P0 selects Full Control, then teammate P1 arms a bounded `SetAutoPass` on
-/// the team's window: the request is stored, nothing is passed, and the window stays
-/// P0's.
+/// CR 117.1 + CR 805.5b: the phase-stop variant of the `Finish` arm. P2's bounded
+/// `UntilTurnBoundary` request reaches a phase stop at this window (it finishes
+/// there) while P1 holds Full Control and P3 stands on Auto-pass: P2's request is
+/// scrubbed and skipped, P3 is driven, and the recommendation for P2 is `Some(false)`.
 #[test]
-fn a_teammate_arming_a_bounded_request_under_full_control_passes_nothing() {
+fn a_phase_stop_that_finishes_a_request_does_not_stop_a_standing_member_behind_it() {
+    let mut state = GameState::new(crate::types::format::FormatConfig::archenemy(), 4, 42);
+    state.turn_number = 1;
+    state.phase = Phase::PreCombatMain;
+    state.active_player = PlayerId(1);
+    state.priority_player = PlayerId(1);
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(1),
+    };
+    state
+        .priority_passing_modes
+        .insert(PlayerId(1), PriorityPassingMode::FullControl);
+    state
+        .priority_passing_modes
+        .insert(PlayerId(3), PriorityPassingMode::AutoPass);
+    state.auto_pass.insert(
+        PlayerId(2),
+        AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    );
+    state.phase_stops.insert(
+        PlayerId(2),
+        vec![stop(Phase::PreCombatMain, PhaseStopScope::AllTurns)],
+    );
+    assert!(
+        matches!(
+            priority_auto_pass_decision(&state, PlayerId(2)),
+            AutoPassDecision::Finish
+        ),
+        "reach guard: P2's request finishes at its phase stop"
+    );
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(2)),
+        Some(false)
+    );
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(3)),
+        Some(true)
+    );
+    assert!(matches!(
+        select_auto_pass_drive(&mut state, PlayerId(1)),
+        AutoPassDrive::Drive {
+            seat: PlayerId(3),
+            limit: None
+        }
+    ));
+    assert!(!state.auto_pass.contains_key(&PlayerId(2)));
+}
+
+/// Ingress only. P0 selects Full Control (which now syncs to the whole side), then
+/// teammate P1 arms a bounded `SetAutoPass` on the team's window: the request is
+/// stored, nothing is passed at ingress, and the window stays P0's. This pins the
+/// pre-existing ingress behaviour, not the runner's per-candidate decision (the
+/// runner tests above reach that with diverging modes seeded directly).
+#[test]
+fn arming_a_bounded_request_on_a_full_control_team_passes_nothing_at_ingress() {
     let mut state = two_headed_giant_priority_state();
     apply(
         &mut state,
@@ -4848,9 +4905,9 @@ fn auto_pass_does_not_pass_a_shortcut_that_must_diverge() {
         PlayerId(0)
     ));
     assert!(is_break(&priority_auto_pass_decision(&state, PlayerId(0))));
-    assert_ne!(
+    assert_eq!(
         automatic_pass_authorization(&state, PlayerId(0)),
-        Some(true)
+        Some(false)
     );
     assert!(matches!(
         select_auto_pass_drive(&mut state.clone(), PlayerId(0)),
@@ -5093,10 +5150,10 @@ fn a_representatives_session_never_authorizes_a_teammates_window() {
         ),
         "the runner does not drive a teammate without its own preference"
     );
-    assert_ne!(
+    assert_eq!(
         automatic_pass_authorization(&state, PlayerId(1)),
-        Some(true),
-        "the read side agrees with the runner"
+        None,
+        "no preference: left to the ladder, as the runner leaves it"
     );
 }
 
