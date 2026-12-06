@@ -38,6 +38,9 @@ const OTHER_BASE_SCALE = 0.92;
 const OTHER_BASE_SCALE_COMPACT = 0.42;
 /** Minimum scale floor */
 const MIN_ZONE_SCALE = 0.35;
+/** Smallest zoom an opponent row shrinks to when its cards wrap taller than the
+ *  band; past it the band scrolls vertically rather than going illegible. */
+const MIN_WRAPPED_ROW_ZOOM = 0.5;
 
 /** Compute dynamic scale that shrinks as group count increases */
 function zoneScale(baseScale: number, groupCount: number): number {
@@ -145,10 +148,15 @@ function MiddleRowCell({
 
 /** Clearance and fitting belong to inline cards, never the zone's summary or
  * portaled drawer. Mount this only after the zone decides to render its row. */
-function OpponentPaintRow({ row, style, heightFraction, children }: {
+function OpponentPaintRow({ row, style, heightFraction, fitActual = false, children }: {
   row: Exclude<MiddleCell, "command"> | "other";
   style: CSSProperties;
   heightFraction: number;
+  /** Also shrink a row whose real painted extent exceeds the band (cards wrapped
+   * past the one-line footprint, a plain row in a short band, or a row pushed
+   * down by a taller neighbour in the middle row). Lands only: support and
+   * Battle rows keep Card Size and scroll instead. */
+  fitActual?: boolean;
   children: ReactNode;
 }) {
   const rowRef = useRef<HTMLDivElement>(null);
@@ -159,7 +167,6 @@ function OpponentPaintRow({ row, style, heightFraction, children }: {
     const viewport = fittedRow?.closest("[data-opponent-rows-scroller]");
     const area = viewport?.parentElement?.parentElement;
     if (!fittedRow || !probe || !area) return;
-    let appliedZoom: number | null = null;
     const measure = () => {
       const css = getComputedStyle(area);
       const height = area.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
@@ -167,10 +174,36 @@ function OpponentPaintRow({ row, style, heightFraction, children }: {
       // Probe outside the zoomed row: used-height rounding must not feed back
       // into the denominator. Fit the whole swept group, including fixed peeks.
       const reservedHeight = parseFloat(getComputedStyle(probe).height);
-      const zoom = reservedHeight > 0 ? Math.min(1, cap / reservedHeight) : null;
-      if (appliedZoom !== zoom) {
-        fittedRow.style.zoom = zoom === null ? "" : String(zoom);
-        appliedZoom = zoom;
+      let zoom = reservedHeight > 0 ? Math.min(1, cap / reservedHeight) : null;
+      const apply = (value: number | null) => {
+        fittedRow.style.zoom = value === null ? "" : String(value);
+      };
+      // The probe is the one-line footprint of an attachment group. A row taller
+      // than the band for any other reason (cards wrapped onto a second line in
+      // a narrow lands column, a plain row in a short band) would still be cut
+      // at the band's bottom edge. Zoom also
+      // widens the room the cards wrap in, so the painted height shrinks
+      // monotonically: take the largest zoom whose real height fits. Below the
+      // floor the band scrolls vertically instead of shrinking illegibly.
+      apply(zoom);
+      // Bottom edge measured from the middle row's top: a taller neighbour
+      // (support) centres this row lower, and that offset is part of the cut.
+      const middleRow = fittedRow.closest('[data-debug-label="Middle Row"]') ?? fittedRow;
+      const extent = () => fittedRow.getBoundingClientRect().bottom - middleRow.getBoundingClientRect().top;
+      if (fitActual && extent() > cap + 0.5) {
+        let high = zoom ?? 1;
+        let low = Math.min(high, MIN_WRAPPED_ROW_ZOOM);
+        apply(low);
+        if (extent() <= cap + 0.5) {
+          for (let step = 0; step < 7; step++) {
+            const mid = (low + high) / 2;
+            apply(mid);
+            if (extent() <= cap + 0.5) low = mid;
+            else high = mid;
+          }
+        }
+        zoom = low;
+        apply(zoom);
       }
     };
     measure();
@@ -184,12 +217,14 @@ function OpponentPaintRow({ row, style, heightFraction, children }: {
     });
     observer.observe(area);
     observer.observe(probe);
+    // Cards loading, wrapping or an added land change the row's own height.
+    observer.observe(fittedRow);
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame);
       fittedRow.style.zoom = "";
     };
-  }, [style, heightFraction]);
+  }, [style, heightFraction, fitActual]);
   const variables = Object.fromEntries(Object.entries(style).filter(([key]) => key.startsWith("--"))) as CSSProperties;
   return (
     <>
@@ -450,7 +485,7 @@ export function PlayerArea({
           showCollapseControl={isOwnArea}
           splitOverview={splitOverview}
           renderInlineRow={constrainOpponentRows && landCount > 0 ? (row) => (
-            <OpponentPaintRow row="lands" style={tapPadding(partitioned?.lands ?? [])} heightFraction={opponentRowsHeightFraction}>
+            <OpponentPaintRow row="lands" style={tapPadding(partitioned?.lands ?? [])} heightFraction={opponentRowsHeightFraction} fitActual>
               {row}
             </OpponentPaintRow>
           ) : undefined}
