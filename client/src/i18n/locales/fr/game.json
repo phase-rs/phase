@@ -902,6 +902,7 @@
     "revealedCards": "Révélée : {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} mana",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}} couleurs",
     "paidKicked": "kické",
     "paidKickedTimes": "kické ×{{count}}",
@@ -1421,7 +1422,8 @@
     "toasts": {
       "connectionFailed": "Échec de la connexion. Réessayez ou changez de serveur dans les paramètres.",
       "eliminatedSpectating": "Vous avez été éliminé. Vous êtes désormais spectateur.",
-      "retainedTerminalUnreadable": "Impossible de lire la livraison conservée du résultat final"
+      "retainedTerminalUnreadable": "Impossible de lire la livraison conservée du résultat final",
+      "localSaveFailed": "Impossible d’enregistrer la partie en cours."
     },
     "resumeReset": {
       "appUpdated": "L'application a été mise à jour et votre partie enregistrée est incompatible avec la nouvelle version.",
@@ -2595,6 +2597,7 @@
     "cost": {
       "card": "carte",
       "cards": "cartes",
+      "countAnyNumber": "n'importe quel nombre de",
       "filteredCard": "carte {{types}}",
       "filteredCards": "cartes {{types}}",
       "nonType": "non-{{type}}",
@@ -2773,7 +2776,8 @@
   "advance": {
     "resolve": "Résoudre",
     "passPriority": "Passer la priorité",
-    "toPhase": "Vers {{phase}}"
+    "toPhase": "Vers {{phase}}",
+    "toNextTurn": "Vers le tour suivant"
   },
   "outsideGame": {
     "fromExile": "Depuis l'exil",
@@ -2907,6 +2911,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Ce point de restauration n’appartient pas à la partie en cours.",
     "aiDecisionVisibility": "Afficher les décisions de l’IA",
     "aiDecisionUnavailable": "Les diagnostics de décision de l’IA ne sont pas disponibles pour cette partie."
   },

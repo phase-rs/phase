@@ -962,6 +962,7 @@ impl EventObjectSnapshot {
             // follow-up (option a): snapshot prepared onto EventObjectSnapshot.
             | FilterProp::Prepared
             | FilterProp::WasPlayed
+            | FilterProp::CastFromZone { .. }
             | FilterProp::CastThisTurn { .. }
             // CR 108.2 + CR 108.2b: event snapshots retain token status but not whether
             // a nontoken object is a copy, so card representation cannot be reconstructed.
@@ -2938,6 +2939,33 @@ mod tests {
             json["data"].get("activation_cost").is_none(),
             "an event with no bound cost omits the key"
         );
+    }
+
+    #[test]
+    fn ability_activated_fixed_count_exile_cost_round_trips() {
+        // A production-shaped activation event carrying a fixed-count exile
+        // cost (Psychatog's "Exile two cards from your graveyard") round-trips
+        // through serde_json. serde_json decodes the count via `visit_u64`; the
+        // WASM `visit_i64` arm is covered by phase-ast's
+        // `exile_cost_count_accepts_wasm_integer_dispatch`.
+        let original = GameEvent::AbilityActivated {
+            player_id: PlayerId(1),
+            source_id: ObjectId(9),
+            kind: ActivatedAbilityKind::Mana,
+            departed_source_lki: None,
+            trigger_state: ActivationTriggerState::Pending,
+            stack_entry: None,
+            activation_cost: BoundActivationCost::Cost(Box::new(AbilityCost::Exile {
+                count: 2,
+                zone: Some(Zone::Graveyard),
+                filter: None,
+            })),
+            loyalty_counters_removed: None,
+        };
+        let json = serde_json::to_value(&original).unwrap();
+        assert_eq!(json["data"]["activation_cost"]["Cost"]["count"], 2);
+        let back: GameEvent = serde_json::from_value(json).unwrap();
+        assert_eq!(back, original);
     }
 
     #[test]

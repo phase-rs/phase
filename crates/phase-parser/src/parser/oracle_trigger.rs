@@ -26,7 +26,8 @@ use super::oracle_effect::{
 use super::oracle_ir::ast::{parsed_clause, ParsedEffectClause};
 use super::oracle_ir::context::{
     ConditionObjectAntecedent, DeclaredSlotRegistry, ObjectPronounRole, ParseContext,
-    ResolvedChainRoot, TriggerConditionObjects, TriggerConditionScope, TriggerZoneChangeProvenance,
+    RelativeOpponent, ResolvedChainRoot, TriggerConditionObjects, TriggerConditionScope,
+    TriggerZoneChangeProvenance,
 };
 use super::oracle_ir::doc::PrintedTriggerIndex;
 use super::oracle_ir::effect_chain::{
@@ -49,8 +50,9 @@ use super::oracle_nom::condition::{parse_source_counters_exist, parse_source_has
 use super::oracle_nom::duration::parse_self_reference_subject;
 use super::oracle_nom::error::{oracle_err, OracleResult};
 use super::oracle_nom::filter::{
-    parse_card_type_count_property, parse_color_property, parse_enters_origin_zone,
-    parse_property_filter, parse_with_property,
+    parse_card_type_count_property, parse_color_property, parse_cost_slot,
+    parse_enters_origin_zone, parse_property_filter, parse_with_property,
+    parse_x_in_cost_predicate, CostSlot,
 };
 use super::oracle_nom::primitives::{
     self as nom_primitives, scan_contains, scan_preceded, scan_split_at_phrase,
@@ -1102,7 +1104,7 @@ pub(crate) fn parse_trigger_lines_at_index_ir(
                     ctx,
                 );
                 if let Some(slot) = half.x_cost_fold {
-                    conjoin_valid_card(&mut ir.partial_def, slot.x_in_cost_filter());
+                    conjoin_valid_card(&mut ir.partial_def, x_in_cost_filter(slot));
                 }
                 ir
             })
@@ -1885,6 +1887,26 @@ fn condition_names_destination_hand_owner(cond_lower: &str) -> bool {
     })
 }
 
+pub(crate) fn relative_opponent_scope_for_condition(
+    head: &TriggerDefinition,
+) -> Option<RelativeOpponent> {
+    // CR 603.2c + CR 608.2c: the admitted "one or more" damage head introduces
+    // the damaged player if its recipient is exclusively a third-person player.
+    let batched_player_recipient = head.mode == TriggerMode::DamageDoneOnceByController
+        && head.valid_target.as_ref().is_some_and(|filter| {
+            matches!(filter, TargetFilter::Player)
+                || matches!(
+                    filter,
+                    TargetFilter::Typed(TypedFilter {
+                        controller: Some(ControllerRef::Opponent),
+                        ..
+                    }) if filter.is_player_scope()
+                        && head.damage_received_grouping == DamageReceivedGrouping::PerPlayerRecipient
+                )
+        });
+    batched_player_recipient.then_some(RelativeOpponent::TriggeringPlayer)
+}
+
 /// CR 109.4 + CR 115.1 + CR 506.2: Derive the relative-player scope
 /// that a trigger condition introduces for `"that player"`/`"they"`-style
 /// anaphors in the trigger's effect body.
@@ -2259,6 +2281,8 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         },
         ..Default::default()
     };
+
+    effect_ctx.relative_opponent_scope = relative_opponent_scope_for_condition(&partial_def);
 
     // CR 109.4 + CR 115.1 + CR 506.2: Set relative-player scope for
     // `"that player"` resolution inside the trigger effect body. The phrase lookup
@@ -16703,12 +16727,12 @@ fn with_triggering_player_controller(filter: TargetFilter) -> TargetFilter {
 fn parse_damage_to_qualifier(after_verb: &str) -> Option<TargetFilter> {
     parse_damage_to_qualifier_with_rest(after_verb)
         .ok()
-        .map(|(_, filter)| filter)
+        .map(|(_, (filter, _))| filter)
 }
 
 /// CR 120.1 + CR 603.2: Parse the `"to <recipient>"` clause that follows a
-/// damage predicate, returning the recipient `TargetFilter` AND the remainder so
-/// the caller can consume a trailing qualifier. `parse_damage_to_qualifier` is
+/// damage predicate, retaining recipient grouping for batched triggers and the
+/// remainder so the caller can consume a trailing qualifier. `parse_damage_to_qualifier` is
 /// the discard-remainder convenience wrapper for call sites that don't read the
 /// tail.
 ///
@@ -16740,7 +16764,9 @@ fn parse_single_player_damage_recipient(input: &str) -> OracleResult<'_, Batched
     .parse(input)
 }
 
-fn parse_damage_to_qualifier_with_rest(after_verb: &str) -> OracleResult<'_, TargetFilter> {
+fn parse_damage_to_qualifier_with_rest(
+    after_verb: &str,
+) -> OracleResult<'_, (TargetFilter, DamageReceivedGrouping)> {
     let (rest, ()) =
         value((), tag::<_, _, OracleError<'_>>("to ")).parse(after_verb.trim_start())?;
 
@@ -16748,17 +16774,30 @@ fn parse_damage_to_qualifier_with_rest(after_verb: &str) -> OracleResult<'_, Tar
         TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
     }
 
-    fn parse_opponent_player_recipient(input: &str) -> OracleResult<'_, TargetFilter> {
-        value(
-            opponent_player_filter(),
+    fn parse_opponent_player_recipient(
+        input: &str,
+    ) -> OracleResult<'_, (TargetFilter, DamageReceivedGrouping)> {
+        use DamageReceivedGrouping::{PerPlayerRecipient, WholeBatch};
+
+        map(
             alt((
-                preceded(tag("an "), tag("opponent")),
-                preceded(tag("your "), tag("opponents")),
-                tag("opponents"),
-                preceded(tag("one of your "), tag("opponents")),
-                preceded(tag("one or more of your "), tag("opponents")),
-                preceded(tag("another "), tag("player")),
+                value(
+                    PerPlayerRecipient,
+                    alt((
+                        tag("an opponent"),
+                        tag("one of your opponents"),
+                        tag("another player"),
+                    )),
+                ),
+                value(
+                    WholeBatch,
+                    preceded(
+                        opt(alt((tag("one or more of your "), tag("your ")))),
+                        tag("opponents"),
+                    ),
+                ),
             )),
+            |grouping| (opponent_player_filter(), grouping),
         )
         .parse(input)
     }
@@ -16781,7 +16820,7 @@ fn parse_damage_to_qualifier_with_rest(after_verb: &str) -> OracleResult<'_, Tar
         .parse(input)
     }
 
-    alt((
+    let other_recipients = alt((
         // CR 120.1 + CR 120.1a: Three-way disjunction — longest match first.
         value(
             TargetFilter::Or {
@@ -16829,11 +16868,23 @@ fn parse_damage_to_qualifier_with_rest(after_verb: &str) -> OracleResult<'_, Tar
             TargetFilter::Player
         }),
         parse_opponent_or_battle_recipient,
+    ));
+    alt((
+        map(other_recipients, |filter| {
+            (filter, DamageReceivedGrouping::PerEvent)
+        }),
+        // Match "your opponents" before the shorter "you".
         parse_opponent_player_recipient,
-        value(TargetFilter::Controller, tag("you")),
+        value(
+            (TargetFilter::Controller, DamageReceivedGrouping::PerEvent),
+            tag("you"),
+        ),
         // CR 303.4m + CR 120.1: "enchanted player" — the player the source Aura
         // is attached to (Curse of Hospitality, Curse of Stalked Prey).
-        value(TargetFilter::AttachedTo, tag("enchanted player")),
+        value(
+            (TargetFilter::AttachedTo, DamageReceivedGrouping::PerEvent),
+            tag("enchanted player"),
+        ),
     ))
     .parse(rest)
 }
@@ -22204,7 +22255,7 @@ pub(super) enum BatchedDamageRecipient {
     APlayer,
     DefendingPlayer,
     OneOrMorePlayers,
-    Other(TargetFilter),
+    Other(TargetFilter, DamageReceivedGrouping),
 }
 
 pub(super) struct BatchedDamageHead<'a> {
@@ -22222,9 +22273,12 @@ fn parse_batched_damage_recipient(input: &str) -> OracleResult<'_, BatchedDamage
     let input = input.trim_start();
     // The shared recipient parser already puts mixed recipients ahead of
     // their shorter prefixes. Only this production accepts the plural phrase.
-    let (rest, filter) = alt((
+    let (rest, (filter, grouping)) = alt((
         parse_damage_to_qualifier_with_rest,
-        value(TargetFilter::Player, tag("to one or more players")),
+        value(
+            (TargetFilter::Player, DamageReceivedGrouping::WholeBatch),
+            tag("to one or more players"),
+        ),
     ))
     .parse(input)?;
     let recipient = if filter == TargetFilter::Player {
@@ -22238,7 +22292,7 @@ fn parse_batched_damage_recipient(input: &str) -> OracleResult<'_, BatchedDamage
         .parse(input)?
         .1
     } else {
-        Recipient::Other(filter)
+        Recipient::Other(filter, grouping)
     };
     Ok((rest, recipient))
 }
@@ -22315,9 +22369,11 @@ fn try_parse_one_or_more_combat_damage_to_player(
     {
         return None;
     }
-    let recipient = match head.recipient {
-        Recipient::APlayer | Recipient::DefendingPlayer => TargetFilter::Player,
-        Recipient::Other(filter) => filter,
+    let (recipient, grouping) = match head.recipient {
+        Recipient::APlayer | Recipient::DefendingPlayer => {
+            (TargetFilter::Player, DamageReceivedGrouping::PerEvent)
+        }
+        Recipient::Other(filter, grouping) => (filter, grouping),
         Recipient::OneOrMorePlayers => return None,
     };
     let mut def = make_base();
@@ -22325,6 +22381,7 @@ fn try_parse_one_or_more_combat_damage_to_player(
     def.damage_kind = head.damage_kind;
     def.valid_source = Some(head.source);
     def.valid_target = Some(recipient);
+    def.damage_received_grouping = grouping;
     def.batched = true;
     Some((TriggerMode::DamageDoneOnceByController, def))
 }
@@ -24920,77 +24977,30 @@ pub(crate) fn extract_colored_mana_symbol_spell_qualifier(text: &str) -> Option<
         .map(|(_, color, _)| color)
 }
 
-/// The cost slot an `{X}`-in-cost qualifier names: a spell's mana cost
-/// (CR 202.1) or an ability's activation cost (CR 602.1a: everything before
-/// the colon). A spell qualifier accepts only `Mana` and an activation
-/// qualifier only `Activation`, so the two slots never cross.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CostSlot {
-    Mana,
-    Activation,
+/// The event filter "whose <slot> cost contains `{X}`".
+fn x_in_cost_filter(slot: CostSlot) -> TargetFilter {
+    let prop = match slot {
+        CostSlot::Mana => FilterProp::HasXInManaCost,
+        CostSlot::Activation => FilterProp::HasXInActivationCost,
+    };
+    TargetFilter::Typed(TypedFilter::default().properties(vec![prop]))
 }
 
-impl CostSlot {
-    /// CR 107.3a: the filter property asserting that this slot contains the
-    /// mana symbol `{X}`.
-    const fn x_in_cost_prop(self) -> FilterProp {
-        match self {
-            CostSlot::Mana => FilterProp::HasXInManaCost,
-            CostSlot::Activation => FilterProp::HasXInActivationCost,
-        }
-    }
-
-    /// The event filter "whose <slot> cost contains `{X}`".
-    fn x_in_cost_filter(self) -> TargetFilter {
-        TargetFilter::Typed(TypedFilter::default().properties(vec![self.x_in_cost_prop()]))
-    }
-}
-
-fn parse_cost_slot(input: &str) -> OracleResult<'_, CostSlot> {
-    alt((
-        value(CostSlot::Mana, tag("mana")),
-        value(CostSlot::Activation, tag("activation")),
-    ))
-    .parse(input)
-}
-
-/// CR 107.3a + CR 202.1 / CR 602.1a: The single grammar for an `{X}` in a
-/// spell's mana cost or in an ability's activation cost, in both printed forms:
-/// "with (an) {x} in its <slot> cost" (Brass Infiniscope, Magus Lucea Kane) and
-/// "with a(n) <slot> cost that contains {x}" (Unbound Flourishing). Returns the
-/// named slot; callers decide which slot they accept.
-fn parse_x_in_cost_qualifier(input: &str) -> OracleResult<'_, CostSlot> {
-    preceded(
-        tag("with "),
-        alt((
-            delimited(
-                (opt(tag("an ")), tag("{x} in its ")),
-                parse_cost_slot,
-                tag(" cost"),
-            ),
-            delimited(
-                alt((tag("an "), tag("a "))),
-                parse_cost_slot,
-                tag(" cost that contains {x}"),
-            ),
-        )),
-    )
-    .parse(input)
-}
-
-/// The full-consumption, slot-checked answer of [`parse_x_in_cost_qualifier`]:
+/// The full-consumption, slot-checked answer of [`parse_x_in_cost_predicate`]:
 /// the `{X}`-in-cost filter when `modifier` is exactly a qualifier naming
 /// `slot`, otherwise `None`.
 fn x_in_cost_modifier(modifier: &str, slot: CostSlot) -> Option<TargetFilter> {
-    let (rest, parsed) = parse_x_in_cost_qualifier(modifier).ok()?;
-    (parsed == slot && rest.trim().is_empty()).then(|| slot.x_in_cost_filter())
+    let (rest, parsed) = preceded(tag("with "), parse_x_in_cost_predicate)
+        .parse(modifier)
+        .ok()?;
+    (parsed == slot && rest.trim().is_empty()).then(|| x_in_cost_filter(slot))
 }
 
 /// Parse a post-spell modifier phrase (text between "spell" and the timing tail).
 ///
 /// Supports, among others:
 /// - "with {x} in its mana cost" / "with a mana cost that contains {x}" —
-///   CR 107.3a + CR 202.1, through the shared [`parse_x_in_cost_qualifier`].
+///   CR 107.3a + CR 202.1, through the shared [`parse_x_in_cost_predicate`].
 ///   Produces a `TargetFilter` containing `FilterProp::HasXInManaCost`.
 ///
 /// Extend by adding more combinator branches as additional post-spell modifiers
@@ -25171,7 +25181,7 @@ pub(crate) fn parse_post_spell_modifier(modifier: &str) -> Option<TargetFilter> 
 /// Currently supports:
 /// - "with {x} in its activation cost" / "with an activation cost that contains
 ///   {x}" — CR 107.3a + CR 602.1a, through the shared
-///   [`parse_x_in_cost_qualifier`]. Produces a `TargetFilter` containing
+///   [`parse_x_in_cost_predicate`]. Produces a `TargetFilter` containing
 ///   `FilterProp::HasXInActivationCost`.
 ///
 /// Shared with `oracle_effect::try_parse_when_next_event` — exposed as

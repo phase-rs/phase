@@ -3767,7 +3767,7 @@ fn delayed_player_damage_admission(head: &str) -> DelayedPlayerDamageAdmission {
     // CR 603.2c: “one or more players” groups the damage step into one occurrence,
     // while “a player” triggers separately for each damaged player.
     let mode = match (&head.recipient, source.properties.as_slice()) {
-        (BatchedDamageRecipient::DefendingPlayer | BatchedDamageRecipient::Other(_), _) => {
+        (BatchedDamageRecipient::DefendingPlayer | BatchedDamageRecipient::Other(..), _) => {
             return Admission::OutsideFamily;
         }
         // The whole-step matcher currently requires an unqualified creature filter.
@@ -4038,6 +4038,8 @@ fn try_parse_whenever_this_turn_from<'a>(
     // is already lowercase (`before.lower`).
     inner_ctx.relative_player_scope =
         crate::parser::oracle_trigger::relative_player_scope_for_condition(condition_text);
+    inner_ctx.relative_opponent_scope =
+        crate::parser::oracle_trigger::relative_opponent_scope_for_condition(&trigger_def);
     if strict_body {
         inner_ctx.relative_player_scope = (trigger_def.mode == TriggerMode::DamageDone)
             .then_some(ControllerRef::TriggeringPlayer);
@@ -9200,6 +9202,7 @@ fn try_parse_airbend_clause(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         }
     } else {
         Effect::ChangeZone {
@@ -15077,6 +15080,19 @@ fn parse_effect_clause_inner_with_damage_context(
             return clause;
         }
     }
+
+    parse_effect_clause_fallback(tp, ctx, damage_context)
+}
+
+// Target parsing can run deep under the effect-chain parser. Keep the later
+// dispatch's temporaries off the stack while the earlier specialized parsers run.
+#[inline(never)]
+fn parse_effect_clause_fallback(
+    tp: TextPair,
+    ctx: &mut ParseContext,
+    damage_context: DamageTargetContext,
+) -> ParsedEffectClause {
+    let text = tp.original;
 
     // CR 701.34a + CR 122.1: targeted proliferate — "for each kind of counter on
     // target permanent or player, give that permanent or player another counter
@@ -24742,6 +24758,7 @@ fn refine_put_at_library_position(
                     library_position: Some(LibraryPosition::Bottom),
                     library_shuffle: Default::default(),
                     random_order,
+                    host_restriction: None,
                 };
             } else {
                 *target = TargetFilter::ExiledBySource;
@@ -38339,6 +38356,38 @@ fn bind_damage_clause_source(
     }
 }
 
+/// CR 608.2c + CR 120.1: The damage parser lowers every "deals N damage to
+/// itself" to `ParentTarget` + `DamageSource::Target`, because it only sees the
+/// predicate: "itself" names the clause's subject. When that subject is the
+/// ability's own source ("This creature deals 1 damage to itself", Stuffy
+/// Doll), no target is ever declared for that shape to read, so rebind it to
+/// `SelfRef` with no `DamageSource`: the source deals the damage, with its
+/// current keywords, to itself.
+///
+/// Chosen subjects (Justice Strike) and group subjects (Solar Blaze) never reach
+/// this rebinding. An amount already read from the declared target ("equal to its
+/// power") keeps the parsed shape; no printed card pairs it with this subject.
+fn bind_source_reflexive_damage(effect: &mut Effect) -> bool {
+    let Effect::DealDamage {
+        amount,
+        target,
+        damage_source,
+        ..
+    } = effect
+    else {
+        return false;
+    };
+    if *target != TargetFilter::ParentTarget
+        || *damage_source != Some(DamageSource::Target)
+        || crate::types::ability::quantity_expr_contains_scope(amount, ObjectScope::Target)
+    {
+        return false;
+    }
+    *target = TargetFilter::SelfRef;
+    *damage_source = None;
+    true
+}
+
 /// CR 120.1: Set a damage clause's `damage_source` WITHOUT rebinding the
 /// anaphoric amount scope. The one-sided-fight fresh-opponent path keeps "its
 /// power" as `Power{Anaphoric}` (read in `game/quantity.rs`'s `Anaphoric` order,
@@ -39025,6 +39074,7 @@ fn lower_subject_exile_objects(
         library_position: None,
         library_shuffle: Default::default(),
         random_order: false,
+        host_restriction: None,
     };
     // Chain the legs in printed order, ending in the single exile.
     let chain = legs.rev().fold(
@@ -39267,6 +39317,12 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         }
     }
     let subject_names_player = subject_player_reference(subject).is_some();
+    if subject.target.is_none()
+        && subject_filter == TargetFilter::SelfRef
+        && bind_source_reflexive_damage(effect)
+    {
+        return;
+    }
     // CR 603.6 + CR 120.1: "that creature/permanent deals damage equal to
     // its power..." in an ETB trigger makes the triggering object, not the
     // trigger source permanent, the damage source. Keep the parsed damage
@@ -43192,6 +43248,14 @@ fn parse_dig_peek_suffix_mv_constraint(lower: &str) -> Option<CastPermissionCons
     })
 }
 
+fn parse_proposed_spell_mana_value(input: &str) -> OracleResult<'_, QuantityExpr> {
+    preceded(
+        tag("if that spell's mana value is "),
+        nom_quantity::parse_quantity_expr_number,
+    )
+    .parse(input)
+}
+
 /// Beseech-family constraint: `... if that spell's mana value is N or less`.
 /// Post-value suffix comparator (`or less`/`or greater`, else equality).
 fn parse_beseech_mv_constraint(lower: &str) -> Option<CastPermissionConstraint> {
@@ -43199,10 +43263,7 @@ fn parse_beseech_mv_constraint(lower: &str) -> Option<CastPermissionConstraint> 
     let (tail, _) = take_until::<_, _, E>("if that spell's mana value is ")
         .parse(lower)
         .ok()?;
-    let (rest, _) = tag::<_, _, E>("if that spell's mana value is ")
-        .parse(tail)
-        .ok()?;
-    let (after_value, value) = nom_quantity::parse_quantity_expr_number(rest).ok()?;
+    let (after_value, value) = parse_proposed_spell_mana_value(tail).ok()?;
     let after_value = after_value.trim_start();
     let comparator = if tag::<_, _, E>("or less").parse(after_value).is_ok() {
         Comparator::LE
@@ -46945,6 +47006,7 @@ fn rewrite_plural_library_recall_to_tracked_set(effect: &mut Effect) {
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
             random_order: false,
+            host_restriction: None,
         };
     }
 }
@@ -52132,6 +52194,7 @@ fn parse_return_target_and_same_name_from_your_graveyard_ir(
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             }),
             None,
             ClauseDisposition::Emit {
@@ -52601,6 +52664,7 @@ fn parse_reciprocal_graveyard_choice_ir(text: &str, kind: AbilityKind) -> Option
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         },
     );
     tail.optional = true;
@@ -57119,6 +57183,7 @@ fn parse_effect_chain_ir_body(
                         .is_some()
                         .then_some(ControllerRef::ScopedPlayer)
                 }),
+            relative_opponent_scope: ctx.relative_opponent_scope,
             // CR 603.7a + CR 109.4 (Matt R7-F5): a chunk parsed as part of a
             // stamped delayed-trigger body inherits the stamp index, so a
             // leading "if" inside the body resolves against the same stamp
@@ -59636,6 +59701,9 @@ fn parse_effect_chain_ir_body(
                         match parse_followup_continuation_ast(normalized_text, &deeper, ctx) {
                             Some(
                                 continuation @ (ContinuationAst::DigFromAmong { .. }
+                                | ContinuationAst::DigFromAmongFilterUnreadable {
+                                    ..
+                                }
                                 | ContinuationAst::PutRest { .. }),
                             ) => Some(continuation),
                             _ => None,
@@ -59967,6 +60035,20 @@ fn parse_effect_chain_ir_body(
             {
                 clause.effect =
                     Effect::unimplemented("non_controller_reveal_choice", normalized_text);
+            }
+            // CR 608.2c: A rejected selection produces no remainder for the
+            // next instruction to bind. Keep its gap as a separate clause so
+            // "put the rest" cannot skip over it and patch the original look.
+            if let Some(ContinuationAst::DigFromAmongFilterUnreadable { fragment }) =
+                &followup_continuation
+            {
+                unimplemented_clause(
+                    &mut builder,
+                    sequence::UNREADABLE_DIG_FILTER,
+                    fragment,
+                    chunk.boundary_after,
+                );
+                continue 'chunks;
             }
             let absorb_followup = followup_continuation.as_ref().is_some_and(|continuation| {
                 continuation_absorbs_current(continuation, &clause.effect)
@@ -61494,6 +61576,7 @@ fn try_parse_put_zone_change_parts(
                         library_position,
                         library_shuffle: Default::default(),
                         random_order,
+                        host_restriction: None,
                     },
                     choice_count,
                     enters_under: enters_under_spec,

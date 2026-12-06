@@ -3394,8 +3394,17 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
         // No as-enters host choice runs for a forced entry (the raw command
         // contract), so nothing is decided.
         TokenEntryMode::Forced => crate::game::zone_pipeline::EnteringAuraHosts::NotApplicable,
+        // CR 303.4f + CR 614.12: the tokens of the same batch (the copy-token
+        // resolution's and this batch's earlier ones) are entering at the same
+        // time, so they are never hosts. Read here rather than through
+        // `entering_token_co_entrants`: the liminal entry was removed above.
         TokenEntryMode::Standard if entry.attach_to.is_none() => {
-            crate::game::zone_pipeline::entering_aura_hosts(state, entry_ref)
+            let co_entrants = crate::game::effects::token_copy::copy_token_co_entrants(
+                state,
+                entry_ref,
+                &entry.created_ids,
+            );
+            crate::game::zone_pipeline::entering_aura_hosts(state, entry_ref, &co_entrants)
         }
         TokenEntryMode::Standard => crate::game::zone_pipeline::EnteringAuraHosts::NotApplicable,
     };
@@ -9987,8 +9996,11 @@ mod tests {
         );
 
         events.clear();
-        assert!(crate::game::turns::execute_cleanup(&mut state, &mut events).is_none());
-        crate::game::sba::check_state_based_actions(&mut state, &mut events);
+        // CR 514.3a: the Aura SBA opens priority even with no trigger on the stack.
+        assert!(matches!(
+            crate::game::turns::execute_cleanup(&mut state, &mut events),
+            Some(crate::types::game_state::WaitingFor::Priority { .. })
+        ));
 
         assert!(
             !state.objects[&foundry]

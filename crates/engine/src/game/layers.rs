@@ -3725,6 +3725,7 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
             &obj.base_replacement_definitions,
         );
     obj.static_definitions = Arc::clone(&obj.base_static_definitions).into();
+    obj.static_grant_timestamps.clear();
     obj.color = obj.base_color.clone();
     // Reset the display-identity pointer to its baseline; the Copy layer
     // re-applies the copied source's `printed_ref` below for objects
@@ -5571,6 +5572,7 @@ fn filter_prop_reads_life(prop: &FilterProp) -> bool {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -13552,8 +13554,7 @@ fn apply_continuous_effect_filtered(
                 // ability (CR 113.10) is an ability and is removed.
                 obj.replacement_definitions
                     .retain(|d| d.is_resolution_installed());
-                obj.static_definitions
-                    .retain(|d| d.is_resolution_installed());
+                obj.retain_resolution_static_definitions();
                 obj.clear_keywords();
                 abilities_suppressed.insert(id);
             }
@@ -13744,9 +13745,12 @@ fn apply_continuous_effect_filtered(
                 if effect.transient_id.is_none() {
                     granted.origin = DefinitionOrigin::Characteristic;
                 }
-                if !obj.static_definitions.iter_all().any(|sd| sd == &granted) {
-                    obj.static_definitions.push(granted);
-                }
+                // CR 613.7a: derive from this exact applied grant, not a later
+                // rescan of lookalike sources. No serialized timestamp field is
+                // needed; every layer pass rebuilds the runtime cache.
+                // Continuous inner effects already use max(host, recipient)
+                // in expand_granted_static_effects; this covers mode-only statics.
+                obj.install_granted_static_definition(granted, effect.timestamp);
             }
             // CR 614.1a + CR 614.6 + CR 613.1f: Grant an object-hosted replacement
             // to the recipient. Mirror of `GrantStaticAbility` — push the cloned
@@ -13826,9 +13830,9 @@ fn apply_continuous_effect_filtered(
                 if effect.transient_id.is_some() {
                     def.origin = DefinitionOrigin::Resolution;
                 }
-                if !obj.static_definitions.iter_all().any(|sd| sd == &def) {
-                    obj.static_definitions.push(def);
-                }
+                // CR 613.7a + CR 613.7b: the transient sibling uses the TCE's
+                // creation timestamp, even if its source has since left play.
+                obj.install_granted_static_definition(def, effect.timestamp);
             }
             // CR 613.4d: Switch power and toughness values.
             ContinuousModification::SwitchPowerToughness => {
@@ -14178,6 +14182,7 @@ fn set_land_subtype_replacing(obj: &mut crate::game::game_object::GameObject, su
     obj.replacement_definitions
         .retain(|d| d.is_resolution_installed());
     obj.static_definitions.clear();
+    obj.static_grant_timestamps.clear();
     obj.clear_keywords();
 }
 

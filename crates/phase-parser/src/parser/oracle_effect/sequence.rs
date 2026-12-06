@@ -6480,6 +6480,7 @@ pub(super) fn apply_clause_continuation(
                         library_position: None,
                         library_shuffle: Default::default(),
                         random_order: false,
+                        host_restriction: None,
                     },
                 ));
                 return;
@@ -6529,6 +6530,7 @@ pub(super) fn apply_clause_continuation(
                             library_position,
                             library_shuffle: Default::default(),
                             random_order: matches!(rest_order, DigRestOrder::Random),
+                            host_restriction: None,
                         },
                     ));
                     return;
@@ -6667,8 +6669,12 @@ pub(super) fn apply_clause_continuation(
                         .then_some(LibraryPosition::Bottom),
                     library_shuffle: Default::default(),
                     random_order: matches!(rest_order, DigRestOrder::Random),
+                    host_restriction: None,
                 },
             ));
+        }
+        ContinuationAst::DigFromAmongFilterUnreadable { fragment } => {
+            append_unreadable_dig_filter(defs, kind, fragment);
         }
         ContinuationAst::DigFromAmong {
             quantity,
@@ -7092,6 +7098,7 @@ pub(super) fn apply_clause_continuation(
                                 library_position: None,
                                 library_shuffle: Default::default(),
                                 random_order: false,
+                                host_restriction: None,
                             },
                         ));
                     }
@@ -7210,6 +7217,26 @@ pub(super) fn apply_clause_continuation(
                     }
                     _ => {}
                 }
+            }
+        }
+        ContinuationAst::ChangeZoneHostRestriction { filter } => {
+            // CR 303.4f + CR 109.2: "Only <permanents> can be enchanted this way."
+            // restricts the hosts of the Auras the preceding put-onto-the-battlefield
+            // `ChangeZoneAll` moves. Recognition was gated on that effect; any other
+            // antecedent keeps the sentence honest rather than dropping it.
+            match defs.last_mut().map(|def| &mut *def.effect) {
+                Some(Effect::ChangeZoneAll {
+                    destination: Zone::Battlefield,
+                    host_restriction,
+                    ..
+                }) => *host_restriction = Some(filter),
+                _ => defs.push(AbilityDefinition::new(
+                    kind,
+                    Effect::unimplemented(
+                        "change_zone_host_restriction_without_mass_entry",
+                        "only those can be enchanted this way",
+                    ),
+                )),
             }
         }
         ContinuationAst::ChooseFromExile { count, chooser } => {
@@ -7459,6 +7486,7 @@ pub(super) fn apply_clause_continuation(
                         library_position: None,
                         library_shuffle: Default::default(),
                         random_order: false,
+                        host_restriction: None,
                     },
                 ),
             );
@@ -7867,6 +7895,7 @@ pub(super) fn apply_clause_continuation(
                                     .then_some(LibraryPosition::Bottom),
                                 library_shuffle: Default::default(),
                                 random_order: matches!(rest_order, DigRestOrder::Random),
+                                host_restriction: None,
                             },
                         );
                         // An independent following instruction, performed on every
@@ -8473,8 +8502,12 @@ pub(super) fn continuation_absorbs_current(
         // lowering appends the placement under it (or fails closed).
         ContinuationAst::PutCountersOnLastCreated { .. } => true,
         ContinuationAst::TokenSourcePowerToughness { .. } => true,
-        ContinuationAst::DigFromAmong { .. } => true,
+        ContinuationAst::DigFromAmong { .. }
+        | ContinuationAst::DigFromAmongFilterUnreadable { .. } => true,
         ContinuationAst::FaceDownProfileSpec { .. } => true,
+        // CR 303.4f: recognition was gated on a preceding battlefield
+        // `ChangeZoneAll`; lowering patches it or fails closed.
+        ContinuationAst::ChangeZoneHostRestriction { .. } => true,
         ContinuationAst::GrantExtraTurnAfterControlledTurn => true,
         ContinuationAst::RevealUntilKept { .. } => true,
         ContinuationAst::RevealUntilAllToZone { .. } => true,
@@ -8622,17 +8655,42 @@ pub(super) fn parse_intrinsic_continuation_ast(
 /// CR 608.2c + CR 608.2k: Parse a Dig continuation's reveal/put filter with
 /// the enclosing context, so anaphoric references bind to a triggering subject
 /// when one exists.
-fn parse_dig_from_among_filter(filter_text: &str, ctx: &mut ParseContext) -> TargetFilter {
-    if filter_text.is_empty()
-        || filter_text == "card"
-        || filter_text == "cards"
-        || filter_text == "of them"
+fn parse_dig_from_among_filter<'a>(
+    filter_text: &'a str,
+    ctx: &mut ParseContext,
+) -> (TargetFilter, &'a str) {
+    // Preserve the unfiltered form for a bare card noun or no noun.
+    if let Ok((rest, _)) = all_consuming(alt((
+        tag::<_, _, OracleError<'_>>("cards"),
+        tag("card"),
+        tag("of them"),
+        eof,
+    )))
+    .parse(filter_text)
     {
-        TargetFilter::Any
+        (TargetFilter::Any, rest)
     } else {
-        let (filter, _) = parse_target_with_ctx(filter_text, ctx);
-        filter
+        parse_target_with_ctx(filter_text, ctx)
     }
+}
+
+pub(super) const UNREADABLE_DIG_FILTER: &str = "dig_from_among_filter";
+
+pub(super) fn unreadable_dig_filter(fragment: String) -> Effect {
+    Effect::unimplemented(UNREADABLE_DIG_FILTER, fragment)
+}
+
+// Keep the ability and effect temporaries off the shared continuation frame.
+#[inline(never)]
+fn append_unreadable_dig_filter(
+    defs: &mut Vec<AbilityDefinition>,
+    kind: AbilityKind,
+    fragment: String,
+) {
+    defs.push(AbilityDefinition::new(
+        kind,
+        unreadable_dig_filter(fragment),
+    ));
 }
 
 /// CR 701.20e + CR 608.2c: Parse "put/return up to N [filter] from among
@@ -8702,11 +8760,8 @@ pub(super) fn parse_dig_from_among(
     // is the same tracked-set continuation as "from among the milled cards",
     // but its filter appears before the "milled this way" marker rather than
     // before "from among".
-    if let Ok((_, before_milled)) = alt((
-        take_until::<_, _, OracleError<'_>>("that was milled this way"),
-        take_until("milled this way"),
-    ))
-    .parse(lower)
+    if let Ok((_, before_milled)) =
+        take_until::<_, _, OracleError<'_>>("milled this way").parse(lower)
     {
         let before_milled = before_milled.trim();
         // CR 701.20a vs 701.20e: capture whether the stripped verb is "reveal"
@@ -8784,7 +8839,21 @@ pub(super) fn parse_dig_from_among(
             )
         };
 
-        let filter = parse_dig_from_among_filter(filter_text, ctx);
+        let (filter, rest) = parse_dig_from_among_filter(filter_text, ctx);
+        if all_consuming(terminated(
+            opt(alt((
+                tag::<_, _, OracleError<'_>>("from among the cards"),
+                tag("that was"),
+            ))),
+            multispace0,
+        ))
+        .parse(rest.trim())
+        .is_err()
+        {
+            return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+                fragment: original.to_owned(),
+            });
+        }
         // CR 107.3c: fail honestly instead of fabricating a raw-text placeholder.
         let filter =
             apply_where_x_to_filter(filter, WhereXBinding::bare(where_x_expression.as_deref()))?;
@@ -8828,7 +8897,9 @@ pub(super) fn parse_dig_from_among(
     // cards …" — the more specific grammar; try before the bare "put N of them"
     // idiom so "any number of Equipment cards from among them" never falls into
     // the count-only arm.
-    if let Ok((_, before_from)) = take_until::<_, _, OracleError<'_>>("from among").parse(lower) {
+    if let Ok((source_tail, before_from)) =
+        take_until::<_, _, OracleError<'_>>("from among ").parse(lower)
+    {
         let before_from = before_from.trim();
 
         // Strip leading "put " or "you may reveal " using nom combinators.
@@ -8883,7 +8954,16 @@ pub(super) fn parse_dig_from_among(
         };
 
         // Parse the filter from the remaining text (e.g., "creature cards with mana value 3 or less").
-        let filter = parse_dig_from_among_filter(filter_text, ctx);
+        let (filter, rest) = parse_dig_from_among_filter(filter_text, ctx);
+        if !rest
+            .trim_end_matches(|ch: char| ch.is_whitespace() || ch == '.')
+            .is_empty()
+            || parse_dig_from_among_source(source_tail).is_err()
+        {
+            return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+                fragment: original.to_owned(),
+            });
+        }
         // CR 202.3 + CR 107.3i: Bind the literal `X` in the filter's `Cmc` bound
         // with the stripped "where X is <expression>" defining clause.
         // CR 107.3c: fail honestly instead of fabricating a raw-text placeholder.
@@ -9058,13 +9138,27 @@ fn parse_milled_this_way_destination(lower: &str) -> Option<(Option<Zone>, bool,
     parse_dig_destination_tail(tail)
 }
 
+fn parse_dig_from_among_source(input: &str) -> OracleResult<'_, &str> {
+    preceded(
+        tag("from among "),
+        terminated(
+            alt((
+                tag("them"),
+                tag("those cards"),
+                tag("those"),
+                tag("the milled cards"),
+                tag("the revealed cards"),
+            )),
+            not(nom::character::complete::alphanumeric1),
+        ),
+    )
+    .parse(input)
+}
+
 fn parse_dig_from_among_destination(lower: &str) -> Option<(Option<Zone>, bool, bool)> {
     let (tail, _) = preceded(
-        take_until::<_, _, OracleError<'_>>("from among"),
-        (
-            tag::<_, _, OracleError<'_>>("from among "),
-            alt((tag("them"), tag("those cards"), tag("those"))),
-        ),
+        take_until::<_, _, OracleError<'_>>("from among "),
+        parse_dig_from_among_source,
     )
     .parse(lower)
     .ok()?;
@@ -10977,6 +11071,15 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
         } if let Some(continuation) = parse_moved_object_entry_counters_continuation(&lower) => {
             Some(continuation)
         }
+        // CR 303.4f + CR 109.2: "Only <permanents> can be enchanted this way." after a
+        // put-onto-the-battlefield mass move (Retether) restricts the hosts of the Auras
+        // it moves. A miss falls through to the later arms.
+        Effect::ChangeZoneAll {
+            destination: Zone::Battlefield,
+            ..
+        } if let Some(filter) = parse_enchanted_this_way_host_restriction(&lower) => {
+            Some(ContinuationAst::ChangeZoneHostRestriction { filter })
+        }
         // CR 708.2a + CR 205.1a: "They're N/M [types] [subtypes] creatures." (plural,
         // Cyber-Controller) or "It's a/an [types] [subtype] <core-type>." (singular,
         // Yedora's "It's a Forest land.") after a put-face-down clause (the
@@ -11139,6 +11242,56 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             .or_else(|| try_parse_token_enters_with_counters(&lower))
             .or_else(|| try_parse_put_counters_on_token_followup(&lower)),
         _ => None,
+    }
+}
+
+/// CR 303.4f + CR 109.2: "only <permanents> can be enchanted this way[.]" — the
+/// whole lowercase sentence. The type phrase must name permanents only (permanent
+/// types or subtypes, optionally with a controller); a phrase with properties, a
+/// negation, or a non-permanent type ("creature cards", "creatures with flying",
+/// "nonlegendary creatures", "players") is not recognized and stays unimplemented.
+fn parse_enchanted_this_way_host_restriction(lower: &str) -> Option<TargetFilter> {
+    let (_, filter) = all_consuming(delimited(
+        tag::<_, _, OracleError<'_>>("only "),
+        super::super::oracle_nom::target::parse_type_phrase,
+        pair(tag(" can be enchanted this way"), opt(tag("."))),
+    ))
+    .parse(lower)
+    .ok()?;
+    match &filter {
+        TargetFilter::Typed(typed)
+            if !typed.type_filters.is_empty()
+                && typed.properties.is_empty()
+                && typed.type_filters.iter().all(is_permanent_host_type) =>
+        {
+            Some(filter)
+        }
+        _ => None,
+    }
+}
+
+/// CR 109.2: a type-line constraint only a permanent can satisfy as a host —
+/// a permanent type, a subtype, or a disjunction of those.
+fn is_permanent_host_type(type_filter: &TypeFilter) -> bool {
+    match type_filter {
+        TypeFilter::Creature
+        | TypeFilter::Land
+        | TypeFilter::Artifact
+        | TypeFilter::Enchantment
+        | TypeFilter::Planeswalker
+        | TypeFilter::Battle
+        | TypeFilter::Permanent
+        | TypeFilter::Subtype(_) => true,
+        TypeFilter::AnyOf(alternatives) => {
+            !alternatives.is_empty() && alternatives.iter().all(is_permanent_host_type)
+        }
+        TypeFilter::Instant
+        | TypeFilter::Sorcery
+        | TypeFilter::Kindred
+        | TypeFilter::Scheme
+        | TypeFilter::Card
+        | TypeFilter::Any
+        | TypeFilter::Non(_) => false,
     }
 }
 

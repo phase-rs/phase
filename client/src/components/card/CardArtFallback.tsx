@@ -27,6 +27,8 @@ export interface CardArtFallbackProps {
    * name out of the box. Defaults to `fullCard`.
    */
   variant?: CardArtFallbackVariant;
+  /** Overrides the name's text size, for tiles whose size follows a user scale setting. */
+  nameFontPx?: number;
   /**
    * Offers a "Tap to reload art" button that loads the art again. Only the
    * `preview` tile takes it: it owns its taps and has room for a 44px button,
@@ -102,6 +104,7 @@ export function CardArtFallback({
   className,
   style,
   variant = "fullCard",
+  nameFontPx,
   onReload,
 }: CardArtFallbackProps) {
   const { t } = useTranslation("game");
@@ -117,7 +120,7 @@ export function CardArtFallback({
         {/* The image role sits on the name alone: an `img` hides whatever it
             contains from assistive tech, so the rules text and the reload
             button stay outside it, readable as text and reachable. */}
-        <div role="img" aria-label={name} className={classes.name}>
+        <div role="img" aria-label={name} className={classes.name} style={nameFontPx ? { fontSize: nameFontPx } : undefined}>
           {name}
         </div>
         {classes.rules && oracleText && (

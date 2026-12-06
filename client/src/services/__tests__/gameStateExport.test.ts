@@ -28,7 +28,7 @@ describe("gameStateExport", () => {
       gameState,
       waitingFor: gameState.waiting_for,
       legalActions: [{ type: "PassPriority" }],
-      turnCheckpoints: [gameState],
+      turnCheckpoints: [{ state: gameState, scope: "local-test-scope" }],
     });
 
     const serialized = serializeGameStateDebugSnapshot(gameState);

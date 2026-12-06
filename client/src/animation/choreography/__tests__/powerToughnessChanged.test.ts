@@ -131,15 +131,22 @@ describe("real registry settled P/T", () => {
     show(event(7, 1)); expect(records).toHaveLength(6);
   });
 
-  it("watches the captured grouped root, never migrating work on regroup/remount", async () => {
+  it("regroup or remount ends only the halo; the number stays until its own animation ends", async () => {
     seed(bear(), bear(8, 2)); const root = mount(7, 0, "7:0 8:2"); show(event(8, 2));
     expect(records).toHaveLength(2); root.dataset.groupedOccurrences = "7:0";
     await Promise.resolve();
-    expect(records.every(r => vi.mocked(r.handle.cancel).mock.calls.length === 1)).toBe(true);
+    // records[0] is the number, records[1] the halo on the element that no longer shows the token.
+    expect(records[0].handle.cancel).not.toHaveBeenCalled();
+    expect(records[1].handle.cancel).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("[data-pt-float]")?.textContent).toBe("+3/+3");
+    finish(records[0]);
     expect(document.querySelector("[data-pt-float]")).toBeNull();
+    // Nothing migrates: a fresh presentation after the regroup is a new glow on the element that shows the token.
     root.dataset.groupedOccurrences = "7:0 8:2"; show(event(8, 2)); expect(records).toHaveLength(4);
     root.remove(); mount(7, 0, "7:0 8:2"); await Promise.resolve();
-    expect(records[2].handle.cancel).toHaveBeenCalledTimes(1);
+    expect(records[3].handle.cancel).toHaveBeenCalledTimes(1);
+    expect(records[2].handle.cancel).not.toHaveBeenCalled();
+    expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(1);
   });
 
   it("pre-abort retains nothing; later abort detaches watches and permits fresh work", () => {
@@ -333,6 +340,108 @@ describe("mass pump cost (F1)", () => {
     expect(records[0].handle.cancel).toHaveBeenCalledTimes(1);
     expect(document.querySelector("[data-pt-float]")).toBeNull();
   });
+});
+
+// The commit that follows a step re-renders the board: a pumped token leaves its collapsed stack for a card of its own.
+describe("stack split at commit (entry 44)", () => {
+  /** The board after the commit: token `split` now has its own card; the stack lists the rest. */
+  function commitSplit(stack: HTMLElement, rest: string, split: number) {
+    stack.dataset.groupedOccurrences = rest;
+    return mount(split, 0);
+  }
+  const labelOf = () => document.querySelector("[data-pt-float]");
+
+  // Secure the Wastes (X=5): five Warrior tokens in one stack. Giant Growth on one of them.
+  it.each([["full", { vfxQuality: "full" as const }], ["minimal", { vfxQuality: "minimal" as const }], ["reduced motion", { reduceMotion: true }]])(
+    "keeps the number of a token split off the stack until it ends (%s)", async (_name, mode) => {
+      const ids = [4101, 4102, 4103, 4104, 4105];
+      seed(...ids.map(i => bear(i)));
+      const stack = mount(4101, 0, ids.map(i => `${i}:0`).join(" "));
+      show(event(4103, 0, [3, 3]), mode);
+      expect(labelOf()?.textContent).toBe("+3/+3");
+      const split = commitSplit(stack, "4101:0 4102:0 4104:0 4105:0", 4103);
+      await Promise.resolve();
+      expect(labelOf()?.textContent).toBe("+3/+3");
+      expect(records[0].handle.cancel).not.toHaveBeenCalled();
+      expect(records[1].handle.cancel).toHaveBeenCalledTimes(1); // the halo was on the stack, which no longer shows the token
+      expect(split.isConnected).toBe(true);
+      finish(records[0]);
+      expect(labelOf()).toBeNull();
+    });
+
+  it("keeps all three Incremental Growth numbers through the split and releases the rows at the end", async () => {
+    const ids = [4201, 4202, 4203, 4204, 4205];
+    seed(...ids.map(i => bear(i)));
+    const stack = mount(4201, 0, ids.map(i => `${i}:0`).join(" "));
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 200, 80, 110));
+    const step = [] as ChoreographyContext["stepEffects"];
+    show(event(4202, 0, [1, 1]), { stepEffects: step });
+    show(event(4203, 0, [2, 2]), { stepEffects: step });
+    show(event(4204, 0, [3, 3]), { stepEffects: step });
+    mount(4202, 0); mount(4203, 0); mount(4204, 0);
+    stack.dataset.groupedOccurrences = "4201:0 4205:0";
+    await Promise.resolve();
+    const labels = [...document.querySelectorAll<HTMLElement>("[data-pt-float]")];
+    expect(labels.map(l => [l.textContent, l.style.top])).toEqual([["+1/+1", "200px"], ["+2/+2", "232px"], ["+3/+3", "264px"]]);
+    for (const r of records.filter(r => r.element === labels[0] || r.element === labels[1] || r.element === labels[2])) finish(r);
+    expect(labelOf()).toBeNull();
+    // Rows are free again: a later pump on the same stack starts in the first row.
+    // Same step array: a leaked row would push this number down (moving numbers only count their own step's rows).
+    show(event(4205, 0, [1, 1]), { stepEffects: step });
+    expect(document.querySelector<HTMLElement>("[data-pt-float]")?.style.top).toBe("200px");
+  });
+
+  it("gives two tokens split from one stack their own numbers and leaks nothing", async () => {
+    const ids = [4301, 4302, 4303, 4304];
+    seed(...ids.map(i => bear(i)));
+    const stack = mount(4301, 0, ids.map(i => `${i}:0`).join(" "));
+    const observers = vi.spyOn(globalThis, "MutationObserver");
+    const subscribe = vi.spyOn(useGameStore, "subscribe");
+    const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
+    const step = [] as ChoreographyContext["stepEffects"];
+    show(event(4302, 0, [3, 3]), { stepEffects: step });
+    show(event(4303, 0, [0, 2]), { stepEffects: step });
+    expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(2);
+    mount(4302, 0); mount(4303, 0); stack.dataset.groupedOccurrences = "4301:0 4304:0";
+    await Promise.resolve();
+    expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(2);
+    expect(observers).toHaveBeenCalledTimes(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(disconnect).not.toHaveBeenCalled();
+    for (const r of records) finish(r);
+    expect(document.querySelectorAll("[data-pt-float]")).toHaveLength(0);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("still retires the number when the split token dies or is phased out, or the presentation is aborted", async () => {
+    for (const how of ["dies", "phases", "aborts"] as const) {
+      records.length = 0;
+      const ids = [4401, 4402];
+      seed(...ids.map(i => bear(i)));
+      const stack = mount(4401, 0, "4401:0 4402:0");
+      const parent = new AbortController();
+      show(event(4402, 0, [3, 3]), { presentationLifetime: parent.signal });
+      commitSplit(stack, "4401:0", 4402);
+      await Promise.resolve();
+      expect(labelOf()).not.toBeNull();
+      if (how === "dies") seed(bear(4401));
+      if (how === "phases") seed(bear(4401), Object.assign(bear(4402), { phase_status: { status: "PhasedOut" as const, cause: "Directly" as const } }));
+      if (how === "aborts") parent.abort();
+      expect(labelOf()).toBeNull();
+      expect(records[0].handle.cancel).toHaveBeenCalledTimes(1);
+      document.body.replaceChildren();
+    }
+  });
+});
+
+it("copies a step's events once for the whole step, not once per effect, when Card VFX is available", () => {
+  const ids = Array.from({ length: 2000 }, (_, i) => 9000 + i);
+  seed(...ids.map(i => bear(i)));
+  const step = [] as ChoreographyContext["stepEffects"];
+  const copy = vi.spyOn(step, "map");
+  const present = vi.fn();
+  for (const i of ids) show(event(i, 0, [1, 1]), { stepEffects: step, cardVfx: { available: true, present, presentBlow: () => () => {} } });
+  expect(copy).toHaveBeenCalledTimes(1);
 });
 
 it("suppresses absent objects/elements/WAAPI beside a valid Bears presentation", () => {

@@ -902,6 +902,7 @@
     "revealedCards": "Odkryta: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} many",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}} kolorów",
     "paidKicked": "kicker",
     "paidKickedTimes": "kicker ×{{count}}",
@@ -1421,7 +1422,8 @@
     "toasts": {
       "connectionFailed": "Połączenie nie powiodło się. Spróbuj ponownie lub zmień serwer w Ustawieniach.",
       "eliminatedSpectating": "Zostałeś wyeliminowany. Teraz obserwujesz.",
-      "retainedTerminalUnreadable": "Nie udało się odczytać zachowanego dostarczenia wyniku końcowego"
+      "retainedTerminalUnreadable": "Nie udało się odczytać zachowanego dostarczenia wyniku końcowego",
+      "localSaveFailed": "Nie udało się zapisać bieżącej gry."
     },
     "resumeReset": {
       "appUpdated": "Aplikacja została zaktualizowana, a zapisana gra jest niezgodna z nową wersją.",
@@ -2595,6 +2597,7 @@
     "cost": {
       "card": "kartę",
       "cards": "karty",
+      "countAnyNumber": "dowolne",
       "filteredCard": "kartę {{types}}",
       "filteredCards": "karty {{types}}",
       "nonType": "nie-{{type}}",
@@ -2773,7 +2776,8 @@
   "advance": {
     "resolve": "Rozpatrz",
     "passPriority": "Przekaż priorytet",
-    "toPhase": "Do {{phase}}"
+    "toPhase": "Do {{phase}}",
+    "toNextTurn": "Do następnej tury"
   },
   "outsideGame": {
     "fromExile": "Z wygnania",
@@ -2907,6 +2911,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Ten punkt przywracania nie należy do bieżącej gry.",
     "aiDecisionVisibility": "Pokaż decyzje SI",
     "aiDecisionUnavailable": "Diagnostyka decyzji SI jest niedostępna w tej grze."
   },
