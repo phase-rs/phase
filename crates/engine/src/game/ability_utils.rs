@@ -10985,17 +10985,29 @@ pub(super) fn any_legal_target_assignment(
 
 pub(super) type TargetCostSignature<'a> = &'a dyn Fn(&TargetRef) -> Vec<bool>;
 
+#[derive(Clone, Copy)]
+pub(super) enum TargetAssignmentPolicy<'a> {
+    Ordered,
+    Subsets,
+    Grouped(TargetCostSignature<'a>),
+}
+
 /// CR 601.2c: visit legal announcements in ascending target count. If the
 /// caller supplies a payment signature, exchange targets only when they have
 /// the same signature and the same membership in every slot's legal set.
-/// Independent slots can then use any available member of the class. The
-/// validator still enforces distinctness within each target declaration.
+/// Independent slots can then use any available member of the class. With
+/// interchangeable slots and no signature, visit one assignment per subset:
+/// a run with N candidates and k selected targets has at most binomial(N, k)
+/// complete assignments, or 2^N across all cardinalities. With C classes, a
+/// run of length k has at most binomial(C + k - 1, k) class multisets before
+/// enforcing class capacity. Position-dependent assignments retain the
+/// ordinary ordered walk.
 pub(super) fn any_legal_target_assignment_by_cardinality(
     state: &GameState,
     ability: &ResolvedAbility,
     target_slots: &[TargetSelectionSlot],
     constraints: &[TargetSelectionConstraint],
-    signature: Option<TargetCostSignature<'_>>,
+    policy: TargetAssignmentPolicy<'_>,
     mut accepts: impl FnMut(&[Option<TargetRef>]) -> bool,
 ) -> bool {
     let optional = target_slots.iter().filter(|slot| slot.optional).count();
@@ -11020,8 +11032,13 @@ pub(super) fn any_legal_target_assignment_by_cardinality(
                 0
             };
 
-            let classes =
-                signature.and_then(|signature| independent_target_classes(view, signature));
+            let classes = match policy {
+                TargetAssignmentPolicy::Ordered => None,
+                TargetAssignmentPolicy::Subsets => independent_target_classes(view, None),
+                TargetAssignmentPolicy::Grouped(signature) => {
+                    independent_target_classes(view, Some(signature))
+                }
+            };
             (minimum..=optional).any(|count| {
                 visit_target_assignments(view, current, Some(count), classes.as_ref(), &mut accepts)
             })
@@ -11036,7 +11053,7 @@ struct IndependentTargetClasses {
 
 fn independent_target_classes(
     view: &AbilityTargetingView<'_>,
-    signature: TargetCostSignature<'_>,
+    signature: Option<TargetCostSignature<'_>>,
 ) -> Option<IndependentTargetClasses> {
     if !view.constraints.is_empty()
         || view.specs.len() != view.target_slots.len()
@@ -11080,16 +11097,21 @@ fn independent_target_classes(
             .collect::<std::collections::BTreeSet<_>>()
         })
         .collect();
-    let mut classes = std::collections::HashMap::new();
+    let targets: std::collections::BTreeSet<_> = candidates.iter().flatten().collect();
     let mut signatures = std::collections::HashMap::new();
-    for target in candidates.iter().flatten() {
-        classes.entry(target.clone()).or_insert_with(|| {
-            let mut key = signature(target);
-            key.extend(candidates.iter().map(|slot| slot.contains(target)));
-            let next = signatures.len();
-            *signatures.entry(key).or_insert(next)
-        });
-    }
+    let by_target = targets
+        .into_iter()
+        .enumerate()
+        .map(|(index, target)| {
+            let class = signature.map_or(index, |signature| {
+                let mut key = signature(target);
+                key.extend(candidates.iter().map(|slot| slot.contains(target)));
+                let next = signatures.len();
+                *signatures.entry(key).or_insert(next)
+            });
+            (target.clone(), class)
+        })
+        .collect();
     let mut run_starts = Vec::with_capacity(candidates.len());
     for (index, legal) in candidates.iter().enumerate() {
         let start = index
@@ -11103,7 +11125,7 @@ fn independent_target_classes(
         run_starts.push(start);
     }
     Some(IndependentTargetClasses {
-        by_target: classes,
+        by_target,
         run_starts,
     })
 }
@@ -28677,7 +28699,9 @@ mod tests {
             &ability,
             &slots,
             &[],
-            Some(&|_| panic!("a payable zero-target announcement must skip class construction")),
+            TargetAssignmentPolicy::Grouped(&|_| {
+                panic!("a payable zero-target announcement must skip class construction")
+            }),
             |targets| targets.iter().all(Option::is_none),
         ));
 
@@ -28687,7 +28711,7 @@ mod tests {
             &ability,
             &slots,
             &[],
-            Some(&|_| Vec::new()),
+            TargetAssignmentPolicy::Grouped(&|_| Vec::new()),
             |targets| {
                 sizes.push(targets.iter().flatten().count());
                 false
@@ -28695,6 +28719,22 @@ mod tests {
         );
         assert!(!offer);
         assert_eq!(sizes, [0, 1, 2, 3]);
+
+        let mut subset_sizes = Vec::new();
+        assert!(!any_legal_target_assignment_by_cardinality(
+            state,
+            &ability,
+            &slots,
+            &[],
+            TargetAssignmentPolicy::Subsets,
+            |targets| {
+                let chosen: Vec<_> = targets.iter().flatten().collect();
+                assert!(chosen.windows(2).all(|pair| pair[0] < pair[1]));
+                subset_sizes.push(chosen.len());
+                false
+            },
+        ));
+        assert_eq!(subset_sizes, [0, 1, 1, 1, 2, 2, 2, 3]);
     }
 
     #[test]
@@ -28739,7 +28779,7 @@ mod tests {
             &ability,
             &slots,
             &[],
-            Some(&|_| Vec::new()),
+            TargetAssignmentPolicy::Grouped(&|_| Vec::new()),
             |targets| targets
                 == [
                     Some(TargetRef::Object(arbor)),
