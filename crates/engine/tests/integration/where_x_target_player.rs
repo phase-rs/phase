@@ -499,3 +499,172 @@ fn legacy_parked_declaration_payload_loads_without_player_groups() {
     assert!(payload.declared_players.is_empty());
     assert_eq!(serde_json::to_value(payload).unwrap(), legacy);
 }
+
+// CR 111.2 + CR 608.2h: You create the tokens using the opponent’s artifact count.
+#[test]
+fn curious_herd_counts_the_target_opponents_artifacts() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    let target = PlayerId(2);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Curious Herd", true,
+            "Choose target opponent. You create X 3/3 green Beast creature tokens, where X is the number of artifacts that player controls.")
+        .id();
+    scenario.add_artifact_from_oracle(P0, "Caster's artifact", "");
+    for name in ["First opposing artifact", "Second opposing artifact"] {
+        scenario.add_artifact_from_oracle(target, name, "");
+    }
+    let mut runner = scenario.build();
+
+    start_cast(&mut runner, spell);
+    let WaitingFor::TargetSelection { target_slots, .. } = &runner.state().waiting_for else {
+        panic!("expected opponent target prompt");
+    };
+    assert_eq!(target_slots.len(), 1);
+    for opponent in [P1, target] {
+        assert!(target_slots[0]
+            .legal_targets
+            .contains(&TargetRef::Player(opponent)));
+    }
+    assert_eq!(target_slots[0].legal_targets.len(), 2);
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(target)],
+        })
+        .expect("choose target opponent");
+    finish(&mut runner);
+
+    let beasts: Vec<_> = runner
+        .state()
+        .battlefield
+        .iter()
+        .map(|id| &runner.state().objects[id])
+        .filter(|object| {
+            object.is_token
+                && object
+                    .card_types
+                    .subtypes
+                    .iter()
+                    .any(|subtype| subtype == "Beast")
+        })
+        .collect();
+    assert_eq!(beasts.len(), 2);
+    assert!(beasts.iter().all(|beast| beast.controller == P0));
+}
+
+// CR 404.1 + CR 608.2h: Read the target opponent’s creature cards at resolution.
+#[test]
+fn liliana_ultimate_counts_the_target_opponents_creature_cards() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let liliana = scenario.add_planeswalker_from_oracle(P0, "Liliana, Death Mage", "Liliana", 8,
+        "[+1]: Return up to one target creature card from your graveyard to your hand.\n[−3]: Destroy target creature. Its controller loses 2 life.\n[−7]: Target opponent loses 2 life for each creature card in their graveyard.")
+        .id();
+    printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    for _ in 0..3 {
+        printed(&mut scenario, P1, "Grizzly Bears", Zone::Graveyard);
+    }
+    printed(&mut scenario, P1, "Forest", Zone::Graveyard);
+    let mut runner = scenario.build();
+
+    let outcome = runner.activate(liliana, 2).target_player(P1).resolve();
+    assert!(outcome.state().stack.is_empty());
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(outcome.state().players[0].life, 20);
+    assert_eq!(outcome.state().players[1].life, 14);
+}
+
+// CR 608.2c + CR 701.47a: Each player amasses for their surviving Rat population.
+#[test]
+fn rat_of_god_amasses_from_each_players_own_rat_count() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario.add_spell_to_hand_from_oracle(P0, "Rat of God", false,
+        "Destroy all non-Rat creatures. They can't be regenerated, of course. Then each player amasses Rats X, where X is the number of Rats they control.")
+        .id();
+    let caster_army = scenario
+        .add_creature(P0, "Caster's Rat Army", 1, 1)
+        .with_subtypes(vec!["Rat", "Army"])
+        .id();
+    let target_army = scenario
+        .add_creature(P1, "Opponent's Rat Army", 1, 1)
+        .with_subtypes(vec!["Rat", "Army"])
+        .id();
+    scenario
+        .add_creature(P1, "Another Rat", 1, 1)
+        .with_subtypes(vec!["Rat"]);
+    let bear = scenario.add_creature(P1, "Non-Rat", 2, 2).id();
+    let mut runner = scenario.build();
+
+    assert_eq!(runner.cast(spell).commit().state().stack.len(), 1);
+    finish(&mut runner);
+    assert!(!runner.state().battlefield.contains(&bear));
+    for (army, expected) in [(caster_army, 1), (target_army, 2)] {
+        assert_eq!(
+            runner.state().objects[&army]
+                .counters
+                .get(&CounterType::Plus1Plus1),
+            Some(&expected)
+        );
+    }
+}
+
+// CR 404.1 + CR 608.2c: Count the recipient’s land cards after destroying the land.
+#[test]
+fn roiling_terrain_counts_the_land_controllers_graveyard_after_destruction() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario.add_spell_to_hand_from_oracle(P0, "Roiling Terrain", false,
+        "Destroy target land, then Roiling Terrain deals damage to that land's controller equal to the number of land cards in that player's graveyard.")
+        .id();
+    let island = printed(&mut scenario, P1, "Island", Zone::Battlefield);
+    printed(&mut scenario, P0, "Forest", Zone::Battlefield);
+    printed(&mut scenario, P0, "Forest", Zone::Graveyard);
+    printed(&mut scenario, P1, "Forest", Zone::Graveyard);
+    printed(&mut scenario, P1, "Grizzly Bears", Zone::Graveyard);
+    let mut runner = scenario.build();
+
+    start_cast(&mut runner, spell);
+    select_spell_targets(&mut runner, &[TargetRef::Object(island)]);
+    finish(&mut runner);
+    assert!(runner.state().players[1]
+        .graveyard
+        .iter()
+        .any(|id| { runner.state().objects[id].name == "Island" }));
+    assert_eq!(runner.state().players[0].life, 20);
+    assert_eq!(runner.state().players[1].life, 18);
+}
+
+// CR 404.1 + CR 714.2b: Chapter III counts each opponent’s own creature cards.
+#[test]
+fn one_ring_chapter_three_counts_each_opponents_own_graveyard() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::Upkeep);
+    scenario.add_card_to_library_top(P0, "Forest");
+    let saga = scenario.add_creature(P0, "One Ring to Rule Them All", 0, 0)
+        .as_enchantment()
+        .with_subtypes(vec!["Saga"])
+        .from_oracle_text("(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — The Ring tempts you, then each player mills cards equal to your Ring-bearer's power.\nII — Destroy all nonlegendary creatures.\nIII — Each opponent loses 1 life for each creature card in that player's graveyard.")
+        .id();
+    scenario.with_counter(saga, CounterType::Lore, 2);
+    let other_opponent = PlayerId(2);
+    for (player, creatures) in [(P0, 1), (P1, 2), (other_opponent, 3)] {
+        for _ in 0..creatures {
+            printed(&mut scenario, player, "Grizzly Bears", Zone::Graveyard);
+        }
+        printed(&mut scenario, player, "Forest", Zone::Graveyard);
+    }
+    let mut runner = scenario.build();
+
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, saga);
+    finish(&mut runner);
+    assert_eq!(runner.state().players[0].life, 20);
+    assert_eq!(runner.state().players[1].life, 18);
+    assert_eq!(runner.state().players[2].life, 17);
+    assert!(!runner.state().battlefield.contains(&saga));
+}

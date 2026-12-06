@@ -3929,7 +3929,33 @@ fn parse_zone_card_count(input: &str) -> OracleResult<'_, QuantityRef> {
 enum ZoneCardPopulationContext<'a> {
     ContextFree,
     WhereX(&'a PlayerAntecedents),
-    ForEach(&'a PlayerAntecedents),
+    Clause(&'a PlayerAntecedents),
+}
+
+pub(crate) fn parse_contextual_zone_card_count<'a>(
+    input: &'a str,
+    antecedents: &PlayerAntecedents,
+) -> OracleResult<'a, QuantityRef> {
+    let (rest, bound) =
+        parse_zone_card_population(input, ZoneCardPopulationContext::Clause(antecedents))?;
+    let qty = bound.map_err(|_| oracle_err(input))?;
+    Ok((rest, qty))
+}
+
+pub(crate) fn legacy_anaphoric_target_zone_count(expression: &str) -> Option<QuantityRef> {
+    let lower = expression.trim().trim_end_matches('.').to_ascii_lowercase();
+    let (_, count) = all_consuming(preceded(tag("the number of "), parse_zone_card_count))
+        .parse(lower.as_str())
+        .ok()?;
+    matches!(
+        count,
+        QuantityRef::TargetZoneCardCount {
+            scope: ControllerRef::TargetPlayer,
+            binding: CountBinding::Anaphoric,
+            ..
+        }
+    )
+    .then_some(count)
 }
 
 fn parse_zone_card_anaphor(input: &str) -> OracleResult<'_, PlayerAnaphor> {
@@ -3980,7 +4006,7 @@ fn parse_zone_card_population<'a>(
                 parse_demonstrative_player_possessive,
             )
             .parse(input)?,
-            ZoneCardPopulationContext::ForEach(_) => parse_zone_card_anaphor(input)?,
+            ZoneCardPopulationContext::Clause(_) => parse_zone_card_anaphor(input)?,
             ZoneCardPopulationContext::ContextFree => return Err(oracle_err(input)),
         };
         let (rest, zone) = verify(parse_zone_ref_singular, |zone: &ZoneRef| {
@@ -3992,18 +4018,20 @@ fn parse_zone_card_population<'a>(
     let relative = match context {
         ZoneCardPopulationContext::WhereX(antecedents) => {
             let (rest, (anaphor, zone)) = all_consuming(relative_zone).parse(rest)?;
-            Some((rest, anaphor, zone, antecedents))
+            Some((rest, zone, bind_player_anaphor(anaphor, antecedents)))
         }
-        ZoneCardPopulationContext::ForEach(antecedents) => all_consuming(relative_zone)
-            .parse(rest)
-            .ok()
-            .map(|(rest, (anaphor, zone))| (rest, anaphor, zone, antecedents)),
+        ZoneCardPopulationContext::Clause(antecedents) => {
+            let (rest, (anaphor, zone)) = all_consuming(relative_zone).parse(rest)?;
+            let owner =
+                bind_player_anaphor(anaphor, antecedents).ok_or_else(|| oracle_err(input))?;
+            Some((rest, zone, Some(owner)))
+        }
         ZoneCardPopulationContext::ContextFree => None,
     };
-    if let Some((rest, anaphor, zone, antecedents)) = relative {
+    if let Some((rest, zone, owner)) = relative {
         // CR 608.2c: resolve possessives against the same antecedents as
         // subject pronouns before building the owned population.
-        let bound = bind_player_anaphor(anaphor, antecedents).ok_or(InvalidWhereXPlayerPopulation);
+        let bound = owner.ok_or(InvalidWhereXPlayerPopulation);
         return Ok((
             rest,
             bound.map(|owner| {
@@ -6588,6 +6616,7 @@ pub fn parse_for_each_clause_ref(input: &str) -> OracleResult<'_, QuantityRef> {
     parse_for_each_clause_ref_with_they_controller(
         input,
         &PlayerAntecedents::for_each_iteration_unscoped(),
+        &PlayerAntecedents::default(),
         // Context-free entry: a default context keeps the legacy source
         // reading for "blocking it" (see `ParseContext::blocking_it_subject`).
         ParseContext::default().blocking_it_subject(),
@@ -6695,13 +6724,27 @@ fn parse_for_each_distinct_colors_among_permanents(input: &str) -> OracleResult<
     ))
 }
 
+#[cfg(test)]
 pub(crate) fn parse_for_each_clause_ref_with_context<'a>(
     input: &'a str,
     ctx: &ParseContext,
 ) -> OracleResult<'a, QuantityRef> {
+    parse_for_each_clause_ref_with_antecedents(
+        input,
+        ctx,
+        &PlayerAntecedents::for_each_iteration(ctx),
+    )
+}
+
+pub(crate) fn parse_for_each_clause_ref_with_antecedents<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+    antecedents: &PlayerAntecedents,
+) -> OracleResult<'a, QuantityRef> {
     parse_for_each_clause_ref_with_they_controller(
         input,
-        &PlayerAntecedents::for_each_iteration(ctx),
+        antecedents,
+        &ctx.player_antecedents(),
         ctx.blocking_it_subject(),
     )
 }
@@ -6826,7 +6869,10 @@ pub(crate) fn parse_for_each_population_union(input: &str) -> OracleResult<'_, Q
     let antecedents = PlayerAntecedents::for_each_iteration_unscoped();
     // Context-free entry: the default context keeps the legacy source reading.
     let blocking = ParseContext::default().blocking_it_subject();
-    let single = |i| parse_for_each_clause_ref_with_they_controller(i, &antecedents, blocking);
+    let zone_antecedents = PlayerAntecedents::default();
+    let single = |i| {
+        parse_for_each_clause_ref_with_they_controller(i, &antecedents, &zone_antecedents, blocking)
+    };
     let (rest, first) = single(input)?;
     let (rest, legs) = many1(preceded(tag(" and each "), single)).parse(rest)?;
     let filters = std::iter::once(&first)
@@ -7089,6 +7135,7 @@ fn parse_population_player_anaphor(input: &str) -> OracleResult<'_, ()> {
 fn parse_for_each_clause_ref_with_they_controller<'a>(
     input: &'a str,
     antecedents: &PlayerAntecedents,
+    zone_antecedents: &PlayerAntecedents,
     blocking_subject: BlockItSubject,
 ) -> OracleResult<'a, QuantityRef> {
     // CR 107.1: a QuantityRef cannot express "complete groups of N"; a leading
@@ -7176,16 +7223,10 @@ fn parse_for_each_clause_ref_with_they_controller<'a>(
                 parse_foretold_cards_owned_in_exile,
                 parse_for_each_owned_cards_in_zones,
             )),
-            |input| {
-                let (rest, bound) = parse_zone_card_population(
-                    input,
-                    ZoneCardPopulationContext::ForEach(antecedents),
-                )?;
-                let qty = bound.map_err(|_| {
-                    nom::Err::Failure(OracleError::new(input, nom::error::ErrorKind::Verify))
-                })?;
-                Ok((rest, qty))
-            },
+            alt((
+                |input| parse_contextual_zone_card_count(input, zone_antecedents),
+                parse_zone_card_count,
+            )),
             parse_for_each_attached_to_source,
             // CR 201.2: "for each differently named <type>" — distinct-by-name
             // iteration. Must precede generic type-filter arm.
@@ -13761,6 +13802,30 @@ mod tests {
             }
         );
         assert_eq!(rest, " and");
+    }
+
+    #[test]
+    fn contextual_zone_card_count_requires_a_player_antecedent() {
+        let phrase = "land cards in that player's graveyard";
+        assert!(parse_contextual_zone_card_count(phrase, &PlayerAntecedents::default()).is_err());
+        let scope = ControllerRef::ParentTargetController;
+        let antecedents = PlayerAntecedents {
+            third_person: Some(scope.clone()),
+            ..Default::default()
+        };
+        let (rest, count) = parse_contextual_zone_card_count(phrase, &antecedents).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(
+            count,
+            QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(TypedFilter::new(TypeFilter::Land).properties(vec![
+                    FilterProp::Owned { controller: scope },
+                    FilterProp::InZone {
+                        zone: Zone::Graveyard
+                    },
+                ])),
+            }
+        );
     }
 
     /// CR 202.3 + CR 608.2h: a hand census keeps its dynamic count while

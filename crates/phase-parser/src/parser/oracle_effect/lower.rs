@@ -12029,12 +12029,32 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
             // the amount (Anathemancer). Classified by the target grammar on a
             // throwaway context, so the classification parse writes nothing into
             // `ctx`.
-            let declared_recipient_scope = {
-                let (filter, rest, syntax) =
-                    parse_target_with_syntax(target_phrase, &mut ctx.clone_throwaway());
-                (syntax == TargetSyntax::TargetKeyword && rest.trim().is_empty())
-                    .then(|| declared_player_controller_ref(&filter))
-                    .flatten()
+            let (recipient, recipient_rest, syntax) =
+                parse_target_with_syntax(target_phrase, &mut ctx.clone_throwaway());
+            let declared_recipient_scope = (syntax == TargetSyntax::TargetKeyword
+                && recipient_rest.trim().is_empty())
+            .then(|| declared_player_controller_ref(&recipient))
+            .flatten();
+            let (recipient, recipient_rest) =
+                refine_damage_target_remainder(recipient, recipient_rest);
+            // CR 608.2c: "that player" in the count names the parent target's
+            // controller named by the damage recipient.
+            let recipient_zone_count = if recipient == TargetFilter::ParentTargetController
+                && recipient_rest.trim().is_empty()
+            {
+                let antecedents = PlayerAntecedents {
+                    third_person: Some(ControllerRef::ParentTargetController),
+                    ..Default::default()
+                };
+                let mut parse_count = all_consuming(preceded(tag("the number of "), |input| {
+                    nom_quantity::parse_contextual_zone_card_count(input, &antecedents)
+                }));
+                parse_count
+                    .parse(amount_phrase)
+                    .ok()
+                    .map(|(_, qty)| QuantityExpr::Ref { qty })
+            } else {
+                None
             };
             // CR 508.5 / CR 115.1 + CR 608.2c: the amount's third-person anaphors
             // bind to the recipient the scope chain names (the defending player,
@@ -12054,11 +12074,12 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                 parse_event_context_quantity_with_context(amount_phrase, amount_ctx)
                     .or_else(|| parse_cda_quantity_with_context(amount_phrase, amount_ctx))
             };
-            let qty = match scope {
-                Some(scope) => ctx.with_player_scope(scope, parse_amount),
-                None => parse_amount(ctx),
-            }
-            .or_else(|| parse_contextual_bare_card_aggregate(amount_phrase, ctx));
+            let qty = recipient_zone_count
+                .or_else(|| match scope {
+                    Some(scope) => ctx.with_player_scope(scope, parse_amount),
+                    None => parse_amount(ctx),
+                })
+                .or_else(|| parse_contextual_bare_card_aggregate(amount_phrase, ctx));
             if let Some(qty) = qty {
                 // Route based on target phrase
                 if target_phrase == "itself" {
@@ -15663,6 +15684,36 @@ pub(super) fn apply_where_x_ability_expression(
         apply_where_x_to_target_constraint(constraint, where_x, &mut unbound_where_x);
     }
     apply_where_x_effect_expression(def.effect.as_mut(), where_x);
+    // CR 115.1c + CR 608.2c: a direct single-player mill can count its own
+    // target's unfiltered zone through the established target-zone quantity.
+    // A count inherited from a different declaration still needs its group.
+    if let (
+        Some(group),
+        None,
+        Effect::Mill {
+            count:
+                QuantityExpr::Ref {
+                    qty: qty @ QuantityRef::ObjectCount { .. },
+                },
+            target: TargetFilter::Player,
+            ..
+        },
+    ) = (
+        def.declares_chosen_group,
+        &def.multi_target,
+        def.effect.as_mut(),
+    ) {
+        let same_player = where_x.antecedents.is_some_and(|antecedents| {
+            antecedents.declared_that_player == Some(ControllerRef::DeclaredPlayer { group })
+        });
+        if let Some(legacy) = where_x
+            .expression
+            .filter(|_| same_player)
+            .and_then(nom_quantity::legacy_anaphoric_target_zone_count)
+        {
+            *qty = legacy;
+        }
+    }
     // CR 107.3c: the clause defines X, but we cannot represent that definition.
     // Report the gap instead of keeping a raw-text placeholder that resolves to
     // 0 while still reading as a supported dynamic quantity.
