@@ -32294,21 +32294,21 @@ mod entry_projection_tests {
     /// types in the narrow entry projection when its card type can carry them.
     #[test]
     fn entry_projection_respects_changeling_creature_type_eligibility() {
-        let mut state = GameState::new_two_player(9783);
-        state.all_creature_types = vec!["Bear".to_string(), "Dragon".to_string()];
-        let mut staged = GameObject::new(
-            ObjectId(1),
-            CardId(1),
-            P0,
-            "Changeling entrant".to_string(),
-            Zone::Hand,
-        );
-        // A pre-entry choice makes this test carrier use the narrow projection.
-        staged.replacement_definitions =
-            vec![as_enters(choose(true, TargetSelectionMode::Chosen))].into();
-        staged.static_definitions =
-            vec![self_static(ContinuousModification::AddAllCreatureTypes).cda()].into();
-        staged.keywords.push(Keyword::Changeling);
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new_n_player(2, 9783);
+        let source = scenario.add_real_card(P0, "Realmwalker", Zone::Hand, db);
+        let mut state = scenario.state;
+        state.all_creature_types = ["Shapeshifter", "Bear", "Dragon"]
+            .map(str::to_string)
+            .to_vec();
+        let realmwalker = &state.objects[&source];
+        assert_eq!(realmwalker.card_types.subtypes, vec!["Shapeshifter"]);
+        assert!(super::super::layers::has_creature_subtype_cda(realmwalker));
+        assert!(crate::game::replacement::object_has_pre_entry_choice(
+            realmwalker
+        ));
 
         let bear = TypeFilter::Subtype("Bear".to_string());
         let consumer = TargetFilter::Typed(TypedFilter::card().with_type(bear.clone()));
@@ -32318,10 +32318,21 @@ mod entry_projection_tests {
             (CoreType::Kindred, state.all_creature_types.as_slice()),
             (CoreType::Enchantment, &[]),
         ] {
-            staged.card_types.core_types = vec![core];
-            let projected =
-                EntryProjection::proposed(&state, staged.clone(), &choices, None, &consumer)
-                    .expect("the subtype reader reaches the narrow entry projection");
+            let mut staged = realmwalker.clone();
+            assert_eq!(
+                apply_type_or_color_modification(
+                    &mut staged,
+                    &ContinuousModification::SetCardTypes {
+                        core_types: vec![core]
+                    },
+                    None,
+                    None,
+                    &state.all_creature_types,
+                ),
+                TypeColorModification::Applied
+            );
+            let projected = EntryProjection::proposed(&state, staged, &choices, None, &consumer)
+                .expect("the subtype reader reaches the narrow entry projection");
             assert_eq!(projected.zone, Zone::Battlefield);
             assert_eq!(projected.card_types.core_types, vec![core]);
             assert!(projected.has_keyword(&Keyword::Changeling));

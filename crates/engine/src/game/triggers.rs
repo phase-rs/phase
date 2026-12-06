@@ -13607,10 +13607,9 @@ enum DelayedObservers {
 /// ([`settle_entry_batch_scan`]); everything else is queued exactly as
 /// [`collect_triggers_into_deferred`] queues it.
 ///
-/// The gate reads the action's wait (`state.waiting_for`) to decide whether the
-/// action has settled, so the caller must have installed the wait it is about to
-/// return: entries are held only while that wait is not `Priority`, and are
-/// released by the first collector that runs once it is.
+/// Install the action's wait before collecting. The entry gate also checks
+/// for an unresolved replacement or the remaining positions of a compound
+/// token event. The first collector after settlement releases held entries.
 pub(super) fn collect_action_end_triggers_into_deferred(
     state: &mut GameState,
     events: &[GameEvent],
