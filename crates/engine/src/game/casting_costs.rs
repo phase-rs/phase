@@ -506,9 +506,9 @@ pub(crate) fn split_declared_mana_addition_and_residual(
                 payment_mode,
             })
         }
-        AbilityCost::OneOf { .. } => Err(EngineError::ActionNotAllowed(
-            "Cannot split unresolved choice cost".to_string(),
-        )),
+        // CR 601.2b: a disjunctive cost is not a mana addition. It stays a
+        // residual so the declaration authority can judge its branches; the
+        // payment step resolves the chosen branch interactively.
         residual => Ok(DeclaredManaSplit {
             declared: Vec::new(),
             residual: Some(residual),
@@ -568,6 +568,25 @@ fn declaration_offerable_with_payment_root(
     cost: AbilityCost,
     reserved_life: u32,
 ) -> Result<bool, EngineError> {
+    // CR 601.2b + CR 118.3: a disjunctive cost is payable when any branch is
+    // payable.
+    // Judging the whole `OneOf` as one residual would add a mana branch's
+    // generic cost to the total even when the caster intends the non-mana
+    // branch (Feed the Cycle's "forage or pay {B}"), so recurse per branch.
+    if let AbilityCost::OneOf { costs } = cost {
+        for branch in costs {
+            if declaration_offerable_with_payment_root(
+                state,
+                player,
+                pending,
+                branch,
+                reserved_life,
+            )? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
     // CR 601.2a + CR 609.4b + CR 611.2f: the cast is priced under the terms of
     // the graveyard grant it is announced under (Whispersteel Dagger's
     // concession), which ride its ability until it becomes the pending cast.
@@ -1334,8 +1353,11 @@ pub(crate) fn handle_decide_additional_cost(
                 unreachable!("Choice presents only payable alternatives");
             };
             let chosen_cost = chosen_cost.clone();
-            if !answers_alternative_cost {
+            if !answers_alternative_cost && !pending.additional_cost_decided {
                 // CR 601.2b: Optional/additional `Choice` costs (e.g. casualty).
+                // A nested `OneOf` branch choice (Feed the Cycle's forage modes)
+                // is part of the same printed additional cost, already recorded
+                // by the outer Choice, so it must not count twice.
                 ability
                     .context
                     .record_additional_cost_payment(AdditionalCostOrigin::Other, 1);
@@ -14518,6 +14540,44 @@ fn pay_additional_cost_with_source(
             cost: Box::new(cost),
         });
         return finish_pending_cost_or_cast(state, player, pending, events);
+    }
+
+    // CR 601.2b + CR 601.2h: a disjunctive additional cost is
+    // paid by choosing one payable branch. A sole payable branch is applied
+    // without a prompt; otherwise the branches are offered through the same
+    // `AdditionalCost::Choice` prompt the parser uses for a printed "A or B"
+    // cost (Feed the Cycle's "forage or pay {B}").
+    if let AbilityCost::OneOf { costs } = &cost {
+        let mut offerable = Vec::new();
+        for branch in costs {
+            if additional_cost_declaration_is_offerable(state, player, &pending, branch.clone())? {
+                offerable.push(branch.clone());
+            }
+        }
+        return match offerable.as_slice() {
+            [] => Err(EngineError::ActionNotAllowed(
+                "Cannot pay any branch of this cost".to_string(),
+            )),
+            [only] => pay_additional_cost_with_source(
+                state,
+                player,
+                only.clone(),
+                cost_source,
+                pending,
+                events,
+            ),
+            branches => {
+                let mut pending = pending;
+                pending.additional_cost_flow = Some(AdditionalCost::Choice(branches.to_vec()));
+                Ok(make_optional_cost_choice(
+                    state,
+                    player,
+                    AdditionalCost::Choice(branches.to_vec()),
+                    0,
+                    pending,
+                ))
+            }
+        };
     }
 
     match cost {
