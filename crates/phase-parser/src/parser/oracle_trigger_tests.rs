@@ -49131,6 +49131,23 @@ fn you_attack_head_tail_grammar() {
         "Akiri's equipped-creature rider must survive as a source-independent \
          attachment-presence filter"
     );
+    // CR 303.4 + CR 303.4e: "enchanted" is the sibling attachment adjective on
+    // the same rider, so it takes the same event-filter reading — the attacker
+    // has an Aura attached, whichever player controls that Aura and whatever the
+    // trigger's own source is.
+    assert!(
+        quantified_props("whenever you attack a player with one or more enchanted creatures")
+            .iter()
+            .any(|prop| matches!(
+                prop,
+                FilterProp::HasAttachment {
+                    kind: AttachmentKind::Aura,
+                    ..
+                }
+            )),
+        "the enchanted-creature rider must survive as a source-independent \
+         attachment-presence filter"
+    );
     assert!(
         quantified_props(
             "whenever you attack a player with one or more creatures with power 4 or greater"

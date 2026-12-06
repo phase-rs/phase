@@ -5780,21 +5780,29 @@ pub(super) fn match_excess_damage_all(
     }
 }
 
-/// YouAttack: fires once when a player declares attackers matching the trigger's
+/// YouAttack: fires when a player declares attackers matching the trigger's
 /// player-scope filter AND attacker-type filter.
 ///
-/// CR 508.1m + CR 603.2c: If `trigger.valid_target` is set, the matcher resolves
-/// the attacking player (the common controller of the attackers — CR 506.2 / CR
-/// 508.1) and checks it against the filter (e.g. `ControllerRef::Opponent` for
-/// "another player attacks"). With no filter, the legacy "you attack" semantics
-/// apply: fire when any attacker is controlled by the trigger's source controller.
+/// CR 805.10a + CR 805.10b: each player on the active team is an attacking
+/// player, and the team declares ONE combined attack, so a declaration has no
+/// single "common controller" to test. The player-scope gate (`valid_target`)
+/// is therefore decided PER ATTACKER, from that attacker's own controller:
+/// `Some(filter)` checks that controller against the filter (e.g.
+/// `ControllerRef::Opponent` for "another player attacks").
 ///
-/// CR 508.1 + CR 506.2: If `trigger.valid_card` is set, the trigger is an
+/// CR 805.10a: `valid_target == Player` is the permissive per-attacker
+/// pass-through — the trigger's subject does not scope the attacking player, so
+/// every attacking player qualifies — and it carries no attacked-target
+/// narrowing (that lives solely in `attack_target_filter`, CR 508.3a).
+///
+/// CR 109.5: with no `valid_target`, "you attack" means the attacker is
+/// controlled by the source's controller.
+///
+/// CR 506.2 + CR 603.2c: If `trigger.valid_card` is set, the trigger is an
 /// "attack with one or more <TYPE>" form — it fires iff at least one declared
-/// attacker (CR 506.2: controlled by the active player) matches the type filter.
-/// The batch fires the trigger once (CR 603.2c). With no `valid_card`, any
-/// attacker satisfies the type gate (legacy behavior preserved). Both the
-/// player-scope (`valid_target`) and type (`valid_card`) gates must hold.
+/// attacker passes BOTH the player-scope gate and the type filter. With no
+/// `valid_card`, any attacker satisfies the type gate. Neither gate counts
+/// attackers: the event itself is the "one or more" ceiling (CR 603.2c).
 pub(super) fn match_you_attack(
     event: &GameEvent,
     trigger: &TriggerDefinition,
@@ -5882,12 +5890,12 @@ pub(super) fn matching_you_attack_pairs(
     if attacker_ids.is_empty() {
         return Vec::new();
     }
-    // CR 506.2 + CR 805.10b: under shared team turns one combined declaration
-    // can hold several attacking players' creatures ("the active team has one
-    // combined attack"), so the acting-player gate is decided PER ATTACKER from
-    // that attacker's own controller (CR 508.1m). Reading the declaration's
-    // first attacker instead let a teammate's creature satisfy "you attack" and
-    // let submission order decide whether the trigger fired.
+    // CR 805.10a + CR 805.10b: each player on the active team is an attacking
+    // player and the team declares one combined attack, so the acting-player gate
+    // is decided PER ATTACKER from that attacker's own controller (CR 109.5:
+    // "you" is the source's controller). Reading the declaration's first
+    // attacker instead let a teammate's creature satisfy "you attack" and let
+    // submission order decide whether the trigger fired.
     let source_controller = source_context.source_read(state).controller();
 
     attacker_ids

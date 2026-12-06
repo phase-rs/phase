@@ -19,9 +19,10 @@ use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AttachmentKind, FilterProp, TargetFilter};
+use engine::types::ability::{AttachmentKind, Effect, FilterProp, TargetFilter};
 use engine::types::format::FormatConfig;
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::triggers::{AttackTargetFilter, TriggerMode};
@@ -383,22 +384,39 @@ fn unattached_equipment_source_board() -> (GameRunner, ObjectId, ObjectId, Objec
         )
         .with_subtypes(vec!["Equipment"])
         .id();
+    // Enough colorless mana for Bonesplitter's `Equip {1}`, so the attachment the
+    // positive row reads comes from the printed ability.
+    scenario.with_mana_pool(P0, colorless_mana(1));
     let runner = scenario.build();
     (runner, source, bears, bonesplitter)
 }
 
-/// CR 301.5: attach `equipment` to `host`, the state a resolved equip leaves.
-fn attach(runner: &mut GameRunner, equipment: ObjectId, host: ObjectId) {
-    let state = runner.state_mut();
-    state.objects.get_mut(&equipment).unwrap().attached_to = Some(AttachTarget::Object(host));
-    state
-        .objects
-        .get_mut(&host)
-        .unwrap()
-        .attachments
-        .push(equipment);
-    state.layers_dirty.mark_full();
-    engine::game::layers::flush_layers(state);
+/// `count` colorless mana units, enough for a generic cost.
+fn colorless_mana(count: usize) -> Vec<ManaUnit> {
+    let unit = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
+    std::iter::repeat_n(unit, count).collect()
+}
+
+/// CR 701.3a + CR 301.5a: equip `equipment` to `host` through its PRINTED Equip
+/// ability, so the attachment state the trigger reads is the one the production
+/// activation pipeline leaves rather than one written into the state by the test.
+/// The `attached_to` assertion is the reach guard: an activation that did not
+/// attach would make the positive row below prove nothing.
+fn equip(runner: &mut GameRunner, equipment: ObjectId, host: ObjectId) {
+    let index = runner.state().objects[&equipment]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.effect.as_ref(), Effect::Attach { .. }))
+        .expect("Bonesplitter prints an Equip ability");
+    runner
+        .activate(equipment, index)
+        .target_object(host)
+        .resolve();
+    assert_eq!(
+        runner.state().objects[&equipment].attached_to,
+        Some(AttachTarget::Object(host)),
+        "reach: the Equip ability attached the Equipment to the attacker"
+    );
 }
 
 /// CR 301.5a: "equipped creatures" names creatures that have an Equipment
@@ -408,7 +426,7 @@ fn attach(runner: &mut GameRunner, equipment: ObjectId, host: ObjectId) {
 #[test]
 fn unattached_equipment_source_counts_an_equipped_attacker() {
     let (mut runner, _source, bears, bonesplitter) = unattached_equipment_source_board();
-    attach(&mut runner, bonesplitter, bears);
+    equip(&mut runner, bonesplitter, bears);
     let before = hand_size(&runner, P0);
 
     attack(&mut runner, &[(bears, AttackTarget::Player(P1))]);
