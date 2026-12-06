@@ -30332,6 +30332,10 @@ fn resolve_chain_body(
     // the body never hands back is logged when the guard drops.
     let mut head_payment_origin = HeadPaymentLatch::take(state, ability, depth);
 
+    if let Some(readers) = reveal_top::paired_reveal_readers(ability) {
+        return reveal_top::resolve_pair(state, ability, readers, events, depth);
+    }
+
     // CR 608.2c + CR 701.20b + CR 603.3d: A multi-target reveal-all producer whose
     // per-target referent (the revealed card) is consumed by later co-instructions
     // ("each lose … the card revealed by the other player", "each put the card they

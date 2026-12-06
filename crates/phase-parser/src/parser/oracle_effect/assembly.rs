@@ -5496,13 +5496,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         result.optional_for = None;
     }
 
-    // CR 608.2c PRECONDITION (not a card-name suppression): "the card revealed by
-    // the OTHER player" DENOTES a card only when the same assembled chain carries a
-    // multi-player reveal fan-out. `ObjectScope::OtherRevealedCard` is well-formed
-    // only when a sibling `RevealTop` distributes to >=2 players (`multi_target`
-    // present). Applied on the FINAL tree (this chokepoint sees the complete
-    // structure regardless of when `multi_target` was attached), so the presence
-    // check is robustly correct.
+    // CR 608.2c: the final tree must prove a multiplayer reveal for the
+    // "card revealed by the other player" reader.
     gate_other_revealed_card_on_multiplayer_reveal(&mut result);
 
     // CR 608.2c + CR 611.2f: a lingering cast grant's "If you do" rider is

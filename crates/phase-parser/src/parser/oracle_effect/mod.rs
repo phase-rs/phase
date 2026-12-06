@@ -30492,6 +30492,97 @@ fn bind_coordinated_player_set(
     }
 }
 
+/// CR 608.2c: "you each" can read a preceding controller-and-declared-player
+/// reveal pair. Both instructions carry the reveal's proven player scope.
+fn bind_paired_reveal_followups(
+    head: &mut ParsedEffectClause,
+    loss_text: &str,
+    move_text: &str,
+) -> Option<()> {
+    let Effect::TargetOnly { target } = &head.effect else {
+        return None;
+    };
+    if !matches!(target, TargetFilter::Typed(filter)
+        if filter.controller == Some(ControllerRef::Opponent)
+            || filter.controller == Some(ControllerRef::TargetOpponent))
+    {
+        return None;
+    }
+    let reveal = head.sub_ability.as_deref_mut()?;
+    let Some(scope @ PlayerFilter::AnyOf { filters }) = &reveal.player_scope else {
+        return None;
+    };
+    if filters.as_slice() != [PlayerFilter::Controller, PlayerFilter::TargetPlayer]
+        || !matches!(*reveal.effect, Effect::RevealTop { count: 1, .. })
+        || reveal.sub_ability.is_some()
+    {
+        return None;
+    }
+
+    let loss_text = loss_text.to_ascii_lowercase();
+    let (_, qty) = all_consuming(preceded(
+        (tag("you each "), tag("lose life equal to ")),
+        crate::parser::oracle_nom::quantity::parse_quantity_ref_complete,
+    ))
+    .parse(loss_text.trim_end_matches('.').trim_end())
+    .ok()?;
+    if !matches!(
+        qty,
+        QuantityRef::ObjectManaValue {
+            scope: ObjectScope::OtherRevealedCard
+        }
+    ) {
+        return None;
+    }
+
+    let move_text = move_text.to_ascii_lowercase();
+    all_consuming((
+        tag::<_, _, OracleError<'_>>("you each "),
+        tag("put "),
+        tag("the card "),
+        tag("you revealed"),
+        tag(" into your hand"),
+    ))
+    .parse(move_text.trim_end_matches('.').trim_end())
+    .ok()?;
+    let mut delivery = AbilityDefinition::new(
+        reveal.kind,
+        Effect::ChangeZone {
+            actor: crate::types::ability::LibraryInstructionActor::Player {
+                player: TargetFilter::ScopedPlayer,
+            },
+            origin: Some(Zone::Library),
+            destination: Zone::Hand,
+            target: TargetFilter::ParentTarget,
+            owner_library: false,
+            library_shuffle: Default::default(),
+            enter_transformed: false,
+            enters_under: None,
+            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            enters_attacking: false,
+            up_to: false,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            face_down_profile: None,
+            enters_modified_if: None,
+        },
+    );
+    delivery.player_scope = Some(scope.clone());
+    delivery.sub_link = SubAbilityLink::SequentialSibling;
+    let mut loss = AbilityDefinition::new(
+        reveal.kind,
+        Effect::LoseLife {
+            amount: QuantityExpr::Ref { qty },
+            target: Some(TargetFilter::ScopedPlayer),
+        },
+    );
+    loss.player_scope = Some(scope.clone());
+    loss.sub_link = SubAbilityLink::SequentialSibling;
+    loss.sub_ability = Some(Box::new(delivery));
+    reveal.sub_ability = Some(Box::new(loss));
+    Some(())
+}
+
 /// CR 109.5 + CR 115.1: Rewrite the recipient slot on EVERY link of an
 /// ability chain to `filter`. Walks parent -> sub_ability so a multi-link
 /// body (e.g. GenericEffect[pump+haste] -> GenericEffect[MustAttack]) has
@@ -54648,6 +54739,23 @@ fn parse_effect_chain_ir_body(
                     },
                 )
                 .push();
+            continue;
+        }
+        let bound_paired_reveal = chunks
+            .get(chunk_idx + 1)
+            .zip(builder.last_mut())
+            .is_some_and(|(next, previous)| {
+                previous.boundary == Some(ClauseBoundary::Sentence)
+                    && chunk.boundary_after == Some(ClauseBoundary::Sentence)
+                    && bind_paired_reveal_followups(
+                        &mut previous.parsed,
+                        normalized_text,
+                        strip_leading_sequence_connector(&next.text).trim(),
+                    )
+                    .is_some()
+            });
+        if bound_paired_reveal {
+            swallowed_chunk_indices.push(chunk_idx + 1);
             continue;
         }
         let chain_parent_target_owner_scope_for_chunk = chain_parent_target_owner_scope.take();

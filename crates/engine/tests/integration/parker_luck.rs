@@ -1,17 +1,11 @@
 //! Parker Luck (B9) — symmetric cross-target "revealed by the other player" life
-//! loss, plus the anaphor-precondition gate that keeps Keen Duelist honest-red.
+//! loss.
 //!
 //! Card (Parker Luck):
 //!   "At the beginning of your end step, two target players each reveal the top
 //!    card of their library. They each lose life equal to the mana value of the
 //!    card revealed by the other player. Then they each put the card they
 //!    revealed into their hand."
-//!
-//! Sibling in the same class (Keen Duelist):
-//!   "At the beginning of your upkeep, you and target opponent each reveal the
-//!    top card of your library. You each lose life equal to the mana value of the
-//!    card revealed by the other player. You each put the card you revealed into
-//!    your hand."
 //!
 //! Two defects are fixed:
 //!   A (parse gap) — the `lose` node parsed to `Effect::Unimplemented`; the new
@@ -28,8 +22,7 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::types::ability::{
-    AbilityDefinition, ControllerRef, Effect, ObjectScope, PlayerFilter, QuantityExpr, QuantityRef,
-    TargetFilter, TargetRef, TypedFilter,
+    AbilityDefinition, Effect, ObjectScope, QuantityExpr, QuantityRef, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -39,8 +32,6 @@ use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
 const PARKER_LUCK_ORACLE: &str = "At the beginning of your end step, two target players each reveal the top card of their library. They each lose life equal to the mana value of the card revealed by the other player. Then they each put the card they revealed into their hand.";
-
-const KEEN_DUELIST_ORACLE: &str = "At the beginning of your upkeep, you and target opponent each reveal the top card of your library. You each lose life equal to the mana value of the card revealed by the other player. You each put the card you revealed into your hand.";
 
 // ---------------------------------------------------------------------------
 // Parser-shape tests (§6.2, §6.5) — deterministic, drive the real parser.
@@ -53,16 +44,6 @@ fn parse_parker_luck() -> ParsedAbilities {
         &[],
         &["Enchantment".to_string()],
         &[],
-    )
-}
-
-fn parse_keen_duelist() -> ParsedAbilities {
-    parse_oracle_text(
-        KEEN_DUELIST_ORACLE,
-        "Keen Duelist",
-        &[],
-        &["Creature".to_string()],
-        &["Human".to_string(), "Wizard".to_string()],
     )
 }
 
@@ -118,70 +99,6 @@ fn parker_luck_lose_parses_to_other_revealed_card_mana_value() {
         ),
         "reach-guard: the lose must chain the 'put into hand' ChangeZone"
     );
-}
-
-/// §6.5 HONEST-RED PIN, deepened by #6965 and the coordinated player set. "you and
-/// target opponent each reveal the top card of your library" binds through a
-/// `TargetOnly { opponent }` head over ONE `RevealTop` scoped to
-/// `AnyOf[Controller, TargetPlayer]`: exactly the caster and the declared opponent
-/// reveal (`PlayerFilter::Opponent` would make EVERY opponent reveal in
-/// multiplayer, and the pre-#6965 `RevealTop { player: Any }` matched anyone).
-///
-/// Sentences 2–3 ("You each …") have no coordinated antecedent the parser carries
-/// across a sentence, so they stay honest `unbound_subject` gaps and the card stays
-/// unsupported.
-#[test]
-fn keen_duelist_binds_its_first_sentence_and_stays_unsupported() {
-    let parsed = parse_keen_duelist();
-    let root = parsed.triggers[0]
-        .execute
-        .as_ref()
-        .expect("reach-guard: KD's upkeep trigger must still carry an execute chain");
-    assert!(
-        root.multi_target.is_none(),
-        "reach-guard: Keen Duelist's single-subject reveal carries no multi_target"
-    );
-    assert_eq!(
-        *root.effect,
-        Effect::TargetOnly {
-            target: TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
-        },
-        "the head declares the targeted opponent"
-    );
-    let reveal = root.sub_ability.as_deref().expect("the coordinated reveal");
-    assert!(
-        matches!(&*reveal.effect, Effect::RevealTop { .. }),
-        "the body reveals, got {:?}",
-        reveal.effect
-    );
-    assert_eq!(
-        reveal.player_scope,
-        Some(PlayerFilter::AnyOf {
-            filters: vec![PlayerFilter::Controller, PlayerFilter::TargetPlayer],
-        }),
-        "exactly the caster and the targeted opponent reveal"
-    );
-    let gaps: Vec<&AbilityDefinition> =
-        std::iter::successors(reveal.sub_ability.as_deref(), |link| {
-            link.sub_ability.as_deref()
-        })
-        .collect();
-    assert_eq!(gaps.len(), 2, "sentences 2 and 3 follow the reveal");
-    for gap in gaps {
-        let Effect::Unimplemented { name, description } = &*gap.effect else {
-            panic!(
-                "a \"You each\" sentence must stay a gap, got {:?}",
-                gap.effect
-            );
-        };
-        assert_eq!(name, "unbound_subject");
-        assert!(
-            description
-                .as_deref()
-                .is_some_and(|text| text.contains("You each")),
-            "reach-guard: the gap quotes its own subject, got {description:?}"
-        );
-    }
 }
 
 /// §6.2 ISOLATION: the new combinator does not shadow the bare possessive path —
