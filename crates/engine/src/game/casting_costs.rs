@@ -18120,6 +18120,24 @@ fn finalize_cast_with_phyrexian_choices_inner(
             player,
             casting_permission_index,
         );
+    // CR 608.2g + CR 601.2i: The exact permission identifies the open cast
+    // window until the stack move clears it. Publish only after cast commit.
+    let resolution_cast_window_source = casting_permission_index.and_then(|index| {
+        let object = state.objects.get(&object_id)?;
+        match object.casting_permissions.get(index.0)? {
+            crate::types::ability::CastingPermission::ExileWithAltCost {
+                resolution_cleanup: Some(cleanup),
+                ..
+            } if matches!(
+                cleanup.success_action,
+                crate::types::ability::ResolutionCastSuccessAction::FreeCastOfferRemaining { .. }
+            ) =>
+            {
+                Some(cleanup.source_id)
+            }
+            _ => None,
+        }
+    });
     // CR 601.2a + CR 601.2i: The spell was announced onto the stack earlier,
     // but the object's `zone` field stayed at its origin through cost payment
     // so continuous effects that granted castability ("cards in your graveyard
@@ -18602,6 +18620,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
     let occurrence = super::ledger::record_spell_cast(state, player, record)
         .map_err(finalized_spell_cast_ledger_error)?;
     stamp_cast_occurrence_on_stack_spell(state, object_id, occurrence, cast_card)?;
+    if let Some(source) = resolution_cast_window_source {
+        super::effects::publish_resolution_cast_spell(state, source, object_id);
+    }
     let spell = state
         .objects
         .get(&object_id)

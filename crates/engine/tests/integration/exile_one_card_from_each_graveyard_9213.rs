@@ -8,24 +8,25 @@
 //! { TrackedSet }` pair Kaya, Spirits' Justice already uses, and the exiled
 //! cards stay linked to the source (CR 607.2a) for the card's next ability.
 //!
-//! Cards are built from their printed text (CI has no card database);
-//! Summon: Esper Valigarmanda's chapter I is covered in
+//! These tests parse the trigger from Oracle text and use the committed card
+//! fixture for its cast candidates. Summon: Esper Valigarmanda's chapter I is covered in
 //! `summon_esper_valigarmanda_9213.rs`.
 
 use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastOfferKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
-/// Kefka, Dancing Mad, verbatim (`client/public/card-data.json`).
+/// Kefka, Dancing Mad, verbatim from MTGJSON.
 const KEFKA: &str = "During your turn, Kefka has indestructible.\n\
 At the beginning of your end step, exile a card at random from each opponent's graveyard. You \
 may cast any number of spells from among cards exiled this way without paying their mana costs. \
@@ -60,36 +61,23 @@ fn settle(runner: &mut GameRunner) {
     panic!("stack did not settle: {:?}", runner.state().waiting_for);
 }
 
-fn graveyard_spell(
-    scenario: &mut GameScenario,
-    owner: PlayerId,
-    name: &str,
-    mana_value: u32,
-) -> ObjectId {
-    scenario
-        .add_spell_to_graveyard(owner, name, false)
-        .with_mana_cost(ManaCost::generic(mana_value))
-        .from_oracle_text("You gain 1 life.")
-        .id()
-}
-
-/// CR 404.1 + CR 608.2c: Kefka exiles one card at random from EACH opponent's
-/// graveyard — one of P1's two cards and P2's one card — and none of its
-/// controller's own. The exiled pair is exactly the free-cast window's pool.
-/// (The life-loss sentence after it is an honest `unbound_subject` gap.)
+/// CR 404.1 + CR 608.2g: the offer is confined to the current exile
+/// batch. Only a spell that commits charges its owner, before it resolves.
 #[test]
 fn kefka_exiles_one_random_card_from_each_opponents_graveyard() {
-    let mut scenario = GameScenario::new_n_player(3, 42);
+    let db = crate::support::shared_card_db().expect("committed card fixture");
+    let mut scenario = GameScenario::new_n_player(4, 42);
     scenario.at_phase(Phase::PostCombatMain);
-    scenario
-        .add_creature_from_oracle(P0, "Kefka, Dancing Mad", 6, 6, KEFKA)
-        .id();
-    let own = graveyard_spell(&mut scenario, P0, "Own Sorcery", 1);
+    scenario.add_creature_from_oracle(P0, "Kefka, Dancing Mad", 6, 6, KEFKA);
+    for player in [P0, P1, P2, P3] {
+        scenario.with_library_top(player, &["Forest"; 10]);
+    }
+    let own = scenario.add_real_card(P0, "Divination", Zone::Graveyard, db);
     let p1_cards = [
-        graveyard_spell(&mut scenario, P1, "P1 Sorcery A", 2),
-        graveyard_spell(&mut scenario, P1, "P1 Sorcery B", 2),
+        scenario.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db),
+        scenario.add_real_card(P1, "Craw Wurm", Zone::Graveyard, db),
     ];
-    let p2_card = graveyard_spell(&mut scenario, P2, "P2 Sorcery", 3);
+    let p2_card = scenario.add_real_card(P2, "Divination", Zone::Graveyard, db);
     let mut runner = scenario.build();
 
     runner.advance_to_end_step();
@@ -123,12 +111,165 @@ fn kefka_exiles_one_random_card_from_each_opponents_graveyard() {
         "the window offers the cards exiled this way"
     );
 
+    let first_cast = p1_exiled[0];
+    let second_cast = *p1_cards.iter().find(|&&id| id != first_cast).unwrap();
+    let first_mv = runner.state().objects[&first_cast].effective_mana_value() as i32;
+    let second_mv = runner.state().objects[&second_cast].effective_mana_value() as i32;
+    let before = [P0, P1, P2, P3].map(|p| runner.life(p));
     runner
         .act(GameAction::FreeCastWindowChoice {
-            selection: Some(p2_card),
+            selection: Some(first_cast),
         })
-        .expect("cast P2's card");
-    assert_eq!(zone_of(&runner, p2_card), Zone::Stack, "cast from the pool");
+        .expect("cast P1's card");
+    assert_eq!(runner.life(P1), before[1], "the window is still open");
+    assert!(matches!(&runner.state().waiting_for,
+        WaitingFor::CastOffer {
+            player: P0,
+            kind: CastOfferKind::FreeCastWindow { candidates, .. },
+        } if *candidates == [p2_card]
+    ));
+    runner
+        .act(GameAction::FreeCastWindowChoice { selection: None })
+        .expect("decline P2's card");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(
+        zone_of(&runner, first_cast),
+        Zone::Stack,
+        "life loss precedes spell resolution"
+    );
+    assert_eq!(zone_of(&runner, p2_card), Zone::Exile);
+    assert_eq!(
+        [P0, P1, P2, P3].map(|p| runner.life(p)),
+        [before[0], before[1] - first_mv, before[2], before[3]]
+    );
+    settle(&mut runner);
+    assert_eq!(zone_of(&runner, first_cast), Zone::Battlefield);
+
+    for _ in 0..256 {
+        if runner.state().active_player == P0
+            && runner.state().phase == Phase::End
+            && matches!(runner.state().waiting_for, WaitingFor::CastOffer { .. })
+        {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).expect("skip combat");
+            }
+            _ => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("advance to next Kefka trigger");
+            }
+        }
+    }
+    assert!(
+        matches!(&runner.state().waiting_for,
+            WaitingFor::CastOffer {
+                player: P0,
+                kind: CastOfferKind::FreeCastWindow { candidates, .. },
+            } if *candidates == [second_cast]
+        ),
+        "the previous window's exiled card is excluded: {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(second_cast),
+        })
+        .expect("cast the next window's card");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(zone_of(&runner, second_cast), Zone::Stack);
+    assert_eq!(zone_of(&runner, p2_card), Zone::Exile);
+    assert_eq!(
+        [P0, P1, P2, P3].map(|p| runner.life(p)),
+        [
+            before[0],
+            before[1] - first_mv - second_mv,
+            before[2],
+            before[3]
+        ]
+    );
+    settle(&mut runner);
+    assert_eq!(zone_of(&runner, second_cast), Zone::Battlefield);
+}
+
+/// CR 202.3d + CR 107.3b: a split spell uses only the chosen half's mana
+/// value. The other committed spell was cast for free with X equal to zero.
+#[test]
+fn kefka_charges_the_mana_value_of_each_committed_spell_on_the_stack() {
+    let db = crate::support::shared_card_db().expect("committed card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PostCombatMain);
+    scenario.add_creature_from_oracle(P0, "Kefka, Dancing Mad", 6, 6, KEFKA);
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let split = scenario.add_real_card(P1, "Life", Zone::Graveyard, db);
+    let x_spell = scenario.add_real_card(P2, "Exsanguinate", Zone::Graveyard, db);
+    let mut runner = scenario.build();
+    let before = [P0, P1, P2].map(|p| runner.life(p));
+    assert_eq!(runner.state().objects[&split].effective_mana_value(), 3);
+    runner.advance_to_end_step();
+    settle(&mut runner);
+    assert!(
+        matches!(&runner.state().waiting_for,
+            WaitingFor::CastOffer {
+                player: P0,
+                kind: CastOfferKind::FreeCastWindow { candidates, .. },
+            } if candidates.len() == 2 && candidates.contains(&split) && candidates.contains(&x_spell)
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(x_spell),
+        })
+        .expect("cast Exsanguinate for free with X = 0");
+    assert_eq!(zone_of(&runner, x_spell), Zone::Stack);
+    assert_eq!(runner.state().objects[&x_spell].effective_mana_value(), 2);
+    assert!(matches!(&runner.state().waiting_for,
+        WaitingFor::CastOffer {
+            player: P0,
+            kind: CastOfferKind::FreeCastWindow { candidates, .. },
+        } if *candidates == [split]
+    ));
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(split),
+        })
+        .expect("elect the split card");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ModalFaceChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::ChooseModalFace { back_face: false })
+        .expect("cast Life");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(zone_of(&runner, split), Zone::Stack);
+    assert_eq!(zone_of(&runner, x_spell), Zone::Stack);
+    assert_eq!(runner.state().objects[&split].effective_mana_value(), 1);
+    assert_eq!(
+        [P0, P1, P2].map(|p| runner.life(p)),
+        [before[0], before[1] - 1, before[2] - 2]
+    );
+    settle(&mut runner);
+    assert_eq!(zone_of(&runner, split), Zone::Graveyard);
+    assert_eq!(zone_of(&runner, x_spell), Zone::Graveyard);
+    assert_eq!(
+        [P0, P1, P2].map(|p| runner.life(p)),
+        [before[0], before[1] - 1, before[2] - 2],
+        "Exsanguinate resolves with X equal to zero"
+    );
 }
 
 /// King Narfi's Betrayal's chapter I resolving, with two creature cards in

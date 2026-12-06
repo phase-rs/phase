@@ -14082,9 +14082,8 @@ fn parse_effect_clause_inner_with_damage_context(
         return parsed_clause(Effect::unimplemented("per_object_coin_flip_outcome", text));
     }
     // CR 608.2c: a body that still opens with "who" is the relative clause of
-    // a player subject the shell peeled ("each player | who owns a spell you
-    // cast this way loses life …" — Kefka, Dancing Mad) that no subject reader
-    // models. Parsing on from its later verb would drop the restriction and
+    // a player subject the shell peeled that no subject reader bound.
+    // Parsing on from its later verb would drop the restriction and
     // apply the effect to every player of the scope, so it fails closed. The
     // one "who"-headed body a reader does model is the villainous-choice
     // chooser ("who lost 3 or more life this turn faces a villainous choice
@@ -53543,6 +53542,28 @@ fn strip_chain_leading_conditional(
     strip_routed_leading_general_conditional(text, ctx)
 }
 
+fn parse_cast_window_owner_life_loss(input: &str) -> OracleResult<'_, ()> {
+    let (input, _) = (
+        tag("each player who owns "),
+        tag("a spell you cast this way "),
+    )
+        .parse(input)?;
+    let (input, _) = (tag("loses life"), tag(" equal to ")).parse(input)?;
+    let (input, _) = all_consuming(terminated(
+        verify(nom_quantity::parse_quantity_ref, |quantity| {
+            matches!(
+                quantity,
+                QuantityRef::ObjectManaValue {
+                    scope: ObjectScope::Recipient,
+                }
+            )
+        }),
+        opt(tag(".")),
+    ))
+    .parse(input)?;
+    Ok((input, ()))
+}
+
 fn parse_effect_chain_ir_body(
     text: &str,
     kind: AbilityKind,
@@ -54515,11 +54536,48 @@ fn parse_effect_chain_ir_body(
             }
         }
 
+        let lower_check = normalized_text.to_lowercase();
+        // CR 608.2g + CR 608.2h: The owner and mana value both refer to
+        // each committed spell from the immediately preceding cast window.
+        if builder.clauses().last().is_some_and(|producer| {
+            matches!(
+                producer.parsed.effect,
+                Effect::CastFromZone {
+                    driver: CastFromZoneDriver::ResolutionWindow { .. },
+                    ..
+                }
+            )
+        }) && parse_cast_window_owner_life_loss(&lower_check).is_ok()
+        {
+            builder
+                .clause(
+                    normalized_text,
+                    parsed_clause(Effect::LoseLife {
+                        amount: QuantityExpr::Ref {
+                            qty: QuantityRef::ObjectManaValue {
+                                scope: ObjectScope::Target,
+                            },
+                        },
+                        target: Some(TargetFilter::ParentTargetOwner),
+                    }),
+                    chunk.boundary_after,
+                    ClauseDisposition::Emit {
+                        followup: None,
+                        intrinsic: None,
+                    },
+                )
+                .repeat_for(Some(RepeatCount::for_each_prefix(QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: TargetFilter::StackSpell,
+                    },
+                })))
+                .push();
+            continue;
+        }
         // CR 608.2c: "Otherwise, [effect]" — attach as else_ability on the
         // most recent conditional def in the chain. The connector grammar is the
         // shared `oracle_nom` authority the trigger-side hoist gate also calls,
         // so the two sides cannot disagree about which antecedents are bindable.
-        let lower_check = normalized_text.to_lowercase();
         let otherwise_rest = nom_on_lower(normalized_text, &lower_check, |i| {
             crate::parser::oracle_nom::condition::parse_otherwise_branch_connector(i)
         });
