@@ -61,7 +61,7 @@ import { ContestClickBuffer, isContestSequence } from "../network/contestClickBu
 import { createPeerSession, type PeerSession } from "../network/peer";
 import type { TransportConnection, TransportPeer } from "../network/transport";
 import { SubmissionSlot, type PendingSubmission } from "./submissionSlot";
-import type { P2PMessage } from "../network/protocol";
+import type { P2PMessage, SayingCompletion, SayingCompletionAck } from "../network/protocol";
 import {
   WIRE_PROTOCOL_VERSION,
   legalActionsFromWire,
@@ -289,14 +289,17 @@ export type NativeCommandSettlement =
   | { kind: "publish"; revision: number }
   | { kind: "recovery"; revision: number };
 
-interface PendingNativeSayingResult {
+interface SayingIngress {
   readonly pid: PlayerId;
-  readonly session: PeerSession;
-  readonly targetRevision: number;
   readonly payment: number;
   readonly seq: number;
-  readonly delivery: SubmitResult["delivery"];
-  readonly overtaken: boolean;
+  readonly session: PeerSession;
+  browserGeneration?: number;
+}
+
+interface SayingEcho extends SayingIngress {
+  readonly revision: number;
+  overtaken: boolean;
 }
 
 /** How long a reattached native seat may take to receive its first view. */
@@ -374,6 +377,7 @@ export class NativeP2PBridge {
     private readonly seatSession: (playerId: PlayerId) => object | undefined,
     private readonly onCommandSettled: (playerId: PlayerId, revision: number) => void,
     private readonly resumeSession?: NativeP2PServerSession,
+    private readonly onSayingSettled?: (playerId: PlayerId, revision: number) => void,
   ) {}
 
   async initializeHost(aiSeats: NativeAiSeat[]): Promise<NativeSessionAttachment> {
@@ -873,6 +877,9 @@ export class NativeP2PBridge {
         if (client.lastSettledRevision === event.withheld.revision) {
           this.onCommandSettled(playerId, event.withheld.revision);
         }
+        if (client.lastSettledSayingRevision === event.withheld.revision) {
+          this.onSayingSettled?.(playerId, event.withheld.revision);
+        }
         this.withheldNotices.set(playerId, event.withheld);
         this.recordSeatReport(playerId, event.withheld.revision, { kind: "withheld", notice: event.withheld });
         return;
@@ -885,6 +892,7 @@ export class NativeP2PBridge {
         this.sayingRevisions.add(revision);
       }
       if (client.lastSettledRevision === revision) this.onCommandSettled(playerId, revision);
+      if (client.lastSettledSayingRevision === revision) this.onSayingSettled?.(playerId, revision);
       const update: NativeViewerUpdate = {
         snapshot: event.snapshot,
         events: event.events,
@@ -1352,11 +1360,6 @@ interface ProjectedBrowserTransition {
   snapshot: ViewerSnapshot;
   events: GameEvent[];
   fresh: boolean;
-}
-
-interface BrowserBroadcastOutcome {
-  revision: number | null;
-  seatDelivery: Map<PlayerId, SubmitResult["delivery"]>;
 }
 
 /** Default grace window for guest auto-reconnect, in milliseconds. */
@@ -1869,10 +1872,10 @@ export class P2PHostAdapter implements EngineAdapter {
   private pendingBrowserTerminalTransition: BrowserTransition | null = null;
   /** Latest browser views bound to their published revision. Terminal delivery
    * and recovery must not reread preferences accepted during persistence. */
-  private browserPublishedViews = new Map<PlayerId, { revision: number; snapshot: EngineSnapshot }>();
+  private browserPublishedViews = new Map<PlayerId, { revision: number; snapshot: EngineSnapshot; generation?: number }>();
   /** Missing final handoffs posted before worker release, independent of the
    * delivery FIFO. Drain paths may await these reads, never start engine work. */
-  private browserTerminalHandoffs = new Map<PlayerId, Promise<{ revision: number; snapshot: EngineSnapshot }>>();
+  private browserTerminalHandoffs = new Map<PlayerId, Promise<{ revision: number; snapshot: EngineSnapshot; generation?: number }>>();
   /**
    * How far along each guest seat is, on two different signals — because the
    * two failure directions are not symmetric:
@@ -1905,15 +1908,11 @@ export class P2PHostAdapter implements EngineAdapter {
   /** Retained until the submitting session acknowledges the completion id.
    * State acknowledgement alone does not prove receipt of that completion. */
   private settlementEchoes = new Map<PlayerId, SettlementEcho>();
-  /** Latest native revision actually sent to each guest session, used to order
-   *  direct `saying_result` acknowledgements behind the recipient's board. */
-  private nativeSentRevisions = new Map<
-    PlayerId,
-    { session: PeerSession; revision: number; kind: "view" | "withheld" }
-  >();
-  /** Direct guest sayings waiting for the native revision barrier to send
-   *  their board (or withheld notice) to the submitting session. */
-  private pendingNativeSayingResults: PendingNativeSayingResult[] = [];
+  /** Registered before submitting a direct saying: native reports can arrive before the await returns. */
+  private sayingIngress = new Map<PlayerId, SayingIngress>();
+  /** Direct-saying completions per seat, retired only when the submitting
+   *  session acknowledges a board or withheld notice covering the revision. */
+  private sayingEchoes = new Map<PlayerId, Map<string, SayingEcho>>();
   /** Exact recipient statements issued so a receipt can be checked even if it
    * arrives while the host's send promise is still settling. */
   private issuedTerminalResults = new Map<PlayerId, P2PTerminalResult>();
@@ -2108,6 +2107,7 @@ export class P2PHostAdapter implements EngineAdapter {
         (pid) => this.guestSessions.get(pid) ?? this.pendingReconnectSessions.get(pid),
         (pid, revision) => this.claimSettlementEchoFromReport(pid, revision),
         nativeResume,
+        (pid, revision) => this.claimSayingEchoFromReport(pid, revision),
       );
     }
     this.attachAuthorityDiagnostics();
@@ -3898,12 +3898,23 @@ export class P2PHostAdapter implements EngineAdapter {
     const sends: Array<Promise<boolean>> = [];
     const sentSeats: Array<{ pid: PlayerId; session: PeerSession; kind: "view" | "withheld" }> = [];
     const echoedBeforeSend = new Map<PlayerId, number>();
+    const sayingEchoedBeforeSend = new Map<PlayerId, Set<string>>();
     for (const [pid, session] of this.guestSessions) {
       const report = reports.get(pid);
       if (!report || this.disconnectedSeats.has(pid)) continue;
       const pendingEcho = this.settlementEchoes.get(pid);
       if (pendingEcho && pendingEcho.session === session && pendingEcho.revision <= revision) {
         echoedBeforeSend.set(pid, pendingEcho.requestId);
+      }
+      const seatSayings = this.sayingEchoes?.get(pid);
+      if (seatSayings && seatSayings.size > 0) {
+        const keys = new Set<string>();
+        for (const [key, sayingEcho] of seatSayings) {
+          if (sayingEcho.session === session && sayingEcho.revision <= revision) {
+            keys.add(key);
+          }
+        }
+        if (keys.size > 0) sayingEchoedBeforeSend.set(pid, keys);
       }
       if (report.kind === "withheld") {
         // A seat client without a snapshot fails a withheld GameStarted instead of reporting it.
@@ -3965,16 +3976,30 @@ export class P2PHostAdapter implements EngineAdapter {
       this.recordNativeSeatOutcome(playerId, revision, report);
     }
     for (const sent of sentSeats) {
-      this.recordNativeSentPublication(sent.pid, sent.session, revision, sent.kind);
-      await this.releaseNativeSayingResultsForSeat(sent.pid, sent.session, revision, sent.kind);
       const lateEcho = this.settlementEchoes.get(sent.pid);
-      if (
+      const needsOrdinaryRedelivery = Boolean(
         lateEcho
         && lateEcho.recovery === true
         && lateEcho.session === sent.session
         && lateEcho.revision <= revision
-        && echoedBeforeSend.get(sent.pid) !== lateEcho.requestId
-      ) {
+        && echoedBeforeSend.get(sent.pid) !== lateEcho.requestId,
+      );
+      const sentSayingKeys = sayingEchoedBeforeSend.get(sent.pid);
+      const seatSayings = this.sayingEchoes?.get(sent.pid);
+      let needsSayingRedelivery = false;
+      if (seatSayings) {
+        for (const [key, sayingEcho] of seatSayings) {
+          if (
+            sayingEcho.session === sent.session
+            && sayingEcho.revision <= revision
+            && !sentSayingKeys?.has(key)
+          ) {
+            needsSayingRedelivery = true;
+            break;
+          }
+        }
+      }
+      if (needsOrdinaryRedelivery || needsSayingRedelivery) {
         // Already inside `deliveryQueue` (`onRevision` runs via `enqueueDelivery`):
         // call directly to avoid re-entrant deadlock on the FIFO queue.
         await this.redeliverGuestState(sent.pid);
@@ -4177,11 +4202,10 @@ export class P2PHostAdapter implements EngineAdapter {
             revision,
             state: terminalState,
             events: [],
+            ...(this.sayingRevisions.has(revision) ? { saying: true } : {}),
             ...legalActionsToWire(EMPTY_LEGAL_ACTIONS),
           });
           if (!delivered) return;
-          this.recordNativeSentPublication(playerId, session, revision, "view");
-          await this.releaseNativeSayingResultsForSeat(playerId, session, revision, "view");
         }
         const recipientResult = await this.terminalResultForRecipient(playerId, terminalState, revision);
         await this.sendTerminalResult(playerId, session, recipientResult);
@@ -4322,6 +4346,8 @@ export class P2PHostAdapter implements EngineAdapter {
     if (!this.nativeBridge && (
       this.settlementIngress.get(recipient)?.session === session
       || this.settlementEchoes.get(recipient)?.session === session
+      || this.sayingIngress?.get(recipient)?.session === session
+      || this.hasPendingSayingEcho(recipient, session)
     )) return false;
     this.terminalReceiptSessions.set(session, recipient);
     const accepted = await this.send(session, { type: "terminal_result", result });
@@ -4342,6 +4368,8 @@ export class P2PHostAdapter implements EngineAdapter {
       || this.guestSessions.get(pid) !== session
       || this.settlementIngress.get(pid)?.session === session
       || this.settlementEchoes.get(pid)?.session === session
+      || this.sayingIngress?.get(pid)?.session === session
+      || this.hasPendingSayingEcho(pid, session)
     ) return;
     void this.enqueueDelivery(async () => {
       // An ACK can race the initial fan-out before its terminal check. If that
@@ -4433,6 +4461,101 @@ export class P2PHostAdapter implements EngineAdapter {
     });
   }
 
+  private beginSayingEcho(
+    pid: PlayerId,
+    payment: number,
+    seq: number,
+    session: PeerSession,
+  ): SayingIngress {
+    const ingress: SayingIngress = { pid, payment, seq, session };
+    this.sayingIngress ??= new Map();
+    this.sayingIngress.set(pid, ingress);
+    return ingress;
+  }
+
+  private abandonSayingEcho(ingress: SayingIngress | null): void {
+    if (ingress && this.sayingIngress?.get(ingress.pid) === ingress) {
+      this.sayingIngress.delete(ingress.pid);
+      this.scheduleTerminalDelivery(ingress.pid, ingress.session);
+    }
+  }
+
+  private claimSayingEchoFromReport(pid: PlayerId, revision: number): void {
+    const ingress = this.sayingIngress?.get(pid);
+    if (!ingress) return;
+    this.claimSayingEcho(ingress, revision, false);
+  }
+
+  private claimSayingEcho(
+    ingress: SayingIngress | null,
+    revision: number,
+    overtaken = false,
+  ): boolean {
+    if (!ingress || this.sayingIngress?.get(ingress.pid) !== ingress) return false;
+    this.sayingIngress.delete(ingress.pid);
+    if (this.guestSessions.get(ingress.pid) !== ingress.session) return false;
+    this.sayingEchoes ??= new Map();
+    let seatSayings = this.sayingEchoes.get(ingress.pid);
+    if (!seatSayings) {
+      seatSayings = new Map();
+      this.sayingEchoes.set(ingress.pid, seatSayings);
+    }
+    seatSayings.set(sayingKey(ingress.payment, ingress.seq), {
+      ...ingress,
+      revision,
+      overtaken,
+    });
+    return true;
+  }
+
+  private hasPendingSayingEcho(
+    pid: PlayerId,
+    session: PeerSession | undefined = this.guestSessions.get(pid),
+  ): boolean {
+    if (!session) return false;
+    const seatSayings = this.sayingEchoes?.get(pid);
+    if (!seatSayings || seatSayings.size === 0) return false;
+    for (const echo of seatSayings.values()) {
+      if (echo.session === session) return true;
+    }
+    return false;
+  }
+
+  private completedSayingsForPublication(
+    pid: PlayerId,
+    session: PeerSession,
+    frameType: "state_update" | "state_withheld",
+    revision: number,
+    projectedGeneration?: number,
+  ): SayingCompletion[] {
+    const seatSayings = this.sayingEchoes?.get(pid);
+    if (!seatSayings || seatSayings.size === 0) return [];
+    const completions: SayingCompletion[] = [];
+    for (const echo of seatSayings.values()) {
+      if (echo.session !== session || revision < echo.revision) continue;
+      let delivery: SayingCompletion["delivery"];
+      if (frameType === "state_withheld") {
+        delivery = "withheld";
+      } else if (
+        echo.overtaken
+        || revision > echo.revision
+        || (
+          echo.browserGeneration !== undefined
+          && projectedGeneration !== undefined
+          && projectedGeneration !== echo.browserGeneration
+        )
+      ) {
+        delivery = "advanced";
+      }
+      completions.push({
+        payment: echo.payment,
+        seq: echo.seq,
+        ...(delivery !== undefined ? { delivery } : {}),
+      });
+    }
+    return completions;
+  }
+
   /** Keep completion receipt atomic with the state ACK that can retire it.
    * Only the answering transition owns an event-bearing completion. */
   private sendStatePublication(
@@ -4440,17 +4563,28 @@ export class P2PHostAdapter implements EngineAdapter {
     session: PeerSession,
     message: Extract<P2PMessage, { type: "state_update" | "state_withheld" }> & { revision: number },
     forceRecovery = false,
+    projectedGeneration?: number,
   ): Promise<boolean> {
     const echo = this.settlementEchoes.get(pid);
-    if (!echo || echo.session !== session || message.revision < echo.revision) {
+    const ordinaryReceipt = echo && echo.session === session && message.revision >= echo.revision
+      ? (forceRecovery || echo.recovery === true || message.revision !== echo.revision
+        ? { completedRequestId: echo.requestId }
+        : { requestId: echo.requestId })
+      : {};
+    const completedSayings = this.completedSayingsForPublication(
+      pid,
+      session,
+      message.type,
+      message.revision,
+      projectedGeneration,
+    );
+    if (Object.keys(ordinaryReceipt).length === 0 && completedSayings.length === 0) {
       return this.send(session, message);
     }
-    const isRecovery = forceRecovery || echo.recovery === true || message.revision !== echo.revision;
     return this.send(session, {
       ...message,
-      ...(isRecovery
-        ? { completedRequestId: echo.requestId }
-        : { requestId: echo.requestId }),
+      ...ordinaryReceipt,
+      ...(completedSayings.length > 0 ? { completedSayings } : {}),
     });
   }
   /**
@@ -4475,8 +4609,15 @@ export class P2PHostAdapter implements EngineAdapter {
     terminalReason?: string,
     saying?: boolean,
     answered: SettlementIngress | null = null,
-  ): Promise<BrowserBroadcastOutcome> {
-    return this.enqueueDelivery(() => this.broadcastStateUpdateInner(transition, terminalReason, saying, answered));
+    answeredSaying: SayingIngress | null = null,
+  ): Promise<void> {
+    await this.enqueueDelivery(() => this.broadcastStateUpdateInner(
+      transition,
+      terminalReason,
+      saying,
+      answered,
+      answeredSaying,
+    ));
   }
 
   private async broadcastStateUpdateInner(
@@ -4484,10 +4625,10 @@ export class P2PHostAdapter implements EngineAdapter {
     terminalReason?: string,
     saying?: boolean,
     answered: SettlementIngress | null = null,
-  ): Promise<BrowserBroadcastOutcome> {
-    const seatDelivery = new Map<PlayerId, SubmitResult["delivery"]>();
-    if (!this.ownsAuthority()) return { revision: null, seatDelivery };
-    if (this.nativeBridge) return { revision: null, seatDelivery };
+    answeredSaying: SayingIngress | null = null,
+  ): Promise<void> {
+    if (!this.ownsAuthority()) return;
+    if (this.nativeBridge) return;
     // Check inside the delivery FIFO: an action admitted before the terminal
     // committed may already be queued behind its finishing publication.
     // Advancing here would orphan the issued terminal at its final revision;
@@ -4496,14 +4637,15 @@ export class P2PHostAdapter implements EngineAdapter {
       // The action applied before commitment, but its publication was queued
       // behind the finisher. Complete it against the frozen final authority,
       // through the same session-bound receipt path used by ordinary recovery.
-      for (const pid of this.guestSessions.keys()) {
-        seatDelivery.set(pid, "advanced");
-      }
       if (answered && this.guestSessions.get(answered.pid) === answered.session) {
         this.claimSettlementEcho(answered, this.terminalResult.revision);
         await this.redeliverGuestState(answered.pid);
       }
-      return { revision: this.terminalResult.revision, seatDelivery };
+      if (answeredSaying && this.guestSessions.get(answeredSaying.pid) === answeredSaying.session) {
+        this.claimSayingEcho(answeredSaying, this.terminalResult.revision, true);
+        await this.redeliverGuestState(answeredSaying.pid);
+      }
+      return;
     }
     const finishing = this.pendingBrowserTerminalTransition === transition;
     // Consume ownership inside the delivery FIFO, after any earlier ambient
@@ -4517,6 +4659,7 @@ export class P2PHostAdapter implements EngineAdapter {
       this.sayingRevisions.add(revision);
     }
     this.claimSettlementEcho(answered, revision);
+    this.claimSayingEcho(answeredSaying, revision);
     const sends: Array<Promise<boolean>> = [];
     for (const [pid, session] of this.guestSessions) {
       if (this.disconnectedSeats.has(pid)) continue;
@@ -4528,19 +4671,29 @@ export class P2PHostAdapter implements EngineAdapter {
         );
         // Another browser mutation overtook this saying's projection: the guest
         // receives a newer replacement snapshot, not the saying's own board, so
-        // its correlated receipt travels as recovery (`completedRequestId`).
+        // its correlated receipt travels as recovery (`completedRequestId` or
+        // `completedSayings` with `delivery: "advanced"`).
         // An ordinary command keeps `main`'s contract: its answer frame carries
         // `requestId` even when the snapshot is a replacement.
         const overtakenSaying = saying === true && !projected.fresh;
         if (overtakenSaying) {
-          seatDelivery.set(pid, "advanced");
           const echo = this.settlementEchoes.get(pid);
           if (echo && echo.session === session && echo.revision === revision) {
             echo.recovery = true;
           }
+          const seatSayings = this.sayingEchoes?.get(pid);
+          if (seatSayings) {
+            for (const sayingEcho of seatSayings.values()) {
+              if (sayingEcho.session === session && sayingEcho.revision === revision) {
+                sayingEcho.overtaken = true;
+              }
+            }
+          }
         }
+        const snapshotGeneration = projected.fresh ? transition.generation : this.browserMutationGeneration;
         this.browserPublishedViews.set(pid, {
           revision,
+          generation: snapshotGeneration,
           snapshot: {
             state: projected.snapshot.state,
             legalResult: projected.snapshot,
@@ -4555,7 +4708,7 @@ export class P2PHostAdapter implements EngineAdapter {
           logEntries: projected.fresh ? transition.result.log_entries : undefined,
           ...(saying ? { saying: true } : {}),
           ...legalActionsToWire(projected.snapshot),
-        }, overtakenSaying));
+        }, overtakenSaying, snapshotGeneration));
       } catch (err) {
         console.error(`[P2PHost] viewer snapshot for seat ${pid} failed; the redelivery sweep resyncs it:`, err);
       }
@@ -4578,7 +4731,7 @@ export class P2PHostAdapter implements EngineAdapter {
       });
       // Only the seat restore needs the snapshot; the announce does not.
       if (takeback?.resolution === "approved") this.announceTakeback(resolvedTakebackEvent(takeback));
-      return { revision, seatDelivery };
+      return;
     }
     if (takeback?.resolution === "approved") {
       this.restoreRewoundSeats(closingSnapshot);
@@ -4595,7 +4748,6 @@ export class P2PHostAdapter implements EngineAdapter {
     ) {
       await this.commitTerminalIfComplete(closingSnapshot, revision, terminalReason);
     }
-    return { revision, seatDelivery };
   }
 
   /**
@@ -4658,7 +4810,12 @@ export class P2PHostAdapter implements EngineAdapter {
    * an incarnation, and `Math.min` can only LOWER a recorded ack — costing at
    * most an extra redelivery, never a suppressed one.
    */
-  private recordGuestAck(pid: PlayerId, revision: number, completedRequestId?: number): void {
+  private recordGuestAck(
+    pid: PlayerId,
+    revision: number,
+    completedRequestId?: number,
+    ackedSayings?: SayingCompletionAck[],
+  ): void {
     if (!Number.isInteger(revision)) return;
     const capped = Math.min(revision, this.authoritativeRevision);
     const prior = this.guestAckedRevisions.get(pid);
@@ -4666,15 +4823,36 @@ export class P2PHostAdapter implements EngineAdapter {
     if (capped > prior) {
       this.guestAckedRevisions.set(pid, capped);
     }
+    const session = this.guestSessions.get(pid);
+    let retired = false;
     const echo = this.settlementEchoes.get(pid);
     if (
       echo
-      && echo.session === this.guestSessions.get(pid)
+      && echo.session === session
       && capped >= echo.revision
       && completedRequestId === echo.requestId
     ) {
       this.settlementEchoes.delete(pid);
-      this.scheduleTerminalDelivery(pid, echo.session);
+      retired = true;
+    }
+    if (ackedSayings && ackedSayings.length > 0 && session) {
+      const seatSayings = this.sayingEchoes?.get(pid);
+      if (seatSayings) {
+        for (const ack of ackedSayings) {
+          const key = sayingKey(ack.payment, ack.seq);
+          const sayingEcho = seatSayings.get(key);
+          if (sayingEcho && sayingEcho.session === session && capped >= sayingEcho.revision) {
+            seatSayings.delete(key);
+            retired = true;
+          }
+        }
+        if (seatSayings.size === 0) {
+          this.sayingEchoes.delete(pid);
+        }
+      }
+    }
+    if (retired && session) {
+      this.scheduleTerminalDelivery(pid, session);
     }
   }
 
@@ -4757,8 +4935,10 @@ export class P2PHostAdapter implements EngineAdapter {
   private shouldRedeliver(pid: PlayerId): boolean {
     const acked = this.guestAckedRevisions.get(pid);
     if (acked === undefined) return false;
+    const session = this.guestSessions.get(pid);
     const echo = this.settlementEchoes.get(pid);
-    if (echo && echo.session === this.guestSessions.get(pid)) return true;
+    if (echo && echo.session === session) return true;
+    if (this.hasPendingSayingEcho(pid, session)) return true;
     if (acked < this.authoritativeRevision) return true;
     return this.terminalResult !== null && !this.terminalResultReceipts.has(pid);
   }
@@ -4848,15 +5028,11 @@ export class P2PHostAdapter implements EngineAdapter {
       if (withheld) {
         // A lost notice heals into the notice, never into the seat's older board.
         const isSaying = this.sayingRevisions.has(withheld.revision);
-        const accepted = await this.sendStatePublication(pid, session, {
+        await this.sendStatePublication(pid, session, {
           type: "state_withheld",
           revision: withheld.revision,
           ...(isSaying ? { saying: true } : {}),
         });
-        if (accepted && this.nativeBridge) {
-          this.recordNativeSentPublication(pid, session, withheld.revision, "withheld");
-          await this.releaseNativeSayingResultsForSeat(pid, session, withheld.revision, "withheld");
-        }
         return;
       }
       const handoff = await this.reconnectHandoff(pid);
@@ -4868,12 +5044,8 @@ export class P2PHostAdapter implements EngineAdapter {
         events: [],
         ...(isSaying ? { saying: true } : {}),
         ...legalActionsToWire(handoff.snapshot.legalResult),
-      });
+      }, false, handoff.generation);
       if (!accepted) return;
-      if (this.nativeBridge) {
-        this.recordNativeSentPublication(pid, session, handoff.revision, "view");
-        await this.releaseNativeSayingResultsForSeat(pid, session, handoff.revision, "view");
-      }
       if (this.terminalResult !== null) {
         // Recipient-bound, like the reconnect path: `terminalResultForRecipient`
         // verifies the terminal revision against this handoff and throws
@@ -5782,8 +5954,8 @@ export class P2PHostAdapter implements EngineAdapter {
     this.guestAckedRevisions.clear();
     this.settlementIngress.clear();
     this.settlementEchoes.clear();
-    this.nativeSentRevisions.clear();
-    this.pendingNativeSayingResults = [];
+    this.sayingIngress.clear();
+    this.sayingEchoes.clear();
     this.pendingBrowserTerminalTransition = null;
     this.browserPublishedViews.clear();
     this.browserTerminalHandoffs.clear();
@@ -5925,7 +6097,7 @@ export class P2PHostAdapter implements EngineAdapter {
   private handleGuestStateAck(sourceSession: PeerSession, msg: Extract<P2PMessage, { type: "state_ack" }>): void {
     if (this.handlePendingTerminalReconnectFrame(sourceSession, msg)) return;
     const pid = this.authenticatedGuestPlayerId(sourceSession, msg);
-    if (pid !== null) this.recordGuestAck(pid, msg.revision, msg.completedRequestId);
+    if (pid !== null) this.recordGuestAck(pid, msg.revision, msg.completedRequestId, msg.ackedSayings);
   }
 
   /**
@@ -5969,81 +6141,10 @@ export class P2PHostAdapter implements EngineAdapter {
     );
   }
 
-  private recordNativeSentPublication(
-    pid: PlayerId,
-    session: PeerSession,
-    revision: number,
-    kind: "view" | "withheld",
-  ): void {
-    const prior = this.nativeSentRevisions?.get(pid);
-    if (
-      prior
-      && prior.session === session
-      && (revision < prior.revision || (revision === prior.revision && prior.kind === "view" && kind === "withheld"))
-    ) {
-      return;
-    }
-    this.nativeSentRevisions?.set(pid, { session, revision, kind });
-  }
-
-  private resolveNativeSayingDelivery(
-    publishedRevision: number,
-    publishedKind: "view" | "withheld",
-    targetRevision: number,
-    sidecarDelivery: SubmitResult["delivery"],
-    overtaken: boolean,
-  ): SubmitResult["delivery"] {
-    if (publishedKind === "withheld") return "withheld";
-    if (overtaken || publishedRevision > targetRevision) return "advanced";
-    return sidecarDelivery;
-  }
-
-  private async releaseNativeSayingResultsForSeat(
-    pid: PlayerId,
-    session: PeerSession,
-    revision: number,
-    kind: "view" | "withheld",
-  ): Promise<void> {
-    if (!this.pendingNativeSayingResults || this.pendingNativeSayingResults.length === 0) return;
-    const ready: PendingNativeSayingResult[] = [];
-    const remaining: PendingNativeSayingResult[] = [];
-    for (const entry of this.pendingNativeSayingResults) {
-      if (entry.pid !== pid) {
-        remaining.push(entry);
-        continue;
-      }
-      if (entry.session !== session) {
-        // Stale session: the guest already rejected its pending sayings on disconnect.
-        continue;
-      }
-      if (entry.targetRevision <= revision) {
-        ready.push(entry);
-      } else {
-        remaining.push(entry);
-      }
-    }
-    this.pendingNativeSayingResults = remaining;
-    for (const entry of ready) {
-      const delivery = this.resolveNativeSayingDelivery(
-        revision,
-        kind,
-        entry.targetRevision,
-        entry.delivery,
-        entry.overtaken,
-      );
-      await this.send(entry.session, {
-        type: "saying_result",
-        payment: entry.payment,
-        seq: entry.seq,
-        accepted: true,
-        ...(delivery !== undefined ? { delivery } : {}),
-      });
-    }
-  }
-
   private async completeNativeGuestSaying(
     pid: PlayerId,
     session: PeerSession,
+    sayingIngress: SayingIngress | null,
     payment: number,
     seq: number,
     result: SubmitResult,
@@ -6051,6 +6152,7 @@ export class P2PHostAdapter implements EngineAdapter {
     const settlement = this.nativeBridge?.settledSayingSettlement?.(result);
     if (!settlement) {
       // No native revision corresponds to this reply (e.g. ActionNoOp): answer immediately.
+      this.abandonSayingEcho(sayingIngress);
       await this.send(session, {
         type: "saying_result",
         payment,
@@ -6060,38 +6162,11 @@ export class P2PHostAdapter implements EngineAdapter {
       });
       return;
     }
-    const targetRevision = settlement.revision;
     const overtaken = settlement.kind === "recovery" || result.delivery === "advanced";
-    const sent = this.nativeSentRevisions?.get(pid);
-    if (sent && sent.session === session && sent.revision >= targetRevision) {
-      const delivery = this.resolveNativeSayingDelivery(
-        sent.revision,
-        sent.kind,
-        targetRevision,
-        result.delivery,
-        overtaken,
-      );
-      await this.send(session, {
-        type: "saying_result",
-        payment,
-        seq,
-        accepted: true,
-        ...(delivery !== undefined ? { delivery } : {}),
-      });
-      return;
+    const claimed = this.claimSayingEcho(sayingIngress, settlement.revision, overtaken);
+    if (claimed && this.nativePublishedRevision(pid) >= settlement.revision) {
+      await this.enqueueDelivery(() => this.redeliverGuestState(pid));
     }
-    if (this.guestSessions.get(pid) !== session) return;
-    // Wait for the recipient's native revision publication so the guest has its
-    // board (or withheld notice) on the FIFO channel before `saying_result` settles.
-    this.pendingNativeSayingResults.push({
-      pid,
-      session,
-      targetRevision,
-      payment,
-      seq,
-      delivery: result.delivery,
-      overtaken,
-    });
   }
 
   private nativePublishedRevision(pid: PlayerId): number {
@@ -6209,11 +6284,15 @@ export class P2PHostAdapter implements EngineAdapter {
         }
         let transition: BrowserTransition;
         let appliedAction: GameAction | null = null;
-        // A spoken-payment action is answered by `saying_result`, never by a
-        // state publication's settlement echo.
+        // A spoken-payment action settles through its own saying echo carried
+        // on `state_update` / `state_withheld`, never through the single
+        // ordinary `settlementEchoes` slot (which may hold a Stay Quiet answer).
         const ingress = msg.action.type === "SayPhrase"
           ? null
           : this.beginSettlementEcho(pid, requestId, session);
+        const sayingIngress = msg.action.type === "SayPhrase"
+          ? this.beginSayingEcho(pid, msg.action.data.payment, msg.action.data.seq, session)
+          : null;
         try {
           // CRITICAL: pass `pid` (the session-bound PlayerId), NEVER
           // `msg.senderPlayerId`. The envelope check above already guarantees
@@ -6232,23 +6311,26 @@ export class P2PHostAdapter implements EngineAdapter {
           // id (a closed session drops it, which is the point).
           this.sendSayingFailure(session, msg.action, err, requestId);
           this.abandonSettlementEcho(ingress);
+          this.abandonSayingEcho(sayingIngress);
           break;
         }
         if (this.nativeBridge) {
           if (msg.action.type === "SayPhrase") {
-            // Tie the guest's `saying_result` to its native revision publication
-            // so the guest cannot settle as delivered before receiving its board,
-            // while events and logs stay on the single revision publication path.
+            // Bind the guest's direct saying completion to its accepted native
+            // board or withheld notice via `sayingEchoes` + `state_ack`, so
+            // dropped frames stay pending until redelivery heals the guest.
             this.abandonSettlementEcho(ingress);
             await this.completeNativeGuestSaying(
               pid,
               session,
+              sayingIngress,
               msg.action.data.payment,
               msg.action.data.seq,
               transition.result,
             );
             break;
           }
+          this.abandonSayingEcho(sayingIngress);
           await this.settleNativeGuestSubmission(pid, session, ingress, transition.result, requestId);
           break;
         }
@@ -6256,24 +6338,25 @@ export class P2PHostAdapter implements EngineAdapter {
         // bookkeeping, so a throw must not reach the guest as an action
         // failure — that reports an applied action as failed and the guest's
         // screen then disagrees with the authoritative engine (#7924).
-        let sayingDelivery: SubmitResult["delivery"];
         try {
           if (isZeroCountDebugCreate(msg.action)) {
             await this.send(session, { type: "action_noop", requestId });
             this.abandonSettlementEcho(ingress);
+            this.abandonSayingEcho(sayingIngress);
             break;
           }
           // Host screen first, then the guests (see `publishHostSnapshot`).
           const isSaying = appliedAction?.type === "SayPhrase";
+          if (sayingIngress) {
+            sayingIngress.browserGeneration = transition.generation;
+          }
           await this.publishHostSnapshot(transition.result);
-          const publication = await this.broadcastStateUpdate(transition, undefined, isSaying, ingress);
-          const seatOutcome = publication?.seatDelivery.get(pid);
+          await this.broadcastStateUpdate(transition, undefined, isSaying, ingress, sayingIngress);
           // Wake the AI loop. After a guest's action lands, priority may have
           // shifted to an AI seat — without this, the AI never gets a turn
           // and the game stalls (same pattern as concedePlayer/host submit).
-          let aiAdvanced = false;
           if (this.gameRunState === "running") {
-            aiAdvanced = Boolean(await this.runAiLoop(isSaying));
+            await this.runAiLoop(isSaying);
           } else {
             // The action committed while the game was paused, so the loop
             // could not run: the AI continuation it may have created is owed.
@@ -6281,29 +6364,9 @@ export class P2PHostAdapter implements EngineAdapter {
             // settlement, carrying this action's own saying marker.
             this.oweAiFollowUp(isSaying);
           }
-          const publishedAfter =
-            publication?.revision !== null
-            && publication?.revision !== undefined
-            && (this.browserPublishedViews?.get(pid)?.revision ?? -1) > publication.revision;
-          if (seatOutcome !== undefined) {
-            sayingDelivery = seatOutcome;
-          } else if (aiAdvanced || publishedAfter) {
-            sayingDelivery = "advanced";
-          }
           void this.persistAuthoritativeState();
         } catch (err) {
           console.error("[P2PHost] delivery after an applied guest action failed:", err);
-        }
-        if (appliedAction?.type === "SayPhrase") {
-          // Sent after the state fan-out (FIFO), so the guest's authoritative
-          // progress is already in hand when its saying settles.
-          void this.send(session, {
-            type: "saying_result",
-            payment: appliedAction.data.payment,
-            seq: appliedAction.data.seq,
-            accepted: true,
-            ...(sayingDelivery !== undefined ? { delivery: sayingDelivery } : {}),
-          });
         }
         break;
       }
@@ -6514,8 +6577,8 @@ export class P2PHostAdapter implements EngineAdapter {
     if (this.disconnectedSeats.has(pid)) return;
     this.settlementIngress.delete(pid);
     this.settlementEchoes.delete(pid);
-    this.nativeSentRevisions.delete(pid);
-    this.pendingNativeSayingResults = this.pendingNativeSayingResults.filter((entry) => entry.pid !== pid);
+    this.sayingIngress.delete(pid);
+    this.sayingEchoes.delete(pid);
 
     this.guestSessions.delete(pid);
     this.publishPlayerLatencies();
@@ -6740,9 +6803,6 @@ export class P2PHostAdapter implements EngineAdapter {
       }
       if (this.pendingReconnectSessions.get(pid) !== session || !this.ownsAuthority()) return;
       this.seedGuestEntry(pid, handoff.revision);
-      if (this.nativeBridge) {
-        this.recordNativeSentPublication(pid, session, handoff.revision, "view");
-      }
 
       if (terminalReconnect) {
         const pending = this.pendingTerminalReconnectAcks.get(pid);
@@ -6810,7 +6870,7 @@ export class P2PHostAdapter implements EngineAdapter {
   /** Capture state, legal actions, and their authority revision as one handoff.
    * WASM has no server revision, so retry if an action fan-out advances the
    * local revision while its viewer snapshot is resolving. */
-  private async reconnectHandoff(pid: PlayerId): Promise<{ revision: number; snapshot: EngineSnapshot }> {
+  private async reconnectHandoff(pid: PlayerId): Promise<{ revision: number; snapshot: EngineSnapshot; generation?: number }> {
     if (this.nativeBridge) {
       // A returning seat reattaches to the engine authority first (it was suspended when
       // its channel dropped), and its handoff is the view that reattachment returned.
@@ -6836,9 +6896,14 @@ export class P2PHostAdapter implements EngineAdapter {
     }
     while (this.ownsAuthority()) {
       const revision = this.authoritativeRevision;
+      const generation = this.browserMutationGeneration;
       const viewer = await this.wasm.getViewerSnapshot(pid);
-      if (revision === this.authoritativeRevision) {
-        const handoff = { revision, snapshot: { state: viewer.state, legalResult: viewer, seq: nextSnapshotSeq() } };
+      if (revision === this.authoritativeRevision && generation === this.browserMutationGeneration) {
+        const handoff = {
+          revision,
+          generation,
+          snapshot: { state: viewer.state, legalResult: viewer, seq: nextSnapshotSeq() },
+        };
         // A seat whose final projection failed (or which was disconnected) has
         // no published view to bind. Capture its first terminal handoff once.
         if (this.terminalResult !== null) this.browserPublishedViews.set(pid, handoff);
@@ -7744,13 +7809,45 @@ export class P2PGuestAdapter implements EngineAdapter {
    *  — conditionally, but the host stamps every outbound frame — so this is
    *  not believed reachable.
    */
-  private sendStateAck(completedRequestId?: number): void {
+  private sendStateAck(completedRequestId?: number, ackedSayings?: SayingCompletionAck[]): void {
     if (this.cachedRevision === null) return;
     this.send({
       type: "state_ack",
       revision: this.cachedRevision,
       ...(completedRequestId !== undefined ? { completedRequestId } : {}),
+      ...(ackedSayings && ackedSayings.length > 0 ? { ackedSayings } : {}),
     });
+  }
+
+  /** Settle any pending direct sayings carried on an accepted or duplicate state
+   *  publication frame. Events and logs remain on the state publication path. */
+  private settleCompletedSayings(
+    completedSayings: SayingCompletion[] | undefined,
+    frameRevision: number | undefined,
+    dropped: boolean,
+    frameType: "state_update" | "state_withheld",
+  ): void {
+    if (!completedSayings || completedSayings.length === 0) return;
+    for (const entry of completedSayings) {
+      const key = sayingKey(entry.payment, entry.seq);
+      const pending = this.pendingSayings.get(key);
+      if (!pending) continue;
+      this.pendingSayings.delete(key);
+      clearTimeout(pending.timer);
+      let result: SubmitResult;
+      if (dropped && frameRevision !== undefined) {
+        result = this.droppedViewResult(frameRevision, entry.delivery === "advanced");
+      } else if (frameType === "state_withheld") {
+        result = { events: [], log_entries: [], delivery: "withheld" };
+      } else {
+        result = {
+          events: [],
+          log_entries: [],
+          ...(entry.delivery !== undefined ? { delivery: entry.delivery } : {}),
+        };
+      }
+      pending.resolve(result);
+    }
   }
 
   /**
@@ -8058,6 +8155,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       case "state_update": {
         if (this.authenticatedSession !== session) return;
         const completedRequestId = msg.completedRequestId ?? msg.requestId;
+        const ackedSayings = msg.completedSayings?.map(({ payment, seq }) => ({ payment, seq }));
         // Duplicate/stale views still carry completion receipts, but must not
         // replay events or logs. A Full replacement for a withheld revision is
         // not a duplicate: the guest has never received that revision's board.
@@ -8076,8 +8174,9 @@ export class P2PGuestAdapter implements EngineAdapter {
             kind: "resolve",
             result: this.droppedViewResult(msg.revision, msg.completedRequestId !== undefined),
           }, completedRequestId);
+          this.settleCompletedSayings(msg.completedSayings, msg.revision, true, "state_update");
           // Report the newer revision held, with only this frame's completion.
-          this.sendStateAck(completedRequestId);
+          this.sendStateAck(completedRequestId, ackedSayings);
           return;
         }
         this.cachedRevision = msg.revision ?? null;
@@ -8091,7 +8190,8 @@ export class P2PGuestAdapter implements EngineAdapter {
             ? { events: [], log_entries: [], delivery: "advanced" }
             : { events: msg.events, log_entries: msg.logEntries },
         }, completedRequestId);
-        this.sendStateAck(completedRequestId);
+        this.settleCompletedSayings(msg.completedSayings, msg.revision, false, "state_update");
+        this.sendStateAck(completedRequestId, ackedSayings);
         this.settleWithheld();
         // Recovery settles the old command, not this transition's payload.
         if (!settled || msg.completedRequestId !== undefined) {
@@ -8106,6 +8206,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       }
       case "state_withheld": {
         const completedRequestId = msg.completedRequestId ?? msg.requestId;
+        const ackedSayings = msg.completedSayings?.map(({ payment, seq }) => ({ payment, seq }));
         if (this.cachedRevision !== null && msg.revision <= this.cachedRevision) {
           // An older notice only bookkeeps. It still answers a command whose board
           // this guest was never handed, unless a delivered board already covers it.
@@ -8114,7 +8215,8 @@ export class P2PGuestAdapter implements EngineAdapter {
             kind: "resolve",
             result: covered ? { events: [], log_entries: [] } : { events: [], log_entries: [], delivery: "withheld" },
           }, completedRequestId);
-          this.sendStateAck(completedRequestId);
+          this.settleCompletedSayings(msg.completedSayings, msg.revision, true, "state_withheld");
+          this.sendStateAck(completedRequestId, ackedSayings);
           return;
         }
         this.cachedRevision = msg.revision;
@@ -8124,7 +8226,8 @@ export class P2PGuestAdapter implements EngineAdapter {
           kind: "resolve",
           result: { events: [], log_entries: [], delivery: "withheld" },
         }, completedRequestId);
-        this.sendStateAck(completedRequestId);
+        this.settleCompletedSayings(msg.completedSayings, msg.revision, false, "state_withheld");
+        this.sendStateAck(completedRequestId, ackedSayings);
         this.emit({ type: "stateDelivery", withheld: this.withheldState });
         break;
       }

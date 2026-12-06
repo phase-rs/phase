@@ -2010,6 +2010,9 @@ export class WebSocketAdapter implements EngineAdapter {
   /** The answering frame's revision, not the latest ambient publication.
    * Read synchronously by the native P2P bridge before revision fan-out. */
   private settledCommandRevision: number | null = null;
+  /** The answering frame's revision for a direct saying command, read
+   *  synchronously by the native P2P bridge before revision fan-out. */
+  private settledSayingRevisionValue: number | null = null;
   private nextManaPaymentPreviewRequestId = 1;
   private pendingManaPaymentPreviews = new Map<
     number,
@@ -2188,6 +2191,10 @@ export class WebSocketAdapter implements EngineAdapter {
 
   get lastSettledRevision(): number | null {
     return this.settledCommandRevision;
+  }
+
+  get lastSettledSayingRevision(): number | null {
+    return this.settledSayingRevisionValue;
   }
 
   /** The server revision that answered a direct saying's result, if any. */
@@ -3144,6 +3151,7 @@ export class WebSocketAdapter implements EngineAdapter {
       }
       const commandId = this.submission.claimCommandId();
       return new Promise<SubmitResult>((resolve, reject) => {
+        this.settledSayingRevisionValue = null;
         this.pendingSayingCommands.set(commandId, { resolve, reject });
         if (!this.send({ type: "Action", data: { action }, command_id: commandId })) {
           this.pendingSayingCommands.delete(commandId);
@@ -4655,6 +4663,7 @@ export class WebSocketAdapter implements EngineAdapter {
               log_entries: data.log_entries,
               is_saying: true,
             };
+            this.settledSayingRevisionValue = data.state_revision;
             this.sayingResultRevisions.set(result, data.state_revision);
             sayingPending.resolve(result);
             isSaying = true;
@@ -4798,6 +4807,7 @@ export class WebSocketAdapter implements EngineAdapter {
                 ...(staleNotice ? {} : { delivery: "withheld" as const }),
                 is_saying: true,
               };
+              this.settledSayingRevisionValue = data.state_revision;
               this.sayingResultRevisions.set(result, data.state_revision);
               sayingPending.resolve(result);
               withheldSaying = true;
