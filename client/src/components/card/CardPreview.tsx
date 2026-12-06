@@ -853,6 +853,12 @@ function CardPreviewInner({
   // An exiting zoom (presence ended) keeps its claim but never renews it: a
   // drag start releases the id on purpose while the zoom is still leaving.
   const isPresent = useIsPresent();
+  // Reduced motion (or the speed multiplier's fade-only path) does not grow the
+  // zoom out of the card: it fades in and out in place. The source may only be
+  // hidden while that fade is fully opaque, otherwise the card vanishes before
+  // its replacement is visible and pops back after it has faded.
+  const fadesInPlace = animatePreview && !movePreview;
+  const [fadeSettled, setFadeSettled] = useState(false);
   // Layout effects, like the geometry reset above: claim and release land in the
   // same commit as the zoom, so no frame shows the source card at the zoom's new
   // position, or neither the card nor the zoom. Re-runs when the store's owner
@@ -863,12 +869,16 @@ function CardPreviewInner({
       releaseHandZoomSource(token);
       return;
     }
+    if (fadesInPlace && (!isPresent || !fadeSettled)) {
+      releaseHandZoomSource(token);
+      return;
+    }
     if (!isPresent) return;
     const state = useUiStore.getState();
     if (state.handZoomOwner !== token || state.handZoomSourceId !== handZoomSourceId) {
       claimHandZoomSource(handZoomSourceId, token);
     }
-  }, [handZoomSourceId, handZoomOwner, isPresent, claimHandZoomSource, releaseHandZoomSource]);
+  }, [handZoomSourceId, handZoomOwner, isPresent, fadesInPlace, fadeSettled, claimHandZoomSource, releaseHandZoomSource]);
   // Released when this zoom finally unmounts, which AnimatePresence defers until
   // the exit animation has shrunk the zoom back onto the card.
   useLayoutEffect(() => {
@@ -912,6 +922,7 @@ function CardPreviewInner({
           : false
       }
       animate={previewControls}
+      onAnimationComplete={() => setFadeSettled(true)}
       exit={{
         opacity: animatePreview && (!handPreview || !movePreview) ? 0 : 1,
         rotate: handPreview && movePreview ? handOrigin.rotation : 0,

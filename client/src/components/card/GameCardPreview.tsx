@@ -34,6 +34,7 @@ export function GameCardPreview() {
   const isDragging = useUiStore((s) => s.isDragging);
   const shiftHeld = useUiStore((s) => s.shiftHeld);
   const previewSticky = useUiStore((s) => s.previewSticky);
+  const previewSource = useUiStore((s) => s.previewSource);
   // Card-preview behavior preference. In "shift" mode the preview only renders
   // while Shift is held; in "side" mode it docks to the screen edge.
   const cardPreviewMode = usePreferencesStore((s) => s.cardPreviewMode);
@@ -96,7 +97,7 @@ export function GameCardPreview() {
       objectId={inspectedObj?.id ?? null}
       backFaceName={previewSuppressed ? null : inspectedOtherFaceName}
       dockSide={cardPreviewMode === "side" || previewPlacement === "side"}
-      handSourceObjectId={inspectedObj?.zone === "Hand" ? inspectedObj.id : null}
+      handSourceObjectId={inspectedObj?.zone === "Hand" && previewSource === "playerHand" ? inspectedObj.id : null}
     />
   );
 }

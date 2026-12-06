@@ -7,6 +7,7 @@ import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts"
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { clearPromptOverlayState } from "../../../game/sessionCleanup.ts";
+import type { GameAction } from "../../../adapter/types.ts";
 import { PlayerHand } from "../PlayerHand.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -18,12 +19,20 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
 // `onDragStart` handler is captured per object id and invoked directly. The
 // handler under test is production code; only the gesture that calls it is stubbed.
 const dragStarts = vi.hoisted(() => new Map<number, () => void>());
+// Reduced motion, and the zoom layer's own completion callback (the test DOM
+// does not run framer-motion's animation clock, so the end of the zoom's fade
+// is signalled by calling the callback production code passes to it).
+const motionPrefs = vi.hoisted(() => ({ reduced: false }));
+const previewFade = vi.hoisted(() => ({ complete: null as null | (() => void) }));
 vi.mock("framer-motion", async (importOriginal) => {
   const actual = await importOriginal<typeof import("framer-motion")>();
   const React = await import("react");
   const Div = React.forwardRef<HTMLDivElement, Record<string, unknown>>((props, ref) => {
     const id = props["data-object-id"];
     const onDragStart = props.onDragStart;
+    if (props["data-card-preview"] !== undefined && typeof props.onAnimationComplete === "function") {
+      previewFade.complete = props.onAnimationComplete as () => void;
+    }
     if (props["data-hand-card"] !== undefined && typeof id === "number" && typeof onDragStart === "function") {
       dragStarts.set(id, onDragStart as () => void);
     }
@@ -32,7 +41,7 @@ vi.mock("framer-motion", async (importOriginal) => {
   const motion = new Proxy(actual.motion, {
     get: (target, key, receiver) => (key === "div" ? Div : Reflect.get(target, key, receiver)),
   });
-  return { ...actual, motion };
+  return { ...actual, motion, useReducedMotion: () => motionPrefs.reduced };
 });
 
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({
@@ -60,6 +69,25 @@ function setHand(seats: number) {
       .build(),
     spellCosts: {},
     legalActionsByObject: {},
+  });
+}
+
+/** Priority for seat 0 with `actions` legal for hand card 402, as the double-click path reads them. */
+function giveHandPriority(actions: GameAction[]) {
+  const state = useGameStore.getState().gameState!;
+  const withPriority = gameStateFactory
+    .withPlayers(...state.players.map((p) => ({ id: p.id, hand: p.hand })))
+    .withObjects(...Object.values(state.objects))
+    .activePlayer(0)
+    .inPhase("PreCombatMain")
+    .priority(0)
+    .build();
+  useGameStore.setState({
+    gameMode: "local",
+    gameState: withPriority,
+    waitingFor: withPriority.waiting_for,
+    legalActions: actions,
+    legalActionsByObject: { "402": actions },
   });
 }
 
@@ -91,6 +119,8 @@ function hoverCard(container: HTMLElement, id: number) {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  motionPrefs.reduced = false;
+  previewFade.complete = null;
   useUiStore.setState({
     handZoomSourceId: null,
     handZoomOwner: null,
@@ -98,7 +128,15 @@ afterEach(() => {
     previewSource: null,
     isDragging: false,
   });
-  useGameStore.setState({ gameState: null, spellCosts: {}, legalActionsByObject: {} });
+  useGameStore.setState({
+    gameMode: null,
+    gameState: null,
+    waitingFor: null,
+    spellCosts: {},
+    legalActions: [],
+    legalActionsByObject: {},
+  });
+  useUiStore.setState({ pendingAbilityChoice: null });
 });
 
 // The hand fan stays visible around a hand zoom, but the one card the zoom grew
@@ -191,7 +229,39 @@ describe("PlayerHand zoom source with the real preview", () => {
     expect(inner.className).not.toContain("opacity-0");
   });
 
-  it("closes the zoom when the chooser opens for the hovered card, so its ring shows", async () => {
+  it("double-clicking the hovered card with several actions closes the zoom so the chooser ring shows", async () => {
+    setHand(2);
+    const actions: GameAction[] = [
+      { type: "CastSpell", data: { object_id: 402, card_id: 1, targets: [] } },
+      { type: "CastSpell", data: { object_id: 402, card_id: 2, targets: [] } },
+    ];
+    giveHandPriority(actions);
+    const { container } = render(
+      <>
+        <PlayerHand />
+        <GameCardPreview />
+      </>,
+    );
+    hoverCard(container, 402);
+    await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
+
+    // The real gesture: no store action is called from the test.
+    fireEvent.doubleClick(outer(container, 402));
+
+    expect(useUiStore.getState().pendingAbilityChoice?.objectId).toBe(402);
+    // Synchronous: playCard's own inspectObject(null) is deferred 50 ms and is
+    // suppressed while the pointer rests on the card, so only the explicit
+    // dismissPreview() can have cleared the inspection by now.
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    await waitFor(() => expect(container.querySelector("[data-card-preview]")).toBeNull());
+    expect(face(container, 402)).not.toHaveClass("opacity-0");
+    const ring = ringOf(container, 402);
+    expect(ring).not.toBeNull();
+    expect(ring!.closest(".opacity-0")).toBeNull();
+    act(() => useUiStore.getState().setPendingAbilityChoice(null));
+  });
+
+  it("does not keep the hand card hidden when another source inspects the same object", async () => {
     setHand(2);
     const { container } = render(
       <>
@@ -202,20 +272,11 @@ describe("PlayerHand zoom source with the real preview", () => {
     hoverCard(container, 402);
     await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
 
-    // What PlayerHand's play path does when a card has several actions.
-    act(() => {
-      useUiStore.getState().dismissPreview();
-      useUiStore.getState().setPendingAbilityChoice({
-        objectId: 402,
-        actions: [{ type: "CastSpell", data: { object_id: 402, card_id: 1, targets: [] } }],
-      });
-    });
-    await waitFor(() => expect(container.querySelector("[data-card-preview]")).toBeNull());
+    // A log link (no hand source) asks for the same object's preview, sticky.
+    act(() => useUiStore.getState().inspectObjectSticky(402, 0, "cursor"));
+
+    await waitFor(() => expect(useUiStore.getState().handZoomSourceId).toBeNull());
     expect(face(container, 402)).not.toHaveClass("opacity-0");
-    const ring = ringOf(container, 402);
-    expect(ring).not.toBeNull();
-    expect(ring!.closest(".opacity-0")).toBeNull();
-    act(() => useUiStore.getState().setPendingAbilityChoice(null));
   });
 
   it("releases the card the moment a drag of it starts, while the zoom is still exiting", async () => {
@@ -290,6 +351,34 @@ describe("PlayerHand zoom source with the real preview", () => {
     });
     await waitFor(() => expect(useUiStore.getState().handZoomSourceId).toBe(402));
     expect(face(container, 402)).toHaveClass("opacity-0");
+  });
+});
+
+describe("PlayerHand zoom source under reduced motion", () => {
+  it("hides the card only once the zoom has faded in, and shows it again as the zoom starts to fade out", async () => {
+    motionPrefs.reduced = true;
+    setHand(2);
+    const { container } = render(
+      <>
+        <PlayerHand />
+        <GameCardPreview />
+      </>,
+    );
+    hoverCard(container, 402);
+    await waitFor(() => expect(container.querySelector("[data-card-preview]")).not.toBeNull());
+
+    // The zoom is still fading in from nothing: the card must stay readable.
+    expect(face(container, 402)).not.toHaveClass("opacity-0");
+    expect(useUiStore.getState().handZoomSourceId).toBeNull();
+
+    act(() => previewFade.complete!());
+    expect(face(container, 402)).toHaveClass("opacity-0");
+    expect(useUiStore.getState().handZoomSourceId).toBe(402);
+
+    // The zoom begins to fade out: the card comes back under it, not after it.
+    act(() => useUiStore.getState().dismissPreview());
+    expect(container.querySelector("[data-card-preview]")).not.toBeNull();
+    expect(face(container, 402)).not.toHaveClass("opacity-0");
   });
 });
 
