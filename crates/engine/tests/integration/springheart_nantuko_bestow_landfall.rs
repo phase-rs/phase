@@ -353,7 +353,10 @@ fn springheart_attached_to_opponents_host_skips_optional_pay() {
     fund_landfall(&mut scenario);
     let mut runner = scenario.build();
     runner.attach_as_bestowed_aura(nantuko, host);
-    assert_eq!(runner.state().objects[&nantuko].attached_to, Some(host));
+    assert_eq!(
+        runner.state().objects[&nantuko].attached_to,
+        Some(host.into())
+    );
     assert_eq!(runner.state().objects[&host].controller, P1);
 
     start_landfall(&mut runner, forest, nantuko);
