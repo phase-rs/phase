@@ -1,9 +1,11 @@
 import { act } from "react";
+import { AnimatePresence } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 
 import { StackEntry } from "../StackEntry.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import type { StackEntry as StackEntryType } from "../../../adapter/types.ts";
 import { buildGameState, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
@@ -14,11 +16,18 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
 
 // The stack's AnimatePresence keeps a resolved entry on screen while its exit plays (a
 // triggered card's exit waits its arrival delay too). Whether it is still present is the
-// presence hook's answer, set here directly.
-const presence = vi.hoisted(() => ({ present: true }));
+// presence hook's answer: set here directly for one entry, or left to a real AnimatePresence
+// (`present: undefined`) when several entries share the stack.
+const presence = vi.hoisted(() => ({ present: true as boolean | undefined }));
 vi.mock("framer-motion", async (importOriginal) => {
   const actual = await importOriginal<typeof import("framer-motion")>();
-  return { ...actual, useIsPresent: () => presence.present };
+  return {
+    ...actual,
+    useIsPresent: () => {
+      const real = actual.useIsPresent();
+      return presence.present ?? real;
+    },
+  };
 });
 
 const ability: StackEntryType = buildStackEntry({
@@ -103,7 +112,7 @@ describe("a stack entry leaving the stack", () => {
   });
 
   // The ability's source previews the same card from the battlefield: leaving the stack does
-  // not close a preview the stack entry did not open.
+  // not close a preview the stack entry did not open, even one that replaced its own.
   it("leaves a preview it did not open", () => {
     const { rerender } = render(view());
     act(() => useUiStore.getState().inspectObject(42, undefined, "immediate"));
@@ -111,6 +120,91 @@ describe("a stack entry leaving the stack", () => {
     rerender(view());
     act(() => vi.advanceTimersByTime(1000));
     expect(useUiStore.getState().inspectedObjectId).toBe(42);
+  });
+
+  it("leaves a battlefield preview that replaced its own", () => {
+    const { rerender } = render(view());
+    act(() => card().focus());
+    expect(useUiStore.getState().inspectedObjectId).toBe(42);
+    act(() => useUiStore.getState().inspectObject(42, undefined, "immediate"));
+    presence.present = false;
+    rerender(view());
+    act(() => vi.advanceTimersByTime(1000));
+    expect(useUiStore.getState().inspectedObjectId).toBe(42);
+  });
+
+  // Sol, 2026-12-06 (third round): the preview is one entry's, not the stack's. Two entries
+  // from one source (Ophiomancer's trigger twice), under the stack's real AnimatePresence.
+  describe("beside another entry", () => {
+    const second: StackEntryType = { ...ability, id: 78 };
+    const other: StackEntryType = buildStackEntry({
+      id: 79,
+      source_id: 43,
+      controller: 0,
+      kind: {
+        type: "TriggeredAbility",
+        data: { source_id: 43, ability: { targets: [], source_card_id: 8 }, source_name: "Llanowar Elves" },
+      },
+    });
+    const pile = (entries: StackEntryType[]) => (
+      <AnimatePresence>
+        {entries.map((item, index) => (
+          <StackEntry key={item.id} entry={item} index={index} isTop={false} cardSize={{ width: 112, height: 156 }} />
+        ))}
+      </AnimatePresence>
+    );
+    const row = (id: number) => document.querySelector<HTMLElement>(`[data-stack-entry="${id}"]`)!;
+
+    beforeEach(() => {
+      presence.present = undefined;
+      const gameState = buildGameState({ objects: {}, stack: [ability, second, other] });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+    });
+
+    it("leaves another entry's sticky preview of the same card", () => {
+      const { rerender } = render(pile([ability, second]));
+      act(() => row(77).focus());
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
+      fireEvent.pointerDown(row(78), { pointerType: "touch", pointerId: 1, isPrimary: true, button: 0 });
+      act(() => vi.advanceTimersByTime(600));
+      expect(useUiStore.getState().previewSticky).toBe(true);
+      rerender(pile([second]));
+      // Precondition: the first entry is leaving, still drawn while its exit plays.
+      expect(row(77)).not.toBeNull();
+      act(() => vi.advanceTimersByTime(1000));
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
+      expect(useUiStore.getState().previewSticky).toBe(true);
+    });
+
+    it("leaves another entry's preview still waiting out the hover delay", () => {
+      const matchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
+      const preferences = usePreferencesStore.getState();
+      try {
+        const { rerender } = render(pile([ability, other]));
+        act(() => row(77).focus());
+        expect(useUiStore.getState().inspectedObjectId).toBe(42);
+        act(() => useUiStore.getState().dismissPreview());
+        // A hover-capable screen with a preview delay: the other entry's preview waits.
+        Object.defineProperty(window, "matchMedia", {
+          configurable: true,
+          writable: true,
+          value: (query: string) => ({ matches: query === "(hover: hover)", media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }),
+        });
+        usePreferencesStore.setState({ cardPreviewHoverDelayMs: 300 });
+        act(() => row(79).focus());
+        expect(useUiStore.getState().inspectedObjectId).toBeNull();
+        rerender(pile([other]));
+        expect(row(77)).not.toBeNull();
+        act(() => vi.advanceTimersByTime(400));
+        expect(useUiStore.getState().inspectedObjectId).toBe(43);
+      } finally {
+        usePreferencesStore.setState(preferences);
+        if (matchMedia) Object.defineProperty(window, "matchMedia", matchMedia);
+        else Reflect.deleteProperty(window, "matchMedia");
+      }
+    });
   });
 
   it("closes the card preview it opened when it leaves", () => {

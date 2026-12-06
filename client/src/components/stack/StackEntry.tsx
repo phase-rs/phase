@@ -99,6 +99,22 @@ interface StackEntryProps {
   onClaimCallout?: () => void;
 }
 
+/**
+ * The stack entry whose request is the stack's latest card preview, shown or still waiting out
+ * the hover delay. Any other surface's preview replaces the stack's source, and another entry's
+ * request replaces this owner, so an entry only ever closes a preview it asked for.
+ */
+let stackPreviewOwner: object | null = null;
+function claimStackPreview(owner: object) {
+  stackPreviewOwner = owner;
+}
+function releaseStackPreview(owner: object) {
+  if (stackPreviewOwner !== owner) return;
+  stackPreviewOwner = null;
+  const ui = useUiStore.getState();
+  if (ui.previewSource === "stack") ui.dismissPreview();
+}
+
 /** The bolt tab peeking from an ability card's board-side edge (the mock-up's 18x26 tab). */
 const STACK_CALLOUT_TOGGLE_WIDTH_PX = 18;
 const STACK_CALLOUT_TOGGLE_HEIGHT_PX = 26;
@@ -141,23 +157,22 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     isPresentRef.current = isPresent;
     askCalloutRef.current = onAskCallout;
   });
-  // Every card preview this entry opens (hover, click, keyboard focus, long-press) is marked as
-  // the stack's, so the entry can close its own when it leaves the stack, and only its own: a
-  // triggered ability's source on the battlefield previews the same card.
-  const previewOpened = useRef(false);
+  // Every card preview this entry opens (hover, click, keyboard focus, long-press) is the
+  // stack's and this entry's, so the entry closes its own when it leaves the stack or unmounts
+  // (the final entry goes with the panel's exit), and only its own: never another entry's
+  // preview, nor one of the same card opened elsewhere (a trigger's source on the battlefield).
+  const previewOwner = useRef<object>({});
   const openPreview = useCallback(() => {
-    previewOpened.current = true;
+    claimStackPreview(previewOwner.current);
     inspectObject(entry.source_id, undefined, undefined, undefined, "stack");
   }, [inspectObject, entry.source_id]);
   useEffect(() => {
-    if (isPresent || !previewOpened.current) return;
-    previewOpened.current = false;
-    const ui = useUiStore.getState();
-    // Shown, or still waiting out the preview's hover delay.
-    if (ui.previewSource === "stack" && (ui.inspectedObjectId === entry.source_id || ui.inspectedObjectId === null)) {
-      ui.dismissPreview();
-    }
-  }, [isPresent, entry.source_id]);
+    if (!isPresent) releaseStackPreview(previewOwner.current);
+  }, [isPresent]);
+  useEffect(() => {
+    const owner = previewOwner.current;
+    return () => releaseStackPreview(owner);
+  }, []);
   // The pointer on the card itself: not on its bubble (native mouse events follow the DOM,
   // where the bubble is portaled outside the card), and not on its bolt tab, a control of its
   // own. Arriving there asks for the bubble again (after Escape) and opens the card preview. The

@@ -202,3 +202,35 @@ it.each(["click", "Enter", "Space"] as const)("keeps the portaled targets dialog
     useUiStore.setState(ui);
   }
 });
+
+// Sol, 2026-12-06 (third round): the final entry leaves with the panel, whose exit its own
+// presence never sees (the pile's AnimatePresence does not propagate the panel's). The sticky
+// preview its long press opened still closes once the panel is gone.
+it("closes the final entry's sticky preview when the stack empties", async () => {
+  const preferences = usePreferencesStore.getState();
+  browser.preference.matches = false;
+  act(() => { for (const listener of browser.listeners) listener(); });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+  try {
+    useUiStore.getState().dismissPreview();
+    const entry = buildStackEntry({ id: 10, source_id: 10, controller: 0,
+      kind: { type: "Spell", data: { card_id: 1, actual_mana_spent: 0 } } });
+    setGameStoreForTest({ gameState: gameStateFactory.withStack(entry).build() });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    const card = document.querySelector<HTMLElement>('[data-stack-entry="10"]')!;
+    fireEvent.pointerDown(card, { pointerType: "touch", pointerId: 1, isPrimary: true, button: 0 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    fireEvent.pointerUp(card, { pointerType: "touch", pointerId: 1, isPrimary: true, button: 0 });
+    expect(useUiStore.getState().inspectedObjectId).toBe(10);
+    expect(useUiStore.getState().previewSticky).toBe(true);
+    setGameStoreForTest({ gameState: gameStateFactory.withStack().build() });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(screen.queryByTestId("stack-panel")).not.toBeInTheDocument();
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    expect(useUiStore.getState().previewSticky).toBe(false);
+  } finally {
+    usePreferencesStore.setState(preferences);
+    useUiStore.getState().dismissPreview();
+  }
+});
