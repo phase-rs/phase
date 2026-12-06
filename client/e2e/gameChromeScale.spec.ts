@@ -27,8 +27,9 @@ const enchantOpponentArtifact = { Enchant: { type: "Typed", type_filters: ["Arti
 // "stack-creature": the same Invasion trigger on the stack, targeting the last
 // opponent's Grizzly Bears instead of a Pithing Needle. "lands-only": each
 // opponent controls only its Forest. "commanders": each opponent has only its
-// commander, Isamaru, Hound of Konda, in the command zone.
-type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders";
+// commander, Isamaru, Hound of Konda, in the command zone. "planeswalker": each
+// opponent controls Jace Beleren, with its printed loyalty, and its Forest.
+type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "planeswalker";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -56,7 +57,10 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
   const trigger = scene === "stack-creature" ? { ...invasionTrigger, targets: [{ Object: 100 + seats }] } : invasionTrigger;
   const objects = [
     boardObject("forest", 1, 0, "Hand"),
-    ...Array.from({ length: scene === "empty" || scene === "lands-only" || scene === "commanders" ? 1 : seats }, (_, seat) =>
+    ...(scene === "planeswalker" ? opponents.map((seat) => boardObject("jace beleren", 101 + seat, seat, "Battlefield", {
+      loyalty: 3, base_loyalty: 3, counters: { loyalty: 3 }, entered_battlefield_turn: 0,
+    })) : []),
+    ...Array.from({ length: scene === "empty" || scene === "lands-only" || scene === "commanders" || scene === "planeswalker" ? 1 : seats }, (_, seat) =>
       boardObject("grizzly bears", 101 + seat, seat, "Battlefield", {
         ...(scene ? { entered_battlefield_turn: 0 } : {}),
         ...(scene && seat === 0 ? { tapped: true, counters: { Stun: 1 } } : {}),
@@ -70,7 +74,7 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
       boardObject(attachmentZone === "lands" ? "wild growth" : "relic bind", 150 + seat * 10 + index, attachmentZone === "lands" ? seat : 0, "Battlefield", {
         attached_to: { type: "Object", data: (attachmentZone === "lands" ? 110 : 120) + seat },
       }))),
-    ...((scene === "tapped" || scene === "tap-animation" || scene === "citadel" || scene === "lands-only" || scene === "commanders") && !withBattle ? [] :
+    ...((scene === "tapped" || scene === "tap-animation" || scene === "citadel" || scene === "lands-only" || scene === "commanders" || scene === "planeswalker") && !withBattle ? [] :
       opponents.map((seat) => boardObject("pithing needle", 120 + seat, seat, "Battlefield", {
         ...(scene ? { chosen_attributes: [{ type: "CardName", value: "Forest" }] } : {}),
         attachments: attachmentZone === "support" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
@@ -165,6 +169,13 @@ const database = {
     power: "2", toughness: "2", loyalty: null, defense: null, oracle_text: null,
     abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
   },
+  "jace beleren": {
+    name: "Jace Beleren", mana_cost: { type: "Cost", generic: 1, shards: ["Blue", "Blue"] },
+    card_type: { supertypes: ["Legendary"], core_types: ["Planeswalker"], subtypes: ["Jace"] },
+    power: null, toughness: null, loyalty: "3", defense: null,
+    oracle_text: "+2: Each player draws a card.\n−1: Target player draws a card.\n−10: Target player mills twenty cards.",
+    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+  },
   "invasion of kamigawa": {
     name: "Invasion of Kamigawa", mana_cost: { type: "Cost", generic: 3, shards: ["Blue"] },
     card_type: { supertypes: [], core_types: ["Battle"], subtypes: ["Siege"] },
@@ -199,6 +210,7 @@ const cardIdentities: Record<keyof typeof database, { cardId: number; color: str
   "darksteel citadel": { cardId: 6, color: [] },
   "relic bind": { cardId: 7, color: ["Blue"] },
   "isamaru, hound of konda": { cardId: 8, color: ["White"] },
+  "jace beleren": { cardId: 9, color: ["Blue"] },
 };
 
 function boardObject(
@@ -1273,6 +1285,65 @@ for (const { row, cardId } of splitRowCases) {
   });
 }
 
+test("4-seat split: a first-run hint shows over an opponent's veiled creature, yields before the revealed card is painted under it, and returns with room", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "tapped", layout: "split" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const area = page.getByTestId("player-area-3");
+  // Seat 3's Grizzly Bears, alone in the hint's column in its creature row.
+  const cardSelector = '[data-testid="player-area-3"] [data-permanent-card="104"]';
+  const card = page.locator(cardSelector);
+  await expect(hint).toHaveCount(1);
+  await expect(card).toBeVisible();
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const hintBox = (await hint.boundingBox())!;
+  const cardBox = (await card.boundingBox())!;
+  const centre = { x: cardBox.x + cardBox.width / 2, y: cardBox.y + cardBox.height / 2 };
+  expect(centre.x).toBeGreaterThan(hintBox.x + 8);
+  expect(centre.x).toBeLessThan(hintBox.x + hintBox.width - 8);
+  expect(hintBox.y).toBeGreaterThan(cardBox.y + cardBox.height + 40);
+
+  // Veil the card as a flight veils it (PermanentCard writes `visibility: hidden`
+  // on the card's root); its badges inherit the veil.
+  await card.evaluate((element) => {
+    (element as HTMLElement).style.visibility = "hidden";
+  });
+  expect(await card.evaluate((element) => getComputedStyle(element).visibility)).toBe("hidden");
+  // Drag up until the shown hint covers the veiled card's centre: nothing
+  // painted is there, so it stays.
+  await dragRail(page, centre.y - 20 - hintBox.y);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the hint stays over the veiled card").toEqual(new Set([1]));
+  const over = (await hint.boundingBox())!;
+  expect(over.y, "premise: the shown hint covers the veiled card's centre").toBeLessThan(centre.y);
+  expect(over.y + over.height).toBeGreaterThan(centre.y);
+
+  // Reveal it, recording every painted frame: from the reveal on, none shows
+  // the hint over the card.
+  await startHintFrames(page, cardSelector);
+  await card.evaluate((element) => {
+    const record = (window as unknown as { __hintFrames: { frames: unknown[]; revealAt?: number } }).__hintFrames;
+    record.revealAt = record.frames.length;
+    (element as HTMLElement).style.visibility = "";
+  });
+  await expect(hint).toHaveCount(0);
+  const revealAt = await page.evaluate(() => (window as unknown as { __hintFrames: { revealAt: number } }).__hintFrames.revealAt);
+  const frames = await stopHintFrames(page);
+  expect(frames.length, "frames were recorded after the reveal").toBeGreaterThan(revealAt);
+  expect(frames.slice(revealAt).filter((frame) => frame.drawn && frame.overlap), "frames with the hint over the revealed card").toEqual([]);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+  expect(await cardTakesTapAtCentre(card), "the revealed card takes a tap at its centre").toBe(true);
+
+  // Down until the hint clears what the pane paints in its column: it returns.
+  const parked = centre.y - 20;
+  const clear = await protectedBottom(area, hintBox);
+  await dragRail(page, clear + 8 - parked);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+});
+
 test("4-seat split, collapsed lands: a first-run hint yields over an opponent's lands summary, which stays tappable, and returns with room", async ({ page }) => {
   // Each opponent controls only a Forest, and lands are collapsed: seat 3's
   // middle row holds its lands summary button and no permanent card.
@@ -1314,6 +1385,140 @@ test("4-seat split, collapsed lands: a first-run hint yields over an opponent's 
   expect(returned.y).toBeGreaterThanOrEqual(clear);
   expect(returned.y).toBeLessThan(clear + 16);
   expect(await cardTakesTapAtCentre(summary)).toBe(true);
+});
+
+/**
+ * Within `column`'s x range in an opponent's `area`: the bottom of the element
+ * `own`, as its scrollports show it, and the lowest bottom of everything else a
+ * first-run hint keeps clear of (as `protectedBottom` finds it) once `own` and
+ * its descendants are left out, except those matching `keep` inside it.
+ */
+async function ownAndRestBottoms(area: Locator, own: Locator, keep: string, column: { x: number; width: number }) {
+  const ownHandle = await own.elementHandle();
+  return area.evaluate((element, { own, keep, column }) => {
+    if (!own) throw new Error("no own element");
+    const scrollports = "[data-stack-pile-scroller], [data-opponent-rows-scroller], [data-card-swing-clip]";
+    const roots = [
+      "[data-permanent-card]", "[data-grouped-ids]", "[data-object-id]", "[data-command-dock]",
+      "[data-board-surface]", "button", '[role="button"]', '[role="slider"]',
+    ].join(", ");
+    const shown = (inner: Element) => {
+      let rect = inner.getBoundingClientRect();
+      for (let port = inner.closest(scrollports); port; port = port.parentElement?.closest(scrollports) ?? null) {
+        const band = port.getBoundingClientRect();
+        const top = Math.min(Math.max(rect.top, band.top), band.bottom);
+        const bottom = Math.max(Math.min(rect.bottom, band.bottom), band.top);
+        rect = new DOMRect(rect.left, top, rect.width, bottom - top);
+      }
+      return rect;
+    };
+    const kept = new Set(Array.from(own.querySelectorAll(keep)));
+    const rest = new Set<Element>();
+    for (const root of Array.from(element.querySelectorAll(roots))) {
+      if (root.closest('[data-opponent-rows-scroller], [data-debug-label="HUD"]')) continue;
+      for (const inner of [root, ...Array.from(root.querySelectorAll("*"))]) {
+        if ((inner === own || own.contains(inner)) && !kept.has(inner)) continue;
+        rest.add(inner);
+      }
+    }
+    const inColumn = (rect: DOMRect) => rect.width > 0 && rect.height > 0
+      && rect.right > column.x && rect.left < column.x + column.width;
+    const ownRect = shown(own);
+    if (!inColumn(ownRect)) throw new Error("premise: the element is not in the hint's column");
+    const rects = [
+      ...Array.from(element.querySelectorAll("[data-opponent-rows-scroller]"), (scroller) => scroller.getBoundingClientRect()),
+      ...Array.from(rest, shown),
+    ].filter(inColumn);
+    return { own: ownRect.bottom, rest: Math.max(...rects.map((rect) => rect.bottom)) };
+  }, { own: ownHandle, keep, column: { x: column.x, width: column.width } });
+}
+
+test("4-seat split, collapsed lands: a first-run hint yields over only the transparent rim of the lands summary's resize grip, which still takes the pointer there", async ({ page }) => {
+  // Customize Layout gives seat 3's lands summary its resize handle: a 36 px
+  // slider that paints nothing itself, around a 20 px grip (ResizeHandle.tsx).
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "lands-only", layout: "split", collapsedZone: "lands" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const area = page.getByTestId("player-area-3");
+  await expect(hint).toHaveCount(1);
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const slider = area.getByRole("slider", { name: "Resize" });
+  await expect(slider).toHaveCount(1);
+  const grip = slider.locator(":scope > span[aria-hidden]");
+  expect(await slider.evaluate((element) => getComputedStyle(element).backgroundColor), "premise: the slider paints no fill").toBe("rgba(0, 0, 0, 0)");
+  const hintBox = (await hint.boundingBox())!;
+  const sliderBox = (await slider.boundingBox())!;
+  const gripBox = (await grip.boundingBox())!;
+  // Premises: below the grip only the slider's transparent rim is in the
+  // hint's column, and the hint starts below it.
+  const bottoms = await ownAndRestBottoms(area, slider, ":scope > span[aria-hidden]", hintBox);
+  expect(bottoms.rest).toBeGreaterThanOrEqual(gripBox.y + gripBox.height - 0.5);
+  expect(bottoms.own - bottoms.rest, "premise: the rim reaches past everything else").toBeGreaterThan(3);
+  expect(hintBox.y).toBeGreaterThan(bottoms.own + 40);
+
+  // Park the hint's top inside the rim, below the grip: it yields.
+  const park = (bottoms.own + bottoms.rest) / 2;
+  await dragRail(page, park - hintBox.y);
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+  // The rim still takes the pointer: nothing is drawn over it.
+  const rimPoint = { x: sliderBox.x + sliderBox.width / 2, y: (bottoms.own + park) / 2 };
+  expect(await slider.evaluate((element, point) => {
+    const hit = document.elementFromPoint(point.x, point.y);
+    return hit !== null && (hit === element || element.contains(hit));
+  }, rimPoint), "the rim below the grip takes the pointer").toBe(true);
+
+  // Down until the hint clears the rim by 8 px: it returns and stays.
+  await dragRail(page, bottoms.own + 8 - park);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+});
+
+test("4-seat split, art crop: a first-run hint yields over the part of a planeswalker's loyalty shield that reaches past its card and numeral", async ({ page }) => {
+  // Seat 3's Jace Beleren, as an art crop: its loyalty badge sits 5 px past the
+  // face's bottom (ArtCropCard.tsx), its shield drawn by mana-font glyphs on
+  // empty elements (the font's ::before), its numeral in the middle.
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "planeswalker", layout: "split", display: "art_crop" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const area = page.getByTestId("player-area-3");
+  const card = area.locator('[data-permanent-card="104"]');
+  const badge = card.locator('[data-loyalty-badge="total"]');
+  await expect(hint).toHaveCount(1);
+  await expect(badge).toBeVisible();
+  const glyphs = badge.locator("i.ms");
+  await expect(glyphs).toHaveCount(3);
+  expect(await glyphs.first().evaluate((element) => ({
+    children: element.childNodes.length,
+    glyph: getComputedStyle(element, "::before").content,
+    font: getComputedStyle(element).fontFamily,
+  })), "premise: an empty element whose shield the mana font's ::before draws").toEqual(expect.objectContaining({ children: 0, font: expect.stringContaining("Mana") }));
+  expect(await glyphs.first().evaluate((element) => getComputedStyle(element, "::before").content)).not.toBe("none");
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const hintBox = (await hint.boundingBox())!;
+  // Premises: the shield reaches past the card's face and its numeral (and
+  // everything else in the hint's column), and the hint starts below it.
+  const bottoms = await ownAndRestBottoms(area, badge, ":scope > span:last-child", hintBox);
+  const numeral = (await badge.locator(":scope > span:last-child").boundingBox())!;
+  expect(await badge.locator(":scope > span:last-child").textContent()).toBe("3");
+  expect(bottoms.rest).toBeGreaterThanOrEqual(numeral.y + numeral.height - 0.5);
+  expect(bottoms.own - bottoms.rest, "premise: the shield reaches past everything else").toBeGreaterThan(3);
+  expect(hintBox.y).toBeGreaterThan(bottoms.own + 40);
+
+  // Park the hint's top inside the shield's lower rim: it yields.
+  const park = (bottoms.own + bottoms.rest) / 2;
+  await dragRail(page, park - hintBox.y);
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+
+  // Down until the hint clears the shield by 8 px: it returns and stays.
+  await dragRail(page, bottoms.own + 8 - park);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
 });
 
 // Each opponent has only its commander, shown inline as its card or compact as
@@ -1486,15 +1691,18 @@ test("a first-run hint yields when a band resize carries an opponent's rows unde
 });
 
 // A narrow-rail board against a wide-rail one that is wider (700 x 740, then
-// 900 x 740) or, at the same width, shorter (900 x 900, then 900 x 800): the
+// 900 x 740) or, at the same width, shorter (900 x 900, then 900 x 850): the
 // hint's footprint follows the viewport's height as well as its width. At each
 // pair the wide hint's column is clear of the opponent's creatures, so one park
-// position meets all three conditions below (measured: 80 px and 21.8 px of
-// room); at 760 x 740 the wide column takes in a creature the narrow one does
-// not, and no park position exists.
+// position meets all three conditions below. The room depends on how the wide
+// hint wraps, so on the font: measured 80 px and 63.9 px with Noto Sans, 60 px
+// and 45.9 px with DejaVu Sans (the hosted runner's), where the wide hint is
+// 20 px taller. At 900 x 800 DejaVu Sans leaves 3.8 px. At 760 x 740 the wide
+// column takes in a creature the narrow one does not, and no park position
+// exists.
 const orientationCases = [
   { change: "a wider", portrait: { width: 700, height: 740 }, landscape: { width: 900, height: 740 } },
-  { change: "a shorter, same-width", portrait: { width: 900, height: 900 }, landscape: { width: 900, height: 800 } },
+  { change: "a shorter, same-width", portrait: { width: 900, height: 900 }, landscape: { width: 900, height: 850 } },
 ] as const;
 for (const { change, portrait, landscape } of orientationCases) test(`a first-run hint measures afresh at a new viewport size: yielded where the rail is narrow, shown once ${change} wide-rail board fits it, yielded again where it is narrow`, async ({ page }) => {
   // The rail keeps one Customize Layout offset across viewport sizes. Where
@@ -1547,7 +1755,11 @@ for (const { change, portrait, landscape } of orientationCases) test(`a first-ru
 });
 
 test("a first-run hint follows a split/focused board switch: shown clear of the split rows, yielded again over the focused rows", async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 1200 });
+  // 1300 px tall: in split, the parked hint and the gap below it end 79 px
+  // (Noto Sans) or 59 px (DejaVu Sans, the hosted runner's font, where the hint
+  // wraps 20 px taller) above seat 3's creature row. At 1200 px DejaVu Sans
+  // brings that band 0.7 px into the row, so the hint rightly yields there.
+  await page.setViewportSize({ width: 1600, height: 1300 });
   await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused" });
   const rail = page.locator("[data-mobile-action-right]");
   const hint = rail.locator("[data-rail-nudge]");

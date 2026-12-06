@@ -88,19 +88,46 @@ const OPPONENT_CARDS_SELECTOR = "[data-opponent-cards]";
  * object or a group of them (a collapsed lands or support summary, a commander
  * card, an emblem chip), each control, the command dock, and each surface
  * marked `data-board-surface` (a card group with its badges, a summary tile
- * with its grip, a creature-grid header chip). A root counts with everything
- * inside it, so a card's exile ghosts, keyword strip, attachments, arrow and
- * corner badges count even where they reach past the card.
+ * with its grip, a creature-grid header chip). Everything inside a root that
+ * shows counts (`paintedBoxes`), so a card's exile ghosts, keyword strip,
+ * attachments, arrow and corner badges count even where they reach past the
+ * card.
  */
 const SURFACE_ROOT_SELECTOR = [
   "[data-permanent-card]", "[data-grouped-ids]", "[data-object-id]", "[data-command-dock]",
   "[data-board-surface]", "button", '[role="button"]', '[role="slider"]',
 ].join(", ");
 
+/** Computed `visibility` values that paint nothing. */
+const VEILED: ReadonlySet<string> = new Set(["hidden", "collapse"]);
+
+/** What a player can press, drag or focus: it counts whole, whatever it paints. */
+const INTERACTIVE_SELECTOR = [
+  "[role]", "[tabindex]", "button", "a", "input", "select", "textarea", "[data-permanent-card]",
+].join(", ");
+
+/** Computed `position` values that take a box out of its parent's flow. */
+const OUT_OF_FLOW: ReadonlySet<string> = new Set(["absolute", "fixed"]);
+
 /**
- * Every box an opponent row paints: each surface root and each element inside
- * it, as much of it as its scrollports show. Boxes are kept apart (never one
- * union), and empty ones are skipped, so a hidden element never stretches a box.
+ * Every box an opponent row shows: each element under a surface root, as much
+ * of it as its scrollports show. Boxes are kept apart (never one union), and
+ * empty ones are skipped, so a hidden element never stretches a box. Three
+ * kinds of element do not count, though their boxes remain:
+ * - one whose computed `visibility` is `hidden` or `collapse`: a card veiled
+ *   while its flight or animation stands in for it, and its exile ghosts. A
+ *   child that sets `visibility: visible` inside it still counts;
+ * - one at `opacity: 0`, or inside one up to and including the row: an attack
+ *   arrow as it mounts. Its fade-in writes its style, so the card row's
+ *   observer measures again as it shows;
+ * - a wrapper around only those: an element that nobody presses or focuses,
+ *   with no text of its own, whose children in the flow (the ones its box is
+ *   laid out from) are each veiled, transparent or such a wrapper themselves. A
+ *   collapsed group's surface and ring wrappers around its veiled card are
+ *   these; its ×N button, positioned over the wrapper, counts for itself.
+ * An element with no children in the flow, and anything a player can press,
+ * drag or focus, counts by its box alone: what it paints there (a font glyph
+ * drawn by a pseudo-element, a transparent touch target) is never guessed at.
  */
 function paintedBoxes(holder: Element): DOMRect[] {
   const elements = new Set<Element>();
@@ -109,10 +136,37 @@ function paintedBoxes(holder: Element): DOMRect[] {
     elements.add(root);
     for (const inner of Array.from(root.querySelectorAll("*"))) elements.add(inner);
   }
+  // Each answer is kept for this walk: wrappers and ancestors are asked often.
+  const transparent = new Map<Element, boolean>();
+  const isTransparent = (element: Element): boolean => {
+    const known = transparent.get(element);
+    if (known !== undefined) return known;
+    const parent = element.parentElement;
+    const answer = getComputedStyle(element).opacity === "0"
+      || (element !== holder && parent !== null && isTransparent(parent));
+    transparent.set(element, answer);
+    return answer;
+  };
+  const isHidden = (element: Element) => VEILED.has(getComputedStyle(element).visibility) || isTransparent(element);
+  const hollow = new Map<Element, boolean>();
+  const isHollowWrapper = (element: Element): boolean => {
+    const known = hollow.get(element);
+    if (known !== undefined) return known;
+    let answer = false;
+    if (!element.matches(INTERACTIVE_SELECTOR)
+      && !Array.from(element.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())) {
+      const inFlow = Array.from(element.children).filter((child) => !OUT_OF_FLOW.has(getComputedStyle(child).position));
+      answer = inFlow.length > 0 && inFlow.every((child) => isHidden(child) || isHollowWrapper(child));
+    }
+    hollow.set(element, answer);
+    return answer;
+  };
   const boxes: DOMRect[] = [];
   for (const element of elements) {
     const box = visibleRect(element);
-    if (box.width > 0 && box.height > 0) boxes.push(box);
+    if (box.width <= 0 || box.height <= 0) continue;
+    if (isHidden(element) || isHollowWrapper(element)) continue;
+    boxes.push(box);
   }
   return boxes;
 }
@@ -160,11 +214,12 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
  * whole, and everything painted in the rows marked `data-opponent-cards`:
  * each opponent's creatures (the row of cards, or the crowded creature grid)
  * and a split pane's other row and middle row. What a row paints is each
- * surface root (`SURFACE_ROOT_SELECTOR`) with every element inside it, each as
- * its live rectangle as much as its scrollports show: a tapped or attached
- * card, its decorations, a collapsed summary, the command dock, a group's
- * badges. Those rows' empty space does not count, so the hint still shows
- * beside them.
+ * element under a surface root (`SURFACE_ROOT_SELECTOR`), each as its live
+ * rectangle as much as its scrollports show: a tapped or attached card, its
+ * decorations, a collapsed summary, the command dock, a group's badges. Those
+ * rows' empty space does not count, so the hint still shows beside them, and
+ * neither does what is veiled (`visibility`), fully transparent
+ * (`opacity: 0`), or a wrapper around only such things (`paintedBoxes`).
  *
  * The hints stay in their first-run order: a yielded hint is "not now", and
  * the next one still waits for it to be dismissed (deliberate).
@@ -185,7 +240,8 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
  * resizing anything, so each card row's subtree is observed for `style`,
  * `class` and children too; that measure runs as the change is written, before
  * the frame is painted, and applies its answer at once, so a turning card or a
- * new decoration is never painted under the hint.
+ * new decoration is never painted under the hint. Targets that leave the
+ * document (a yielded hint, a remounted row) are let go at the next measure.
  *
  * A measure applies at most two answers and never leaves the hint painted over
  * a card. The mutation records its own commit writes (the hint mounting or
@@ -237,6 +293,20 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
       mutated.add(element);
       mutationObserver?.observe(element, { attributes: true, attributeFilter: ["style", "class"], childList: true });
     };
+    // GamePage unmounts a yielded hint and mounts a new one when it returns, and
+    // a row can remount, so each measure first lets go of every target that has
+    // left the document: one priority window may yield and return many times.
+    // A MutationObserver holds its targets weakly (the target holds the
+    // registration), so dropping them from the sets is enough there.
+    const forgetDetached = () => {
+      for (const element of sized) {
+        if (element.isConnected) continue;
+        sized.delete(element);
+        resizeObserver?.unobserve(element);
+      }
+      for (const element of mutated) if (!element.isConnected) mutated.delete(element);
+      for (const element of cardRows) if (!element.isConnected) cardRows.delete(element);
+    };
     const observePath = (from: Element | null) => {
       const board = from?.closest(BOARD_SELECTOR) ?? document.body;
       for (let element = from; element; element = element.parentElement) {
@@ -248,6 +318,7 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
     };
     /** Whether the hint, drawn or not as it is now, would sit over an opponent's rows; null with no rail. */
     const read = (): boolean | null => {
+      forgetDetached();
       const rail = document.querySelector<HTMLElement>(RAIL_SELECTOR);
       if (!rail) return null;
       observePath(rail);
@@ -296,6 +367,8 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
       current = next;
       mutationObserver?.takeRecords();
       cardObserver?.takeRecords();
+      // A hint that just yielded has left the document: let it go now.
+      forgetDetached();
     };
     const measure = () => {
       const covers = read();
