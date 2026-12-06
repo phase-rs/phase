@@ -1642,8 +1642,11 @@ fn drive_token_event_delivery(
     // (`deliver_with_held_copy_owner`). The window closes before the owner is re-parked,
     // at whichever exit the delivery took, so the re-park reads the frame and the order
     // of the re-park is unchanged.
-    let (delivery, owed) = deliver_with_held_copy_owner(state, held_frame.as_ref(), |state| {
-        deliver_token_event_positions(state, cursor, pause_event, events)
+    // Keep the remaining positions of a resumed event in the same pre-entry board segment.
+    let (delivery, owed) = crate::game::pre_entry_view::with_copy_batch_board(state, |state| {
+        deliver_with_held_copy_owner(state, held_frame.as_ref(), |state| {
+            deliver_token_event_positions(state, cursor, pause_event, events)
+        })
     });
     // CR 608.2c: a paused exit hands over what it owes now and settles the
     // offered batch; a completed one hands over the event's ids.

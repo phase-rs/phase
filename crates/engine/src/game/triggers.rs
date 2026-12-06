@@ -13738,13 +13738,14 @@ fn entry_event_is_held(state: &GameState, event: &GameEvent) -> bool {
             }))
 }
 
-/// CR 117.5 + CR 614.12a + CR 616.1f: has the action settled? `Priority` with no
-/// replacement parked is the complement of "any pause", so no prompt shape is
-/// enumerated, as in `effects::token::realize_settled_token_battlefield_entry`.
-/// `pending_replacement` is read as a field because the record is parked before
-/// its wait is installed (see `engine_priority::run_post_action_pipeline`).
+/// CR 117.5 + CR 614.12a + CR 616.1f: an action settles at Priority after
+/// its replacement and compound token delivery have finished. A batch that
+/// just finished an entry temporarily sets Priority before resuming the rest
+/// of its event, so the cursor still owns those entries at that boundary.
 fn action_has_settled(state: &GameState) -> bool {
-    matches!(state.waiting_for, WaitingFor::Priority { .. }) && state.pending_replacement.is_none()
+    matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && state.pending_replacement.is_none()
+        && !super::effects::counters::parked_token_event_delivery_is_ready(state)
 }
 
 /// CR 614.12a + CR 616.1 + CR 707.5: is a battlefield entry still being made?
@@ -13777,6 +13778,9 @@ pub(crate) fn battlefield_entry_in_progress(state: &GameState) -> bool {
         )
         || !state.liminal_entries.is_empty()
         || state.pending_token_battlefield_entry.is_some()
+        // CR 603.6a: finishing one batch still leaves the other positions of
+        // its compound creation in the same battlefield-entry instruction.
+        || super::effects::counters::parked_token_event_delivery_is_ready(state)
         || state.deferred_entry_events.iter().any(|parked| {
             matches!(
                 parked.state,
