@@ -5810,11 +5810,12 @@ pub(super) fn match_excess_damage_all(
 /// opponent-controlled; for the unscoped heads the event is the team's one
 /// combined attack (CR 805.10b).
 ///
-/// CR 506.2 + CR 603.2c: If `trigger.valid_card` is set, the trigger is an
-/// "attack with one or more <TYPE>" form — it fires iff at least one declared
-/// attacker passes BOTH the player-scope gate and the type filter. With no
-/// `valid_card`, any attacker satisfies the type gate. Neither gate counts
-/// attackers: the event itself is the "one or more" ceiling (CR 603.2c).
+/// CR 506.2 + CR 603.2c: `trigger.valid_card` filters which declared attackers
+/// are eligible: an attacker counts only if it passes BOTH the player-scope gate
+/// and the type filter. With no `valid_card`, any attacker passes the type gate.
+/// This matcher admits the event when at least one attacker is eligible; how many
+/// must qualify is the trigger's own event condition (e.g. Argent Dais's "two or
+/// more creatures attack"), checked separately (CR 603.2).
 pub(super) fn match_you_attack(
     event: &GameEvent,
     trigger: &TriggerDefinition,

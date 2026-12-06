@@ -143,8 +143,8 @@ fn attack(runner: &mut GameRunner, attacks: &[(ObjectId, AttackTarget)]) {
     runner.advance_until_stack_empty();
 }
 
-/// CR 508.3e: a 4-power attacker satisfies "one or more creatures with power 4
-/// or greater".
+/// Bitter Work's Oracle rider "with power 4 or greater" admits a 4-power
+/// attacker; CR 508.3e supplies the attacked-player event.
 #[test]
 fn power_four_attacker_draws() {
     let board = setup(&[(4, 4)], false);
@@ -167,7 +167,8 @@ fn power_four_attacker_draws() {
     );
 }
 
-/// CR 508.3e: a 3-power attacker does not satisfy "power 4 or greater". The
+/// Bitter Work's Oracle rider "power 4 or greater" rejects a 3-power attacker
+/// (CR 508.3e supplies the attacked-player event). The
 /// reach guard keeps this negative from passing vacuously if the head regresses
 /// to `Unknown`.
 #[test]
