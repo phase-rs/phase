@@ -23,7 +23,12 @@
 //!   turn and becomes a Coward in addition to its other types until end of
 //!   turn.\nTime travel." Killer {2}{R}{R} Sorcery: "Killer deals 3 damage to
 //!   target creature and each other creature that shares a creature type with
-//!   it."
+//!   it." The committed card fixture parses Killer as `Effect::Unimplemented`
+//!   with no target, so the engine casts it with no target; rows that need
+//!   both halves to target use Dead // Gone.
+//! - Dead // Gone — Dead {R} Instant: "Dead deals 2 damage to target
+//!   creature." Gone {2}{R} Instant: "Return target creature you don't control
+//!   to its owner's hand."
 //! - As Foretold {2}{U} Enchantment: "At the beginning of your upkeep, put a
 //!   time counter on this enchantment.\nOnce each turn, you may pay {0} rather
 //!   than pay the mana cost for a spell you cast with mana value X or less,
@@ -323,28 +328,38 @@ fn assert_forged_cast_refused(runner: &mut GameRunner, object_id: ObjectId, name
 // U1: the face election opens only when some face is castable
 // ---------------------------------------------------------------------------
 
-/// A1: no creature anywhere, so neither half of Coward // Killer has a target.
+/// A1: no creature anywhere, so neither half of Dead // Gone has a target
+/// (CR 601.2c). Control: one P1 creature lists the cast and opens the
+/// election.
 #[test]
 fn split_card_with_no_castable_half_refuses_the_election() {
     let Some(db) = load_db() else {
         return;
     };
+    let mana = [
+        ManaType::Red,
+        ManaType::Red,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ];
     let mut sc = scenario();
-    let coward = sc.add_real_card(P0, "Coward", Zone::Hand, db);
-    pool(
-        &mut sc,
-        &[
-            ManaType::Red,
-            ManaType::Red,
-            ManaType::Red,
-            ManaType::Red,
-            ManaType::Colorless,
-            ManaType::Colorless,
-        ],
-    );
+    let dead = sc.add_real_card(P0, "Dead", Zone::Hand, db);
+    pool(&mut sc, &mana);
     let mut runner = build(sc, db);
-    assert!(!cast_listed(&runner, coward));
-    assert_forged_cast_refused(&mut runner, coward, "Coward");
+    assert!(!cast_listed(&runner, dead));
+    assert_forged_cast_refused(&mut runner, dead, "Dead");
+
+    let mut sc = scenario();
+    let dead = sc.add_real_card(P0, "Dead", Zone::Hand, db);
+    sc.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    pool(&mut sc, &mana);
+    let mut runner = build(sc, db);
+    assert!(cast_listed(&runner, dead), "reach: a half has a target");
+    let waiting = cast(&mut runner, dead);
+    assert!(
+        matches!(waiting, WaitingFor::ModalFaceChoice { .. }),
+        "{waiting:?}"
+    );
 }
 
 /// A3: Esika // The Prismatic Bridge with no mana. Control: {G}{G}{G} lists the
@@ -382,30 +397,39 @@ fn split_card_with_both_halves_castable_offers_both_and_casts_the_back_half() {
         return;
     };
     let mut sc = scenario();
-    let coward = sc.add_real_card(P0, "Coward", Zone::Hand, db);
+    let dead = sc.add_real_card(P0, "Dead", Zone::Hand, db);
     let bear = sc.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
     sc.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
-    pool(
-        &mut sc,
-        &[ManaType::Red, ManaType::Red, ManaType::Red, ManaType::Red],
-    );
+    pool(&mut sc, &[ManaType::Red, ManaType::Red, ManaType::Red]);
     let mut runner = build(sc, db);
-    assert!(cast_listed(&runner, coward));
-    let waiting = cast(&mut runner, coward);
+    assert!(cast_listed(&runner, dead));
+    let waiting = cast(&mut runner, dead);
     assert!(
         matches!(waiting, WaitingFor::ModalFaceChoice { .. }),
         "{waiting:?}"
     );
     assert_eq!(offered_modal_faces(&runner), vec![false, true]);
-    act(&mut runner, GameAction::ChooseModalFace { back_face: true });
+    let waiting = act(&mut runner, GameAction::ChooseModalFace { back_face: true });
+    let WaitingFor::TargetSelection { .. } = waiting else {
+        panic!("expected target selection: {waiting:?}");
+    };
     select_targets(&mut runner, vec![TargetRef::Object(bear)]);
-    assert_eq!(stack_top_name(&runner), "Killer");
+    assert_eq!(stack_top_name(&runner), "Gone");
+    assert_priority(&runner);
+    assert!(runner.state().players[0].mana_pool.is_empty());
 }
 
 /// A7: outside the library the election keeps a face castable only through
 /// repeated activations of one mana-ability permanent. Toralf {2}{R}{R} is
 /// paid by the Island and three Treasonous Ogre activations (CR 605.3a), which
 /// the per-face castability test does not credit (#1234).
+///
+/// The cast is announced with `CastPaymentMode::Manual`. Under Auto, the
+/// payment router's manual-feasibility probe credits the same one activation
+/// per permanent, so the reducer itself refuses the Auto cast of Toralf
+/// ("Cannot pay mana cost") whatever the election offers — #1234 again, and
+/// outside #10306. Manual opens the mana-payment step (CR 601.2g), so only the
+/// election's face filter decides whether Toralf is offered.
 #[test]
 fn hand_election_keeps_a_face_payable_through_repeated_mana_ability_activations() {
     let Some(db) = load_db() else {
@@ -418,7 +442,16 @@ fn hand_election_keeps_a_face_payable_through_repeated_mana_ability_activations(
     let mut runner = build(sc, db);
     assert_eq!(runner.state().players[0].life, 20);
     assert!(cast_listed(&runner, toralf));
-    let waiting = cast(&mut runner, toralf);
+    let card_id = runner.state().objects[&toralf].card_id;
+    let waiting = act(
+        &mut runner,
+        GameAction::CastSpell {
+            object_id: toralf,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        },
+    );
     let WaitingFor::ModalFaceChoice { .. } = waiting else {
         panic!("expected the face election: {waiting:?}");
     };
@@ -480,25 +513,33 @@ fn as_foretold_free_cast_of_the_castable_half_completes() {
     assert!(state.players[0].mana_pool.is_empty());
 }
 
-/// B2: with X = 4 both halves are offered — the gate reads the elected half's
-/// mana value (CR 709.3a; As Foretold ruling), and Killer casts for {0}.
+/// B2: Dead // Gone with X = 3. CR 709.4b: the card's combined mana value is
+/// 4, but the gate reads the elected half's (CR 709.3a; As Foretold ruling):
+/// both halves are offered, and Gone (MV 3) casts for {0}.
 #[test]
 fn as_foretold_reads_the_elected_half_mana_value() {
     let Some(db) = load_db() else {
         return;
     };
     let mut sc = scenario();
-    let foretold = as_foretold(&mut sc, db, 4);
-    let coward = sc.add_real_card(P0, "Coward", Zone::Hand, db);
+    let foretold = as_foretold(&mut sc, db, 3);
+    let dead = sc.add_real_card(P0, "Dead", Zone::Hand, db);
     let bear = sc.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
     sc.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
     let mut runner = build(sc, db);
-    cast(&mut runner, coward);
+    assert!(cast_listed(&runner, dead));
+    let waiting = cast(&mut runner, dead);
+    let WaitingFor::ModalFaceChoice { .. } = waiting else {
+        panic!("expected the face election: {waiting:?}");
+    };
     assert_eq!(offered_modal_faces(&runner), vec![false, true]);
-    act(&mut runner, GameAction::ChooseModalFace { back_face: true });
+    let waiting = act(&mut runner, GameAction::ChooseModalFace { back_face: true });
+    let WaitingFor::TargetSelection { .. } = waiting else {
+        panic!("expected target selection: {waiting:?}");
+    };
     select_targets(&mut runner, vec![TargetRef::Object(bear)]);
     accept_free_alternative(&mut runner);
-    assert_eq!(stack_top_name(&runner), "Killer");
+    assert_eq!(stack_top_name(&runner), "Gone");
     assert_priority(&runner);
     let state = runner.state();
     assert!(state.alt_cost_grant_permissions_used.contains(&foretold));
