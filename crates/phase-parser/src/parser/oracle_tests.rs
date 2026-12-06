@@ -13,7 +13,7 @@ use crate::types::ability::{
     AdditionalCostOrigin, AdditionalCostPaymentSource, BlockPairDirection, ChooseOneOfKind,
     CoinFlipRun, CombatRelation, CombatRelationSubject, CopyRecipient, CountScope,
     CounterAdjustment, DamageKindFilter, DoorLockOp, PlayerRelation,
-    SpellStackToGraveyardReplacement, SubAbilityLink, TargetReadOrigin,
+    SpellStackToGraveyardReplacement, SubAbilityLink, TargetReadOrigin, TriggerConstraint,
 };
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::identifiers::TrackedSetId;
@@ -42293,4 +42293,42 @@ fn attachment_relative_clause_kaima_preserves_both_controllers() {
         "expected counters on Kaima based on the goaded set, got {:?}",
         counters.effect
     );
+}
+
+/// CR 603.2b + CR 102.2: The Theorist, Jace Beleren — the first line is a
+/// beginning-of-each-opponent's-draw-step trigger that draws for the controller.
+/// The full-card parse must keep it as a Phase trigger (not drop it into a
+/// loyalty ability or a static).
+#[test]
+fn theorist_jace_beleren_parses_opponents_draw_step_trigger() {
+    let text = "At the beginning of each opponent's draw step, you draw a card.\n\
++1: Create a 1/1 blue Illusion creature token.\n\
+\u{2212}2: For each opponent, return up to one target artifact or creature that player controls to its owner's hand.\n\
+\u{2212}6: Draw three cards. Then put X +1/+1 counters on each creature you control, where X is the number of cards in your hand.";
+    let parsed = parse_oracle_text(
+        text,
+        "The Theorist, Jace Beleren",
+        &[],
+        &["Legendary".to_string(), "Planeswalker".to_string()],
+        &["Jace".to_string()],
+    );
+    let trigger = parsed
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::Phase && t.phase == Some(Phase::Draw))
+        .unwrap_or_else(|| {
+            panic!(
+                "expected an opponent's-draw-step trigger, got {:?}",
+                parsed.triggers
+            )
+        });
+    assert_eq!(
+        trigger.constraint,
+        Some(TriggerConstraint::OnlyDuringOpponentsTurn)
+    );
+    assert_eq!(trigger.valid_target, Some(TargetFilter::Opponent));
+    match trigger.execute.as_ref().map(|a| a.effect.as_ref()) {
+        Some(Effect::Draw { target, .. }) => assert_eq!(target, &TargetFilter::Controller),
+        other => panic!("expected a controller Draw, got {other:?}"),
+    }
 }
