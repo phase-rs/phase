@@ -8,6 +8,7 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import type { GroupedPermanent } from "../../viewmodel/battlefieldProps";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { GroupedPermanentDisplay } from "./GroupedPermanent.tsx";
+import { permanentTapAngle, tapRestOverhang } from "./tapGeometry.ts";
 import {
   getGroupRenderMode,
   groupCardScale,
@@ -36,6 +37,10 @@ interface BattlefieldRowProps {
    *  third-width pane's short creature band, bleeding cards over the rows
    *  above; a lower floor lets the measure-based fit actually fit. */
   splitOverview?: boolean;
+  /** Reserve the tilt overhang at the row's own edges (inline sides, top, bottom) as well as between cards. Rows painted inside the
+   *  opponent OpponentPaintRow already carry that clearance on the wrapper, so they pass false and add only the gap and row-gap
+   *  reserve between cards. */
+  reserveEdges?: boolean;
 }
 
 const ROW_JUSTIFY: Record<string, string> = {
@@ -81,9 +86,11 @@ export function BattlefieldRow({
   dividerBeforeIndex,
   fixedSize = false,
   splitOverview = false,
+  reserveEdges = true,
 }: BattlefieldRowProps) {
   const { t } = useTranslation("game");
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
+  const tapRotation = usePreferencesStore((s) => s.tapRotation);
   const isCompactHeight = useIsCompactHeight();
   const combatMode = useUiStore((s) => s.combatMode);
   const [viewportScale, setViewportScale] = useState(screenScale);
@@ -131,6 +138,10 @@ export function BattlefieldRow({
   if (!hasGroups) return null;
 
   const isArtCrop = battlefieldCardDisplay === "art_crop";
+  // Tilted (tapped) cards paint past their layout box. Reserve that overhang in the row (gaps, edges, top and bottom) in every
+  // pose, so a tap never reflows the row and never overlaps a neighbour, the window edge or the adjacent row.
+  const overhang = tapRestOverhang(isArtCrop ? ART_CROP_AR : FULL_CARD_AR, permanentTapAngle(isCompactHeight, tapRotation));
+  const faceH = isArtCrop ? "var(--art-crop-h)" : "var(--card-h)";
 
   // Non-creature rows keep a min-height from CSS vars
   const minH = rowType !== "creatures"
@@ -194,9 +205,10 @@ export function BattlefieldRow({
       // MIN_CARD_H, cards would shrink illegibly, so wrap to multi-row.
       // Only the rendered height is clamped up to MIN_CARD_H, keeping the
       // decision independent of the clamp.
+      // Overhang reserve: (n - 1) gaps and both row edges each add `overhang.inline` per unit card height; top and bottom add `overhang.block`.
       const availableForCards = cw - Math.max(0, n - 1) * gap - totalVisibleStagger;
-      const widthPerGroup = n > 0 ? availableForCards / totalVisibleSlotWidth : cw;
-      const naturalCardH = Math.min(ch / tallestCardScale, widthPerGroup / activeAr, MAX_CARD_H);
+      const heightFromWidth = n > 0 ? availableForCards / (totalVisibleSlotWidth * activeAr + (n + 1) * overhang.inline) : cw;
+      const naturalCardH = Math.min(ch / (tallestCardScale + 2 * overhang.block), heightFromWidth, MAX_CARD_H);
       const singleRowCardH = Math.max(MIN_CARD_H, naturalCardH);
 
       if (naturalCardH >= MIN_CARD_H) {
@@ -217,13 +229,12 @@ export function BattlefieldRow({
         const rowGap = 12; // gap-y-3
         let bestH = MIN_CARD_H;
         for (let rows = 2; rows <= 4; rows++) {
-          const cardHFromHeight = (ch - (rows - 1) * rowGap) / rows / tallestCardScale;
+          const cardHFromHeight = (ch - (rows - 1) * rowGap) / (rows * tallestCardScale + (2 + 2 * (rows - 1)) * overhang.block);
           const groupsPerRow = Math.ceil(n / rows);
           const staggerPerRow = totalVisibleStagger / rows; // approximate
           // Conservatively assume every oversized card's extra width lands in one row.
           const slotWidthPerRow = groupsPerRow + (totalVisibleSlotWidth - n);
-          const cardW = (cw - (groupsPerRow - 1) * gap - staggerPerRow) / slotWidthPerRow;
-          const cardHFromWidth = cardW / activeAr;
+          const cardHFromWidth = (cw - (groupsPerRow - 1) * gap - staggerPerRow) / (slotWidthPerRow * activeAr + (groupsPerRow + 1) * overhang.inline);
           const cardH = Math.max(MIN_CARD_H, Math.min(cardHFromHeight, cardHFromWidth, MAX_CARD_H));
           if (cardH > bestH) {
             bestH = cardH;
@@ -267,7 +278,15 @@ export function BattlefieldRow({
     <div
       ref={containerRef}
       className={`relative flex ${minH} ${rowType === "creatures" ? `${creatureClass} ${creatureWrap ? "gap-x-2 gap-y-3" : "gap-2"}` : nonCreatureClass} ${ROW_JUSTIFY[rowType]} ${className ?? ""}`}
-      style={rowStyle}
+      style={{
+        ...rowStyle,
+        columnGap: `calc(0.5rem + ${faceH} * ${overhang.inline})`,
+        rowGap: `calc(${rowType === "creatures" ? "0.75rem" : "0.5rem"} + 2 * ${faceH} * ${overhang.block})`,
+        ...(reserveEdges ? {
+          paddingInline: `calc(${faceH} * ${overhang.inline})`,
+          paddingBlock: `calc(${faceH} * ${overhang.block})`,
+        } : {}),
+      }}
     >
       {rowType === "creatures" && expandedGroupIds.size > 0 && (
         <button

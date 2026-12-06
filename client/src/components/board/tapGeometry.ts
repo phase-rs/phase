@@ -157,3 +157,16 @@ export function tapSweepClearance(face: "--card" | "--art-crop", angle: number) 
     inline: `max(0px, calc((${height} * sin(${inlinePeak}) + ${width} * cos(${inlinePeak}) - ${width}) / 2))`,
   };
 }
+
+/** Resting-pose overhang of a tilted card beyond its layout box, per unit of card height, on each side.
+ * A card of aspect w/h = `aspect` rotated by `angle` paints (h*sin + w*cos) wide and (w*sin + h*cos) tall around the same
+ * centre; the excess over its layout box is what a neighbour or the next row must leave free so tilted cards never
+ * overlap or cross into another row. Rows reserve it permanently (tapping must not reflow the row).
+ */
+export function tapRestOverhang(aspect: number, angle: number): { inline: number; block: number } {
+  const a = angle * Math.PI / 180;
+  return {
+    inline: Math.max(0, (Math.sin(a) + aspect * (Math.cos(a) - 1)) / 2),
+    block: Math.max(0, (aspect * Math.sin(a) + Math.cos(a) - 1) / 2),
+  };
+}

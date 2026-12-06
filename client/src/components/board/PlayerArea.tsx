@@ -668,7 +668,7 @@ export function PlayerArea({
                 <OpponentRowsScroller gap={areaGap}>
                   {(partitioned?.other.length ?? 0) > 0 && (
                     <OpponentPaintRow row="other" style={otherPaintStyle ?? {}} heightFraction={opponentRowsHeightFraction}>
-                      <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
+                      <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" reserveEdges={false} />
                     </OpponentPaintRow>
                   )}
                   {middleRow}

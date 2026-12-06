@@ -147,6 +147,7 @@ export function BattlefieldZoneOverflow({
         dividerBeforeIndex={dividerBeforeIndex}
         className={className}
         splitOverview={splitOverview}
+        reserveEdges={!renderInlineRow}
       />
     );
     return renderInlineRow ? renderInlineRow(row) : row;
