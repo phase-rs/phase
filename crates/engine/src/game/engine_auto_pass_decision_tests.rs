@@ -4414,13 +4414,26 @@ fn a_paused_representative_does_not_block_its_auto_pass_teammate() {
         automatic_pass_authorization(&state, PlayerId(0)),
         Some(true)
     );
-    assert!(matches!(
-        select_auto_pass_drive(&mut state.clone(), PlayerId(0)),
-        AutoPassDrive::Drive {
-            seat: PlayerId(1),
-            limit: None
-        }
-    ));
+    let drive = select_auto_pass_drive(&mut state.clone(), PlayerId(0));
+    assert!(
+        matches!(
+            drive,
+            AutoPassDrive::Drive {
+                seat: PlayerId(1),
+                limit: None
+            }
+        ),
+        "drive: {}; session {:?}; representative {representative:?}; passes {:?}",
+        match &drive {
+            AutoPassDrive::Drive { seat, limit } => format!("Drive {seat:?} {limit:?}"),
+            AutoPassDrive::Stop => "Stop".to_string(),
+        },
+        state
+            .stack_resolution_session
+            .as_ref()
+            .map(|session| (&session.policy, &session.representatives)),
+        state.priority_passes
+    );
 
     // The drive itself records only P1's pass.
     let waiting_for = state.waiting_for.clone();
