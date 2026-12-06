@@ -117,6 +117,9 @@ for (const layout of LAYOUTS) {
     await page.mouse.click(tileBox.x + tileBox.width - 2, tileBox.y + 2);
     await expect(topRight).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("priority-control-info")).toHaveCount(0);
+    // Back to Normal, so a standing Auto-pass does not run the game on under the rest of the test.
+    await tiles.nth(1).click();
+    await expect(tiles.nth(1)).toHaveAttribute("aria-pressed", "true");
 
     // The badge itself opens help, and so does the part of its target to its
     // right (the target grows only rightward: 44 px wide, 16 px tall).
@@ -128,29 +131,41 @@ for (const layout of LAYOUTS) {
     await expect(page.getByTestId("priority-control-info")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("priority-control-info")).toHaveCount(0);
-    expect(await helpAt(badgeBox.x + badgeBox.width + 8, badgeBox.y + badgeBox.height / 2)).toBe("What the priority modes do");
+    // Right of the badge, inside the viewport (on a narrow screen the badge sits near its edge).
+    const rightX = Math.min(badgeBox.x + badgeBox.width + 8, layout.viewport.width - 2);
+    expect(await helpAt(rightX, badgeBox.y + badgeBox.height / 2)).toBe("What the priority modes do");
+
+    // With the hand mounted, the Hand button may sit where the old upward target
+    // reached (28 px above and 28 px right of the badge). Wherever the two meet, a
+    // tap there opens the hand and leaves help closed.
+    const handButton = page.getByRole("button", { name: /full hand/i });
+    // At desktop width the status row, and so the Hand button, must be mounted next
+    // to the control, or this check is vacuous.
+    if (layout.columns === 4) await expect(handButton).toBeVisible();
+    const handBox = await handButton.isVisible() ? await handButton.boundingBox() : null;
+    const oldTarget = { left: badgeBox.x, right: badgeBox.x + badgeBox.width + 28, top: badgeBox.y - 28 };
+    const meets = handBox !== null
+      && handBox.x + handBox.width > oldTarget.left && handBox.x < oldTarget.right
+      && handBox.y + handBox.height > oldTarget.top && handBox.y < badgeBox.y;
+    if (layout.columns === 4) expect(meets, "the Hand button sits in the old badge target at desktop width").toBe(true);
+    if (meets && handBox) {
+      // On the button's centre line, just inside its right end and inside the old target.
+      const y = handBox.y + handBox.height / 2;
+      const x = Math.max(oldTarget.left + 1, handBox.x + handBox.width - 3);
+      expect(y).toBeGreaterThanOrEqual(oldTarget.top);
+      expect(await helpAt(x, y)).toMatch(/full hand/i);
+      await page.mouse.move(10, 10);
+      await page.mouse.click(x, y);
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await expect(page.getByTestId("priority-control-info")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+    }
 
     // Nothing above the badge is its target: the status row sits there.
     for (const dy of [4, 12, 24]) {
       expect(await helpAt(badgeBox.x + badgeBox.width / 2, badgeBox.y - dy), `${dy}px above the badge`)
         .not.toBe("What the priority modes do");
-    }
-
-    // With the hand mounted, a tap on the Hand button's right strip, the part the
-    // badge target used to cover, opens the hand and leaves help closed.
-    const handButton = page.getByRole("button", { name: /full hand/i });
-    // At desktop width the row, and so the Hand button, must be mounted, or this check is vacuous.
-    if (layout.columns === 4) await expect(handButton).toBeVisible();
-    if (await handButton.isVisible()) {
-      const handBox = await handButton.boundingBox();
-      if (!handBox) throw new Error("hand button has no box");
-      await page.mouse.move(10, 10);
-      await page.mouse.click(handBox.x + handBox.width - 3, handBox.y + handBox.height - 3);
-      await expect(page.getByRole("dialog")).toBeVisible();
-      await expect(page.getByTestId("priority-control-info")).toHaveCount(0);
-    } else {
-      // The status row is desktop-only (lg); below it the hand opens elsewhere.
-      expect(layout.columns).toBe(2);
     }
   });
 }
