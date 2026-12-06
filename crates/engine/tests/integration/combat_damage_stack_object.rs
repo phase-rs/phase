@@ -92,6 +92,7 @@ fn triggered_entry(entry_id: ObjectId, source: ObjectId, controller: PlayerId) -
             description: Some("Whenever this creature attacks, destroy target creature.".into()),
             source_name: "Control Trigger".into(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },

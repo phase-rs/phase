@@ -6438,7 +6438,12 @@ pub(super) fn replay_deferred_entry_events(
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<WaitingFor>, EngineError> {
     collect_deferred_entry_replay(state, source_id);
-    effects::drain_pending_continuation(state, events);
+    // CR 608.2c: A compound creation's cursor belongs to the containing
+    // batch. Its liminal terminal hands over the entry and resumes the cursor
+    // after replay, including any prompt raised by the next entrant.
+    if !effects::counters::parked_token_event_delivery_is_ready(state) {
+        effects::drain_pending_continuation(state, events);
+    }
     // CR 113.2c + CR 603.3b + CR 707.10: `drain_pending_continuation` above may
     // have paused on an interactive trigger. When it pauses it sets
     // `state.pending_trigger` for the active instance and stashes any
@@ -9507,6 +9512,15 @@ pub(super) fn resume_pending_outside_game_card_entry(
     settle_outside_game_entry(state, source_id, event, true, events);
 }
 
+/// CR 614.12a: A live liminal token still owes its committed entry.
+pub(crate) fn liminal_token_entry_resume_is_pending(state: &GameState) -> bool {
+    matches!(
+        state.pending_liminal_entry_resume.as_ref(),
+        Some(crate::types::game_state::PendingLiminalEntryResume::Token { source_id, .. })
+            if state.liminal_entries.contains_key(source_id)
+    )
+}
+
 /// CR 614.12a + CR 111.1: commit a liminal (decided-but-not-yet-entered) token
 /// entry whose "as enters" chain paused on a player prompt, once that prompt —
 /// and every continuation it spawned — has drained back to a priority boundary.
@@ -9577,12 +9591,7 @@ pub(super) fn resume_pending_liminal_token_entry(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> Option<WaitingFor> {
-    let is_resumable_token = matches!(
-        state.pending_liminal_entry_resume.as_ref(),
-        Some(crate::types::game_state::PendingLiminalEntryResume::Token { source_id, .. })
-            if state.liminal_entries.contains_key(source_id)
-    );
-    if !is_resumable_token {
+    if !liminal_token_entry_resume_is_pending(state) {
         return None;
     }
     let Some(crate::types::game_state::PendingLiminalEntryResume::Token {
@@ -15013,7 +15022,8 @@ mod tests {
     /// board with its co-entrants absent, and with nothing else absent. Clone Legion over
     /// P1's [Margle, Quicksilver Gargantuan]; the Gargantuan copy copies P0's Triskelion.
     /// (a) As driven, the Margle copy co-enters: 3 counters. (b) The same Margle copy, no
-    /// longer listed by the parked owner, is a resident remover at the answer: 0 counters.
+    /// longer listed by the parked owner or the liminal batch, is a resident remover
+    /// at the answer: 0 counters.
     /// No printed resident remover reaches this read while sparing the copy offer, so the
     /// resident is made by unlisting it.
     #[test]
@@ -15115,14 +15125,26 @@ mod tests {
             1,
             "REACH-GUARD: the parked owner listed the Margle copy"
         );
-        let (_, co_entering) = answer(runner);
+        let batch = resident
+            .liminal_entries
+            .get_mut(&source_id)
+            .expect("REACH-GUARD: the compound event parked the entering token");
+        assert_eq!(batch.created_ids, vec![margle]);
+        batch.created_ids.clear();
+
+        let co_entering_board =
+            crate::game::replacement::copy_entry_board(runner.state(), source_id);
+        assert!(!co_entering_board.objects[&margle].is_phased_in_permanent());
+        let resident_board = crate::game::replacement::copy_entry_board(&resident, source_id);
+        assert!(resident_board.objects[&margle].is_phased_in_permanent());
+
+        let (completed, co_entering) = answer(runner);
         assert_eq!(co_entering, 3, "(a) the co-entering Margle copy is absent");
-        let (resident, stripped) = answer(GameRunner::from_state(resident));
         assert_eq!(
-            resident.state().last_created_token_ids,
-            vec![source_id],
-            "REACH-GUARD (b): the batch lists only the entrant"
+            completed.state().last_created_token_ids,
+            vec![margle, source_id]
         );
+        let (_, stripped) = answer(GameRunner::from_state(resident));
         assert_eq!(stripped, 0, "(b) the resident Margle copy strips them");
     }
 }
