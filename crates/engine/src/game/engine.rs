@@ -1599,7 +1599,7 @@ fn apply_action_boundary_core(
             previous_interaction_waiting,
             previous_interaction_slots,
             submitted_interaction_owner,
-            // CR 117.3c: nothing was applied here, so no new priority window opens; ids still
+            // Nothing was applied here, so no new priority window opens; ids still
             // rotate because SameWindow rebinds (the former bool was `false`, which also
             // rebound). `suppress_auto_pass_once` is already true, so the auto-pass loop
             // cannot override this to Fresh.
@@ -3118,8 +3118,8 @@ fn reject_or_publish_departure(
     {
         interaction::preserve_interaction_slots(state, previous_slots);
     }
-    // CR 117.3c: the published departure is an applied Fresh boundary; it opens a new
-    // priority window when it ends at ordinary Priority.
+    // CR 104.3a + CR 800.4a: a player who concedes leaves the game, and priority moves on, so
+    // the published departure opens a new window when it ends at Priority.
     public_state::advance_priority_window(state);
     Ok((result, None))
 }
@@ -3481,8 +3481,8 @@ fn finish_action_boundary_with_lifecycle(
     } else {
         publish_applied_boundary(&boundary_snapshot, state, &mut result, mode);
     }
-    // CR 117.3c: a boundary the auto-pass loop advanced is a new decision whatever the action
-    // was.
+    // CR 117.3d: auto-pass is a pass, handing priority on; a boundary the loop advanced is a
+    // new decision whatever the action was.
     let continuity = if auto_pass_advanced {
         interaction::InteractionContinuity::Fresh
     } else {
@@ -3524,8 +3524,9 @@ fn finish_action_boundary_with_lifecycle(
             ),
         );
     }
-    // CR 117.3c: an applied Fresh boundary that ends at ordinary Priority opens a new priority
-    // window. Reversed boundaries restored the pre-action state and applied nothing.
+    // Presentation identity (see `advance_priority_window`): an applied Fresh boundary that ends
+    // at ordinary Priority opens a new priority window. Reversed boundaries restored the
+    // pre-action state and applied nothing.
     if continuity == interaction::InteractionContinuity::Fresh && !reversed {
         public_state::advance_priority_window(state);
     }

@@ -13634,7 +13634,7 @@ mod continuity_tests {
         ]
     }
 
-    /// CR 117.3c + CR 402.3: the Preserve / SameWindow sets are exactly the expected ones, in
+    /// CR 402.3: the Preserve / SameWindow sets are exactly the expected ones, in
     /// both directions, and every non-Fresh continuity is submitter-scoped.
     #[test]
     fn continuity_table_is_exhaustive_and_exact() {

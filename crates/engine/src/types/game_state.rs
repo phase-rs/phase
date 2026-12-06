@@ -70986,7 +70986,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
-    /// CR 104.4b + CR 117.3c: the priority-window counter is runtime-only (never serialized) and
+    /// CR 104.4b: the priority-window counter is runtime-only (never serialized) and
     /// is not game position, so it perturbs neither `PartialEq` nor loop-detection equality.
     #[test]
     fn priority_windows_opened_is_runtime_only_and_not_game_position() {

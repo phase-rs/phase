@@ -1923,6 +1923,7 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
     assert_eq!(runner.state().objects[&baloth].power, Some(2));
     let incarnation = runner.state().objects[&baloth].incarnation;
     let stack_before = runner.state().stack.clone();
+    let window_before = runner.state().priority_windows_opened;
 
     let published = apply(
         runner.state_mut(),
@@ -1947,6 +1948,14 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
     );
     assert_eq!(state.players[P0.0 as usize].energy, u32::MAX - 1);
     assert!(matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0));
+    // CR 104.3a + CR 800.4a: this is the committed departure published after its follow-up
+    // failed (`reject_or_publish_departure`), an applied boundary that ends at Priority: it
+    // opens exactly one new window.
+    assert_eq!(
+        state.priority_windows_opened,
+        window_before + 1,
+        "the published departure opens a new priority window"
+    );
 
     let glows = |events: &[GameEvent]| {
         events
@@ -2320,6 +2329,7 @@ fn second_concession_board(rider: Option<Effect>, stack: Vec<StackEntry>) -> Gam
 /// failed energy change skipped) was not kept.
 fn assert_second_departure_retires_the_checkpoint(runner: &mut GameRunner) {
     let hand_before = runner.state().players[P0.0 as usize].hand.clone();
+    let window_before = runner.state().priority_windows_opened;
     let published = apply(
         runner.state_mut(),
         PlayerId(2),
@@ -2337,6 +2347,20 @@ fn assert_second_departure_retires_the_checkpoint(runner: &mut GameRunner) {
     );
     let state = runner.state();
     assert!(state.players[2].is_eliminated);
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "reach: the published departure ends at ordinary Priority"
+    );
+    // CR 104.3a + CR 800.4a: the departure is an applied boundary that ends at Priority, so
+    // it opens exactly one new window (through the ordinary boundary here; the committed
+    // departure's own publication is asserted in
+    // `a_concession_is_published_when_its_auto_pass_tail_overflows`). Read before
+    // `checked_round_trip`, which resets the serde-skipped counter.
+    assert_eq!(
+        state.priority_windows_opened,
+        window_before + 1,
+        "the published departure opens a new priority window"
+    );
     assert!(
         state.payment_transaction.is_none(),
         "a recovery that cannot include the departure is retired, not kept stale"

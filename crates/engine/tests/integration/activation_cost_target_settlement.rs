@@ -455,8 +455,8 @@ fn an_unaffordable_target_reverses_the_whole_activation_to_priority() {
     assert_eq!(stack_len(&r), 1);
 }
 
-/// CR 117.3c + CR 602.2b: the typed reversal restored the pre-activation state, so it applied
-/// nothing and opens no new priority window; the legal activation that follows does.
+/// CR 602.2b: the typed reversal restored the pre-activation state, so it applied nothing and
+/// opens no new priority window; the legal activation that follows (CR 117.3c) does.
 #[test]
 fn a_reversed_activation_opens_no_priority_window_but_the_legal_one_does() {
     let (mut r, src, merfolk, bear, fodder) = sacrifice_board(2);

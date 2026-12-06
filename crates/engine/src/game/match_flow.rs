@@ -2549,9 +2549,10 @@ mod tests {
             .expect("game 2 of the Bo3 must start");
         assert_eq!(state.match_phase, MatchPhase::InGame);
         assert!(state.state_revision > 41);
-        // Runtime-only counter: `GameState::new` restarts it at 0, so this is `< 9` without the
-        // carry; a later window of game 2 must not repeat a value game 1 published.
-        assert!(state.priority_windows_opened >= 9);
+        // Runtime-only counter: `GameState::new` restarts it at 0, so this is 0 without the
+        // carry; a later window of game 2 must not repeat a value game 1 published. The handler
+        // runs below the action boundary, so it carries the value exactly and advances nothing.
+        assert_eq!(state.priority_windows_opened, 9);
 
         // The rebuild replaces `state` wholesale with a `GameState::new`, so if
         // that constructor ever started binding authority itself the assertion
@@ -2588,6 +2589,14 @@ mod tests {
                 "no slot bound for {owner:?}, who is acting in game 2"
             );
         }
+
+        // The next boundary that ends at ordinary Priority continues from the carried value: it
+        // is exactly the carried 9 plus one, never a repeat of a value game 1 published.
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        crate::game::public_state::advance_priority_window(&mut state);
+        assert_eq!(state.priority_windows_opened, 10);
     }
 
     #[test]

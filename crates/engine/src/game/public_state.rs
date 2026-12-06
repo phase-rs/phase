@@ -626,10 +626,12 @@ pub fn bump_state_revision(state: &mut GameState) {
     state.state_revision = state.state_revision.wrapping_add(1);
 }
 
-/// CR 117.3c: a player receives priority after a player takes an action. An applied Fresh
-/// action boundary that ends at ordinary Priority therefore opens a new priority window;
-/// this is the single writer of `priority_windows_opened` (besides the takeback and
-/// next-game carries). A boundary ending at any other wait advances nothing.
+/// Presentation identity, not a rules fact: increments once for every applied boundary that
+/// ends at ordinary Priority. The rules authorities are CR 117.3c after a cast, activation or
+/// special action, CR 117.3d after a pass, and CR 800.4a when a departing player held
+/// priority. The takeback and between-games restart carry it. This is the single writer of
+/// `priority_windows_opened` (besides those carries). A boundary ending at any other wait
+/// advances nothing.
 pub fn advance_priority_window(state: &mut GameState) {
     if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
         state.priority_windows_opened = state.priority_windows_opened.saturating_add(1);

@@ -49,6 +49,17 @@ fn authority_matrix() -> Value {
             }],
             "composition_policy": "replay extends the set with the journaled actors and never recomputes it from later preferences."
         }));
+    // The compressed P0 snapshot also predates the runtime-only priority-window counter. Its
+    // writers are the action boundary (`advance_priority_window`), the concession departure, the
+    // takeback and the between-games carry: presentation identity, not a rules-resolution effect.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "priority_windows_opened",
+            "classification": "out_of_reachable_closure",
+            "reason": "Serde-skipped presentation counter written only by the action boundary (advance_priority_window), the concession departure, takeback and the between-games carry; no ability-cost, mana-ability or replacement-resolution writer."
+        }));
     matrix
 }
 

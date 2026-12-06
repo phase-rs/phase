@@ -576,7 +576,7 @@ impl TakebackLedger {
         // and advance it, so the restored snapshot and every later one carry revisions not used
         // by the discarded branch.
         let replaced_revision = state.state_revision;
-        // CR 117.3c: the priority-window counter is runtime-only (serde-skipped), so the target
+        // The priority-window counter is runtime-only (serde-skipped), so the target
         // snapshot holds 0 or a stale value; carry the replaced branch's count forward and open a
         // new window, so a restored Priority window never repeats a value the discarded branch
         // published.
@@ -1013,7 +1013,7 @@ mod tests {
         assert_eq!(table.state.state_revision, replaced_revision + 1);
     }
 
-    /// CR 117.3c: the priority-window counter is runtime-only, so the restored snapshot holds a
+    /// The priority-window counter is runtime-only, so the restored snapshot holds a
     /// stale value; the rollback continues the replaced branch's count and opens a new window, so
     /// a restored Priority window never repeats a value the discarded branch published.
     #[test]
