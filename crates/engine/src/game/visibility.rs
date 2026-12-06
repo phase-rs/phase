@@ -2790,7 +2790,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             .is_some()
             .then_some(*source_id)
             .filter(|id| {
-                *id != ObjectId(0) && !interaction_object_identity_is_visible(&filtered, *id)
+                // An absent object (a token that ceased to exist) has no hidden
+                // identity to protect: its captured LKI name is public, so keep it.
+                *id != ObjectId(0)
+                    && filtered.objects.contains_key(id)
+                    && !interaction_object_identity_is_visible(&filtered, *id)
             }),
         _ => None,
     };
@@ -15174,6 +15178,84 @@ mod tests {
                 && state.pending_trigger_construction_priority_recipient == Some(PlayerId(1)),
             "filtering must not alter the authoritative carriers"
         );
+    }
+
+    #[test]
+    fn optional_source_display_name_is_only_redacted_for_a_present_hidden_source() {
+        for opponent_may in [false, true] {
+            for (zone, exists, hidden) in [
+                (Zone::Hand, true, true),
+                (Zone::Graveyard, true, false),
+                (Zone::Graveyard, false, false),
+            ] {
+                let mut state = GameState::new_two_player(42);
+                let source = if exists {
+                    create_object(
+                        &mut state,
+                        CardId(80_010),
+                        PlayerId(1),
+                        "Hidden Source".to_string(),
+                        zone,
+                    )
+                } else {
+                    ObjectId(80_010)
+                };
+                let captured = Some("Captured Name".to_string());
+                state.waiting_for = if opponent_may {
+                    WaitingFor::OpponentMayChoice {
+                        player: PlayerId(0),
+                        decision_subject_id: None,
+                        source_id: source,
+                        source_display_name: captured.clone(),
+                        description: None,
+                        remaining: vec![PlayerId(1)],
+                    }
+                } else {
+                    WaitingFor::OptionalEffectChoice {
+                        player: PlayerId(0),
+                        decision_subject_id: None,
+                        source_id: source,
+                        source_display_name: captured.clone(),
+                        description: None,
+                        may_trigger_key: None,
+                        same_card_may_trigger_choice_available: false,
+                    }
+                };
+
+                let projected = filter_state_for_viewer(&state, PlayerId(0));
+                let projected_name = match &projected.waiting_for {
+                    WaitingFor::OptionalEffectChoice {
+                        source_display_name,
+                        ..
+                    }
+                    | WaitingFor::OpponentMayChoice {
+                        source_display_name,
+                        ..
+                    } => source_display_name.clone(),
+                    other => panic!("projection changed the prompt variant: {other:?}"),
+                };
+                assert_eq!(
+                    projected_name,
+                    (!hidden).then(|| "Captured Name".to_string()),
+                    "a hidden present source is redacted; a public or absent one keeps its captured LKI name"
+                );
+                assert_eq!(
+                    match &state.waiting_for {
+                        WaitingFor::OptionalEffectChoice {
+                            source_display_name,
+                            ..
+                        }
+                        | WaitingFor::OpponentMayChoice {
+                            source_display_name,
+                            ..
+                        } => source_display_name.clone(),
+                        _ => unreachable!(),
+                    },
+                    captured,
+                    "projection must not mutate the authoritative prompt"
+                );
+            }
+        }
     }
 
     #[test]
