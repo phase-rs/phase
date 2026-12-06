@@ -24830,6 +24830,29 @@ fn phase_trigger_each_players_draw_step_that_player_draws() {
     }
 }
 
+/// CR 603.2b + CR 102.2: The Theorist, Jace Beleren —
+/// "At the beginning of each opponent's draw step, you draw a card."
+#[test]
+fn phase_trigger_each_opponents_draw_step_you_draw() {
+    let def = parse_trigger_line(
+        "At the beginning of each opponent's draw step, you draw a card.",
+        "The Theorist, Jace Beleren",
+    );
+    assert_eq!(def.mode, TriggerMode::Phase);
+    assert_eq!(def.phase, Some(Phase::Draw));
+    assert_eq!(
+        def.constraint,
+        Some(TriggerConstraint::OnlyDuringOpponentsTurn)
+    );
+    assert_eq!(def.valid_target, Some(TargetFilter::Opponent));
+    match def.execute.as_ref().map(|ability| ability.effect.as_ref()) {
+        Some(Effect::Draw { target, .. }) => {
+            assert_eq!(target, &TargetFilter::Controller);
+        }
+        other => panic!("expected Draw effect with Controller target, got {other:?}"),
+    }
+}
+
 /// CR 603.4 + CR 104.2b: Triskaidekaphile — "if you have exactly thirteen
 /// cards in your hand" must hoist as HandSize EQ 13, not fire WinTheGame
 /// unconditionally every upkeep (issue #2371).
