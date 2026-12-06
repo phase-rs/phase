@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
+import { tapSweepHalfExtents, tapSweepOrbit } from "../components/board/tapGeometry.ts";
 import { observeViewportSize } from "../utils/screenScale.ts";
 import { visibleRect } from "../utils/visibleRect.ts";
 
@@ -70,21 +71,58 @@ const OPPONENT_ROWS_SELECTOR = "[data-opponent-rows]";
 const CARD_SELECTOR = "[data-permanent-card]";
 const BOARD_SELECTOR = ".contain-paint";
 
-/** A remembered footprint and the viewport width it was measured at. */
+/** The viewport size a footprint was measured at. */
+export interface ViewportSize {
+  width: number;
+  height: number;
+}
+
+/** A remembered footprint and the viewport size it was measured at. */
 interface RememberedFootprint {
   footprint: NudgeFootprint;
-  viewportWidth: number;
+  viewport: ViewportSize;
 }
 
 /**
  * The footprint to predict with while `nudge` is hidden: the remembered one,
- * unless the viewport width changed since it was measured. The hint's text
- * wraps to the viewport width, so a footprint from another width is stale; it
- * is dropped, the hint is drawn once and measured afresh. A rail-scale change
- * alone keeps it (the footprint is stored in the rail's own pixels).
+ * unless the viewport size changed since it was measured. The rail's width,
+ * and so the hint's wrapping, follows media rules on both the viewport's width
+ * and its height (orientation, aspect ratio, short screens), so a footprint
+ * from another size is stale; it is dropped, the hint is drawn once and
+ * measured afresh. A rail-scale change alone keeps it (the footprint is stored
+ * in the rail's own pixels).
  */
-export function rememberedFootprint(remembered: RememberedFootprint | undefined, viewportWidth: number): NudgeFootprint | null {
-  return remembered && remembered.viewportWidth === viewportWidth ? remembered.footprint : null;
+export function rememberedFootprint(remembered: RememberedFootprint | undefined, viewport: ViewportSize): NudgeFootprint | null {
+  return remembered && remembered.viewport.width === viewport.width && remembered.viewport.height === viewport.height
+    ? remembered.footprint
+    : null;
+}
+
+/**
+ * The box a card can paint while it taps or untaps: its untransformed size
+ * swept through its tap angle (`data-tap-sweep`) around its center, so a card
+ * caught mid-turn, or starting to turn after this measurement, stays inside
+ * it. A card attached to another card also rides its hosts round, so its box
+ * grows by how far its center can swing about each host's center. `scale` is
+ * the board's scale (viewport pixels per layout pixel).
+ */
+export function sweptCardBox(card: HTMLElement, scale: RailScale): DOMRect {
+  const rect = card.getBoundingClientRect();
+  const center = { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 };
+  const reach = tapSweepHalfExtents(card.offsetWidth * scale.x, card.offsetHeight * scale.y, tapSweep(card));
+  let swing = 0;
+  for (let host = card.parentElement?.closest<HTMLElement>(CARD_SELECTOR); host; host = host.parentElement?.closest<HTMLElement>(CARD_SELECTOR)) {
+    const hostRect = host.getBoundingClientRect();
+    const distance = Math.hypot(center.x - (hostRect.left + hostRect.right) / 2, center.y - (hostRect.top + hostRect.bottom) / 2);
+    swing += tapSweepOrbit(distance, tapSweep(host));
+  }
+  const halfWidth = Math.max(reach.inline + swing, rect.width / 2);
+  const halfHeight = Math.max(reach.block + swing, rect.height / 2);
+  return new DOMRect(center.x - halfWidth, center.y - halfHeight, halfWidth * 2, halfHeight * 2);
+}
+
+function tapSweep(card: Element): number {
+  return Number.parseFloat(card.getAttribute("data-tap-sweep") ?? "") || 0;
 }
 
 /**
@@ -101,14 +139,16 @@ export function rememberedFootprint(remembered: RememberedFootprint | undefined,
  * layout: each opponent's creatures (the row of cards, or the crowded creature
  * grid), and the rows above them (other, lands, support and command): the
  * focused opponent's rows viewport, or a split pane's other row and middle row.
- * Each card in them counts too, as much as its scrollports show, since a
- * tapped or attached card can reach past its row's box.
+ * Each card in them counts too, as the box it fills through its whole tap or
+ * untap (`sweptCardBox`), as much as its scrollports show: a tapped or attached
+ * card can reach past its row's box, and a card turns by a transform that no
+ * observer reports, so the box already holds every angle it can turn to.
  *
  * The hints stay in their first-run order: a yielded hint is "not now", and
  * the next one still waits for it to be dismissed (deliberate).
  *
  * Each hint's footprint is remembered across priority windows at one viewport
- * width, and the first measurement runs in a layout effect, so a hint that must
+ * size, and the first measurement runs in a layout effect, so a hint that must
  * yield as it mounts is not painted. Later changes reach it through observers.
  * The contract: anything that moves a row or the rail without a viewport
  * resize changes the size, `style`, `class` or children of an element on the
@@ -130,23 +170,29 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
       return;
     }
     const footprints = (footprintsRef.current ??= new Map());
-    const observed = new Set<Element>();
+    // Kept apart: an element first observed for size, as a sibling on one path,
+    // still gets its mutation subscription when it lies on another path.
+    const sized = new Set<Element>();
+    const mutated = new Set<Element>();
     const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => measure());
     // A drag, a Flex Layout scale or a band resize moves the rail or a row by
     // writing an ancestor's style, without resizing the rail or the row.
     const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => measure());
     const observeSize = (element: Element) => {
-      if (observed.has(element)) return;
-      observed.add(element);
+      if (sized.has(element)) return;
+      sized.add(element);
       resizeObserver?.observe(element);
+    };
+    const observeMutations = (element: Element) => {
+      if (mutated.has(element)) return;
+      mutated.add(element);
+      mutationObserver?.observe(element, { attributes: true, attributeFilter: ["style", "class"], childList: true });
     };
     const observePath = (from: Element | null) => {
       const board = from?.closest(BOARD_SELECTOR) ?? document.body;
       for (let element = from; element; element = element.parentElement) {
-        if (!observed.has(element)) {
-          observeSize(element);
-          mutationObserver?.observe(element, { attributes: true, attributeFilter: ["style", "class"], childList: true });
-        }
+        observeSize(element);
+        observeMutations(element);
         for (const child of Array.from(element.children)) observeSize(child);
         if (element === board) break;
       }
@@ -161,25 +207,37 @@ export function useNudgeYieldsToOpponentRows(wantedNudge: string | null, boardLa
         x: rail.offsetWidth > 0 ? railRect.width / rail.offsetWidth : 1,
         y: rail.offsetHeight > 0 ? railRect.height / rail.offsetHeight : 1,
       };
-      const viewportWidth = document.documentElement.clientWidth;
+      const viewport: ViewportSize = {
+        width: document.documentElement.clientWidth,
+        height: document.documentElement.clientHeight,
+      };
       const nudge = rail.querySelector<HTMLElement>(NUDGE_SELECTOR);
       if (nudge) {
         const gap = Number.parseFloat(getComputedStyle(rail).rowGap) || 0;
         footprints.set(wantedNudge, {
           footprint: nudgeFootprint(nudge.getBoundingClientRect(), railRect, gap, scale),
-          viewportWidth,
+          viewport,
         });
       }
       const rows = Array.from(document.querySelectorAll<HTMLElement>(OPPONENT_ROWS_SELECTOR));
       for (const row of rows) observePath(row);
-      // A tapped or attached card can reach past its row's box: count each card
-      // too, as much of it as its scrollports show.
-      const boxes = rows.flatMap((row) => [
-        row.getBoundingClientRect(),
-        ...Array.from(row.querySelectorAll(CARD_SELECTOR), (card) => visibleRect(card)),
-      ]);
+      // A tapped or attached card can reach past its row's box, and turns
+      // without resizing anything: count each card's swept box too, as much of
+      // it as its scrollports show.
+      const boxes = rows.flatMap((row) => {
+        const rowRect = row.getBoundingClientRect();
+        const boardScale: RailScale = {
+          x: row.offsetWidth > 0 ? rowRect.width / row.offsetWidth : 1,
+          y: row.offsetHeight > 0 ? rowRect.height / row.offsetHeight : 1,
+        };
+        return [
+          rowRect,
+          ...Array.from(row.querySelectorAll<HTMLElement>(CARD_SELECTOR), (card) =>
+            visibleRect(card, sweptCardBox(card, boardScale))),
+        ];
+      });
       setYields(nudgeWouldCoverOpponentRows(
-        railRect, nudge !== null, rememberedFootprint(footprints.get(wantedNudge), viewportWidth), scale, boxes));
+        railRect, nudge !== null, rememberedFootprint(footprints.get(wantedNudge), viewport), scale, boxes));
     };
     measure();
     const stopViewport = observeViewportSize(measure);

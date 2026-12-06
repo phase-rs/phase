@@ -1006,6 +1006,8 @@ export const PermanentCard = memo(function PermanentCard({
       data-permanent-card={objectId}
       data-object-incarnation={obj.incarnation ?? 0}
       data-tap-angle={isRotatedFull ? tapAngle : undefined}
+      // The angle this card taps to, tapped or not: what its tap sweeps through.
+      data-tap-sweep={tapAngle}
       {...(touchableRef ? { [UN_TOUCH_ATTRIBUTE]: objectId, [UN_TOUCH_INCARNATION_ATTRIBUTE]: touchableRef.incarnation } : {})}
       data-grouped-ids={coveredIds && coveredIds.length > 1 ? coveredIds.join(" ") : undefined}
       data-grouped-occurrences={coveredIds?.map((id) => {

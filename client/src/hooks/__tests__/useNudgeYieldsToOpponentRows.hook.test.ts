@@ -11,7 +11,10 @@ import { useNudgeYieldsToOpponentRows, type Box } from "../useNudgeYieldsToOppon
  *   .contain-paint (board)
  *     grid (a Customize Layout band resize writes its style)
  *       pane > rows            an opponent's rows (data-opponent-rows)
- *       wrapper > rail > hint  the action rail and its first-run hint
+ *     wrapper > rail > hint    the action rail and its first-run hint
+ *
+ * As on GamePage, the rail's draggable wrapper is the grid's sibling, so the
+ * rail's path reaches the grid first as a child of the board.
  */
 class ControlledResizeObserver implements ResizeObserver {
   static readonly instances = new Set<ControlledResizeObserver>();
@@ -56,6 +59,7 @@ const rects = new Map<Element, Box>();
 /** The rail's untransformed size divisor: its rect over its offset size. */
 let railScale = 1;
 let viewportWidth = 1600;
+let viewportHeight = 1200;
 
 function element(attributes: Record<string, string> = {}, parent?: Element) {
   const node = document.createElement("div");
@@ -111,14 +115,16 @@ beforeEach(() => {
     return box ? (box.bottom - box.top) / (this === rail ? railScale : 1) : 0;
   });
   Object.defineProperty(document.documentElement, "clientWidth", { configurable: true, get: () => viewportWidth });
+  Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, get: () => viewportHeight });
 
   railScale = 1;
   viewportWidth = 1600;
+  viewportHeight = 1200;
   board = element({ class: "contain-paint" }, document.body);
   grid = element({}, board);
   pane = element({}, grid);
   rows = element({ "data-opponent-rows": "" }, pane);
-  const wrapper = element({}, grid);
+  const wrapper = element({}, board);
   rail = element({ "data-mobile-action-right": "" }, wrapper);
   showHint();
   // Rows end at y 150: 50 px of room above the hint.
@@ -129,6 +135,7 @@ afterEach(() => {
   board.remove();
   rects.clear();
   Reflect.deleteProperty(document.documentElement, "clientWidth");
+  Reflect.deleteProperty(document.documentElement, "clientHeight");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -137,6 +144,9 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
   it("yields when a band resize moves the rows under the hint, with nothing resizing", async () => {
     const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
     expect(result.current).toBe(false);
+    // The rail's path observes the grid's size first, as the board's child; the
+    // rows' path must still subscribe to the grid's style.
+    expect([...ControlledResizeObserver.instances].some((observer) => observer.observed.has(grid))).toBe(true);
     // Customize Layout writes the grid's rows; the rows move down 60 px at the same size.
     moveRows(210);
     grid.setAttribute("style", "grid-template-rows: 330px 1fr");
@@ -205,6 +215,48 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     rects.set(rail, { ...RAIL, top: 200 });
     act(() => window.dispatchEvent(new Event("resize")));
     expect(result.current).toBe(true);
+  });
+
+  it("measures afresh when the viewport height alone changes (an orientation turn at one width)", async () => {
+    moveRows(210);
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
+    expect(result.current).toBe(true);
+    hideHint();
+    await flushMutations();
+    reportResize(rail);
+    expect(result.current).toBe(true);
+    // 1600 x 1200 to 1600 x 1700: portrait at the same width. The portrait rail
+    // rules rewrap the hint, so the landscape footprint is dropped.
+    viewportHeight = 1700;
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(result.current).toBe(false);
+    // Drawn in portrait it is 30 px tall and fits below the rows.
+    hint = element({ "data-rail-nudge": "flow" });
+    rail.prepend(hint);
+    rects.set(hint, { left: 1300, right: RAIL.right, top: 220, bottom: 250 });
+    rects.set(rail, { ...RAIL, top: 220 });
+    await flushMutations();
+    expect(result.current).toBe(false);
+    // Back to landscape: it rewraps to 50 px and yields again.
+    viewportHeight = 1200;
+    rects.set(hint, { left: 1300, right: RAIL.right, top: 200, bottom: 250 });
+    rects.set(rail, { ...RAIL, top: 200 });
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(result.current).toBe(true);
+  });
+
+  it("counts a card's whole tap sweep, before it turns and with no observer firing as it turns", () => {
+    // An untapped 60 x 84 card that taps to 17 degrees, inside its row's box and
+    // clear of the hint (bottom 194, hint top 200). Its tap overshoots and
+    // sweeps its corners about 7 px lower, over the hint.
+    const card = element({ "data-permanent-card": "card-1", "data-tap-sweep": "17" }, rows);
+    rects.set(card, { left: 1400, right: 1460, top: 110, bottom: 194 });
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
+    expect(result.current).toBe(true);
+    // The same card on a board that never taps past 0 degrees fits.
+    card.setAttribute("data-tap-sweep", "0");
+    const { result: still } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(still.current).toBe(false);
   });
 
   it("measures afresh when the board layout switches, before any observer fires", () => {

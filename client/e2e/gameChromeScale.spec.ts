@@ -24,7 +24,9 @@ const nativeDefaults = envelope.data.state;
 // WASM projection, not an injected derived map, must publish the Enchant badge.
 const enchantLand = { Enchant: { type: "Typed", type_filters: ["Land"], controller: null, properties: [] } };
 const enchantOpponentArtifact = { Enchant: { type: "Typed", type_filters: ["Artifact"], controller: "Opponent", properties: [] } };
-type ReviewScene = "stack" | "combat" | "access" | "tapped" | "tap-animation" | "citadel" | "empty";
+// "stack-creature": the same Invasion trigger on the stack, targeting the last
+// opponent's Grizzly Bears instead of a Pithing Needle.
+type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "tap-animation" | "citadel" | "empty";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -48,6 +50,8 @@ const invasionTrigger = {
 
 function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, auraCount = 0, attachmentZone: "lands" | "support" = "lands") {
   const opponents = Array.from({ length: scene === "empty" ? 0 : seats - 1 }, (_, index) => index + 1);
+  const onStack = scene === "stack" || scene === "stack-creature";
+  const trigger = scene === "stack-creature" ? { ...invasionTrigger, targets: [{ Object: 100 + seats }] } : invasionTrigger;
   const objects = [
     boardObject("forest", 1, 0, "Hand"),
     ...Array.from({ length: scene === "empty" ? 1 : seats }, (_, seat) =>
@@ -72,7 +76,7 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
     ...(withBattle ? opponents.map((seat) => boardObject("invasion of kamigawa", 130 + seat, seat, "Battlefield", {
       ...(scene ? { chosen_attributes: [{ type: "Player", value: 0 }] } : {}),
     })) : []),
-    ...(scene === "stack" ? [boardObject("invasion of kamigawa", 140, 0, "Battlefield", {
+    ...(onStack ? [boardObject("invasion of kamigawa", 140, 0, "Battlefield", {
       chosen_attributes: [{ type: "Player", value: 1 }],
     })] : []),
     ...libraries.slice(0, seats).flat(),
@@ -86,10 +90,10 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
     seat_order: Array.from({ length: seats }, (_, id) => id),
     objects: Object.fromEntries(objects.map((object) => [object.id, object])),
     battlefield: objects.filter((object) => object.zone === "Battlefield").map((object) => object.id),
-    next_object_id: scene === "stack" ? 401 : Math.max(...objects.map((object) => object.id)) + 1,
-    stack: scene === "stack" ? [{
+    next_object_id: onStack ? 401 : Math.max(...objects.map((object) => object.id)) + 1,
+    stack: onStack ? [{
       id: 400, source_id: 140, controller: 0,
-      kind: { type: "TriggeredAbility", data: { source_id: 140, ability: invasionTrigger, source_name: "Invasion of Kamigawa" } },
+      kind: { type: "TriggeredAbility", data: { source_id: 140, ability: trigger, source_name: "Invasion of Kamigawa" } },
     }] : [],
     waiting_for: { type: "Priority", data: { player: 0 } },
     // Hold the restored review snapshot even when only PassPriority is legal.
@@ -1104,6 +1108,42 @@ async function cardTakesTapAtCentre(card: Locator) {
   });
 }
 
+/**
+ * The lowest edge `card` reaches untapped or turned to the angle it taps to
+ * (`data-tap-sweep`), from its untransformed size about its center: plain
+ * rotation geometry, without the spring's overshoot.
+ */
+async function tappedBottom(card: Locator) {
+  return card.evaluate((element) => {
+    if (!(element instanceof HTMLElement)) throw new Error("Not a card");
+    const rect = element.getBoundingClientRect();
+    const angle = Number(element.getAttribute("data-tap-sweep") ?? "0") * Math.PI / 180;
+    const half = (element.offsetWidth * Math.sin(angle) + element.offsetHeight * Math.cos(angle)) / 2;
+    return Math.max(rect.bottom, (rect.top + rect.bottom) / 2 + half);
+  });
+}
+
+/** Starts counting the first-run hints in the rail on every animation frame, until `stopHintFrames`. */
+async function startHintFrames(page: Page) {
+  await page.evaluate(() => {
+    const record = { counts: [] as number[], running: true };
+    Object.assign(window, { __hintFrames: record });
+    const tick = () => {
+      record.counts.push(document.querySelectorAll("[data-mobile-action-right] [data-rail-nudge]").length);
+      if (record.running) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+async function stopHintFrames(page: Page) {
+  return page.evaluate(() => {
+    const record = (window as unknown as { __hintFrames: { counts: number[]; running: boolean } }).__hintFrames;
+    record.running = false;
+    return record.counts;
+  });
+}
+
 // Each case drags the rail so the shown hint would cover the centre of one
 // opponent card in a split pane, found by its id (113 is seat 3's tapped
 // Forest in its lands row, 104 its Grizzly Bears in its creature row), not by
@@ -1138,17 +1178,87 @@ for (const { row, cardId } of splitRowCases) {
     expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
     expect(await cardTakesTapAtCentre(card), "the covered card takes a tap at its centre").toBe(true);
 
-    // Down until the hint clears the card by 8 px: it returns and stays.
+    // Down until the hint clears the card's tapped box by 8 px (the creature is
+    // untapped; its tap would reach lower): it returns and stays.
     const parked = centre.y - 20;
-    await dragRail(page, cardBox.y + cardBox.height + 8 - parked);
+    const reach = await tappedBottom(card);
+    expect(reach).toBeGreaterThanOrEqual(cardBox.y + cardBox.height - 0.5);
+    await dragRail(page, reach + 8 - parked);
     await expect(hint).toHaveCount(1);
     expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
     const returned = (await hint.boundingBox())!;
-    expect(returned.y).toBeGreaterThanOrEqual(cardBox.y + cardBox.height);
-    expect(returned.y).toBeLessThan(cardBox.y + cardBox.height + 16);
+    expect(returned.y).toBeGreaterThanOrEqual(reach);
+    expect(returned.y).toBeLessThan(reach + 16);
     expect(await cardTakesTapAtCentre(card)).toBe(true);
   });
 }
+
+test("4-seat split, normal motion: a first-run hint due as the last stack entry resolves stays yielded while that entry taps an opponent's creature into its band", async ({ page }) => {
+  const viewport = { width: 1600, height: 1200 };
+  // The hint's footprint at this size, from a board where it shows (the same
+  // saved preferences; the rail is the same with an empty stack).
+  const probe = await page.context().newPage();
+  await probe.setViewportSize(viewport);
+  await loadBoard(probe, { seats: 4, scene: "tapped", layout: "split", motion: "normal" });
+  const probeRail = probe.locator("[data-mobile-action-right]");
+  const probeHint = probeRail.locator("[data-rail-nudge]");
+  await expect(probeHint).toHaveCount(1);
+  const probeHintBox = (await probeHint.boundingBox())!;
+  const probeRailBox = (await probeRail.boundingBox())!;
+  const gap = await probeRail.evaluate((element) => Number.parseFloat(getComputedStyle(element).rowGap) || 0);
+  const footprint = { height: probeHintBox.height + gap, inset: probeRailBox.x + probeRailBox.width - probeHintBox.x };
+  await probe.close();
+
+  // Invasion of Kamigawa's trigger on the stack targets seat 3's Grizzly Bears
+  // (104); no hint while the stack is up.
+  await page.setViewportSize(viewport);
+  await loadBoard(page, { seats: 4, scene: "stack-creature", layout: "split", motion: "normal" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const bears = page.getByTestId("player-area-3").locator('[data-permanent-card="104"]');
+  await expect(bears).toBeVisible();
+  await expect(bears).not.toHaveAttribute("data-tap-angle");
+  await expect(hint).toHaveCount(0);
+
+  // Park the rail so the hint, when it is due, would start 4 px below the
+  // untapped Bears: clear of them as they stand, inside their tapped box.
+  const untapped = (await bears.boundingBox())!;
+  const untappedBottom = untapped.y + untapped.height;
+  const reach = await tappedBottom(bears);
+  const railBox = (await rail.boundingBox())!;
+  await openCustomizeLayout(page);
+  await dragRail(page, untappedBottom + 4 + footprint.height - railBox.y);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  const parkedRail = (await rail.boundingBox())!;
+  const band = {
+    left: parkedRail.x + parkedRail.width - footprint.inset,
+    right: parkedRail.x + parkedRail.width,
+    top: parkedRail.y - footprint.height,
+  };
+  // Premises: the band starts below the untapped Bears and above their tapped
+  // bottom, and the Bears' center lies in the band's column.
+  expect(band.top).toBeGreaterThan(untappedBottom);
+  expect(band.top).toBeLessThan(reach - 4);
+  expect(untapped.x + untapped.width / 2).toBeGreaterThan(band.left + 8);
+  expect(untapped.x + untapped.width / 2).toBeLessThan(band.right - 8);
+
+  // Resolve: the stack empties (the hint is due) as the Bears start to turn.
+  await startHintFrames(page);
+  await page.getByRole("button", { name: "Resolve", exact: true }).click();
+  await expect(bears).toHaveAttribute("data-tap-angle", "17");
+  await expect.poll(() => bears.evaluate((element) => {
+    const { a, b } = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+    return Math.atan2(b, a) * 180 / Math.PI;
+  })).toBeCloseTo(17, 0);
+  // Settled and a while longer: the hint never drew.
+  await railHintCountsOverFrames(page, 30);
+  const frames = await stopHintFrames(page);
+  expect(frames.length).toBeGreaterThan(30);
+  expect(new Set(frames), "the hint never draws over the turning Bears").toEqual(new Set([0]));
+  // Premise: the tapped Bears do reach into the band.
+  const tapped = (await bears.boundingBox())!;
+  expect(tapped.y + tapped.height).toBeGreaterThan(band.top);
+});
 
 test("a first-run hint yields when a band resize carries an opponent's rows under it, and returns when they move back", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1200 });
@@ -1197,12 +1307,18 @@ test("a first-run hint yields when a band resize carries an opponent's rows unde
   expect(Math.abs(back.y - rowsBox.y)).toBeLessThan(2);
 });
 
-test("a first-run hint measures afresh at a new viewport width: yielded in portrait, shown once a wider landscape board fits it, yielded again in portrait", async ({ page }) => {
+// Portrait 700 x 740 against a landscape board that is wider (760 x 740) or,
+// at the same width, shorter (700 x 650): the hint's footprint follows the
+// viewport's height as well as its width.
+const orientationCases = [
+  { change: "a wider", landscape: { width: 760, height: 740 } },
+  { change: "a shorter, same-width", landscape: { width: 700, height: 650 } },
+] as const;
+for (const { change, landscape } of orientationCases) test(`a first-run hint measures afresh at a new viewport size: yielded in portrait, shown once ${change} landscape board fits it, yielded again in portrait`, async ({ page }) => {
   // The rail keeps one Customize Layout offset across orientations. In phone
   // portrait the rail is narrow and the hint wraps tall; in landscape it is
   // short. Park the rail where the tall hint covers the rows but the short one
   // fits, and where the tall hint's footprint would still predict a covering.
-  const landscape = { width: 760, height: 740 };
   const portrait = { width: 700, height: 740 };
   const rail = page.locator("[data-mobile-action-right]");
   const hint = rail.locator("[data-rail-nudge]");

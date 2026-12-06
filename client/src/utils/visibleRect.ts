@@ -3,9 +3,10 @@ const ARROW_SCROLLPORTS = "[data-stack-pile-scroller], [data-opponent-rows-scrol
 /** Clip an arrow anchor to its vertical scrollports. A partly hidden card uses
  * its visible band; a wholly hidden card uses the nearest scrollport edge.
  * Anchors with no matching scrollport ancestor keep their original rectangle;
- * the clamp applies at every scroll position, including `scrollTop = 0`. */
-export function visibleRect(element: Element): DOMRect {
-  let rect = element.getBoundingClientRect();
+ * the clamp applies at every scroll position, including `scrollTop = 0`.
+ * `rect` clips another rectangle of the element's (its swept paint, say) to
+ * the same scrollports; it defaults to the element's own rectangle. */
+export function visibleRect(element: Element, rect: DOMRect = element.getBoundingClientRect()): DOMRect {
   for (
     let scroller = element.closest(ARROW_SCROLLPORTS);
     scroller;
