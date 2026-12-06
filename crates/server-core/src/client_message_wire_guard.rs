@@ -344,6 +344,7 @@ pub fn guard_client_message_before_dispatch(
             draft_code,
             action,
             request_id: _,
+            stream_generation: _,
         } => {
             guard_draft_action(draft_code)?;
             guard_draft_action_payload(action)
@@ -352,6 +353,7 @@ pub fn guard_client_message_before_dispatch(
             draft_code,
             player_token,
             request_id: _,
+            pending_command: _,
         } => guard_reconnect_draft(draft_code, player_token),
         ClientMessage::SpectateDraft { draft_code } => guard_spectate_draft(draft_code),
     }
@@ -1592,6 +1594,7 @@ mod tests {
                     draft_code: long_code.clone(),
                     action: draft_core::types::DraftAction::StartDraft,
                     request_id: id(203),
+                    stream_generation: None,
                 },
             ),
             (
@@ -1600,6 +1603,7 @@ mod tests {
                     draft_code: "ABCD12".to_string(),
                     player_token: "t".repeat(MAX_TOKEN_LEN + 1),
                     request_id: id(204),
+                    pending_command: None,
                 },
             ),
         ];

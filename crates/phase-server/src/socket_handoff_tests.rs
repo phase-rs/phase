@@ -112,6 +112,7 @@ fn assert_draft_handoff(scenario: HandoffScenario) {
                 draft_code: draft_code.clone(),
                 player_token: draft_token.clone(),
                 request_id: draft_request_id(id),
+                pending_command: None,
             };
             let mut moving = connect_and_hello(url.clone()).await;
             send_test_message(&mut moving, &reconnect(301), false).await;

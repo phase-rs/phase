@@ -36,6 +36,7 @@ async fn draft_host(app: &crate::AppState, url: String) -> (String, ClientSocket
             draft_code: code.clone(),
             player_token: token,
             request_id: draft_request_id(401),
+            pending_command: None,
         },
         false,
     )
@@ -57,6 +58,7 @@ async fn replace_bot(host: &mut ClientSocket, code: &str) {
                 name: Some("after-bootstrap".to_string()),
             },
             request_id: draft_request_id(402),
+            stream_generation: None,
         },
         false,
     )

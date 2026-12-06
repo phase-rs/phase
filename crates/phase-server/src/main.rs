@@ -2789,7 +2789,14 @@ async fn attach_current_draft_match(
     // The one answer of an accepted reconnect: the seat's view, carrying the
     // reconnect's own request id.
     let reconnected = move |view: draft_core::view::DraftPlayerView| {
-        ServerMessage::draft_accepted(request_id, DraftCommandResult::Reconnected { view })
+        ServerMessage::draft_accepted(
+            request_id,
+            DraftCommandResult::Reconnected {
+                view,
+                stream_generation: None,
+                pending_command: None,
+            },
+        )
     };
     let (attached_draft, draft_seat, draft_token) = identity
         .draft_seat()
@@ -8685,9 +8692,35 @@ mod fifo_scheduler {
     use draft_core::pack_source::PackSource;
     use draft_core::types::DraftAction;
     use server_core::draft_session::{
-        DraftActor, FifoStaged, FifoWakeRegistration, StagedFifoSession, DRAFT_CODE_RESIDENT,
+        DraftActor, FifoStaged, FifoWakeRegistration, HeldSeatCommand, SeatCommandAnswer,
+        SeatCommandStage, StagedFifoSession, DRAFT_CODE_RESIDENT,
     };
     use server_core::persist::PersistedDraftSession;
+    use server_core::protocol::{
+        DraftCommandKey, DraftCommandRefusal, DraftStreamGeneration, PendingCommandOutcome,
+    };
+
+    /// A seat command on a pod whose seats keep command streams that names no
+    /// stream generation.
+    pub(super) const STREAM_GENERATION_REQUIRED: &str =
+        "a draft command on this pod names its stream generation";
+    /// A seat command whose key is at or below its stream's fence.
+    pub(super) const RECEIPT_EXPIRED_REFUSAL: &str =
+        "this draft request's outcome is no longer kept";
+    /// A seat command sent under a closed or never-granted generation.
+    pub(super) const STREAM_CLOSED_REFUSAL: &str = "this draft command's stream is closed";
+    /// A seat command not above the newest receipt of its open generation.
+    pub(super) const STALE_REQUEST_REFUSAL: &str = "stale draft request id";
+
+    /// What the fence's first step found.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum HeldSaved {
+        /// No result was held.
+        NothingHeld,
+        /// The held result was saved and committed; `held` names the seat
+        /// command it was, if it was one.
+        Committed { held: Option<HeldSeatCommand> },
+    }
 
     /// The host clock a FIFO wake sleeps on: epoch milliseconds anchored to a
     /// tokio instant, so a wake can sleep on tokio's clock. Core clamps time to
@@ -8757,19 +8790,57 @@ mod fifo_scheduler {
             })
     }
 
-    /// Sends each seat sender of a FIFO session its committed view.
+    /// Sends each seat sender of a FIFO session its committed view, then each
+    /// spectator its committed spectator view (closed spectator senders are
+    /// pruned). `connections` is released before `draft_spectators` is taken,
+    /// in the declared order.
     pub(super) async fn publish_fifo_views_locked(
         manager: &DraftSessionManager,
-        connections: &SharedConnections,
+        scheduler: &FifoScheduler,
         draft_code: &str,
     ) {
         let Some(session) = manager.sessions.get(draft_code) else {
             return;
         };
-        let conns = connections.lock().await;
-        if let Some(players) = conns.get(draft_code) {
-            send_draft_views(session, players);
+        {
+            let conns = scheduler.connections.lock().await;
+            if let Some(players) = conns.get(draft_code) {
+                send_draft_views(session, players);
+            }
         }
+        let mut specs = scheduler.draft_spectators.lock().await;
+        let Some(spectators) = specs.get_mut(draft_code) else {
+            return;
+        };
+        spectators.retain(|(visibility, sender)| {
+            let view = draft_core::view::filter_for_spectator(&session.session, *visibility);
+            sender
+                .send(ServerMessage::DraftSpectatorView { view })
+                .is_ok()
+        });
+        if spectators.is_empty() {
+            specs.remove(draft_code);
+        }
+    }
+
+    /// The fence's first step, shared by every entry. CR 905.2a: a draft has
+    /// no priority, so commands are answered as they arrive. Nothing advances
+    /// past a held result: when a result is held its row is saved
+    /// (a failure returns the save error and changes nothing) and committed.
+    /// It neither publishes nor reconciles; each caller orders its own answer,
+    /// publication and reconcile after it.
+    pub(super) fn save_held_result_locked(
+        manager: &mut DraftSessionManager,
+        scheduler: &FifoScheduler,
+        draft_code: &str,
+    ) -> Result<HeldSaved, String> {
+        let Some(row) = manager.pending_fifo_row(draft_code) else {
+            return Ok(HeldSaved::NothingHeld);
+        };
+        save_fifo_row(&scheduler.game_db, draft_code, row)?;
+        let held = manager.held_command(draft_code);
+        manager.commit_fifo_result(draft_code)?;
+        Ok(HeldSaved::Committed { held })
     }
 
     /// Under the held guard, registers a wake for the session's earliest
@@ -8854,18 +8925,15 @@ mod fifo_scheduler {
         pack_source: Option<&(dyn PackSource + Sync)>,
         now_ms: u64,
     ) -> Result<FifoStaged, String> {
-        // Nothing advances past an unsaved result: its save is retried first.
-        let retried = match manager.pending_fifo_row(draft_code) {
-            Some(row) => {
-                save_fifo_row(&scheduler.game_db, draft_code, row)?;
+        // Nothing advances past an unsaved result: its save is retried
+        // first, and a committed retry is published at once.
+        let retried = match save_held_result_locked(manager, scheduler, draft_code)? {
+            HeldSaved::NothingHeld => false,
+            HeldSaved::Committed { .. } => {
+                publish_fifo_views_locked(manager, scheduler, draft_code).await;
                 true
             }
-            None => false,
         };
-        if retried {
-            manager.commit_fifo_result(draft_code)?;
-            publish_fifo_views_locked(manager, &scheduler.connections, draft_code).await;
-        }
         // The `&dyn` source lives only inside this block, never across an await.
         let staged = {
             let source = pack_source.map(|source| source as &dyn PackSource);
@@ -8890,12 +8958,208 @@ mod fifo_scheduler {
                     .ok_or_else(|| "a staged draft result is missing".to_string())?;
                 save_fifo_row(&scheduler.game_db, draft_code, row)?;
                 manager.commit_fifo_result(draft_code)?;
-                publish_fifo_views_locked(manager, &scheduler.connections, draft_code).await;
+                publish_fifo_views_locked(manager, scheduler, draft_code).await;
             }
             FifoStaged::Unchanged => {}
         }
         reconcile_fifo_wake_locked(manager, scheduler, draft_code);
         Ok(staged)
+    }
+
+    /// The reply to a seat command answered from its seat's committed stream.
+    fn seat_command_reply(request_id: DraftRequestId, answer: SeatCommandAnswer) -> ServerMessage {
+        match answer {
+            SeatCommandAnswer::Committed { prompt_id, view } => ServerMessage::draft_accepted(
+                request_id,
+                DraftCommandResult::Applied {
+                    prompt_id,
+                    view: *view,
+                },
+            ),
+            SeatCommandAnswer::ReceiptExpired => {
+                ServerMessage::draft_rejected(request_id, RECEIPT_EXPIRED_REFUSAL)
+            }
+            SeatCommandAnswer::StreamClosed => {
+                ServerMessage::draft_rejected(request_id, STREAM_CLOSED_REFUSAL)
+            }
+            SeatCommandAnswer::Stale => {
+                ServerMessage::draft_rejected(request_id, STALE_REQUEST_REFUSAL)
+            }
+        }
+    }
+
+    /// The reply to the command whose own result was just committed: its
+    /// receipt's result, the one value every answer of the key reads.
+    fn committed_command_reply(
+        manager: &DraftSessionManager,
+        draft_code: &str,
+        token: &str,
+        request_id: DraftRequestId,
+        key: DraftCommandKey,
+    ) -> ServerMessage {
+        match manager.seat_command_answer(draft_code, token, key) {
+            Ok(Some(answer)) => seat_command_reply(request_id, answer),
+            Ok(None) => ServerMessage::draft_rejected(
+                request_id,
+                "a committed draft command has no receipt",
+            ),
+            Err(error) => ServerMessage::draft_rejected(request_id, error),
+        }
+    }
+
+    /// The one answer of a seat's command on a FIFO pod, under the held draft
+    /// guard. The command's key is the frame's generation and request id; the
+    /// seat is the token's.
+    ///
+    /// A key that is not new is answered from the committed stream of the
+    /// token's seat before anything else (CR 905.1c: a seat's results are its
+    /// own), whatever result is held, and stages nothing. Then nothing
+    /// advances past a held result, so a held result is saved first;
+    /// while its save fails, only its own seat and key are told its result is
+    /// unsaved. A new command is staged, saved, committed, answered with its
+    /// receipt's result, and only then published.
+    ///
+    /// The wake rule: every commit this call makes (a held result's, or the
+    /// command's own) is followed, under the same guard, by the actor's answer
+    /// when the result is the actor's own, then its publication, then the
+    /// wake's reconcile, before the call stages anything or returns. A stage
+    /// that holds a result clears the wake; a refusal or a lookup leaves it
+    /// as it was.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn answer_seat_command_locked(
+        manager: &mut DraftSessionManager,
+        scheduler: &FifoScheduler,
+        draft_code: &str,
+        token: &str,
+        stream_generation: Option<DraftStreamGeneration>,
+        request_id: DraftRequestId,
+        action: DraftAction,
+        pack_source: Option<&(dyn PackSource + Sync)>,
+        now_ms: u64,
+        reply: &crate::socket_mailbox::Sender,
+    ) {
+        let reject = |reason: String| {
+            let _ = reply.send(ServerMessage::draft_rejected(request_id, reason));
+        };
+        let seat = match manager.fifo_seat_for_token(draft_code, token) {
+            Ok(seat) => seat,
+            Err(error) => return reject(error),
+        };
+        let Some(stream_generation) = stream_generation else {
+            return reject(STREAM_GENERATION_REQUIRED.to_string());
+        };
+        let key = DraftCommandKey {
+            stream_generation,
+            request_id,
+        };
+        // CR 905.1c: the lookup reads only the token's own seat's stream.
+        match manager.seat_command_answer(draft_code, token, key) {
+            Ok(Some(answer)) => {
+                let _ = reply.send(seat_command_reply(request_id, answer));
+                return;
+            }
+            Ok(None) => {}
+            Err(error) => return reject(error),
+        }
+        // Nothing advances past a held result.
+        match save_held_result_locked(manager, scheduler, draft_code) {
+            Err(error) => {
+                // Only the held command's own seat and key hear that its
+                // result is unsaved.
+                if manager.held_command(draft_code) == Some(HeldSeatCommand { seat, key }) {
+                    let _ = reply.send(ServerMessage::DraftCommandRefused {
+                        request_id,
+                        refusal: DraftCommandRefusal::ResultUnsaved,
+                    });
+                } else {
+                    reject(error);
+                }
+                return;
+            }
+            Ok(HeldSaved::Committed { held }) => {
+                if held == Some(HeldSeatCommand { seat, key }) {
+                    let _ = reply.send(committed_command_reply(
+                        manager, draft_code, token, request_id, key,
+                    ));
+                    publish_fifo_views_locked(manager, scheduler, draft_code).await;
+                    reconcile_fifo_wake_locked(manager, scheduler, draft_code);
+                    return;
+                }
+                publish_fifo_views_locked(manager, scheduler, draft_code).await;
+                reconcile_fifo_wake_locked(manager, scheduler, draft_code);
+            }
+            Ok(HeldSaved::NothingHeld) => {}
+        }
+        // The `&dyn` source lives only inside this block, never across an await.
+        let staged = {
+            let source = pack_source.map(|source| source as &dyn PackSource);
+            manager.stage_seat_command(draft_code, token, key, action, source, now_ms)
+        };
+        match staged {
+            Ok(SeatCommandStage::Answered(answer)) => {
+                let _ = reply.send(seat_command_reply(request_id, answer));
+                return;
+            }
+            Ok(SeatCommandStage::Staged) => {}
+            Err(error) => return reject(error),
+        }
+        let saved = match manager.pending_fifo_row(draft_code) {
+            Some(row) => save_fifo_row(&scheduler.game_db, draft_code, row),
+            None => Err("a staged draft result is missing".to_string()),
+        };
+        if saved.is_err() {
+            // The result stays held as this command's; nothing is published
+            // and the stage already cleared the wake.
+            let _ = reply.send(ServerMessage::DraftCommandRefused {
+                request_id,
+                refusal: DraftCommandRefusal::ResultUnsaved,
+            });
+            return;
+        }
+        if let Err(error) = manager.commit_fifo_result(draft_code) {
+            return reject(error);
+        }
+        let _ = reply.send(committed_command_reply(
+            manager, draft_code, token, request_id, key,
+        ));
+        publish_fifo_views_locked(manager, scheduler, draft_code).await;
+        reconcile_fifo_wake_locked(manager, scheduler, draft_code);
+    }
+
+    /// Every accepted attachment of a seat on a FIFO pod, under the held draft
+    /// guard: create, join and reattach, a reattach on the socket that already
+    /// holds the seat included. A held result is saved first (a failed save
+    /// refuses the attachment and changes nothing), then published, then the
+    /// wake reconciled. Then the seat's next generation is saved and only then
+    /// installed and returned; a failed grant save grants nothing and leaves
+    /// the held result's commit standing. A grant touches no wake and
+    /// publishes nothing.
+    ///
+    /// `pending` names one command of the reattaching seat; its outcome is read
+    /// after the grant from that seat's own stream only (CR 905.1c).
+    pub(super) async fn reattach_seat_locked(
+        manager: &mut DraftSessionManager,
+        scheduler: &FifoScheduler,
+        draft_code: &str,
+        token: &str,
+        pending: Option<DraftCommandKey>,
+    ) -> Result<(DraftStreamGeneration, Option<PendingCommandOutcome>), String> {
+        manager.fifo_seat_for_token(draft_code, token)?;
+        // Nothing advances past a held result.
+        match save_held_result_locked(manager, scheduler, draft_code)? {
+            HeldSaved::Committed { .. } => {
+                publish_fifo_views_locked(manager, scheduler, draft_code).await;
+                reconcile_fifo_wake_locked(manager, scheduler, draft_code);
+            }
+            HeldSaved::NothingHeld => {}
+        }
+        let grant = manager.stage_stream_grant(draft_code, token)?;
+        save_fifo_row(&scheduler.game_db, draft_code, grant.row())?;
+        let generation = manager.commit_stream_grant(draft_code, grant)?;
+        let outcome = pending
+            .map(|key| manager.committed_command_outcome(draft_code, token, key))
+            .transpose()?;
+        Ok((generation, outcome))
     }
 
     /// Takes the draft guard and runs one operation through the fence.
@@ -9115,6 +9379,8 @@ mod fifo_scheduler_tests {
             active_matches: HashMap::new(),
             lobby_meta: None,
             timer_remaining_ms: None,
+            // The earlier shape: a FIFO row written before seats kept streams.
+            command_streams: None,
         }
     }
 
@@ -9284,6 +9550,22 @@ mod fifo_scheduler_tests {
     fn release(conn: rusqlite::Connection) {
         conn.execute_batch("DROP TRIGGER fault_insert; DROP TRIGGER fault_update;")
             .expect("release fault");
+    }
+
+    /// A second connection that makes a save of `code`'s row abort only when
+    /// the row matches `predicate` (an SQL expression over `NEW`), until
+    /// [`release`]: the same trigger pair as [`fault`], so `release` drops it.
+    fn fault_when(fx: &Fixture, code: &str, predicate: &str) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open(&fx.db_path).expect("fault connection");
+        let when = format!("NEW.draft_code = '{code}' AND {predicate}");
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER fault_insert BEFORE INSERT ON draft_sessions WHEN {when}
+               BEGIN SELECT RAISE(ABORT, 'injected'); END;
+             CREATE TRIGGER fault_update BEFORE UPDATE ON draft_sessions WHEN {when}
+               BEGIN SELECT RAISE(ABORT, 'injected'); END;"
+        ))
+        .expect("install fault");
+        conn
     }
 
     async fn yield_a_few() {
@@ -9582,12 +9864,17 @@ mod fifo_scheduler_tests {
         let fx = fixture();
         let code = started_private_pod(&fx, fifo_config()).await;
         let mut rx = attach_seat(&fx, &code, 0).await;
+        let mut watcher = spectator(&fx.scheduler, &code).await;
         let before = revision(&fx, &code).await;
         let before_row = row(&fx, &code);
         let conn = fault(&fx, Some(&code));
         tokio::time::advance(Duration::from_millis(1000)).await;
         yield_a_few().await;
         assert!(drain(&mut rx).is_empty());
+        assert!(
+            drain(&mut watcher).is_empty(),
+            "no spectator view while unsaved"
+        );
         assert_eq!(row(&fx, &code), before_row);
         assert_eq!(revision(&fx, &code).await, before);
         {
@@ -9610,6 +9897,25 @@ mod fifo_scheduler_tests {
         );
         assert_eq!(published_revisions(&mut rx), vec![before + 1, before + 2]);
         assert_eq!(row_revision(&fx, &code), before + 2);
+        // Spectators receive the same revisions, after the save.
+        assert_eq!(
+            seen(&mut watcher),
+            vec![Seen::Spectator(before + 1), Seen::Spectator(before + 2)]
+        );
+        // A wake and a server operation record no receipt.
+        let saved_row = saved(&fx, &code);
+        let saved_streams = saved_row["command_streams"]
+            .as_array()
+            .expect("FIFO streams");
+        assert_eq!(saved_streams.len(), 8);
+        assert!(saved_streams
+            .iter()
+            .all(|stream| stream.get("receipts").is_none()));
+        assert!(fx.scheduler.draft_state.lock().await.sessions[&code]
+            .command_streams()
+            .expect("FIFO streams")
+            .iter()
+            .all(|stream| stream.receipts().is_empty()));
 
         // A Review expiry passes the same fence.
         let review = started_private_pod(&fx, fifo_config()).await;
@@ -9795,6 +10101,15 @@ mod fifo_scheduler_tests {
             let (code, _, _) = scratch.create_draft(legacy_config(), "Host".into());
             scratch.sessions[&code].to_persisted()
         };
+        // A legacy row carrying command streams.
+        let mut legacy_with_streams = {
+            let (code, _, _) = scratch.create_draft(legacy_config(), "Host".into());
+            scratch.sessions[&code].to_persisted()
+        };
+        legacy_with_streams.draft_code = "LEGSTR".into();
+        legacy_with_streams.session.draft_code = "LEGSTR".into();
+        legacy_with_streams.command_streams =
+            Some(vec![server_core::persist::SeatCommandStream::default(); 8]);
         mismatched.draft_code = "MISMAT".into();
         let mut malformed = started_fifo_row("FIFOBD", fifo_config());
         malformed.session.fifo = None;
@@ -9826,6 +10141,7 @@ mod fifo_scheduler_tests {
             ),
             ("FIFOBD".to_string(), json(&malformed)),
             ("MISMAT".to_string(), json(&mismatched)),
+            ("LEGSTR".to_string(), json(&legacy_with_streams)),
             ("BROKEN".to_string(), "{not a draft row".to_string()),
             (
                 existing.clone(),
@@ -9865,7 +10181,14 @@ mod fifo_scheduler_tests {
         }
         let after: HashMap<String, String> = db.load_all_drafts().unwrap().into_iter().collect();
         let lobby = fx.scheduler.lobby.lock().await;
-        for code in ["FIFOOK", "FIFOBD", "MISMAT", "BROKEN", existing.as_str()] {
+        for code in [
+            "FIFOOK",
+            "FIFOBD",
+            "MISMAT",
+            "LEGSTR",
+            "BROKEN",
+            existing.as_str(),
+        ] {
             assert_eq!(after.get(code), before.get(code), "row {code} retained");
             assert!(after.contains_key(code));
             assert!(!lobby.lobby().has_game(code));
@@ -10263,6 +10586,1033 @@ mod fifo_scheduler_tests {
         assert!(drain(&mut legacy_rx)
             .iter()
             .any(|message| matches!(message, ServerMessage::DraftMatchStart { .. })));
+    }
+
+    // Seat command streams: every seat that acts is first granted through
+    // `reattach_seat_locked` and acts through `answer_seat_command_locked`
+    // with core's own `legal_auto_selection` for its current head.
+
+    use super::fifo_scheduler::{
+        answer_seat_command_locked, reattach_seat_locked, RECEIPT_EXPIRED_REFUSAL,
+        STALE_REQUEST_REFUSAL, STREAM_CLOSED_REFUSAL, STREAM_GENERATION_REQUIRED,
+    };
+    use server_core::draft_session::HeldSeatCommand;
+    use server_core::persist::SEAT_RECEIPT_WINDOW;
+    use server_core::protocol::{DraftCommandKey, DraftStreamGeneration, PendingCommandOutcome};
+
+    fn key(stream_generation: u64, request_id: u64) -> DraftCommandKey {
+        DraftCommandKey {
+            stream_generation: DraftStreamGeneration::try_from(stream_generation).unwrap(),
+            request_id: DraftRequestId::try_from(request_id).unwrap(),
+        }
+    }
+
+    /// What a seat's or a spectator's mailbox received, in order.
+    #[derive(Debug, Clone, PartialEq)]
+    enum Seen {
+        /// An accepted command's id and its result's data.
+        Accepted {
+            id: u64,
+            result: serde_json::Value,
+        },
+        Unsaved {
+            id: u64,
+        },
+        Rejected {
+            id: u64,
+            reason: String,
+        },
+        /// A `DraftStateUpdate` at this FIFO revision.
+        Update(u64),
+        /// A `DraftSpectatorView` at this FIFO revision.
+        Spectator(u64),
+    }
+
+    fn seen(rx: &mut crate::socket_mailbox::Receiver) -> Vec<Seen> {
+        drain(rx)
+            .into_iter()
+            .map(|message| match message {
+                ServerMessage::DraftCommandAccepted { request_id, result } => Seen::Accepted {
+                    id: u64::from(request_id),
+                    result: serde_json::to_value(&result).unwrap()["data"].clone(),
+                },
+                ServerMessage::DraftCommandRefused {
+                    request_id,
+                    refusal: DraftCommandRefusal::ResultUnsaved,
+                } => Seen::Unsaved {
+                    id: u64::from(request_id),
+                },
+                ServerMessage::DraftCommandRefused {
+                    request_id,
+                    refusal: DraftCommandRefusal::Rejected { reason },
+                } => Seen::Rejected {
+                    id: u64::from(request_id),
+                    reason,
+                },
+                ServerMessage::DraftStateUpdate { view } => {
+                    Seen::Update(view.fifo.expect("a FIFO view").state.revision)
+                }
+                ServerMessage::DraftSpectatorView { view } => {
+                    Seen::Spectator(view.fifo.expect("a FIFO spectator view").revision)
+                }
+                other => panic!("unexpected frame {other:?}"),
+            })
+            .collect()
+    }
+
+    /// A seat's registered sender, which is also every reply's, and its
+    /// receiver: the order of an answer and a publication is observable.
+    struct SeatBox {
+        tx: crate::socket_mailbox::Sender,
+        rx: crate::socket_mailbox::Receiver,
+    }
+
+    async fn seat_box(s: &FifoScheduler, code: &str, seat: u8) -> SeatBox {
+        let (tx, rx) = crate::socket_mailbox::channel();
+        s.connections
+            .lock()
+            .await
+            .entry(code.to_string())
+            .or_default()
+            .insert(PlayerId(seat), tx.clone());
+        SeatBox { tx, rx }
+    }
+
+    async fn spectator(s: &FifoScheduler, code: &str) -> crate::socket_mailbox::Receiver {
+        let (tx, rx) = crate::socket_mailbox::channel();
+        s.draft_spectators
+            .lock()
+            .await
+            .entry(code.to_string())
+            .or_default()
+            .push((SpectatorVisibility::default(), tx));
+        rx
+    }
+
+    async fn seat_token(s: &FifoScheduler, code: &str, seat: u8) -> String {
+        s.draft_state.lock().await.sessions[code].player_tokens[usize::from(seat)].clone()
+    }
+
+    /// An accepted attachment of `seat` through the fence, with an optional
+    /// command query; the generation as a number.
+    async fn grant(
+        s: &FifoScheduler,
+        code: &str,
+        seat: u8,
+        pending: Option<DraftCommandKey>,
+    ) -> Result<(u64, Option<PendingCommandOutcome>), String> {
+        let token = seat_token(s, code, seat).await;
+        let mut manager = s.draft_state.lock().await;
+        reattach_seat_locked(&mut manager, s, code, &token, pending)
+            .await
+            .map(|(generation, outcome)| (u64::from(generation), outcome))
+    }
+
+    /// The seat's head selection, as core would accept it from that seat.
+    async fn head(s: &FifoScheduler, code: &str, seat: u8) -> DraftAction {
+        let manager = s.draft_state.lock().await;
+        draft_core::pick_pass::legal_auto_selection(&manager.sessions[code].session, seat)
+            .unwrap_or_else(|| panic!("seat {seat} has no head"))
+    }
+
+    /// Sends `action` as `seat`'s command under the frame generation and id.
+    async fn send(
+        s: &FifoScheduler,
+        code: &str,
+        seat: u8,
+        stream_generation: Option<u64>,
+        request_id: u64,
+        action: DraftAction,
+        reply: &crate::socket_mailbox::Sender,
+    ) {
+        let token = seat_token(s, code, seat).await;
+        let now = s.clock.now_ms();
+        let mut manager = s.draft_state.lock().await;
+        answer_seat_command_locked(
+            &mut manager,
+            s,
+            code,
+            &token,
+            stream_generation.map(|value| DraftStreamGeneration::try_from(value).unwrap()),
+            DraftRequestId::try_from(request_id).unwrap(),
+            action,
+            None,
+            now,
+            reply,
+        )
+        .await;
+    }
+
+    /// Sends `seat`'s head selection as K(stream_generation, request_id).
+    async fn send_head(
+        s: &FifoScheduler,
+        code: &str,
+        seat: u8,
+        stream_generation: u64,
+        request_id: u64,
+        reply: &crate::socket_mailbox::Sender,
+    ) -> DraftAction {
+        let action = head(s, code, seat).await;
+        send(
+            s,
+            code,
+            seat,
+            Some(stream_generation),
+            request_id,
+            action.clone(),
+            reply,
+        )
+        .await;
+        action
+    }
+
+    /// A neighbour's keyed head selection, which must commit; it gives the
+    /// next seat in pass order its next head.
+    async fn commit_head(
+        s: &FifoScheduler,
+        code: &str,
+        seat: u8,
+        stream_generation: u64,
+        request_id: u64,
+    ) {
+        let (tx, mut rx) = crate::socket_mailbox::channel();
+        send_head(s, code, seat, stream_generation, request_id, &tx).await;
+        let frames = seen(&mut rx);
+        assert!(
+            matches!(frames.as_slice(), [Seen::Accepted { .. }]),
+            "seat {seat}'s K({stream_generation},{request_id}): {frames:?}"
+        );
+    }
+
+    /// The single accepted result in `frames`, followed by its publication.
+    fn accepted_then_update(frames: &[Seen], id: u64) -> (serde_json::Value, u64) {
+        match frames {
+            [Seen::Accepted { id: got, result }, Seen::Update(revision)] if *got == id => {
+                (result.clone(), *revision)
+            }
+            other => panic!("expected K(_,{id})'s answer then its publication, got {other:?}"),
+        }
+    }
+
+    fn saved(fx: &Fixture, code: &str) -> serde_json::Value {
+        serde_json::from_str(&row(fx, code).expect("a saved row")).expect("a JSON row")
+    }
+
+    fn row_generation(fx: &Fixture, code: &str, seat: usize) -> Option<u64> {
+        saved(fx, code)["command_streams"][seat]["generation"].as_u64()
+    }
+
+    /// The saved receipt's result for `key` in `seat`'s stream, in the shape
+    /// an `Applied` result serializes to.
+    fn row_receipt(
+        fx: &Fixture,
+        code: &str,
+        seat: usize,
+        key: DraftCommandKey,
+    ) -> Option<serde_json::Value> {
+        let row = saved(fx, code);
+        let wanted = serde_json::to_value(key).unwrap();
+        row["command_streams"][seat]["receipts"]
+            .as_array()?
+            .iter()
+            .find(|receipt| receipt["key"] == wanted)
+            .map(|receipt| {
+                serde_json::json!({"prompt_id": receipt["prompt_id"], "view": receipt["view"]})
+            })
+    }
+
+    async fn manager_generation(s: &FifoScheduler, code: &str, seat: usize) -> Option<u64> {
+        s.draft_state.lock().await.sessions[code]
+            .command_streams()
+            .expect("FIFO streams")[seat]
+            .generation()
+            .map(u64::from)
+    }
+
+    async fn core_revision(s: &FifoScheduler, code: &str) -> u64 {
+        s.draft_state.lock().await.sessions[code]
+            .session
+            .fifo
+            .as_ref()
+            .expect("a FIFO core")
+            .revision
+    }
+
+    async fn pool(s: &FifoScheduler, code: &str, seat: usize) -> Vec<String> {
+        s.draft_state.lock().await.sessions[code].session.pools[seat]
+            .iter()
+            .map(|card| card.instance_id.clone())
+            .collect()
+    }
+
+    async fn wake_matches_next_due(s: &FifoScheduler, code: &str) {
+        let manager = s.draft_state.lock().await;
+        let wake = manager
+            .current_fifo_wake(code)
+            .expect("the committed core's next wake");
+        assert_eq!(Some(wake.due_ms()), manager.fifo_next_due(code));
+    }
+
+    /// An outcome's result data, which must be `Committed`.
+    fn committed(outcome: Option<PendingCommandOutcome>) -> serde_json::Value {
+        match outcome {
+            Some(outcome @ PendingCommandOutcome::Committed { .. }) => {
+                serde_json::to_value(&outcome).unwrap()["data"].clone()
+            }
+            other => panic!("expected a committed outcome, got {other:?}"),
+        }
+    }
+
+    /// A restart: a fresh scheduler (new manager, new clock) on the same
+    /// database file, restoring the saved row.
+    async fn restarted(fx: &Fixture, code: &str) -> FifoScheduler {
+        let s = FifoScheduler {
+            draft_state: Arc::new(Mutex::new(DraftSessionManager::new())),
+            game_db: Arc::new(
+                persistence::GameDb::open(&fx.db_path, persistence::SessionRetention::Multiplayer)
+                    .expect("game db"),
+            ),
+            connections: Arc::new(Mutex::new(HashMap::new())),
+            draft_spectators: Arc::new(Mutex::new(HashMap::new())),
+            lobby: Arc::new(Mutex::new(Broker::new())),
+            lobby_subscribers: Arc::new(Mutex::new(Vec::new())),
+            clock: FifoHostClock::starting_at(1000),
+        };
+        let persisted: PersistedDraftSession =
+            serde_json::from_str(&row(fx, code).expect("a saved row")).expect("a draft row");
+        restore_private_fifo(&s, code, persisted)
+            .await
+            .expect("the saved row restores");
+        s
+    }
+
+    fn pause() -> DraftAction {
+        DraftAction::Control {
+            control: DraftControl::Pause {
+                reason: DraftPauseReason::PausedByHost,
+            },
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_grant_is_saved_before_it_is_granted() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_config()).await;
+        let wake = current_wake(&fx, &code)
+            .await
+            .expect("the start registers a wake");
+        let conn = fault(&fx, Some(&code));
+        assert!(grant(s, &code, 3, None).await.is_err());
+        {
+            let manager = s.draft_state.lock().await;
+            assert!(manager.pending_fifo_row(&code).is_none());
+            assert_eq!(manager.current_fifo_wake(&code), Some(wake));
+        }
+        assert_eq!(manager_generation(s, &code, 3).await, None);
+        assert_eq!(row_generation(&fx, &code, 3), None);
+        release(conn);
+        assert_eq!(
+            server_operation(&fx, &code, pause(), s.clock.now_ms()).await,
+            Ok(FifoStaged::Pending)
+        );
+        assert_eq!(
+            row_generation(&fx, &code, 3),
+            None,
+            "the failed grant left nothing for the next save to carry"
+        );
+        let (granted, outcome) = grant(s, &code, 3, None).await.unwrap();
+        assert_eq!(granted, 1);
+        assert!(outcome.is_none());
+        assert_eq!(row_generation(&fx, &code, 3), Some(1));
+        assert_eq!(manager_generation(s, &code, 3).await, Some(1));
+        // Hostile: another seat's grant leaves seat 3's generation unchanged.
+        assert_eq!(grant(s, &code, 2, None).await.unwrap().0, 1);
+        assert_eq!(row_generation(&fx, &code, 3), Some(1));
+        assert_eq!(manager_generation(s, &code, 3).await, Some(1));
+        // Generations strictly increase across a restart.
+        let restarted = restarted(&fx, &code).await;
+        assert_eq!(grant(&restarted, &code, 3, None).await.unwrap().0, 2);
+        assert_eq!(row_generation(&fx, &code, 3), Some(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn answer_a_seat_command_once_saved_then_publish() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_config()).await;
+        assert!(
+            current_wake(&fx, &code).await.is_some(),
+            "reach: a wake exists before the stage"
+        );
+        let mut seat3 = seat_box(s, &code, 3).await;
+        let mut watcher = spectator(s, &code).await;
+        assert_eq!(grant(s, &code, 3, None).await.unwrap().0, 1);
+        let r = core_revision(s, &code).await;
+        send_head(s, &code, 3, 1, 7, &seat3.tx).await;
+        let (result, published) = accepted_then_update(&seen(&mut seat3.rx), 7);
+        assert_eq!(published, r + 1);
+        assert_eq!(row_receipt(&fx, &code, 3, key(1, 7)), Some(result));
+        assert_eq!(seen(&mut watcher), vec![Seen::Spectator(r + 1)]);
+        wake_matches_next_due(s, &code).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retried_command_returns_its_original_result() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_config()).await;
+        let mut seat3 = seat_box(s, &code, 3).await;
+        grant(s, &code, 3, None).await.unwrap();
+        let action = send_head(s, &code, 3, 1, 7, &seat3.tx).await;
+        let (first, _) = accepted_then_update(&seen(&mut seat3.rx), 7);
+        let r = core_revision(s, &code).await;
+        let pool3 = pool(s, &code, 3).await;
+
+        // (a) The same frame again: its original result, nothing applied.
+        send(s, &code, 3, Some(1), 7, action, &seat3.tx).await;
+        assert_eq!(
+            seen(&mut seat3.rx),
+            vec![Seen::Accepted {
+                id: 7,
+                result: first.clone()
+            }]
+        );
+        assert_eq!(core_revision(s, &code).await, r);
+        assert_eq!(pool(s, &code, 3).await, pool3);
+
+        // (b) A reattach naming it: the same result, under a new generation.
+        let (generation, outcome) = grant(s, &code, 3, Some(key(1, 7))).await.unwrap();
+        assert_eq!(generation, 2);
+        assert_eq!(committed(outcome), first);
+
+        // CR 905.1c: another seat's token reads its own stream only.
+        let (_, other) = grant(s, &code, 2, Some(key(1, 7))).await.unwrap();
+        assert!(
+            matches!(other, Some(PendingCommandOutcome::NotCommitted)),
+            "{other:?}"
+        );
+        let (_, again) = grant(s, &code, 3, Some(key(1, 7))).await.unwrap();
+        assert_eq!(committed(again), first);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_committed_result_survives_a_restart() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_config()).await;
+        let mut seat3 = seat_box(s, &code, 3).await;
+        grant(s, &code, 3, None).await.unwrap();
+        send_head(s, &code, 3, 1, 7, &seat3.tx).await;
+        let (first, _) = accepted_then_update(&seen(&mut seat3.rx), 7);
+        let r = core_revision(s, &code).await;
+
+        let restarted = restarted(&fx, &code).await;
+        assert!(matches!(
+            restarted.draft_state.lock().await.sessions[&code].schedule,
+            DraftSchedule::Fifo(_)
+        ));
+        let (generation, outcome) = grant(&restarted, &code, 3, Some(key(1, 7))).await.unwrap();
+        assert_eq!(committed(outcome), first);
+        assert_eq!(core_revision(&restarted, &code).await, r);
+        assert_eq!(generation, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unsaved_command_is_not_committed_after_a_restart() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_config()).await;
+        let mut seat3 = seat_box(s, &code, 3).await;
+        let mut watcher = spectator(s, &code).await;
+        for seat in [2, 3] {
+            grant(s, &code, seat, None).await.unwrap();
+        }
+        // Seat 2 passes seat 3 its second head.
+        commit_head(s, &code, 2, 1, 1).await;
+        send_head(s, &code, 3, 1, 7, &seat3.tx).await;
+        let (_, after_seven) = accepted_then_update(&seen(&mut seat3.rx)[1..], 7);
+        drain(&mut watcher);
+        let pool3 = pool(s, &code, 3).await;
+        assert_eq!(pool3.len(), 1, "reach: K(1,7) committed");
+
+        let conn = fault(&fx, Some(&code));
+        let held = send_head(s, &code, 3, 1, 8, &seat3.tx).await;
+        assert_eq!(seen(&mut seat3.rx), vec![Seen::Unsaved { id: 8 }]);
+        assert_eq!(seen(&mut watcher), vec![]);
+        release(conn);
+
+        let restarted = restarted(&fx, &code).await;
+        let (_, outcome) = grant(&restarted, &code, 3, Some(key(1, 8))).await.unwrap();
+        assert!(
+            matches!(outcome, Some(PendingCommandOutcome::NotCommitted)),
+            "{outcome:?}"
+        );
+        assert_eq!(core_revision(&restarted, &code).await, after_seven);
+        let restored_pool = pool(&restarted, &code, 3).await;
+        assert_eq!(restored_pool, pool3);
+        let DraftAction::Select {
+            picked_card_instance_ids,
+            ..
+        } = held
+        else {
+            panic!("a selection");
+        };
+        assert!(picked_card_instance_ids
+            .iter()
+            .all(|card| !restored_pool.contains(card)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_result_answers_only_its_actor() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_config()).await;
+        let mut seat3 = seat_box(s, &code, 3).await;
+        let mut seat5 = seat_box(s, &code, 5).await;
+        let mut watcher = spectator(s, &code).await;
+        for seat in [3, 4, 5] {
+            grant(s, &code, seat, None).await.unwrap();
+        }
+        send_head(s, &code, 5, 1, 3, &seat5.tx).await;
+        accepted_then_update(&seen(&mut seat5.rx), 3);
+        // Seat 4 passes seat 5 its second head.
+        commit_head(s, &code, 4, 1, 1).await;
+        drain(&mut seat3.rx);
+        drain(&mut seat5.rx);
+        drain(&mut watcher);
+        assert!(
+            current_wake(&fx, &code).await.is_some(),
+            "reach: the commits left a wake"
+        );
+        let r = core_revision(s, &code).await;
+        let pool5 = pool(s, &code, 5).await;
+
+        let conn = fault(&fx, Some(&code));
+        let held = send_head(s, &code, 3, 1, 8, &seat3.tx).await;
+        assert_eq!(current_wake(&fx, &code).await, None);
+        // The actor's resend: its result is unsaved.
+        send(s, &code, 3, Some(1), 8, held.clone(), &seat3.tx).await;
+        assert_eq!(current_wake(&fx, &code).await, None);
+        // Another seat sending an equal key is refused with the save error.
+        let other = head(s, &code, 5).await;
+        send(s, &code, 5, Some(1), 8, other.clone(), &seat5.tx).await;
+        assert_eq!(current_wake(&fx, &code).await, None);
+        assert_eq!(
+            seen(&mut seat3.rx),
+            vec![Seen::Unsaved { id: 8 }, Seen::Unsaved { id: 8 }]
+        );
+        let refused = seen(&mut seat5.rx);
+        assert!(
+            matches!(refused.as_slice(), [Seen::Rejected { id: 8, reason }]
+                if reason.starts_with("failed to save draft result") && reason.contains("injected")),
+            "{refused:?}"
+        );
+        assert_eq!(seen(&mut watcher), vec![]);
+        assert_eq!(pool(s, &code, 5).await, pool5);
+        assert_eq!(core_revision(s, &code).await, r);
+        release(conn);
+
+        // The actor's resend releases it: answered first, then published.
+        send(s, &code, 3, Some(1), 8, held, &seat3.tx).await;
+        assert!(
+            current_wake(&fx, &code).await.is_some(),
+            "the released commit leaves the next wake"
+        );
+        let (result, published) = accepted_then_update(&seen(&mut seat3.rx), 8);
+        assert_eq!(published, r + 1);
+        assert_eq!(row_receipt(&fx, &code, 3, key(1, 8)), Some(result));
+        assert_eq!(seen(&mut watcher), vec![Seen::Spectator(r + 1)]);
+        assert_eq!(seen(&mut seat5.rx), vec![Seen::Update(r + 1)]);
+        // Seat 5's K(1,8) then commits as its own command.
+        send(s, &code, 5, Some(1), 8, other, &seat5.tx).await;
+        assert_eq!(accepted_then_update(&seen(&mut seat5.rx), 8).1, r + 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_committed_key_answers_during_a_hold() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        // (i) Another seat's committed and stale keys during a hold.
+        let code = started_private_pod(&fx, fifo_config()).await;
+        let mut seat3 = seat_box(s, &code, 3).await;
+        let mut seat5 = seat_box(s, &code, 5).await;
+        let mut watcher = spectator(s, &code).await;
+        for seat in [3, 5] {
+            grant(s, &code, seat, None).await.unwrap();
+        }
+        let answered = send_head(s, &code, 5, 1, 3, &seat5.tx).await;
+        let (first, _) = accepted_then_update(&seen(&mut seat5.rx), 3);
+        drain(&mut seat3.rx);
+        drain(&mut watcher);
+        let conn = fault(&fx, Some(&code));
+        send_head(s, &code, 3, 1, 8, &seat3.tx).await;
+        assert_eq!(seen(&mut seat3.rx), vec![Seen::Unsaved { id: 8 }]);
+        send(s, &code, 5, Some(1), 3, answered.clone(), &seat5.tx).await;
+        send(s, &code, 5, Some(1), 2, answered, &seat5.tx).await;
+        assert_eq!(
+            seen(&mut seat5.rx),
+            vec![
+                Seen::Accepted {
+                    id: 3,
+                    result: first
+                },
+                Seen::Rejected {
+                    id: 2,
+                    reason: STALE_REQUEST_REFUSAL.to_string()
+                },
+            ]
+        );
+        assert_eq!(seen(&mut seat3.rx), vec![]);
+        assert_eq!(seen(&mut watcher), vec![]);
+        {
+            let manager = s.draft_state.lock().await;
+            assert_eq!(
+                manager.held_command(&code),
+                Some(HeldSeatCommand {
+                    seat: 3,
+                    key: key(1, 8)
+                })
+            );
+            assert_eq!(manager.current_fifo_wake(&code), None);
+        }
+        release(conn);
+
+        // (ii) On a pod of its own: the status re-read after a held commit.
+        let other = started_private_pod(&fx, fifo_config()).await;
+        let mut seat6 = seat_box(s, &other, 6).await;
+        assert_eq!(grant(s, &other, 6, None).await.unwrap().0, 1);
+        assert_eq!(grant(s, &other, 6, None).await.unwrap().0, 2);
+        let r = core_revision(s, &other).await;
+        let conn = fault(&fx, Some(&other));
+        let held = send_head(s, &other, 6, 2, 5, &seat6.tx).await;
+        assert_eq!(seen(&mut seat6.rx), vec![Seen::Unsaved { id: 5 }]);
+        release(conn);
+        // K(2,3) carries the action K(2,5) already answered.
+        send(s, &other, 6, Some(2), 3, held, &seat6.tx).await;
+        assert_eq!(
+            seen(&mut seat6.rx),
+            vec![
+                Seen::Update(r + 1),
+                Seen::Rejected {
+                    id: 3,
+                    reason: STALE_REQUEST_REFUSAL.to_string()
+                },
+            ]
+        );
+        assert_eq!(core_revision(s, &other).await, r + 1);
+        assert!(current_wake(&fx, &other).await.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_result_committed_by_another_command_keeps_the_wake_rule() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_config()).await;
+        let mut seat3 = seat_box(s, &code, 3).await;
+        let mut seat4 = seat_box(s, &code, 4).await;
+        let mut seat5 = seat_box(s, &code, 5).await;
+        let mut seat6 = seat_box(s, &code, 6).await;
+        for seat in [3, 4, 5, 6] {
+            grant(s, &code, seat, None).await.unwrap();
+        }
+        let mut watcher = spectator(s, &code).await;
+
+        // (i) The command that commits the held result is then refused by core.
+        let answered = send_head(s, &code, 6, 1, 1, &seat6.tx).await;
+        accepted_then_update(&seen(&mut seat6.rx), 1);
+        let conn = fault(&fx, Some(&code));
+        send_head(s, &code, 3, 1, 8, &seat3.tx).await;
+        release(conn);
+        for rx in [&mut seat3.rx, &mut seat4.rx, &mut seat5.rx, &mut watcher] {
+            drain(rx);
+        }
+        let r = core_revision(s, &code).await;
+        // A selection for the prompt seat 6 already answered, as a client
+        // acting on its last view sends.
+        send(s, &code, 6, Some(1), 2, answered, &seat6.tx).await;
+        let frames = seen(&mut seat6.rx);
+        assert!(
+            matches!(frames.as_slice(), [Seen::Update(published), Seen::Rejected { id: 2, reason }]
+                if *published == r + 1 && reason.starts_with("Draft error: ")),
+            "{frames:?}"
+        );
+        assert_eq!(seen(&mut seat3.rx), vec![Seen::Update(r + 1)]);
+        assert_eq!(seen(&mut watcher), vec![Seen::Spectator(r + 1)]);
+        assert_eq!(core_revision(s, &code).await, r + 1);
+        assert!(row_receipt(&fx, &code, 3, key(1, 8)).is_some());
+        wake_matches_next_due(s, &code).await;
+
+        // (ii) The command that commits the held result is then held itself.
+        drain(&mut seat4.rx);
+        drain(&mut seat5.rx);
+        let conn = fault(&fx, Some(&code));
+        send_head(s, &code, 4, 1, 1, &seat4.tx).await;
+        assert_eq!(seen(&mut seat4.rx), vec![Seen::Unsaved { id: 1 }]);
+        release(conn);
+        let conn = fault_when(
+            &fx,
+            &code,
+            "json_extract(NEW.session_json, '$.command_streams[5].receipts[0].key.request_id') = 9",
+        );
+        let held5 = send_head(s, &code, 5, 1, 9, &seat5.tx).await;
+        assert_eq!(
+            seen(&mut seat5.rx),
+            vec![Seen::Update(r + 2), Seen::Unsaved { id: 9 }]
+        );
+        assert_eq!(seen(&mut seat4.rx), vec![Seen::Update(r + 2)]);
+        assert_eq!(seen(&mut watcher), vec![Seen::Spectator(r + 2)]);
+        assert!(row_receipt(&fx, &code, 4, key(1, 1)).is_some());
+        assert!(saved(&fx, &code)["command_streams"][5]
+            .get("receipts")
+            .is_none());
+        {
+            let manager = s.draft_state.lock().await;
+            assert_eq!(
+                manager.held_command(&code),
+                Some(HeldSeatCommand {
+                    seat: 5,
+                    key: key(1, 9)
+                })
+            );
+            assert_eq!(manager.current_fifo_wake(&code), None);
+        }
+        release(conn);
+        send(s, &code, 5, Some(1), 9, held5, &seat5.tx).await;
+        assert_eq!(accepted_then_update(&seen(&mut seat5.rx), 9).1, r + 3);
+        assert!(current_wake(&fx, &code).await.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_receipt_window_is_bounded_and_fenced() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_config()).await;
+        let mut seat3 = seat_box(s, &code, 3).await;
+        for seat in [2, 3] {
+            grant(s, &code, seat, None).await.unwrap();
+        }
+        // Seat 2 passes seat 3 its second head.
+        commit_head(s, &code, 2, 1, 1).await;
+        drain(&mut seat3.rx);
+        let mut ids = Vec::new();
+        for (index, id) in (0..=SEAT_RECEIPT_WINDOW).zip((7u64..).step_by(2)) {
+            let action = send_head(s, &code, 3, 1, id, &seat3.tx).await;
+            accepted_then_update(&seen(&mut seat3.rx), id);
+            if index == 0 {
+                // K(1,8): core refuses the prompt K(1,7) answered; nothing is
+                // recorded.
+                send(s, &code, 3, Some(1), 8, action, &seat3.tx).await;
+                let frames = seen(&mut seat3.rx);
+                assert!(
+                    matches!(frames.as_slice(), [Seen::Rejected { id: 8, reason }]
+                        if reason.starts_with("Draft error: ")),
+                    "{frames:?}"
+                );
+            }
+            ids.push(id);
+        }
+        let row = saved(&fx, &code);
+        for stream in row["command_streams"].as_array().unwrap() {
+            assert!(stream["receipts"].as_array().map_or(0, Vec::len) <= SEAT_RECEIPT_WINDOW);
+        }
+        let evicted = ids[ids.len() - 1 - SEAT_RECEIPT_WINDOW];
+        assert_eq!(
+            row["command_streams"][3]["fence"],
+            serde_json::to_value(key(1, evicted)).unwrap()
+        );
+        let newest = *ids.last().unwrap();
+        committed(grant(s, &code, 3, Some(key(1, newest))).await.unwrap().1);
+        let expired = grant(s, &code, 3, Some(key(1, 7))).await.unwrap().1;
+        assert!(
+            matches!(expired, Some(PendingCommandOutcome::ReceiptExpired)),
+            "{expired:?}"
+        );
+        for never in [key(1, 8), key(6, 1)] {
+            let outcome = grant(s, &code, 3, Some(never)).await.unwrap().1;
+            assert!(
+                matches!(outcome, Some(PendingCommandOutcome::NotCommitted)),
+                "{never:?}: {outcome:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_request_id_is_refused_on_the_open_stream() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_config()).await;
+        let mut seat3 = seat_box(s, &code, 3).await;
+        for seat in 0..8 {
+            grant(s, &code, seat, None).await.unwrap();
+        }
+        // Round 1: each seat's own pack, then its neighbour's remainder.
+        for seat in 0..8 {
+            if seat == 3 {
+                send_head(s, &code, 3, 1, 7, &seat3.tx).await;
+            } else {
+                commit_head(s, &code, seat, 1, 1).await;
+            }
+        }
+        send_head(s, &code, 3, 1, 9, &seat3.tx).await;
+        for seat in (0..8).filter(|seat| *seat != 3) {
+            commit_head(s, &code, seat, 1, 2).await;
+        }
+        let review_due = {
+            let manager = s.draft_state.lock().await;
+            assert_eq!(manager.sessions[&code].session.status, DraftStatus::Review);
+            manager
+                .current_fifo_wake(&code)
+                .expect("the Review wake")
+                .due_ms()
+        };
+        assert_eq!(
+            server_operation(&fx, &code, DraftAction::AdvanceClock, review_due).await,
+            Ok(FifoStaged::Pending)
+        );
+        drain(&mut seat3.rx);
+        let r = core_revision(s, &code).await;
+        let action = head(s, &code, 3).await;
+
+        send(s, &code, 3, Some(1), 8, action.clone(), &seat3.tx).await;
+        assert_eq!(
+            seen(&mut seat3.rx),
+            vec![Seen::Rejected {
+                id: 8,
+                reason: STALE_REQUEST_REFUSAL.to_string()
+            }]
+        );
+        assert_eq!(core_revision(s, &code).await, r);
+        send(s, &code, 3, Some(1), 7, action.clone(), &seat3.tx).await;
+        assert_eq!(
+            seen(&mut seat3.rx),
+            vec![Seen::Rejected {
+                id: 7,
+                reason: RECEIPT_EXPIRED_REFUSAL.to_string()
+            }]
+        );
+        assert_eq!(core_revision(s, &code).await, r);
+        send(s, &code, 3, Some(1), 10, action, &seat3.tx).await;
+        assert_eq!(accepted_then_update(&seen(&mut seat3.rx), 10).1, r + 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_command_under_a_closed_generation_is_never_staged() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_config()).await;
+        let mut seat3 = seat_box(s, &code, 3).await;
+        for seat in [2, 3] {
+            grant(s, &code, seat, None).await.unwrap();
+        }
+        send_head(s, &code, 3, 1, 7, &seat3.tx).await;
+        accepted_then_update(&seen(&mut seat3.rx), 7);
+        assert_eq!(grant(s, &code, 3, None).await.unwrap().0, 2);
+        // Seat 2 passes seat 3 its next head.
+        commit_head(s, &code, 2, 1, 1).await;
+        drain(&mut seat3.rx);
+        let r = core_revision(s, &code).await;
+        let pool3 = pool(s, &code, 3).await;
+        let action = head(s, &code, 3).await;
+
+        // The closed generation 1, a generation never granted, and no
+        // generation at all: each refused, nothing staged.
+        for (generation, reason) in [
+            (Some(1), STREAM_CLOSED_REFUSAL),
+            (Some(7), STREAM_CLOSED_REFUSAL),
+            (None, STREAM_GENERATION_REQUIRED),
+        ] {
+            send(s, &code, 3, generation, 8, action.clone(), &seat3.tx).await;
+            assert_eq!(
+                seen(&mut seat3.rx),
+                vec![Seen::Rejected {
+                    id: 8,
+                    reason: reason.to_string()
+                }],
+                "{generation:?}"
+            );
+            assert_eq!(core_revision(s, &code).await, r);
+            assert_eq!(pool(s, &code, 3).await, pool3);
+        }
+        send(s, &code, 3, Some(2), 8, action, &seat3.tx).await;
+        assert_eq!(accepted_then_update(&seen(&mut seat3.rx), 8).1, r + 1);
+        let (_, outcome) = grant(s, &code, 3, Some(key(1, 8))).await.unwrap();
+        assert!(
+            matches!(outcome, Some(PendingCommandOutcome::NotCommitted)),
+            "{outcome:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn request_ids_repeat_across_generations() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_config()).await;
+        let mut seat3 = seat_box(s, &code, 3).await;
+        for seat in [2, 3] {
+            grant(s, &code, seat, None).await.unwrap();
+        }
+        send_head(s, &code, 3, 1, 2, &seat3.tx).await;
+        accepted_then_update(&seen(&mut seat3.rx), 2);
+        // A fresh adapter's ids restart: generation 2 sends K(2,2) onward.
+        assert_eq!(grant(s, &code, 3, None).await.unwrap().0, 2);
+        commit_head(s, &code, 2, 1, 1).await;
+        drain(&mut seat3.rx);
+        let mut results = Vec::new();
+        for id in (2u64..).take(SEAT_RECEIPT_WINDOW) {
+            send_head(s, &code, 3, 2, id, &seat3.tx).await;
+            results.push(accepted_then_update(&seen(&mut seat3.rx), id).0);
+        }
+        let expired = grant(s, &code, 3, Some(key(1, 2))).await.unwrap().1;
+        assert!(
+            matches!(expired, Some(PendingCommandOutcome::ReceiptExpired)),
+            "{expired:?}"
+        );
+        let own = grant(s, &code, 3, Some(key(2, 2))).await.unwrap().1;
+        assert_eq!(committed(own), results[0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reattach_saves_a_held_result_before_it_answers() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_config()).await;
+        let mut seat3 = seat_box(s, &code, 3).await;
+        let mut watcher = spectator(s, &code).await;
+        for seat in [2, 3] {
+            grant(s, &code, seat, None).await.unwrap();
+        }
+        commit_head(s, &code, 2, 1, 1).await;
+        send_head(s, &code, 3, 1, 7, &seat3.tx).await;
+        accepted_then_update(&seen(&mut seat3.rx)[1..], 7);
+        drain(&mut watcher);
+        let r = core_revision(s, &code).await;
+        let conn = fault(&fx, Some(&code));
+        send_head(s, &code, 3, 1, 8, &seat3.tx).await;
+        assert_eq!(seen(&mut seat3.rx), vec![Seen::Unsaved { id: 8 }]);
+
+        // Faulted: the attachment is refused and nothing changes.
+        let refused = grant(s, &code, 3, Some(key(1, 8))).await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.contains("injected")),
+            "{refused:?}"
+        );
+        assert_eq!(manager_generation(s, &code, 3).await, Some(1));
+        assert_eq!(row_generation(&fx, &code, 3), Some(1));
+        assert_eq!(seen(&mut seat3.rx), vec![]);
+        assert_eq!(seen(&mut watcher), vec![]);
+        {
+            let manager = s.draft_state.lock().await;
+            assert!(manager.pending_fifo_row(&code).is_some());
+            assert_eq!(manager.current_fifo_wake(&code), None);
+        }
+        release(conn);
+
+        // Released: the held result is saved, published, then answered.
+        let (generation, outcome) = grant(s, &code, 3, Some(key(1, 8))).await.unwrap();
+        assert_eq!(generation, 2);
+        assert_eq!(
+            Some(committed(outcome)),
+            row_receipt(&fx, &code, 3, key(1, 8))
+        );
+        assert_eq!(seen(&mut seat3.rx), vec![Seen::Update(r + 1)]);
+        assert_eq!(seen(&mut watcher), vec![Seen::Spectator(r + 1)]);
+        assert_eq!(row_generation(&fx, &code, 3), Some(2));
+        assert!(current_wake(&fx, &code).await.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reattach_whose_grant_fails_keeps_the_committed_result() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_config()).await;
+        let mut seat3 = seat_box(s, &code, 3).await;
+        let mut watcher = spectator(s, &code).await;
+        for seat in [2, 3] {
+            grant(s, &code, seat, None).await.unwrap();
+        }
+        commit_head(s, &code, 2, 1, 1).await;
+        send_head(s, &code, 3, 1, 7, &seat3.tx).await;
+        accepted_then_update(&seen(&mut seat3.rx)[1..], 7);
+        drain(&mut watcher);
+        let r = core_revision(s, &code).await;
+        let conn = fault(&fx, Some(&code));
+        send_head(s, &code, 3, 1, 8, &seat3.tx).await;
+        assert_eq!(seen(&mut seat3.rx), vec![Seen::Unsaved { id: 8 }]);
+        release(conn);
+
+        let conn = fault_when(
+            &fx,
+            &code,
+            "json_extract(NEW.session_json, '$.command_streams[3].generation') = 2",
+        );
+        let refused = grant(s, &code, 3, Some(key(1, 8))).await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.contains("injected")),
+            "{refused:?}"
+        );
+        assert!(row_receipt(&fx, &code, 3, key(1, 8)).is_some());
+        assert_eq!(row_generation(&fx, &code, 3), Some(1));
+        assert_eq!(manager_generation(s, &code, 3).await, Some(1));
+        assert_eq!(seen(&mut seat3.rx), vec![Seen::Update(r + 1)]);
+        assert_eq!(seen(&mut watcher), vec![Seen::Spectator(r + 1)]);
+        assert!(s.draft_state.lock().await.pending_fifo_row(&code).is_none());
+        wake_matches_next_due(s, &code).await;
+        release(conn);
+
+        let (generation, outcome) = grant(s, &code, 3, Some(key(1, 8))).await.unwrap();
+        assert_eq!(generation, 2);
+        assert_eq!(
+            Some(committed(outcome)),
+            row_receipt(&fx, &code, 3, key(1, 8))
+        );
+        assert_eq!(seen(&mut seat3.rx), vec![]);
+        assert_eq!(seen(&mut watcher), vec![]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn racing_attachments_of_a_seat_take_distinct_generations() {
+        let fx = fixture();
+        let s = &fx.scheduler;
+        let code = started_private_pod(&fx, fifo_config()).await;
+        let token = seat_token(s, &code, 3).await;
+        let attach = || {
+            let (scheduler, code, token) = (s.clone(), code.clone(), token.clone());
+            tokio::spawn(async move {
+                let mut manager = scheduler.draft_state.lock().await;
+                reattach_seat_locked(&mut manager, &scheduler, &code, &token, None)
+                    .await
+                    .map(|(generation, _)| u64::from(generation))
+            })
+        };
+        let (first, second) = (attach(), attach());
+        let mut generations = vec![
+            first.await.unwrap().unwrap(),
+            second.await.unwrap().unwrap(),
+        ];
+        generations.sort_unstable();
+        assert_eq!(generations, vec![1, 2]);
+        assert_eq!(row_generation(&fx, &code, 3), Some(2));
+        assert_eq!(manager_generation(s, &code, 3).await, Some(2));
+
+        let mut seat3 = seat_box(s, &code, 3).await;
+        let r = core_revision(s, &code).await;
+        let action = head(s, &code, 3).await;
+        send(s, &code, 3, Some(1), 1, action.clone(), &seat3.tx).await;
+        assert_eq!(
+            seen(&mut seat3.rx),
+            vec![Seen::Rejected {
+                id: 1,
+                reason: STREAM_CLOSED_REFUSAL.to_string()
+            }]
+        );
+        assert_eq!(core_revision(s, &code).await, r);
+        send(s, &code, 3, Some(2), 1, action, &seat3.tx).await;
+        assert_eq!(accepted_then_update(&seen(&mut seat3.rx), 1).1, r + 1);
     }
 }
 
@@ -15450,6 +16800,7 @@ async fn handle_client_message(
                         draft_code: draft_code.clone(),
                         player_token: player_token.clone(),
                         seat_index,
+                        stream_generation: None,
                     },
                 ));
                 install_draft_sender_while_state_locked(
@@ -15596,6 +16947,7 @@ async fn handle_client_message(
                                 player_token: player_token.clone(),
                                 seat_index,
                                 view,
+                                stream_generation: None,
                             },
                         ));
                         install_draft_sender_while_state_locked(
@@ -15660,6 +17012,9 @@ async fn handle_client_message(
             draft_code,
             action,
             request_id,
+            // A legacy seat holds no command stream, so the frame's
+            // generation names nothing here.
+            stream_generation: _,
         } => {
             if let Err(reason) = guard_draft_action(&draft_code) {
                 let msg = ServerMessage::draft_rejected(request_id, reason);
@@ -15851,6 +17206,9 @@ async fn handle_client_message(
             draft_code,
             player_token,
             request_id,
+            // A legacy seat holds no command stream, so there is no command
+            // outcome to answer.
+            pending_command: _,
         } => {
             info!(draft = %draft_code, "ReconnectDraft attempt");
 
@@ -18407,6 +19765,7 @@ mod draft_socket_authority_tests {
                     draft_code: "DRAFT01".to_string(),
                     action: draft_core::types::DraftAction::StartDraft,
                     request_id: draft_request_id(23),
+                    stream_generation: None,
                 },
             ),
             (
@@ -18415,6 +19774,7 @@ mod draft_socket_authority_tests {
                     draft_code: "DRAFT01".to_string(),
                     player_token: "player-token".to_string(),
                     request_id: draft_request_id(24),
+                    pending_command: None,
                 },
             ),
         ];
@@ -18572,12 +19932,14 @@ mod draft_socket_authority_tests {
                     draft_code: draft_code.to_string(),
                     player_token: player_token.to_string(),
                     request_id: draft_request_id(id),
+                    pending_command: None,
                 }
             };
             let action = |action: DraftAction, id: u64| ClientMessage::DraftAction {
                 draft_code: code.clone(),
                 action,
                 request_id: draft_request_id(id),
+                stream_generation: None,
             };
             let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
             assert!(matches!(recv_server_message(&mut socket).await, ServerMessage::ServerHello { .. }));
@@ -18602,7 +19964,7 @@ mod draft_socket_authority_tests {
 
             send_test_message(&mut socket, &reconnect(&token, &code, 82), false).await;
             assert!(matches!(accepted_result(next_draft_result(&mut socket).await, 82),
-                DraftCommandResult::Reconnected { view } if view.status == DraftStatus::Drafting));
+                DraftCommandResult::Reconnected { view, .. } if view.status == DraftStatus::Drafting));
 
             // An attached socket may not take another seat's token or another
             // pod's code; neither attempt installs a sender.
@@ -18809,6 +20171,7 @@ mod draft_socket_authority_tests {
                 draft_code: code.clone(),
                 action,
                 request_id: draft_request_id(id),
+                stream_generation: None,
             };
             let seat_pool = |manager: &DraftSessionManager, seat: usize| {
                 serde_json::to_value(&manager.sessions[&code].session.pools[seat]).unwrap()
@@ -18830,13 +20193,14 @@ mod draft_socket_authority_tests {
                         draft_code: code.clone(),
                         player_token: seat_token.clone(),
                         request_id: draft_request_id(id),
+                        pending_command: None,
                     },
                     false,
                 )
                 .await;
                 assert!(matches!(
                     accepted_result(next_draft_result(&mut socket).await, id),
-                    DraftCommandResult::Reconnected { view } if view.status == DraftStatus::Lobby
+                    DraftCommandResult::Reconnected { view, .. } if view.status == DraftStatus::Lobby
                 ));
                 sockets.push(socket);
             }
@@ -19011,6 +20375,7 @@ mod draft_socket_authority_tests {
                         draft_code,
                         player_token: announced_token.clone(),
                         request_id: draft_request_id(71),
+                        pending_command: None,
                     })
                     .expect("draft reconnect json")
                     .into(),
@@ -19143,6 +20508,7 @@ mod draft_socket_authority_tests {
                     draft_code: draft_code.clone(),
                     player_token: draft_token,
                     request_id: draft_request_id(72),
+                    pending_command: None,
                 },
             ] {
                 socket
@@ -19156,7 +20522,7 @@ mod draft_socket_authority_tests {
             }
 
             match accepted_result(recv_server_message(&mut socket).await, 72) {
-                DraftCommandResult::Reconnected { view } => {
+                DraftCommandResult::Reconnected { view, .. } => {
                     assert_eq!(view.status, DraftStatus::MatchInProgress);
                     assert_eq!(view.seats[0].seat_index, 0);
                 }
@@ -19215,6 +20581,7 @@ mod draft_socket_authority_tests {
                     draft_code: "DRAFT01".to_string(),
                     player_token: "player-token".to_string(),
                     request_id: draft_request_id(23),
+                    pending_command: None,
                 },
                 &fresh,
             )
@@ -21948,6 +23315,7 @@ mod issue_4548_full_create_tests {
                     draft_code,
                     player_token: draft_token,
                     request_id: next_draft_request_id(),
+                    pending_command: None,
                 },
                 false,
             )
@@ -22885,6 +24253,7 @@ mod issue_4548_full_create_tests {
             draft_code: code.to_string(),
             player_token: token.to_string(),
             request_id: next_draft_request_id(),
+            pending_command: None,
         }
     }
 
@@ -23009,6 +24378,104 @@ mod issue_4548_full_create_tests {
             super::draft_socket_authority_tests::next_draft_result(&mut spectator).await,
             ServerMessage::DraftSpectatorView { .. }
         ));
+        server.abort();
+    }
+
+    /// A started 8-seat Premier pod restored into the running server, with
+    /// every seat detached; its code and seat tokens.
+    async fn restored_legacy_pod(app: &AppState) -> (String, Vec<String>) {
+        let mut scratch = DraftSessionManager::new();
+        let (code, tokens) = start_fixture_pod(&mut scratch);
+        app.draft_sessions
+            .lock()
+            .await
+            .restore_persisted_session(scratch.sessions[&code].to_persisted())
+            .expect("the legacy pod restores");
+        (code, tokens)
+    }
+
+    fn accepted_command_result(reply: ServerMessage) -> DraftCommandResult {
+        match reply {
+            ServerMessage::DraftCommandAccepted { result, .. } => result,
+            other => panic!("expected an accepted draft command, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_legacy_reconnect_ignores_a_command_query() {
+        let (url, server, _dir, app) = spawn_draft_server().await;
+        let (code, tokens) = restored_legacy_pod(&app).await;
+        let mut sock = connect_as(&url, "build-a").await;
+        let plain = accepted_command_result(
+            send_draft(&mut sock, &draft_reconnect(&code, &tokens[1])).await,
+        );
+        let mut querying = draft_reconnect(&code, &tokens[1]);
+        if let ClientMessage::ReconnectDraft {
+            pending_command, ..
+        } = &mut querying
+        {
+            *pending_command = Some(server_core::protocol::DraftCommandKey {
+                stream_generation: server_core::protocol::DraftStreamGeneration::FIRST,
+                request_id: DraftRequestId::try_from(7).unwrap(),
+            });
+        }
+        let queried = accepted_command_result(send_draft(&mut sock, &querying).await);
+        let queried = serde_json::to_value(&queried).unwrap();
+        assert_eq!(queried["type"], "Reconnected");
+        let data = queried["data"].as_object().unwrap();
+        assert!(data.contains_key("view"));
+        assert!(!data.contains_key("stream_generation"), "{data:?}");
+        assert!(!data.contains_key("pending_command"), "{data:?}");
+        assert_eq!(queried, serde_json::to_value(&plain).unwrap());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_legacy_action_ignores_a_frame_generation() {
+        let (url, server, _dir, app) = spawn_draft_server().await;
+        let (code, tokens) = restored_legacy_pod(&app).await;
+        for (seat, stream_generation) in [
+            (
+                1usize,
+                Some(server_core::protocol::DraftStreamGeneration::FIRST),
+            ),
+            (2, None),
+        ] {
+            let mut sock = connect_as(&url, "build-a").await;
+            assert!(matches!(
+                accepted_command_result(
+                    send_draft(&mut sock, &draft_reconnect(&code, &tokens[seat])).await
+                ),
+                DraftCommandResult::Reconnected { .. }
+            ));
+            let card = app.draft_sessions.lock().await.sessions[&code]
+                .session
+                .current_pack[seat]
+                .as_ref()
+                .expect("the seat holds a pack")
+                .0[0]
+                .instance_id
+                .clone();
+            let pick = ClientMessage::DraftAction {
+                draft_code: code.clone(),
+                action: draft_core::types::DraftAction::Pick {
+                    seat: seat as u8,
+                    card_instance_ids: vec![card],
+                },
+                request_id: next_draft_request_id(),
+                stream_generation,
+            };
+            let view = match accepted_command_result(send_draft(&mut sock, &pick).await) {
+                DraftCommandResult::Applied { view, .. } => view,
+                other => panic!("expected the pick's result, got {other:?}"),
+            };
+            let expected = app.draft_sessions.lock().await.sessions[&code].view_for_seat(seat);
+            assert_eq!(
+                serde_json::to_value(&view).unwrap(),
+                serde_json::to_value(&expected).unwrap(),
+                "seat {seat}"
+            );
+        }
         server.abort();
     }
 
@@ -27193,11 +28660,13 @@ mod mode_gate_tests {
                 draft_code: "X".into(),
                 action: draft_core::types::DraftAction::StartDraft,
                 request_id: DraftRequestId::try_from(23).unwrap(),
+                stream_generation: None,
             },
             ClientMessage::ReconnectDraft {
                 draft_code: "X".into(),
                 player_token: "t".into(),
                 request_id: DraftRequestId::try_from(24).unwrap(),
+                pending_command: None,
             },
             ClientMessage::RequestTakeback(None),
             ClientMessage::RespondTakeback { approve: true },
@@ -27346,6 +28815,7 @@ mod mode_gate_tests {
                 draft_code: "X".into(),
                 action: draft_core::types::DraftAction::StartDraft,
                 request_id: DraftRequestId::try_from(32).unwrap(),
+                stream_generation: None,
             },
             ClientMessage::RequestTakeback(None),
             ClientMessage::RespondTakeback { approve: true },

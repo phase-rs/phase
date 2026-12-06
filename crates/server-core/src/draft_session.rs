@@ -15,8 +15,12 @@ use seat_reducer::types::DeckChoice;
 
 use crate::deck_resolve;
 use crate::deck_resolve::deck_data_from_payload;
-use crate::persist::{PersistedDraftSession, PersistedLobbyMeta};
-use crate::protocol::DeckData;
+use crate::persist::{
+    CommandReceipt, PersistedDraftSession, PersistedLobbyMeta, SeatCommandStatus, SeatCommandStream,
+};
+use crate::protocol::{
+    answered_draft_prompt, DeckData, DraftCommandKey, DraftStreamGeneration, PendingCommandOutcome,
+};
 use crate::reconnect::ReconnectManager;
 use crate::session::{generate_player_token, SessionManager, HOST_AWAY_REFUSAL};
 
@@ -39,6 +43,10 @@ pub struct DraftSession {
     /// What drives this session between operations. Chosen once, at
     /// construction, from [`native_flow`]; never serialized.
     pub schedule: DraftSchedule,
+    /// The committed command stream of each seat: `Some` (one per seat) on
+    /// every FIFO session, `None` on every legacy session. Moved only by the
+    /// manager, together with the core result it describes.
+    command_streams: Option<Vec<SeatCommandStream>>,
 }
 
 /// What drives a native draft session between operations. Process-local: a
@@ -116,7 +124,65 @@ struct FifoWake {
 /// A staged FIFO result and the row it is saved as, held until the save lands.
 struct PendingFifoResult {
     candidate: draft_core::types::DraftSession,
+    /// The candidate command streams, committed together with `candidate`.
+    streams: Option<Vec<SeatCommandStream>>,
+    /// The seat command whose result this is; `None` for a wake's or a
+    /// server operation's result.
+    held: Option<HeldSeatCommand>,
     row: String,
+}
+
+/// The seat command whose staged result is held until its save lands: the
+/// seat that sent it and the key it was sent under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldSeatCommand {
+    pub seat: usize,
+    pub key: DraftCommandKey,
+}
+
+/// A seat command's answer from its seat's committed stream, for every key
+/// that is not staged.
+#[derive(Debug, Clone)]
+pub enum SeatCommandAnswer {
+    /// The key's original result (the view boxed, so the answer stays small
+    /// beside its unit variants).
+    Committed {
+        prompt_id: Option<draft_core::types::DraftPromptId>,
+        view: Box<DraftPlayerView>,
+    },
+    /// The key is at or below the fence.
+    ReceiptExpired,
+    /// The key names a closed or never-granted generation.
+    StreamClosed,
+    /// The key is not above the newest receipt of the open generation.
+    Stale,
+}
+
+/// What staging a seat command produced. There is no unchanged arm: a staged
+/// keyed command always records its receipt.
+#[derive(Debug, Clone)]
+pub enum SeatCommandStage {
+    /// The key was not new: its answer, with nothing staged.
+    Answered(SeatCommandAnswer),
+    /// A result is staged and must be saved before it is committed.
+    Staged,
+}
+
+/// A seat's next stream generation and the row that saves it. Built by
+/// [`DraftSessionManager::stage_stream_grant`] and consumed by
+/// [`DraftSessionManager::commit_stream_grant`]; never stored in the session.
+#[derive(Debug)]
+pub struct StreamGrant {
+    seat: usize,
+    generation: DraftStreamGeneration,
+    row: String,
+}
+
+impl StreamGrant {
+    /// The row to save before the grant is committed.
+    pub fn row(&self) -> &str {
+        &self.row
+    }
 }
 
 /// Which native runtime flow a core session runs.
@@ -183,6 +249,11 @@ pub const LEGACY_ROW_NOT_PRIVATE_FIFO: &str =
     "a legacy draft row restores only through the native restore";
 /// A FIFO install names a code a session already holds.
 pub const DRAFT_CODE_RESIDENT: &str = "a draft session already holds this code";
+/// The public restore was handed a legacy row carrying command streams.
+pub const LEGACY_ROW_CARRIES_COMMAND_STREAMS: &str =
+    "a legacy draft row carries no command streams";
+/// The internal FIFO restore was handed streams that are not one per seat.
+pub const STREAM_COUNT_MISMATCH: &str = "persisted command streams do not match core seats";
 
 /// Refuses a FIFO core with the shared runtime text.
 fn refuse_fifo_core(core: &draft_core::types::DraftSession) -> Result<(), String> {
@@ -239,12 +310,23 @@ impl DraftSession {
 
     /// Create a serializable snapshot for disk persistence.
     pub fn to_persisted(&self) -> PersistedDraftSession {
-        self.persisted_with_core(&self.session)
+        self.persisted_with_core(&self.session, self.command_streams.as_deref())
     }
 
-    /// This wrapper's row with `core` as its core session. A FIFO session
-    /// carries no legacy timer, so its row writes none.
-    fn persisted_with_core(&self, core: &draft_core::types::DraftSession) -> PersistedDraftSession {
+    /// The committed command stream of each seat: `None` on a legacy session.
+    pub fn command_streams(&self) -> Option<&[SeatCommandStream]> {
+        self.command_streams.as_deref()
+    }
+
+    /// This wrapper's row with `core` as its core session and `streams` as
+    /// its command streams (the committed ones, or a pending result's
+    /// candidate ones). A FIFO session carries no legacy timer, so its row
+    /// writes none.
+    fn persisted_with_core(
+        &self,
+        core: &draft_core::types::DraftSession,
+        streams: Option<&[SeatCommandStream]>,
+    ) -> PersistedDraftSession {
         PersistedDraftSession {
             draft_code: self.draft_code.clone(),
             session: core.clone(),
@@ -256,6 +338,7 @@ impl DraftSession {
             timer_remaining_ms: self
                 .legacy_schedule()
                 .and_then(|legacy| legacy.timer_remaining_ms),
+            command_streams: streams.map(<[SeatCommandStream]>::to_vec),
         }
     }
 
@@ -309,6 +392,7 @@ impl DraftSession {
             active_matches: ps.active_matches,
             lobby_meta: ps.lobby_meta,
             schedule,
+            command_streams: ps.command_streams,
         }
     }
 
@@ -321,6 +405,9 @@ impl DraftSession {
         match native_flow(&ps.session) {
             NativeRowFlow::Fifo => Err(draft_core::types::FIFO_UNSUPPORTED_BY_RUNTIME.to_string()),
             NativeRowFlow::Legacy => {
+                if ps.command_streams.is_some() {
+                    return Err(LEGACY_ROW_CARRIES_COMMAND_STREAMS.to_string());
+                }
                 ps.session
                     .validate_persisted_snapshot()
                     .map_err(|error| format!("invalid persisted draft snapshot: {error}"))?;
@@ -513,6 +600,7 @@ impl DraftSessionManager {
             active_matches: HashMap::new(),
             lobby_meta: None,
             schedule: DraftSchedule::Legacy(LegacySchedule::default()),
+            command_streams: None,
         };
 
         self.token_to_draft
@@ -1169,7 +1257,7 @@ impl DraftSessionManager {
     /// no registration and no unsaved result; the manager's maps are untouched.
     pub fn stage_restored_fifo(
         &mut self,
-        ps: PersistedDraftSession,
+        mut ps: PersistedDraftSession,
     ) -> Result<StagedFifoSession, String> {
         DraftSession::check_persisted_wrapper(&ps)?;
         match native_flow(&ps.session) {
@@ -1184,6 +1272,20 @@ impl DraftSessionManager {
         }
         if ps.lobby_meta.is_some() {
             return Err("a private FIFO draft row carries no lobby listing".to_string());
+        }
+        // A row written before seats kept streams restores with every seat
+        // ungranted; a row with streams keeps them only when each is valid.
+        let seats = ps.session.seats.len();
+        match &ps.command_streams {
+            None => ps.command_streams = Some(vec![SeatCommandStream::default(); seats]),
+            Some(streams) => {
+                if streams.len() != seats {
+                    return Err(STREAM_COUNT_MISMATCH.to_string());
+                }
+                for (seat, stream) in streams.iter().enumerate() {
+                    stream.validate(seat)?;
+                }
+            }
         }
         let schedule = self.new_fifo_schedule();
         Self::staged(DraftSession::from_validated_persisted(ps, schedule))
@@ -1235,6 +1337,7 @@ impl DraftSessionManager {
             active_matches: HashMap::new(),
             lobby_meta: None,
             schedule: self.new_fifo_schedule(),
+            command_streams: Some(vec![SeatCommandStream::default(); pod_size]),
         };
         Self::staged(session)
     }
@@ -1368,7 +1471,9 @@ impl DraftSessionManager {
     /// bound to its token's seat through the client authority. Core's own
     /// staged transaction validates and bumps the revision; a result that
     /// changes the core is held unsaved with its row, and the owner's wake is
-    /// cleared, until [`Self::commit_fifo_result`].
+    /// cleared, until [`Self::commit_fifo_result`]. Records no receipt: its
+    /// candidate streams are the committed ones and its result holds no seat
+    /// command.
     pub fn stage_fifo_operation(
         &mut self,
         draft_code: &str,
@@ -1388,34 +1493,245 @@ impl DraftSessionManager {
         if fifo.pending.is_some() {
             return Err(FIFO_RESULT_UNSAVED.to_string());
         }
-        let action = match actor {
-            DraftActor::Seat { token } => {
-                let seat = session
+        let seat = match actor {
+            DraftActor::Seat { token } => Some(
+                session
                     .seat_for_token(token)
-                    .ok_or_else(|| "Invalid player token".to_string())?;
-                authorize_client_draft_action(seat, action)?
-            }
-            DraftActor::Server => action,
+                    .ok_or_else(|| "Invalid player token".to_string())?,
+            ),
+            DraftActor::Server => None,
         };
-        check_submit_companion(&session.session, card_db.as_deref(), &action)?;
-        let mut candidate = session.session.clone();
-        draft_core::session::apply_at(&mut candidate, action, pack_source, now_ms).map_err(
-            |error| {
-                warn!(draft = %draft_code, %error, "FIFO draft operation rejected");
-                format!("Draft error: {error}")
-            },
+        let (_, candidate) = stage_fifo_candidate(
+            session,
+            card_db.as_deref(),
+            seat,
+            action,
+            pack_source,
+            now_ms,
         )?;
         if candidate == session.session {
             return Ok(FifoStaged::Unchanged);
         }
-        let row = serde_json::to_string(&session.persisted_with_core(&candidate))
+        let streams = session.command_streams.clone();
+        let row =
+            serde_json::to_string(&session.persisted_with_core(&candidate, streams.as_deref()))
+                .map_err(|error| format!("failed to serialize draft session: {error}"))?;
+        let fifo = session
+            .fifo_schedule_mut()
+            .ok_or_else(|| NOT_A_FIFO_SESSION.to_string())?;
+        fifo.pending = Some(Box::new(PendingFifoResult {
+            candidate,
+            streams,
+            held: None,
+            row,
+        }));
+        fifo.abort_wake();
+        Ok(FifoStaged::Pending)
+    }
+
+    /// The seat a token names on a FIFO session.
+    pub fn fifo_seat_for_token(&self, draft_code: &str, token: &str) -> Result<usize, String> {
+        let session = self
+            .sessions
+            .get(draft_code)
+            .ok_or_else(|| format!("Draft not found: {draft_code}"))?;
+        session
+            .fifo_schedule()
+            .ok_or_else(|| NOT_A_FIFO_SESSION.to_string())?;
+        session
+            .seat_for_token(token)
+            .ok_or_else(|| "Invalid player token".to_string())
+    }
+
+    /// The token's seat and its committed command stream on a FIFO session.
+    fn committed_seat_stream(
+        &self,
+        draft_code: &str,
+        token: &str,
+    ) -> Result<(usize, &SeatCommandStream), String> {
+        let seat = self.fifo_seat_for_token(draft_code, token)?;
+        let stream = self.sessions[draft_code]
+            .command_streams
+            .as_ref()
+            .and_then(|streams| streams.get(seat))
+            .ok_or_else(|| "a FIFO session holds no command stream for this seat".to_string())?;
+        Ok((seat, stream))
+    }
+
+    /// The answer of a seat command whose key is not new, read from the
+    /// committed stream of the token's own seat (CR 905.1c: a seat's results
+    /// are its own); `None` when the key is new. A held result has not changed
+    /// the committed stream, so this reads nothing it holds.
+    pub fn seat_command_answer(
+        &self,
+        draft_code: &str,
+        token: &str,
+        key: DraftCommandKey,
+    ) -> Result<Option<SeatCommandAnswer>, String> {
+        let (_, stream) = self.committed_seat_stream(draft_code, token)?;
+        Ok(seat_command_answer_from(stream.status(key)))
+    }
+
+    /// What became of `key` on the token's own seat (CR 905.1c), read from its
+    /// committed stream: its original result, no longer kept, or not committed
+    /// (every other status; read after a grant, the key's generation is closed
+    /// and nothing will stage it).
+    pub fn committed_command_outcome(
+        &self,
+        draft_code: &str,
+        token: &str,
+        key: DraftCommandKey,
+    ) -> Result<PendingCommandOutcome, String> {
+        let (_, stream) = self.committed_seat_stream(draft_code, token)?;
+        Ok(match stream.status(key) {
+            SeatCommandStatus::Committed(receipt) => PendingCommandOutcome::Committed {
+                prompt_id: receipt.prompt_id.clone(),
+                view: Box::new(receipt.view.clone()),
+            },
+            SeatCommandStatus::ReceiptExpired => PendingCommandOutcome::ReceiptExpired,
+            SeatCommandStatus::NotCommitted | SeatCommandStatus::Stale | SeatCommandStatus::New => {
+                PendingCommandOutcome::NotCommitted
+            }
+        })
+    }
+
+    /// Stages one seat command under its key. Refuses while a result is
+    /// unsaved. Re-reads the key's status in the committed stream and answers
+    /// any key that is not new without staging. A new key's action passes the
+    /// client authority, the companion check and core's staged transaction on
+    /// a clone; its receipt is recorded in the candidate streams only, and the
+    /// result is held as this seat command's, with the owner's wake cleared,
+    /// until [`Self::commit_fifo_result`].
+    ///
+    /// The candidate streams always differ from the committed ones (they hold
+    /// the new receipt), so an accepted command is always `Staged`, even when
+    /// core's own state is unchanged.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_seat_command(
+        &mut self,
+        draft_code: &str,
+        token: &str,
+        key: DraftCommandKey,
+        action: DraftAction,
+        pack_source: Option<&dyn PackSource>,
+        now_ms: u64,
+    ) -> Result<SeatCommandStage, String> {
+        let card_db = self.card_db.clone();
+        let (seat, stream) = self.committed_seat_stream(draft_code, token)?;
+        if self.pending_fifo_row(draft_code).is_some() {
+            return Err(FIFO_RESULT_UNSAVED.to_string());
+        }
+        if let Some(answer) = seat_command_answer_from(stream.status(key)) {
+            return Ok(SeatCommandStage::Answered(answer));
+        }
+        let session = self
+            .sessions
+            .get_mut(draft_code)
+            .ok_or_else(|| format!("Draft not found: {draft_code}"))?;
+        let (action, candidate) = stage_fifo_candidate(
+            session,
+            card_db.as_deref(),
+            Some(seat),
+            action,
+            pack_source,
+            now_ms,
+        )?;
+        let mut streams = session
+            .command_streams
+            .clone()
+            .ok_or_else(|| "a FIFO session holds no command streams".to_string())?;
+        let seat_u8 = u8::try_from(seat).map_err(|_| "Invalid seat index".to_string())?;
+        let receipt = CommandReceipt {
+            key,
+            prompt_id: answered_draft_prompt(&action),
+            view: draft_core::view::filter_for_player(&candidate, seat_u8),
+            action,
+        };
+        streams
+            .get_mut(seat)
+            .ok_or_else(|| "a FIFO session holds no command stream for this seat".to_string())?
+            .record(receipt);
+        let row = serde_json::to_string(&session.persisted_with_core(&candidate, Some(&streams)))
             .map_err(|error| format!("failed to serialize draft session: {error}"))?;
         let fifo = session
             .fifo_schedule_mut()
             .ok_or_else(|| NOT_A_FIFO_SESSION.to_string())?;
-        fifo.pending = Some(Box::new(PendingFifoResult { candidate, row }));
+        fifo.pending = Some(Box::new(PendingFifoResult {
+            candidate,
+            streams: Some(streams),
+            held: Some(HeldSeatCommand { seat, key }),
+            row,
+        }));
         fifo.abort_wake();
-        Ok(FifoStaged::Pending)
+        Ok(SeatCommandStage::Staged)
+    }
+
+    /// Builds the row that grants the token's seat its next stream
+    /// generation, from the committed core and streams. Stores nothing and
+    /// touches no wake: the grant is installed only by
+    /// [`Self::commit_stream_grant`], after its row is saved. Refused while a
+    /// result is unsaved.
+    pub fn stage_stream_grant(&self, draft_code: &str, token: &str) -> Result<StreamGrant, String> {
+        let seat = self.fifo_seat_for_token(draft_code, token)?;
+        let session = &self.sessions[draft_code];
+        if session
+            .fifo_schedule()
+            .ok_or_else(|| NOT_A_FIFO_SESSION.to_string())?
+            .pending
+            .is_some()
+        {
+            return Err(FIFO_RESULT_UNSAVED.to_string());
+        }
+        let mut streams = session
+            .command_streams
+            .clone()
+            .ok_or_else(|| "a FIFO session holds no command streams".to_string())?;
+        let generation = streams
+            .get_mut(seat)
+            .ok_or_else(|| "a FIFO session holds no command stream for this seat".to_string())?
+            .open_next()?;
+        let row =
+            serde_json::to_string(&session.persisted_with_core(&session.session, Some(&streams)))
+                .map_err(|error| format!("failed to serialize draft session: {error}"))?;
+        Ok(StreamGrant {
+            seat,
+            generation,
+            row,
+        })
+    }
+
+    /// Installs a saved grant's generation in its seat's committed stream and
+    /// returns it. Refuses a grant that is no longer the seat's next one.
+    pub fn commit_stream_grant(
+        &mut self,
+        draft_code: &str,
+        grant: StreamGrant,
+    ) -> Result<DraftStreamGeneration, String> {
+        let stream = self
+            .sessions
+            .get_mut(draft_code)
+            .ok_or_else(|| format!("Draft not found: {draft_code}"))?
+            .command_streams
+            .as_mut()
+            .and_then(|streams| streams.get_mut(grant.seat))
+            .ok_or_else(|| "a FIFO session holds no command stream for this seat".to_string())?;
+        let mut next = stream.clone();
+        if next.open_next()? != grant.generation {
+            return Err("the stream grant is no longer the seat's next generation".to_string());
+        }
+        *stream = next;
+        Ok(grant.generation)
+    }
+
+    /// The seat command whose result is held unsaved, if the held result is
+    /// one.
+    pub fn held_command(&self, draft_code: &str) -> Option<HeldSeatCommand> {
+        self.sessions
+            .get(draft_code)
+            .and_then(DraftSession::fifo_schedule)?
+            .pending
+            .as_deref()?
+            .held
     }
 
     /// The row of the FIFO session's unsaved result, if any.
@@ -1428,7 +1744,7 @@ impl DraftSessionManager {
             .map(|pending| pending.row.as_str())
     }
 
-    /// Makes the saved result the committed core.
+    /// Makes the saved result the committed core, with its command streams.
     pub fn commit_fifo_result(&mut self, draft_code: &str) -> Result<(), String> {
         let session = self
             .sessions
@@ -1441,7 +1757,49 @@ impl DraftSessionManager {
             .take()
             .ok_or_else(|| "no draft result is staged".to_string())?;
         session.session = pending.candidate;
+        session.command_streams = pending.streams;
         Ok(())
+    }
+}
+
+/// The one staging body of a FIFO operation: the client authority for a
+/// seat's action, the companion check, and core's staged transaction on a
+/// clone of the committed core. Returns the authorized action and the
+/// candidate core.
+fn stage_fifo_candidate(
+    session: &DraftSession,
+    card_db: Option<&engine::database::CardDatabase>,
+    seat: Option<usize>,
+    action: DraftAction,
+    pack_source: Option<&dyn PackSource>,
+    now_ms: u64,
+) -> Result<(DraftAction, draft_core::types::DraftSession), String> {
+    let action = match seat {
+        Some(seat) => authorize_client_draft_action(seat, action)?,
+        None => action,
+    };
+    check_submit_companion(&session.session, card_db, &action)?;
+    let mut candidate = session.session.clone();
+    draft_core::session::apply_at(&mut candidate, action.clone(), pack_source, now_ms).map_err(
+        |error| {
+            warn!(draft = %session.draft_code, %error, "FIFO draft operation rejected");
+            format!("Draft error: {error}")
+        },
+    )?;
+    Ok((action, candidate))
+}
+
+/// A seat command's answer for its key's status; `None` for a new key.
+fn seat_command_answer_from(status: SeatCommandStatus<'_>) -> Option<SeatCommandAnswer> {
+    match status {
+        SeatCommandStatus::Committed(receipt) => Some(SeatCommandAnswer::Committed {
+            prompt_id: receipt.prompt_id.clone(),
+            view: Box::new(receipt.view.clone()),
+        }),
+        SeatCommandStatus::ReceiptExpired => Some(SeatCommandAnswer::ReceiptExpired),
+        SeatCommandStatus::NotCommitted => Some(SeatCommandAnswer::StreamClosed),
+        SeatCommandStatus::Stale => Some(SeatCommandAnswer::Stale),
+        SeatCommandStatus::New => None,
     }
 }
 
@@ -1588,7 +1946,10 @@ fn check_submit_companion(
 /// `apply_system_action` (trusted server-internal actions). The transport-layer
 /// `client_forbidden_draft_action_reason` in phase-server is a complementary
 /// earlier gate that blocks actions never permitted from any client.
-fn authorize_client_draft_action(seat: usize, action: DraftAction) -> Result<DraftAction, String> {
+pub(crate) fn authorize_client_draft_action(
+    seat: usize,
+    action: DraftAction,
+) -> Result<DraftAction, String> {
     match action {
         DraftAction::Select {
             prompt_id,
@@ -4247,6 +4608,285 @@ mod tests {
             .active_seat;
         mgr.pick_random_for_seat(&code, now_active, None).unwrap();
         assert_ne!(mgr.sessions[&code].session.shared_stack, after_decision);
+    }
+
+    fn stream_key(stream_generation: u64, request_id: u64) -> DraftCommandKey {
+        DraftCommandKey {
+            stream_generation: DraftStreamGeneration::try_from(stream_generation).unwrap(),
+            request_id: crate::protocol::DraftRequestId::try_from(request_id).unwrap(),
+        }
+    }
+
+    /// Grants `seat` its next stream generation, as a saved grant would be.
+    fn grant_seat(mgr: &mut DraftSessionManager, code: &str, seat: usize) -> DraftStreamGeneration {
+        let token = mgr.sessions[code].player_tokens[seat].clone();
+        let grant = mgr.stage_stream_grant(code, &token).unwrap();
+        mgr.commit_stream_grant(code, grant).unwrap()
+    }
+
+    /// A started private FIFO pod whose seat 3 was granted generation 1 and
+    /// committed K(1,7), and that row.
+    fn fifo_pod_after_seat_three_committed() -> (DraftSessionManager, String, serde_json::Value) {
+        let mut mgr = DraftSessionManager::new();
+        let code = install_private_pod(&mut mgr, private_fifo_config());
+        fifo_op(
+            &mut mgr,
+            &code,
+            DraftActor::Server,
+            DraftAction::StartDraft,
+            1000,
+        );
+        grant_seat(&mut mgr, &code, 3);
+        let token = mgr.sessions[&code].player_tokens[3].clone();
+        let action =
+            draft_core::pick_pass::legal_auto_selection(&mgr.sessions[&code].session, 3).unwrap();
+        assert!(matches!(
+            mgr.stage_seat_command(&code, &token, stream_key(1, 7), action, None, 1100),
+            Ok(SeatCommandStage::Staged)
+        ));
+        mgr.commit_fifo_result(&code).unwrap();
+        let row = serde_json::to_value(mgr.sessions[&code].to_persisted()).unwrap();
+        (mgr, code, row)
+    }
+
+    #[test]
+    fn a_seat_command_receipt_is_committed_only_with_its_result() {
+        let mut mgr = DraftSessionManager::new();
+        let code = install_private_pod(&mut mgr, private_fifo_config());
+        fifo_op(
+            &mut mgr,
+            &code,
+            DraftActor::Server,
+            DraftAction::StartDraft,
+            1000,
+        );
+        assert_eq!(grant_seat(&mut mgr, &code, 3), DraftStreamGeneration::FIRST);
+        let token = mgr.sessions[&code].player_tokens[3].clone();
+        let committed_receipts = |mgr: &DraftSessionManager| {
+            mgr.sessions[&code].command_streams().unwrap()[3]
+                .receipts()
+                .len()
+        };
+
+        // Core refuses a prompt of another seat: nothing is recorded or held.
+        let other =
+            draft_core::pick_pass::legal_auto_selection(&mgr.sessions[&code].session, 4).unwrap();
+        let refused = mgr.stage_seat_command(&code, &token, stream_key(1, 6), other, None, 1100);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.starts_with("Draft error: ")),
+            "{refused:?}"
+        );
+        assert_eq!(mgr.held_command(&code), None);
+        assert!(mgr.pending_fifo_row(&code).is_none());
+        assert_eq!(committed_receipts(&mgr), 0);
+
+        // The accepted command's receipt lives only in the pending result.
+        let action =
+            draft_core::pick_pass::legal_auto_selection(&mgr.sessions[&code].session, 3).unwrap();
+        assert!(matches!(
+            mgr.stage_seat_command(&code, &token, stream_key(1, 7), action, None, 1100),
+            Ok(SeatCommandStage::Staged)
+        ));
+        assert_eq!(
+            mgr.held_command(&code),
+            Some(HeldSeatCommand {
+                seat: 3,
+                key: stream_key(1, 7)
+            })
+        );
+        let pending: PersistedDraftSession =
+            serde_json::from_str(mgr.pending_fifo_row(&code).unwrap()).unwrap();
+        let pending_receipts = pending.command_streams.unwrap()[3].receipts().to_vec();
+        assert_eq!(pending_receipts.len(), 1);
+        assert_eq!(pending_receipts[0].key, stream_key(1, 7));
+        assert_eq!(committed_receipts(&mgr), 0);
+
+        mgr.commit_fifo_result(&code).unwrap();
+        assert_eq!(committed_receipts(&mgr), 1);
+        assert_eq!(
+            mgr.sessions[&code].command_streams().unwrap()[3].receipts()[0].key,
+            stream_key(1, 7)
+        );
+        assert_eq!(mgr.held_command(&code), None);
+    }
+
+    #[test]
+    fn command_streams_are_checked_after_classification() {
+        use crate::persist::{
+            RECEIPT_ACTION_NOT_SEAT_BOUND, RECEIPT_NOT_ABOVE_FENCE, RECEIPT_PROMPT_MISMATCH,
+            STREAM_ABOVE_GENERATION, STREAM_OVER_WINDOW, STREAM_WITHOUT_GENERATION,
+        };
+        let (_, code, fifo_row) = fifo_pod_after_seat_three_committed();
+        let decode = |row: &serde_json::Value| -> PersistedDraftSession {
+            serde_json::from_value(row.clone()).unwrap()
+        };
+        let mut legacy_manager = DraftSessionManager::new();
+        let legacy_code = start_pod(&mut legacy_manager, test_config());
+        let legacy_row =
+            serde_json::to_value(legacy_manager.sessions[&legacy_code].to_persisted()).unwrap();
+        assert!(legacy_row.get("command_streams").is_none());
+        assert_eq!(
+            fifo_row["command_streams"][3]["receipts"][0]["key"],
+            serde_json::json!({"stream_generation": 1, "request_id": 7})
+        );
+
+        // (a) A FIFO row written before seats kept streams restores with every
+        // seat ungranted.
+        let mut old_shape = fifo_row.clone();
+        old_shape.as_object_mut().unwrap().remove("command_streams");
+        let mut fresh = DraftSessionManager::new();
+        let staged = fresh.stage_restored_fifo(decode(&old_shape)).unwrap();
+        fresh.install_fifo(staged).unwrap();
+        let streams = fresh.sessions[&code].command_streams().unwrap();
+        assert_eq!(streams.len(), 8);
+        assert!(streams
+            .iter()
+            .all(|stream| stream.generation().is_none() && stream.receipts().is_empty()));
+
+        // (b) A legacy row carrying streams: the public restore refuses it and
+        // changes nothing; the same row without them restores.
+        let mut legacy_with_streams = legacy_row.clone();
+        legacy_with_streams["command_streams"] = fifo_row["command_streams"].clone();
+        let mut public = DraftSessionManager::new();
+        assert_eq!(
+            public.restore_persisted_session(decode(&legacy_with_streams)),
+            Err(LEGACY_ROW_CARRIES_COMMAND_STREAMS.to_string())
+        );
+        assert!(public.sessions.is_empty());
+        assert!(public.token_to_draft.is_empty());
+        public
+            .restore_persisted_session(decode(&legacy_row))
+            .unwrap();
+        assert!(public.sessions[&legacy_code].command_streams().is_none());
+        assert_eq!(
+            DraftSessionManager::new()
+                .stage_restored_fifo(decode(&legacy_with_streams))
+                .err(),
+            Some(LEGACY_ROW_NOT_PRIVATE_FIFO.to_string())
+        );
+
+        // (c) A FIFO row with a malformed stream: the public restore refuses
+        // it as FIFO before any stream check; the internal restore names the
+        // stream's own check.
+        let mut malformed = fifo_row.clone();
+        malformed["command_streams"][3]["fence"] =
+            malformed["command_streams"][3]["receipts"][0]["key"].clone();
+        assert_eq!(
+            DraftSessionManager::new()
+                .restore_persisted_session(decode(&malformed))
+                .err(),
+            Some(draft_core::types::FIFO_UNSUPPORTED_BY_RUNTIME.to_string())
+        );
+        assert_eq!(
+            DraftSessionManager::new()
+                .stage_restored_fifo(decode(&malformed))
+                .err(),
+            Some(RECEIPT_NOT_ABOVE_FENCE.to_string())
+        );
+
+        // (d) Each malformed stream is refused by its own check, before
+        // install. Every fixture breaks exactly that check.
+        let edit = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut row = fifo_row.clone();
+            change(&mut row["command_streams"]);
+            row
+        };
+        let receipt = fifo_row["command_streams"][3]["receipts"][0].clone();
+        let host_receipt = {
+            let mut host = receipt.clone();
+            host["action"] = serde_json::json!({"type": "StartDraft"});
+            host["prompt_id"] = serde_json::Value::Null;
+            host
+        };
+        let cases: Vec<(serde_json::Value, &str)> = vec![
+            (
+                edit(&|streams| {
+                    streams.as_array_mut().unwrap().pop();
+                }),
+                STREAM_COUNT_MISMATCH,
+            ),
+            (
+                edit(&|streams| {
+                    let mut second = streams[3]["receipts"][0].clone();
+                    second["key"]["request_id"] = 9.into();
+                    streams[3]["receipts"].as_array_mut().unwrap().push(second);
+                }),
+                STREAM_OVER_WINDOW,
+            ),
+            (
+                edit(&|streams| {
+                    streams[3].as_object_mut().unwrap().remove("generation");
+                }),
+                STREAM_WITHOUT_GENERATION,
+            ),
+            (
+                edit(&|streams| {
+                    streams[4] = serde_json::json!({
+                        "fence": {"stream_generation": 1, "request_id": 5}
+                    });
+                }),
+                STREAM_WITHOUT_GENERATION,
+            ),
+            (
+                edit(&|streams| {
+                    streams[3]["receipts"][0]["key"]["stream_generation"] = 2.into();
+                }),
+                STREAM_ABOVE_GENERATION,
+            ),
+            (
+                edit(&|streams| {
+                    streams[3]["fence"] = streams[3]["receipts"][0]["key"].clone();
+                }),
+                RECEIPT_NOT_ABOVE_FENCE,
+            ),
+            (
+                edit(&|streams| {
+                    streams[3]["receipts"][0]["action"]["data"]["seat"] = 4.into();
+                }),
+                RECEIPT_ACTION_NOT_SEAT_BOUND,
+            ),
+            (
+                edit(&|streams| {
+                    streams[3]["receipts"][0]["prompt_id"] = serde_json::Value::Null;
+                }),
+                RECEIPT_PROMPT_MISMATCH,
+            ),
+            (
+                edit(&|streams| {
+                    streams[3]["receipts"][0] = host_receipt.clone();
+                }),
+                RECEIPT_ACTION_NOT_SEAT_BOUND,
+            ),
+        ];
+        for (row, expected) in cases {
+            let mut mgr = DraftSessionManager::new();
+            assert_eq!(
+                mgr.stage_restored_fifo(decode(&row)).err(),
+                Some(expected.to_string()),
+                "{expected}"
+            );
+            assert!(mgr.sessions.is_empty());
+        }
+        // The host-only receipt is admitted on the host's seat.
+        let host_row = edit(&|streams| {
+            streams[0] = serde_json::json!({
+                "generation": 1,
+                "receipts": [host_receipt.clone()]
+            });
+        });
+        let mut mgr = DraftSessionManager::new();
+        let staged = mgr.stage_restored_fifo(decode(&host_row)).unwrap();
+        mgr.install_fifo(staged).unwrap();
+        // The real row itself installs.
+        let mut mgr = DraftSessionManager::new();
+        let staged = mgr.stage_restored_fifo(decode(&fifo_row)).unwrap();
+        mgr.install_fifo(staged).unwrap();
+        assert_eq!(
+            mgr.sessions[&code].command_streams().unwrap()[3].receipts()[0].key,
+            stream_key(1, 7)
+        );
     }
 
     #[test]
