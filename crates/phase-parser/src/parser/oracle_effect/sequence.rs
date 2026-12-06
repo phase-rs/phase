@@ -15,6 +15,7 @@ use super::super::oracle_nom::duration::parse_duration;
 use super::super::oracle_nom::enters_under::{
     bind_control_clause, fold_control_clauses, name_entry_control_antecedent,
 };
+use super::super::oracle_nom::filter::parse_not_chosen_this_way;
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::primitives::parse_keyword_name;
 use super::super::oracle_nom::target::controller_phrase_among;
@@ -11354,7 +11355,7 @@ fn parse_not_chosen_this_way_choose_and_sacrifice_rest_filter(
     ))
     .parse(input)?;
     let (input, _) = alt((parse_nonland_permanent_domain, parse_creature_domain)).parse(input)?;
-    let (input, _) = tag(" not chosen this way").parse(input)?;
+    let (input, _) = preceded(tag(" "), parse_not_chosen_this_way).parse(input)?;
     Ok((input, None))
 }
 
@@ -11489,6 +11490,7 @@ pub(super) fn source_token_power_value() -> PtValue {
     PtValue::Quantity(QuantityExpr::Ref {
         qty: QuantityRef::Power {
             scope: ObjectScope::Source,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
     })
 }
@@ -11552,7 +11554,7 @@ fn token_followup_pt_expr_is_allowed(expr: &QuantityExpr, stat: TokenFollowupSta
         return false;
     };
     let scope = match (qty, stat) {
-        (QuantityRef::Power { scope }, TokenFollowupStat::Power)
+        (QuantityRef::Power { scope, .. }, TokenFollowupStat::Power)
         | (QuantityRef::Toughness { scope }, TokenFollowupStat::Toughness) => scope,
         _ => return false,
     };
@@ -18503,7 +18505,7 @@ mod tests {
             Some((
                 PtValue::Quantity(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Demonstrative,
+                        scope: ObjectScope::Demonstrative, target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 }),
                 PtValue::Quantity(QuantityExpr::Ref {
@@ -18561,7 +18563,8 @@ mod tests {
             power,
             &PtValue::Quantity(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Source
+                    scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -18635,6 +18638,7 @@ mod tests {
             &PtValue::Quantity(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Demonstrative,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             })
         );

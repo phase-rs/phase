@@ -483,6 +483,20 @@ describe("DamageAssignmentModal", () => {
       confirmDamage(suggestion.assignments, suggestion.trample_damage, suggestion.controller_damage);
     });
 
+    it("splits an unblocked trample-over-planeswalkers attacker between the planeswalker and its controller", () => {
+      renderDamagePrompt({
+        blockers: [],
+        total_damage: 7,
+        attack_target: planeswalkerTarget,
+        trample: "OverPlaneswalkers",
+        pw_loyalty: 3,
+        pw_controller: 1,
+      }, { assignments: [], trample_damage: 3, controller_damage: 4 }, 7);
+      expect(screen.getByText("PW Controller (Trample Over PW)")).toBeInTheDocument();
+      fireEvent.click(button(lethalFirstTitle));
+      confirmDamage([], 3, 4);
+    });
+
     it("replaces a conflicting draft and is idempotent", () => {
       renderDamagePrompt({
         attack_target: planeswalkerTarget,

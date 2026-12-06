@@ -2012,6 +2012,7 @@ fn anaphoric_power_expr() -> QuantityExpr {
     QuantityExpr::Ref {
         qty: QuantityRef::Power {
             scope: ObjectScope::Anaphoric,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
     }
 }
@@ -2224,6 +2225,7 @@ pub(crate) fn parse_event_context_quantity_with_context(
             return Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Anaphoric,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             })
         }
@@ -2286,7 +2288,13 @@ pub(crate) fn parse_event_context_quantity_with_context(
                         tag("converted mana cost"),
                     )),
                 ),
-                value(QuantityRef::Power { scope }, tag("power")),
+                value(
+                    QuantityRef::Power {
+                        scope,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
+                    },
+                    tag("power"),
+                ),
                 value(QuantityRef::Toughness { scope }, tag("toughness")),
             ))
             .parse(suffix)
@@ -2341,7 +2349,8 @@ pub(crate) fn parse_event_context_quantity_with_context(
         if !matches!(
             qty,
             QuantityRef::Power {
-                scope: crate::types::ability::ObjectScope::Target
+                scope: crate::types::ability::ObjectScope::Target,
+                ..
             } | QuantityRef::LifeTotal {
                 player: PlayerScope::Target
             }
@@ -4598,6 +4607,7 @@ mod tests {
             left: Box::new(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Recipient,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             }),
             right: Box::new(QuantityExpr::Ref {
@@ -4715,7 +4725,7 @@ mod tests {
                 expr,
                 Some(QuantityExpr::Difference { ref left, ref right })
                     if matches!(**left, QuantityExpr::Ref { qty: QuantityRef::Toughness { scope: ObjectScope::Recipient } })
-                    && matches!(**right, QuantityExpr::Ref { qty: QuantityRef::Power { scope: ObjectScope::Recipient } })
+                    && matches!(**right, QuantityExpr::Ref { qty: QuantityRef::Power { scope: ObjectScope::Recipient, .. } })
             ),
             "reversed ordering should still parse to a Difference, got {expr:?}"
         );
@@ -4730,7 +4740,7 @@ mod tests {
             matches!(
                 expr,
                 Some(QuantityExpr::Difference { ref left, ref right })
-                    if matches!(**left, QuantityExpr::Ref { qty: QuantityRef::Power { scope: ObjectScope::Demonstrative } })
+                    if matches!(**left, QuantityExpr::Ref { qty: QuantityRef::Power { scope: ObjectScope::Demonstrative, .. } })
                     && matches!(**right, QuantityExpr::Ref { qty: QuantityRef::Toughness { scope: ObjectScope::Demonstrative } })
             ),
             "bare demonstrative referent must use Demonstrative, got {expr:?}"
@@ -6790,7 +6800,8 @@ mod tests {
             qty,
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: crate::types::ability::ObjectScope::Source
+                    scope: crate::types::ability::ObjectScope::Source,
+                    ..
                 }
             }
         ));
@@ -7624,7 +7635,8 @@ mod tests {
             parse_event_context_quantity("its power"),
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Anaphoric
+                    scope: ObjectScope::Anaphoric,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -7665,6 +7677,7 @@ mod tests {
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Anaphoric,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 QuantityExpr::Ref {
@@ -7738,7 +7751,8 @@ mod tests {
             parse_event_context_quantity("that permanent's power"),
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Demonstrative
+                    scope: ObjectScope::Demonstrative,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -7867,7 +7881,8 @@ mod tests {
             parse_event_context_quantity("the sacrificed creature's power"),
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::CostPaidObject
+                    scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -7926,7 +7941,8 @@ mod tests {
             parse_event_context_quantity("the discarded creature's power"),
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::CostPaidObject
+                    scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -7938,7 +7954,8 @@ mod tests {
             parse_event_context_quantity("the destroyed creature's power"),
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::CostPaidObject
+                    scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -8035,7 +8052,8 @@ mod tests {
             parse_event_context_quantity("the sacrificed legendary creature's power"),
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::CostPaidObject
+                    scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -8050,7 +8068,8 @@ mod tests {
             parse_event_context_quantity("the sacrificed token's power"),
             Some(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::CostPaidObject
+                    scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
