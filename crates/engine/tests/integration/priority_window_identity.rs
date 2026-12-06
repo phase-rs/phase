@@ -1092,3 +1092,149 @@ fn debug_action_opens_a_window() {
     );
     assert_eq!(agreed(runner.state(), &[P0, P1]), c + 1);
 }
+
+/// 2HG board shared by the teammate-arming rows: P0 (active) holds the team's Priority at
+/// precombat main with a Forest, P1 is the teammate, P2/P3 the opposing team.
+fn team_priority_runner(db: &engine::database::card_db::CardDatabase) -> GameRunner {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    runner
+}
+
+fn arm_until_end_of_turn() -> GameAction {
+    GameAction::SetAutoPass {
+        mode: AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    }
+}
+
+/// F1. CR 805.5b + CR 117.3d: a teammate arming Auto-pass while the holder is on Full Control
+/// records no pass, so the write is a private preference and publishes no new decision to any
+/// viewer; the interaction ids still rebind. The pass it later causes does open a window (T2 is
+/// the proof that an actual pass advances).
+#[test]
+fn teammate_arming_auto_pass_under_full_control_keeps_the_identity() {
+    let db = load_db().expect("integration card fixture must load");
+    let mut runner = team_priority_runner(db);
+    bind(runner.state_mut(), "window-identity-teammate-arm");
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("P0 enables Full Control");
+    let seats = [P0, P1, P2, P3];
+    let before = agreed(runner.state(), &seats);
+    let ids = slot_ids(runner.state());
+    let revision = runner.state().state_revision;
+    let phase = runner.state().phase;
+
+    apply(runner.state_mut(), P1, arm_until_end_of_turn())
+        .expect("a teammate may arm Auto-pass on the team's window");
+
+    // Reach guards: the write landed, nothing public moved, and the opposing seats and the
+    // spectator really cannot see the preference.
+    assert!(
+        runner.state().auto_pass.contains_key(&P1),
+        "P1's preference is stored"
+    );
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert!(!runner.state().priority_passes.contains(&P1));
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().phase, phase);
+    assert!(filter_state_for_viewer(runner.state(), P2)
+        .auto_pass
+        .is_empty());
+    assert!(filter_state_for_unseated_viewer(runner.state())
+        .auto_pass
+        .is_empty());
+    // The identity is stable for every seat and the spectator; the ids still rebound.
+    assert_eq!(agreed(runner.state(), &seats), before);
+    assert!(runner.state().state_revision > revision);
+    assert_ne!(slot_ids(runner.state()), ids, "ids rebind separately");
+
+    // Positive sibling: once P0 hands priority on, P1's standing preference passes for P1 and
+    // the pass opens a window for every viewer. In 2HG the loop stops at the opposing team's
+    // window, so the step does not move.
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::Standard,
+        },
+    )
+    .expect("P0 returns to Standard");
+    assert_eq!(agreed(runner.state(), &seats), before);
+    apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P2 }
+    );
+    assert!(runner.state().priority_passes.contains(&P0));
+    assert!(runner.state().priority_passes.contains(&P1));
+    assert_eq!(agreed(runner.state(), &seats), before + 1);
+}
+
+/// F1. CR 117.3d: the holder arming Auto-pass at its own window passes for itself through the
+/// reducer, handing priority on, even though the loop then stops at the next holder; that pass is
+/// a new decision for every viewer, so the write opens exactly one window.
+#[test]
+fn holder_arming_hands_priority_on_and_opens_one_window_without_the_loop() {
+    let db = load_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    bind(runner.state_mut(), "window-identity-holder-arm");
+    let c = agreed(runner.state(), &[P0, P1]);
+    let phase = runner.state().phase;
+
+    apply(runner.state_mut(), P0, arm_until_end_of_turn()).expect("the holder arms Auto-pass");
+
+    // Reach guards: P0's own pass is recorded and P1 (no preference) now holds a real window,
+    // so the loop did not drive the game further.
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    assert!(runner.state().priority_passes.contains(&P0));
+    assert_eq!(runner.state().phase, phase);
+    assert_eq!(runner.state().priority_windows_opened, c + 1);
+    assert_eq!(agreed(runner.state(), &[P0, P1]), c + 1);
+}
+
+/// F1 decision (pinned). CR 805.5b: a teammate arming Auto-pass while the holder is NOT on Full
+/// Control records the teammate's own individual pass, which is public state, so the write opens
+/// one window for every viewer (the same as an explicit teammate PassPriority).
+#[test]
+fn teammate_arming_without_full_control_records_a_public_pass_and_opens_one_window() {
+    let db = load_db().expect("integration card fixture must load");
+    let mut runner = team_priority_runner(db);
+    bind(runner.state_mut(), "window-identity-teammate-arm-pass");
+    let seats = [P0, P1, P2, P3];
+    let before = agreed(runner.state(), &seats);
+
+    apply(runner.state_mut(), P1, arm_until_end_of_turn())
+        .expect("a teammate may arm Auto-pass on the team's window");
+
+    assert!(
+        runner.state().priority_passes.contains(&P1),
+        "reach: P1's own pass is recorded"
+    );
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(agreed(runner.state(), &seats), before + 1);
+}

@@ -3,6 +3,7 @@
 //! CR 400.7 + CR 702.26b: a surviving occurrence must exist at both endpoints.
 //! CR 704.4: publication is not another mid-resolution state-based-action check.
 use engine::database::card_db::CardDatabase;
+use engine::game::derived_views::ClientGameStateRef;
 use engine::game::engine::{
     apply, apply_for_simulation, resolve_all_ready_prefix_with, resume_restored_stack_automation,
     ResolveAllContinuation,
@@ -18,6 +19,7 @@ use engine::types::game_state::{
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use serde_json::{json, Value};
 
@@ -1255,4 +1257,189 @@ fn phase_in_does_not_pair_across_the_hidden_interval_or_restart_rubinias_duratio
         );
         complete(out.state());
     }
+}
+
+/// The published priority window identity for one viewer, read from the production envelope.
+fn window(state: &GameState, viewer: Option<PlayerId>) -> u64 {
+    let wire = serde_json::to_value(ClientGameStateRef::wrap(state, viewer))
+        .expect("client envelope serializes");
+    wire["derived"]["priority_window_identity"]
+        .as_u64()
+        .expect("reach: ordinary Priority publishes the identity")
+}
+/// Every seat and the spectator read one value; returns it.
+#[track_caller]
+fn windows_agree(state: &GameState) -> u64 {
+    let spectator = window(state, None);
+    for seat in [P0, P1] {
+        assert_eq!(window(state, Some(seat)), spectator, "seat {seat:?}");
+    }
+    assert_eq!(spectator, state.priority_windows_opened);
+    spectator
+}
+
+#[test]
+fn restored_stack_automation_resume_advances_the_identity_when_it_progresses() {
+    // Giant Growth: "Target creature gets +3/+3 until end of turn."
+    // CR 117.4 + CR 117.3b: the explicit resume's passes resolve the spell and hand priority on.
+    let (bear, mut state) = pump_stack();
+    for actor in [P0, P1] {
+        apply(
+            &mut state,
+            actor,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::FullControl,
+            },
+        )
+        .unwrap();
+    }
+    apply(
+        &mut state,
+        P0,
+        GameAction::BeginResolveAll {
+            max_resolutions: 1,
+            scope: ResolveAllScope::Shared,
+        },
+    )
+    .unwrap();
+    let WaitingFor::ResolveAllConsent { epoch, .. } = state.waiting_for else {
+        panic!("shared consent")
+    };
+    apply(
+        &mut state,
+        P1,
+        GameAction::RespondResolveAllConsent {
+            epoch,
+            decision: ResolveAllConsentDecision::Grant,
+        },
+    )
+    .unwrap();
+    let mut restored = save(&state);
+    // The counter is runtime-only: a restore restarts it, and every viewer reads the same value.
+    let w0 = windows_agree(&restored);
+
+    // Blocked (Full Control retains the window): nothing passed, nothing published.
+    resume_restored_stack_automation(&mut restored).unwrap();
+    assert_eq!(restored.stack.len(), 1, "reach: the stack is still held");
+    assert_eq!(windows_agree(&restored), w0);
+    for actor in [P0, P1] {
+        apply(
+            &mut restored,
+            actor,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::Standard,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(restored.stack.len(), 1, "reach: still unresolved");
+    assert_eq!(windows_agree(&restored), w0);
+
+    // Progressed: the spell resolves and ordinary Priority is a new decision for every viewer.
+    resume_restored_stack_automation(&mut restored).unwrap();
+    assert_eq!(pt(&restored, bear), (Some(5), Some(5)));
+    complete(&restored);
+    assert_eq!(windows_agree(&restored), w0 + 1);
+
+    // A final no-op resume resolves nothing and publishes nothing.
+    resume_restored_stack_automation(&mut restored).unwrap();
+    assert_eq!(windows_agree(&restored), w0 + 1);
+}
+
+#[test]
+fn ready_prefix_publishes_per_applied_boundary_and_a_refusal_publishes_none() {
+    // Giant Growth: "Target creature gets +3/+3 until end of turn."
+    // Lightning Bolt: "Lightning Bolt deals 3 damage to any target."
+    let build = || {
+        let mut s = scenario();
+        let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+        let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db());
+        let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+        mana(&mut s, &[(ManaType::Green, 1), (ManaType::Red, 1)]);
+        let mut r = s.build();
+        r.cast(growth).target_object(bear).commit();
+        r.cast(bolt).target_player(P1).commit();
+        r.state().clone()
+    };
+
+    // StopAtPriority: each proven item opens its window through the ordinary writer, so the
+    // delta equals the items resolved; the prefix adds nothing of its own.
+    let mut state = build();
+    legacy_ready(&mut state);
+    let c = state.priority_windows_opened;
+    let result =
+        resolve_all_ready_prefix_with(&mut state, P0, ResolveAllContinuation::StopAtPriority)
+            .unwrap();
+    assert_eq!(result.items_resolved, 2);
+    complete(&state);
+    assert_eq!(
+        state.priority_windows_opened,
+        c + u64::from(result.items_resolved)
+    );
+    windows_agree(&state);
+
+    // AutoPassRemainder after a refused proof. Bolting Doomed Traveler puts its dies trigger on
+    // the stack, so the proof refuses that item and publishes nothing itself (CR 603.3b); the
+    // installed Auto-pass remainder then resolves the Bolt and owes exactly one window.
+    // Doomed Traveler: "When this creature dies, create a 1/1 white Spirit creature token with flying."
+    let mut s = scenario();
+    let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let traveler = s.add_real_card(P0, "Doomed Traveler", Zone::Battlefield, db());
+    let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db());
+    let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+    mana(&mut s, &[(ManaType::Green, 1), (ManaType::Red, 1)]);
+    let mut r = s.build();
+    r.cast(growth).target_object(bear).commit();
+    r.cast(bolt).target_object(traveler).commit();
+    let mut state = r.state().clone();
+    legacy_ready(&mut state);
+    let mut stopped = state.clone();
+    let c = stopped.priority_windows_opened;
+    let prefix =
+        resolve_all_ready_prefix_with(&mut stopped, P0, ResolveAllContinuation::StopAtPriority)
+            .unwrap();
+    assert_eq!(
+        prefix.items_resolved, 0,
+        "reach: the proof refused the dies-trigger item"
+    );
+    assert_eq!(
+        stopped.priority_windows_opened, c,
+        "a refused proof publishes nothing"
+    );
+    let c = state.priority_windows_opened;
+    let result =
+        resolve_all_ready_prefix_with(&mut state, P0, ResolveAllContinuation::AutoPassRemainder)
+            .unwrap();
+    // The drive passed for the requester and resolved Lightning Bolt; the dies trigger then
+    // ended the standing preference, so the game stops at Priority with the trigger pending.
+    assert_eq!(
+        result.items_resolved, 1,
+        "reach: the remainder's drive resolved the Bolt"
+    );
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(
+        state.stack.len(),
+        2,
+        "reach: the trigger and Giant Growth remain"
+    );
+    assert_eq!(state.priority_windows_opened, c + 1);
+    windows_agree(&state);
+
+    // Refusal: a Ready latch whose run is gone resolves nothing and publishes nothing.
+    let mut state = build();
+    legacy_ready(&mut state);
+    state.resolve_all_consent_run = None;
+    let c = state.priority_windows_opened;
+    let result =
+        resolve_all_ready_prefix_with(&mut state, P0, ResolveAllContinuation::AutoPassRemainder)
+            .unwrap();
+    assert_eq!(
+        result.items_resolved, 0,
+        "reach: the incoherent latch resolved nothing"
+    );
+    assert!(!matches!(
+        state.waiting_for,
+        WaitingFor::ResolveAllReady { .. }
+    ));
+    assert_eq!(state.priority_windows_opened, c);
 }

@@ -1364,6 +1364,9 @@ struct RawActionApplication {
     cast_undo_action: Option<super::engine_casting::CastUndoAction>,
     independent_cast_action: Option<(PlayerId, PlayerId, GameAction)>,
     is_actor_scoped_preference: bool,
+    /// A private standing-preference write whose only public effect is the pass it causes
+    /// (`SetAutoPass`): its boundary publishes a new priority window only when the decision moved.
+    publishes_window_on_progress_only: bool,
     carries_answer_receipts: bool,
     suppress_auto_pass_once: bool,
     boundary_snapshot: std::sync::Arc<GameState>,
@@ -1548,6 +1551,7 @@ fn apply_action_boundary_core(
         && !action.is_submitter_scoped())
     .then(|| super::engine_casting::CastUndoAction::of(&action));
     let is_actor_scoped_preference = action.is_actor_scoped_preference();
+    let publishes_window_on_progress_only = matches!(&action, GameAction::SetAutoPass { .. });
     let carries_answer_receipts = carries_answer_receipts(&action);
     let suppress_auto_pass_once = recovered_stale_priority_pass
         || matches!(
@@ -1592,6 +1596,7 @@ fn apply_action_boundary_core(
             cast_undo_action,
             independent_cast_action,
             is_actor_scoped_preference,
+            publishes_window_on_progress_only,
             carries_answer_receipts,
             suppress_auto_pass_once,
             boundary_snapshot,
@@ -1790,6 +1795,7 @@ fn apply_action_boundary_core(
             cast_undo_action,
             independent_cast_action,
             is_actor_scoped_preference,
+            publishes_window_on_progress_only,
             carries_answer_receipts,
             suppress_auto_pass_once,
             boundary_snapshot,
@@ -2005,6 +2011,7 @@ fn apply_action_boundary_core(
         cast_undo_action,
         independent_cast_action,
         is_actor_scoped_preference,
+        publishes_window_on_progress_only,
         carries_answer_receipts,
         suppress_auto_pass_once,
         boundary_snapshot,
@@ -3170,6 +3177,24 @@ pub(super) fn finalize_action_rules_state(state: &mut GameState, events: &mut Ve
     );
 }
 
+/// Whether a boundary moved the public priority decision: the coordinates every pass, resolution
+/// or step change rewrites. Private preference state (`auto_pass`, sessions, stops, passing modes)
+/// is deliberately not compared.
+// CR 117.3d: a pass hands priority on; CR 117.4: all-pass resolves the top object or ends the step.
+fn priority_decision_moved(before: &GameState, after: &GameState) -> bool {
+    before.waiting_for != after.waiting_for
+        || before.priority_player != after.priority_player
+        || before.priority_passes != after.priority_passes
+        || before.priority_pass_count != after.priority_pass_count
+        || before.phase != after.phase
+        || before.turn_number != after.turn_number
+        || !before
+            .stack
+            .iter()
+            .map(|entry| entry.id)
+            .eq(after.stack.iter().map(|entry| entry.id))
+}
+
 /// Derive logs before appending lossy endpoint presentation. Never re-enter rules observers.
 pub(super) fn publish_applied_boundary(
     before: &GameState,
@@ -3337,6 +3362,7 @@ fn finish_action_boundary_with_lifecycle(
         cast_undo_action,
         independent_cast_action,
         is_actor_scoped_preference,
+        publishes_window_on_progress_only,
         carries_answer_receipts,
         suppress_auto_pass_once,
         boundary_snapshot,
@@ -3528,7 +3554,14 @@ fn finish_action_boundary_with_lifecycle(
     // Presentation identity (see `advance_priority_window`): an applied Fresh boundary that ends
     // at ordinary Priority opens a new priority window. Reversed boundaries restored the
     // pre-action state and applied nothing.
-    if continuity == interaction::InteractionContinuity::Fresh && !reversed {
+    // CR 117.3d + CR 805.5b: a private standing-preference write (`SetAutoPass`) is not itself a
+    // new decision; it publishes one only through the pass it causes (the loop's drive, or the
+    // holder's own recorded pass, or a teammate's recorded pass), so a write that moved nothing
+    // public leaves the identity stable for every viewer.
+    let publishes = !publishes_window_on_progress_only
+        || auto_pass_advanced
+        || priority_decision_moved(&boundary_snapshot, state);
+    if continuity == interaction::InteractionContinuity::Fresh && !reversed && publishes {
         public_state::advance_priority_window(state);
     }
     // CR 733.1: capture after information/interaction settlement too, so a
@@ -11076,12 +11109,12 @@ pub(crate) fn resume_stack_resolution_session_runner(
         bump_state_revision(state);
         sync_waiting_for(state, &result.waiting_for);
         // CR 732.2a: a drive that did not advance re-runs only the terminal half.
-        let reconcile: fn(&mut GameState, &mut ActionResult) =
-            if run_auto_pass_loop(state, &mut result)? {
-                reconcile_terminal_result
-            } else {
-                reconcile_terminal_sba
-            };
+        let advanced = run_auto_pass_loop(state, &mut result)?;
+        let reconcile: fn(&mut GameState, &mut ActionResult) = if advanced {
+            reconcile_terminal_result
+        } else {
+            reconcile_terminal_sba
+        };
         reconcile_terminal_result_completing_resolution(state, &mut result, reconcile)?;
         if matches!(result.waiting_for, WaitingFor::GameOver { .. }) {
             take_and_restore_stack_resolution_session(state);
@@ -11099,6 +11132,12 @@ pub(crate) fn resume_stack_resolution_session_runner(
             PublicFinalizeMode::Immediate,
         );
         interaction::ensure_interaction_authority(state);
+        // CR 117.4 + CR 117.3b: the explicit resume's passes resolved the top object (or ended
+        // the step) and handed priority on, so a settled ordinary Priority is a new decision. A
+        // blocked resume (the loop advanced nothing) publishes none.
+        if advanced {
+            public_state::advance_priority_window(state);
+        }
         #[cfg(debug_assertions)]
         debug_assert_runtime_resolution_invariants(state);
         Ok(result)
@@ -12006,11 +12045,12 @@ fn run_auto_pass_loop_with_event_limit(
 /// CR 117.3d + CR 117.4: continues a live auto-pass preference after Resolve
 /// All has discharged its one-run consent. Resolve All is not an ordinary
 /// action boundary, so it owns the aggregation while this seam owns the normal
-/// priority progression.
+/// priority progression. Returns whether the drive advanced, so the caller that owns the public
+/// boundary can publish the new priority window exactly once.
 pub(crate) fn resume_auto_pass_after_resolve_all(
     state: &mut GameState,
     batch: &mut super::engine_resolve_batch::ResolveAllFastForwardResult,
-) -> Result<(), EngineError> {
+) -> Result<bool, EngineError> {
     resume_auto_pass_remainder(state, batch, 50_000)
 }
 
@@ -12018,7 +12058,7 @@ fn resume_auto_pass_remainder(
     state: &mut GameState,
     batch: &mut super::engine_resolve_batch::ResolveAllFastForwardResult,
     event_limit: usize,
-) -> Result<(), EngineError> {
+) -> Result<bool, EngineError> {
     let before = state.clone();
     let batch_before = batch.clone();
     // This seam bypasses `finish_action_boundary`, so it owns its own life
@@ -12027,7 +12067,7 @@ fn resume_auto_pass_remainder(
     let prior_window = state.ingress_life_window.take();
     state.ingress_life_window = Some(crate::types::game_state::IngressLifeWindow::default());
     let outcome =
-        (|| -> Result<(), EngineError> {
+        (|| -> Result<bool, EngineError> {
             let mut result = ActionResult::applied(Vec::new(), state.waiting_for.clone());
             // CR 704.3: mirror the ordinary action-boundary reconciliation on both
             // sides of the internal auto-pass drive. The resume seam bypasses
@@ -12039,12 +12079,12 @@ fn resume_auto_pass_remainder(
                 reconcile_terminal_result,
             )?;
             // CR 732.2a: a drive that did not advance re-runs only the terminal half.
-            let reconcile: fn(&mut GameState, &mut ActionResult) =
-                if run_auto_pass_loop_with_event_limit(state, &mut result, event_limit)? {
-                    reconcile_terminal_result
-                } else {
-                    reconcile_terminal_sba
-                };
+            let advanced = run_auto_pass_loop_with_event_limit(state, &mut result, event_limit)?;
+            let reconcile: fn(&mut GameState, &mut ActionResult) = if advanced {
+                reconcile_terminal_result
+            } else {
+                reconcile_terminal_sba
+            };
             reconcile_terminal_result_completing_resolution(state, &mut result, reconcile)?;
 
             mark_public_state_from_events(state, &result.events);
@@ -12062,14 +12102,14 @@ fn resume_auto_pass_remainder(
             batch.events.extend(result.events);
             batch.log_entries.extend(result.log_entries);
             batch.waiting_for = state.waiting_for.clone();
-            Ok(())
+            Ok(advanced)
         })();
     let window = state.ingress_life_window.take();
     state.ingress_life_window = prior_window;
     let life_failure = window.and_then(|window| window.failed_player);
     match outcome {
-        Ok(()) if life_failure.is_none() => Ok(()),
-        Ok(()) => {
+        Ok(advanced) if life_failure.is_none() => Ok(advanced),
+        Ok(_) => {
             let player = life_failure.expect("the failure predicate just proved Some");
             *state = before;
             *batch = batch_before;
