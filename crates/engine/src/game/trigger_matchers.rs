@@ -5795,8 +5795,15 @@ pub(super) fn match_excess_damage_all(
 /// every attacking player qualifies — and it carries no attacked-target
 /// narrowing (that lives solely in `attack_target_filter`, CR 508.3a).
 ///
-/// CR 109.5: with no `valid_target`, "you attack" means the attacker is
-/// controlled by the source's controller.
+/// CR 109.5 + CR 508.3e: with no `valid_target`, "you attack" means the attacker
+/// is controlled by the source's controller — CR 508.3e's "one or more creatures
+/// the first player controls are declared as attackers attacking the second
+/// player". That stays per-player under shared team turns: CR 805.10a makes each
+/// active-team player an attacking player, but CR 805.10c resolves a reference to
+/// "an attacking player" to ONE specific attacking player, so a teammate's
+/// creature does not satisfy this controller's "you attack". The permissive
+/// `Player` pass-through above belongs to UNSUBJECTED heads, whose event is the
+/// team's one combined attack (CR 805.10b).
 ///
 /// CR 506.2 + CR 603.2c: If `trigger.valid_card` is set, the trigger is an
 /// "attack with one or more <TYPE>" form — it fires iff at least one declared
@@ -5901,8 +5908,9 @@ pub(super) fn matching_you_attack_pairs(
     attacker_ids
         .iter()
         .filter_map(|id| {
-            // CR 603.2c: the player-scope gate (valid_target). No filter ⇒ legacy
-            // "attackers controlled by the trigger's source controller" semantics.
+            // CR 506.2 + CR 109.5 + CR 805.10a: the player-scope gate
+            // (valid_target), decided from the attacker's own controller. No filter
+            // ⇒ CR 508.3e own-controller semantics.
             let controller = state.objects.get(id)?.controller;
             let player_ok = match trigger.valid_target.as_ref() {
                 // CR 506.2 + CR 303.4e: `valid_target == Player` is purely the permissive

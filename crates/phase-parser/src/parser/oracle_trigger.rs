@@ -24129,14 +24129,26 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         // CR 508.3e + CR 603.2c: the attacked-player object keeps its
         // restriction and per-firing binding, while an optional "one or more
         // <filter>" rider becomes the per-attacker gate (`valid_card`).
-        // `valid_target` stays `None`: the acting player is "you", the
-        // source's controller (CR 109.5), which during combat is the attacking
-        // player (CR 506.2). `batched` stays false on purpose — the CR 508.3e
-        // fan-out already splits one declaration into one occurrence per
-        // attacked player, which IS the "one or more" ceiling. Setting it would
-        // route the trigger through the whole-declaration batch
-        // (`contextual_batched_trigger_event`) and collapse every attacked
-        // player into a single firing.
+        //
+        // `valid_target` stays `None`, so the matcher requires the attacker to be
+        // controlled by the source's controller. That is CR 508.3e's own wording:
+        // "triggers if one or more creatures THE FIRST PLAYER CONTROLS are
+        // declared as attackers attacking the second player", with "you" being
+        // the source's controller (CR 109.5). Under shared team turns it stays
+        // per-player: CR 805.10a makes each active-team player an attacking
+        // player, but CR 805.10c resolves a reference to "an attacking player" to
+        // ONE specific attacking player, so a teammate's creature does not
+        // satisfy this controller's "you attack". That is the opposite of an
+        // UNSUBJECTED head ("whenever one or more creatures attack"): with no
+        // player subject the event is the team's one combined attack
+        // (CR 805.10a + CR 805.10b), and `subject_attack_scope(None)` passes every
+        // attacking player through (`valid_target = Player`).
+        //
+        // `batched` stays false on purpose — the CR 508.3e fan-out already splits
+        // one declaration into one occurrence per attacked player, which IS the
+        // "one or more" ceiling. Setting it would route the trigger through the
+        // whole-declaration batch (`contextual_batched_trigger_event`) and
+        // collapse every attacked player into a single firing.
         Some(YouAttackTail::AttackedPlayer {
             target,
             attacker_filter,

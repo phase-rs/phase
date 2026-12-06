@@ -88,6 +88,12 @@ fn assert_trigger_parsed() {
         trigger.valid_card.is_some(),
         "the power-4 rider must survive as the per-attacker gate"
     );
+    assert!(
+        trigger.valid_target.is_none(),
+        "CR 508.3e: the event is \"one or more creatures the first player controls\", \
+         so the tail must keep the own-controller gate rather than the player \
+         pass-through that unscoped \"one or more creatures attack\" heads use"
+    );
 }
 
 struct Board {
@@ -297,6 +303,41 @@ fn two_attacked_players_draw_once_each() {
     );
 }
 
+/// CR 508.3e: the rider is evaluated per ATTACKED PLAYER, not against the union
+/// of the declaration's attackers. A 4-power attacker on the P1 lane qualifies
+/// that occurrence while a 3-power attacker on the P2 lane does not, so the
+/// ability draws exactly once — not zero (a non-qualifying lane suppressing the
+/// whole declaration) and not two (the rider read as a whole-declaration
+/// aggregate). This is the two-player analogue of
+/// `planeswalker_attacker_does_not_qualify_the_player_attack`.
+#[test]
+fn nonqualifying_lane_does_not_suppress_the_qualifying_lane() {
+    assert_trigger_parsed();
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Mountain", "Mountain"]);
+    scenario.add_enchantment_from_oracle(P0, "Bitter Work", BITTER_WORK);
+    let qualifying = scenario.add_creature(P0, "P1 lane", 4, 4).id();
+    let small = scenario.add_creature(P0, "P2 lane", 3, 3).id();
+    let mut runner = scenario.build();
+    let before = hand_size(&runner, P0);
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (qualifying, AttackTarget::Player(P1)),
+            (small, AttackTarget::Player(P2)),
+        ])
+        .expect("attackers are declared");
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        hand_size(&runner, P0),
+        before + 1,
+        "only the P1 lane holds a 4-power attacker, so exactly one occurrence qualifies"
+    );
+}
+
 /// CR 508.3e + CR 805.10b: a Two-Headed Giant board with Bitter Work on P0's
 /// side, one P0 attacker and one teammate (P1) attacker, both able to attack
 /// P2 — the active team declares one combined attack.
@@ -316,9 +357,14 @@ fn two_headed_giant_board(own_power: i32, teammate_power: i32) -> (GameRunner, O
     (runner, own, teammate)
 }
 
-/// CR 508.3e + CR 805.10b: the rider reads "creatures YOU control", so a
-/// teammate's 4-power attacker must not qualify Bitter Work. Submission order
-/// must not change that: P0's own 3/3 is declared first here.
+/// CR 508.3e + CR 805.10c: the trigger reads "you attack", and "you" is the
+/// source's controller (CR 109.5) — the rule's event is "one or more creatures
+/// THE FIRST PLAYER CONTROLS are declared as attackers attacking the second
+/// player". Under shared team turns each active-team player is an attacking
+/// player (CR 805.10a), but a reference to "an attacking player" resolves to one
+/// specific attacking player (CR 805.10c), so a teammate's 4-power attacker must
+/// not qualify Bitter Work. Submission order must not change that: P0's own 3/3
+/// is declared first here.
 #[test]
 fn two_headed_giant_teammate_attacker_does_not_qualify() {
     assert_trigger_parsed();
