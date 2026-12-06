@@ -5715,9 +5715,7 @@ fn a_trigger_made_by_the_auto_pass_seats_own_pass_does_not_hold_it() {
         runner.state().priority_passing_mode(P0),
         PriorityPassingMode::AutoPass
     );
-    let hand_p1 = |runner: &crate::game::scenario::GameRunner| {
-        runner.state().players[1].hand.len()
-    };
+    let hand_p1 = |runner: &crate::game::scenario::GameRunner| runner.state().players[1].hand.len();
 
     // P0 passes; the chain stops at P1, which chose nothing.
     apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
