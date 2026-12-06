@@ -2999,18 +2999,22 @@ fn interrupted_ai_recheck_needs_a_new_pass_after_checked_restore() {
         .unwrap()
         .into_game_state()
         .unwrap();
+    // CR 117.3d: a standing Auto-pass is a full pass, so it outranks the rechecking
+    // request that is waiting on this seat. The window is recommended a pass and the
+    // restored automation resolves the stack itself, live and after a checked
+    // save and resume alike. (Before, the live request held an Auto-pass seat.)
     for board in [&mut state, &mut resumed] {
         let (actions, _, _) = legal_actions_full(board);
-        assert!(!auto_pass_recommended_for_viewer(board, P1, &actions));
+        assert!(auto_pass_recommended_for_viewer(board, P1, &actions));
         assert!(
-            !derive_viewer_interaction(board, &filter_state_for_viewer(board, P1), P1)
+            derive_viewer_interaction(board, &filter_state_for_viewer(board, P1), P1)
                 .auto_pass_recommended
         );
         let result = resume_restored_stack_automation(board).unwrap();
-        assert_eq!(result.presentation.automated_resolution_count, 0);
-        assert_eq!(board.stack.len(), 1);
-        let contract = AiDecisionContract::issue(board, P1);
-        apply_verified_ai_priority_pass(board, P1, &contract, GameAction::PassPriority).unwrap();
+        assert!(
+            result.presentation.automated_resolution_count > 0,
+            "the standing pass resolves the stack"
+        );
         assert_eq!(board.players[0].life, 22);
         assert!(board.stack.is_empty());
     }
