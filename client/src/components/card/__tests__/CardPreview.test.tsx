@@ -54,6 +54,7 @@ afterEach(() => {
   useGameStore.setState({ gameState: null, spellCosts: {}, legalActionsByObject: {} });
   usePreferencesStore.setState({ animationSpeedMultiplier: 1, showCardPreviewFooter: true });
   useUiStore.getState().dismissPreview();
+  useUiStore.setState({ handZoomSourceId: null });
 });
 
 describe("CardPreview chosen attributes", () => {
@@ -114,6 +115,58 @@ describe("CardPreview chosen attributes", () => {
     expect(screen.getByAltText("Pithing Needle").parentElement!).toHaveClass(
       "w-[clamp(190px,18vw,300px)]",
     );
+    source.remove();
+  });
+
+  describe.each([
+    { name: "desktop hover", width: 1440, height: 900, touch: false },
+    { name: "tablet hover", width: 1024, height: 768, touch: false },
+    { name: "phone touch scrub", width: 390, height: 740, touch: true },
+  ])("publishes the hand zoom source: $name", ({ width, height, touch }) => {
+    function handSource() {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.handRotation = "3";
+      source.dataset.objectId = "101";
+      if (touch) source.dataset.handTouchActive = "true";
+      Object.defineProperty(source, "offsetWidth", { configurable: true, value: 100 });
+      source.matches = vi.fn((selector) => !touch && selector === ":hover");
+      source.getBoundingClientRect = () => ({
+        bottom: height - 10, height: 140, left: 200, right: 300, top: height - 150,
+        width: 100, x: 200, y: height - 150, toJSON: () => ({}),
+      });
+      document.body.appendChild(source);
+      return source;
+    }
+
+    it("names the source card while the zoom shows and clears it when it unmounts", () => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+      Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: height });
+      const object = battlefieldObject({ zone: "Hand" });
+      useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+      const source = handSource();
+
+      const { unmount } = render(<CardPreview cardName="Pithing Needle" objectId={101} handSourceObjectId={101} />);
+      expect(useUiStore.getState().handZoomSourceId).toBe(101);
+
+      unmount();
+      expect(useUiStore.getState().handZoomSourceId).toBeNull();
+      source.remove();
+    });
+  });
+
+  it("does not claim a hand card when the preview is docked to the side", () => {
+    const object = battlefieldObject({ zone: "Hand" });
+    useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.objectId = "101";
+    source.matches = vi.fn((selector) => selector === ":hover");
+    document.body.appendChild(source);
+
+    render(<CardPreview cardName="Pithing Needle" objectId={101} handSourceObjectId={101} dockSide />);
+
+    expect(useUiStore.getState().handZoomSourceId).toBeNull();
     source.remove();
   });
 

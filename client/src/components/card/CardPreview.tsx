@@ -831,6 +831,22 @@ function CardPreviewInner({
     shouldReduceMotion,
   ]);
 
+  // Tell the hand fan which card this zoom replaced so it can hide that one
+  // card. Published only while the hand-origin zoom is what is on screen, and
+  // cleared on unmount, which AnimatePresence defers until the exit animation
+  // has shrunk the zoom back onto the card.
+  const setHandZoomSourceId = useUiStore((s) => s.setHandZoomSourceId);
+  const handZoomSourceId = handPreview ? handOrigin.objectId : null;
+  useEffect(() => {
+    if (handZoomSourceId == null) return undefined;
+    setHandZoomSourceId(handZoomSourceId);
+    return () => {
+      if (useUiStore.getState().handZoomSourceId === handZoomSourceId) {
+        setHandZoomSourceId(null);
+      }
+    };
+  }, [handZoomSourceId, setHandZoomSourceId]);
+
   // Generic mobile inspections use the blocking modal. A held hand card is the
   // exception: it uses the same bottom-anchored Arena animation as desktop so
   // the player can keep their finger down and scrub the stable fan beneath it.

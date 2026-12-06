@@ -274,6 +274,10 @@ interface UiStoreState {
   blockerAssignments: BlockerAssignments;
   combatClickHandler: ((id: ObjectId) => void) | null;
   previewSticky: boolean;
+  /** Object id of the hand card the on-screen hand zoom grew out of, or null.
+   *  Published by the preview while it renders; the hand fan reads it to hide
+   *  that one card (its zoom replaces it) while neighbours stay visible. */
+  handZoomSourceId: ObjectId | null;
   isDragging: boolean;
   showTurnBanner: boolean;
   turnBannerText: string;
@@ -426,6 +430,7 @@ interface UiStoreActions {
   clearCombatSelection: () => void;
   setCombatClickHandler: (handler: ((id: ObjectId) => void) | null) => void;
   setPreviewSticky: (sticky: boolean) => void;
+  setHandZoomSourceId: (id: ObjectId | null) => void;
   setDragging: (dragging: boolean) => void;
   flashTurnBanner: (text: string, turnNumber: number, isYourTurn: boolean) => void;
   /** Show the dice-roll / coin-flip overlay for the engine's already-known
@@ -513,6 +518,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   blockerAssignments: new Map(),
   combatClickHandler: null,
   previewSticky: false,
+  handZoomSourceId: null,
   isDragging: false,
   showTurnBanner: false,
   turnBannerText: "",
@@ -828,6 +834,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 
   setCombatClickHandler: (handler) => set({ combatClickHandler: handler }),
   setPreviewSticky: (sticky) => set({ previewSticky: sticky }),
+  setHandZoomSourceId: (id) => set({ handZoomSourceId: id }),
   setDragging: (dragging) => set({ isDragging: dragging }),
   flashTurnBanner: (text, turnNumber, isYourTurn) => {
     // Banner duration scales with both the global Animation Speed slider

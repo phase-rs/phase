@@ -924,6 +924,10 @@ const HandCard = memo(function HandCard({
 }: HandCardProps) {
   const inspectObject = useUiStore((s) => s.inspectObject);
   const setDragging = useUiStore((s) => s.setDragging);
+  // The hand zoom grew out of this card and now stands in for it, so the fan
+  // hides just this copy (opacity, not visibility: it must keep its box and
+  // hover so the zoom still measures it and the pointer stays on it).
+  const isZoomSource = useUiStore((s) => s.handZoomSourceId === objectId);
   const isMobileDragged = useUiStore(
     (s) =>
       s.mobileHandGesture?.phase === "drag"
@@ -1076,7 +1080,8 @@ const HandCard = memo(function HandCard({
       {...longPressHandlers}
     >
       <motion.div
-        className={`relative rounded-lg ${glowClass} ${isSelected && !choosing ? "ring-2 ring-cyan-400" : ""}`}
+        data-hand-zoom-source={isZoomSource || undefined}
+        className={`relative rounded-lg ${glowClass} ${isSelected && !choosing ? "ring-2 ring-cyan-400" : ""} ${isZoomSource ? "opacity-0" : ""}`}
         style={{ x: displaceX }}
       >
         <AbilityChoiceRing objectId={objectId} />
