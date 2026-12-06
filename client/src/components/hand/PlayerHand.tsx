@@ -924,14 +924,15 @@ const HandCard = memo(function HandCard({
 }: HandCardProps) {
   const inspectObject = useUiStore((s) => s.inspectObject);
   const setDragging = useUiStore((s) => s.setDragging);
+  const setHandZoomSourceId = useUiStore((s) => s.setHandZoomSourceId);
   // The hand zoom grew out of this card and now stands in for it, so the fan
-  // hides just this copy (opacity, not visibility: it must keep its box and
-  // hover so the zoom still measures it and the pointer stays on it).
-  // A card being dragged is the exception: the zoom is leaving (drag start
-  // dismisses it) and the dragged card must never go invisible meanwhile.
-  const isZoomSource = useUiStore(
-    (s) => s.handZoomSourceId === objectId && !s.isDragging,
-  );
+  // hides just this card's face (opacity, not visibility: the card keeps its
+  // box and hover so the zoom still measures it and the pointer stays on it).
+  // The playable glow, selection ring and ability-choice ring stay: the zoom
+  // draws none of those cues, and a chooser can open while the pointer is still
+  // on the card. Drag start releases the id (onDragStart), so a dragged card
+  // is never hidden for the zoom's exit.
+  const isZoomSource = useUiStore((s) => s.handZoomSourceId === objectId);
   const isMobileDragged = useUiStore(
     (s) =>
       s.mobileHandGesture?.phase === "drag"
@@ -1036,6 +1037,7 @@ const HandCard = memo(function HandCard({
         playedRef.current = false;
         setDragging(true);
         inspectObject(null);
+        setHandZoomSourceId(null);
         onDragStartProp(objectId);
       }}
       onDrag={(_event, info) => {
@@ -1084,11 +1086,11 @@ const HandCard = memo(function HandCard({
       {...longPressHandlers}
     >
       <motion.div
-        aria-hidden={isZoomSource || undefined}
-        className={`relative rounded-lg ${glowClass} ${isSelected && !choosing ? "ring-2 ring-cyan-400" : ""} ${isZoomSource ? "opacity-0" : ""}`}
+        className={`relative rounded-lg ${glowClass} ${isSelected && !choosing ? "ring-2 ring-cyan-400" : ""}`}
         style={{ x: displaceX }}
       >
         <AbilityChoiceRing objectId={objectId} />
+        <div data-hand-card-face aria-hidden={isZoomSource || undefined} className={isZoomSource ? "opacity-0" : undefined}>
         <CardImage
           cardName={cardName}
           size="normal"
@@ -1104,6 +1106,7 @@ const HandCard = memo(function HandCard({
         {stormCopyCount !== undefined && (
           <StormCopyBadge count={stormCopyCount} variant="fan" />
         )}
+        </div>
         {/* Inner-edge drop highlights. Always rendered, normally invisible; their
             opacity is driven by MotionValues so the glow toggles without a
             re-render. They sit inside the displaced + rotated card, so they track

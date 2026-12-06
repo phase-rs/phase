@@ -74,12 +74,13 @@ describe("clearPromptOverlayState", () => {
     expect(useUiStore.getState().handFilter).toBe("none");
   });
 
-  it("releases the hand zoom's hidden source card at a game boundary", () => {
-    useUiStore.setState({ handZoomSourceId: 7 });
+  it("dismisses the preview at a game boundary so the hand zoom can release its source", () => {
+    useUiStore.setState({ inspectedObjectId: 7, previewSticky: true });
 
     clearPromptOverlayState();
 
-    expect(useUiStore.getState().handZoomSourceId).toBeNull();
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    expect(useUiStore.getState().previewSticky).toBe(false);
   });
 
   it("clears an in-flight mobile hand gesture at a game boundary", () => {

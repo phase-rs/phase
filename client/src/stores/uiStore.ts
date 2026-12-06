@@ -277,9 +277,11 @@ interface UiStoreState {
   /** Object id of the hand card the on-screen hand zoom grew out of, or null.
    *  Published by the preview while it renders; the hand fan reads it to hide
    *  that one card (its zoom replaces it) while neighbours stay visible.
-   *  Single-owner: only the in-game `GameCardPreview` passes a hand source, so
-   *  one writer exists. A second writer would need an owner token, since a
-   *  cleanup only compares ids. */
+   *  Owner: the hand-zoom `CardPreview` publishes and clears it (layout
+   *  effect); only `GameCardPreview` passes a hand source today. The one other
+   *  writer is the hand card's drag start, which releases it early. Boundaries
+   *  must dismiss the preview, not write this: the owner clears it when the
+   *  exit ends. A second owner would need an owner token. */
   handZoomSourceId: ObjectId | null;
   isDragging: boolean;
   showTurnBanner: boolean;
