@@ -818,8 +818,8 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for_identity: Option<CanonicalDigest>,
     /// Identity of the current ordinary Priority window: one increment per Fresh boundary that applied
-    /// something and ends at ordinary Priority (the first window is 0; an auto-pass boundary that crosses
-    /// several windows increments once), published only while
+    /// something and ends at ordinary Priority (a fresh game state starts at 0; an auto-pass boundary
+    /// that crosses several windows increments once), published only while
     /// `waiting_for` is ordinary Priority, identical for every viewer and spectator. Discloses
     /// only that a new Priority window opened, which every seat observes; never an interaction
     /// id, session, serial, action kind or actor, and nothing about prompts that are not
