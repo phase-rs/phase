@@ -4443,6 +4443,51 @@ fn a_paused_representative_does_not_block_its_auto_pass_teammate() {
     assert!(!state.priority_passes.contains(&PlayerId(0)));
 }
 
+/// CR 117.1 + CR 805.5b: on a shared team turn a Full Control member keeps its own
+/// window and does not stop an Auto-pass teammate. P0 (Full Control) and P1
+/// (Auto-pass), both unpassed, an opposing spell on top, no session: the runner
+/// drives P1 alone, the recommendation for P1 is the same pass, and P0 is neither
+/// recommended nor passed.
+#[test]
+fn a_full_control_member_does_not_block_its_auto_pass_teammate() {
+    let mut state = two_headed_giant_priority_state();
+    state
+        .priority_passing_modes
+        .insert(PlayerId(0), PriorityPassingMode::FullControl);
+    state
+        .priority_passing_modes
+        .insert(PlayerId(1), PriorityPassingMode::AutoPass);
+    push_spell(
+        &mut state,
+        ObjectId(40_400),
+        PlayerId(2),
+        draw_ability(ObjectId(40_400), PlayerId(2)),
+    );
+    assert!(state.stack_resolution_session.is_none(), "no session");
+
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(1)),
+        Some(true)
+    );
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(0)),
+        Some(false)
+    );
+    assert!(matches!(
+        select_auto_pass_drive(&mut state.clone(), PlayerId(0)),
+        AutoPassDrive::Drive {
+            seat: PlayerId(1),
+            limit: None
+        }
+    ));
+
+    let waiting_for = state.waiting_for.clone();
+    let mut result = ActionResult::applied(Vec::new(), waiting_for);
+    run_auto_pass_loop(&mut state, &mut result).expect("the drive is representable");
+    assert!(state.priority_passes.contains(&PlayerId(1)));
+    assert!(!state.priority_passes.contains(&PlayerId(0)));
+}
+
 /// CR 732.2c + CR 117.3d: a standing Auto-pass never passes through a CR 732.2c
 /// pre-cast copy shortcut that must diverge, whatever sessions are live: the
 /// window stays the player's until it meaningfully diverges.
