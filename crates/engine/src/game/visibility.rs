@@ -5436,6 +5436,10 @@ fn redact_mana_ability_resume_payment(
         | ManaAbilityResume::ManaPayment { .. }
         | ManaAbilityResume::ManaSourceSelection { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
+        // CR 608.2d: the parked optional-effect prompt carries only its
+        // display fields — the resolution authority stays in the parked
+        // `OptionalEffectFrame` on the resolution stack.
+        | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. } => {}
     }
@@ -14732,6 +14736,7 @@ mod tests {
                         trigger_match_count: None,
                         return_result_occurrence: None,
                         replacement_action: None,
+                        prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                     }),
                     selected: vec![ObjectIncarnationRef::from_object(&state.objects[&hidden])],
                 },

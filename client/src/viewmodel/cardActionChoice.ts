@@ -54,6 +54,12 @@ export function isManaObjectAction(action: GameAction, object: GameObject | unde
  * because casting the copy unprepares the permanent, so a lone prepared action
  * needs an explicit "Cast <spell>" affordance instead of a silent click.
  *
+ * CR 702.143a + CR 116.2h: Foretell is a special action that pays {2} and
+ * exiles the card from hand face down. It is gated by action type, like
+ * `CastPreparedCopy`, so a lone Foretell (printed cost unaffordable, or a
+ * sorcery-speed card while the stack is non-empty) asks before exiling the
+ * card. The engine still owns its legality and cost.
+ *
  * Benign repeatable abilities ({T}: Scry 1, pingers, mana dorks) have
  * `consumes_source === false` and, with `confirmActivations` off, continue to
  * auto-dispatch on a single tap.
@@ -84,6 +90,7 @@ export function requiresConfirmation(
   object: GameObject | undefined,
 ): boolean {
   if (action.type === "CastPreparedCopy") return true;
+  if (action.type === "Foretell") return true;
   if (action.type === "ActivateNinjutsu") return usePreferencesStore.getState().confirmActivations;
   if (action.type !== "ActivateAbility") return false;
   const ability = object?.abilities?.[action.data.ability_index];
@@ -229,6 +236,15 @@ export function deriveActivationAffordances(
       // CR 118.12a: Disjunctive unless-cost — same input enablement as
       // UnlessPayment (player chooses among sub-costs).
       || (waitingFor.type === "UnlessPaymentChooseCost" && canActForWaitingState)
+      // CR 605.3a + CR 608.2d: an optional "you may pay {cost}" offer (Extort,
+      // Mentor of the Meek) lets the payer build their pool before answering.
+      // Mana abilities function while a spell or ability is resolving. The
+      // engine only exposes mana actions here when the offer's single
+      // Effect::PayCost "may" actually pays mana, so this arm is unconditional;
+      // a manaless may — and the deferred ResolutionOptionalPaymentChoice /
+      // repeated-payment sibling shapes — surface no mana actions and the ring
+      // stays empty.
+      || (waitingFor.type === "OptionalEffectChoice" && canActForWaitingState)
     );
 
   if (waitingFor?.type === "Priority" && canActForWaitingState) {

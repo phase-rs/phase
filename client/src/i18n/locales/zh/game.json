@@ -2746,6 +2746,7 @@
     "paidKicked": "已增幅",
     "paidKickedTimes": "增幅 ×{{count}}",
     "paidManaSpent": "{{amount}}点法术力",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidXValue": "X={{value}}",
     "revealedCards": "已展示：{{cards}}",
     "selectedModes": "已选模式",
