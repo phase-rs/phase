@@ -4488,6 +4488,48 @@ fn a_full_control_member_does_not_block_its_auto_pass_teammate() {
     assert!(!state.priority_passes.contains(&PlayerId(0)));
 }
 
+/// CR 117.1 + CR 805.5b: the same shared-team case when the Full Control member
+/// still carries a bounded request it made before switching modes. Full Control
+/// outranks and drops that request, and the Auto-pass teammate is driven in the
+/// same beat instead of one beat later.
+#[test]
+fn a_full_control_member_with_a_stale_bounded_request_does_not_block_its_teammate() {
+    let mut state = two_headed_giant_priority_state();
+    state
+        .priority_passing_modes
+        .insert(PlayerId(0), PriorityPassingMode::FullControl);
+    state
+        .priority_passing_modes
+        .insert(PlayerId(1), PriorityPassingMode::AutoPass);
+    push_spell(
+        &mut state,
+        ObjectId(40_500),
+        PlayerId(2),
+        draw_ability(ObjectId(40_500), PlayerId(2)),
+    );
+    state.auto_pass.insert(
+        PlayerId(0),
+        AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    );
+    assert!(matches!(
+        priority_auto_pass_decision(&state, PlayerId(0)),
+        AutoPassDecision::Finish
+    ));
+    assert!(matches!(
+        select_auto_pass_drive(&mut state, PlayerId(0)),
+        AutoPassDrive::Drive {
+            seat: PlayerId(1),
+            limit: None
+        }
+    ));
+    assert!(
+        !state.auto_pass.contains_key(&PlayerId(0)),
+        "the stale request was dropped"
+    );
+}
+
 /// CR 732.2c + CR 117.3d: a standing Auto-pass never passes through a CR 732.2c
 /// pre-cast copy shortcut that must diverge, whatever sessions are live: the
 /// window stays the player's until it meaningfully diverges.

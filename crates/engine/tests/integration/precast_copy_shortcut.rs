@@ -720,16 +720,22 @@ fn precast_shorten_requires_meaningful_divergence_before_manual_or_auto_pass() {
 }
 
 /// CR 732.2c + CR 117.3d: a standing Auto-pass never passes a shortened shortcut's
-/// boundary. P1 reaches the shortened boundary, then selects Auto-pass (a
-/// preference action, allowed there): nothing is passed for P1, the manual pass is
-/// still refused, and the window stays P1's. A real different cast discharges the
-/// obligation, after which the standing pass resumes and answers P1's windows.
+/// boundary. P1's Auto-pass is seeded BEFORE the shortcut is shortened (selecting a
+/// mode is a preference action and never runs the auto-pass runner), so the runner
+/// really decides the shortened boundary: P1 keeps its window and is not recorded
+/// as having passed. A real different cast discharges the obligation, after which
+/// the standing pass resumes and passes for P1. Two-player (individual seat) path;
+/// the shared-team scan has its own unit test.
 #[test]
 fn a_standing_auto_pass_waits_for_a_meaningful_divergence_at_a_shortened_boundary() {
     use engine::types::ability::TargetRef;
     use engine::types::game_state::PriorityPassingMode;
 
     let (mut runner, chain, _) = setup_shortcut(2);
+    runner
+        .state_mut()
+        .priority_passing_modes
+        .insert(P1, PriorityPassingMode::AutoPass);
     let bolt = runner
         .state()
         .players
@@ -756,22 +762,10 @@ fn a_standing_auto_pass_waits_for_a_meaningful_divergence_at_a_shortened_boundar
             },
         })
         .expect("shorten at the issued boundary");
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { player } if player == P1
-    ));
-
-    // P1 selects the standing Auto-pass at the shortened boundary.
-    runner
-        .act(GameAction::SetPriorityPassingMode {
-            mode: PriorityPassingMode::AutoPass,
-        })
-        .expect("a preference action is allowed at the shortened boundary");
     assert_eq!(
         runner.state().priority_passing_mode(P1),
         PriorityPassingMode::AutoPass
     );
-    let stack_before = runner.state().stack.len();
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -782,9 +776,9 @@ fn a_standing_auto_pass_waits_for_a_meaningful_divergence_at_a_shortened_boundar
     );
     assert!(!runner.state().priority_passes.contains(&P1));
     assert!(runner.act(GameAction::PassPriority).is_err());
-    assert_eq!(runner.state().stack.len(), stack_before);
 
-    // A real different cast is the meaningful divergence.
+    // A real different cast is the meaningful divergence; the standing pass then
+    // passes for P1 again.
     let card_id = runner.state().objects[&bolt].card_id;
     runner
         .act(GameAction::CastSpell {
@@ -799,14 +793,9 @@ fn a_standing_auto_pass_waits_for_a_meaningful_divergence_at_a_shortened_boundar
             target: Some(TargetRef::Player(P0)),
         })
         .expect("complete the ordinary Bolt cast");
-    // Automation resumes: the standing pass answers P1's window after the cast.
     assert!(
-        runner.state().priority_passes.contains(&P1)
-            || !matches!(
-                runner.state().waiting_for,
-                WaitingFor::Priority { player } if player == P1
-            ),
-        "after the divergence the standing pass is not held: {:?}",
+        runner.state().priority_passes.contains(&P1),
+        "after the divergence the standing pass passes for P1: {:?}",
         runner.state().waiting_for
     );
 }
