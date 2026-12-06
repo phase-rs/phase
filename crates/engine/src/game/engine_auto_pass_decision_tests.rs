@@ -4872,8 +4872,10 @@ fn an_auto_pass_seat_is_still_asked_for_its_own_copy_retarget() {
         runner.state().priority_passing_mode(P0),
         PriorityPassingMode::AutoPass
     );
-    // Run the rest of the window until the game needs something from a seat that
-    // is not driven.
+    // P0 passes once (selecting a mode does not pass); from then on Auto-pass
+    // answers P0's windows. Run the rest until the game needs something from a
+    // seat that is not driven.
+    apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
     let mut guard = 0;
     while matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1)
         && guard < 4
