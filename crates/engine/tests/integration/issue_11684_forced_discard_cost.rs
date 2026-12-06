@@ -14,10 +14,21 @@
 //! Every forced route is the prompt's own answer handler fed the only card, so
 //! the discard events are the ones the prompted route emits.
 //!
+//! CR 601.2g + CR 107.1c: a spell's additional cost is paid before the spell's
+//! mana abilities, so a forced discard there stays a prompt while the payer
+//! controls an activatable reveal-then-mana ability (Metalworker), which could
+//! still reveal the card for mana. Mana abilities that spend a hand card (Skirge
+//! Familiar) or read none (Ashnod's Altar) leave it forced: spending the lone
+//! card would leave the discard unpayable, and moving it changes nothing the
+//! others observe. Answering the prompt on a reader board is a known gap, since
+//! the engine pays a chosen discard before the mana-ability window.
+//!
 //! Cards (verbatim Oracle text): Lion's Eye Diamond, Skirge Familiar, Rummaging
 //! Goblin, Kris Mage, Lotleth Troll, Glint-Horn Buccaneer, Thrill of
-//! Possibility, Kaervek's Spite, Dralnu's Pet and Gathan Raiders.
+//! Possibility, Kaervek's Spite, Dralnu's Pet, Gathan Raiders, Unexpected
+//! Windfall, Metalworker and Ashnod's Altar.
 
+use engine::ai_support::legal_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
@@ -42,6 +53,9 @@ const THRILL_OF_POSSIBILITY: &str =
     "As an additional cost to cast this spell, discard a card.\nDraw two cards.";
 const KAERVEKS_SPITE: &str = "As an additional cost to cast this spell, sacrifice all permanents you control and discard your hand.\nTarget player loses 5 life.";
 const DRALNUS_PET: &str = "Kicker—{2}{B}, Discard a creature card. (You may pay {2}{B} and discard a creature card in addition to any other costs as you cast this spell.)\nIf this creature was kicked, it enters with flying and with X +1/+1 counters on it, where X is the discarded card's mana value.";
+const UNEXPECTED_WINDFALL: &str = "As an additional cost to cast this spell, discard a card.\nDraw two cards and create two Treasure tokens. (They're artifacts with \"{T}, Sacrifice this token: Add one mana of any color.\")";
+const METALWORKER: &str = "{T}: Reveal any number of artifact cards in your hand. Add {C}{C} for each card revealed this way.";
+const ASHNODS_ALTAR: &str = "Sacrifice a creature: Add {C}{C}.";
 const GATHAN_RAIDERS: &str = "Hellbent — This creature gets +2/+2 as long as you have no cards in hand.\nMorph—Discard a card. (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)";
 
 fn main_phase() -> GameScenario {
@@ -774,4 +788,188 @@ fn gathan_raiders_with_two_cards_offers_the_choice() {
     assert_eq!(zone(&runner, cards[1]), Zone::Graveyard);
     assert_eq!(zone(&runner, cards[0]), Zone::Hand);
     assert!(!runner.state().objects[&raiders].face_down);
+}
+
+// ---------------------------------------------------------------------------
+// Reveal-then-mana abilities (CR 601.2g + CR 107.1c)
+// ---------------------------------------------------------------------------
+
+fn add_metalworker(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_from_oracle(P0, "Metalworker", 1, 2, METALWORKER)
+        .as_artifact_creature()
+        .with_mana_cost(ManaCost::generic(3))
+        .id()
+}
+
+fn add_mountains(scenario: &mut GameScenario, count: usize) {
+    for _ in 0..count {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+}
+
+fn add_windfall(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(P0, "Unexpected Windfall", true, UNEXPECTED_WINDFALL)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red, ManaCostShard::Red],
+            generic: 2,
+        })
+        .id()
+}
+
+fn add_thrill(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(P0, "Thrill of Possibility", true, THRILL_OF_POSSIBILITY)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 1,
+        })
+        .id()
+}
+
+fn add_ornithopter_to_hand(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_to_hand(P0, "Ornithopter", 0, 2)
+        .as_artifact_creature()
+        .with_mana_cost(ManaCost::zero())
+        .id()
+}
+
+fn offered_cast(runner: &GameRunner, spell: ObjectId) -> bool {
+    legal_actions(runner.state()).iter().any(
+        |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == spell),
+    )
+}
+
+/// CR 601.2g + CR 107.1c: Metalworker can reveal the Ornithopter held for
+/// Unexpected Windfall's discard before the discard is paid, so the forced
+/// selection stays a prompt and the cast is offered, as before #11684. Answering
+/// the prompt is not asserted: the engine pays a chosen discard before the
+/// mana-ability window (a known ordering gap).
+#[test]
+fn a_reveal_then_mana_ability_keeps_a_spell_discard_a_prompt() {
+    let mut scenario = main_phase();
+    scenario.with_library_top(P0, &["Draw A", "Draw B"]);
+    let windfall = add_windfall(&mut scenario);
+    add_mountains(&mut scenario, 2);
+    add_metalworker(&mut scenario);
+    let ornithopter = add_ornithopter_to_hand(&mut scenario);
+    let mut runner = scenario.build();
+
+    assert!(offered_cast(&runner, windfall));
+    cast(&mut runner, windfall);
+    assert_eq!(discard_prompt(&runner), (1, 0, vec![ornithopter]));
+    assert_eq!(zone(&runner, ornithopter), Zone::Hand);
+}
+
+/// CR 400.2 + CR 402.3: whether the prompt appears depends on the payer's
+/// battlefield, never on the hidden card. Metalworker can't reveal the Island,
+/// yet the discard still prompts, and answering it completes the cast from the
+/// Mountains.
+#[test]
+fn the_reveal_gate_reads_the_battlefield_not_the_hidden_card() {
+    let mut scenario = main_phase();
+    scenario.with_library_top(P0, &["Draw A", "Draw B"]);
+    let windfall = add_windfall(&mut scenario);
+    add_mountains(&mut scenario, 4);
+    add_metalworker(&mut scenario);
+    let island = scenario.add_land_to_hand(P0, "Island").id();
+    let mut runner = scenario.build();
+
+    cast(&mut runner, windfall);
+    assert_eq!(discard_prompt(&runner), (1, 0, vec![island]));
+    select(&mut runner, vec![island]);
+    assert_eq!(
+        runner.state().stack.back().map(|entry| entry.id),
+        Some(windfall)
+    );
+    assert_eq!(zone(&runner, island), Zone::Graveyard);
+}
+
+/// CR 601.2h: Skirge Familiar's mana spends a hand card, and the forced card is
+/// the whole discardable hand, so spending it would leave Thrill's discard
+/// unpayable. No legal line is lost, and the discard stays forced.
+#[test]
+fn a_hand_spending_mana_ability_leaves_a_spell_discard_forced() {
+    let mut scenario = main_phase();
+    scenario.with_library_top(P0, &["Draw A", "Draw B"]);
+    let thrill = add_thrill(&mut scenario);
+    scenario
+        .add_creature(P0, "Skirge Familiar", 3, 2)
+        .from_oracle_text_with_keywords(&["Flying"], SKIRGE_FAMILIAR);
+    add_mountains(&mut scenario, 2);
+    let card = scenario.add_card_to_hand(P0, "Only Card");
+    let mut runner = scenario.build();
+
+    cast(&mut runner, thrill);
+    assert_no_prompt(&runner);
+    assert_eq!(
+        runner.state().stack.back().map(|entry| entry.id),
+        Some(thrill)
+    );
+    assert_eq!(zone(&runner, card), Zone::Graveyard);
+}
+
+/// CR 601.2g: Ashnod's Altar reads no hand card, so moving the discarded card
+/// first changes nothing it can observe, and Thrill's discard stays forced.
+#[test]
+fn a_sacrifice_mana_ability_leaves_a_spell_discard_forced() {
+    let mut scenario = main_phase();
+    scenario.with_library_top(P0, &["Draw A", "Draw B"]);
+    let thrill = add_thrill(&mut scenario);
+    add_mountains(&mut scenario, 2);
+    scenario
+        .add_artifact_from_oracle(P0, "Ashnod's Altar", ASHNODS_ALTAR)
+        .with_mana_cost(ManaCost::generic(3));
+    scenario.add_creature(P0, "Bear", 2, 2);
+    let card = scenario.add_card_to_hand(P0, "Only Card");
+    let mut runner = scenario.build();
+
+    assert!(offered_cast(&runner, thrill));
+    cast(&mut runner, thrill);
+    assert_no_prompt(&runner);
+    assert_eq!(
+        runner.state().stack.back().map(|entry| entry.id),
+        Some(thrill)
+    );
+    assert_eq!(zone(&runner, card), Zone::Graveyard);
+}
+
+/// CR 602.2b: Rummaging Goblin's discard is an activation cost leg, whose offer
+/// the reveal gate doesn't move, so it stays forced beside Metalworker.
+#[test]
+fn a_reveal_then_mana_ability_leaves_an_activation_discard_forced() {
+    let mut scenario = main_phase();
+    let goblin = scenario
+        .add_creature_from_oracle(P0, "Rummaging Goblin", 1, 1, RUMMAGING_GOBLIN)
+        .id();
+    add_metalworker(&mut scenario);
+    let card = scenario.add_card_to_hand(P0, "Only Card");
+    scenario.add_card_to_library_top(P0, "Library Card");
+    let mut runner = scenario.build();
+
+    activate(&mut runner, goblin);
+    assert_no_prompt(&runner);
+    assert_eq!(top_of_stack_source(&runner), Some(goblin));
+    assert_eq!(zone(&runner, card), Zone::Graveyard);
+}
+
+/// CR 605.3a + CR 605.3b: Skirge Familiar's discard is paid after its own mana
+/// window, so it stays forced beside Metalworker.
+#[test]
+fn a_reveal_then_mana_ability_leaves_a_mana_ability_discard_forced() {
+    let mut scenario = main_phase();
+    let familiar = scenario
+        .add_creature(P0, "Skirge Familiar", 3, 2)
+        .from_oracle_text_with_keywords(&["Flying"], SKIRGE_FAMILIAR)
+        .id();
+    add_metalworker(&mut scenario);
+    let card = scenario.add_card_to_hand(P0, "Only Card");
+    let mut runner = scenario.build();
+
+    activate(&mut runner, familiar);
+    assert_no_prompt(&runner);
+    assert_eq!(zone(&runner, card), Zone::Graveyard);
+    assert_eq!(pool_of(&runner, ManaType::Black), 1);
 }

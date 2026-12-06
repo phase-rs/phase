@@ -2140,6 +2140,7 @@ fn pay_ability_cost_inner(
                 source.object_id,
                 count_num,
                 eligible,
+                super::casting::DiscardCostRoute::TurnFaceUp,
             ) {
                 // CR 702.37e + CR 701.9b + CR 404.3 + CR 400.2: nothing to choose or arrange.
                 // The selection handler pays the card and finishes the special action exactly

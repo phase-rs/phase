@@ -639,7 +639,12 @@ fn castability_does_not_double_count_mana_used_to_activate_a_filter_land() {
         "the filter land must spend the Swamp's mana before producing its pair"
     );
     assert!(
-        !has_manual_mana_ability_for_spell_payment(&state, PlayerId(0), spell),
+        !has_manual_mana_ability_for_spell_payment(
+            &state,
+            PlayerId(0),
+            spell,
+            ManualManaAbilityScope::AnyManual,
+        ),
         "the filter land's tap-cost activation belongs to exact auto-payment, not the manual fallback"
     );
     assert!(
@@ -880,7 +885,8 @@ fn castability_follows_a_manual_nonland_producer_through_a_filter_land_payment()
     assert!(has_manual_mana_ability_for_spell_payment(
         &state,
         PlayerId(0),
-        spell
+        spell,
+        ManualManaAbilityScope::AnyManual,
     ));
     assert!(
         can_feasibly_pay_mana_cost(&state, PlayerId(0), Some(spell), &cost),
@@ -1015,7 +1021,8 @@ fn tapped_relic_can_use_a_new_legend_to_pay_a_second_creature_spell() {
     assert!(has_manual_mana_ability_for_spell_payment(
         &state,
         PlayerId(0),
-        spell
+        spell,
+        ManualManaAbilityScope::AnyManual,
     ));
     assert!(can_feasibly_pay_mana_cost(
         &state,
@@ -60394,6 +60401,8 @@ fn resolve_discard_requirement_source_card_scope_is_not_auto_paid() {
 /// real choice or a two-card arrangement prompts. CR 400.2 + CR 402.3: a filtered
 /// set narrower than the discardable hand prompts, so the prompt never reveals how
 /// many hidden cards match.
+/// The spell route's reveal-then-mana gate is covered by the reader rows in
+/// `tests/integration/issue_11684_forced_discard_cost.rs`.
 #[test]
 fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
     let mut state = setup_game_at_main_phase();
@@ -60414,7 +60423,14 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
 
     // (a) The whole discardable hand is the one required card.
     assert_eq!(
-        DiscardCostSelection::new(&state, PlayerId(0), source, 1, vec![a]),
+        DiscardCostSelection::new(
+            &state,
+            PlayerId(0),
+            source,
+            1,
+            vec![a],
+            DiscardCostRoute::ActivationCost
+        ),
         DiscardCostSelection::Forced(vec![a])
     );
 
@@ -60427,7 +60443,14 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
     );
     // (b) A real choice of one card among two.
     assert_eq!(
-        DiscardCostSelection::new(&state, PlayerId(0), source, 1, vec![a, b]),
+        DiscardCostSelection::new(
+            &state,
+            PlayerId(0),
+            source,
+            1,
+            vec![a, b],
+            DiscardCostRoute::ActivationCost
+        ),
         DiscardCostSelection::Prompt {
             count: 1,
             eligible: vec![a, b],
@@ -60436,7 +60459,14 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
     // (c) CR 400.2: a filter leaves one eligible card among two in hand, so the
     // lack of choice is hidden information and the prompt stays.
     assert_eq!(
-        DiscardCostSelection::new(&state, PlayerId(0), source, 1, vec![a]),
+        DiscardCostSelection::new(
+            &state,
+            PlayerId(0),
+            source,
+            1,
+            vec![a],
+            DiscardCostRoute::ActivationCost
+        ),
         DiscardCostSelection::Prompt {
             count: 1,
             eligible: vec![a],
@@ -60444,7 +60474,14 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
     );
     // (d) CR 404.3: two cards that go to the graveyard together are arranged.
     assert_eq!(
-        DiscardCostSelection::new(&state, PlayerId(0), source, 2, vec![a, b]),
+        DiscardCostSelection::new(
+            &state,
+            PlayerId(0),
+            source,
+            2,
+            vec![a, b],
+            DiscardCostRoute::ActivationCost
+        ),
         DiscardCostSelection::Prompt {
             count: 2,
             eligible: vec![a, b],
@@ -60468,7 +60505,14 @@ fn discard_cost_selection_forces_only_a_public_lack_of_choice() {
         Zone::Hand,
     );
     assert_eq!(
-        DiscardCostSelection::new(&state, PlayerId(0), hand_source, 1, vec![card]),
+        DiscardCostSelection::new(
+            &state,
+            PlayerId(0),
+            hand_source,
+            1,
+            vec![card],
+            DiscardCostRoute::ActivationCost
+        ),
         DiscardCostSelection::Forced(vec![card])
     );
 }

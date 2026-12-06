@@ -39,7 +39,9 @@ use crate::types::statics::{CostModifyMode, CostReductionReach, StaticMode, Stat
 use crate::types::zones::{ExileCostSourceZone, Zone};
 
 use super::announcement_triggers::stage_with_pending_owner;
-use super::casting::{emit_targeting_events, sacrifice_cost_bounds, DiscardCostSelection};
+use super::casting::{
+    emit_targeting_events, sacrifice_cost_bounds, DiscardCostRoute, DiscardCostSelection,
+};
 use super::engine::EngineError;
 use super::mana_abilities;
 use super::mana_payment;
@@ -5067,6 +5069,7 @@ fn pay_deferred_hand_discard_cost(
                 pending.object_id,
                 count,
                 eligible,
+                DiscardCostRoute::DeferredWholeHand,
             ) {
                 DiscardCostSelection::Forced(cards) => handle_discard_for_cost(
                     state,
@@ -9926,7 +9929,14 @@ fn surface_next_interactive_activation_cost_leg(
         cost,
         super::casting::DiscardCostPayer::Ability(&pending.ability),
     )? {
-        return match DiscardCostSelection::new(state, player, source_id, count, eligible) {
+        return match DiscardCostSelection::new(
+            state,
+            player,
+            source_id,
+            count,
+            eligible,
+            DiscardCostRoute::ActivationCost,
+        ) {
             // CR 701.9b + CR 404.3 + CR 400.2: no choice and nothing to arrange; pay
             // through the prompt's own handler, as the sacrifice-All arm below does.
             DiscardCostSelection::Forced(cards) => handle_discard_for_cost(
@@ -14693,7 +14703,8 @@ fn pay_additional_cost_with_source(
                 return finish_pending_cost_or_cast(state, player, pending, events);
             }
             // CR 601.2b + CR 701.9b + CR 404.3 + CR 400.2: a real choice or
-            // arrangement prompts; a forced selection is paid now.
+            // arrangement prompts; a forced selection is paid now unless a
+            // reveal-then-mana ability could still reveal the card (CR 601.2g).
             let eligible = super::casting::find_eligible_discard_targets(
                 state,
                 player,
@@ -14713,6 +14724,7 @@ fn pay_additional_cost_with_source(
                 pending.object_id,
                 count,
                 eligible,
+                DiscardCostRoute::SpellAdditionalCost,
             ) {
                 DiscardCostSelection::Forced(cards) => handle_discard_for_cost(
                     state,
