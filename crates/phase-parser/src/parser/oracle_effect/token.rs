@@ -3273,8 +3273,8 @@ mod tests {
 
     /// Issue #1424 — The Scarab God activated: 4/4 black Zombie copy exceptions.
     /// CR 707.9d: with no "in addition to its other types" carve-out, color and
-    /// creature subtypes REPLACE the copied values — `SetColor` (not `AddColor`)
-    /// and `RemoveAllSubtypes { Creature }` + `AddType { Creature }`.
+    /// creature subtypes replace the copied values via `SetColor`,
+    /// `RemoveAllSubtypes { Creature }`, and `AddSubtype("Zombie")`.
     #[test]
     fn scarab_god_copy_token_carries_pt_color_and_zombie_modifications() {
         let effect = try_parse_token(
@@ -3305,7 +3305,7 @@ mod tests {
                 set: crate::types::card_type::SubtypeSet::Creature
             }
         )));
-        assert!(additional_modifications.iter().any(|m| matches!(
+        assert!(!additional_modifications.iter().any(|m| matches!(
             m,
             ContinuousModification::AddType {
                 core_type: CoreType::Creature

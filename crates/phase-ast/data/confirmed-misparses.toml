@@ -897,7 +897,6 @@ face = [
   { key = "green slime", class = "dropped_qualifier", clauses = ["When this creature enters, counter target activated or triggered ability from an artifact or enchantment source."] },
   { key = "grenzo's ruffians", class = "trigger_wrong", clauses = ["Whenever this creature deals combat damage to an opponent, it deals that much damage to each other opponent."] },
   { key = "grime gorger", class = "dropped_qualifier", clauses = ["Whenever this creature attacks, exile up to one card of each card type from defending player's graveyard."] },
-  { key = "grist, the plague swarm", class = "wrong_object", clauses = ["[−6]: For each creature card in your graveyard, create a token that's a copy of it, except it's a 1/1 black and green Insect."] },
   { key = "ground seal", class = "wrong_object", clauses = ["Cards in graveyards can't be the targets of spells or abilities."] },
   { key = "gruesome menagerie", class = "missing_effect", clauses = ["Choose a creature card with mana value 1 in your graveyard, then do the same for creature cards with mana value 2 and 3."] },
   { key = "guardian angel", class = "wrong_count", clauses = ["Prevent the next X damage that would be dealt to any target this turn.", "Until end of turn, you may pay {1} any time you could cast an instant.", "If you do, prevent the next 1 damage that would be dealt to that permanent or player this turn."] },
