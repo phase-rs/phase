@@ -14,7 +14,7 @@ import { WasmAdapter } from "../../adapter/wasm-adapter";
 import { director, type DirectorInput } from "../../animation/director";
 import { audioManager } from "../../audio/AudioManager";
 import { AdapterError, AdapterErrorCode, persistedGameStateView } from "../../adapter/types";
-import type { ActionResult, EngineSnapshot, GameAction, GameState, LocalCaptureResult, LocalMutationResult, LocalResumeInstall, PersistedGameState, TrustedGameStateEnvelope } from "../../adapter/types";
+import type { ActionResult, EngineSnapshot, GameAction, GameState, LocalCaptureResult, LocalMutationRequest, LocalMutationResult, LocalResumeInstall, PersistedGameState, TrustedGameStateEnvelope } from "../../adapter/types";
 import { DebugPanel } from "../../components/chrome/DebugPanel";
 import { ContestOverlay } from "../../components/contest/ContestOverlay";
 import { BetweenGamesSideboardModal } from "../../components/multiplayer/BetweenGamesSideboardModal";
@@ -26,6 +26,7 @@ import { loadGameStrict } from "../../services/gamePersistence";
 import { gameStateFromImportText } from "../../services/gameStateImport";
 import i18n from "../../i18n";
 import { useAppNotificationStore } from "../../stores/appToastStore";
+import { DEFAULT_AI_DIFFICULTY } from "../../constants/ai";
 import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
 import { useContestStore } from "../../stores/contestStore";
 import { getLocalGameBinding, retainsLocalGameBinding, submitLocalMutation, useGameStore } from "../../stores/gameStore";
@@ -33,7 +34,7 @@ import { isEngineRecovering } from "../../stores/engineRecoveryGate";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
-import { abandonPendingDispatches, dispatchAction, isDispatchIdle, restoreGameState, undoLastAction } from "../dispatch";
+import { abandonPendingDispatches, dispatchAction, dispatchActionWithOutcome, dispatchAiActionProposal, isDispatchIdle, restoreGameState, undoLastAction } from "../dispatch";
 import { attemptStateRehydrate, onEngineLost, onNonFatalPanic, RECOVERY_DEADLINE_MS, routePanic } from "../engineRecovery";
 
 // Keep all storage real, including the cleanup lookup held by the writer test.
@@ -62,15 +63,15 @@ function apply(actor: number, action: GameAction): ActionResult {
   return outcome.result as ActionResult;
 }
 
-function startMatch(freeformDeck?: string[]): void {
+function startMatch(freeformDeck?: string[], firstPlayer = 0): void {
   const deck = { main_deck: freeformDeck ?? Array<string>(60).fill("Forest"), sideboard: ["Island"], commander: [] };
   const config = freeformDeck ? formatMetadata("Freeform")!.default_config : null;
   const result = initialize_game(
-    { player: deck, opponent: deck, ai_decks: [] }, 42, config, { match_type: "Bo3" }, 2, 0,
+    { player: deck, opponent: deck, ai_decks: [] }, 42, config, { match_type: "Bo3" }, 2, firstPlayer,
   );
   expect(result).toMatchObject({ waiting_for: { type: "MulliganDecision" } });
-  apply(0, keep);
-  apply(1, keep);
+  apply(firstPlayer, keep);
+  apply(1 - firstPlayer, keep);
 }
 
 /** Generate the one-before-loss checkpoint from normal actions with no edited state. */
@@ -305,10 +306,12 @@ async function parkFinalDispatch(gameId: string) {
     await release.promise;
     return result;
   });
+  const submission = useGameStore.getState().gameState?.derived?.pass_submission;
+  expect(submission).toBeTruthy();
   const inFlight = dispatchAction(pass, 0);
   await reached.promise;
   expect(held).toHaveBeenCalledWith(expect.objectContaining({
-    command: { kind: "action", action: pass, actor: 0 },
+    command: { kind: "interaction", actor: 0, submission },
   }), expect.anything());
   expect(trusted().state.match_score?.p0_wins).toBe(1);
   expect(trusted().state.waiting_for.type).toBe("BetweenGamesSideboard");
@@ -723,7 +726,15 @@ async function reachStaringContest(): Promise<number> {
     const current = trusted().state;
     const actor = waitingPlayer(current.waiting_for);
     if (actor === null || !current.stack.length) throw new Error("Eye to Eye did not produce its contest");
-    await dispatchAction(pass, actor);
+    if (actor === 0) {
+      await dispatchAction(pass, actor);
+      continue;
+    }
+    // The local seat passes from its own engine offer; the opponent seat acts
+    // through the engine-issued proposal, as the local AI does.
+    const proposal = await adapter.getAiActionProposal(DEFAULT_AI_DIFFICULTY, actor);
+    expect(proposal).toMatchObject({ actor, action: pass });
+    await expect(dispatchAiActionProposal(proposal!)).resolves.toEqual({ status: "applied" });
   }
   expect(trusted().state.waiting_for.type).toBe("PhysicalContest");
   expect(useGameStore.getState().waitingFor?.type).toBe("PhysicalContest");
@@ -1087,8 +1098,10 @@ it("keeps the pass checkpoint when a real same-game preference is delivered by r
   }
 }, 30_000);
 
+/** The local seat's pass that starts the next turn. Seat 1 is on the play, so seat 0
+ *  passes last in seat 1's first end step. */
 function reachTurnStartingPass(freeformDeck?: string[]): { before: TrustedGameStateEnvelope; actor: number } {
-  startMatch(freeformDeck);
+  startMatch(freeformDeck, 1);
   for (let step = 0; step < 60; step++) {
     const before = trusted();
     const waiting = before.state.waiting_for;
@@ -1100,7 +1113,9 @@ function reachTurnStartingPass(freeformDeck?: string[]): { before: TrustedGameSt
         ? { type: "DeclareBlockers", data: { assignments: [] } }
         : pass;
     const result = apply(actor, action);
-    if (action === pass && result.events.some((event) => event.type === "TurnStarted")) return { before, actor };
+    if (action === pass && actor === 0 && result.events.some((event) => event.type === "TurnStarted")) {
+      return { before, actor };
+    }
   }
   throw new Error("Expected real priority to advance to the next turn");
 }
@@ -1549,6 +1564,55 @@ it("lets an already-sent typed loss join a held flight and retry only its exact 
   }
 }, 30_000);
 
+it("settles the caller of a recovered typed loss as recovery while the real replay advances the board", async () => {
+  startMatch();
+  await seed("bo3-outcome-loss-replay", trusted());
+  const binding = getLocalGameBinding()!;
+  const original = adapter.mutateLocal.bind(adapter);
+  const heldLoss = defer<LocalMutationResult>();
+  const releaseLoss = defer<void>();
+  const entered = defer<void>();
+  const releaseInstall = defer<void>();
+  const mutate = vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
+    const result = await original(request, admission);
+    heldLoss.resolve(result);
+    await releaseLoss.promise;
+    return result;
+  });
+  const resume = adapter.resumeLocalGame.bind(adapter);
+  vi.spyOn(adapter, "resumeLocalGame").mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await releaseInstall.promise;
+    return resume(...args);
+  });
+  clear_game_state();
+  const settled = vi.fn();
+  const first = dispatchActionWithOutcome(pass, 0).then((outcome) => {
+    settled(outcome);
+    return outcome;
+  });
+  try {
+    expect(await heldLoss.promise).toMatchObject({ kind: "notApplied", disposition: "lost" });
+    const installing = attemptStateRehydrate(binding);
+    await entered.promise;
+    releaseLoss.resolve();
+    releaseInstall.resolve();
+    expect((await installing).kind).toBe("installed");
+    // The original caller learns its action was replaced by the recovery, even
+    // though the same action is then replayed against the restored engine.
+    await expect(first).resolves.toEqual({ status: "superseded", cause: "recovery" });
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+    expect(mutate).toHaveBeenCalledTimes(2);
+    expect(mutate.mock.calls[1][0].expectedPosition).toBeDefined();
+    expect(trusted().state.waiting_for).toEqual({ type: "Priority", data: { player: 1 } });
+    expect(settled).toHaveBeenCalledOnce();
+  } finally {
+    releaseLoss.resolve();
+    releaseInstall.resolve();
+    await first;
+  }
+}, 30_000);
+
 it.each(["standing-preference", "contest"] as const)(
   "admits an already-sent %s panic into a dispatch-led loss flight",
   async (origin) => {
@@ -1633,11 +1697,15 @@ it("does not borrow a later exact capture for a queued action selected at an old
   const selected = binding.position!;
   const priorStops = usePreferencesStore.getState().phaseStops;
   const initialPrompt = useGameStore.getState().waitingFor;
+  const offered = useGameStore.getState().gameState?.derived?.pass_submission;
+  expect(offered).toBeTruthy();
   const reached = defer<void>();
   const release = defer<void>();
   const real = adapter.mutateLocal.bind(adapter);
-  let passPosts = 0;
-  const mutate = vi.spyOn(adapter, "mutateLocal")
+  // The engine-issued pass is this test's only interaction answer; the
+  // state is lost under the first one the dispatcher posts.
+  const passPosts: LocalMutationRequest[] = [];
+  vi.spyOn(adapter, "mutateLocal")
     .mockImplementationOnce(async (request, admission) => {
       const result = await real(request, admission);
       reached.resolve();
@@ -1645,9 +1713,7 @@ it("does not borrow a later exact capture for a queued action selected at an old
       return result;
     })
     .mockImplementation((request, admission) => {
-      if (request.command.kind === "action" && request.command.action.type === "PassPriority" && ++passPosts === 1) {
-        clear_game_state();
-      }
+      if (request.command.kind === "interaction" && passPosts.push(request) === 1) clear_game_state();
       return real(request, admission);
     });
   const resume = vi.spyOn(adapter, "resumeLocalGame");
@@ -1668,15 +1734,20 @@ it("does not borrow a later exact capture for a queued action selected at an old
     await waitFor(() => expect(binding.trusted?.context.position).toBe(advanced.position));
     release.resolve();
     await Promise.all([blocker, queued]);
-    expect(passPosts).toBe(1);
+    expect(passPosts).toHaveLength(1);
+    expect(passPosts[0]).toMatchObject({
+      command: { kind: "interaction", actor: 0, submission: offered },
+      expectedPosition: advanced.position,
+    });
     expect(resume).toHaveBeenCalledOnce();
     const restored = await resume.mock.results[0].value;
     expect(restored).toMatchObject({ kind: "installed", result: { positionUnchanged: true } });
     expect(trusted().state.waiting_for).toEqual(initialPrompt);
+    const reoffered = useGameStore.getState().gameState?.derived?.pass_submission;
+    expect(reoffered).toBeTruthy();
     await dispatchAction(pass, 0);
-    expect(passPosts).toBe(2);
-    expect(mutate.mock.calls.filter(([request]) => request.command.kind === "action"
-      && request.command.action.type === "PassPriority")).toHaveLength(2);
+    expect(passPosts).toHaveLength(2);
+    expect(passPosts[1].command).toEqual({ kind: "interaction", actor: 0, submission: reoffered });
     expect(trusted().state.waiting_for).toEqual({ type: "Priority", data: { player: 1 } });
   } finally {
     usePreferencesStore.setState({ phaseStops: priorStops });
@@ -2055,6 +2126,8 @@ it.each(["turn", "preference", "animated"] as const)("saves the revealed Debug t
     const { binding, position } = await held.reached.promise;
     expect(useGameStore.getState().waitingFor).toEqual(before.state.waiting_for);
     expect(useGameStore.getState().turnCheckpoints).toEqual([]);
+    const submission = useGameStore.getState().gameState?.derived?.pass_submission;
+    expect(submission).toBeTruthy();
 
     dispatch = dispatchAction(pass, actor);
     const receipt = await applied.promise;
@@ -2064,7 +2137,7 @@ it.each(["turn", "preference", "animated"] as const)("saves the revealed Debug t
     }
     const after = receipt.after;
     expect(mutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      command: { kind: "action", action: pass, actor },
+      command: { kind: "interaction", actor, submission },
     }), expect.anything());
     expect(receipt.before).toMatchObject({ position, installation: binding.installation });
     expect(after).toMatchObject({ installation: binding.installation, scope: receipt.before.scope });
@@ -2962,7 +3035,9 @@ it("denies Show AI Hand's independent pair for a newer import with no retained o
   const gameId = "bo3-import-successor-pair-projection";
   startMatch();
   const first = trusted();
+  // Both seats pass, so the newer import hands priority back to the local seat.
   apply(0, pass);
+  apply(1, pass);
   const second = trusted();
   const raw = await seedGameOneSave(gameId);
   const before = useGameStore.getState();
@@ -3024,7 +3099,8 @@ it("denies Show AI Hand's independent pair for a newer import with no retained o
     expect(acceptedB.localPosition?.installation).not.toBe(acceptedA.localPosition?.installation);
     expect(acceptedB.localPosition?.scope).toEqual(expect.any(String));
     expect(acceptedB.localPosition?.scope).not.toBe(before.localPosition?.scope);
-    expect(acceptedB.state.waiting_for).toEqual({ type: "Priority", data: { player: 1 } });
+    expect(acceptedB.state.waiting_for).toEqual({ type: "Priority", data: { player: 0 } });
+    expect(acceptedB.state.phase).not.toBe(first.state.phase);
     expect(restore).toHaveBeenCalledTimes(2);
 
     unmount = renderHook(() => useDebugHandReveal(true)).unmount;
@@ -3072,8 +3148,12 @@ it("denies Show AI Hand's independent pair for a newer import with no retained o
     expect(getLocalGameBinding()).toBe(owner);
     expect(writes).toHaveBeenCalledTimes(2);
     const mutate = vi.spyOn(adapter, "mutateLocal");
-    await dispatchAction(pass, 1);
-    expect(mutate).toHaveBeenCalledOnce();
+    const submission = published.gameState?.derived?.pass_submission;
+    expect(submission).toBeTruthy();
+    await dispatchAction(pass, 0);
+    expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      command: { kind: "interaction", actor: 0, submission },
+    }), expect.anything());
     await expect(mutate.mock.results[0].value).resolves.toMatchObject({
       kind: "completed", after: { installation: owner.installation }, outcome: { status: "applied" },
     });

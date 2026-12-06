@@ -3998,6 +3998,10 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered
         .priority_passing_modes
         .retain(|pid, _| viewer.is_some_and(|viewer| *pid == viewer));
+    // The interruption latch is private to the actor it interrupted.
+    filtered
+        .priority_passing_interrupted
+        .retain(|pid| viewer.is_some_and(|viewer| *pid == viewer));
     filtered
         .replacement_auto_choices
         .retain(|record| viewer == Some(record.key.player));
@@ -5432,6 +5436,10 @@ fn redact_mana_ability_resume_payment(
         | ManaAbilityResume::ManaPayment { .. }
         | ManaAbilityResume::ManaSourceSelection { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
+        // CR 608.2d: the parked optional-effect prompt carries only its
+        // display fields — the resolution authority stays in the parked
+        // `OptionalEffectFrame` on the resolution stack.
+        | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. } => {}
     }
@@ -6311,6 +6319,7 @@ fn redact_face_down_identity_from_observer(obj: &mut crate::game::game_object::G
 /// "opponent is ordering N triggers" indicator.
 fn redact_pending_trigger_for_observer(pending: &mut crate::game::triggers::PendingTrigger) {
     pending.trigger_event = None;
+    pending.damage_total = None;
     pending.modal = None;
     pending.distribute = None;
     pending.mode_abilities.clear();
@@ -6800,6 +6809,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7237,6 +7247,7 @@ mod tests {
                 description: None,
                 source_name: "Paid Permanent".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -7477,6 +7488,7 @@ mod tests {
                     description: None,
                     source_name: "Paid Permanent".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -9813,6 +9825,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn interrupted_auto_pass_window_is_visible_only_to_its_owner() {
+        use crate::types::game_state::PriorityPassingMode;
+
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        for player in [PlayerId(0), PlayerId(1)] {
+            state
+                .priority_passing_modes
+                .insert(player, PriorityPassingMode::AutoPass);
+            state.priority_passing_interrupted.insert(player);
+        }
+
+        let p0 = filter_state_for_viewer(&state, PlayerId(0));
+        assert_eq!(
+            p0.priority_passing_interrupted,
+            std::collections::BTreeSet::from([PlayerId(0)])
+        );
+        let spectator = filter_state_for_unseated_viewer(&state);
+        assert!(spectator.priority_passing_interrupted.is_empty());
+    }
+
     fn dummy_pending_cast(
         object_id: ObjectId,
         card_id: CardId,
@@ -10718,6 +10751,7 @@ mod tests {
                     description: None,
                     source_name: "Birgi, God of Storytelling".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -14705,8 +14739,10 @@ mod tests {
                         trigger_event: None,
                         trigger_events: Vec::new(),
                         trigger_match_count: None,
+                        damage_total: None,
                         return_result_occurrence: None,
                         replacement_action: None,
+                        prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                     }),
                     selected: vec![ObjectIncarnationRef::from_object(&state.objects[&hidden])],
                 },
@@ -17458,6 +17494,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -17496,6 +17533,7 @@ mod tests {
                         description: None,
                         source_name: String::new(),
                         subject_match_count: None,
+                        damage_total: None,
                         die_result: None,
                         provenance: None,
                     },

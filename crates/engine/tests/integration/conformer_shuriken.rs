@@ -1233,6 +1233,7 @@ fn life_gain_rider_under(head: RiderHead) -> (Vec<TargetRef>, usize, i32, Zone) 
                 description: None,
                 source_name: "Rider Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

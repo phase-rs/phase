@@ -20,7 +20,7 @@ use crate::types::ability::{
     ModalSelectionConstraint, MultiTargetSpec, ObjectScope, ParentTargetMissingReason,
     PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef, ResolvedAbility,
     SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink, TargetChoiceTiming,
-    TargetFilter, TargetReadOrigin, TargetRef, TypeFilter, TypedFilter,
+    TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -1304,8 +1304,8 @@ pub fn target_constraints_from_modal(modal: &ModalChoice) -> Vec<TargetSelection
             ModalSelectionConstraint::DifferentTargetPlayers => {
                 Some(TargetSelectionConstraint::DifferentTargetPlayers)
             }
-            // ConditionalMaxChoices/NoRepeatThisTurn/NoRepeatThisGame are mode-selection
-            // constraints, not target constraints.
+            // ConditionalMaxChoices/ConditionalSelection/NoRepeatThisTurn/NoRepeatThisGame
+            // are mode-selection constraints, not target constraints.
             _ => None,
         })
         .collect()
@@ -1320,20 +1320,33 @@ pub fn modal_choice_for_player(
 ) -> ModalChoice {
     let mut effective = modal.clone();
     for constraint in &modal.constraints {
-        if let ModalSelectionConstraint::ConditionalMaxChoices {
-            condition,
-            max_choices,
-            otherwise_max_choices,
-        } = constraint
-        {
-            let cap = if modal_selection_condition_matches(
-                state, player, source_id, condition, context,
-            ) {
-                *max_choices
-            } else {
-                *otherwise_max_choices
-            };
-            effective.max_choices = cap;
+        match constraint {
+            ModalSelectionConstraint::ConditionalMaxChoices {
+                condition,
+                max_choices,
+                otherwise_max_choices,
+            } => {
+                let cap = if modal_selection_condition_matches(
+                    state, player, source_id, condition, context,
+                ) {
+                    *max_choices
+                } else {
+                    *otherwise_max_choices
+                };
+                effective.max_choices = cap;
+            }
+            // CR 700.2b + CR 603.3c: the selection override is read when the modes are chosen (as a modal trigger is put on the stack); the outcome is latched in the chosen mode.
+            ModalSelectionConstraint::ConditionalSelection {
+                condition,
+                selection,
+            } => {
+                if super::layers::evaluate_condition(state, condition, player, source_id) {
+                    effective.selection = *selection;
+                }
+            }
+            ModalSelectionConstraint::DifferentTargetPlayers
+            | ModalSelectionConstraint::NoRepeatThisTurn
+            | ModalSelectionConstraint::NoRepeatThisGame => {}
         }
     }
     // CR 107.3m + CR 700.2d: dynamic modal max ("choose up to X") resolves the
@@ -1437,7 +1450,8 @@ pub fn compute_unavailable_modes(
                     }
                 }
             }
-            ModalSelectionConstraint::ConditionalMaxChoices { .. } => {}
+            ModalSelectionConstraint::ConditionalMaxChoices { .. }
+            | ModalSelectionConstraint::ConditionalSelection { .. } => {}
             _ => {} // Other constraints (e.g. DifferentTargetPlayers) are handled elsewhere
         }
     }
@@ -1712,20 +1726,32 @@ pub(super) enum ModalPlacementFailure {
     NoLegalTarget,
 }
 
+/// Why `prepare_trigger_modal` placed no offer, with the effective selection it
+/// computed, so the caller never evaluates it again.
+pub(super) struct ModalPlacementRefusal {
+    pub(super) reason: ModalPlacementFailure,
+    pub(super) selection: crate::types::ability::TargetSelectionMode,
+}
+
 /// CR 603.3c-d: a trigger with no choosable mode is removed. Report target absence
 /// only when every otherwise valid selection is impossible for that reason.
+///
+/// CR 700.2b: the effective modal is read in the trigger's own occurrence
+/// context. This is the single authority for whether a modal trigger's modes
+/// are chosen or drawn at random.
 pub(super) fn prepare_trigger_modal(
     state: &mut GameState,
     trigger: &super::triggers::PendingTrigger,
     trigger_events: &[crate::types::events::GameEvent],
     modal: &ModalChoice,
-) -> Result<(ModalChoice, Vec<usize>), ModalPlacementFailure> {
+) -> Result<(ModalChoice, Vec<usize>), ModalPlacementRefusal> {
     let install_context = |state: &mut GameState| {
         super::triggers::push_trigger_event_context(
             state,
             trigger.trigger_event.as_ref(),
             trigger_events,
             trigger.subject_match_count,
+            trigger.damage_total,
         )
     };
     let snapshot = install_context(state);
@@ -1752,6 +1778,8 @@ pub(super) fn prepare_trigger_modal(
         |index, result| assignments[index] = Some(result),
     );
     super::triggers::restore_trigger_event_context(state, snapshot);
+    let selection = modal.selection;
+    let refuse = |reason| ModalPlacementRefusal { reason, selection };
     if let Some(offer) = modal_choice_with_target_assignment_limit(
         state,
         source,
@@ -1765,24 +1793,24 @@ pub(super) fn prepare_trigger_modal(
         }
     }
     if modal.min_choices == 0 {
-        return Err(ModalPlacementFailure::NoLegalMode);
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
     }
     let eligible: Vec<_> = (0..modal.mode_count)
         .filter(|&i| assignments[i].is_some())
         .collect();
     if !modal_allows_minimum_from(&modal, &eligible) {
-        return Err(ModalPlacementFailure::NoLegalMode);
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
     }
     let viable: Vec<_> = eligible
         .into_iter()
         .filter(|&i| assignments[i] != Some(ModalTargetAssignment::MissingRequiredTarget))
         .collect();
     if !modal_allows_minimum_from(&modal, &viable) {
-        return Err(ModalPlacementFailure::NoLegalTarget);
+        return Err(refuse(ModalPlacementFailure::NoLegalTarget));
     }
     let constraints = target_constraints_from_modal(&modal);
     if constraints.is_empty() {
-        return Err(ModalPlacementFailure::NoLegalMode);
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
     }
     // CR 700.2c: with a cross-mode target constraint even individually available
     // modes can lack a combined assignment. Evaluate only on the drop path in
@@ -1810,7 +1838,7 @@ pub(super) fn prepare_trigger_modal(
         }
     }
     super::triggers::restore_trigger_event_context(state, snapshot);
-    Err(reason)
+    Err(refuse(reason))
 }
 
 /// CR 700.2a-b + CR 115.1: Cap a modal choice by the largest mode set whose
@@ -6486,8 +6514,9 @@ fn target_effect_detail(effect: &Effect) -> TargetEffectDetail {
         }
         | Effect::PumpAll {
             power, toughness, ..
-        } => pt_direction(power, toughness)
-            .map_or(TargetEffectDetail::None, TargetEffectDetail::Modification),
+        } => pt_direction(power, toughness).map_or(TargetEffectDetail::None, |direction| {
+            TargetEffectDetail::Modification { direction }
+        }),
         _ => TargetEffectDetail::None,
     }
 }
@@ -10633,11 +10662,7 @@ fn damage_any_target_legal_targets(
     // CR 115.4: "any target" is a creature, player, planeswalker or battle
     let player_targets =
         targeting::find_legal_targets_for_ability(state, &TargetFilter::Player, ability);
-    let mut permanent_filter = TypedFilter::default().with_type(TypeFilter::AnyOf(vec![
-        TypeFilter::Creature,
-        TypeFilter::Planeswalker,
-        TypeFilter::Battle,
-    ]));
+    let mut permanent_filter = TypedFilter::any_target_permanent();
     if let TargetFilter::Typed(tf) = slot.filter() {
         permanent_filter.properties = tf.properties.clone();
     }
@@ -10959,6 +10984,187 @@ pub(super) fn build_target_assignments_for_ability_with_limit(
     constraints: &[TargetSelectionConstraint],
     limit: Option<usize>,
 ) -> Vec<Vec<Option<TargetRef>>> {
+    let mut out = Vec::new();
+    if limit != Some(0) {
+        any_legal_target_assignment(state, ability, target_slots, constraints, |assignment| {
+            out.push(assignment.to_vec());
+            limit == Some(out.len())
+        });
+    }
+    out
+}
+
+/// CR 601.2c: visit legal announcements until one satisfies the caller's predicate.
+pub(super) fn any_legal_target_assignment(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    mut accepts: impl FnMut(&[Option<TargetRef>]) -> bool,
+) -> bool {
+    walk_target_assignments(
+        state,
+        ability,
+        target_slots,
+        constraints,
+        |view, current| visit_target_assignments(view, current, None, None, &mut accepts),
+    )
+}
+
+pub(super) type TargetCostSignature<'a> = &'a dyn Fn(&TargetRef) -> Vec<bool>;
+
+#[derive(Clone, Copy)]
+pub(super) enum TargetAssignmentPolicy<'a> {
+    Ordered,
+    Subsets,
+    Grouped(TargetCostSignature<'a>),
+}
+
+/// CR 601.2c: visit legal announcements in ascending target count. If the
+/// caller supplies a payment signature, exchange targets only when they have
+/// the same signature and the same membership in every slot's legal set.
+/// Independent slots can then use any available member of the class. With
+/// interchangeable slots and no signature, visit one assignment per subset:
+/// a run with N candidates and k selected targets has at most binomial(N, k)
+/// complete assignments, or 2^N across all cardinalities. With C classes, a
+/// run of length k has at most binomial(C + k - 1, k) class multisets before
+/// enforcing class capacity. Position-dependent assignments retain the
+/// ordinary ordered walk.
+pub(super) fn any_legal_target_assignment_by_cardinality(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    policy: TargetAssignmentPolicy<'_>,
+    mut accepts: impl FnMut(&[Option<TargetRef>]) -> bool,
+) -> bool {
+    let optional = target_slots.iter().filter(|slot| slot.optional).count();
+    walk_target_assignments(
+        state,
+        ability,
+        target_slots,
+        constraints,
+        |view, current| {
+            let minimum = if optional == target_slots.len() {
+                current.resize(optional, None);
+                let accepted = view.validate(current).is_ok() && accepts(current);
+                current.clear();
+                if accepted {
+                    return true;
+                }
+                if optional == 0 {
+                    return false;
+                }
+                1
+            } else {
+                0
+            };
+
+            let classes = match policy {
+                TargetAssignmentPolicy::Ordered => None,
+                TargetAssignmentPolicy::Subsets => independent_target_classes(view, None),
+                TargetAssignmentPolicy::Grouped(signature) => {
+                    independent_target_classes(view, Some(signature))
+                }
+            };
+            (minimum..=optional).any(|count| {
+                visit_target_assignments(view, current, Some(count), classes.as_ref(), &mut accepts)
+            })
+        },
+    )
+}
+
+struct IndependentTargetClasses {
+    by_target: std::collections::HashMap<TargetRef, usize>,
+    run_starts: Vec<usize>,
+}
+
+fn independent_target_classes(
+    view: &AbilityTargetingView<'_>,
+    signature: Option<TargetCostSignature<'_>>,
+) -> Option<IndependentTargetClasses> {
+    if !view.constraints.is_empty()
+        || view.specs.len() != view.target_slots.len()
+        || view.target_slots.iter().any(|slot| slot.chooser.is_some())
+        || ability_needs_companion_target_player_slot(view.ability)
+        || per_player_target_fanout_population(view.ability).is_some()
+        || matches!(
+            view.ability.effect,
+            Effect::Attach { .. } | Effect::PairWith { .. }
+        )
+        || view.specs.iter().any(|spec| {
+            spec.is_in_coin_branch()
+                || node_at(view.ability, &spec.path)
+                    .is_some_and(|node| matches!(node.effect, Effect::Attach { .. }))
+                || !spec.shared_qualities.is_empty()
+                || target_filter_has_another_target_marker(&spec.filter)
+                || relative_controller_kind(&spec.filter).is_some()
+                || target_filter_needs_ability_context(&spec.filter)
+                || target_filter_binds_prior_target(&spec.filter)
+                || crate::types::ability::filter_reads_declared_slot(&spec.filter)
+                || !super::filter::declared_groups(&spec.filter).is_empty()
+        })
+    {
+        return None;
+    }
+
+    let unselected = vec![None; view.specs.len()];
+    let candidates: Vec<_> = view
+        .specs
+        .iter()
+        .enumerate()
+        .map(|(index, spec)| {
+            legal_targets_for_selected_slot(
+                view.state,
+                view.ability,
+                spec,
+                &view.specs[..index],
+                &unselected[..index],
+            )
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+        })
+        .collect();
+    let targets: std::collections::BTreeSet<_> = candidates.iter().flatten().collect();
+    let mut signatures = std::collections::HashMap::new();
+    let by_target = targets
+        .into_iter()
+        .enumerate()
+        .map(|(index, target)| {
+            let class = signature.map_or(index, |signature| {
+                let mut key = signature(target);
+                key.extend(candidates.iter().map(|slot| slot.contains(target)));
+                let next = signatures.len();
+                *signatures.entry(key).or_insert(next)
+            });
+            (target.clone(), class)
+        })
+        .collect();
+    let mut run_starts = Vec::with_capacity(candidates.len());
+    for (index, legal) in candidates.iter().enumerate() {
+        let start = index
+            .checked_sub(1)
+            .filter(|&prior| {
+                view.specs[prior] == view.specs[index]
+                    && view.target_slots[prior].optional == view.target_slots[index].optional
+                    && candidates[prior] == *legal
+            })
+            .map_or(index, |prior| run_starts[prior]);
+        run_starts.push(start);
+    }
+    Some(IndependentTargetClasses {
+        by_target,
+        run_starts,
+    })
+}
+
+fn walk_target_assignments(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    visit: impl FnOnce(&AbilityTargetingView<'_>, &mut Vec<Option<TargetRef>>) -> bool,
+) -> bool {
     let specs = target_slot_specs(state, ability);
     let view = AbilityTargetingView {
         state,
@@ -10968,83 +11174,80 @@ pub(super) fn build_target_assignments_for_ability_with_limit(
         constraints,
     };
     let mut current = Vec::with_capacity(target_slots.len());
-    let mut out = Vec::new();
-    build_target_assignments_with_specs(&view, 0, &mut current, &mut out, limit);
-    out
+    visit(&view, &mut current)
 }
 
-fn build_target_assignments_with_specs(
+fn visit_target_assignments(
     view: &AbilityTargetingView<'_>,
-    index: usize,
     current: &mut Vec<Option<TargetRef>>,
-    out: &mut Vec<Vec<Option<TargetRef>>>,
-    limit: Option<usize>,
-) {
-    if limit.is_some_and(|limit| out.len() >= limit) {
-        return;
+    optional_left: Option<usize>,
+    classes: Option<&IndependentTargetClasses>,
+    accepts: &mut impl FnMut(&[Option<TargetRef>]) -> bool,
+) -> bool {
+    let index = current.len();
+    if optional_left.is_some_and(|left| left > view.target_slots.len() - index) {
+        return false;
     }
-
     if index == view.target_slots.len() {
-        if validate_selected_slots_with_specs(
-            view.state,
-            view.ability,
-            view.specs,
-            view.target_slots,
-            current,
-            view.constraints,
-        )
-        .is_ok()
-        {
-            out.push(current.clone());
-        }
-        return;
+        return view.validate(current).is_ok() && accepts(current);
     }
 
-    let slot = &view.target_slots[index];
-    if slot.optional {
-        current.push(None);
-        if validate_selected_slots_with_specs(
-            view.state,
-            view.ability,
-            view.specs,
-            view.target_slots,
-            current,
-            view.constraints,
-        )
-        .is_ok()
-        {
-            build_target_assignments_with_specs(view, index + 1, current, out, limit);
+    let optional = view.target_slots[index].optional;
+    // For an independent run, permutations declare the same targets. Visit
+    // classes in ascending order and put skipped slots at the end of the run.
+    let same_run = |other: usize| {
+        classes.is_some_and(|classes| classes.run_starts[other] == classes.run_starts[index])
+    };
+    let try_skip = |current: &mut Vec<_>, accepts: &mut _| {
+        let end = (index + 1..view.target_slots.len())
+            .find(|&other| !same_run(other))
+            .unwrap_or(view.target_slots.len());
+        current.resize(end, None);
+        let accepted = view.validate(current).is_ok()
+            && visit_target_assignments(view, current, optional_left, classes, accepts);
+        current.truncate(index);
+        accepted
+    };
+    if optional {
+        match optional_left {
+            Some(0) => return try_skip(current, accepts),
+            None if try_skip(current, accepts) => return true,
+            _ => {}
         }
-        current.pop();
     }
-
-    let legal_targets = legal_targets_for_spec_slot(
+    let next_optional = optional_left.map(|left| left - usize::from(optional));
+    let minimum_class = index
+        .checked_sub(1)
+        .filter(|&prior| same_run(prior))
+        .and_then(|prior| {
+            current[prior]
+                .as_ref()
+                .and_then(|target| classes?.by_target.get(target).copied())
+        });
+    let mut visited_classes = std::collections::HashSet::new();
+    legal_targets_for_spec_slot(
         view.state,
         view.ability,
         view.specs,
         view.target_slots,
         index,
         current,
-    );
-    for target in legal_targets {
-        if limit.is_some_and(|limit| out.len() >= limit) {
-            return;
+    )
+    .into_iter()
+    .any(|target| {
+        if let Some(class) = classes.and_then(|classes| classes.by_target.get(&target)) {
+            if minimum_class.is_some_and(|minimum| *class < minimum)
+                || !visited_classes.insert(*class)
+            {
+                return false;
+            }
         }
         current.push(Some(target));
-        if validate_selected_slots_with_specs(
-            view.state,
-            view.ability,
-            view.specs,
-            view.target_slots,
-            current,
-            view.constraints,
-        )
-        .is_ok()
-        {
-            build_target_assignments_with_specs(view, index + 1, current, out, limit);
-        }
+        let accepted = view.validate(current).is_ok()
+            && visit_target_assignments(view, current, next_optional, classes, accepts);
         current.pop();
-    }
+        accepted
+    }) || (optional && optional_left.is_some() && try_skip(current, accepts))
 }
 
 fn build_target_selection_progress(
@@ -15699,6 +15902,7 @@ mod tests {
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         };
@@ -16249,6 +16453,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         assert_declaration_witnesses(
@@ -16585,6 +16790,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let mut cases = Vec::new();
@@ -18060,6 +18266,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Controller,
@@ -18655,6 +18862,83 @@ mod tests {
             effective.max_choices, 2,
             "fixed cap is unaffected by source cost X"
         );
+    }
+
+    /// CR 700.2b + CR 603.3c: a `ConditionalSelection` override flips the
+    /// effective selection only while its condition holds for the choosing
+    /// player, and never changes the mode count ("choose one at random. If you
+    /// discarded a card this turn, you choose one instead").
+    #[test]
+    fn modal_choice_for_player_applies_conditional_selection() {
+        use crate::types::ability::{PlayerScope, StaticCondition, TargetSelectionMode};
+
+        let modal = ModalChoice {
+            min_choices: 1,
+            max_choices: 1,
+            mode_count: 3,
+            selection: TargetSelectionMode::Random,
+            constraints: vec![ModalSelectionConstraint::ConditionalSelection {
+                condition: StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::CardsDiscardedThisTurn {
+                            player: PlayerScope::Controller,
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 1 },
+                },
+                selection: TargetSelectionMode::Chosen,
+            }],
+            ..Default::default()
+        };
+
+        // The choosing player discarded a card this turn → controller chooses.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        state
+            .cards_discarded_this_turn_by_player
+            .insert(PlayerId(0), 1);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Chosen);
+        assert_eq!(
+            effective.max_choices, 1,
+            "the selection flip keeps the count"
+        );
+
+        // Only the opponent discarded → the printed random selection stands.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        state
+            .cards_discarded_this_turn_by_player
+            .insert(PlayerId(1), 1);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Random);
+        assert_eq!(effective.max_choices, 1);
+
+        // Nobody discarded → random.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Random);
+        assert_eq!(effective.max_choices, 1);
     }
 
     #[test]
@@ -19478,6 +19762,7 @@ mod tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 player: TargetFilter::ParentTargetController,
@@ -19614,7 +19899,10 @@ mod tests {
             )
         };
         let power = |scope| QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope },
+            qty: QuantityRef::Power {
+                scope,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
         };
         let rider = |origin: TargetReadOrigin| {
             let mut rider = ResolvedAbility::new(
@@ -19951,6 +20239,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::ParentTargetController,
@@ -21445,20 +21734,26 @@ mod tests {
         assert_eq!(buff[0].effect_kind, EffectKind::Pump);
         assert_eq!(
             buff[0].effect_detail,
-            TargetEffectDetail::Modification(PtDirection::Increase)
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Increase
+            }
         );
         let debuff = build_target_slots(&state, &pump(-3, -3)).expect("slots");
         assert_eq!(debuff[0].effect_kind, EffectKind::Pump);
         assert_eq!(
             debuff[0].effect_detail,
-            TargetEffectDetail::Modification(PtDirection::Decrease)
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Decrease
+            }
         );
 
         // A one-sided reduction ("-4/-0") IS directional and must resolve.
         let one_sided = build_target_slots(&state, &pump(-4, 0)).expect("slots");
         assert_eq!(
             one_sided[0].effect_detail,
-            TargetEffectDetail::Modification(PtDirection::Decrease),
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Decrease
+            },
             "-4/-0 is a debuff, not an undirected modification"
         );
 
@@ -27203,6 +27498,7 @@ mod tests {
                     inner: Box::new(QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Target,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     }),
                     offset: 1,
@@ -27254,6 +27550,7 @@ mod tests {
                     value: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Target,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     },
                 },
@@ -27368,6 +27665,7 @@ mod tests {
             count: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         }];
@@ -27405,6 +27703,7 @@ mod tests {
         assert_eq!(
             quantity_ref_target_slot_spec(&QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             })
             .map(|d| d.filter),
             Some(TargetFilter::Typed(TypedFilter::creature())),
@@ -27683,6 +27982,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Player,
@@ -28485,40 +28785,126 @@ mod tests {
 
     #[test]
     fn build_target_slots_for_unlimited_multi_target_caps_at_legal_targets() {
-        let mut state = crate::types::game_state::GameState::new_two_player(42);
-        for index in 0..3 {
-            let creature = crate::game::zones::create_object(
-                &mut state,
-                crate::types::identifiers::CardId(index + 1),
-                PlayerId(0),
-                format!("Creature {index}"),
-                Zone::Battlefield,
-            );
-            state
-                .objects
-                .get_mut(&creature)
-                .unwrap()
-                .card_types
-                .core_types
-                .push(crate::types::card_type::CoreType::Creature);
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::mana::ManaCostShard;
+
+        let mut scenario = GameScenario::new();
+        for name in ["Grizzly Bears", "Runeclaw Bear", "Bear Cub"] {
+            scenario.add_creature(P0, name, 2, 2);
         }
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Scapegoat",
+                true,
+                "As an additional cost to cast this spell, sacrifice a creature.\nReturn any number of target creatures you control to their owner's hand.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White],
+                generic: 0,
+            })
+            .id();
+        let runner = scenario.build();
+        let state = runner.state();
+        let ability = build_resolved_from_def(&state.objects[&spell].abilities[0], spell, P0);
 
-        let mut ability = ResolvedAbility::new(
-            Effect::SetTapState {
-                target: TargetFilter::Typed(TypedFilter::creature()),
-                scope: EffectScope::Single,
-                state: TapStateChange::Tap,
-            },
-            vec![],
-            ObjectId(10),
-            PlayerId(0),
-        );
-        ability.multi_target = Some(crate::types::ability::MultiTargetSpec::unlimited(0));
-
-        let slots = build_target_slots(&state, &ability).expect("multi-target slots should build");
+        let slots = build_target_slots(state, &ability).expect("multi-target slots should build");
 
         assert_eq!(slots.len(), 3);
         assert!(slots.iter().all(|slot| slot.optional));
+
+        assert!(any_legal_target_assignment_by_cardinality(
+            state,
+            &ability,
+            &slots,
+            &[],
+            TargetAssignmentPolicy::Grouped(&|_| {
+                panic!("a payable zero-target announcement must skip class construction")
+            }),
+            |targets| targets.iter().all(Option::is_none),
+        ));
+
+        let mut sizes = Vec::new();
+        let offer = any_legal_target_assignment_by_cardinality(
+            state,
+            &ability,
+            &slots,
+            &[],
+            TargetAssignmentPolicy::Grouped(&|_| Vec::new()),
+            |targets| {
+                sizes.push(targets.iter().flatten().count());
+                false
+            },
+        );
+        assert!(!offer);
+        assert_eq!(sizes, [0, 1, 2, 3]);
+
+        let mut subset_sizes = Vec::new();
+        assert!(!any_legal_target_assignment_by_cardinality(
+            state,
+            &ability,
+            &slots,
+            &[],
+            TargetAssignmentPolicy::Subsets,
+            |targets| {
+                let chosen: Vec<_> = targets.iter().flatten().collect();
+                assert!(chosen.windows(2).all(|pair| pair[0] < pair[1]));
+                subset_sizes.push(chosen.len());
+                false
+            },
+        ));
+        assert_eq!(subset_sizes, [0, 1, 1, 1, 2, 2, 2, 3]);
+    }
+
+    #[test]
+    fn grouped_fumarole_announcements_keep_dryad_arbor_for_both_slots() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::mana::{ManaColor, ManaCostShard};
+
+        let mut scenario = GameScenario::new();
+        let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let arbor = scenario
+            .add_creature(P0, "Dryad Arbor", 1, 1)
+            .as_land()
+            .as_creature()
+            .with_subtypes(vec!["Forest", "Dryad"])
+            .with_color(vec![ManaColor::Green])
+            .id();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Fumarole",
+                false,
+                "As an additional cost to cast this spell, pay 3 life.\nDestroy target creature and target land.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+                generic: 3,
+            })
+            .id();
+        let runner = scenario.build();
+        let state = runner.state();
+        let ability = build_resolved_from_def(&state.objects[&spell].abilities[0], spell, P0);
+        let slots = build_target_slots(state, &ability).unwrap();
+        assert_eq!(
+            slots[0].legal_targets,
+            [TargetRef::Object(bear), TargetRef::Object(arbor)],
+        );
+        assert_eq!(slots[1].legal_targets, [TargetRef::Object(arbor)]);
+
+        // CR 115.3: Dryad Arbor qualifies for each separate instance of “target”.
+        assert!(any_legal_target_assignment_by_cardinality(
+            state,
+            &ability,
+            &slots,
+            &[],
+            TargetAssignmentPolicy::Grouped(&|_| Vec::new()),
+            |targets| targets
+                == [
+                    Some(TargetRef::Object(arbor)),
+                    Some(TargetRef::Object(arbor))
+                ],
+        ));
     }
 
     #[test]
@@ -29029,6 +29415,7 @@ mod tests {
                 description: None,
                 source_name: "Stack Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -29082,6 +29469,7 @@ mod tests {
                 description: None,
                 source_name: "Departed Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -29119,6 +29507,7 @@ mod tests {
                 description: None,
                 source_name: "Stacked Spell".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -29186,6 +29575,7 @@ mod tests {
                 description: None,
                 source_name: "Stacked Spell".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -31067,6 +31457,7 @@ mod tests {
                         value: QuantityExpr::Ref {
                             qty: QuantityRef::Power {
                                 scope: ObjectScope::Target,
+                                target_slot: crate::types::ability::PowerTargetSlot::Derived,
                             },
                         },
                     }],
@@ -31244,6 +31635,7 @@ mod tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Typed(TypedFilter {
@@ -31902,6 +32294,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             }],
@@ -32172,6 +32565,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             }],
@@ -33536,6 +33930,7 @@ mod tests {
         let value = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let effect = |mods| Effect::GenericEffect {

@@ -8,7 +8,7 @@ use nom::branch::alt;
 use nom::bytes::complete::tag;
 use nom::character::complete::{alphanumeric1, space0, space1};
 use nom::combinator::{map, not, opt, value};
-use nom::sequence::{preceded, terminated};
+use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
 use super::error::OracleResult;
@@ -29,6 +29,60 @@ use crate::types::zones::Zone;
 pub use crate::types::text_grammar::{
     parse_card_type_count_property, parse_color_property, parse_property_filter, parse_zone_filter,
 };
+
+/// CR 608.2c: "not chosen this way" names the objects left out of the
+/// preceding instruction's choice. Callers handle the leading space and what follows.
+pub(crate) fn parse_not_chosen_this_way(input: &str) -> OracleResult<'_, &str> {
+    tag("not chosen this way").parse(input)
+}
+
+/// The cost slot an `{X}`-in-cost qualifier names: a spell's mana cost
+/// (CR 202.1) or an ability's activation cost (CR 602.1a: everything before
+/// the colon). A spell qualifier accepts only `Mana` and an activation
+/// qualifier only `Activation`, so the two slots never cross.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CostSlot {
+    Mana,
+    Activation,
+}
+
+pub(crate) fn parse_cost_slot(input: &str) -> OracleResult<'_, CostSlot> {
+    alt((
+        value(CostSlot::Mana, tag("mana")),
+        value(CostSlot::Activation, tag("activation")),
+    ))
+    .parse(input)
+}
+
+/// CR 107.3a + CR 202.1 / CR 602.1a: The shared filter grammar for an `{X}` in a
+/// spell's mana cost or in an ability's activation cost, after "with", in both
+/// printed forms: "(an) {x} in its/their <slot> cost(s)" (Brass Infiniscope,
+/// Magus Lucea Kane, Rosheen) and "a(n) <slot> cost that contains {x}"
+/// (Unbound Flourishing). Returns the named slot; callers decide which slot
+/// they accept.
+pub(crate) fn parse_x_in_cost_predicate(input: &str) -> OracleResult<'_, CostSlot> {
+    let cost = || terminated(tag(" cost"), opt(tag("s")));
+    terminated(
+        alt((
+            delimited(
+                (
+                    opt(tag("an ")),
+                    tag("{x} in "),
+                    alt((tag("its "), tag("their "))),
+                ),
+                parse_cost_slot,
+                cost(),
+            ),
+            delimited(
+                alt((tag("an "), tag("a "))),
+                parse_cost_slot,
+                (cost(), tag(" that contains {x}")),
+            ),
+        )),
+        not(alphanumeric1),
+    )
+    .parse(input)
+}
 
 /// CR 201.2 + CR 201.2a: "not named <name>" — a NAME predicate, lowered to
 /// `Not(Named)`. It's never a self-exclusion (`Another`): a different object

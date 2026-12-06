@@ -154,6 +154,7 @@ pub(crate) fn with_landfall_triggers(board: &GameState, controller: PlayerId) ->
                     description: None,
                     source_name: "Scute Swarm".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },

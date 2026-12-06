@@ -15,6 +15,7 @@ use nom::multi::{many0, many1, separated_list1};
 use nom::sequence::{pair, preceded, terminated};
 use nom::Parser;
 
+use super::condition::{parse_apostrophe, parse_apostrophe_s};
 use super::context::ParseContext;
 use super::duration::parse_cast_snapshot_suffix;
 use super::error::{oracle_err, OracleResult};
@@ -311,7 +312,10 @@ fn parse_same_object_pt_difference_stats(
 fn pt_stat_quantity(stat: PtStat, scope: ObjectScope) -> QuantityExpr {
     // CR 208.1: A creature's two P/T characteristics are power and toughness.
     let qty = match stat {
-        PtStat::Power => QuantityRef::Power { scope },
+        PtStat::Power => QuantityRef::Power {
+            scope,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
+        },
         PtStat::Toughness => QuantityRef::Toughness { scope },
         PtStat::TotalPowerToughness => unreachable!("P/T difference grammar excludes totals"),
     };
@@ -5072,6 +5076,7 @@ fn parse_self_characteristic_ref(input: &str) -> OracleResult<'_, QuantityRef> {
         value(
             QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag(" power"),
         ),
@@ -5114,7 +5119,13 @@ pub(crate) fn parse_pronoun_characteristic_ref_with_scope(
 ) -> OracleResult<'_, QuantityRef> {
     let (rest, _) = alt((tag("its"), tag("his"), tag("her"), tag("their"))).parse(input)?;
     alt((
-        value(QuantityRef::Power { scope }, tag(" power")),
+        value(
+            QuantityRef::Power {
+                scope,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
+            tag(" power"),
+        ),
         value(QuantityRef::Toughness { scope }, tag(" toughness")),
         value(
             QuantityRef::CountersOn {
@@ -5537,6 +5548,35 @@ fn parse_starting_life_ref(input: &str) -> OracleResult<'_, QuantityRef> {
     .parse(input)
 }
 
+/// CR 202.3 + CR 608.2k: a typed demonstrative names the event object when
+/// its noun matches the condition's singular antecedent. Comparisons can omit
+/// the possessive property when the head already says "mana value".
+pub(crate) fn parse_event_subject_mana_value<'a>(
+    input: &'a str,
+    subject_types: &[TypeFilter],
+) -> OracleResult<'a, (QuantityRef, Option<ObjectProperty>)> {
+    let (rest, _) = preceded(
+        tag("that "),
+        verify(parse_type_filter_word, |noun| subject_types.contains(noun)),
+    )
+    .parse(input)?;
+    let (rest, property) = opt(preceded(
+        (parse_apostrophe_s, tag(" ")),
+        parse_mana_value_phrase,
+    ))
+    .parse(rest)?;
+    not(parse_apostrophe).parse(rest)?;
+    Ok((
+        rest,
+        (
+            QuantityRef::ObjectManaValue {
+                scope: ObjectScope::EventSource,
+            },
+            property,
+        ),
+    ))
+}
+
 /// CR 202.3: Object mana value references in continuous effects.
 ///
 /// Composes the existing object-scope possessive grammar with the mana-value
@@ -5647,6 +5687,7 @@ fn parse_cost_paid_object_ref(input: &str) -> OracleResult<'_, QuantityRef> {
     let qty = match property {
         ObjectProperty::Power => QuantityRef::Power {
             scope: ObjectScope::CostPaidObject,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
         ObjectProperty::Toughness => QuantityRef::Toughness {
             scope: ObjectScope::CostPaidObject,
@@ -5715,6 +5756,7 @@ fn parse_cost_paid_object_chosen_revealed_ref(input: &str) -> OracleResult<'_, Q
     let qty = match property {
         ObjectProperty::Power => QuantityRef::Power {
             scope: ObjectScope::CostPaidObject,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
         ObjectProperty::Toughness => QuantityRef::Toughness {
             scope: ObjectScope::CostPaidObject,
@@ -5746,6 +5788,7 @@ fn parse_cost_paid_object_demonstrative_ref(input: &str) -> OracleResult<'_, Qua
         },
         ObjectProperty::Power => QuantityRef::Power {
             scope: ObjectScope::CostPaidObject,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
         ObjectProperty::Toughness => QuantityRef::Toughness {
             scope: ObjectScope::CostPaidObject,
@@ -5838,6 +5881,7 @@ fn parse_anaphoric_target_card_property_ref(input: &str) -> OracleResult<'_, Qua
     let qty = match property {
         ObjectProperty::Power if has_power_toughness => QuantityRef::Power {
             scope: ObjectScope::Target,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
         ObjectProperty::Toughness if has_power_toughness => QuantityRef::Toughness {
             scope: ObjectScope::Target,
@@ -5867,6 +5911,7 @@ fn parse_amassed_army_property_ref(input: &str) -> OracleResult<'_, QuantityRef>
         value(
             QuantityRef::Power {
                 scope: ObjectScope::AmassedArmy,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag("'s power"),
         ),
@@ -5961,6 +6006,7 @@ fn parse_event_context_refs(input: &str) -> OracleResult<'_, QuantityRef> {
         value(
             QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag("that creature's power"),
         ),
@@ -5994,6 +6040,7 @@ fn parse_event_context_refs(input: &str) -> OracleResult<'_, QuantityRef> {
         value(
             QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag("that spell's power"),
         ),
@@ -6031,6 +6078,7 @@ fn parse_died_creature_property_ref(input: &str) -> OracleResult<'_, QuantityRef
         value(
             QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag("power"),
         ),
@@ -6047,50 +6095,70 @@ fn parse_died_creature_property_ref(input: &str) -> OracleResult<'_, QuantityRef
     Ok((rest, qty))
 }
 
-/// Parse target-creature power refs:
-///   - Saxon-genitive: "target creature's power" / "the target creature's power"
-///   - Of-form: "the power of target creature [you control|an opponent controls]?"
-///
-/// All variants resolve to the same `QuantityRef::Power { scope: crate::types::ability::ObjectScope::Target }`. CR 107.1.
-/// Longest-first ordering: the controller-qualified of-form variants must come
-/// before the bare of-form so `alt`'s short-circuit doesn't strand the
-/// "you control" / "an opponent controls" suffix as un-consumed remainder
-/// (which would cause `parse_quantity_ref`'s `rest.is_empty()` check to fail).
-/// Soul's Majesty, Predator's Rapport, and similar.
+/// The reference callers keep their existing target-phrase boundaries.
+/// For example, Sentinel's combat relation must remain unconsumed here.
 fn parse_target_power_ref(input: &str) -> OracleResult<'_, QuantityRef> {
+    let (rest, ()) = parse_target_power(
+        input,
+        value((), tag("target creature")),
+        value(
+            (),
+            (
+                tag("target creature"),
+                opt(alt((tag(" you control"), tag(" an opponent controls")))),
+            ),
+        ),
+    )?;
+    Ok((
+        rest,
+        QuantityRef::Power {
+            scope: ObjectScope::Target,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
+        },
+    ))
+}
+
+fn parse_named_power_target(input: &str) -> OracleResult<'_, TargetFilter> {
+    peek(super::target::parse_declared_target_prefix).parse(input)?;
+    let (filter, remainder) = crate::parser::oracle_target::parse_target(input);
+    if filter.is_context_ref() || filter.denotes_player_target() || filter == TargetFilter::Any {
+        return Err(oracle_err(input));
+    }
+    Ok((remainder, filter))
+}
+
+fn parse_target_power<'a, T>(
+    input: &'a str,
+    possessive: impl Parser<&'a str, Output = T, Error = OracleError<'a>>,
+    of_form: impl Parser<&'a str, Output = T, Error = OracleError<'a>>,
+) -> OracleResult<'a, T> {
     alt((
-        value(
-            QuantityRef::Power {
-                scope: crate::types::ability::ObjectScope::Target,
-            },
-            tag("target creature's power"),
-        ),
-        value(
-            QuantityRef::Power {
-                scope: crate::types::ability::ObjectScope::Target,
-            },
-            tag("the target creature's power"),
-        ),
-        value(
-            QuantityRef::Power {
-                scope: crate::types::ability::ObjectScope::Target,
-            },
-            tag("the power of target creature you control"),
-        ),
-        value(
-            QuantityRef::Power {
-                scope: crate::types::ability::ObjectScope::Target,
-            },
-            tag("the power of target creature an opponent controls"),
-        ),
-        value(
-            QuantityRef::Power {
-                scope: crate::types::ability::ObjectScope::Target,
-            },
-            tag("the power of target creature"),
+        preceded(tag("the power of "), of_form),
+        preceded(
+            (
+                opt(tag("the ")),
+                peek(super::target::parse_declared_target_prefix),
+            ),
+            terminated(
+                nom::combinator::map_parser(take_until("'s power"), all_consuming(possessive)),
+                tag("'s power"),
+            ),
         ),
     ))
     .parse(input)
+}
+
+/// CR 115.1a + CR 115.1d: the object named inside a power quantity is a target.
+pub(crate) fn parse_target_power_quantity(input: &str) -> OracleResult<'_, QuantityRef> {
+    let (rest, filter) =
+        parse_target_power(input, parse_named_power_target, parse_named_power_target)?;
+    Ok((
+        rest,
+        QuantityRef::Power {
+            scope: ObjectScope::Target,
+            target_slot: crate::types::ability::PowerTargetSlot::Announces(Box::new(filter)),
+        },
+    ))
 }
 
 /// Parse "target player's life total" / "that player's life total".
@@ -6662,7 +6730,7 @@ pub(crate) fn parse_for_each_population_union(input: &str) -> OracleResult<'_, Q
 /// filter. A zone count scoped to "your <zone>" ranges over cards you own in
 /// that zone (CR 400.3: a card in a hand, library, or graveyard is in its
 /// owner's zone). Counts that are not a population of objects return `None`.
-fn population_count_filter(qty: &QuantityRef) -> Option<TargetFilter> {
+pub(crate) fn population_count_filter(qty: &QuantityRef) -> Option<TargetFilter> {
     match qty {
         QuantityRef::ObjectCount { filter } => Some(filter.clone()),
         QuantityRef::ZoneCardCount {
@@ -9125,6 +9193,7 @@ fn difference_expr_for_direct_property(property: &FilterProp) -> Option<Quantity
         left: Box::new(QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Recipient,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         }),
         right: Box::new(QuantityExpr::Ref {
@@ -13017,6 +13086,7 @@ mod tests {
                 q,
                 QuantityRef::Power {
                     scope: crate::types::ability::ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
                 "phrase: {phrase}"
             );
@@ -13468,7 +13538,8 @@ mod tests {
         assert_eq!(
             q,
             QuantityRef::Power {
-                scope: crate::types::ability::ObjectScope::Source
+                scope: crate::types::ability::ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             }
         );
         assert_eq!(rest, "");
@@ -13494,7 +13565,8 @@ mod tests {
             assert_eq!(
                 q,
                 QuantityRef::Power {
-                    scope: crate::types::ability::ObjectScope::Source
+                    scope: crate::types::ability::ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
                 "phrase: {phrase}"
             );
@@ -14251,6 +14323,7 @@ mod tests {
             q2,
             QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             }
         );
         assert_eq!(rest2, "");
@@ -14264,6 +14337,7 @@ mod tests {
                 "the power of the creature that died",
                 QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             ),
             (
@@ -14277,6 +14351,7 @@ mod tests {
                 "the power of the creature that died this turn",
                 QuantityRef::Power {
                     scope: ObjectScope::CostPaidObject,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             ),
         ] {
@@ -14290,6 +14365,7 @@ mod tests {
             q3,
             QuantityRef::Power {
                 scope: ObjectScope::AmassedArmy,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             }
         );
         assert_eq!(rest3, "");
@@ -14311,6 +14387,7 @@ mod tests {
                 "that creature card's power",
                 QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             ),
             (
@@ -14384,7 +14461,8 @@ mod tests {
             q,
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: crate::types::ability::ObjectScope::Source
+                    scope: crate::types::ability::ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             }
         );
@@ -15745,7 +15823,8 @@ mod tests {
         assert_eq!(
             q,
             QuantityRef::Power {
-                scope: crate::types::ability::ObjectScope::Target
+                scope: crate::types::ability::ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             }
         );
         assert_eq!(rest, "");
@@ -16087,7 +16166,8 @@ mod tests {
             QuantityExpr::DivideRounded {
                 inner: Box::new(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: crate::types::ability::ObjectScope::Source
+                        scope: crate::types::ability::ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 }),
                 divisor: 2,

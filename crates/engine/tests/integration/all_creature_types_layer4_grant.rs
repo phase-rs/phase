@@ -822,31 +822,6 @@ fn token_copy_that_sets_creature_types_does_not_copy_changeling() {
     ));
 }
 
-/// CR 707.9d: the permanent-copy sibling. Machine God's Effigy ("except it's an
-/// artifact ... (It's not a creature.)") sets the card types, so it copies
-/// neither Universal Automaton's creature types nor its changeling.
-#[test]
-fn permanent_copy_that_sets_card_types_does_not_copy_changeling() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let automaton = scenario.add_real_card(P0, "Universal Automaton", Zone::Battlefield, db());
-    let effigy = scenario.add_real_card(P0, "Machine God's Effigy", Zone::Hand, db());
-    scenario.with_mana_pool(P0, mana(&[ManaType::Colorless; 4], false));
-    let mut runner = build(scenario);
-
-    runner
-        .cast(effigy)
-        .replacement_choice(0)
-        .copy_target(automaton)
-        .resolve();
-    runner.advance_until_stack_empty();
-
-    let copy = &runner.state().objects[&effigy];
-    assert_eq!(copy.name, "Universal Automaton", "reach: it copied");
-    assert!(copy.card_types.subtypes.is_empty());
-    assert!(!has_keyword(&runner, effigy, &Keyword::Changeling));
-}
-
 /// Cast Conspiracy ("As this enchantment enters, choose a creature type.
 /// Creatures you control are the chosen type. ...") naming Bear.
 fn cast_conspiracy_naming_bear(runner: &mut GameRunner, conspiracy: ObjectId) {

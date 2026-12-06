@@ -332,6 +332,7 @@ impl FlipRun<'_> {
                             event: None,
                             events: Vec::new(),
                             match_count: None,
+                            damage_total: None,
                             die_result: None,
                         }
                     }))
@@ -2731,6 +2732,7 @@ mod branch_context_tests {
                 event: None,
                 events: vec![],
                 match_count: None,
+                damage_total: None,
                 die_result: None,
             }),
         }

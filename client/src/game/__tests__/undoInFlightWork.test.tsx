@@ -27,6 +27,7 @@ import {
   abandonPendingDispatches,
   dispatchAction,
   dispatchActionForGameSession,
+  dispatchActionWithOutcome,
   dispatchAiActionProposal,
   dispatchInteraction,
   isDispatchIdle,
@@ -320,6 +321,34 @@ describe("work in flight when Undo is pressed", () => {
     expect(loggedLines()).toEqual(EARLIER_LINES);
     expect(useGameStore.getState().stateHistory).toEqual([]);
     expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+  });
+
+  it("tells an outcome caller its pass was taken back, at the undo and not when the animation ends", async () => {
+    const { adapter, applies } = await startGame();
+    applies(AFTER_FIRST_PASS, FIRST_PASS);
+    await dispatchAction({ type: "PassPriority" }, HUMAN);
+
+    applies(AFTER_SECOND_PASS, SECOND_PASS, [LIFE_LOSS]);
+    const settled: string[] = [];
+    const inFlight = dispatchActionWithOutcome({ type: "PassPriority" }, HUMAN)
+      .then((outcome) => { settled.push("in-flight"); return outcome; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isDispatchIdle()).toBe(false);
+    const queued = dispatchActionWithOutcome({ type: "SetPhaseStops", data: { stops: [] } }, HUMAN)
+      .then((outcome) => { settled.push("queued"); return outcome; });
+
+    await undoLastAction();
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
+    // Both callers know before the animation window ends; the queued one first.
+    await expect(queued).resolves.toEqual({ status: "superseded", cause: "undo" });
+    await expect(inFlight).resolves.toEqual({ status: "superseded", cause: "undo" });
+    expect(settled).toEqual(["queued", "in-flight"]);
+
+    await vi.runAllTimersAsync();
+    expect(settled).toEqual(["queued", "in-flight"]);
+    expect(adapter.submitAction).toHaveBeenCalledTimes(2);
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    expect(useGameStore.getState().stateHistory).toEqual([]);
   });
 
   it("adds no log lines for an AI play still animating when Z is pressed", async () => {
@@ -742,7 +771,8 @@ describe("work in flight when Undo is pressed", () => {
       const transition = dispatchAiActionProposal(AI_PROPOSAL);
       await vi.advanceTimersByTimeAsync(0);
       expect(isDispatchIdle()).toBe(false);
-      secondGame.applies(AFTER_SECOND_PASS, SECOND_PASS);
+      // The pass is bound to the prompt it was made against (CR 117.4), and the
+      // AI seat's play moves the game on before the pass's turn comes.
       const queuedPass = dispatchAction({ type: "PassPriority" }, HUMAN);
       const rewindCount = useGameStore.getState().rewindCount;
 
@@ -756,12 +786,15 @@ describe("work in flight when Undo is pressed", () => {
       await vi.runAllTimersAsync();
       await transition;
       await queuedPass;
-      expect(loggedLines()).toEqual([
-        ...EARLIER_LINES,
-        "Player 2 casts Lightning Bolt",
-        "Player 1 passes for the second time",
-      ]);
-      expect(useGameStore.getState().gameState).toEqual(AFTER_SECOND_PASS);
+      // The play ran to its end on the replacement game, which the torn-down
+      // game's undo did not disturb. The pass queued behind it was made against
+      // the prompt before the play, so it is dropped, not sent to the new one.
+      expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 2 casts Lightning Bolt"]);
+      expect(useGameStore.getState().gameState).toEqual(AFTER_FIRST_PASS);
+      expect(
+        secondGame.adapter.submitAction.mock.calls.filter(([action]) => action.type === "PassPriority"),
+      ).toHaveLength(0);
+      expect(isDispatchIdle()).toBe(true);
     },
   );
 

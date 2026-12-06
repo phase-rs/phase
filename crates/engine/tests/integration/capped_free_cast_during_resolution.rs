@@ -320,15 +320,13 @@ fn beseech_the_mirror_casts_the_cheap_half_of_a_split_card() {
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
         .expect("accept Beseech's cast");
-    // CR 709.3: the caster chooses which half to cast; Beck is the front half.
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::ModalFaceChoice { player: P0, .. }
-    ) {
-        runner
-            .act(GameAction::ChooseModalFace { back_face: false })
-            .expect("cast Beck");
-    }
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::ModalFaceChoice { .. }
+        ),
+        "Beck is the only legal half and should be cast automatically"
+    );
     assert_eq!(runner.state().objects[&found].zone, Zone::Stack);
     assert_eq!(runner.state().objects[&found].name, "Beck");
 }

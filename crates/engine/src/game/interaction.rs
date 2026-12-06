@@ -745,6 +745,34 @@ pub(crate) fn interaction_submitter_for_owner(
     frozen.unwrap_or_else(|| turn_control::authorized_submitter_for_player(state, semantic_owner))
 }
 
+/// CR 605.3b + CR 723.5 + CR 805.5a: the recorded manual mana taps `submitter`
+/// can undo at the live prompt — the board's undo affordance
+/// (`DerivedViews::undoable_mana_taps`). A tap is booked to the seat whose
+/// mana source it activated (CR 723.5a), and the reducer reads that seat's
+/// record for whoever is authorized to submit for it, so the list is each
+/// semantic owner's reducer-accepted undos
+/// (`mana_sources::undoable_mana_taps`), published to that owner's authorized
+/// submitter: a player controlling another player (Mindslaver) receives the
+/// controlled player's undos, and the controlled player receives none. The
+/// typed interaction derives its undo choices from the same per-owner list.
+pub(crate) fn undoable_mana_taps_for_submitter(
+    state: &GameState,
+    submitter: PlayerId,
+) -> Vec<ObjectId> {
+    let mut undoable = Vec::new();
+    for (owner, _) in semantic_slots(state) {
+        if interaction_submitter_for_owner(state, owner) != submitter {
+            continue;
+        }
+        for object_id in super::mana_sources::undoable_mana_taps(state, owner) {
+            if !undoable.contains(&object_id) {
+                undoable.push(object_id);
+            }
+        }
+    }
+    undoable
+}
+
 fn interaction_authorized_submitters(state: &GameState) -> Vec<PlayerId> {
     let mut submitters = Vec::new();
     for (owner, _) in semantic_slots(state) {
@@ -2286,11 +2314,9 @@ fn mana_payment_direct_actions(
         return Err(InteractionReasonCode::PayloadTooLarge);
     }
     let mut actions = payment_window_mana_actions(state, player);
-    let tapped_for_mana = state
-        .lands_tapped_for_mana
-        .get(&player)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    // CR 605.3b: the undos offered are the reducer-accepted ones, from the
+    // single check that also publishes the board's undo affordance.
+    let tapped_for_mana = super::mana_sources::undoable_mana_taps(state, player);
     let pool = state
         .players
         .iter()
@@ -4657,10 +4683,12 @@ fn target_intent(effect_kind: EffectKind, detail: TargetEffectDetail) -> Interac
         // dynamic magnitude (X / count-based) and a genuinely opposing
         // modification ("+2/-2").
         EffectKind::Pump | EffectKind::PumpAll => match detail {
-            TargetEffectDetail::Modification(PtDirection::Increase) => InteractionIntentCode::Buff,
-            TargetEffectDetail::Modification(PtDirection::Decrease) => {
-                InteractionIntentCode::Debuff
-            }
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Increase,
+            } => InteractionIntentCode::Buff,
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Decrease,
+            } => InteractionIntentCode::Debuff,
             TargetEffectDetail::None | TargetEffectDetail::Destination(_) => {
                 InteractionIntentCode::Modify
             }
@@ -5575,6 +5603,48 @@ fn interaction_choice_id(
     index: usize,
 ) -> InteractionChoiceId {
     InteractionChoiceId(format!("{}.{}{}", interaction_id.0, namespace, index))
+}
+
+// CR 117.4: a pass can resolve the displayed top. Bind it to that entry and
+// the priority slot, which rotates on a new decision but not a preference write.
+fn pass_choice_id(interaction: &InteractionId, state: &GameState) -> InteractionChoiceId {
+    InteractionChoiceId(match state.stack.back() {
+        Some(top) => format!("{}.pass.{}", interaction.0, top.id.0),
+        None => format!("{}.pass", interaction.0),
+    })
+}
+
+/// The viewer's legal priority pass, independent of the bounded choice list.
+/// Called only for a viewer with a pass destination.
+pub(super) fn pass_submission(
+    state: &GameState,
+    viewer: PlayerId,
+) -> Option<InteractionSubmission> {
+    let slot = state.active_interaction_slots.iter().find(|slot| {
+        let owner = PlayerId(slot.semantic_owner);
+        super::priority::pass_offered(state, owner)
+            && interaction_submitter_for_owner(state, owner) == viewer
+    })?;
+    slot_for_submission(state, viewer, &slot.interaction_id).ok()?;
+    Some(InteractionSubmission {
+        interaction_id: slot.interaction_id.clone(),
+        response: InteractionResponse::Choose {
+            choice_id: pass_choice_id(&slot.interaction_id, state),
+        },
+    })
+}
+
+fn exact_choice_id(
+    interaction: &InteractionId,
+    index: usize,
+    action: &GameAction,
+    state: &GameState,
+) -> InteractionChoiceId {
+    if matches!(action, GameAction::PassPriority) {
+        pass_choice_id(interaction, state)
+    } else {
+        interaction_choice_id(interaction, 'c', index)
+    }
 }
 
 /// Stable, opaque identity for an exact serialized action. The interaction
@@ -7388,15 +7458,23 @@ fn actor_candidates(
     if candidates.len() > MAX_INTERACTION_LIST_LEN {
         return Err(InteractionReasonCode::PayloadTooLarge);
     }
-    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+    // CR 117.1d + CR 605.3a + CR 608.2g: the human projection offers the mana
+    // actions the board's grouped map offers. At priority they belong to the
+    // semantic owner; at a prompt that asks for a mana payment (an unless
+    // payment, an optional "you may pay {cost}" offer such as Extort) they
+    // belong to the prompt's payer, and `ai_support::mana_action_player` is the
+    // single gate the board map and the dispatch arms share. The undos are the
+    // reducer-accepted ones (`mana_sources::undoable_mana_taps`). The AI's
+    // candidate list is untouched.
+    let offers_mana = match &state.waiting_for {
+        WaitingFor::Priority { .. } => true,
+        _ => crate::ai_support::mana_action_player(state) == Some(semantic_owner),
+    };
+    if offers_mana {
         let mana_actions =
             super::mana_sources::mana_actions_for_player(state, semantic_owner, EXPLICIT_MANA);
-        let undo_actions = state
-            .lands_tapped_for_mana
-            .get(&semantic_owner)
+        let undo_actions = super::mana_sources::undoable_mana_taps(state, semantic_owner)
             .into_iter()
-            .flatten()
-            .copied()
             .map(|object_id| GameAction::UntapLandForMana { object_id });
         for action in mana_actions.into_iter().chain(undo_actions) {
             if candidates
@@ -7462,7 +7540,7 @@ fn exact_choices(
         .iter()
         .enumerate()
         .map(|(index, candidate)| InteractionChoice {
-            id: interaction_choice_id(interaction_id, 'c', index),
+            id: exact_choice_id(interaction_id, index, &candidate.action, filtered_state),
             surfaces: action_surfaces(&candidate.action, filtered_state),
             status: InteractionChoiceStatus::Available,
         })
@@ -9528,7 +9606,12 @@ fn opportunity_for_slot(
                     .iter()
                     .position(|item| item.action == candidate.action)
                     .map(|index| InteractionResponse::Choose {
-                        choice_id: interaction_choice_id(&slot.interaction_id, 'c', index),
+                        choice_id: exact_choice_id(
+                            &slot.interaction_id,
+                            index,
+                            &candidate.action,
+                            authoritative_state,
+                        ),
                     })
             });
             let availability = availability_for_candidates(
@@ -9720,10 +9803,11 @@ pub fn derive_viewer_interaction(
                 .map(|player| player.0)
                 .collect(),
             can_submit: true,
-            auto_pass_recommended: matches!(
-                authoritative_state.waiting_for,
-                WaitingFor::Priority { .. }
-            ) && authoritative_state.auto_pass.contains_key(&viewer),
+            auto_pass_recommended: crate::ai_support::viewer_pass_recommendation(
+                authoritative_state,
+                viewer,
+                None,
+            ),
             opportunities,
             attachment_fans,
             attachment_views: BTreeMap::new(),
@@ -9833,7 +9917,12 @@ fn attachment_fans_for_slot(
                     candidate.action.source_object().map(|object_id| {
                         (
                             object_id,
-                            interaction_choice_id(&slot.interaction_id, 'c', index),
+                            exact_choice_id(
+                                &slot.interaction_id,
+                                index,
+                                &candidate.action,
+                                authoritative_state,
+                            ),
                         )
                     })
                 })
@@ -12151,11 +12240,29 @@ fn materialize_response(
     let InteractionResponse::Choose { choice_id } = response else {
         return Err(InteractionReasonCode::MalformedResponse);
     };
+    // The standalone pass must work even when enumerating all candidates
+    // would exceed the payload budget. Slot and submitter are authenticated
+    // before materialization; recheck the pending owner's legality here.
+    if matches!(authoritative_state.waiting_for, WaitingFor::Priority { .. })
+        && *choice_id == pass_choice_id(interaction_id, authoritative_state)
+    {
+        if !super::priority::pass_offered(authoritative_state, semantic_owner) {
+            return Err(InteractionReasonCode::ConstraintUnsatisfied);
+        }
+        return Ok((GameAction::PassPriority, InteractionProgress::default()));
+    }
     let candidates = actor_candidates(authoritative_state, semantic_owner)?;
     let action = candidates
         .iter()
         .enumerate()
-        .find(|(index, _)| interaction_choice_id(interaction_id, 'c', *index) == *choice_id)
+        .find(|(index, candidate)| {
+            exact_choice_id(
+                interaction_id,
+                *index,
+                &candidate.action,
+                authoritative_state,
+            ) == *choice_id
+        })
         .map(|(_, candidate)| candidate.action.clone())
         .ok_or(InteractionReasonCode::UnknownChoice)?;
     Ok((action, InteractionProgress::default()))

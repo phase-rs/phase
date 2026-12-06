@@ -1014,7 +1014,7 @@ export interface PhaseStop {
 }
 
 /** Standing engine preference for ordinary priority recommendations. */
-export type PriorityPassingMode = "Standard" | "SkipLowUseWindows" | "FullControl";
+export type PriorityPassingMode = "Standard" | "SkipLowUseWindows" | "AutoPass" | "FullControl";
 
 /** CR 117.3d: which priority representatives a Resolve All request binds.
  *  `Own` is the player-facing button — it pre-commits only the requester and so
@@ -1459,11 +1459,30 @@ export interface CastingVariantChoiceOption {
    */
   authority?: CastAuthorityChoice | null;
   /**
+   * CR 601.2a + CR 601.2b: the top-of-library permission this option is
+   * announced under. Present only when two or more top-of-library permissions
+   * admit the card and the caster must announce one: their terms differ, or
+   * each is its own once-each-turn permission.
+   */
+  library_permission?: TopOfLibraryCastLatch | null;
+  /**
    * CR 113.2c + CR 601.2b: the keyword instance whose alternative cost this
    * option pays (Deep Analysis' printed flashback or Lier's granted one).
    * Engine-authored; absent for options with no instance to elect.
    */
   alternative_cost_keyword?: Keyword | null;
+}
+
+/** CR 601.2a + CR 609.4b: the terms of a top-of-library cast permission. */
+export interface TopOfLibraryCastLatch {
+  spell_id: ObjectId;
+  source: ObjectId;
+  frequency: CastFrequency;
+  alt_cost?: SerializedAbilityCost;
+  // Mirrors the engine `ManaSpendPermission` enum (fieldless variants,
+  // serialized as bare strings).
+  mana_spend_permission?: "AnyTypeOrColor" | "AnyColor";
+  enters_modifications?: PendingEntersModifications;
 }
 
 /** CR 601.2a: one graveyard-cast permission grant: its source and the grant on it. */
@@ -4793,6 +4812,15 @@ export interface DecisionBinding {
   authorized_actor: PlayerId;
 }
 
+/** CR 117.4: what consecutive passes would do. Mirrors
+ *  `engine::game::derived_views::PassDestination`. `Unknown`: passing is legal
+ *  but a choice or cleanup settlement can intervene. */
+export type PassDestination =
+  | { type: "Resolve" }
+  | { type: "Step"; data: Phase }
+  | { type: "NextTurn" }
+  | { type: "Unknown" };
+
 /** One engine-published shared reading; clients never reconstruct membership. */
 export interface SharedLifeView {
   current: number;
@@ -4814,6 +4842,11 @@ export interface TurnView {
 }
 
 export interface DerivedViews {
+  /** Where the viewer's next pass leads. `null` is the engine withholding it
+   *  (an explicit null on the wire); absent means a writer that predates it. */
+  pass_destination?: PassDestination | null;
+  /** The engine's own pass, as the exact interaction submission. */
+  pass_submission?: InteractionSubmission;
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;
   /** Chooser-private printed creature types, ranked by deck frequency. */
   named_choice_suggestions?: string[];
@@ -5013,6 +5046,16 @@ export interface DerivedViews {
    * `engine::game::derived_views::DerivedViews::mana_ability_payment`.
    */
   mana_ability_payment?: ManaAbilityPaymentView;
+  /**
+   * CR 605.3b + CR 723.5: the recorded manual mana taps that the live prompt
+   * lets the viewing player undo (`UntapLandForMana`) — including a
+   * controlled player's taps when the viewer controls that player, and none
+   * of the viewer's own while someone else controls them. Each passes the reducer's own
+   * check, so a land whose mana was already spent is absent. The board's undo
+   * affordance renders from this list alone. Omitted when empty. Mirrors
+   * `engine::game::derived_views::DerivedViews::undoable_mana_taps`.
+   */
+  undoable_mana_taps?: ObjectId[];
   /** Engine-authored Planechase state and planar-die legality. */
   planechase?: PlanechaseView | null;
   /** Engine-authored Archenemy state. */
@@ -5370,6 +5413,8 @@ export interface GameState {
   auto_pass?: Record<number, AutoPassMode>;
   phase_stops?: Record<number, PhaseStop[]>;
   priority_passing_modes?: Record<number, PriorityPassingMode>;
+  /** Viewer-private interruption of standing AutoPass, retained across reconnects. */
+  priority_passing_interrupted?: PlayerId[];
   /** CR 117.3d: the viewer's standing priority-yield preferences. */
   priority_yields?: PriorityYield[];
   /** CR 603.5: the viewer's stored "don't ask again" auto-choices for optional ("may") triggers. */
@@ -6233,6 +6278,19 @@ export interface SubmitResult {
   log_entries?: GameLogEntry[];
   /** Present when the action ended a takeback vote (a browser-hosted concession). */
   takeback?: TakebackNotice;
+  /**
+   * `withheld`: the command was applied, but this client was handed no board for
+   * it (the state frame was too large to send, or a dropped older view answered
+   * it before a delivered board covered it). `no-op`: the command was
+   * acknowledged without a board for it (an accepted no-op, or a stale
+   * correlated completion the host answers with `action_noop`). Either way the events
+   * are empty and the adapter's snapshot is the one from before the command, so
+   * a caller must not take it as the board this command produced.
+   * `advanced`: the command was answered, but a newer board than its own is
+   * the one a caller reads (an AI follow-up the same host ran before returning,
+   * or a later frame that also acknowledged it), not the board this command produced.
+   */
+  delivery?: "withheld" | "no-op" | "advanced";
 }
 
 /** The `SubmitResult` of an applied `submit_action` outcome. */
