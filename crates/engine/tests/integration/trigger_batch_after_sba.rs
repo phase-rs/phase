@@ -989,6 +989,7 @@ fn phenomenon_stays_until_its_encounter_trigger_leaves_the_stack() {
                 description: Some("planeswalk".into()),
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

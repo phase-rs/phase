@@ -1397,6 +1397,7 @@ mod tests {
                 description: None,
                 source_name: "Ability Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

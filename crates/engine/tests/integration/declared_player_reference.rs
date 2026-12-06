@@ -423,6 +423,7 @@ fn each_target_damage_to_a_declared_player() {
         amount: QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: engine::types::ability::PowerTargetSlot::Derived,
             },
         },
         target: declared(G),

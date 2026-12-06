@@ -702,6 +702,26 @@ describe("deriveActivationAffordances", () => {
       expect(sorted(derived.activatableObjectIds)).toEqual([]);
       expect(sorted(derived.manaTappableObjectIds)).toEqual([500]);
     }
+
+    // CR 605.3a + CR 608.2d: an optional "you may pay {cost}" offer (Extort)
+    // enables the same mana input — the payer builds their pool before
+    // answering. The engine only exposes mana actions here when the offer's
+    // "may" pays mana, so a manaless may leaves the ring empty with the same
+    // gate.
+    for (const waitingFor of [
+      {
+        type: "OptionalEffectChoice",
+        data: { player: 0, source_id: 1, description: null },
+      },
+      {
+        type: "OptionalEffectChoice",
+        data: { player: 1, source_id: 1, description: null },
+      },
+    ] as unknown as WaitingFor[]) {
+      const derived = deriveActivationAffordances(waitingFor, true, legalActionsByObject, objects);
+      expect(sorted(derived.activatableObjectIds)).toEqual([]);
+      expect(sorted(derived.manaTappableObjectIds)).toEqual([500]);
+    }
   });
 
   // V4's viewmodel half — the timing axis. A non-Priority combat state offers

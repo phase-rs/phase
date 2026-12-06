@@ -4,7 +4,9 @@ use crate::parser::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_until, take_while};
 use nom::character::complete::{char, multispace0, satisfy};
-use nom::combinator::{all_consuming, eof, map, map_res, opt, peek, recognize, value, verify};
+use nom::combinator::{
+    all_consuming, eof, map, map_opt, map_res, opt, peek, recognize, value, verify,
+};
 use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
@@ -18,6 +20,7 @@ use super::super::oracle_nom::condition::{
 };
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
+use super::super::oracle_nom::target as nom_target;
 use super::super::oracle_quantity::{canonicalize_quantity_ref, parse_cda_quantity};
 use super::super::oracle_target::{
     parse_cost_paid_participle_object, parse_exile_cost_paid_object, parse_shared_quality,
@@ -2834,6 +2837,23 @@ fn condition_remainder_contains_card_word(text: &str) -> bool {
     .is_some()
 }
 
+/// CR 205.2a + CR 205.3 + CR 205.4a: an optionally article-led type phrase
+/// predicate ("a Mutant, Ninja, or Turtle", "a snow land"), read by the shared
+/// `parse_type_phrase_folding`. Declines when no type word is consumed.
+fn parse_type_phrase_predicate(input: &str) -> OracleResult<'_, TargetFilter> {
+    // CR 205.3: an optional "a"/"an" article precedes a single type/subtype word
+    // ("is a Goblin"); a leading core type with no article ("is artifact") is not
+    // real Oracle wording, so the article guard stays inside the combinator.
+    let (rest, _) = opt(nom_primitives::parse_article).parse(input)?;
+    let (filter, remainder) = parse_type_phrase_folding(rest);
+    // Reject when no type word was consumed (parse_type_phrase_folding echoes its input
+    // unchanged on failure) so the alt backtracks to the color / quantity arms.
+    if remainder.len() == rest.len() || matches!(filter, TargetFilter::Any) {
+        return Err(oracle_err(input));
+    }
+    Ok((remainder, filter))
+}
+
 fn parse_target_type_membership_condition<'a>(
     input: &'a str,
     declared_object_target: Option<&TargetFilter>,
@@ -2900,19 +2920,7 @@ fn parse_target_type_membership_condition<'a>(
             }
         }
     }
-    // CR 205.3: an optional "a"/"an" article precedes a single type/subtype word
-    // ("is a Goblin"); a leading core type with no article ("is artifact") is not
-    // real Oracle wording, so the article guard stays inside the combinator.
-    let (rest, _) = opt(nom_primitives::parse_article).parse(rest)?;
-    let (filter, remainder) = crate::parser::oracle_target::parse_type_phrase_folding(rest);
-    // Reject when no type word was consumed (parse_type_phrase_folding echoes its input
-    // unchanged on failure) so the alt backtracks to the color / quantity arms.
-    if remainder.len() == rest.len() || matches!(filter, TargetFilter::Any) {
-        return Err(nom::Err::Error(nom::error::Error::new(
-            input,
-            nom::error::ErrorKind::Fail,
-        )));
-    }
+    let (remainder, filter) = parse_type_phrase_predicate(rest)?;
     // CR 110.4: Instant and sorcery cards can never be permanents on the battlefield.
     // A condition checking whether the declared permanent target matches a type
     // must test for at least one type or subtype that can occur on a permanent.
@@ -3129,6 +3137,20 @@ enum ReferentTense {
     Past,
 }
 
+/// CR 400.7 + CR 608.2h: the past-tense copula — `was` / `wasn't` / `was not` —
+/// whose referent is read from its last known information once it has left
+/// its expected zone. Negated forms first.
+fn parse_past_copula_polarity(input: &str) -> OracleResult<'_, ReferentPolarity> {
+    alt((
+        value(
+            ReferentPolarity::Negative,
+            alt((tag(" wasn't "), tag(" was not "))),
+        ),
+        value(ReferentPolarity::Affirmative, tag(" was ")),
+    ))
+    .parse(input)
+}
+
 /// Consume the verb portion (polarity + tense) following a target-anaphoric subject.
 ///
 ///   - `is` / `'s` → present, positive
@@ -3159,16 +3181,10 @@ fn parse_target_anaphoric_tense_polarity(
 /// `is not` wins over `is`; past-tense forms set the AST's LKI hint.
 fn parse_copula_tense_polarity(input: &str) -> OracleResult<'_, (ReferentPolarity, ReferentTense)> {
     alt((
-        // Negated past — must precede positive past
-        value(
-            (ReferentPolarity::Negative, ReferentTense::Past),
-            alt((tag(" wasn't "), tag(" was not "))),
-        ),
-        // Positive past
-        value(
-            (ReferentPolarity::Affirmative, ReferentTense::Past),
-            tag(" was "),
-        ),
+        // Past copula (negated forms first).
+        map(parse_past_copula_polarity, |polarity| {
+            (polarity, ReferentTense::Past)
+        }),
         // Negated present — must precede positive present
         value(
             (ReferentPolarity::Negative, ReferentTense::Present),
@@ -3444,8 +3460,13 @@ enum ReferentSurface {
     ManaValueDynamic,
     /// `it['s]|is [not] <supertype>` / `that creature|permanent|card is [not] <supertype>`.
     Supertype,
-    /// "that land was nonbasic".
-    NonbasicLand,
+    /// "that <divergent noun> was|wasn't|was not <quality>" (Molten Rain "that land was
+    /// nonbasic", Thermokarst / Icequake "that land was a snow land", Feast of Worms "that
+    /// land was legendary"). The divergent nouns are the ones the present-tense membership
+    /// route refuses in the past tense, so this surface is their owner (CR 400.7). The
+    /// quality is a bare, optionally negated supertype adjective or an article-led type
+    /// phrase; the noun's own matching axis is conjoined to it.
+    PastNounQuality,
     /// Bare possessive "its power|toughness is <threshold>".
     ItsStat,
     /// `that spell|permanent|card` + "'s mana value was N or less|greater" / " has mana value N
@@ -3689,21 +3710,39 @@ fn parse_referent_predicate(
             .parse(input)?;
             parse_supertype_predicate(rest, polarity)
         }
-        ReferentSurface::NonbasicLand => {
-            // CR 205.4 + CR 608.2h: Molten Rain's "was nonbasic" sets the LKI
-            // hint. If the land survives destruction, its current pin reads live.
-            let (rest, _) = tag("that land was nonbasic").parse(input)?;
+        ReferentSurface::PastNounQuality => {
+            // CR 608.2c + CR 400.7 + CR 608.2h: "that <noun>" names the earlier
+            // instruction's target; the past copula sets the LKI hint, and the
+            // runtime reads live information while the pinned target survives.
+            let (rest, (noun, _)) = preceded(
+                tag("that "),
+                verify(parse_demonstrative_noun, |(_, route)| {
+                    matches!(
+                        route,
+                        DemonstrativeRoute::TargetOnPresentTenseDeclaredTargetAgreement
+                    )
+                }),
+            )
+            .parse(input)?;
+            let (rest, polarity) = parse_past_copula_polarity(rest)?;
+            let (rest, mut typed) = parse_past_noun_quality(rest)?;
+            // CR 205.2a + CR 205.3 + CR 111.1: the demonstrative noun asserts its own
+            // matching axis.
+            match noun {
+                AnaphorNoun::Type(type_filter) => {
+                    if !typed.type_filters.contains(&type_filter) {
+                        typed.type_filters.push(type_filter);
+                    }
+                }
+                AnaphorNoun::Token => {
+                    if !typed.properties.contains(&FilterProp::Token) {
+                        typed.properties.push(FilterProp::Token);
+                    }
+                }
+            }
             Ok((
                 rest,
-                ReferentClause::filter(
-                    TargetFilter::Typed(TypedFilter::land().properties(vec![
-                        FilterProp::NotSupertype {
-                            value: Supertype::Basic,
-                        },
-                    ])),
-                    ReferentPolarity::Affirmative,
-                    ReferentTense::Past,
-                ),
+                ReferentClause::filter(TargetFilter::Typed(typed), polarity, ReferentTense::Past),
             ))
         }
         ReferentSurface::ItsStat => {
@@ -3862,7 +3901,10 @@ fn lower_referent_stat(
         }
     };
     let qty = match stat {
-        PtStat::Power => QuantityRef::Power { scope },
+        PtStat::Power => QuantityRef::Power {
+            scope,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
+        },
         PtStat::Toughness => QuantityRef::Toughness { scope },
         PtStat::TotalPowerToughness => return None,
     };
@@ -5323,11 +5365,12 @@ fn parse_dynamic_mana_value_threshold(text: &str) -> Option<(&str, Comparator, Q
 }
 
 pub(super) fn strip_target_supertype_conditional(text: &str) -> (Option<AbilityCondition>, String) {
-    // Leading "if that land was nonbasic, [effect]" (Molten Rain).
+    // CR 400.7 + CR 608.2c: leading "If that <noun> was <quality>, [effect]"
+    // (Molten Rain, Thermokarst, Icequake, Feast of Worms).
     if let Ok((tail, _)) = tag_no_case::<_, _, OracleError<'_>>("if ").parse(text) {
         let lower = tail.to_lowercase();
         if let Ok((rest, clause)) =
-            parse_referent_predicate(lower.as_str(), ReferentSurface::NonbasicLand)
+            parse_referent_predicate(lower.as_str(), ReferentSurface::PastNounQuality)
         {
             if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>(", ").parse(rest) {
                 let consumed = lower.len() - rest.len();
@@ -5341,7 +5384,7 @@ pub(super) fn strip_target_supertype_conditional(text: &str) -> (Option<AbilityC
 
     strip_trailing_target_referent(text, |input| {
         alt((
-            |input| parse_referent_predicate(input, ReferentSurface::NonbasicLand),
+            |input| parse_referent_predicate(input, ReferentSurface::PastNounQuality),
             |input| {
                 let (rest, polarity) = parse_it_supertype_copula(input)?;
                 parse_supertype_predicate(rest, polarity)
@@ -11415,6 +11458,47 @@ fn parse_supertype_predicate(
     ))
 }
 
+/// CR 205.4a + CR 205.2a + CR 205.3: the quality a past-tense referent had —
+/// a bare supertype adjective, optionally `non`-negated ("legendary",
+/// "nonbasic"), or an article-led type phrase ("a snow land"). The bare arm
+/// requires a non-word boundary so "snow land" reaches the type-phrase arm.
+fn parse_past_noun_quality(input: &str) -> OracleResult<'_, TypedFilter> {
+    alt((
+        terminated(
+            alt((
+                map(
+                    preceded(
+                        nom_target::parse_non_prefix,
+                        nom_target::parse_supertype_word,
+                    ),
+                    |supertype| {
+                        TypedFilter::default()
+                            .properties(vec![FilterProp::NotSupertype { value: supertype }])
+                    },
+                ),
+                map(nom_target::parse_supertype_word, |supertype| {
+                    TypedFilter::default()
+                        .properties(vec![FilterProp::HasSupertype { value: supertype }])
+                }),
+            )),
+            peek(alt((
+                value((), eof),
+                value(
+                    (),
+                    satisfy(|c: char| !c.is_alphanumeric() && !c.is_whitespace()),
+                ),
+            ))),
+        ),
+        map_opt(parse_type_phrase_predicate, |filter| {
+            let TargetFilter::Typed(typed) = filter else {
+                return None;
+            };
+            Some(typed)
+        }),
+    ))
+    .parse(input)
+}
+
 fn parse_supertype_word(input: &str) -> nom::IResult<&str, Supertype, OracleError<'_>> {
     alt((
         value(
@@ -12805,6 +12889,7 @@ mod tests {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 comparator: Comparator::EQ,
@@ -16070,6 +16155,7 @@ mod tests {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             }
         );
@@ -16119,6 +16205,7 @@ mod tests {
             QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             }
         );
@@ -17602,14 +17689,14 @@ mod tests {
     }
 
     /// **T11 — SHAPE.** The tense conjunct: a PAST-tense divergent-noun gate is
-    /// declined even when the declared target agrees, because the zone-change
-    /// route has no ` was ` arm and `strip_target_supertype_conditional` /
-    /// the owner's `NonbasicLand` surface still own that half (CR 400.7).
+    /// declined by the membership route even when the declared target agrees,
+    /// because the zone-change route has no ` was ` arm and its owner is the
+    /// `PastNounQuality` surface of `strip_target_supertype_conditional`
+    /// (CR 400.7). The owner assertions below pin that surface's condition for
+    /// Molten Rain, Thermokarst / Icequake and Feast of Worms.
     ///
-    /// Revert probe: delete `use_lki ||` from the gate and all three `None`s
-    /// below become `Some`, which would strip Choking Sands / Molten Rain /
-    /// Helldozer of their `[Land]` type filter and give Feast of Worms /
-    /// Icequake / Thermokarst a brand-new condition node.
+    /// Revert probe: restore the `NonbasicLand` literal and the snow/legendary
+    /// owner assertions below fail.
     #[test]
     fn divergent_noun_past_tense_gate_is_declined() {
         let land = typed_slot(vec![TypeFilter::Land]);
@@ -17643,6 +17730,45 @@ mod tests {
             ),
             "the overlap-noun route must be unchanged",
         );
+        // The owner: `strip_target_supertype_conditional` claims each past-tense
+        // divergent-noun gate as a target referent read with the LKI hint.
+        for (text, property, body) in [
+            (
+                "If that land was nonbasic, ~ deals 2 damage to the land's controller.",
+                FilterProp::NotSupertype {
+                    value: Supertype::Basic,
+                },
+                "~ deals 2 damage to the land's controller.",
+            ),
+            (
+                "If that land was a snow land, you gain 1 life.",
+                FilterProp::HasSupertype {
+                    value: Supertype::Snow,
+                },
+                "you gain 1 life.",
+            ),
+            (
+                "If that land was legendary, its controller sacrifices another land of their choice.",
+                FilterProp::HasSupertype {
+                    value: Supertype::Legendary,
+                },
+                "its controller sacrifices another land of their choice.",
+            ),
+        ] {
+            assert_eq!(
+                strip_target_supertype_conditional(text),
+                (
+                    Some(AbilityCondition::TargetMatchesFilter {
+                        filter: TargetFilter::Typed(TypedFilter::land().properties(vec![property])),
+                        use_lki: true,
+                        subject_slot: None,
+                        subject: ObjectScope::Target,
+                    }),
+                    body.to_string(),
+                ),
+                "owner must claim the past-tense gate: {text}",
+            );
+        }
     }
 
     /// **T10 — SHAPE, explicitly labelled.** Hazel of the Rootbloom's rider
@@ -18934,6 +19060,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             })
@@ -20253,7 +20380,22 @@ mod referent_owner_tests {
         (
             "Molten Rain",
             "that land was nonbasic",
-            ReferentSurface::NonbasicLand,
+            ReferentSurface::PastNounQuality,
+        ),
+        (
+            "Thermokarst",
+            "that land was a snow land",
+            ReferentSurface::PastNounQuality,
+        ),
+        (
+            "Icequake",
+            "that land was a snow land",
+            ReferentSurface::PastNounQuality,
+        ),
+        (
+            "Feast of Worms",
+            "that land was legendary",
+            ReferentSurface::PastNounQuality,
         ),
         (
             "Ent's Fury",
@@ -20332,7 +20474,7 @@ mod referent_owner_tests {
                 ReferentSurface::Supertype => parse_target_supertype_condition_text(clause),
                 ReferentSurface::ManaValueFixed
                 | ReferentSurface::ManaValueDynamic
-                | ReferentSurface::NonbasicLand
+                | ReferentSurface::PastNounQuality
                 | ReferentSurface::ItsStat
                 | ReferentSurface::NounManaValue
                 | ReferentSurface::SpellCopula => continue,
@@ -20435,7 +20577,7 @@ mod referent_owner_tests {
         );
         assert_eq!(body, "Destroy target creature");
 
-        // Supertype (Ancient Animus) and nonbasic (Molten Rain).
+        // Supertype (Ancient Animus) and past-tense noun quality (Molten Rain, Thermokarst).
         let (condition, body) = strip_target_supertype_conditional(
             "Put a +1/+1 counter on target creature you control if it's legendary.",
         );
@@ -20449,9 +20591,228 @@ mod referent_owner_tests {
         );
         assert_eq!(
             condition,
-            owner_condition("that land was nonbasic", ReferentSurface::NonbasicLand)
+            owner_condition("that land was nonbasic", ReferentSurface::PastNounQuality)
         );
         assert_eq!(body, "~ deals 2 damage to that land's controller.");
+        let (condition, body) =
+            strip_target_supertype_conditional("If that land was a snow land, you gain 1 life.");
+        assert_eq!(
+            condition,
+            owner_condition(
+                "that land was a snow land",
+                ReferentSurface::PastNounQuality
+            )
+        );
+        assert_eq!(body, "you gain 1 life.");
+        // Suffix position of the same surface (no printed card prints it; the
+        // trailing arm already served Molten Rain's surface at BASE). Nearest
+        // printed card: Icequake, which prints the leading form.
+        let (condition, body) = strip_target_supertype_conditional(
+            "~ deals 1 damage to that land's controller if that land was a snow land.",
+        );
+        assert_eq!(
+            condition,
+            owner_condition(
+                "that land was a snow land",
+                ReferentSurface::PastNounQuality
+            )
+        );
+        assert_eq!(body, "~ deals 1 damage to that land's controller");
+    }
+
+    /// The `PastNounQuality` surface declines outside its class. Each decline is
+    /// paired with a claimed text from the same noun / text family, so a `None` is
+    /// the named conjunct talking, not an upstream parse failure. Apart from Unforge
+    /// (c), no printed card exhibits these boundary shapes (the only printed
+    /// "that <divergent noun> was" gates are the six land cards in
+    /// `past_noun_quality_gates_reach_the_chain`); the nearest printed card is Feast
+    /// of Worms ("If that land was legendary, its controller sacrifices another land
+    /// of their choice.").
+    #[test]
+    fn past_noun_quality_declines_outside_its_class() {
+        let claimed = |text: &str| {
+            let (condition, _) = strip_target_supertype_conditional(text);
+            condition.unwrap_or_else(|| panic!("must be claimed: {text}"))
+        };
+        let declined = |text: &str| {
+            assert_eq!(
+                strip_target_supertype_conditional(text),
+                (None, text.to_string()),
+                "must decline: {text}"
+            );
+        };
+        let legendary_land = AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(TypedFilter::land().properties(vec![
+                FilterProp::HasSupertype {
+                    value: Supertype::Legendary,
+                },
+            ])),
+            use_lki: true,
+            subject_slot: None,
+            subject: ObjectScope::Target,
+        };
+
+        // (a) TargetAlways noun: the membership route's noun, not this surface's.
+        declined("If that creature was legendary, draw a card.");
+        assert_eq!(
+            claimed("If that land was legendary, draw a card."),
+            legendary_land
+        );
+        // (b) present tense belongs to the present-tense routes.
+        declined("If that land is legendary, draw a card.");
+        // (c) Unforge (verbatim, self-reference normalized): an attachment-history
+        // predicate is not a quality. Its positive proves the decline comes from
+        // the quality arms, not from the noun `verify`.
+        declined(
+            "If that Equipment was attached to a creature, ~ deals 2 damage to that creature.",
+        );
+        assert_eq!(
+            claimed("If that Equipment was legendary, draw a card."),
+            AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![TypeFilter::Subtype("Equipment".to_string())],
+                    properties: vec![FilterProp::HasSupertype {
+                        value: Supertype::Legendary,
+                    }],
+                    ..Default::default()
+                }),
+                use_lki: true,
+                subject_slot: None,
+                subject: ObjectScope::Target,
+            }
+        );
+        // (d) past-tense possession is not the copula.
+        declined("If that land had legendary, draw a card.");
+        // (e) the leading form needs its comma.
+        declined("If that land was a snow land you gain 1 life.");
+        // (f) negative polarity wraps the same filter.
+        assert_eq!(
+            claimed("If that land wasn't legendary, draw a card."),
+            AbilityCondition::Not {
+                condition: Box::new(legendary_land),
+            }
+        );
+        // (g) the token noun conjoins `Token` after the quality.
+        assert_eq!(
+            claimed("If that token was legendary, draw a card."),
+            AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
+                    FilterProp::HasSupertype {
+                        value: Supertype::Legendary,
+                    },
+                    FilterProp::Token,
+                ])),
+                use_lki: true,
+                subject_slot: None,
+                subject: ObjectScope::Target,
+            }
+        );
+    }
+
+    /// **SHAPE.** Chain-level wiring for the verbatim Oracle text of every class
+    /// card: the gated follow-up of each "Destroy target <land>" carries the
+    /// `PastNounQuality` condition. Runtime semantics are pinned by the
+    /// integration witnesses in `p3_referent_predicates/past_noun_quality.rs`.
+    #[test]
+    fn past_noun_quality_gates_reach_the_chain() {
+        let nonbasic = FilterProp::NotSupertype {
+            value: Supertype::Basic,
+        };
+        let snow = FilterProp::HasSupertype {
+            value: Supertype::Snow,
+        };
+        let legendary = FilterProp::HasSupertype {
+            value: Supertype::Legendary,
+        };
+        let cases = [
+            (
+                "Thermokarst",
+                "Destroy target land. If that land was a snow land, you gain 1 life.",
+                "Sorcery",
+                vec![],
+                snow.clone(),
+            ),
+            (
+                "Icequake",
+                "Destroy target land. If that land was a snow land, Icequake deals 1 damage to that land's controller.",
+                "Sorcery",
+                vec![],
+                snow,
+            ),
+            (
+                "Feast of Worms",
+                "Destroy target land. If that land was legendary, its controller sacrifices another land of their choice.",
+                "Sorcery",
+                vec!["Arcane".to_string()],
+                legendary,
+            ),
+            (
+                "Molten Rain",
+                "Destroy target land. If that land was nonbasic, Molten Rain deals 2 damage to the land's controller.",
+                "Sorcery",
+                vec![],
+                nonbasic.clone(),
+            ),
+            (
+                "Choking Sands",
+                "Destroy target non-Swamp land. If that land was nonbasic, Choking Sands deals 2 damage to the land's controller.",
+                "Sorcery",
+                vec![],
+                nonbasic.clone(),
+            ),
+            (
+                "Helldozer",
+                "{B}{B}{B}, {T}: Destroy target land. If that land was nonbasic, untap this creature.",
+                "Creature",
+                vec!["Zombie".to_string(), "Giant".to_string()],
+                nonbasic,
+            ),
+        ];
+        for (name, oracle, card_type, subtypes, property) in cases {
+            let parsed = crate::parser::oracle::parse_oracle_text(
+                oracle,
+                name,
+                &[],
+                &[card_type.to_string()],
+                &subtypes,
+            );
+            let root = parsed
+                .abilities
+                .first()
+                .unwrap_or_else(|| panic!("{name}: one ability parses"));
+            // Reach guard: the root is the land destruction, and nothing in the
+            // chain is a strict gap.
+            assert!(
+                matches!(
+                    &*root.effect,
+                    Effect::Destroy { target: TargetFilter::Typed(typed), .. }
+                        if typed.type_filters.contains(&TypeFilter::Land)
+                ),
+                "{name}: root must destroy a land, got {:?}",
+                root.effect
+            );
+            let _ = crate::types::ability_visit::visit_ability_def(root, &mut |effect| {
+                assert!(
+                    !matches!(effect, Effect::Unimplemented { .. }),
+                    "{name}: no strict gap in the chain"
+                );
+                std::ops::ControlFlow::Continue(())
+            });
+            let gated = root
+                .sub_ability
+                .as_deref()
+                .unwrap_or_else(|| panic!("{name}: gated follow-up parses"));
+            assert_eq!(
+                gated.condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    filter: TargetFilter::Typed(TypedFilter::land().properties(vec![property])),
+                    use_lki: true,
+                    subject_slot: None,
+                    subject: ObjectScope::Target,
+                }),
+                "{name}: follow-up gate"
+            );
+        }
     }
 
     #[test]
@@ -20583,7 +20944,8 @@ mod referent_owner_tests {
             condition,
             Some(quantity(
                 QuantityRef::Power {
-                    scope: ObjectScope::Source
+                    scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
                 Comparator::LE,
                 QuantityExpr::Fixed { value: 16 }

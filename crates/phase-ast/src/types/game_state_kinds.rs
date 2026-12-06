@@ -107,8 +107,8 @@ pub enum CastingVariant {
     /// Normal spell cast — no special resolution behavior.
     #[default]
     Normal,
-    /// CR 715.4: Cast as the Adventure half. On resolution, exiled with
-    /// AdventureCreature permission and creature face restored.
+    /// CR 715.3d + CR 715.4: Cast as the Adventure half. On resolution, exiled
+    /// with AdventureCreature permission and its normal face restored.
     Adventure,
     /// CR 720.3d / CR 720.4: Cast as the Omen half. On resolution, shuffled
     /// into its owner's library with normal characteristics restored.

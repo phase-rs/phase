@@ -15,6 +15,7 @@ use super::super::oracle_nom::duration::parse_duration;
 use super::super::oracle_nom::enters_under::{
     bind_control_clause, fold_control_clauses, name_entry_control_antecedent,
 };
+use super::super::oracle_nom::filter::parse_not_chosen_this_way;
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::primitives::parse_keyword_name;
 use super::super::oracle_nom::target::controller_phrase_among;
@@ -3134,7 +3135,10 @@ fn starts_with_damage_amount_continuation(trimmed_lower: &str) -> bool {
     {
         return rest.is_empty() || rest.starts_with([' ', ',', '.']);
     }
-    let Some((_amount, rest)) = crate::parser::oracle_util::parse_count_expr(trimmed_lower) else {
+    let Some((_amount, rest)) = crate::parser::oracle_util::parse_count_expr(trimmed_lower)
+        .ok()
+        .flatten()
+    else {
         return false;
     };
     tag::<_, _, OracleError<'_>>("damage").parse(rest).is_ok()
@@ -4819,6 +4823,7 @@ fn mana_spent_amount_conjunct_prepend(before_and: &str, remainder_trimmed: &str)
     let amount_matches = match noun {
         ElidedHeadNoun::Damage => starts_with_damage_amount_continuation(remainder_sentence),
         ElidedHeadNoun::Life => parse_count_expr(remainder_sentence)
+            .ok()?
             .is_some_and(|(_, rest)| tag::<_, _, OracleError<'_>>("life").parse(rest).is_ok()),
     };
     if !amount_matches {
@@ -8817,7 +8822,7 @@ pub(super) fn parse_dig_from_among(
                 },
                 rest,
             )
-        } else if let Some((expr, remainder)) = parse_count_expr(after_put) {
+        } else if let Some((expr, remainder)) = parse_count_expr(after_put).ok()? {
             // CR 701.20e: literal → `Fixed` (identical lowering); "X" → `Variable`
             // → dynamic keep carried through `Dig.keep_count_expr`.
             (
@@ -8944,7 +8949,7 @@ pub(super) fn parse_dig_from_among(
         } else if let Ok((rest, _)) = nom_primitives::parse_article.parse(after_put) {
             // "a creature card" / "an artifact card" — up_to 1 (player may choose none)
             (PutCount::up(1), rest)
-        } else if let Some((expr, remainder)) = parse_count_expr(after_put) {
+        } else if let Some((expr, remainder)) = parse_count_expr(after_put).ok()? {
             // CR 701.20e: explicit count — literal ("two creature cards" → exactly
             // 2, `Fixed`, identical lowering) or dynamic ("X cards from among them"
             // → `Variable`, carried through `Dig.keep_count_expr`; Stargaze).
@@ -9054,7 +9059,7 @@ pub(super) fn parse_dig_from_among(
                 nom_primitives::parse_number
                     .parse(rest)
                     .map_or(PutCount::up(1), |(_, n)| PutCount::up(n))
-            } else if let Some((expr, _)) = parse_count_expr(after_put) {
+            } else if let Some((expr, _)) = parse_count_expr(after_put).ok()? {
                 // CR 701.20e: literal → `Fixed`; "X" → `Variable` (dynamic keep).
                 // CR 608.2d: a "you may" verb prefix makes the keep optional.
                 if prefix_optional {
@@ -11380,7 +11385,7 @@ fn parse_not_chosen_this_way_choose_and_sacrifice_rest_filter(
     ))
     .parse(input)?;
     let (input, _) = alt((parse_nonland_permanent_domain, parse_creature_domain)).parse(input)?;
-    let (input, _) = tag(" not chosen this way").parse(input)?;
+    let (input, _) = preceded(tag(" "), parse_not_chosen_this_way).parse(input)?;
     Ok((input, None))
 }
 
@@ -11515,6 +11520,7 @@ pub(super) fn source_token_power_value() -> PtValue {
     PtValue::Quantity(QuantityExpr::Ref {
         qty: QuantityRef::Power {
             scope: ObjectScope::Source,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
     })
 }
@@ -11578,7 +11584,7 @@ fn token_followup_pt_expr_is_allowed(expr: &QuantityExpr, stat: TokenFollowupSta
         return false;
     };
     let scope = match (qty, stat) {
-        (QuantityRef::Power { scope }, TokenFollowupStat::Power)
+        (QuantityRef::Power { scope, .. }, TokenFollowupStat::Power)
         | (QuantityRef::Toughness { scope }, TokenFollowupStat::Toughness) => scope,
         _ => return false,
     };
@@ -18529,7 +18535,7 @@ mod tests {
             Some((
                 PtValue::Quantity(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Demonstrative,
+                        scope: ObjectScope::Demonstrative, target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 }),
                 PtValue::Quantity(QuantityExpr::Ref {
@@ -18587,7 +18593,8 @@ mod tests {
             power,
             &PtValue::Quantity(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
-                    scope: ObjectScope::Source
+                    scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );
@@ -18661,6 +18668,7 @@ mod tests {
             &PtValue::Quantity(QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Demonstrative,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             })
         );

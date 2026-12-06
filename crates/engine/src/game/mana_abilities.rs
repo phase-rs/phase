@@ -28,6 +28,7 @@ use crate::types::mana::{
 #[cfg(test)]
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
+use crate::types::resolution::OptionalEffectPromptOwner;
 use crate::types::statics::StaticModeKind;
 use crate::types::triggers::trigger_mode_observes_mana_event;
 use crate::types::zones::Zone;
@@ -5071,8 +5072,39 @@ fn resume_mana_ability_root_payment(
         ManaAbilityResume::ManaAbilityManaPayment {
             pending_mana_ability,
         } => continue_mana_ability_activation(state, *pending_mana_ability, events),
+        ManaAbilityResume::OptionalEffectPayment { .. } => Ok(restore_optional_effect_offer(
+            state,
+            mana_source_controller,
+            resume,
+        )),
         resume => Ok(resume_waiting_for(mana_source_controller, resume)),
     }
+}
+
+/// CR 605.3a + CR 608.2d: the one stateful restoration of a mana root parked
+/// at an optional "you may pay {cost}" offer, completed or cancelled.
+/// [`resume_waiting_for`] rebuilds the prompt — the single authority for its
+/// fields — and handing the offer frame's prompt back to it
+/// ([`OptionalEffectPromptOwner::Frame`]) in the same step keeps the restored
+/// prompt and the frame's ownership consistent. Every non-synchronous end of
+/// an `OptionalEffectPayment` root (a settled colour choice, its own mana
+/// payment window, a cancelled activation, a deferred life payment, an
+/// activation retired because its payer left the game —
+/// `engine_payment_choices::return_departed_payer_to_optional_offer`) routes
+/// through here; the stack validator refuses a `ManaAbility` owner at the
+/// restored prompt, so a path that skipped it would fail loudly.
+pub(crate) fn restore_optional_effect_offer(
+    state: &mut GameState,
+    mana_source_controller: PlayerId,
+    resume: ManaAbilityResume,
+) -> WaitingFor {
+    debug_assert!(matches!(
+        resume,
+        ManaAbilityResume::OptionalEffectPayment { .. }
+    ));
+    let wait = resume_waiting_for(mana_source_controller, resume);
+    state.set_optional_effect_prompt_owner(OptionalEffectPromptOwner::Frame);
+    wait
 }
 
 /// CR 118.3b + CR 119.4 + CR 616.1: Finish the outer action after a
@@ -5237,6 +5269,14 @@ pub(crate) fn finish_mana_root_after_deferred_life_payment(
         ManaAbilityResume::ManaAbilityManaPayment {
             pending_mana_ability,
         } => continue_mana_ability_activation(state, *pending_mana_ability, events),
+        // CR 605.3a + CR 608.2d: the produced mana is already in the payer's
+        // pool and the optional-effect payment has not begun, so the deferred
+        // life component finishing simply returns to the parked offer; the
+        // payment is spent from that pool when the player answers. The shared
+        // restoration also releases the offer frame's mana-ability wait.
+        ManaAbilityResume::OptionalEffectPayment { .. } => {
+            Ok(restore_optional_effect_offer(state, player, resume))
+        }
         ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. }
         | ManaAbilityResume::CombatTaxPayment { .. } => Err(EngineError::InvalidAction(
@@ -7083,6 +7123,23 @@ pub(crate) fn resume_waiting_for(
             remaining,
             affected_object,
             repeat,
+        },
+        // CR 605.3a + CR 608.2d: the parked optional-effect offer, restored
+        // verbatim so the completed mana ability returns to the exact prompt.
+        ManaAbilityResume::OptionalEffectPayment {
+            player,
+            decision_subject_id,
+            source_id,
+            description,
+            may_trigger_key,
+            same_card_may_trigger_choice_available,
+        } => WaitingFor::OptionalEffectChoice {
+            player,
+            decision_subject_id,
+            source_id,
+            description,
+            may_trigger_key,
+            same_card_may_trigger_choice_available,
         },
         ManaAbilityResume::EffectPayCost { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }

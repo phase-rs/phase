@@ -27,6 +27,7 @@ import {
   abandonPendingDispatches,
   dispatchAction,
   dispatchActionForGameSession,
+  dispatchActionWithOutcome,
   dispatchAiActionProposal,
   dispatchInteraction,
   isDispatchIdle,
@@ -320,6 +321,34 @@ describe("work in flight when Undo is pressed", () => {
     expect(loggedLines()).toEqual(EARLIER_LINES);
     expect(useGameStore.getState().stateHistory).toEqual([]);
     expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+  });
+
+  it("tells an outcome caller its pass was taken back, at the undo and not when the animation ends", async () => {
+    const { adapter, applies } = await startGame();
+    applies(AFTER_FIRST_PASS, FIRST_PASS);
+    await dispatchAction({ type: "PassPriority" }, HUMAN);
+
+    applies(AFTER_SECOND_PASS, SECOND_PASS, [LIFE_LOSS]);
+    const settled: string[] = [];
+    const inFlight = dispatchActionWithOutcome({ type: "PassPriority" }, HUMAN)
+      .then((outcome) => { settled.push("in-flight"); return outcome; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isDispatchIdle()).toBe(false);
+    const queued = dispatchActionWithOutcome({ type: "SetPhaseStops", data: { stops: [] } }, HUMAN)
+      .then((outcome) => { settled.push("queued"); return outcome; });
+
+    await undoLastAction();
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
+    // Both callers know before the animation window ends; the queued one first.
+    await expect(queued).resolves.toEqual({ status: "superseded", cause: "undo" });
+    await expect(inFlight).resolves.toEqual({ status: "superseded", cause: "undo" });
+    expect(settled).toEqual(["queued", "in-flight"]);
+
+    await vi.runAllTimersAsync();
+    expect(settled).toEqual(["queued", "in-flight"]);
+    expect(adapter.submitAction).toHaveBeenCalledTimes(2);
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    expect(useGameStore.getState().stateHistory).toEqual([]);
   });
 
   it("adds no log lines for an AI play still animating when Z is pressed", async () => {

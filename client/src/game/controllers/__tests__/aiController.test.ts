@@ -11,21 +11,23 @@ import {
 import { buildGameState, buildPendingCast } from "../../../test/factories/gameStateFactory";
 
 const dispatchMocks = vi.hoisted(() => ({
+  abandonPendingDispatches: vi.fn<(options?: { cause?: string }) => void>(),
   dispatchAiActionProposal: vi.fn<
     (proposal: AiActionProposal) => Promise<{ status: "applied" | "stale" }>
   >(),
 }));
 const { dispatchAiActionProposal } = dispatchMocks;
 const notifyEngineLost = vi.fn();
-const attemptStateRehydrate = vi.fn<() => Promise<boolean>>(async () => false);
+const attemptStateRehydrate = vi.fn<(beforeRestoreCommit?: () => void) => Promise<boolean>>(async () => false);
 const isEnginePanic = vi.fn<(error: unknown) => boolean>(() => false);
 const routePanic = vi.fn<(reason: string, panic?: string) => Promise<void>>(async () => {});
 
 vi.mock("../../dispatch", () => ({
+  abandonPendingDispatches: dispatchMocks.abandonPendingDispatches,
   dispatchAiActionProposal: dispatchMocks.dispatchAiActionProposal,
 }));
 vi.mock("../../engineRecovery", () => ({
-  attemptStateRehydrate: () => attemptStateRehydrate(),
+  attemptStateRehydrate: (beforeRestoreCommit?: () => void) => attemptStateRehydrate(beforeRestoreCommit),
   isEnginePanic: (error: unknown) => isEnginePanic(error),
   notifyEngineLost: (...args: unknown[]) => notifyEngineLost(...args),
   routePanic: (reason: string, panic?: string) => routePanic(reason, panic),
@@ -99,6 +101,7 @@ beforeEach(() => {
   // of nested retries to fit inside that same window.
   randomSpy = vi.spyOn(Math, "random").mockReturnValue(1);
   dispatchAiActionProposal.mockReset();
+  dispatchMocks.abandonPendingDispatches.mockReset();
   notifyEngineLost.mockReset();
   attemptStateRehydrate.mockReset();
   attemptStateRehydrate.mockResolvedValue(false);
@@ -427,7 +430,8 @@ describe("AI proposal controller", () => {
       .mockRejectedValueOnce(stateLost)
       .mockResolvedValueOnce(issued);
     // A real recovery publishes the restored board under a new session.
-    attemptStateRehydrate.mockImplementation(async () => {
+    attemptStateRehydrate.mockImplementation(async (beforeRestoreCommit) => {
+      beforeRestoreCommit?.();
       storeState.gameSessionGeneration += 1;
       return true;
     });
@@ -439,6 +443,9 @@ describe("AI proposal controller", () => {
     await runOnce();
 
     expect(attemptStateRehydrate).toHaveBeenCalledOnce();
+    // The fence it hands recovery names the cause, so a caller waiting on an
+    // outcome learns the action was superseded by the recovery, not abandoned.
+    expect(dispatchMocks.abandonPendingDispatches).toHaveBeenCalledWith({ cause: "recovery" });
     // The lost attempt asked once and was dropped: it neither looked the
     // proposal up again nor dispatched one into the restored session.
     expect(getAiActionProposal).toHaveBeenCalledOnce();

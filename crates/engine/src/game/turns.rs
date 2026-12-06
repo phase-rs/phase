@@ -5185,8 +5185,10 @@ pub(super) fn record_step_begin(state: &mut GameState, step: Phase) {
     }
 }
 
-/// CR 714.3c: As the precombat main phase begins, put a lore counter on each Saga
-/// the active player controls. This is a turn-based action, not a triggered ability.
+/// CR 505.4 + CR 714.3c: As the precombat main phase begins, the active player puts a lore
+/// counter on each Saga they control with one or more chapter abilities. A Saga whose chapter
+/// abilities were removed (CR 305.7: Urza's Saga under Blood Moon; CR 613.1f: a Saga creature
+/// under Humility) gets none. This is a turn-based action, not a triggered ability.
 fn add_lore_counters_to_sagas(state: &mut GameState, events: &mut Vec<GameEvent>) -> bool {
     let active = state.active_player;
     let saga_ids: Vec<_> = state
@@ -5194,13 +5196,13 @@ fn add_lore_counters_to_sagas(state: &mut GameState, events: &mut Vec<GameEvent>
         .iter()
         .copied()
         .filter(|id| {
+            // CR 714.3c + CR 714.2d: "with one or more chapter abilities" — the same authority
+            // CR 714.4's sacrifice reads, on the layer state settled by the phase's entry flush
+            // (hold_step_beginning_triggers).
             state
                 .objects
                 .get(id)
-                .map(|obj| {
-                    obj.controller == active && obj.card_types.subtypes.iter().any(|s| s == "Saga")
-                })
-                .unwrap_or(false)
+                .is_some_and(|obj| obj.controller == active && obj.final_chapter_number().is_some())
         })
         .collect();
 
@@ -5761,7 +5763,7 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
                 hold_step_beginning_triggers(state, events);
             }
             // CR 714.3c: As the precombat main phase begins, add a lore counter
-            // to each Saga the active player controls (turn-based action).
+            // to each Saga with chapter abilities the active player controls (turn-based action).
             if state.phase == Phase::PreCombatMain {
                 match resume {
                     None => {

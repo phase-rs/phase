@@ -50653,6 +50653,67 @@ fn bounded_object_exile_land_permissions_share_the_exile_play_ledger() {
     );
 }
 
+/// CR 715.3d + CR 116.2a: an exiled land-front adventurer's own Adventure
+/// permission is elected before a coexisting once-per-turn impulse grant, so
+/// playing it spends none of that grant's slot and the sibling land sharing
+/// the grant's source stays playable.
+/// No printed card stamps an object-attached `PlayFromExile` on an adventurer
+/// card already in exile: an impulse grant covers only cards its own
+/// instruction exiles, and the self-exiled Adventure is a new object
+/// (CR 400.7). Nearest printed card: Glimpse the Impossible. The test pins only
+/// the election order.
+#[test]
+fn adventure_authority_is_elected_before_a_coexisting_once_per_turn_exile_grant() {
+    let mut state = setup_game_at_main_phase();
+    let player = PlayerId(0);
+    add_extra_land_drop_source(&mut state, player);
+    let source = ObjectId(99_007);
+    let first = add_exiled_land(&mut state, player, "Adventure Town Stand-In");
+    let second = add_exiled_land(&mut state, player, "Impulse Forest Stand-In");
+    for land in [first, second] {
+        grant_object_exile_land_play_permission(
+            &mut state,
+            land,
+            player,
+            source,
+            CastFrequency::OncePerTurn,
+        );
+    }
+    state
+        .objects
+        .get_mut(&first)
+        .unwrap()
+        .casting_permissions
+        .push(CastingPermission::AdventureCreature);
+
+    let first_card_id = state.objects[&first].card_id;
+    apply_as_current(
+        &mut state,
+        GameAction::PlayLand {
+            object_id: first,
+            card_id: first_card_id,
+        },
+    )
+    .expect("the Adventure permission must authorize the land play");
+    assert_eq!(state.objects[&first].zone, Zone::Battlefield);
+    assert!(
+        !state.exile_play_permissions_used.contains(&source),
+        "the Adventure play must not spend the coexisting once-per-turn grant"
+    );
+
+    let second_card_id = state.objects[&second].card_id;
+    apply_as_current(
+        &mut state,
+        GameAction::PlayLand {
+            object_id: second,
+            card_id: second_card_id,
+        },
+    )
+    .expect("the unspent once-per-turn grant must still authorize the sibling land");
+    assert_eq!(state.objects[&second].zone, Zone::Battlefield);
+    assert!(state.exile_play_permissions_used.contains(&source));
+}
+
 /// CR 305.1 + CR 601.2a + CR 113.6b: A bounded static Play permission uses
 /// its `ExileCast` ledger for both land plays and later spell casts from its
 /// linked exile pool.
@@ -52981,6 +53042,7 @@ fn agatha_dynamic_power_reduces_controlled_creature_ability_cost() {
             minimum_mana: Some(1),
             dynamic_count: Some(QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             }),
             exemption: crate::types::statics::ActivationExemption::None,
             activator: None,
@@ -53254,6 +53316,7 @@ fn agatha_reduced_creature_ability_activates_via_production_path() {
                 minimum_mana: Some(1),
                 dynamic_count: Some(QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }),
                 exemption: crate::types::statics::ActivationExemption::None,
                 activator: None,
@@ -62535,23 +62598,27 @@ fn cost_rider_target_classifiers_cover_every_target_reading_shape() {
 
     // Already covered before the rewrite (reach guards).
     assert!(reads(&QuantityRef::Power {
-        scope: ObjectScope::Target
+        scope: ObjectScope::Target,
+        target_slot: crate::types::ability::PowerTargetSlot::Derived,
     }));
     assert!(reads(&QuantityRef::CountersOn {
         scope: ObjectScope::Target,
         counter_type: None
     }));
     assert!(!reads(&QuantityRef::Power {
-        scope: ObjectScope::Source
+        scope: ObjectScope::Source,
+        target_slot: crate::types::ability::PowerTargetSlot::Derived,
     }));
 
     // Newly covered: object scope of the chain root's declared target.
     assert!(reads(&QuantityRef::Power {
-        scope: ObjectScope::ChainRootTarget
+        scope: ObjectScope::ChainRootTarget,
+        target_slot: crate::types::ability::PowerTargetSlot::Derived,
     }));
     // A demonstrative back-reference is the effect-context referent, not a declared target.
     assert!(!reads(&QuantityRef::Power {
-        scope: ObjectScope::Demonstrative
+        scope: ObjectScope::Demonstrative,
+        target_slot: crate::types::ability::PowerTargetSlot::Derived,
     }));
 
     // Newly covered: player-relative reads of the target player.
@@ -62608,7 +62675,8 @@ fn cost_rider_target_classifiers_cover_every_target_reading_shape() {
     assert!(parsed_condition_reads_targets(
         &ParsedCondition::QuantityVsEachOpponent {
             lhs: QuantityRef::Power {
-                scope: ObjectScope::Target
+                scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             comparator: Comparator::GE,
             rhs: QuantityRef::HandSize {
@@ -62683,7 +62751,8 @@ fn cost_rider_target_classifiers_cover_every_target_reading_shape() {
     // A read settlement binds is not `Unbindable`.
     assert!(!quantity_ref_reads_target_object(
         &QuantityRef::Power {
-            scope: ObjectScope::Target
+            scope: ObjectScope::Target,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
         TargetRead::Unbindable
     ));
@@ -63526,6 +63595,7 @@ fn quantity_vs_each_opponent_skips_a_player_who_left_the_game() {
     let target_reading = ParsedCondition::QuantityVsEachOpponent {
         lhs: QuantityRef::Power {
             scope: ObjectScope::Target,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         },
         comparator: Comparator::GT,
         rhs: their_hand,

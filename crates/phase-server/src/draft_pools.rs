@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use draft_core::pack_generator::PackGenerator;
-use draft_core::set_pool::LimitedSetPool;
+use draft_core::set_pool::{LimitedSetPool, PackSlot, PackVariant, SheetDefinition};
 use draft_core::types::SetLayout;
+use engine::database::removed_cards::is_removed_offensive_card;
 
 #[derive(Default)]
 pub struct DraftPools {
@@ -23,7 +24,13 @@ impl DraftPools {
         let pools: BTreeMap<String, LimitedSetPool> = serde_json::from_slice(&bytes)?;
         let pools = pools
             .into_iter()
-            .map(|(code, pool)| (code.to_lowercase(), pool))
+            .filter_map(|(code, mut pool)| match normalize_catalog_exclusions(&mut pool) {
+                Ok(()) => Some((code.to_lowercase(), pool)),
+                Err(error) => {
+                    tracing::warn!(set = %code, %error, "Native draft pool unavailable after catalog exclusions");
+                    None
+                }
+            })
             .collect();
         Ok(Self { pools })
     }
@@ -126,12 +133,174 @@ impl DraftPools {
     }
 }
 
+fn normalize_catalog_exclusions(pool: &mut LimitedSetPool) -> Result<(), String> {
+    pool.prints
+        .retain(|print| !is_removed_offensive_card(&print.name));
+    let mut changed = BTreeSet::new();
+    for (name, sheet) in &mut pool.sheets {
+        let original_len = sheet.cards.len();
+        sheet
+            .cards
+            .retain(|card| !is_removed_offensive_card(&card.name));
+        if sheet.cards.len() == original_len {
+            continue;
+        }
+        sheet.total_weight = sheet
+            .cards
+            .iter()
+            .try_fold(0u64, |total, card| total.checked_add(card.weight))
+            .ok_or_else(|| format!("Sheet {name} has overflowing weights"))?;
+        changed.insert(name.clone());
+    }
+    validate_pruned_sheets(pool, &changed)
+}
+
+fn validate_pruned_sheets(pool: &LimitedSetPool, changed: &BTreeSet<String>) -> Result<(), String> {
+    if changed.is_empty() {
+        return Ok(());
+    }
+    for name in changed {
+        if pool.sheets[name].cards.is_empty() {
+            return Err(format!("Sheet {name} is empty"));
+        }
+    }
+
+    let references_changed = |slot: &PackSlot| {
+        slot.choices
+            .iter()
+            .any(|choice| changed.contains(choice.sheet.as_str()))
+    };
+    if let Some(slot) = pool
+        .pack_variants
+        .iter()
+        .flat_map(|variant| &variant.contents)
+        .find(|slot| references_changed(slot))
+    {
+        let total: u64 = pool
+            .pack_variants
+            .iter()
+            .map(|variant| u64::from(variant.weight))
+            .sum();
+        if total == 0 || total != u64::from(pool.pack_variants_total_weight) {
+            return Err(format!(
+                "Invalid pack variant weights for slot {}",
+                slot.slot
+            ));
+        }
+    }
+
+    for variant in pool
+        .pack_variants
+        .iter()
+        .filter(|variant| variant.weight > 0 && variant.contents.iter().any(references_changed))
+    {
+        for slot in variant
+            .contents
+            .iter()
+            .filter(|slot| references_changed(slot))
+        {
+            let sole_choice = slot.choices.len() == 1;
+            if !sole_choice && slot.choices.iter().all(|choice| choice.weight == 0) {
+                return Err(format!("Slot {} has no positive choice weights", slot.slot));
+            }
+            for choice in slot
+                .choices
+                .iter()
+                .filter(|choice| sole_choice || choice.weight > 0)
+            {
+                if changed.contains(choice.sheet.as_str())
+                    && !pruned_sheet_fills_slot(&pool.sheets[&choice.sheet], slot.count)
+                {
+                    return Err(format!(
+                        "Sheet {} cannot fill slot {} ({} cards)",
+                        choice.sheet, slot.slot, slot.count
+                    ));
+                }
+            }
+        }
+        validate_pruned_backfill(pool, variant)?;
+    }
+    Ok(())
+}
+
+fn validate_pruned_backfill(pool: &LimitedSetPool, variant: &PackVariant) -> Result<(), String> {
+    let Some((name, backfill)) = PackGenerator::backfill_sheet(pool, variant) else {
+        return Ok(());
+    };
+
+    let available: BTreeSet<_> = backfill
+        .cards
+        .iter()
+        .filter(|card| card.weight > 0)
+        .map(|card| (card.set_code.as_str(), card.collector_number.as_str()))
+        .collect();
+    let mut needs_backfill = false;
+    let mut required = 0;
+    for slot in &variant.contents {
+        let count = usize::from(slot.count);
+        // Bound the demand per slot across every selectable sheet. Direct
+        // draws from any sheet can consume backfill identities, including foil
+        // draws of the same printing and draws from earlier slots.
+        required += slot
+            .choices
+            .iter()
+            .filter(|choice| slot.choices.len() == 1 || choice.weight > 0)
+            .map(|choice| {
+                let Some(sheet) = pool.sheets.get(&choice.sheet) else {
+                    needs_backfill |= count > 0;
+                    return count;
+                };
+                let positive = sheet.cards.iter().filter(|card| card.weight > 0);
+                let drawn = if sheet.fixed {
+                    positive.clone().map(|card| card.weight as usize).sum()
+                } else if sheet.allow_duplicates && positive.clone().next().is_some() {
+                    count
+                } else {
+                    count.min(positive.clone().count())
+                };
+                let deficit = count.saturating_sub(drawn);
+                needs_backfill |= deficit > 0;
+                let overlap = sheet
+                    .cards
+                    .iter()
+                    .filter(|card| {
+                        available
+                            .contains(&(card.set_code.as_str(), card.collector_number.as_str()))
+                    })
+                    .count();
+                deficit + drawn.min(overlap)
+            })
+            .max()
+            .unwrap_or_default();
+    }
+    if needs_backfill && required > available.len() {
+        return Err(format!("Sheet {name} cannot backfill pack variant"));
+    }
+    Ok(())
+}
+
+// Mirror the generator's three draw modes. Each slot must fill independently
+// because backfill can run out of distinct printings.
+fn pruned_sheet_fills_slot(sheet: &SheetDefinition, count: u8) -> bool {
+    if sheet.fixed {
+        sheet.total_weight == u64::from(count)
+    } else if count == 0 {
+        true
+    } else if sheet.allow_duplicates {
+        sheet.total_weight > 0
+    } else {
+        sheet.cards.iter().filter(|card| card.weight > 0).count() >= usize::from(count)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
     use std::io::Write;
 
-    use draft_core::set_pool::{PackSlot, PackVariant};
+    use draft_core::set_pool::{
+        LimitedCardPrint, PackVariant, Rarity, SheetCard, WeightedSheetChoice,
+    };
 
     use super::*;
 
@@ -162,6 +331,383 @@ mod tests {
                 .map(|(code, cards_per_pack)| (code.to_lowercase(), pool(code, cards_per_pack)))
                 .collect(),
         }
+    }
+
+    const EXCLUDED: &str = "Stone-Throwing Devils";
+
+    fn sheet_card(name: &str, set: &str, number: &str, weight: u64) -> SheetCard {
+        SheetCard {
+            name: name.into(),
+            set_code: set.into(),
+            collector_number: number.into(),
+            rarity: Rarity::Common,
+            weight,
+            foil_finish: None,
+            colors: vec![],
+            cmc: 0,
+            type_line: String::new(),
+            draft_effect: None,
+        }
+    }
+
+    fn sheet(cards: Vec<SheetCard>) -> SheetDefinition {
+        SheetDefinition {
+            total_weight: cards.iter().map(|card| card.weight).sum(),
+            cards,
+            ..Default::default()
+        }
+    }
+
+    fn slot(name: &str, count: u8) -> PackSlot {
+        PackSlot {
+            slot: name.into(),
+            count,
+            choices: vec![WeightedSheetChoice {
+                sheet: name.into(),
+                weight: 1,
+            }],
+        }
+    }
+
+    fn artifact_pool(
+        code: &str,
+        slots: Vec<PackSlot>,
+        sheets: impl IntoIterator<Item = (&'static str, SheetDefinition)>,
+    ) -> LimitedSetPool {
+        let mut pool = pool(code, 0);
+        pool.pack_variants[0].contents = slots;
+        pool.sheets = sheets
+            .into_iter()
+            .map(|(key, sheet)| (key.into(), sheet))
+            .collect();
+        pool
+    }
+
+    fn load_artifact(pools: &[LimitedSetPool]) -> DraftPools {
+        let entries: BTreeMap<_, _> = pools.iter().map(|pool| (&pool.code, pool)).collect();
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        serde_json::to_writer(&mut file, &entries).unwrap();
+        DraftPools::from_path(file.path()).unwrap()
+    }
+
+    #[test]
+    fn native_sealed_pack_data_omits_catalog_exclusions() {
+        use draft_core::session::apply;
+        use draft_core::types::{
+            DeckAddableCards, DraftAction, DraftConfig, DraftKind, DraftSeat, DraftSession,
+            DraftSource, DraftStatus,
+        };
+        use draft_core::view::filter_for_player;
+        use engine::types::PlayerId;
+
+        let code = "ARN";
+        let mut commons = sheet(vec![
+            sheet_card(EXCLUDED, "arn", "33", 1000),
+            sheet_card("Forest", "m21", "274", 2),
+            sheet_card("Island", "m21", "263", 0),
+        ]);
+        commons.allow_duplicates = true;
+        let mut artifact = artifact_pool(code, vec![slot("common", 2)], [("common", commons)]);
+        artifact.prints = [
+            ("arn:33", EXCLUDED, "arn", "33"),
+            (
+                "d2df9ae2-3b2e-5527-b3d0-c4bf5fd4142c",
+                "Forest",
+                "m21",
+                "274",
+            ),
+            (
+                "a2cfefab-7490-512e-9cef-0bd3bbc22fef",
+                "Island",
+                "m21",
+                "263",
+            ),
+        ]
+        .into_iter()
+        .map(|(id, name, set, number)| LimitedCardPrint {
+            print_id: id.into(),
+            name: name.into(),
+            set_code: set.into(),
+            collector_number: number.into(),
+            rarity: Rarity::Common,
+            booster_eligible: true,
+        })
+        .collect();
+        let pools = load_artifact(&[artifact]);
+        let generator = pools.generator_for_sequence(&[code.into()]).unwrap();
+        let config = DraftConfig {
+            flow: Default::default(),
+            selection_policy: Default::default(),
+            clock_policy: Default::default(),
+            source: DraftSource::single_set(code),
+            set_code: code.into(),
+            kind: DraftKind::Sealed,
+            pod_size: 2,
+            cards_per_pack: 2,
+            pack_count: 6,
+            min_deck_size: DraftKind::Sealed.procedure().min_deck_size,
+            addable_cards: DeckAddableCards::standard_basics(),
+            rng_seed: 42,
+            tournament_format: Default::default(),
+            pod_policy: Default::default(),
+            spectator_visibility: Default::default(),
+        };
+        let seats = (0..2)
+            .map(|seat| DraftSeat::Human {
+                player_id: PlayerId(seat),
+                display_name: format!("Player {seat}"),
+            })
+            .collect();
+        let mut session = DraftSession::new(config, seats, "SEALED".into());
+        apply(&mut session, DraftAction::StartDraft, Some(&generator)).unwrap();
+        for seat in 0..2 {
+            let view = filter_for_player(&session, seat);
+            assert_eq!(view.status, DraftStatus::Deckbuilding);
+            let packs = view.sealed_packs.unwrap();
+            assert_eq!(packs.len(), 6);
+            for pack in packs {
+                assert_eq!(pack.len(), 2);
+                for card in pack {
+                    assert_eq!(
+                        (&*card.name, &*card.set_code, &*card.collector_number),
+                        ("Forest", "m21", "274")
+                    );
+                }
+            }
+        }
+        let pool = pools.pool_for_set(code).unwrap();
+        assert_eq!(
+            pool.prints
+                .iter()
+                .map(|print| print.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Forest", "Island"]
+        );
+        let sheet = &pool.sheets["common"];
+        assert_eq!(sheet.total_weight, 2);
+        assert_eq!(
+            sheet
+                .cards
+                .iter()
+                .map(|card| (card.name.as_str(), card.weight))
+                .collect::<Vec<_>>(),
+            [("Forest", 2), ("Island", 0)]
+        );
+    }
+
+    #[test]
+    fn native_pack_admission_refuses_exhausted_pruned_backfill() {
+        use draft_core::pack_source::PackSource;
+        use rand::SeedableRng;
+
+        let artifact = artifact_pool(
+            "ARN",
+            vec![slot("common", 1), slot("supplemental", 1)],
+            [
+                (
+                    "common",
+                    sheet(vec![
+                        sheet_card("Forest", "m21", "274", 1),
+                        sheet_card(EXCLUDED, "arn", "33", 1),
+                    ]),
+                ),
+                // Extraction preserves the original weight when the UUID is unresolved.
+                (
+                    "supplemental",
+                    SheetDefinition {
+                        total_weight: 1,
+                        ..Default::default()
+                    },
+                ),
+            ],
+        );
+        let codes = ["ARN".into()];
+        let open = |generator: &PackGenerator| {
+            let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+            generator.generate_pack(&mut rng, 0, 0).0
+        };
+        let unpruned = PackGenerator::for_sequence(vec![artifact.clone()], &codes).unwrap();
+        let pack = open(&unpruned);
+        assert_eq!(pack.len(), 2);
+        assert!(pack.iter().any(|card| card.name == EXCLUDED));
+
+        let mut fillable = artifact.clone();
+        let commons = fillable.sheets.get_mut("common").unwrap();
+        commons.cards.push(sheet_card("Island", "m21", "263", 1));
+        commons.total_weight += 1;
+        let pools = load_artifact(&[fillable]);
+        let pack = open(&pools.generator_for_sequence(&codes).unwrap());
+        assert_eq!(pack.len(), 2);
+        assert!(pack.iter().all(|card| card.name != EXCLUDED));
+
+        let pools = load_artifact(&[artifact]);
+        if let Ok(generator) = pools.generator_for_sequence(&codes) {
+            // With only the backfill check bypassed, pruning and real collation
+            // still run. The remaining Forest fills the common slot once.
+            let pack = open(&generator);
+            assert_eq!(pack.len(), 1);
+            assert_eq!(pack[0].name, "Forest");
+            panic!("native admission allowed a short pack after pruning");
+        }
+        assert!(pools.pool_for_set("arn").is_none());
+    }
+
+    #[test]
+    fn native_pack_admission_refuses_exhausted_switched_backfill() {
+        use draft_core::pack_source::PackSource;
+        use rand::SeedableRng;
+
+        let artifact = artifact_pool(
+            "ARN",
+            vec![slot("common", 1), slot("basic", 2), slot("supplemental", 1)],
+            [
+                (
+                    "common",
+                    sheet(vec![
+                        sheet_card("Forest", "m21", "274", 1),
+                        sheet_card("Island", "m21", "263", 1),
+                        sheet_card(EXCLUDED, "arn", "33", 1),
+                    ]),
+                ),
+                (
+                    "basic",
+                    sheet(vec![
+                        sheet_card("Swamp", "m21", "266", 1),
+                        sheet_card("Mountain", "m21", "269", 1),
+                    ]),
+                ),
+            ],
+        );
+        let codes = ["ARN".into()];
+        let open = |generator: &PackGenerator| {
+            let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+            generator.generate_pack(&mut rng, 0, 0).0
+        };
+        let unpruned = PackGenerator::for_sequence(vec![artifact.clone()], &codes).unwrap();
+        assert_eq!(open(&unpruned).len(), 4);
+
+        // An extra row keeps common as the backfill source after pruning.
+        let mut fillable = artifact.clone();
+        let commons = fillable.sheets.get_mut("common").unwrap();
+        commons.cards.push(sheet_card("Forest", "m21", "273", 1));
+        commons.total_weight += 1;
+        let pools = load_artifact(&[fillable]);
+        let pack = open(&pools.generator_for_sequence(&codes).unwrap());
+        assert_eq!(pack.len(), 4);
+        assert!(pack.iter().all(|card| card.name != EXCLUDED));
+
+        let pools = load_artifact(&[artifact]);
+        if let Ok(generator) = pools.generator_for_sequence(&codes) {
+            let pack = open(&generator);
+            assert_eq!(pack.len(), 3);
+            assert!(pack.iter().all(|card| card.name != EXCLUDED));
+            panic!("native admission allowed a three-card pack after the backfill source switched");
+        }
+        assert!(pools.pool_for_set("arn").is_none());
+    }
+
+    #[test]
+    fn native_pack_admission_refuses_unfillable_pruned_sheet() {
+        use draft_core::pack_source::PackSource;
+        use rand::SeedableRng;
+
+        let excluded = sheet_card(EXCLUDED, "arn", "33", 1);
+        let forest = sheet_card("Forest", "m21", "274", 1);
+        let island = sheet_card("Island", "m21", "263", 1);
+        let backup = sheet(vec![island.clone()]);
+        let mut fixed = sheet(vec![
+            excluded.clone(),
+            sheet_card("Forest", "m21", "274", 2),
+        ]);
+        fixed.fixed = true;
+        let mut fixed_slot = slot("common", 1);
+        // A single choice is unconditional even when its weight is zero.
+        fixed_slot.choices[0].weight = 0;
+        let mut weighted_slot = fixed_slot.clone();
+        weighted_slot.choices.push(WeightedSheetChoice {
+            sheet: "backup".into(),
+            weight: 1,
+        });
+        let valid_pool = |count| {
+            let mut sheet = backup.clone();
+            sheet.allow_duplicates = true;
+            artifact_pool("M21", vec![slot("backup", count)], [("backup", sheet)])
+        };
+        let cases = [
+            (
+                "emptied",
+                slot("common", 1),
+                sheet(vec![excluded.clone()]),
+                1,
+            ),
+            (
+                "too few positive rows",
+                slot("common", 2),
+                sheet(vec![excluded, forest]),
+                2,
+            ),
+            ("fixed count mismatch", fixed_slot, fixed.clone(), 3),
+            ("fixed zero-count slot", slot("common", 0), fixed.clone(), 3),
+        ];
+        let mut admitted = Vec::new();
+        for (case, affected_slot, affected_sheet, control_count) in cases {
+            let valid = valid_pool(affected_slot.count + 1);
+            let variant = artifact_pool(
+                "ARN",
+                vec![affected_slot, slot("backup", 1)],
+                [("common", affected_sheet), ("backup", backup.clone())],
+            );
+            let pools = load_artifact(&[variant, valid]);
+            let admission = pools.generator_for_sequence(&["ARN".into()]);
+            if let Ok(generator) = &admission {
+                // The gate-bypass probe keeps pruning active and reaches actual collation.
+                let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+                let pack = generator.generate_pack(&mut rng, 0, 0);
+                assert_eq!(pack.0.len(), control_count, "{case}");
+                assert!(pack.0.iter().all(|card| card.name != EXCLUDED));
+                admitted.push(case);
+            }
+            let chaos = pools.resolve_chaos_layout(&["M21".into(), "ARN".into()], 2, 6, 42);
+            if admission.is_err() {
+                assert!(pools.pool_for_set("arn").is_none(), "{case}");
+                assert_eq!(
+                    chaos.unwrap_err(),
+                    "No draft pool data for set: ARN",
+                    "{case}"
+                );
+            } else {
+                assert!(
+                    chaos.is_ok(),
+                    "{case}: Chaos control must reach generator admission"
+                );
+            }
+            assert!(
+                pools.generator_for_sequence(&["M21".into()]).is_ok(),
+                "{case}"
+            );
+        }
+        assert!(
+            admitted.is_empty(),
+            "sequence admitted unfillable ARN cases: {admitted:?}"
+        );
+
+        let valid = valid_pool(1);
+        let unreachable = artifact_pool(
+            "ARN",
+            vec![weighted_slot],
+            [("common", fixed), ("backup", backup)],
+        );
+        let pools = load_artifact(&[unreachable, valid]);
+        let generator = pools
+            .generator_for_sequence(&["ARN".into()])
+            .expect("a zero-weight alternative cannot be selected");
+        let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+        let pack = generator.generate_pack(&mut rng, 0, 0);
+        assert_eq!(pack.0.len(), 1);
+        assert_eq!(pack.0[0].name, island.name);
+        assert!(pools
+            .resolve_chaos_layout(&["M21".into(), "ARN".into()], 2, 6, 42)
+            .is_ok());
     }
 
     #[test]
