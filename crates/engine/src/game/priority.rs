@@ -421,10 +421,11 @@ pub(crate) enum StandingAutoPass {
 /// CR 117.3d: AutoPass yields ordinary priority, even with playable cards and
 /// even over an opponent's new spell or ability. Only a CR 732.2c precast copy
 /// shortcut (a pass that is not legal, `pass_priority_legality`) or a legacy
-/// latch restored from an older record holds the window, and a live
-/// stack-resolution session decides the windows it covers by its own policy;
-/// required choices are separate prompts, never priority passes. `None` leaves the window to its
-/// owner's normal recommendation or bounded session.
+/// latch restored from an older record holds the window. It outranks a live
+/// stack-resolution session and a bounded Pass turn request of the same seat
+/// (`engine::priority_auto_pass_decision`, `engine::select_auto_pass_drive`);
+/// required choices are separate prompts, never priority passes. `None` leaves
+/// the window to its owner's normal recommendation or bounded session.
 pub(crate) fn auto_pass_standing(state: &GameState, player: PlayerId) -> Option<StandingAutoPass> {
     if !holds_auto_pass(state, player) {
         return None;

@@ -4201,9 +4201,9 @@ fn interrupted_auto_pass_is_not_passed_by_another_players_session() {
 #[test]
 fn an_opposing_push_no_longer_pauses_an_auto_pass_members_session() {
     let mut events = Vec::new();
-    // Only the Committed policy: a rechecking session decides each window by the
-    // ordinary ladder (`standing_priority_pass`), which never reads the Auto-pass
-    // mode, so its own policy, not the latch, owns that window.
+    // The Committed policy with the seat as a representative; the rechecking,
+    // non-representative and Pass turn cases are in
+    // `auto_pass_outranks_every_session_that_would_hold_its_window`.
     let mut state = auto_pass_state();
     crate::game::stack::push_to_stack(&mut state, stack_entry(PlayerId(1)), &mut events);
     assert!(state.priority_passing_interrupted.is_empty());
@@ -4225,6 +4225,134 @@ fn an_opposing_push_no_longer_pauses_an_auto_pass_members_session() {
         ),
         "the opposing push does not pause the session"
     );
+}
+
+/// How a session over an opposing object reaches the seat's window.
+#[derive(Clone, Copy, Debug)]
+enum SessionKind {
+    /// A rechecking stack-resolution session, no verified pass cached.
+    Rechecking,
+    /// A committed session whose only representative is P1; P0 holds a playable
+    /// activated ability, so the session alone would pause P0.
+    CommittedNonRepresentative,
+    /// P0's own Pass turn request (`UntilTurnBoundary`).
+    PassTurn,
+}
+
+/// P0's window over P1's spell with `kind` live. `push_first` puts the spell on the
+/// stack before the session (and the consent) exists; otherwise it is pushed after.
+fn session_over_an_opposing_spell(
+    kind: SessionKind,
+    mode: PriorityPassingMode,
+    push_first: bool,
+) -> GameState {
+    let mut state = priority_state();
+    state.priority_passing_modes.insert(PlayerId(0), mode);
+    let push = |state: &mut GameState| {
+        push_spell(
+            state,
+            ObjectId(40_100),
+            PlayerId(1),
+            draw_ability(ObjectId(40_100), PlayerId(1)),
+        );
+    };
+    if matches!(kind, SessionKind::CommittedNonRepresentative) {
+        add_non_mana_activated_artifact(&mut state, PlayerId(0));
+    }
+    if push_first {
+        push(&mut state);
+    }
+    match kind {
+        SessionKind::Rechecking => install_stack_resolution_session(
+            &mut state,
+            [PlayerId(0)].into_iter().collect(),
+            StackResolutionBudget::Unlimited,
+            StackResolutionPolicy::RecheckNoMeaningfulPriorityAction,
+            BTreeMap::new(),
+        ),
+        SessionKind::CommittedNonRepresentative => install_stack_resolution_session(
+            &mut state,
+            [PlayerId(1)].into_iter().collect(),
+            StackResolutionBudget::Unlimited,
+            StackResolutionPolicy::Committed,
+            BTreeMap::new(),
+        ),
+        SessionKind::PassTurn => {
+            state.auto_pass.insert(
+                PlayerId(0),
+                AutoPassMode::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                },
+            );
+        }
+    }
+    if !push_first {
+        push(&mut state);
+    }
+    state
+}
+
+/// CR 117.3d + CR 723.5: a standing Auto-pass is a full pass, so it outranks every
+/// session that would hold the seat's window over an opponent's new spell: a
+/// rechecking session, a committed session the seat does not represent (while it
+/// holds a playable ability), and the seat's own Pass turn request, whether the
+/// spell is pushed before or after the consent. Each case is shown against the
+/// same board on Fewer stops, where the session still holds the window. A legacy
+/// latch and the CR 732.2c shortcut still hold it, and Full control outranks all.
+#[test]
+fn auto_pass_outranks_every_session_that_would_hold_its_window() {
+    let drives = |state: &mut GameState| {
+        matches!(
+            select_auto_pass_drive(state, PlayerId(0)),
+            AutoPassDrive::Drive { .. }
+        )
+    };
+    for kind in [
+        SessionKind::Rechecking,
+        SessionKind::CommittedNonRepresentative,
+        SessionKind::PassTurn,
+    ] {
+        for push_first in [true, false] {
+            let label = format!("{kind:?}, push_first={push_first}");
+
+            // Control: on Fewer stops the same session still holds the window.
+            let mut held = session_over_an_opposing_spell(
+                kind,
+                PriorityPassingMode::SkipLowUseWindows,
+                push_first,
+            );
+            assert!(!drives(&mut held), "control must hold: {label}");
+            assert_ne!(
+                automatic_pass_authorization(&held, PlayerId(0)),
+                Some(true),
+                "control must not recommend a pass: {label}"
+            );
+
+            // Auto-pass: the window is driven and the recommendation passes.
+            let mut passed =
+                session_over_an_opposing_spell(kind, PriorityPassingMode::AutoPass, push_first);
+            assert!(drives(&mut passed), "Auto-pass drives the window: {label}");
+            assert_eq!(
+                automatic_pass_authorization(&passed, PlayerId(0)),
+                Some(true),
+                "Auto-pass recommends the pass: {label}"
+            );
+
+            // A legacy latch keeps the window; Full control outranks the mode.
+            let mut latched =
+                session_over_an_opposing_spell(kind, PriorityPassingMode::AutoPass, push_first);
+            latched.priority_passing_interrupted.insert(PlayerId(0));
+            assert!(!drives(&mut latched), "a legacy latch still holds: {label}");
+            let mut full =
+                session_over_an_opposing_spell(kind, PriorityPassingMode::FullControl, push_first);
+            assert!(!drives(&mut full), "Full control still holds: {label}");
+            assert_eq!(
+                automatic_pass_authorization(&full, PlayerId(0)),
+                Some(false),
+                "Full control refuses the pass: {label}"
+            );
+        }
+    }
 }
 
 /// CR 117.3d: the engine's recommendation never passes through an interrupted
@@ -4649,17 +4777,20 @@ fn a_real_copy_of_a_spell_does_not_interrupt_an_auto_pass_seat() {
     // resolves and asks P1, the controller, for its retarget choice.
     apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes");
     assert!(!holds_p0(&runner), "{:?}", runner.state().waiting_for);
-    let mut guard = 0;
-    while !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) && guard < 4 {
-        let chooser = match &runner.state().waiting_for {
-            WaitingFor::CopyRetarget { player, .. } => *player,
-            other => panic!("expected the copy's retarget choice, got {other:?}"),
-        };
-        assert_eq!(chooser, P1, "the decision is the controller's, not P0's");
-        apply(runner.state_mut(), chooser, GameAction::KeepAllCopyTargets)
-            .expect("the controller keeps the targets");
-        guard += 1;
+    // The required choice arrives (never silently skipped) and belongs to the
+    // controller, P1; nothing answered it for P1.
+    match &runner.state().waiting_for {
+        WaitingFor::CopyRetarget { player, .. } => {
+            assert_eq!(*player, P1, "the decision is the controller's, not P0's");
+        }
+        other => panic!("expected the copy's retarget choice, got {other:?}"),
     }
+    apply(runner.state_mut(), P1, GameAction::KeepAllCopyTargets)
+        .expect("the controller keeps the targets");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
     assert_eq!(
         runner.stack_names(),
         ["Lightning Bolt", "Lightning Bolt"],
@@ -4671,6 +4802,89 @@ fn a_real_copy_of_a_spell_does_not_interrupt_an_auto_pass_seat() {
         "P0's standing pass answers over the copy too: {:?}",
         runner.state().waiting_for
     );
+}
+
+/// CR 707.10c + CR 117.3d: a required choice is still the Auto-pass seat's own.
+/// P0 (Auto-pass, the turn owner) casts Lightning Bolt at P1 and Twincast on it;
+/// Auto-pass passes P0's windows, Twincast resolves, and the copy's retarget choice
+/// arrives at P0 and is not answered for it.
+#[test]
+fn an_auto_pass_seat_is_still_asked_for_its_own_copy_retarget() {
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+
+    const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+    const TWINCAST: &str =
+        "Copy target instant or sorcery spell. You may choose new targets for the copy.";
+
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for seat in 0..2u8 {
+        for _ in 0..12 {
+            scenario.add_card_to_library_top(PlayerId(seat), "Forest");
+        }
+    }
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    let twincast = scenario
+        .add_spell_to_hand_from_oracle(P0, "Twincast", true, TWINCAST)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+            generic: 0,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+        ],
+    );
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P0;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.priority_passes.clear();
+        state.priority_pass_count = 0;
+    }
+    idle_turn::opt_in(runner.state_mut(), [0]);
+    assert_eq!(
+        runner.state().priority_passing_mode(P0),
+        PriorityPassingMode::AutoPass
+    );
+
+    let _ = runner.cast(bolt).target_player(P1).commit();
+    let _ = runner.cast(twincast).target_object(bolt).commit();
+    // Auto-pass passes for P0 after each cast; run the rest of the window until the
+    // game needs something from a seat that is not driven.
+    let mut guard = 0;
+    while matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1)
+        && guard < 4
+    {
+        apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes");
+        guard += 1;
+    }
+    match &runner.state().waiting_for {
+        WaitingFor::CopyRetarget { player, .. } => {
+            assert_eq!(*player, P0, "the Auto-pass seat is asked, not skipped")
+        }
+        other => panic!("expected P0's copy retarget choice, got {other:?}"),
+    }
+    assert_eq!(
+        runner.stack_names().len(),
+        2,
+        "the copy is not finalized until P0 answers: {:?}",
+        runner.stack_names()
+    );
+    apply(runner.state_mut(), P0, GameAction::KeepAllCopyTargets).expect("P0 answers");
 }
 
 /// CR 117.3d: P1 has cast Lightning Bolt at P0, who is on standing Auto-pass and
@@ -5248,6 +5462,25 @@ fn completing_a_response_leaves_a_fresh_opposing_trigger_not_interrupting() {
         "P0's standing pass is not held over the ward trigger: {:?}",
         runner.state().waiting_for
     );
+
+    // The ward payment is a required decision and is shown to P0, the seat on
+    // Auto-pass, when the trigger resolves; nothing pays or declines for it.
+    let mut guard = 0;
+    while matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1)
+        && guard < 4
+    {
+        apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes");
+        guard += 1;
+    }
+    match &runner.state().waiting_for {
+        WaitingFor::UnlessPayment { player, .. } => {
+            assert_eq!(
+                *player, P0,
+                "the ward payment is asked of the targeting seat"
+            );
+        }
+        other => panic!("expected the ward payment prompt for P0, got {other:?}"),
+    }
 }
 
 /// CR 117.3d: choosing a different passing mode ends the interruption, and that
@@ -5764,39 +5997,69 @@ fn a_trigger_made_by_the_auto_pass_seats_own_pass_does_not_hold_it() {
     assert!(runner.state().priority_passing_interrupted.is_empty());
 }
 
-/// CR 117.3d + CR 400.2: every viewer's projection after an opposing put. The
-/// published latch is empty for each seat and for a spectator (nothing writes it),
-/// and the pass the engine publishes is the standing resolve pass for the seat
-/// that owns the window; no other viewer is shown a pass destination or a latch.
-/// Three seats, P0 on Auto-pass, P1 and P2 Normal.
+/// CR 117.3d + CR 400.2: every viewer's projection after a real opposing cast.
+/// Three seats, P0 on Auto-pass, P1 and P2 Normal. P1 casts Lightning Bolt at P0
+/// (a real cast, not a hand-built stack entry): nothing is latched for anybody, and
+/// the pass the engine publishes is the standing resolve pass for the seat that owns
+/// the window; no other viewer, and no spectator, is shown a pass destination.
 #[test]
 fn an_opposing_put_leaves_every_viewers_projection_free_of_a_latch() {
     use crate::game::derived_views::{derive_filtered_views, PassDestination};
+    use crate::game::scenario::{GameScenario, P0, P1};
     use crate::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
+    use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 
-    let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
-    state.turn_number = 1;
-    state.phase = Phase::PreCombatMain;
-    state.active_player = PlayerId(0);
-    state.priority_player = PlayerId(0);
-    state.waiting_for = WaitingFor::Priority {
-        player: PlayerId(0),
-    };
-    state
-        .priority_passing_modes
-        .insert(PlayerId(0), PriorityPassingMode::AutoPass);
-    let mut events = Vec::new();
-    crate::game::stack::push_to_stack(&mut state, stack_entry(PlayerId(1)), &mut events);
+    const P2: PlayerId = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for seat in 0..3u8 {
+        for _ in 0..12 {
+            scenario.add_card_to_library_top(PlayerId(seat), "Forest");
+        }
+    }
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    scenario.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P0;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.priority_passes.clear();
+        state.priority_pass_count = 0;
+    }
+    idle_turn::opt_in(runner.state_mut(), [0]);
+    apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
+    let _ = runner.cast(bolt).target_player(P0).commit();
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    // Hand the window to P0 so the published pass can be read for its owner.
+    {
+        let state = runner.state_mut();
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.priority_passes.clear();
+    }
+    let state = runner.state().clone();
     assert!(state.priority_passing_interrupted.is_empty());
 
-    let owner = derive_filtered_views(
-        &state,
-        &filter_state_for_viewer(&state, PlayerId(0)),
-        Some(PlayerId(0)),
-    );
+    let owner = derive_filtered_views(&state, &filter_state_for_viewer(&state, P0), Some(P0));
     assert_eq!(owner.pass_destination, Some(PassDestination::Resolve));
 
-    for viewer in [PlayerId(1), PlayerId(2)] {
+    for viewer in [P1, P2] {
         let filtered = filter_state_for_viewer(&state, viewer);
         assert!(filtered.priority_passing_interrupted.is_empty());
         let views = derive_filtered_views(&state, &filtered, Some(viewer));
@@ -5811,6 +6074,85 @@ fn an_opposing_put_leaves_every_viewers_projection_free_of_a_latch() {
     assert!(spectator.priority_passing_modes.is_empty());
     let views = derive_filtered_views(&state, &spectator, None);
     assert_eq!(views.pass_destination, None);
+}
+
+/// CR 117.3d + CR 400.2: the legacy latch and the mode stay private to their own
+/// seat in every projection. Three seats, each with its own mode and a latch for
+/// P0 and P2 (installed by hand, as only an older record or save can set it): a
+/// seat sees only its own entries, never an opponent's; a spectator sees none. This
+/// is the negative control for the test above: removing the privacy filter makes it
+/// fail. A 2-Headed Giant teammate and a controlling seat (CR 723.5) see none of
+/// the other seat's entries either.
+#[test]
+fn a_legacy_latch_and_mode_are_private_to_their_seat_in_every_projection() {
+    use crate::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
+    use std::collections::BTreeSet;
+
+    const P2: PlayerId = PlayerId(2);
+    let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 42);
+    for (seat, mode) in [
+        (PlayerId(0), PriorityPassingMode::AutoPass),
+        (PlayerId(1), PriorityPassingMode::SkipLowUseWindows),
+        (P2, PriorityPassingMode::AutoPass),
+    ] {
+        state.priority_passing_modes.insert(seat, mode);
+    }
+    state.priority_passing_interrupted.insert(PlayerId(0));
+    state.priority_passing_interrupted.insert(P2);
+
+    for (viewer, latch, mode) in [
+        (
+            PlayerId(0),
+            Some(PlayerId(0)),
+            PriorityPassingMode::AutoPass,
+        ),
+        (PlayerId(1), None, PriorityPassingMode::SkipLowUseWindows),
+        (P2, Some(P2), PriorityPassingMode::AutoPass),
+    ] {
+        let filtered = filter_state_for_viewer(&state, viewer);
+        assert_eq!(
+            filtered.priority_passing_interrupted,
+            latch.into_iter().collect::<BTreeSet<_>>(),
+            "{viewer:?} sees only its own latch entry"
+        );
+        assert_eq!(
+            filtered.priority_passing_modes,
+            std::collections::BTreeMap::from([(viewer, mode)]),
+            "{viewer:?} sees only its own mode"
+        );
+    }
+    let spectator = filter_state_for_unseated_viewer(&state);
+    assert!(spectator.priority_passing_interrupted.is_empty());
+    assert!(spectator.priority_passing_modes.is_empty());
+
+    // 2-Headed Giant: a teammate of the latched seat sees neither its latch nor its mode.
+    let mut team = GameState::new(
+        crate::types::format::FormatConfig::two_headed_giant(),
+        4,
+        42,
+    );
+    team.priority_passing_modes
+        .insert(PlayerId(0), PriorityPassingMode::AutoPass);
+    team.priority_passing_modes
+        .insert(PlayerId(1), PriorityPassingMode::FullControl);
+    team.priority_passing_interrupted.insert(PlayerId(0));
+    let teammate = filter_state_for_viewer(&team, PlayerId(1));
+    assert!(teammate.priority_passing_interrupted.is_empty());
+    assert_eq!(
+        teammate.priority_passing_modes,
+        std::collections::BTreeMap::from([(PlayerId(1), PriorityPassingMode::FullControl)])
+    );
+
+    // Turn control (CR 723.5): the controlling seat sees only its own entries, not
+    // the controlled seat's.
+    let mut controlled = state.clone();
+    controlled.turn_decision_controller = Some(PlayerId(1));
+    let controller = filter_state_for_viewer(&controlled, PlayerId(1));
+    assert!(controller.priority_passing_interrupted.is_empty());
+    assert_eq!(
+        controller.priority_passing_modes,
+        std::collections::BTreeMap::from([(PlayerId(1), PriorityPassingMode::SkipLowUseWindows)])
+    );
 }
 
 /// CR 102.3 + CR 723.5: at four seats and under turn control no push latches

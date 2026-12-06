@@ -10647,10 +10647,17 @@ fn priority_auto_pass_decision(state: &GameState, player: PlayerId) -> AutoPassD
             AutoPassDecision::Break
         };
     }
-    // Explicit consent clears a legacy interruption at action ingress. An older
-    // bounded session cannot acknowledge an object a legacy latch recorded since.
-    if state.auto_pass.contains_key(&player) && priority::auto_pass_interrupted(state, player) {
-        return AutoPassDecision::Break;
+    // CR 117.3d + CR 723.5: a standing `AutoPass` preference is a full pass, so it
+    // outranks this player's own bounded session (Pass turn, resolve all) for the
+    // window: it passes over an opposing top that would end the session. A legacy
+    // interruption latch or a CR 732.2c precast shortcut (`Holds`) keeps the
+    // window, as an older bounded session already could not acknowledge an object
+    // a legacy latch recorded. Explicit consent clears the latch at action ingress.
+    if let Some(standing) = priority::auto_pass_standing(state, player) {
+        return match standing {
+            priority::StandingAutoPass::Passes => AutoPassDecision::Pass,
+            priority::StandingAutoPass::Holds => AutoPassDecision::Break,
+        };
     }
     let Some(mode) = state.auto_pass.get(&player) else {
         return standing_auto_pass_decision(state, player);
@@ -11248,7 +11255,10 @@ fn inspect_stack_resolution_session(
                     }
                 }
                 StackResolutionPolicy::Committed => {
+                    // CR 117.3d: a seat on a standing `AutoPass` is not paused for a
+                    // playable card or a held mana window; it passes every window.
                     if !session.representatives.contains(&canonical_holder)
+                        && !standing_auto_pass_passes(state, canonical_holder)
                         && (priority_player_has_meaningful_action(state)
                             || window_held_for_mana(state, canonical_holder))
                     {
@@ -11307,8 +11317,25 @@ pub(crate) fn automatic_pass_authorization(state: &GameState, owner: PlayerId) -
 /// the window for the player's answer. Other modes still use their ordinary
 /// recommendation; stopping a bounded runner is not a refusal of that pass.
 fn stopped_request_authorization(state: &GameState, owner: PlayerId) -> Option<bool> {
-    (priority::holds_full_control(state, owner) || priority::holds_auto_pass(state, owner))
-        .then_some(false)
+    if priority::holds_full_control(state, owner) {
+        return Some(false);
+    }
+    // CR 117.3d: a standing `AutoPass` passes the window a paused or expired
+    // session leaves behind; only its legacy latch or a CR 732.2c shortcut holds.
+    priority::auto_pass_standing(state, owner)
+        .map(|standing| matches!(standing, priority::StandingAutoPass::Passes))
+}
+
+/// CR 117.3d + CR 723.5: whether the seat's owner stands on `AutoPass` with
+/// nothing holding the window (no legacy latch, no CR 732.2c shortcut). A
+/// stack-resolution session that would pause or retain this window does not
+/// outrank it: `AutoPass` is a full pass, and the session only ever authorized
+/// less.
+fn standing_auto_pass_passes(state: &GameState, seat: PlayerId) -> bool {
+    matches!(
+        priority::auto_pass_standing(state, seat),
+        Some(priority::StandingAutoPass::Passes)
+    )
 }
 
 /// CR 117.1d + CR 605.3a + CR 117.3d: whether `player`'s own window over the
@@ -11368,6 +11395,11 @@ fn stack_resolution_session_participant_authorizes_pass(
                         // cover the new opposing object.
                         if priority::auto_pass_interrupted(state, member) {
                             return false;
+                        }
+                        // CR 117.3d: a member on a standing `AutoPass` authorizes its
+                        // own window, over an opposing top as well.
+                        if standing_auto_pass_passes(state, member) {
+                            return true;
                         }
                         match priority::standing_priority_pass(state, member, Some(window_top)) {
                             // CR 117.1: Full Control is a standing refusal to give up any
@@ -11609,11 +11641,23 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
     // live-only holder removal on Finish is safe because NotActive implies no
     // session is live.
     if !super::topology::side_takes_shared_turn(state, holder) {
-        let stack_resolution_limit = match stack_resolution_session_priority_decision(
+        let session_decision = stack_resolution_session_priority_decision(
             state,
             holder,
             StackResolutionSessionPassKind::Automatic,
-        ) {
+        );
+        // CR 117.3d: a standing `AutoPass` outranks a session that would pause
+        // this window; it is driven like a window with no session.
+        let session_decision = match session_decision {
+            StackResolutionSessionPriorityDecision::Pause
+            | StackResolutionSessionPriorityDecision::PauseRetained
+                if standing_auto_pass_passes(state, holder) =>
+            {
+                StackResolutionSessionPriorityDecision::NotActive
+            }
+            other => other,
+        };
+        let stack_resolution_limit = match session_decision {
             StackResolutionSessionPriorityDecision::Resolve { limit } => Some(limit),
             StackResolutionSessionPriorityDecision::Pause
             | StackResolutionSessionPriorityDecision::PauseRetained => {
@@ -11674,6 +11718,11 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
                     limit: Some(limit),
                 };
             }
+            // CR 117.3d: a representative on a standing `AutoPass` is not stopped
+            // by a session that would pause it; the per-seat scan below drives it.
+            StackResolutionSessionPriorityDecision::Pause
+            | StackResolutionSessionPriorityDecision::PauseRetained
+                if standing_auto_pass_passes(state, representative) => {}
             StackResolutionSessionPriorityDecision::Pause
             | StackResolutionSessionPriorityDecision::PauseRetained => {
                 return AutoPassDrive::Stop;

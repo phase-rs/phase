@@ -31136,8 +31136,8 @@ pub enum AutoPassMode {
 /// decision the game requires of the player (a target, mode, cost, ordering,
 /// mulligan: a `WaitingFor` other than `Priority`) or a pass that is not legal
 /// (CR 732.2c) hands the window back; the mode itself stays selected throughout.
-/// While a stack-resolution session is live its own policy decides the windows it
-/// covers (a rechecking session never reads this mode).
+/// A live stack-resolution session or a bounded Pass turn request does not hold a
+/// window this mode passes; the standing pass outranks both.
 /// The legacy per-actor latch `GameState::priority_passing_interrupted` is no
 /// longer set by stack activity; it is only restored from older records.
 ///
