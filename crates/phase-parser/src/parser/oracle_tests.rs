@@ -20727,7 +20727,7 @@ fn tree_has_unimplemented(def: &AbilityDefinition) -> bool {
             .is_some_and(tree_has_unimplemented)
 }
 
-/// Un-card (no CR entry) + CR 115.1 (targets change only through an ability
+/// Un-card (no CR entry) + CR 115.1 (targets change only through a spell or ability
 /// that explicitly says so): preserving the exact speech literal keeps the
 /// quoted sentence as the saying ability's spoken cost.
 /// CR 115.1 + CR 115.9c: the restricted retarget activation ("Change the
