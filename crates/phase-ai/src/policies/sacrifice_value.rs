@@ -732,6 +732,7 @@ mod tests {
             damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: engine::types::OptionalEffectPromptOwner::Frame,
         });
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),

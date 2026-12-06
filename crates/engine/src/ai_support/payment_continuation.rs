@@ -1253,6 +1253,7 @@ fn classify_deferred_life_root(
             | ManaAbilityResume::Foretell { .. }
             | ManaAbilityResume::TurnFaceUp { .. }
             | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. }
             | ManaAbilityResume::CombatTaxPayment { .. }
             | ManaAbilityResume::EffectPayCost { .. } => PaymentContinuationState::NotAffiliated,
         },
@@ -1360,6 +1361,7 @@ fn record_root_from_resume(
         | ManaAbilityResume::Foretell { .. }
         | ManaAbilityResume::TurnFaceUp { .. }
         | ManaAbilityResume::UnlessPayment { .. }
+        | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
         | ManaAbilityResume::EffectPayCost { .. } => None,
     };
@@ -1741,6 +1743,7 @@ mod tests {
                     damage_total: None,
                     return_result_occurrence: None,
                     replacement_action: None,
+                    prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                 }),
                 selected: Vec::new(),
             },

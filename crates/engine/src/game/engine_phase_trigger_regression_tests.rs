@@ -2135,6 +2135,7 @@ fn optional_effect_choice_accept_preserves_nested_effect_zone_choice_continuatio
         damage_total: None,
         return_result_occurrence: None,
         replacement_action: None,
+        prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
     });
     state.waiting_for = WaitingFor::OptionalEffectChoice {
         player: PlayerId(0),
@@ -2192,6 +2193,7 @@ fn opponent_may_choice_accept_preserves_nested_effect_zone_choice_continuation()
         damage_total: None,
         return_result_occurrence: None,
         replacement_action: None,
+        prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
     });
     state.waiting_for = WaitingFor::OpponentMayChoice {
         player: PlayerId(1),

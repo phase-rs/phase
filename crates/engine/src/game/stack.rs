@@ -1405,7 +1405,7 @@ fn deliver_resolved_spell_off_stack(
 /// CR 400.7 + CR 712.11a + CR 715.3d + CR 720.3d: the bookkeeping a spell's
 /// stack exit owes by how it was cast: a face-swapped spell reverts to its
 /// front face unless it resolved onto the battlefield, an Adventure exiled
-/// this way may be cast as its creature, and an Omen's owner shuffles.
+/// this way may be played from exile, and an Omen's owner shuffles.
 fn finish_spell_stack_exit(
     state: &mut GameState,
     spell_id: ObjectId,
@@ -1421,8 +1421,10 @@ fn finish_spell_stack_exit(
         restore_alternative_spell_normal_face(state, spell_id, casting_variant);
     }
 
-    // CR 715.3d: When an Adventure spell resolves to exile, grant
-    // AdventureCreature permission so it can be cast from exile.
+    // CR 715.3d: When an Adventure spell resolves to exile, grant the
+    // AdventureCreature permission: the player who exiled it may play the card
+    // from exile (the engine grants the owner; see the variant doc) — cast its
+    // permanent face, or play a land face as a land (CR 116.2a).
     if casting_variant == CastingVariant::Adventure {
         if let Some(obj) = state.objects.get_mut(&spell_id) {
             obj.casting_permissions

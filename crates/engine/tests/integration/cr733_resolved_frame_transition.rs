@@ -63,6 +63,7 @@ fn optional_effect_frame(state: &GameState) -> ResolutionFrame {
         damage_total: None,
         return_result_occurrence: None,
         replacement_action: None,
+        prompt_owner: engine::types::OptionalEffectPromptOwner::Frame,
     })
 }
 
@@ -175,6 +176,7 @@ fn optional_effect_frame_cannot_survive_into_search_choice_parent_insertion() {
             damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: engine::types::OptionalEffectPromptOwner::Frame,
         }));
     state.waiting_for = WaitingFor::SearchChoice {
         player: PlayerId(0),

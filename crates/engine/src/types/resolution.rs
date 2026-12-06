@@ -160,6 +160,40 @@ pub struct OptionalEffectFrame {
     /// default to `None`, i.e. an ordinary live offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked_poll: Option<Box<ParkedOpponentMayPoll>>,
+    /// CR 605.3a + CR 608.2d: who owns the live prompt while this offer is
+    /// pending — the frame itself ([`OptionalEffectPromptOwner::Frame`]), or a
+    /// mana ability the payer activated at the offer that is asking its own
+    /// question ([`OptionalEffectPromptOwner::ManaAbility`]). Legacy saves
+    /// default to `Frame`, i.e. an ordinary live offer.
+    #[serde(default, skip_serializing_if = "OptionalEffectPromptOwner::is_frame")]
+    pub prompt_owner: OptionalEffectPromptOwner,
+}
+
+/// CR 605.3a + CR 608.2d: the owner of an [`OptionalEffectFrame`]'s prompt.
+/// Mana abilities function while a spell or ability is resolving, so at a
+/// "you may pay {cost}" offer (Extort) the payer may activate one to build
+/// their pool before answering. When that ability asks its own question — a
+/// `ChooseManaColor` prompt, its own `ManaAbilityManaPayment` window, a paused
+/// cost move — the child pause owns the prompt and the frame waits on it like
+/// every other [`FrameGate::AfterChild`] owner, exactly as a
+/// [`OptionalEffectFrame::parked_poll`] cursor does. The completed (or
+/// cancelled) ability's root hands the prompt back
+/// (`mana_abilities::restore_optional_effect_offer`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OptionalEffectPromptOwner {
+    /// The frame owns the live `WaitingFor::OptionalEffectChoice` prompt.
+    #[default]
+    Frame,
+    /// A mana ability activated at the offer owns the live prompt; the offer
+    /// returns when its root completes.
+    ManaAbility,
+}
+
+impl OptionalEffectPromptOwner {
+    /// Serde skip predicate: the default owner is omitted from the wire.
+    pub fn is_frame(&self) -> bool {
+        matches!(self, Self::Frame)
+    }
 }
 
 impl OptionalEffectFrame {
@@ -189,6 +223,7 @@ impl OptionalEffectFrame {
             // amount.
             replacement_action: crate::game::quantity::current_replacement_action(),
             parked_poll: None,
+            prompt_owner: OptionalEffectPromptOwner::Frame,
         }
     }
 }
@@ -1184,11 +1219,16 @@ impl ResolutionFrame {
             // `Parked` Cipher offer do. Reporting `DirectChoice` here would
             // demand the top frame match an `OpponentMayChoice` that is not, and
             // must not be, the active prompt.
-            Self::OptionalEffect(OptionalEffectFrame {
-                parked_poll: Some(_),
-                ..
-            }) => FrameGate::AfterChild,
-            Self::OptionalEffect(_) => FrameGate::DirectChoice(DirectChoiceGate::OptionalEffect),
+            Self::OptionalEffect(frame) if frame.parked_poll.is_some() => FrameGate::AfterChild,
+            // CR 605.3a + CR 608.2d: while a mana ability activated at this
+            // offer asks its own question, the child pause owns the prompt and
+            // the frame waits on it, like a parked poll cursor above.
+            Self::OptionalEffect(frame) => match frame.prompt_owner {
+                OptionalEffectPromptOwner::Frame => {
+                    FrameGate::DirectChoice(DirectChoiceGate::OptionalEffect)
+                }
+                OptionalEffectPromptOwner::ManaAbility => FrameGate::AfterChild,
+            },
             Self::CoinFlip(_) => FrameGate::DirectChoice(DirectChoiceGate::CoinFlipKeep),
             // CR 706.6 + CR 706.3a: the die-roll frame serves two distinct
             // roles, and its cursor is what tells them apart.
@@ -6350,6 +6390,22 @@ impl ResolutionStack {
                 });
             }
         }
+        // CR 605.3a + CR 608.2d: an offer whose prompt a mana ability owns is
+        // waiting on that ability's own question; once the offer is live again
+        // its owner must have been handed back. A `ManaAbility` owner at the
+        // live offer means a completion path skipped the restoration authority.
+        if let ResolutionFrame::OptionalEffect(OptionalEffectFrame {
+            prompt_owner: OptionalEffectPromptOwner::ManaAbility,
+            ..
+        }) = top
+        {
+            if DirectChoiceGate::OptionalEffect.matches(waiting_for) {
+                return Err(ResolutionStackError::PromptMismatch {
+                    frame: top.kind(),
+                    waiting_for: waiting_for.variant_name(),
+                });
+            }
+        }
         Ok(())
     }
 }
@@ -8985,6 +9041,8 @@ impl LegacyOptionalEffectWire {
             return_result_occurrence: None,
             // v1 wire predates the replacement-action carrier.
             replacement_action: None,
+            // v1 wire predates the mana-ability wait.
+            prompt_owner: OptionalEffectPromptOwner::Frame,
         }))
     }
 }
@@ -10897,6 +10955,77 @@ mod tests {
         }
     }
 
+    /// CR 605.3a + CR 608.2d: an optional offer's frame owns its prompt only
+    /// while no mana ability activated at the offer is asking its own
+    /// question. A `ManaAbility` owner waits on that child prompt (any prompt
+    /// validates beneath it) and is refused at the live offer, so a completion
+    /// path that forgot to hand the prompt back fails loudly; the default
+    /// `Frame` owner stays off the wire.
+    #[test]
+    fn optional_effect_prompt_owner_decides_who_owns_the_offer_prompt() {
+        let stack_with = |prompt_owner| {
+            let mut stack = ResolutionStack::default();
+            stack.push_optional_effect(OptionalEffectFrame {
+                ability: Box::new(resolved_draw(7)),
+                trigger_event: None,
+                trigger_events: Vec::new(),
+                trigger_match_count: None,
+                return_result_occurrence: None,
+                replacement_action: None,
+                parked_poll: None,
+                prompt_owner,
+            });
+            stack
+        };
+        let offer = WaitingFor::OptionalEffectChoice {
+            player: PlayerId(0),
+            decision_subject_id: None,
+            source_id: ObjectId(7),
+            description: None,
+            may_trigger_key: None,
+            same_card_may_trigger_choice_available: false,
+        };
+        // Stand-in for the mana ability's own question: any prompt other than
+        // the offer.
+        let child = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+
+        let owned = stack_with(OptionalEffectPromptOwner::Frame);
+        owned
+            .validate(&offer)
+            .expect("the frame owns its live offer");
+        assert!(
+            matches!(
+                owned.validate(&child),
+                Err(ResolutionStackError::PromptMismatch { .. })
+            ),
+            "a frame-owned offer refuses any other prompt"
+        );
+
+        let waiting = stack_with(OptionalEffectPromptOwner::ManaAbility);
+        waiting
+            .validate(&child)
+            .expect("the offer waits on the mana ability's own question");
+        assert!(
+            matches!(
+                waiting.validate(&offer),
+                Err(ResolutionStackError::PromptMismatch { .. })
+            ),
+            "a live offer still marked as owned by a mana ability is refused"
+        );
+
+        let frame_wire = serde_json::to_value(&owned).expect("frame-owned stack serializes");
+        assert!(
+            !frame_wire.to_string().contains("prompt_owner"),
+            "the default owner stays off the wire: {frame_wire}"
+        );
+        let waiting_wire = serde_json::to_value(&waiting).expect("waiting stack serializes");
+        let restored: ResolutionStack =
+            serde_json::from_value(waiting_wire).expect("waiting stack decodes");
+        assert_eq!(restored, waiting, "a mana-ability owner survives a save");
+    }
+
     #[test]
     fn batch_marker_residency_tolerated_mid_action_rejected_at_rest() {
         let (mut marker, batch, _) = marker_and_batch(331);
@@ -10918,6 +11047,7 @@ mod tests {
             return_result_occurrence: None,
             replacement_action: None,
             parked_poll: None,
+            prompt_owner: OptionalEffectPromptOwner::Frame,
         }));
         let waiting = WaitingFor::OpponentMayChoice {
             player: PlayerId(1),
@@ -11772,6 +11902,7 @@ mod tests {
             damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: OptionalEffectPromptOwner::Frame,
         }));
         optional_effect
             .validate(&WaitingFor::OpponentMayChoice {
@@ -11864,6 +11995,7 @@ mod tests {
             damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: OptionalEffectPromptOwner::Frame,
         }));
         let optional_payload = v2_fixture_with_frames(optional_state, optional_frames);
         let restored: ResolutionStateWire = serde_json::from_value(optional_payload)
@@ -11953,6 +12085,7 @@ mod tests {
             damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: OptionalEffectPromptOwner::Frame,
         })
     }
 
@@ -12525,6 +12658,7 @@ mod tests {
                 damage_total: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: OptionalEffectPromptOwner::Frame,
             })
         };
         let opponent_may = WaitingFor::OpponentMayChoice {
@@ -12659,6 +12793,7 @@ mod tests {
                 damage_total: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: OptionalEffectPromptOwner::Frame,
             },
         );
         apply_as_current(
@@ -14104,6 +14239,7 @@ mod tests {
             damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: OptionalEffectPromptOwner::Frame,
         }));
         buried_optional_frames.push_inner(continuation_frame(151));
         assert!(
