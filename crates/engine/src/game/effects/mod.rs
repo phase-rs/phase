@@ -15224,7 +15224,7 @@ fn stamp_parent_target_iteration_members(child: &mut ResolvedAbility) {
     );
 }
 
-/// CR 608.2c: Locate a clause satisfied by `Not(OptionalEffectPerformed)` anywhere
+/// CR 608.2c: Locate a bare `Not(OptionalEffectPerformed)` clause anywhere
 /// in an `IfYouDo` head's accept-body sub-chain. A parent optional ability has a
 /// single `sub_ability` link, so the accept body ("If you do, A and B") and the
 /// decline continuation ("If you don't, C") form one linked chain: when the
@@ -15234,23 +15234,31 @@ fn stamp_parent_target_iteration_members(child: &mut ResolvedAbility) {
 /// Walking the chain finds C at any depth. Returning the precise decline node
 /// lets the resolver run ONLY it on decline — never the accept-only instructions
 /// gated by "if you do" (CR 608.2c: follow the instructions in the order
-/// written). For the single-instruction Springheart Nantuko shape (C is the
-/// direct child) this returns that same direct child. The negative performed
-/// condition can also be one sufficient disjunct of a compound decline gate.
+/// written). If no bare decline clause takes precedence, a sufficient negative
+/// disjunct can select the immediate independent sibling (Springheart Nantuko).
+/// This preserves intervening instructions before a later composite condition.
 fn nested_optional_decline_clause(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
-    let mut current = ability.sub_ability.as_deref();
+    let first = ability.sub_ability.as_deref()?;
+    let mut current = Some(first);
     while let Some(node) = current {
-        let satisfied_by_decline = match node.condition.as_ref() {
-            Some(AbilityCondition::Or { conditions }) => conditions
-                .iter()
-                .any(AbilityCondition::is_not_optional_effect_performed),
-            Some(condition) => condition.is_not_optional_effect_performed(),
-            None => false,
-        };
-        if satisfied_by_decline {
+        if node
+            .condition
+            .as_ref()
+            .is_some_and(AbilityCondition::is_not_optional_effect_performed)
+        {
             return Some(node);
         }
         current = node.sub_ability.as_deref();
+    }
+    if starts_independent_instruction(first)
+        && matches!(
+            first.condition.as_ref(),
+            Some(AbilityCondition::Or { conditions }) if conditions
+                .iter()
+                .any(AbilityCondition::is_not_optional_effect_performed)
+        )
+    {
+        return Some(first);
     }
     None
 }
@@ -15366,11 +15374,9 @@ fn should_resolve_subability_on_optional_decline(ability: &ResolvedAbility) -> b
         Some(AbilityCondition::EffectOutcome {
             signal: EffectOutcomeSignal::OptionalEffectPerformed,
         }) => {
-            // CR 608.2c: The clause satisfied by decline may be
-            // the head's direct child (single-instruction accept body —
-            // Springheart Nantuko) or a deeper descendant (multi-instruction
-            // accept body — Omnath, Locus of All). `nested_optional_decline_clause`
-            // walks the chain to find it at any depth.
+            // CR 608.2c: The decline selector searches for a bare negative
+            // clause at any depth (Omnath, Locus of All). A disjunction can
+            // qualify at the immediate independent instruction (Springheart Nantuko).
             ability.else_ability.is_some()
                 || (ability.player_scope.is_none()
                     && nested_optional_decline_clause(ability).is_some())
@@ -40259,7 +40265,8 @@ mod tests {
                 ObjectId(100),
                 PlayerId(0),
             );
-            let fallback = ability.clone().condition(condition);
+            let mut fallback = ability.clone().condition(condition);
+            fallback.sub_link = SubAbilityLink::SequentialSibling;
             let gated = ability
                 .clone()
                 .condition(performed.clone())
@@ -40270,6 +40277,88 @@ mod tests {
             );
             assert_eq!(nested_optional_decline_clause(&gated).is_some(), selected);
         }
+    }
+
+    #[test]
+    fn optional_decline_selector_preserves_intervening_independent_instruction() {
+        let state = GameState::new_two_player(42);
+        let ability = |effect| ResolvedAbility::new(effect, vec![], ObjectId(100), PlayerId(0));
+        let life = |value| {
+            let mut node = ability(Effect::GainLife {
+                amount: QuantityExpr::Fixed { value },
+                player: TargetFilter::Controller,
+            });
+            node.sub_link = SubAbilityLink::SequentialSibling;
+            node
+        };
+        let performed = AbilityCondition::effect_performed();
+        let declined = AbilityCondition::Not {
+            condition: Box::new(performed.clone()),
+        };
+        let fallback = life(3).condition(AbilityCondition::Or {
+            conditions: vec![
+                declined.clone(),
+                AbilityCondition::QuantityCheck {
+                    lhs: QuantityExpr::Fixed { value: 0 },
+                    comparator: crate::types::ability::Comparator::EQ,
+                    rhs: QuantityExpr::Fixed { value: 0 },
+                },
+            ],
+        });
+        let mut pay = ability(Effect::PayCost {
+            cost: AbilityCost::Mana {
+                cost: crate::types::mana::ManaCost::generic(1),
+            },
+            scale: None,
+            payer: TargetFilter::Controller,
+        });
+        pay.optional = true;
+        let gate = life(2).condition(performed);
+
+        let direct = pay
+            .clone()
+            .sub_ability(gate.clone().sub_ability(fallback.clone()));
+        let Some(Cow::Borrowed(branch)) = optional_decline_branch(&state, &direct) else {
+            panic!("the immediate Or must select the fallback");
+        };
+        assert!(matches!(
+            branch.effect,
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 3 },
+                ..
+            }
+        ));
+
+        let bare = life(4).condition(declined);
+        let with_bare = pay
+            .clone()
+            .sub_ability(gate.clone().sub_ability(fallback.clone().sub_ability(bare)));
+        let Some(Cow::Borrowed(branch)) = optional_decline_branch(&state, &with_bare) else {
+            panic!("the later bare decline clause must take precedence");
+        };
+        assert!(matches!(
+            branch.effect,
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 4 },
+                ..
+            }
+        ));
+
+        let intervening = pay.sub_ability(gate.sub_ability(life(1).sub_ability(fallback)));
+        // The bare positive gate reduces to the independent life gain after decline.
+        let Some(Cow::Owned(branch)) = optional_decline_branch(&state, &intervening) else {
+            panic!("the intervening instruction must survive reduction of the performed gate");
+        };
+        assert!(matches!(
+            branch
+                .sub_ability
+                .as_deref()
+                .map(|instruction| &instruction.effect),
+            Some(Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                ..
+            })
+        ));
     }
 
     #[test]
