@@ -208,6 +208,72 @@ describe("StackEntry", () => {
     expect(screen.getByText("Revoke")).toBeInTheDocument();
   });
 
+  describe("a covered ability row's strip", () => {
+    const ability: StackEntryType = buildStackEntry({
+      id: 77,
+      source_id: 42,
+      controller: 0,
+      kind: {
+        type: "TriggeredAbility",
+        data: { source_id: 42, ability: { targets: [], source_card_id: 7 }, source_name: "Ophiomancer" },
+      },
+    });
+    const mount = (calloutOpen: boolean, handlers: { onTap?: () => void; onDismissCallout?: () => void } = {}) => {
+      const gameState = createGameState({ objects: {}, stack: [ability] });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+      return render(
+        <StackEntry calloutOpen={calloutOpen} entry={ability} index={0} isTop={false} cardSize={{ width: 112, height: 156 }} {...handlers} />,
+      );
+    };
+    const card = () => document.querySelector<HTMLElement>('[data-stack-entry="77"]')!;
+
+    it("opens its bubble on the first tap, inspecting nothing; the next tap inspects", () => {
+      const onTap = vi.fn();
+      const { rerender } = mount(false, { onTap });
+      fireEvent.pointerDown(card(), { pointerType: "touch" });
+      act(() => card().focus());
+      fireEvent.click(card());
+      expect(onTap).toHaveBeenCalledTimes(1);
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+      rerender(<StackEntry calloutOpen entry={ability} index={0} isTop={false} cardSize={{ width: 112, height: 156 }} onTap={onTap} />);
+      fireEvent.pointerDown(card(), { pointerType: "touch" });
+      fireEvent.click(card());
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
+    });
+
+    it("still inspects on a mouse click", () => {
+      mount(false);
+      fireEvent.pointerDown(card(), { pointerType: "mouse" });
+      fireEvent.click(card());
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
+    });
+
+    it("shows a bolt marker, with no target of its own, only while its bubble is shut", () => {
+      const { rerender } = mount(false);
+      const marker = screen.getByTestId("stack-callout-marker");
+      expect(marker).toHaveAttribute("aria-hidden", "true");
+      expect(marker).toHaveClass("pointer-events-none");
+      rerender(<StackEntry calloutOpen entry={ability} index={0} isTop={false} cardSize={{ width: 112, height: 156 }} />);
+      expect(screen.queryByTestId("stack-callout-marker")).not.toBeInTheDocument();
+    });
+
+    it("shuts its bubble on Escape from the card, or from inside the bubble back to the card", async () => {
+      const onDismissCallout = vi.fn();
+      mount(true, { onDismissCallout });
+      const bell = await screen.findByRole("button", { name: /auto-pass/i });
+      act(() => card().focus());
+      fireEvent.keyDown(card(), { key: "Escape" });
+      expect(onDismissCallout).toHaveBeenCalledTimes(1);
+      act(() => bell.focus());
+      fireEvent.keyDown(bell, { key: "Escape" });
+      expect(onDismissCallout).toHaveBeenCalledTimes(2);
+      expect(document.activeElement).toBe(card());
+    });
+  });
+
   // The callout is portaled to the end of <body>, so the browser's own Tab order reaches it
   // last. Tab bridges card -> callout -> after the card only when focus came from the card;
   // focus that arrived from the page's last control must leave natively, or Tab loops forever.
@@ -294,7 +360,7 @@ describe("StackEntry", () => {
     expect(screen.queryByAltText("Unknown")).not.toBeInTheDocument();
   });
 
-  it("shows the engine-authored revealed card names for its own entry only", () => {
+  it("shows the engine-authored revealed card names for its own entry only", async () => {
     // CR 701.20a: the card stays revealed while this trigger is on the stack.
     // The engine publishes its name keyed by stack entry; the chip renders it.
     const entry: StackEntryType = buildStackEntry({
@@ -328,7 +394,8 @@ describe("StackEntry", () => {
     const { rerender } = render(
       <StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />,
     );
-    expect(screen.getByTestId("stack-revealed-cards")).toHaveTextContent("Revealed: Three Drop");
+    // The bubble is drawn in its board once its card is in, a frame after the card mounts.
+    expect(await screen.findByTestId("stack-revealed-cards")).toHaveTextContent("Revealed: Three Drop");
 
     rerender(<StackEntry calloutOpen entry={other} index={1} isTop={false} cardSize={{ width: 120, height: 168 }} />);
     expect(screen.queryByTestId("stack-revealed-cards")).not.toBeInTheDocument();

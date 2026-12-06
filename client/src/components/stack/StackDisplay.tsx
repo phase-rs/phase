@@ -284,6 +284,8 @@ export function StackDisplay({
   const [hoveredStackEntryId, setHoveredStackEntryId] = useState<ObjectId | null>(null);
   const [focusedStackEntryId, setFocusedStackEntryId] = useState<ObjectId | null>(null);
   const [pinnedStackEntryId, setPinnedStackEntryId] = useState<ObjectId | null>(null);
+  // The entry whose bubble Escape shut; it stays shut until a bubble is asked for again.
+  const [dismissedCalloutEntryId, setDismissedCalloutEntryId] = useState<ObjectId | null>(null);
   // Whether an ability callout fits beside the panel, measured after every render (resize,
   // dock, drag and scale all re-render) and when the panel's slide-in or collapse settles.
   const stackPanelRef = useRef<HTMLDivElement>(null);
@@ -327,6 +329,7 @@ export function StackDisplay({
     }
     if (hovered) {
       setHoveredStackEntryId(entryId);
+      setDismissedCalloutEntryId(null);
       return;
     }
     if (!calloutOpen) {
@@ -344,6 +347,9 @@ export function StackDisplay({
 
   const handleStackEntryFocus = useCallback((entryId: ObjectId, focused: boolean) => {
     setFocusedStackEntryId((current) => focused ? entryId : current === entryId ? null : current);
+    // Focus moved, so a bubble is asked for again: one Escape shut may show again. (Escape
+    // inside a bubble focuses its card first, then shuts it, so this does not undo it.)
+    setDismissedCalloutEntryId(null);
   }, []);
 
   useEffect(() => {
@@ -420,9 +426,10 @@ export function StackDisplay({
   // panel; otherwise only one hovered, focused or tapped, since a callout anywhere else
   // would cover other rows or controls (see stackCalloutFitsBeside).
   const calloutEntry = calloutFitsBeside ? activeEntry : askedEntry;
-  const calloutEntryId = calloutEntry === undefined
+  const calloutRepresentative = calloutEntry === undefined
     ? null
     : stackEntryRepresentatives.get(calloutEntry) ?? calloutEntry;
+  const calloutEntryId = calloutRepresentative === dismissedCalloutEntryId ? null : calloutRepresentative;
   const widthScale =
     viewport.width < 640 ? 0.58 :
       viewport.width < 1024 ? 0.72 :
@@ -761,7 +768,14 @@ export function StackDisplay({
                         cardSize={cardSize}
                         onHoverChange={(hovered) => handleStackEntryHover(entry.id, hovered, calloutOpen)}
                         onFocusChange={(focused) => handleStackEntryFocus(entry.id, focused)}
-                        onTap={() => setPinnedStackEntryId(entry.id)}
+                        onTap={() => {
+                          setPinnedStackEntryId(entry.id);
+                          setDismissedCalloutEntryId(null);
+                        }}
+                        onDismissCallout={() => {
+                          setDismissedCalloutEntryId(entry.id);
+                          setPinnedStackEntryId((current) => current === entry.id ? null : current);
+                        }}
                         style={entryStyles[index]}
                         pacingMultiplier={pacing}
                         groupCount={groupCount}

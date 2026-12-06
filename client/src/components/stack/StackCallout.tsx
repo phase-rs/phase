@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent,
 import { createPortal } from "react-dom";
 import { motion, useIsPresent, useReducedMotion } from "framer-motion";
 
-import { STACK_CALLOUT_EDGE_PX as VIEWPORT_PADDING_PX, stackCalloutArea, stackCalloutSideRoom } from "./stackCalloutArea.ts";
+import { stackCalloutArea, stackCalloutSideRoom } from "./stackCalloutArea.ts";
 import { STACK_CALLOUT_GAP_PX, STACK_CALLOUT_MIN_WIDTH_PX } from "./stackLayout.ts";
 const TAIL_INSET_PX = 14;
 /** Frames the placement must hold before the follow loop rests (about half a second). */
@@ -31,6 +31,12 @@ interface CalloutPlacement {
   /** Which edge of the bubble the tail sits on: the one facing the panel, or facing the card
    *  when the bubble has to sit above or below it. */
   tailEdge: "left" | "right" | "top" | "bottom";
+  /** The board's corner in the viewport: the bubble is fixed inside the board, whose paint
+   *  containment makes it the bubble's containing block. Zero when it falls back to <body>. */
+  originLeft: number;
+  originTop: number;
+  /** The content's height cap when the bubble is taller than the board: it scrolls inside. */
+  maxContentHeight: number | null;
 }
 
 interface StackCalloutProps {
@@ -52,13 +58,16 @@ interface StackCalloutProps {
 
 function samePlacement(a: CalloutPlacement | null, b: CalloutPlacement): boolean {
   return a !== null && a.left === b.left && a.top === b.top && a.width === b.width
-    && a.tailAt === b.tailAt && a.tailEdge === b.tailEdge;
+    && a.tailAt === b.tailAt && a.tailEdge === b.tailEdge
+    && a.originLeft === b.originLeft && a.originTop === b.originTop && a.maxContentHeight === b.maxContentHeight;
 }
 
 /**
  * A speech bubble beside the stack panel that holds an ability's text and controls, so
- * nothing covers the card itself. It is portaled to <body> to escape the panel's clipped,
- * transformed pile, and follows its card every frame while open (fan, scroll, drag, resize).
+ * nothing covers the card itself. It is portaled to the game board (the panel's
+ * `.contain-paint` ancestor) to escape the panel's clipped, transformed pile while staying in
+ * the board's own layer: above the panel, under the board's menus and every overlay above the
+ * board. It follows its card every frame while open (fan, scroll, drag, resize).
  * The panel stays its usual width; the bubble sits over the board's edge on the board side,
  * or on the other side when the board side has no room. When neither side has room for a
  * readable bubble (a narrow phone with large cards), it opens only when asked for, and sits
@@ -69,6 +78,10 @@ export function StackCallout({
 }: StackCalloutProps) {
   const [placement, setPlacement] = useState<CalloutPlacement | null>(null);
   const placementRef = useRef<CalloutPlacement | null>(null);
+  // The board the bubble is drawn in. The bubble renders inside its card, whose ref attaches
+  // after this component's layout effects, so the follow loop finds the board once the card is in.
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   // False while AnimatePresence (in StackEntry) plays the exit.
   const isPresent = useIsPresent();
   const shouldReduceMotion = useReducedMotion();
@@ -85,19 +98,33 @@ export function StackCallout({
     const place = () => {
       frame = 0;
       const card = anchorRef.current;
+      const boardElement = card ? card.closest<HTMLElement>(".contain-paint") ?? document.body : null;
+      if (boardElement && boardElement !== host) {
+        // Draw it in this board; this effect runs again once it is there.
+        setHost(boardElement);
+        return;
+      }
       const bubble = calloutRef.current;
-      if (card && bubble) {
+      if (card && bubble && host) {
         const cardBox = card.getBoundingClientRect();
         // Beside the panel; a card drawn outside one is its own edge.
         const panelBox = (card.closest<HTMLElement>('[data-testid="stack-panel"]') ?? card).getBoundingClientRect();
-        const height = bubble.offsetHeight;
-        // On the board; a board too short for the bubble lends it the whole viewport's height.
+        // Its natural height, whether or not its content is capped (the content scrolls when capped).
+        const content = contentRef.current;
+        const naturalHeight = bubble.offsetHeight + (content ? content.scrollHeight - content.clientHeight : 0);
+        // On the board, which clips it: a board too short for the bubble caps its content.
         const board = stackCalloutArea(card);
-        const fitsBoard = board.bottom - board.top >= height;
         const areaLeft = board.left;
         const areaRight = board.right;
-        const areaTop = fitsBoard ? board.top : VIEWPORT_PADDING_PX;
-        const areaBottom = fitsBoard ? board.bottom : window.innerHeight - VIEWPORT_PADDING_PX;
+        const areaTop = board.top;
+        const areaBottom = board.bottom;
+        const fitsBoard = areaBottom - areaTop >= naturalHeight;
+        const height = fitsBoard ? naturalHeight : areaBottom - areaTop;
+        const frameHeight = bubble.offsetHeight - (content?.clientHeight ?? 0);
+        const maxContentHeight = fitsBoard ? null : Math.max(0, Math.floor(height - frameHeight));
+        const hostBox = host && host !== document.body ? host.getBoundingClientRect() : null;
+        const originLeft = hostBox ? hostBox.left + host!.clientLeft : 0;
+        const originTop = hostBox ? hostBox.top + host!.clientTop : 0;
         const { left: roomLeft, right: roomRight } = stackCalloutSideRoom(panelBox, board);
         let next: CalloutPlacement;
         if (Math.max(roomLeft, roomRight) >= STACK_CALLOUT_MIN_WIDTH_PX) {
@@ -109,7 +136,7 @@ export function StackCallout({
           const anchorY = cardBox.top + anchorOffsetPx;
           const top = Math.round(Math.max(areaTop, Math.min(anchorY - TAIL_INSET_PX - 8, areaBottom - height)));
           const tailAt = Math.round(Math.max(TAIL_INSET_PX, Math.min(anchorY - top, height - TAIL_INSET_PX)));
-          next = { left, top, width, tailAt, tailEdge: onLeft ? "right" : "left" };
+          next = { left, top, width, tailAt, tailEdge: onLeft ? "right" : "left", originLeft, originTop, maxContentHeight };
         } else {
           // No room beside the panel (it opened because it was asked for): below the panel or
           // above it, clear of every row, else below the card or above it.
@@ -131,7 +158,7 @@ export function StackCallout({
             [top, below] = [Math.max(areaTop, cardBox.top - STACK_CALLOUT_GAP_PX - height), false];
           }
           const tailAt = Math.round(Math.max(TAIL_INSET_PX, Math.min(anchorX - left, width - TAIL_INSET_PX)));
-          next = { left, top: Math.round(top), width, tailAt, tailEdge: below ? "top" : "bottom" };
+          next = { left, top: Math.round(top), width, tailAt, tailEdge: below ? "top" : "bottom", originLeft, originTop, maxContentHeight };
         }
         if (samePlacement(placementRef.current, next)) {
           stableFrames += 1;
@@ -156,6 +183,7 @@ export function StackCallout({
     };
   });
 
+  if (!host) return null;
   return createPortal(
     <motion.div
       ref={calloutRef}
@@ -183,8 +211,8 @@ export function StackCallout({
       exit={{ opacity: 0, scale: shouldReduceMotion ? 1 : 0.96 }}
       transition={{ duration: 0.18, ease: [0.22, 0.61, 0.36, 1] }}
       style={{
-        left: placement?.left ?? -9999,
-        top: placement?.top ?? 0,
+        left: placement ? placement.left - placement.originLeft : -9999,
+        top: placement ? placement.top - placement.originTop : 0,
         width: placement?.width ?? preferredWidthPx,
         visibility: placement ? "visible" : "hidden",
         transformOrigin: placement ? TAIL_ORIGIN[placement.tailEdge](placement.tailAt) : "50% 50%",
@@ -199,8 +227,14 @@ export function StackCallout({
             : { left: placement.tailAt - 6 }}
         />
       )}
-      {children}
+      <div
+        ref={contentRef}
+        className={placement?.maxContentHeight == null ? undefined : "overflow-y-auto overscroll-contain"}
+        style={placement?.maxContentHeight == null ? undefined : { maxHeight: placement.maxContentHeight }}
+      >
+        {children}
+      </div>
     </motion.div>,
-    document.body,
+    host,
   );
 }

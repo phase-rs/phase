@@ -211,14 +211,34 @@ describe("StackCallout placement", () => {
     expect(box.right).toBeLessThanOrEqual(panelRect.left - STACK_CALLOUT_GAP_PX + 0.5);
   });
 
-  it("uses the whole screen's height when the board is shorter than the bubble", () => {
+  // The board clips the bubble (it is drawn in the board's layer, under the board's menus), so
+  // a board shorter than the bubble caps its content, which scrolls; the tail stays outside.
+  it("caps its content to scroll when the board is shorter than the bubble", () => {
     setViewport(900, 540);
     boardRect = new DOMRect(0, 0, 900, CALLOUT_HEIGHT);
     panelRect = new DOMRect(12, 12, 146, CALLOUT_HEIGHT - 24);
     cardRect = new DOMRect(28, 40, 112, 156);
     render(<Harness side="right" cardHeight={156} />);
     const box = placed();
-    expect(box.top).toBeGreaterThanOrEqual(8);
-    expect(box.bottom).toBeLessThanOrEqual(540 - 8);
+    expect(box.top).toBe(8);
+    const content = box.bubble.querySelector<HTMLElement>("p")!.parentElement!;
+    expect(content).toHaveClass("overflow-y-auto");
+    expect(content.style.maxHeight).not.toBe("");
+    expect(box.bubble.querySelector("span[aria-hidden]")!.parentElement).toBe(box.bubble);
+  });
+
+  // Drawn inside the board, under its menus: the board is the bubble's containing block, so its
+  // place is measured from the board's corner (a log beside the board, a band above it).
+  it("is drawn inside its board, placed from the board's corner", () => {
+    setViewport(1440, 900);
+    boardRect = new DOMRect(300, 80, 1140, 820);
+    panelRect = new DOMRect(1440 - 12 - 200, 140, 200, 700);
+    cardRect = new DOMRect(1440 - 12 - 184, 380, 168, 232);
+    render(<Harness side="left" cardHeight={232} />);
+    const box = placed();
+    expect(screen.getByTestId("board")).toContainElement(box.bubble);
+    // In the viewport: beside the panel, its tail at the card's upper quarter.
+    expect(box.left + 300 + box.width).toBe(panelRect.left - STACK_CALLOUT_GAP_PX);
+    expect(box.top + 80 + box.tailAt).toBe(cardRect.top + Math.round(232 / 4));
   });
 });

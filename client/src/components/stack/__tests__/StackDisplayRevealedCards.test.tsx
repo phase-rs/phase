@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 
 import { StackDisplay } from "../StackDisplay.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { buildGameState, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -118,6 +119,51 @@ describe("StackDisplay revealed cards", () => {
     } finally {
       rect.mockRestore();
       Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+    }
+  });
+
+  // A spectator acts on nothing, but reads every ability the same way: the next one's
+  // bubble beside the panel, another's on hover or focus, and Escape shuts it.
+  it("shows a spectator the same bubbles, and Escape shuts the focused one", () => {
+    const { isSpectator, activePlayerId } = useMultiplayerStore.getState();
+    try {
+      useMultiplayerStore.setState({ isSpectator: true, activePlayerId: null });
+      const reflexive = (id: number) =>
+        buildStackEntry({
+          id,
+          source_id: 0,
+          controller: 1,
+          kind: {
+            type: "TriggeredAbility",
+            data: { source_id: 0, ability: { targets: [] }, source_name: "Calibrated Blast" },
+          },
+        });
+      const gameState = buildGameState({
+        objects: {},
+        stack: [reflexive(6), reflexive(7)],
+        derived: {
+          stack_display_groups: [
+            { representative: 6, count: 1, member_ids: [6] },
+            { representative: 7, count: 1, member_ids: [7] },
+          ],
+          stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] },
+        },
+      });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+      });
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+
+      const shown = () => within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+      expect(shown()).toEqual(["Revealed: Three Drop"]);
+      const covered = document.querySelector<HTMLElement>('[data-stack-entry="6"]')!;
+      act(() => covered.focus());
+      expect(shown()).toEqual(["Revealed: Two Drop"]);
+      fireEvent.keyDown(covered, { key: "Escape" });
+      expect(screen.queryByTestId("stack-callout")).not.toBeInTheDocument();
+      expect(covered).toHaveFocus();
+    } finally {
+      useMultiplayerStore.setState({ isSpectator, activePlayerId });
     }
   });
 });

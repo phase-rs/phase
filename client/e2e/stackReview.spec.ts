@@ -1375,6 +1375,12 @@ for (const { dock, scale, width } of [
       await page.evaluate(() => { (window as unknown as EngineObservation).stackReviewMessages = []; });
         await expectLogState(page, logPanelLastChoice, "ja");
         await waitForStill(entries[2]);
+        if (width === 320) {
+          // No bubble fits beside a 2x panel on a 320px screen, so none opens unasked; ask for the top one.
+          await expect(bubble).toHaveCount(0);
+          await openCallout(page, entries[2]);
+          await waitForStill(bubble);
+        }
         // All pairs: every controller pill and the open callout's controls.
         const boxes = await Promise.all([...tags, ...calloutControls].map(rectangle));
         for (const [index, a] of boxes.entries()) {
@@ -1425,7 +1431,11 @@ for (const dock of ["left", "right"] as const) {
       await page.setViewportSize({ width: 320, height: 844 });
       await loadBoard(page, { dock, scale, landfall: "geopede", logPanelLastChoice: "closed" });
       const entry = page.locator('[data-stack-entry="200"]');
-      await expect(shownCallout(page)).toContainText(geopedeTrigger);
+      // 320px at 2x: no bubble fits beside the panel, so none opens unasked; ask for this one.
+      await expect(shownCallout(page)).toHaveCount(0);
+      await expect(await openCallout(page, entry)).toContainText(geopedeTrigger);
+      await closeCallout(entry);
+      await expect(shownCallout(page)).toHaveCount(0);
       await expect(entry).toHaveAccessibleName(/Tunneling Geopede/);
       // Premise: the persisted supported 2x setting really reached a large
       // card. Do not let a preference-migration/reset silently test 0.5x.
@@ -1455,7 +1465,11 @@ for (const dock of ["left", "right"] as const) {
         }
         await hitTest(swap);
         await hitTest(collapse);
-        // The single trigger resolves next: its callout is open, inside the viewport.
+        // The single trigger resolves next; a tap on its card opens its callout, inside the viewport.
+        const point = await stripPoint(entry);
+        await page.touchscreen.tap(point.x, point.y);
+        await expect(shownCallout(page)).toContainText(geopedeTrigger);
+        await expect(page.locator("[data-card-preview]")).toHaveCount(0);
         const yieldControl = shownCallout(page).getByRole("button", { name: "Auto-pass this trigger", exact: true });
         const bubbleBox = await rectangle(shownCallout(page));
         expect(bubbleBox.x).toBeGreaterThanOrEqual(-0.05);
@@ -1584,7 +1598,11 @@ for (const dock of ["left", "right"] as const) {
           await loadBoard(page, { dock, scale, dx, dy, landfall: "geopede", logPanelLastChoice });
           const entry = page.locator('[data-stack-entry="200"]');
           await expect(entry).toHaveAccessibleName(/Tunneling Geopede/);
-          await expect(shownCallout(page)).toContainText(geopedeTrigger);
+          // 320px at 2x: no bubble fits beside the panel, so none opens unasked; ask for this one.
+          await expect(shownCallout(page)).toHaveCount(0);
+          await expect(await openCallout(page, entry)).toContainText(geopedeTrigger);
+          await closeCallout(entry);
+          await expect(shownCallout(page)).toHaveCount(0);
           expect(await page.evaluate(() => {
             const saved = JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout;
             return { offset: saved.widgets.stackPanel, scale: saved.scales.stack };
@@ -1633,7 +1651,16 @@ for (const dock of ["left", "right"] as const) {
       const trigger = page.locator(`[data-stack-entry="${triggerId}"]`);
       await expect(shock).toHaveAccessibleName("Shock");
       await expect(elder).toHaveAccessibleName("Elder Deep-Fiend");
-      await expect(shownCallout(page)).toContainText(triggerText);
+      // 390px leaves no room for a bubble beside the panel, so none opens unasked:
+      // a tap on the trigger opens its bubble (below or above the panel) without the inspector.
+      const openTrigger = async () => {
+        await expect(shownCallout(page)).toHaveCount(0);
+        await tap(page, trigger);
+        await expect(shownCallout(page)).toContainText(triggerText);
+        await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+        await waitForStill(shownCallout(page));
+      };
+      await openTrigger();
       const controls = [
         { row: shock, control: shock.getByTestId("stack-controller-name"), surface: "controller" },
         { row: shock, control: shock.getByRole("button", { name: "All targets", exact: true }), surface: "targets" },
@@ -1667,6 +1694,7 @@ for (const dock of ["left", "right"] as const) {
         for (const { row, control, surface } of controls) {
           if (row !== previousRow) {
             await page.touchscreen.tap(0, 0);
+            if (row === trigger) await openTrigger();
             previousRow = row;
           }
           await control.scrollIntoViewIfNeeded();
@@ -1687,6 +1715,85 @@ for (const dock of ["left", "right"] as const) {
         }
     });
 }
+
+/** A point on the entry's visible strip that belongs to the card itself, not to a control on it. */
+async function stripPoint(entry: Locator) {
+  const point = await entry.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const hits: { x: number; y: number }[] = [];
+    for (let y = box.top + 2; y < box.bottom - 2; y += 4) {
+      for (let x = box.left + 2; x < box.right - 2; x += 8) {
+        const hit = document.elementFromPoint(x, y);
+        if (hit?.closest("[data-stack-entry]") === element && !hit.closest('[data-testid="stack-controller-name"], button')) {
+          hits.push({ x, y });
+        }
+      }
+    }
+    return hits[Math.floor(hits.length / 2)] ?? null;
+  });
+  if (!point) throw new Error("The entry shows no strip of its own");
+  return point;
+}
+
+test("sixth review: a covered ability's strip opens its bubble on a 320px screen at 2x", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await loadBoard(page, { dock: "right", scale: 2, landfall: "hellkites", logPanelLastChoice: "closed" });
+  const entries = [200, 201, 202].map((id) => page.locator(`[data-stack-entry="${id}"]`));
+  await waitForStill(page.getByTestId("stack-panel"));
+  // No bubble fits beside the panel here, so none opens unasked over the header or the pile.
+  await expect(shownCallout(page)).toHaveCount(0);
+  await hitTest(page.getByRole("button", { name: "Collapse stack panel", exact: true }));
+  for (const entry of entries) await hitTest(entry.getByTestId("stack-controller-name"));
+  // Covered abilities carry a marker on their strip; the marker is not a target.
+  const covered = [];
+  for (const entry of entries) {
+    if (await entry.getByTestId("stack-callout-marker").count() > 0) covered.push(entry);
+  }
+  expect(covered.length).toBeGreaterThan(0);
+  for (const entry of covered) {
+    await expect(entry.getByTestId("stack-callout-marker")).toHaveCSS("pointer-events", "none");
+    // First tap on the strip opens this entry's bubble, without the inspector.
+    const point = await stripPoint(entry);
+    await page.touchscreen.tap(point.x, point.y);
+    const bubble = shownCallout(page);
+    await expect(bubble).toContainText(hellkiteTrigger);
+    await expect(entry).toHaveAttribute("aria-describedby", await bubble.getAttribute("id") ?? "");
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    // Escape closes it.
+    await expect(entry).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(shownCallout(page)).toHaveCount(0);
+    // Tap again to reopen, then the next tap inspects.
+    const again = await stripPoint(entry);
+    await page.touchscreen.tap(again.x, again.y);
+    await expect(shownCallout(page)).toContainText(hellkiteTrigger);
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    const open = await stripPoint(entry);
+    await page.touchscreen.tap(open.x, open.y);
+    await expect(page.locator("[data-card-preview]").first()).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.touchscreen.tap(1, 1);
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    await expect(shownCallout(page)).toHaveCount(0);
+  }
+});
+
+test("sixth review: the game menu opens over an open bubble and stays usable", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loadBoard(page, { scale: 1, logPanelLastChoice: "closed" });
+  const bubble = shownCallout(page);
+  await expect(bubble).toContainText(triggerText);
+  await waitForStill(bubble);
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  const item = page.getByRole("button", { name: "Open Game Log", exact: true });
+  // Premise: the open bubble lies under the menu item, so drawing order decides who gets the tap.
+  const [a, b] = [await rectangle(item), await rectangle(bubble)];
+  expect(Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)).toBeGreaterThan(10);
+  expect(Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)).toBeGreaterThan(10);
+  await hitTest(item);
+  await tap(page, item);
+  await expectLogState(page, "open");
+});
 
 test("fifth review F1: crossing the menu preserves a held stack drag and saves the drop", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 800 });

@@ -82,13 +82,20 @@ interface StackEntryProps {
   details?: StackEntryDisplay;
   /** Touch/pen inspection pins this entry's target arcs, independently of hover. */
   onTap?: () => void;
+  /** Escape on the card or in its bubble: shut the bubble until it is asked for again. */
+  onDismissCallout?: () => void;
 }
 
-export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap }: StackEntryProps) {
+export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds, index, isTop, isPending, calloutOpen = false, calloutSide = "left", cardSize, style, onHoverChange, onFocusChange, pacingMultiplier = 1, groupCount = 1, details, onTap, onDismissCallout }: StackEntryProps) {
   const { t } = useTranslation(["game", "common"]);
   const isMobile = useIsMobile();
   const playerId = usePlayerId();
   const lastPointerType = useRef<string | null>(null);
+  const calloutOpenAtPointerDown = useRef(false);
+  /** Set by a touch or pen press, spent by the focus that press gives the card. */
+  const touchFocusPending = useRef(false);
+  /** A touch on an ability whose bubble was shut: it opens the bubble and inspects nothing. */
+  const tapOpensCalloutOnly = () => !isSpell && !calloutOpenAtPointerDown.current && !isValidTarget;
   const cardRef = useRef<HTMLDivElement>(null);
   const calloutRef = useRef<HTMLDivElement>(null);
   const calloutId = useId();
@@ -277,14 +284,35 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     }
   };
   const handleClick = () => {
+    touchFocusPending.current = false;
     if (longPressFired.current) { longPressFired.current = false; return; }
-    if (lastPointerType.current === "touch" || lastPointerType.current === "pen") onTap?.();
+    if (lastPointerType.current === "touch" || lastPointerType.current === "pen") {
+      onTap?.();
+      // A tap on an ability whose bubble is shut (a covered row's visible strip, say) opens
+      // its bubble; the next tap inspects it, and a long press still inspects at once.
+      // Choosing it as a target is never held back.
+      if (tapOpensCalloutOnly()) return;
+    }
     performEntryAction();
+  };
+  // Escape shuts this entry's bubble, from its card or from inside the bubble (focus goes
+  // back to the card). An open menu or dialog of the bubble takes Escape for itself.
+  const dismissCallout = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Escape" || event.defaultPrevented || !showCallout || openCalloutMenus.current > 0) return false;
+    const target = event.target as Node;
+    const inCallout = Boolean(calloutRef.current?.contains(target));
+    if (!inCallout && !cardRef.current?.contains(target)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (inCallout) cardRef.current?.focus({ preventScroll: true });
+    onDismissCallout?.();
+    return true;
   };
   const showCallout = calloutOpen && !isSpell;
   // The callout's circles: visible at the chip text's size plus room, inside 44px buttons.
   const calloutIconPx = Math.min(34, stackCalloutFontPx(cardSize.height) + 15);
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (dismissCallout(event)) return;
     // The callout is portaled, so the browser's tab order would skip it: Tab from the card's
     // last control continues into the callout's first.
     if (event.key === "Tab" && !event.shiftKey && showCallout && cardRef.current && calloutRef.current) {
@@ -315,6 +343,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // Tab out of the callout's last control continues after the card; Shift+Tab out of its
   // first returns to the card's last control.
   const handleCalloutKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (dismissCallout(event)) return;
     if (event.key !== "Tab" || !calloutEnteredFromCardRef.current || !cardRef.current || !calloutRef.current) return;
     const inCallout = tabbables(calloutRef.current, false);
     const edge = event.shiftKey ? inCallout[0] : inCallout[inCallout.length - 1];
@@ -334,7 +363,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       return;
     }
     onFocusChange?.(true);
-    if (event.target === event.currentTarget) inspectObject(entry.source_id);
+    const fromTouch = touchFocusPending.current;
+    touchFocusPending.current = false;
+    if (event.target === event.currentTarget && !(fromTouch && tapOpensCalloutOnly())) inspectObject(entry.source_id);
   };
   // While one of the callout's menus or dialogs is open the entry stays focused, so its callout,
   // which holds the menu's trigger, stays too. When it closes, focus that left the entry and its
@@ -593,6 +624,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       {...longPressHandlers}
       onPointerDown={(event) => {
         lastPointerType.current = event.pointerType;
+        // Read before the tap's emulated mouse events, which open the bubble on hover screens.
+        calloutOpenAtPointerDown.current = calloutOpen;
+        touchFocusPending.current = event.pointerType === "touch" || event.pointerType === "pen";
         onLongPressPointerDown(event);
       }}
     >
@@ -673,6 +707,22 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       ) : isTop && (
         <span data-testid="stack-next-badge" className="absolute -right-1 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-black shadow-md" style={cornerBadgeStyle}>
           {t("stack.next")}
+        </span>
+      )}
+
+      {/* A covered ability's marker: a small bolt on the card's outer edge, centred on its
+          visible strip, saying its text is in a bubble. It is only a sign; the strip itself
+          (hover, tap, focus) opens the bubble, so it needs no target of its own. */}
+      {!isSpell && !isTop && !showCallout && (
+        <span
+          aria-hidden="true"
+          data-testid="stack-callout-marker"
+          className="pointer-events-none absolute -right-1.5 z-10 flex h-4 w-4 items-center justify-center rounded-full bg-violet-600 text-white shadow-md ring-1 ring-violet-300/70"
+          style={{ top: Math.round(stackFanStepPx(cardSize.height) / 2) - 10 }}
+        >
+          <svg viewBox="0 0 10 14" className="h-2.5 w-2.5" fill="currentColor">
+            <path d="M6 0 0 8h4l-1 6 6-8H5z" />
+          </svg>
         </span>
       )}
 
