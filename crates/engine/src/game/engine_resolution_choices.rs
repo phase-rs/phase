@@ -624,6 +624,7 @@ fn reconcile_direct_optional_sacrifice_after_departure(
         return_result_occurrence,
         replacement_action,
         parked_poll: None,
+        prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
     });
 
     // CR 608.2n + CR 117.5: the ordinary boundary still owns finalization
@@ -1290,6 +1291,9 @@ pub(crate) fn settle_departed_seat_optional_offer_after_departure(
     events: &mut Vec<GameEvent>,
     departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
+    // CR 800.4f + CR 605.3a + CR 605.4a: an offer whose payer left while a mana
+    // ability they activated at it was unfinished returns to that payer first.
+    super::engine_payment_choices::return_departed_payer_to_optional_offer(state);
     let WaitingFor::OptionalEffectChoice { player, .. } = &state.waiting_for else {
         return Ok(DepartureSettlement::NotSettled);
     };
