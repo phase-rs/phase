@@ -5138,6 +5138,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 is_flat_token_result_clause(clause)
                     && ir.repeat_until.is_none()
                     && def.sub_link == SubAbilityLink::SequentialSibling
+                    // An optional reader would overwrite the preceding payment's decision.
+                    && !def.optional
                     && def.player_scope.is_none()
                     && def.optional_player.is_none()
                     && def.optional_for.is_none()
@@ -7895,6 +7897,66 @@ mod arena_tests {
         assert!(
             matches!(composite.effect.as_ref(), Effect::Unimplemented { name, .. } if name == UNPROVED_TOKEN_CREATION_RESULT),
             "{composite:?}"
+        );
+    }
+
+    #[test]
+    fn token_creation_result_rejects_an_optional_reader_after_gated_copy() {
+        use crate::parser::oracle::parse_oracle_text;
+
+        // Springheart Nantuko supplies the adjacent payment and copy clauses.
+        // These synthetic readers vary only whether drawing is optional.
+        let parse = |reader: &str| {
+            let text = format!(
+                "Bestow {{1}}{{G}}\n\
+                 Enchanted creature gets +1/+1.\n\
+                 Landfall — Whenever a land you control enters, you may pay {{1}}{{G}} if this \
+                 permanent is attached to a creature you control. If you do, create a token \
+                 that's a copy of that creature. If you didn't create a token this way, {reader}."
+            );
+            parse_oracle_text(
+                &text,
+                "Token result",
+                &["Bestow".into()],
+                &["Enchantment".into(), "Creature".into()],
+                &["Insect".into(), "Monk".into()],
+            )
+            .triggers
+            .into_iter()
+            .next()
+            .expect("the landfall trigger parses")
+            .execute
+            .expect("the landfall trigger has an effect")
+        };
+
+        let mandatory = parse("draw a card");
+        assert!(mandatory.optional && matches!(mandatory.effect.as_ref(), Effect::PayCost { .. }));
+        assert_eq!(
+            mandatory.condition,
+            Some(AbilityCondition::SourceAttachedToCreature)
+        );
+        let copy = mandatory.sub_ability.as_deref().expect("copy instruction");
+        assert!(matches!(
+            copy.effect.as_ref(),
+            Effect::CopyTokenOf {
+                target: TargetFilter::AttachedTo,
+                ..
+            }
+        ));
+        assert_eq!(copy.condition, Some(AbilityCondition::effect_performed()));
+        let reader = copy.sub_ability.as_deref().expect("draw instruction");
+        assert!(!reader.optional && matches!(reader.effect.as_ref(), Effect::Draw { .. }));
+        let Some(AbilityCondition::Or { conditions }) = reader.condition.as_ref() else {
+            panic!("expected a payment skip or creation result: {reader:?}");
+        };
+        assert_eq!(conditions.len(), 2);
+        assert!(conditions[0].is_not_optional_effect_performed());
+        assert_eq!(conditions[1], no_token_created_this_way());
+
+        let optional = parse("you may draw a card");
+        assert!(
+            matches!(optional.effect.as_ref(), Effect::Unimplemented { name, .. } if name == UNPROVED_TOKEN_CREATION_RESULT),
+            "{optional:?}"
         );
     }
 
