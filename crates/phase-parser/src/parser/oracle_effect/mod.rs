@@ -51810,7 +51810,10 @@ fn normalize_optional_scoped_search_shuffle(def: &mut AbilityDefinition) {
         if node.optional
             && matches!(
                 node.player_scope,
-                Some(PlayerFilter::PerformedActionThisWay { .. })
+                Some(PlayerFilter::PerformedActionThisWay {
+                    action: crate::types::event_kinds::PlayerActionKind::Discard,
+                    ..
+                })
             )
         {
             bind_optional_scoped_search_shuffle(node);
@@ -53613,6 +53616,32 @@ fn strip_chain_leading_conditional(
     strip_routed_leading_general_conditional(text, ctx)
 }
 
+/// CR 608.2c: The relative discard readers require a preceding instruction
+/// that publishes a receipt for its coordinated optional hand discards.
+fn has_optional_scoped_discard_antecedent(prior: &[ClauseIr]) -> bool {
+    prior
+        .iter()
+        .rev()
+        .find(|clause| {
+            matches!(
+                clause.parsed.effect,
+                Effect::Discard { .. } | Effect::DiscardCard { .. }
+            )
+        })
+        .is_some_and(|discard| {
+            matches!(
+                discard.player_scope,
+                Some(PlayerFilter::All | PlayerFilter::Opponent)
+            ) && (discard.is_optional || discard.parsed.optional)
+                && matches!(discard.parsed.effect, Effect::Discard {
+                count: QuantityExpr::Fixed { value: 1 },
+                selection,
+                unless_filter: None,
+                ..
+            } if selection.is_chosen())
+        })
+}
+
 /// CR 701.9c + CR 608.2c: A discard rider whose antecedent is a coordinated
 /// optional discard reads the settled cohort, even after another effect moves
 /// cards. The remaining discard gates keep their own antecedent binding.
@@ -53621,21 +53650,7 @@ fn strip_scoped_discard_rider(
     prior: &[ClauseIr],
 ) -> Option<(AbilityCondition, String)> {
     use super::oracle_nom::condition::{self, ThisWayVerb, ThisWayVerbScope};
-    let discard = prior.iter().rev().find(|clause| {
-        matches!(
-            clause.parsed.effect,
-            Effect::Discard { .. } | Effect::DiscardCard { .. }
-        )
-    })?;
-    if discard.player_scope.is_none()
-        || !(discard.is_optional || discard.parsed.optional)
-        || !matches!(discard.parsed.effect, Effect::Discard {
-            count: QuantityExpr::Fixed { value: 1 },
-            selection,
-            unless_filter: None,
-            ..
-        } if selection.is_chosen())
-    {
+    if !has_optional_scoped_discard_antecedent(prior) {
         return None;
     }
     let (head, body) = conditions::split_leading_conditional(text)?;
@@ -56701,10 +56716,12 @@ fn parse_effect_chain_ir_body(
                         value((), tag("each ")).parse(i)
                     })
                     .is_some();
-                    let (scope, stripped) = super::clause_shell::peel_player_scope_subject(
-                        &text,
-                        chain_prior_targeted_player(builder.clauses()),
-                    );
+                    let (scope, stripped) =
+                        lower::strip_player_scope_subject_with_discard_antecedent(
+                            &text,
+                            chain_prior_targeted_player(builder.clauses()),
+                            has_optional_scoped_discard_antecedent(builder.clauses()),
+                        );
                     let subject_worded_exile = subject_worded && scope.is_some();
                     (scope, stripped, subject_worded_exile)
                 }
@@ -59806,6 +59823,19 @@ fn parse_effect_chain_ir_body(
                         ctx,
                         effective_prev_is_search_destination_exile,
                     )
+                    .or_else(|| {
+                        let previous = *non_absorbed.first()?;
+                        if !matches!(
+                            previous.player_scope,
+                            Some(PlayerFilter::PerformedActionThisWay {
+                                action: crate::types::event_kinds::PlayerActionKind::Discard,
+                                ..
+                            })
+                        ) {
+                            return None;
+                        }
+                        sequence::parse_discard_scoped_search_hand_restatement(normalized_text, eff)
+                    })
                 })
                 .or_else(|| {
                     // CR 608.2c: when the nearest non-absorbed clause is

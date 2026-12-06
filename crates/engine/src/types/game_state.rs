@@ -4405,13 +4405,12 @@ pub struct PendingContinuation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) x_announcement: Option<ContinuationXAnnouncement>,
     /// CR 614.6 + CR 615.5 + CR 608.2c: `Some` when this is work a replacement's own action left
-    /// for a later `apply()` (a step after a child prompt), and that action owns an amount. The
+    /// for a later `apply()` (a step after a child prompt). The
     /// drain re-enters the action's scope, so its "that many" is still that amount, not the die
     /// result or trigger event of the resolution around it. Captured at stash time from the
     /// running scope (`quantity::current_replacement_action`), like `trigger_context`. A chain of
     /// another owner never merges into this frame (`effects::append_to_pending_continuation`,
-    /// `prepend_to_pending_continuation_with_producer`). An action that owns no amount (an
-    /// entering object's as-enters choices) leaves its work ordinary. Serde-defaulted: a save
+    /// `prepend_to_pending_continuation_with_producer`). Serde-defaulted: a save
     /// taken mid-prompt before this field existed resumes as ordinary work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) replacement_action: Option<ReplacementActionScope>,
@@ -4437,7 +4436,8 @@ pub struct PendingContinuation {
 pub struct ReplacementActionScope {
     /// The amount of the event the replacement replaced or prevented, bound when the
     /// replacement applied.
-    pub amount: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<i32>,
 }
 
 /// CR 118.12 + CR 614.17b: how a resolution-time payment enters the single
@@ -10001,13 +10001,16 @@ impl PendingBatchDeliveries {
         member: &StagedBatchMember,
         paused: Option<&PendingZoneChangeDelivery>,
     ) -> Result<(), String> {
-        let cleanup = member.request.cause == PendingBatchZoneChangeCause::CleanupDiscard;
-        if cleanup
+        let discard = matches!(
+            member.request.cause,
+            PendingBatchZoneChangeCause::Discard { .. }
+        );
+        if discard
             && (member.expected_origin != Some(Zone::Hand)
                 || member.request.destination != Zone::Graveyard
                 || member.operation != StagedMemberOperation::ZoneMove)
         {
-            return Err("cleanup discard does not describe a hand-to-graveyard proposal".into());
+            return Err("discard does not describe a hand-to-graveyard proposal".into());
         }
         if member.merged_departure.is_some()
             && (member.request.cause != PendingBatchZoneChangeCause::MergedComponentRouting
@@ -10030,14 +10033,21 @@ impl PendingBatchDeliveries {
             ProposedEvent::Discard {
                 object_id,
                 player_id,
-                caused_by_effect: false,
-                source_id: None,
+                caused_by_effect,
+                source_id,
                 discard_frame: None,
                 ..
-            } => cleanup && *object_id == member.identity.object_id && *player_id == member.owner,
+            } => {
+                matches!(
+                    member.request.cause,
+                    PendingBatchZoneChangeCause::Discard { source }
+                        if source == *source_id && source.is_some() == *caused_by_effect
+                ) && *object_id == member.identity.object_id
+                    && *player_id == member.owner
+            }
             _ => false,
         };
-        if cleanup {
+        if discard {
             // CR 701.9a: retained outer consultations still name this owner's
             // exact hand occurrence, whether held or currently being answered.
             let held = member
@@ -10050,9 +10060,7 @@ impl PendingBatchDeliveries {
                 .map(|paused| &paused.expected_event);
             for event in held.into_iter().chain(asking) {
                 if matches!(event, ProposedEvent::Discard { .. }) && !approved_object(event) {
-                    return Err(
-                        "a cleanup discard consultation names another owner or occurrence".into(),
-                    );
+                    return Err("a discard consultation names another owner or occurrence".into());
                 }
             }
         }
@@ -10076,7 +10084,7 @@ impl PendingBatchDeliveries {
                                 outer: StagedDestroyOuterApproval::Approved,
                                 ..
                             })
-                        ) || cleanup
+                        ) || discard
                             || member.request.cause
                                 == PendingBatchZoneChangeCause::MergedComponentRouting))
                 }
@@ -10156,8 +10164,8 @@ impl PendingBatchDeliveries {
                 }
             }
             StagedBatchMemberState::OuterConsulting => {
-                // CR 616.1g: destruction and cleanup discards have outer events.
-                if !is_destroy && !cleanup {
+                // CR 616.1g: destruction and discards have outer events.
+                if !is_destroy && !discard {
                     return Err(
                         "a zone-move staged member is in the outer-consulting state".to_string()
                     );
@@ -10174,7 +10182,7 @@ impl PendingBatchDeliveries {
                             if approved_object(event)
                                 && ((is_destroy
                                     && matches!(event, ProposedEvent::Destroy { .. }))
-                                    || (cleanup
+                                    || (discard
                                         && matches!(
                                             event,
                                             ProposedEvent::Discard { .. }
@@ -10617,8 +10625,13 @@ pub enum PendingBatchZoneChangeCause {
     Cost {
         source: ObjectId,
     },
-    /// CR 514.1: a sourceless turn-based discard, not an effect or a cost.
-    CleanupDiscard,
+    /// CR 701.9a: a discard caused by the sourced effect or, without a source,
+    /// by cleanup (CR 514.1). Cleanup retains its historical wire tag.
+    #[serde(rename = "cleanup_discard")]
+    Discard {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<ObjectId>,
+    },
     SpellResolutionDefault,
     StateBasedAction,
     CommanderRuleReturn,
@@ -39148,6 +39161,11 @@ pub struct PostReplacementDrain {
     #[serde(default)]
     pub controller: Option<crate::types::player::PlayerId>,
 
+    /// CR 608.2c + CR 614.6: the enclosing instruction's settled discard
+    /// receipt, returned only after this replacement's paused work completes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enclosing_discard_receipt: Option<Vec<SettledDiscard>>,
+
     /// CR 603.6d + CR 614.12a: the entrants whose entry this paused continuation
     /// parked. Empty for every other drain. The binding dies with its drain
     /// unless a retire hands it on to the drain that owns the rest of the entry.
@@ -39285,6 +39303,7 @@ impl PostReplacementDrain {
             event_target: None,
             event_amount: None,
             controller: None,
+            enclosing_discard_receipt: None,
             parked_entrants: Vec::new(),
         }
     }
@@ -39301,6 +39320,7 @@ impl PostReplacementDrain {
             event_target: None,
             event_amount: None,
             controller: None,
+            enclosing_discard_receipt: None,
             parked_entrants: vec![entrant],
         }
     }
@@ -42896,6 +42916,14 @@ impl GameState {
         let paired_post_replacement = self
             .resolution_stack
             .has_active_post_replacement_draw_pair();
+        let restore_before_outer_tail = paired_post_replacement
+            && self
+                .active_post_replacement_drains()
+                .and_then(PostReplacementDrainStack::resident)
+                .is_some_and(|drain| drain.enclosing_discard_receipt.is_some())
+            && self
+                .outer_ability_continuation_of_active_post_replacement_draw()
+                .is_some_and(|frame| frame.pending.replacement_action.is_none());
         if paired_post_replacement {
             let Some(super::resolution::ResolutionFrame::PostReplacement(drains)) =
                 self.resolution_stack.active_predecessor()
@@ -42919,7 +42947,10 @@ impl GameState {
         self.resolution_stack
             .observe_draw_sequence_frame_id(next_frame_id);
         let completed = self.resolution_stack.take_active_multi_draw()?;
-        if paired_post_replacement {
+        // CR 608.2c + CR 614.6: a continuation outside this replacement
+        // reads its own receipt. Leave the paused drain on top so the draw
+        // epilogue restores the receipt before that continuation runs.
+        if paired_post_replacement && !restore_before_outer_tail {
             let _ = self.promote_paused_drain_tail_within_counter_cost_subtree()?;
         }
         Ok(completed)
@@ -43022,6 +43053,9 @@ impl GameState {
             .active_post_replacement_drains_mut()
             .and_then(PostReplacementDrainStack::finish_paused_dispatch);
         if let Some(finished) = finished {
+            if let Some(receipt) = finished.enclosing_discard_receipt {
+                self.settled_discards_this_way = Some(receipt);
+            }
             // CR 603.2: the continuation is over, so the entries it parked are
             // recorded here, the one completion authority of a paused dispatch.
             crate::game::engine_replacement::record_parked_entry_completion(

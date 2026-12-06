@@ -8719,6 +8719,9 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
     // scope on its `PendingContinuation` and re-enters it when it resumes
     // (`effects::drain_pending_continuation`).
     let owned_amount = captured_amount.map(crate::game::arithmetic::u32_to_i32_saturating);
+    // CR 608.2c + CR 614.6: the replacement resolves independently. Park
+    // the enclosing receipt with the child if it needs another action.
+    let enclosing_discard = state.settled_discards_this_way.take();
     let waiting_for = {
         // CR 615.5: an independent replacement action can deal its own damage,
         // even with the same source as the delivery it modified.
@@ -8795,6 +8798,18 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
                 .map(|drain| drain.parked_entrants)
                 .unwrap_or_default()
         };
+    if let Some(receipt) = enclosing_discard {
+        if let Some(paused) = state
+            .resolution_stack
+            .post_replacement_frame_mut(dispatch.frame())
+            .and_then(crate::types::game_state::PostReplacementDrainStack::resident_mut)
+            .filter(|drain| matches!(drain.status, DrainStatus::Paused))
+        {
+            paused.enclosing_discard_receipt = Some(receipt);
+        } else {
+            state.settled_discards_this_way = Some(receipt);
+        }
+    }
     // CR 614.12a + CR 707.9: When the post-effect pauses on `CopyTargetChoice`,
     // the entering object's battlefield-entry `ZoneChanged` event is already
     // in `events` (emitted by the prior `move_to_zone`). `BecomeCopy` and its
@@ -16265,6 +16280,7 @@ mod entry_continuation_release_tests {
             PostReplacementDrain {
                 status: DrainStatus::Paused,
                 source: Some(host),
+                enclosing_discard_receipt: None,
                 parked_entrants: vec![bound],
                 ..PostReplacementDrain::ready(inert_continuation())
             },

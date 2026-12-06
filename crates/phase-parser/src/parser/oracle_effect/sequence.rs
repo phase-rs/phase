@@ -10275,6 +10275,33 @@ pub(super) fn parse_followup_continuation_ast(
     parse_followup_continuation_ast_with_search_destination(text, previous_effect, ctx, false)
 }
 
+/// CR 608.2c: an admitted discard-scoped search can restate its delivery
+/// using the searcher's pronoun.
+pub(super) fn parse_discard_scoped_search_hand_restatement(
+    text: &str,
+    previous: &Effect,
+) -> Option<ContinuationAst> {
+    if !matches!(
+        previous,
+        Effect::ChangeZone {
+            origin: Some(Zone::Library),
+            destination: Zone::Hand,
+            ..
+        }
+    ) {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    let (_, (_, referent)) = all_consuming(parse_search_result_put_into_hand_restatement)
+        .parse(strip_search_result_subject(lower.trim()))
+        .ok()?;
+    matches!(
+        referent,
+        SearchResultReferent::It | SearchResultReferent::ThatCard
+    )
+    .then_some(ContinuationAst::SearchResultClauseHandled)
+}
+
 /// Variant used by the effect-chain assembler when the effective previous
 /// effect was produced by a structural `SearchDestination` continuation. The
 /// provenance is needed because multi-zone searches deliberately lower their
@@ -10987,23 +11014,15 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             origin: Some(Zone::Library),
             destination: Zone::Hand,
             ..
-        } if all_consuming(parse_search_result_put_into_hand_restatement)
-            .parse(strip_search_result_subject(lower.trim()))
-            .is_ok_and(|(_, (_, referent))| matches!(
-                referent,
-                SearchResultReferent::It | SearchResultReferent::ThatCard
-            )) =>
-        {
-            Some(ContinuationAst::SearchResultClauseHandled)
-        }
-        Effect::ChangeZone {
-            origin: Some(Zone::Library),
-            destination: Zone::Hand,
-            ..
         } if matches!(
             lower.trim(),
             "reveal that card" | "reveal those cards" | "reveal the card" | "reveal them" | "reveal it"
-        ) =>
+        ) || all_consuming(parse_put_into_your_hand_prefix)
+            .parse(lower.trim())
+            .is_ok_and(|(_, referent)| matches!(
+                referent,
+                SearchResultReferent::It | SearchResultReferent::ThatCard
+            )) =>
         {
             Some(ContinuationAst::SearchResultClauseHandled)
         }

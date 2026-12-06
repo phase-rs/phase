@@ -55,7 +55,7 @@ fn authority_matrix() -> Value {
         .push(serde_json::json!({
             "field": "settled_discards_this_way",
             "classification": "proposed_authority",
-            "reason": "Later clauses read the settled discard receipt across continuations. Settlement, chain reset, and replacement-chain save and restore all write authoritative resolution state.",
+            "reason": "Later clauses read the settled discard receipt across continuations. Settlement, chain reset, and replacement dispatch and retirement all write authoritative resolution state.",
             "authority_status": "proposed_p2_seam",
             "owning_module": "crates/engine/src/game/ledger.rs",
             "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
@@ -64,22 +64,25 @@ fn authority_matrix() -> Value {
                 "family": "Ledgers and once-per-* facts",
                 "scope": "exact settled discard receipt for the current instruction, scoped to the owning resolution chain."
             }],
-            "composition_policy": "Apply settlement and reset in resolution order, preserving the distinction between an empty receipt and an unset one. Save and restore the enclosing receipt around a replacement chain.",
-            "census_site_count": 8,
-            "reachable_site_count": 6,
+            "composition_policy": "Apply settlement and reset in resolution order, preserving the distinction between an empty receipt and an unset one. A paused post-replacement drain owns the receipt to restore when the child retires.",
+            "census_site_count": 11,
+            "reachable_site_count": 9,
             "reroute_site_ids": [
-                "crates/engine/src/game/effects/mod.rs:25474:settle_discard_result:assign",
-                "crates/engine/src/game/effects/mod.rs:29277:reset_top_level_resolution_state:assign",
-                "crates/engine/src/game/effects/scoped_discard.rs:205:deliver_scoped_discards:assign",
+                "crates/engine/src/game/effects/mod.rs:25633:settle_discard_result:assign",
+                "crates/engine/src/game/effects/mod.rs:29459:reset_top_level_resolution_state:assign",
+                "crates/engine/src/game/effects/scoped_discard.rs:203:deliver_scoped_discards:assign",
                 "crates/engine/src/game/engine_replacement.rs:8555:resolve_post_replacement_chain:mut_method:take",
-                "crates/engine/src/game/engine_replacement.rs:8557:resolve_post_replacement_chain:assign"
+                "crates/engine/src/game/engine_replacement.rs:8557:resolve_post_replacement_chain:assign",
+                "crates/engine/src/game/engine_replacement.rs:8724:dispatch_pending_post_replacement_effect:mut_method:take",
+                "crates/engine/src/game/engine_replacement.rs:8810:dispatch_pending_post_replacement_effect:assign",
+                "crates/engine/src/types/game_state.rs:43046:finish_active_paused_post_replacement_dispatch:assign"
             ],
             "excluded_clone_site_ids": [
                 "crates/engine/src/game/visibility.rs:1770:filter_state_for_scope:assign"
             ],
             "excluded_non_gamestate_site_ids": [
-                "crates/engine/src/types/game_state.rs:49919:_loop_incarnation_carriers_are_classified:destructure",
-                "crates/engine/src/types/game_state.rs:51598:_gamestate_partition_is_total:destructure"
+                "crates/engine/src/types/game_state.rs:49942:_loop_incarnation_carriers_are_classified:destructure",
+                "crates/engine/src/types/game_state.rs:51621:_gamestate_partition_is_total:destructure"
             ]
         }));
     matrix

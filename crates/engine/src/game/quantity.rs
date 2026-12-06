@@ -4019,22 +4019,18 @@ fn enclosing_trigger_event_amount_suppressed() -> bool {
 /// CR 614.6 + CR 615.5: the amount the replacement action now running owns, if any.
 /// `None` outside a replacement's action, and inside a reflexive ability created within one.
 fn replacement_action_amount() -> Option<i32> {
-    current_replacement_action().map(|action| action.amount)
+    current_replacement_action().and_then(|action| action.amount)
 }
 
-/// CR 614.6 + CR 615.5: the replacement action whose work is running now, if it owns an amount —
-/// what work it leaves for a later `apply()` carries (`PendingContinuation::replacement_action`).
-/// `None` outside a replacement's action, inside one that owns no amount, and inside a reflexive
-/// ability created within one.
+/// CR 614.6 + CR 615.5: Work left for a later `apply()` retains the replacement
+/// action that owns it, including actions with no contextual amount.
 pub(crate) fn current_replacement_action(
 ) -> Option<crate::types::game_state::ReplacementActionScope> {
     NESTED_AMOUNT_SCOPE.with(|c| match c.get() {
-        NestedAmountScope::ReplacementAction {
-            amount: Some(amount),
-        } => Some(crate::types::game_state::ReplacementActionScope { amount }),
-        NestedAmountScope::ReplacementAction { amount: None }
-        | NestedAmountScope::Enclosing
-        | NestedAmountScope::Reflexive => None,
+        NestedAmountScope::ReplacementAction { amount } => {
+            Some(crate::types::game_state::ReplacementActionScope { amount })
+        }
+        NestedAmountScope::Enclosing | NestedAmountScope::Reflexive => None,
     })
 }
 
@@ -4063,7 +4059,7 @@ pub(crate) fn resume_replacement_action(
         previous: action.map(|action| {
             NESTED_AMOUNT_SCOPE.with(|c| {
                 c.replace(NestedAmountScope::ReplacementAction {
-                    amount: Some(action.amount),
+                    amount: action.amount,
                 })
             })
         }),
@@ -26495,7 +26491,7 @@ mod tests {
         let (resumed, after_resumed) = with_replacement_action_scope(Some(2), || {
             let guard =
                 resume_replacement_action(Some(crate::types::game_state::ReplacementActionScope {
-                    amount: 7,
+                    amount: Some(7),
                 }));
             let resumed = read(&state);
             drop(guard);

@@ -1,4 +1,5 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::GameAction;
 use engine::types::card_type::Supertype;
@@ -28,22 +29,7 @@ fn relative_discard_this_way_drives_borderland_private_discard_and_search() {
     for second_search in [true, false] {
         let mut scenario = GameScenario::new_n_player(3, 56);
         scenario.at_phase(Phase::PreCombatMain);
-        let explorer = scenario
-            .add_creature_to_hand(P0, "Borderland Explorer", 3, 1)
-            .with_subtypes(vec!["Elf", "Scout"])
-            .with_mana_cost(ManaCost::Cost {
-                generic: 1,
-                shards: vec![ManaCostShard::Green],
-            })
-            .from_oracle_text(ORACLE)
-            .id();
-        scenario.with_mana_pool(
-            P0,
-            vec![
-                ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
-                ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
-            ],
-        );
+        let explorer = add_explorer(&mut scenario);
         let p0_discard = scenario.add_land_to_hand(P0, "Swamp").id();
         let p1_discard = scenario.add_land_to_hand(P1, "Mountain").id();
         let p2_decline = scenario.add_land_to_hand(P2, "Plains").id();
@@ -199,4 +185,179 @@ fn relative_discard_this_way_drives_borderland_private_discard_and_search() {
             WaitingFor::Priority { .. }
         ));
     }
+}
+
+fn add_explorer(scenario: &mut GameScenario) -> ObjectId {
+    let explorer = scenario
+        .add_creature_to_hand(P0, "Borderland Explorer", 3, 1)
+        .with_subtypes(vec!["Elf", "Scout"])
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Green],
+        })
+        .from_oracle_text(ORACLE)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ],
+    );
+    explorer
+}
+
+#[test]
+fn relative_discard_this_way_borderland_skips_tamiyos_controller() {
+    let mut scenario = GameScenario::new_n_player(3, 56);
+    scenario.at_phase(Phase::PreCombatMain);
+    let explorer = add_explorer(&mut scenario);
+    scenario.add_planeswalker_from_oracle(
+        P1,
+        "Tamiyo, Collector of Tales",
+        "Tamiyo",
+        5,
+        "Spells and abilities your opponents control can't cause you to discard cards or sacrifice permanents.
+[+1]: Choose a nonland card name, then reveal the top four cards of your library. Put all cards with the chosen name from among them into your hand and the rest into your graveyard.
+[−3]: Return target card from your graveyard to your hand.",
+    );
+    let swamp = scenario.add_land_to_hand(P0, "Swamp").id();
+    let mountain = scenario.add_land_to_hand(P1, "Mountain").id();
+    let plains = scenario.add_land_to_hand(P2, "Plains").id();
+    let db = crate::support::shared_card_db().expect("integration card database");
+    scenario.add_real_card(P0, "Forest", Zone::Library, db);
+    scenario.add_real_card(P2, "Island", Zone::Library, db);
+    let mut runner = scenario.build();
+    runner.cast(explorer).commit().stop_at_optional().resolve();
+
+    assert_discard_prompt(&runner, P0, swamp);
+    runner
+        .act(GameAction::SelectCards { cards: vec![swamp] })
+        .unwrap();
+    // CR 608.2d + CR 101.4b: P1 cannot discard and makes no public commitment.
+    assert_discard_prompt(&runner, P2, plains);
+    let view = filter_state_for_viewer(runner.state(), P2);
+    assert_eq!(
+        view.pending_player_scope_choice
+            .as_ref()
+            .unwrap()
+            .announced_discarders
+            .get()
+            .as_deref(),
+        Some(&[P0][..]),
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![plains],
+        })
+        .unwrap();
+    assert_eq!(runner.state().objects[&swamp].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&mountain].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&plains].zone, Zone::Graveyard);
+
+    for player in [P0, P2] {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: chooser, source_id, .. }
+                if chooser == player && source_id == explorer
+        ));
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .unwrap();
+    }
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+#[test]
+fn relative_discard_this_way_borderland_stages_the_whole_discard_cohort() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let explorer = add_explorer(&mut scenario);
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let leng = scenario.add_real_card(P1, "Library of Leng", Zone::Battlefield, db);
+    let swamp = scenario.add_land_to_hand(P0, "Swamp").id();
+    let mountain = scenario.add_land_to_hand(P1, "Mountain").id();
+    scenario.add_real_card(P0, "Forest", Zone::Library, db);
+    scenario.add_real_card(P1, "Island", Zone::Library, db);
+    let mut runner = scenario.build();
+    runner.cast(explorer).commit().stop_at_optional().resolve();
+
+    assert_discard_prompt(&runner, P0, swamp);
+    runner
+        .act(GameAction::SelectCards { cards: vec![swamp] })
+        .unwrap();
+    assert_discard_prompt(&runner, P1, mountain);
+    let submission = runner
+        .act(GameAction::SelectCards {
+            cards: vec![mountain],
+        })
+        .unwrap();
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the Library of Leng decision, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.source_id == leng));
+    let decline = candidates
+        .iter()
+        .position(|candidate| candidate.description == "Decline")
+        .unwrap();
+    // CR 101.4 + CR 608.2e: both hand occurrences remain private until the
+    // replacement decisions for this simultaneous action are complete.
+    assert_eq!(runner.state().objects[&swamp].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&mountain].zone, Zone::Hand);
+    assert!(!submission.events.iter().any(|event| matches!(
+        event,
+        GameEvent::Discarded { .. }
+            | GameEvent::ZoneChanged {
+                from: Some(Zone::Hand),
+                ..
+            }
+    )));
+
+    let settlement = runner
+        .act(GameAction::ChooseReplacement { index: decline })
+        .unwrap();
+    let discards: Vec<_> = settlement
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::Discarded {
+                player_id,
+                object_id,
+                source_id: Some(source),
+            } if *source == explorer => Some((*player_id, *object_id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(discards, [(P0, swamp), (P1, mountain)]);
+    assert_eq!(runner.state().objects[&swamp].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&mountain].zone, Zone::Graveyard);
+
+    for player in [P0, P1] {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: chooser, source_id, .. }
+                if chooser == player && source_id == explorer
+        ));
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .unwrap();
+    }
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }

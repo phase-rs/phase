@@ -8261,6 +8261,7 @@ pub(super) fn handle_resolution_choice(
             effects::finalize_discard_choice_completion(
                 state,
                 &completion,
+                source_id,
                 discard_frame,
                 &events[events_before_effect..],
             );

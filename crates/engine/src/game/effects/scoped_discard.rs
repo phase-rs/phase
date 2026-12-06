@@ -10,9 +10,8 @@
 //!
 //! The pool, count and "up to" rules are the ones `discard::resolve` applies to
 //! one seat (`discard::player_hand_discard_pool` is their single authority).
-//! Delivery hands the collected cards to that same resolver as one specific-card
-//! discard, so replacement effects (CR 614.6), Madness-style redirects and a
-//! CR 616.1 ordering pause run exactly as for any other discard.
+//! Optional discards stage replacement decisions for the whole cohort before
+//! moving any of its cards (CR 101.4 + CR 614.6).
 
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
@@ -185,10 +184,9 @@ fn selection_is_in_hand(state: &GameState, pin: &ObjectIncarnationRef) -> bool {
             .is_some_and(|object| object.zone == Zone::Hand)
 }
 
-/// CR 101.4: deliver every announced discard as ONE simultaneous action through
-/// the discard resolver (CR 614.6 redirects fire; a CR 616.1 pause parks the
-/// remaining cards). CR 400.7: a pick that left its hand since it was chosen is
-/// a new object; it is not discarded from wherever it is now.
+/// CR 101.4 + CR 614.6: stage replacement approvals before delivering an
+/// optional discard cohort. Mandatory discards use the existing specific-card
+/// resolver. CR 400.7: a pick must still be the same occurrence in hand.
 fn deliver_scoped_discards(
     state: &mut GameState,
     template: &ResolvedAbility,
@@ -196,14 +194,13 @@ fn deliver_scoped_discards(
     events: &mut Vec<GameEvent>,
     depth: u32,
 ) -> Result<super::ResolutionProgress, EffectError> {
-    let cards: Vec<TargetRef> = selections
+    let cards: Vec<ObjectId> = selections
         .into_iter()
         .filter(|(_, pin)| selection_is_in_hand(state, pin))
-        .map(|(_, pin)| TargetRef::Object(pin.object_id))
+        .map(|(_, pin)| pin.object_id)
         .collect();
     if cards.is_empty() {
         state.settled_discards_this_way = Some(Vec::new());
-        // The marker the delivery resolver would have ended with.
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::DiscardCard,
             source_id: template.source_id,
@@ -211,6 +208,22 @@ fn deliver_scoped_discards(
         });
         return Ok(super::ResolutionProgress::Complete);
     }
+    if template.optional {
+        use crate::game::zone_pipeline::{
+            move_objects_simultaneously_then, BatchMoveResult, ZoneMoveRequest,
+        };
+        let requests = cards
+            .into_iter()
+            .map(|id| ZoneMoveRequest::discard(id, Some(template.source_id)))
+            .collect();
+        return Ok(
+            match move_objects_simultaneously_then(state, requests, None, events) {
+                BatchMoveResult::Done => super::ResolutionProgress::Complete,
+                BatchMoveResult::NeedsChoice => super::ResolutionProgress::Waiting,
+            },
+        );
+    }
+    let cards = cards.into_iter().map(TargetRef::Object).collect();
     let delivery = scoped_discard_delivery_node(template, cards, DiscardCause::Effect);
     super::resolve_ability_chain_step(state, &delivery, events, depth)
 }
