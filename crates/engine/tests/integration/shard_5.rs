@@ -354,6 +354,7 @@ mod three_blind_mice;
 mod throne_of_eldraine_mana_riders;
 mod throw_instead_tail_class;
 mod thundermane_dragon_cast_this_way_haste;
+mod thunderwave_spare_chosen;
 mod tibalt_fiend_blooded_6856;
 mod tidebinder_source_type_gate;
 mod tidehollow_sculler_exile_return;

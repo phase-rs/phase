@@ -24981,6 +24981,14 @@ fn lower_clause_ast_with_damage_context(
                 original_clause,
                 damage_context,
             );
+            // Retain the explicit source in this gap before the chain drops the
+            // original clause. The imperative fallback only reports the predicate.
+            if clause.effect.unimplemented_description().is_some()
+                && parse_self_damage_excluding_chosen(original_clause).is_some()
+            {
+                clause.effect =
+                    Effect::unimplemented("damage_excluding_chosen_objects", original_clause);
+            }
             // CR 115.1 + CR 115.6 + CR 601.2c + CR 602.2b + CR 603.3d: the
             // subject-form clause lowers through its own path, so the fixup
             // runs here on the text this clause was asked to lower.
@@ -50750,6 +50758,7 @@ fn rewrite_choose_tracked_set_exclusion(def: &mut AbilityDefinition) {
     // `try_parse_choose_objects_into_tracked_set` handles the un-stripped case).
     maybe_convert_choose_head_into_tracked_set(def);
     if !matches!(*def.effect, Effect::ChooseObjectsIntoTrackedSet { .. }) {
+        maybe_convert_choose_head_with_damage_exclusion(def);
         return;
     }
     let mut node = def.sub_ability.as_deref_mut();
@@ -50809,6 +50818,127 @@ fn maybe_convert_choose_head_into_tracked_set(def: &mut AbilityDefinition) {
         eligibility: None,
     };
     def.multi_target = None;
+}
+
+fn parse_not_chosen_this_way_suffix(input: &str) -> OracleResult<'_, &str> {
+    all_consuming(terminated(
+        preceded(tag(" "), nom_filter::parse_not_chosen_this_way),
+        (opt(one_of(".;")), multispace0),
+    ))
+    .parse(input)
+}
+
+/// CR 201.5: The normalized self-reference identifies the damage source.
+fn parse_self_damage_excluding_chosen(text: &str) -> Option<(QuantityExpr, TypedFilter)> {
+    let lower = text.to_ascii_lowercase();
+    let (_, _) = tag::<_, _, OracleError<'_>>("~ deals ")
+        .parse(lower.as_str())
+        .ok()?;
+    // Find the first exclusion before checking that it ends the clause.
+    let (offset, _, _) = nom_primitives::scan_at_word_boundaries_with_offset(
+        &lower,
+        nom_filter::parse_not_chosen_this_way,
+    )?;
+    // allow-noncombinator: drops the separator before a word boundary the scanner located, not parsing dispatch.
+    let damage = lower[..offset].strip_suffix(' ')?;
+    parse_not_chosen_this_way_suffix(&lower[damage.len()..]).ok()?;
+    let original_damage = &text[..damage.len()];
+    // Reparse only a complete clause whose amount and audience fit the choice
+    // binder. The source has already been established by the original text.
+    let mut ctx = ParseContext::default();
+    let (effect, "") = try_parse_damage_with_remainder(original_damage, damage, &mut ctx)? else {
+        return None;
+    };
+    let Effect::DamageAll {
+        amount: amount @ QuantityExpr::Fixed { .. },
+        target: TargetFilter::Typed(target),
+        player_filter: None,
+        damage_source: None,
+    } = effect
+    else {
+        return None;
+    };
+    ctx.target_selection_mode
+        .is_chosen()
+        .then_some((amount, target))
+}
+
+/// CR 608.2c + CR 608.2d: Resolve a singular object choice before damage to
+/// the remaining objects. An optional choice publishes even an empty set.
+fn maybe_convert_choose_head_with_damage_exclusion(def: &mut AbilityDefinition) {
+    if def.repeat_for.is_some()
+        || def.player_scope.is_some()
+        || def.multi_target.is_some()
+        || def.optional_player.is_some()
+        || def.optional_for.is_some()
+        || !def.target_selection_mode.is_chosen()
+    {
+        return;
+    }
+    let Some(description) = def.effect.unimplemented_description() else {
+        return;
+    };
+    let lower = description.to_ascii_lowercase();
+    let Some(((), selection)) = nom_on_lower(description, &lower, |input| {
+        value((), (tag("choose "), alt((tag("a "), tag("an "))))).parse(input)
+    }) else {
+        return;
+    };
+    let mut selection_ctx = ParseContext::default();
+    let Some(filter) = parse_choose_object_selection_filter(selection, &mut selection_ctx) else {
+        return;
+    };
+    if !selection_ctx.target_selection_mode.is_chosen() {
+        return;
+    }
+
+    let Some(sub) = def.sub_ability.as_deref_mut() else {
+        return;
+    };
+    if sub.sub_link != SubAbilityLink::SequentialSibling {
+        return;
+    }
+    let Some(description) = sub.effect.unimplemented_description() else {
+        return;
+    };
+    let Some((amount, mut target)) = parse_self_damage_excluding_chosen(description) else {
+        return;
+    };
+    let TargetFilter::Typed(selection) = &filter else {
+        return;
+    };
+    if &target != selection {
+        return;
+    }
+    target.properties.push(FilterProp::Not {
+        prop: Box::new(FilterProp::InTrackedSet {
+            id: crate::types::identifiers::TrackedSetId(0),
+        }),
+    });
+
+    *sub.effect = Effect::DamageAll {
+        amount,
+        target: TargetFilter::Typed(target),
+        player_filter: None,
+        damage_source: None,
+    };
+    sub.multi_target = None;
+    sub.target_constraints.clear();
+    sub.optional_targeting = false;
+    sub.target_prompt = None;
+    sub.target_chooser = None;
+    sub.target_choice_timing = TargetChoiceTiming::default();
+    sub.target_selection_mode = TargetSelectionMode::default();
+    *def.effect = Effect::ChooseObjectsIntoTrackedSet {
+        chooser: TargetFilter::Controller,
+        filter,
+        // CR 609.3: A mandatory choice can only choose from available objects.
+        min: u32::from(!def.optional),
+        max: Some(1),
+        cardinality: None,
+        eligibility: None,
+    };
+    def.optional = false;
 }
 
 /// Reduce a `MultiTargetSpec` to the concrete `(min, max)` cardinality

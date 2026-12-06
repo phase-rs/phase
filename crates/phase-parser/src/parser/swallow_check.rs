@@ -1230,6 +1230,9 @@ fn effect_has_internal_optionality(effect: &Effect) -> bool {
         // at resolution time. The player may choose zero cards, so this is
         // the same internal optionality shape as Dig { up_to: true }.
         | Effect::ChangeZone { up_to: true, .. }
+        // CR 608.2d: "you may choose a creature" lowers to a resolution-time
+        // choice whose minimum is zero; choosing nothing is the decline.
+        | Effect::ChooseObjectsIntoTrackedSet { min: 0, .. }
         // CR 606.3 + CR 117.3a: `GrantExtraLoyaltyActivations` inherently
         // encodes the "you may activate" permission — granting permission is
         // opt-in by definition, mirroring `GrantCastingPermission`. The Chain
