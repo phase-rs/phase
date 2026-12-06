@@ -44,6 +44,7 @@ import type {
 import { useDraftStore } from "../stores/draftStore";
 import { loadActiveQuickDraft } from "../services/quickDraftPersistence";
 import type { DraftMatchResult } from "../services/quickDraftPersistence";
+import { useNudgeYieldsToOpponentRows } from "../hooks/useNudgeYieldsToOpponentRows.ts";
 import { useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
@@ -1558,6 +1559,9 @@ function GamePageContent({
     waitingFor.data.player === playerId &&
     canActForWaitingState &&
     stackLength === 0;
+  // The nudge yields only while it would push the action rail over an
+  // opponent's battlefield rows (measured), so their lands are never covered.
+  const flowHelpNudgeYields = useNudgeYieldsToOpponentRows(showFlowHelpNudge);
 
   // Sequenced after the flow nudge (requires it dismissed first) so the two
   // first-run hints never stack. Same calm-moment guards as the flow nudge,
@@ -1862,7 +1866,7 @@ function GamePageContent({
           data-mobile-action-right
           className="flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end"
         >
-          {showFlowHelpNudge && <FlowHelpNudge />}
+          {showFlowHelpNudge && !flowHelpNudgeYields && <FlowHelpNudge />}
           {showSandboxToolsNudge && <SandboxToolsNudge />}
           {showReportCardNudge && <ReportCardNudge />}
           <div className="hidden max-lg:landscape:block lg:block">
