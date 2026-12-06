@@ -1,3 +1,8 @@
+import "fake-indexeddb/auto";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { clear as idbClear, get as idbGet, set as idbSet } from "idb-keyval";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "i18next";
 import { SETUP_CONFIRMATION_TIMEOUT_MS } from "../../services/setupConfirmation";
@@ -30,6 +35,8 @@ import type {
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import type { PrintingEntry } from "../../services/scryfall";
 import type * as Scryfall from "../../services/scryfall";
+import { getDraftStore, type PendingNativeDraftCommand } from "../../services/draftPersistence";
+import type * as DraftPersistence from "../../services/draftPersistence";
 
 const artIO = vi.hoisted(() => ({
   face: vi.fn(),
@@ -50,6 +57,31 @@ vi.mock("../wasm-adapter", () => ({
 vi.mock("../../services/scryfall", async (original) => ({
   ...await original<typeof Scryfall>(), getCardPrintings: artIO.catalog,
 }));
+
+// The pending-command store is real (fake-indexeddb); its save and load are
+// instruments that call the real exports unless a row gates or answers them.
+// Rows read stored records through the real exports, never through these.
+const commandStore = vi.hoisted(() => ({
+  save: vi.fn(),
+  load: vi.fn(),
+  real: null as null | typeof DraftPersistence,
+}));
+vi.mock("../../services/draftPersistence", async (original) => ({
+  ...await original<typeof DraftPersistence>(),
+  savePendingNativeDraftCommand: commandStore.save,
+  loadPendingNativeDraftCommand: commandStore.load,
+}));
+
+beforeEach(async () => {
+  const real = await vi.importActual<typeof DraftPersistence>("../../services/draftPersistence");
+  commandStore.real = real;
+  commandStore.save.mockReset().mockImplementation(real.savePendingNativeDraftCommand);
+  commandStore.load.mockReset().mockImplementation(real.loadPendingNativeDraftCommand);
+});
+
+afterEach(async () => {
+  await idbClear(getDraftStore());
+});
 
 const ART_A: PrintingEntry = {
   id: "a", set: "lea", set_name: "Alpha", collector_number: "001", released_at: "1993-01-01",
@@ -106,6 +138,7 @@ vi.mock("../../services/openPhaseSocket", async (importOriginal) => {
 
 class MockWebSocket extends EventTarget {
   static OPEN = 1;
+  static CLOSING = 2;
   static CLOSED = 3;
   static last: MockWebSocket | null = null;
   readyState = MockWebSocket.OPEN;
@@ -9656,5 +9689,905 @@ describe("ServerDraftAdapter — the native FIFO route", () => {
 
     receive(ws, "GameStarted", { state: matchState("m1"), your_player: 1, full_key: FULL_KEY });
     expect(adapter.currentMatchIdentity).toEqual({ matchId: "m1", fullKey: FULL_KEY, yourPlayer: 1 });
+  });
+});
+
+describe("ServerDraftAdapter — a seat's saved draft commands", () => {
+  const ENDPOINT = "ws://localhost:9374/ws";
+  const CODE = "FIFO01";
+  const TOKEN = "tok-seat-2";
+  const CREDENTIAL = { draftCode: CODE, playerToken: TOKEN, seatIndex: 2 };
+  const COMMAND_KEY = `phase-native-draft-command:${JSON.stringify([ENDPOINT, CODE, 2])}`;
+  const SAVE_FAILED = "Could not save draft recovery details";
+  const RECONNECTING = "The connection is being re-established; this action was not sent.";
+
+  // Core's own views of one session, seat 2: Q holds the seat's prompt
+  // (revision 2); W is the later review (revision 5, no prompt).
+  const contract = JSON.parse(readFileSync(resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    "../../../../fixtures/draft-contract/fifo_legacy_admission.json",
+  ), "utf8")) as { queued_view: DraftPlayerView; review_view: DraftPlayerView };
+  const Q = contract.queued_view;
+  const W = contract.review_view;
+  const Q_PROMPT = (Q as DraftPlayerView & { fifo: FifoPlayerView }).fifo.prompt_id!;
+  const SEAT = { endpoint: ENDPOINT, draftCode: CODE, seatIndex: 2, playerToken: TOKEN };
+  const adapters: ServerDraftAdapter[] = [];
+
+  function fresh(): ServerDraftAdapter {
+    const adapter = new ServerDraftAdapter(ENDPOINT, { stateCodecSessionProvider: null });
+    adapters.push(adapter);
+    return adapter;
+  }
+
+  function real(): typeof DraftPersistence {
+    if (commandStore.real === null) throw new Error("The persistence module was not loaded");
+    return commandStore.real;
+  }
+
+  function frames(ws: MockWebSocket): { type: string; data?: Record<string, unknown> }[] {
+    return ws.send.mock.calls.map(([raw]) => JSON.parse(raw as string) as { type: string; data?: Record<string, unknown> });
+  }
+
+  /** The exact text of every draft action written on `ws`. */
+  function actionTexts(ws: MockWebSocket): string[] {
+    return ws.send.mock.calls
+      .map(([raw]) => raw as string)
+      .filter((raw) => (JSON.parse(raw) as { type?: string }).type === "DraftAction");
+  }
+
+  function reattachFrames(ws: MockWebSocket): Record<string, unknown>[] {
+    return frames(ws).filter(({ type }) => type === "ReconnectDraft").map(({ data }) => data ?? {});
+  }
+
+  async function openUntilSetup(setupType: string): Promise<MockWebSocket> {
+    await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
+    const ws = MockWebSocket.last!;
+    ws.dispatchSynthetic("message", SERVER_HELLO);
+    await vi.waitFor(() => expect(frames(ws).map(({ type }) => type)).toContain(setupType));
+    return ws;
+  }
+
+  /** An adapter holding seat 2, joined on Q; `generation` is the stream its join was granted, or none. */
+  async function joined(
+    generation: number | undefined,
+    view: DraftPlayerView = Q,
+  ): Promise<{ adapter: ServerDraftAdapter; ws: MockWebSocket }> {
+    MockWebSocket.last = null;
+    const adapter = fresh();
+    const joining = adapter.joinDraft(CODE, "Cara");
+    const ws = await openUntilSetup("JoinDraftWithPassword");
+    acceptCommand(ws, "JoinDraftWithPassword", {
+      type: "Joined",
+      data: {
+        draft_code: CODE, player_token: TOKEN, seat_index: 2, view,
+        ...(generation !== undefined ? { stream_generation: generation } : {}),
+      },
+    });
+    await joining;
+    return { adapter, ws };
+  }
+
+  /** A selection on Q's prompt, which asks one pick. */
+  function selectOnQ(adapter: ServerDraftAdapter): Promise<DraftPlayerView> {
+    return adapter.select({
+      prompt_id: Q_PROMPT, picked_card_instance_ids: ["s2-r0-a"], burned_card_instance_ids: [], effect_card_instance_ids: [],
+    });
+  }
+
+  async function storedCommand(): Promise<PendingNativeDraftCommand | null> {
+    const loaded = await real().loadPendingNativeDraftCommand(SEAT);
+    return loaded.type === "present" ? loaded.record : null;
+  }
+
+  /** A selection saved and written on a seat granted `generation`, with no answer yet. */
+  async function sentSelection(adapter: ServerDraftAdapter, ws: MockWebSocket) {
+    const outcome = trackRejection(selectOnQ(adapter));
+    await vi.waitFor(() => expect(actionTexts(ws)).toHaveLength(1));
+    const record = (await storedCommand())!;
+    expect(record.frame).toBe(actionTexts(ws)[0]);
+    return { outcome, record };
+  }
+
+  /** Closes `ws` as the transport reports a lost connection. */
+  function lose(ws: MockWebSocket): void {
+    ws.readyState = MockWebSocket.CLOSED;
+    ws.dispatchSynthetic("close");
+  }
+
+  /** A fresh adapter's reattach from the stored credential, its setup written and unanswered. */
+  async function freshReattach() {
+    MockWebSocket.last = null;
+    const adapter = fresh();
+    const views: DraftPlayerView[] = [];
+    const events: ServerDraftAdapterEvent[] = [];
+    adapter.onEvent((event) => {
+      events.push(event);
+      if (event.type === "draftViewUpdated") views.push(event.view);
+    });
+    const reconnecting = adapter.reconnectDraft(CREDENTIAL);
+    void reconnecting.catch(() => undefined);
+    const ws = await openUntilSetup("ReconnectDraft");
+    return { adapter, ws, reconnecting, views, events };
+  }
+
+  function gate<T>() {
+    let release!: (value: T) => void;
+    const promise = new Promise<T>((resolve) => { release = resolve; });
+    return { promise, release };
+  }
+
+  /** A saved frame of `action` under (`generation`, `requestId`). */
+  function savedFrame(generation: number, requestId: number, action: unknown): string {
+    return JSON.stringify({
+      type: "DraftAction",
+      data: { draft_code: CODE, action, request_id: requestId, stream_generation: generation },
+    });
+  }
+
+  beforeEach(() => {
+    MockWebSocket.last = null;
+  });
+
+  afterEach(() => {
+    for (const adapter of adapters.splice(0)) adapter.dispose();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("saves a granted seat's action before it writes it", async () => {
+    const { adapter, ws } = await joined(3);
+    const held = gate<void>();
+    commandStore.save.mockImplementationOnce(async (input: DraftPersistence.NativeDraftCommand) => {
+      await held.promise;
+      return real().savePendingNativeDraftCommand(input);
+    });
+    const selecting = selectOnQ(adapter);
+    await vi.waitFor(() => expect(commandStore.save).toHaveBeenCalledTimes(1));
+    await drainArt();
+    expect(actionTexts(ws)).toEqual([]);
+
+    held.release();
+    await vi.waitFor(() => expect(actionTexts(ws)).toHaveLength(1));
+    const record = await storedCommand();
+    expect(actionTexts(ws)[0]).toBe(record?.frame);
+    const written = JSON.parse(actionTexts(ws)[0]!) as { data: Record<string, unknown> };
+    expect(written.data.stream_generation).toBe(3);
+    expect(written.data.request_id).toBe(record?.requestId);
+    expect(record).toMatchObject({ generation: 3, playerToken: TOKEN });
+
+    acceptCommand(ws, "DraftAction", { type: "Applied", data: { prompt_id: Q_PROMPT, view: W } });
+    await expect(selecting).resolves.toEqual(W);
+  });
+
+  it("sends nothing when the action cannot be saved", async () => {
+    const { adapter, ws } = await joined(3);
+    commandStore.save.mockRejectedValueOnce(new Error("storage unavailable"));
+    await expect(selectOnQ(adapter)).rejects.toMatchObject({
+      code: AdapterErrorCode.ACTION_NOT_SENT, message: SAVE_FAILED,
+    });
+    // Reach: the save was attempted.
+    expect(commandStore.save).toHaveBeenCalledTimes(1);
+    expect(actionTexts(ws)).toEqual([]);
+
+    // Positive: the same seat's next selection, saved, is sent.
+    const selecting = trackRejection(selectOnQ(adapter));
+    await vi.waitFor(() => expect(actionTexts(ws)).toHaveLength(1));
+    void selecting;
+  });
+
+  it("sends nothing when the store refuses the write", async () => {
+    const { adapter, ws } = await joined(3);
+    const put = IDBObjectStore.prototype.put;
+    const refusing = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (key === COMMAND_KEY) throw new DOMException("refused", "UnknownError");
+      return put.call(this, value, key);
+    });
+    await expect(selectOnQ(adapter)).rejects.toMatchObject({
+      code: AdapterErrorCode.ACTION_NOT_SENT, message: SAVE_FAILED,
+    });
+    // Reach: the real save tried the record's key.
+    expect(refusing).toHaveBeenCalledWith(expect.anything(), COMMAND_KEY);
+    expect(actionTexts(ws)).toEqual([]);
+    refusing.mockRestore();
+    await expect(idbGet(COMMAND_KEY, getDraftStore())).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ["startDraft", (adapter: ServerDraftAdapter) => adapter.startDraft(), null],
+    ["select", (adapter: ServerDraftAdapter) => selectOnQ(adapter), Q_PROMPT],
+    ["submitPick", (adapter: ServerDraftAdapter) => adapter.submitPick(["s2-r0-a"]), null],
+    [
+      "submitPickWithDraftEffect",
+      (adapter: ServerDraftAdapter) => adapter.submitPickWithDraftEffect("cogwork", ["s2-r0-a", "s2-r0-z"]),
+      null,
+    ],
+    ["submitSharedStackDecision", (adapter: ServerDraftAdapter) => adapter.submitSharedStackDecision(0, "Take"), null],
+    ["submitDeck", (adapter: ServerDraftAdapter) => adapter.submitDeck(["Plains"], []), null],
+  ] as const)("saves and sends %s on a granted seat", async (_method, act, prompt) => {
+    const { adapter, ws } = await joined(3);
+    const acting = act(adapter);
+    await vi.waitFor(() => expect(actionTexts(ws)).toHaveLength(1));
+    expect(commandStore.save).toHaveBeenCalledTimes(1);
+    const record = await storedCommand();
+    expect(actionTexts(ws)).toEqual([record?.frame]);
+    if (_method === "submitPickWithDraftEffect") {
+      expect((JSON.parse(record!.frame) as { data: { action: unknown } }).data.action).toEqual({
+        type: "PickWithDraftEffect",
+        data: { seat: 2, effect_card_instance_id: "cogwork", card_instance_ids: ["s2-r0-a", "s2-r0-z"] },
+      });
+    }
+    acceptCommand(ws, "DraftAction", { type: "Applied", data: { prompt_id: prompt, view: Q } });
+    await expect(acting).resolves.toEqual(Q);
+  });
+
+  it("a legacy seat sends at once and stores nothing", async () => {
+    const legacy = createMockDraftView({ pick_number: 1 });
+    const { adapter, ws } = await joined(undefined, legacy);
+    const picking = adapter.submitPick(["x"]);
+    // Written within the call, in the base bytes.
+    const requestId = sentRequestId(ws as MockWebSocket, "DraftAction");
+    expect(actionTexts(ws)).toEqual([JSON.stringify({
+      type: "DraftAction",
+      data: { draft_code: CODE, action: { type: "Pick", data: { seat: 2, card_instance_ids: ["x"] } }, request_id: requestId },
+    })]);
+    expect(commandStore.save).not.toHaveBeenCalled();
+    answerApplied(ws, createMockDraftView({ pick_number: 2 }));
+    await picking;
+    await expect(real().loadPendingNativeDraftCommand(SEAT)).resolves.toEqual({ type: "absent" });
+
+    // During a match transition's reattach the legacy readiness check is unchanged.
+    receive(ws, "DraftMatchStart", {
+      match_id: "m1", round: 1, game_code: FULL_KEY.game_code, full_key: FULL_KEY,
+      player_token: TOKEN, your_player: 0, opponent_name: "Bo",
+    });
+    expect(reattachFrames(ws)).toHaveLength(1);
+    const during = adapter.submitPick(["y"]);
+    expect(actionTexts(ws)).toHaveLength(2);
+    answerApplied(ws, createMockDraftView({ pick_number: 3 }));
+    await during;
+
+    // A legacy seat's own reattach reads no store and asks nothing.
+    MockWebSocket.last = null;
+    const reconnecting = adapter.reconnectDraft();
+    void reconnecting.catch(() => undefined);
+    const candidate = await openUntilSetup("ReconnectDraft");
+    expect(commandStore.load).not.toHaveBeenCalled();
+    expect(reattachFrames(candidate)).toHaveLength(1);
+    expect(reattachFrames(candidate)[0]).not.toHaveProperty("pending_command");
+  });
+
+  it("leaves nothing to ask about once the action is answered", async () => {
+    const { adapter, ws } = await joined(3);
+    const { outcome } = await sentSelection(adapter, ws);
+    acceptCommand(ws, "DraftAction", { type: "Applied", data: { prompt_id: Q_PROMPT, view: W } });
+    expect(await outcome()).toEqual({ resolvedWith: W });
+    await vi.waitFor(async () => expect(await storedCommand()).toBeNull());
+
+    const { ws: next } = await freshReattach();
+    expect(reattachFrames(next)).toHaveLength(1);
+    expect(reattachFrames(next)[0]).not.toHaveProperty("pending_command");
+  });
+
+  it("a fresh reattach asks about the unanswered command", async () => {
+    const { adapter, ws } = await joined(3);
+    const { outcome, record } = await sentSelection(adapter, ws);
+    lose(ws);
+    expect(await outcome()).toMatchObject({ code: "WS_CLOSED" });
+    expect(await storedCommand()).toEqual(record);
+
+    const { adapter: reattached, ws: next, reconnecting, views } = await freshReattach();
+    expect(reattachFrames(next)).toEqual([{
+      draft_code: CODE, player_token: TOKEN, request_id: sentRequestId(next, "ReconnectDraft"),
+      pending_command: { stream_generation: 3, request_id: record.requestId },
+    }]);
+    acceptCommand(next, "ReconnectDraft", {
+      type: "Reconnected",
+      data: { view: W, stream_generation: 4, pending_command: { type: "Committed", data: { prompt_id: Q_PROMPT, view: Q } } },
+    });
+    await expect(reconnecting).resolves.toBeUndefined();
+    expect(reattached.currentDraftView).toEqual(W);
+    expect(views).toEqual([W]);
+    // Reach: the outcome's prompt matched, so Committed cleared the record.
+    await vi.waitFor(async () => expect(await storedCommand()).toBeNull());
+  });
+
+  it.each([
+    ["NotCommitted", { type: "NotCommitted" }, "cleared"],
+    ["ReceiptExpired", { type: "ReceiptExpired" }, "cleared"],
+    ["no outcome", undefined, "kept"],
+  ] as const)("answers a fresh reattach's question: %s", async (_label, answer, expected) => {
+    const { adapter, ws } = await joined(3);
+    const { outcome, record } = await sentSelection(adapter, ws);
+    lose(ws);
+    await outcome();
+
+    const { adapter: reattached, ws: next, reconnecting, views } = await freshReattach();
+    expect(reattachFrames(next)[0]).toHaveProperty("pending_command");
+    acceptCommand(next, "ReconnectDraft", {
+      type: "Reconnected",
+      data: { view: Q, stream_generation: 4, ...(answer !== undefined ? { pending_command: answer } : {}) },
+    });
+    await expect(reconnecting).resolves.toBeUndefined();
+    expect(reattached.currentDraftView).toEqual(Q);
+    expect(views).toEqual([Q]);
+    if (expected === "cleared") {
+      await vi.waitFor(async () => expect(await storedCommand()).toBeNull());
+    } else {
+      await drainArt();
+      await new Promise((settle) => setTimeout(settle, 20));
+      expect(await storedCommand()).toEqual(record);
+    }
+  });
+
+  it("checks a recovered result before it installs it", async () => {
+    // Labelled hostile: the server answers a key with its own receipt's prompt,
+    // and core sends seat 2 no view of another seat's prompt.
+    for (const arm of ["another prompt", "a refused view"] as const) {
+      const { adapter, ws } = await joined(3);
+      const { outcome } = await sentSelection(adapter, ws);
+      lose(ws);
+      await outcome();
+
+      const { adapter: reattached, ws: next, reconnecting, views, events } = await freshReattach();
+      const recovered = arm === "another prompt"
+        ? { prompt_id: null, view: W }
+        : {
+          prompt_id: Q_PROMPT,
+          view: {
+            ...Q,
+            fifo: { ...(Q as DraftPlayerView & { fifo: FifoPlayerView }).fifo, prompt_id: { ...Q_PROMPT, seat: 3 } },
+          } as DraftPlayerView,
+        };
+      acceptCommand(next, "ReconnectDraft", {
+        type: "Reconnected",
+        data: { view: Q, stream_generation: 4, pending_command: { type: "Committed", data: recovered } },
+      });
+      await expect(reconnecting).resolves.toBeUndefined();
+      // Positive: the reattach's own view is installed in both arms.
+      expect(reattached.currentDraftView).toEqual(Q);
+      expect(views).toEqual([Q]);
+      if (arm === "a refused view") {
+        expect(events).toContainEqual({ type: "incompatible", failure: expect.objectContaining({ code: "fifo_flow" }) });
+      } else {
+        expect(events.map(({ type }) => type)).not.toContain("incompatible");
+      }
+      await vi.waitFor(async () => expect(await storedCommand()).toBeNull());
+    }
+  });
+
+  it("resends the same bytes while the action's result is unsaved", async () => {
+    const { adapter, ws } = await joined(3);
+    const { outcome } = await sentSelection(adapter, ws);
+    const text = actionTexts(ws)[0]!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    refuseCommand(ws, "DraftAction", { type: "ResultUnsaved" });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(actionTexts(ws)).toEqual([text]);
+    // The resend is the same command: a match transition's reattach does not hold it.
+    receive(ws, "DraftMatchStart", {
+      match_id: "m1", round: 1, game_code: FULL_KEY.game_code, full_key: FULL_KEY,
+      player_token: TOKEN, your_player: 0, opponent_name: "Bo",
+    });
+    expect(reattachFrames(ws)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(actionTexts(ws)).toEqual([text, text]);
+    vi.useRealTimers();
+    expect(await outcome()).toBe("never settled");
+
+    acceptCommand(ws, "DraftAction", { type: "Applied", data: { prompt_id: Q_PROMPT, view: W } });
+    expect(await outcome()).toEqual({ resolvedWith: W });
+    await vi.waitFor(async () => expect(await storedCommand()).toBeNull());
+  });
+
+  it("stops resending when the socket closes", async () => {
+    const { adapter, ws } = await joined(3);
+    const { outcome, record } = await sentSelection(adapter, ws);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    refuseCommand(ws, "DraftAction", { type: "ResultUnsaved" });
+    lose(ws);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(actionTexts(ws)).toHaveLength(1);
+    vi.useRealTimers();
+    expect(await outcome()).toMatchObject({ code: "WS_CLOSED" });
+    expect(await storedCommand()).toEqual(record);
+  });
+
+  it("an unavailable store opens no socket for a fresh reattach", async () => {
+    commandStore.load.mockResolvedValueOnce({ type: "readFailure", error: new Error("unavailable") });
+    const opened = openedUrls.length;
+    const adapter = fresh();
+    await expect(adapter.reconnectDraft(CREDENTIAL)).rejects.toMatchObject({
+      code: AdapterErrorCode.ACTION_NOT_SENT, message: SAVE_FAILED,
+    });
+    expect(commandStore.load).toHaveBeenCalledTimes(1);
+    expect(openedUrls.length).toBe(opened);
+    expect(MockWebSocket.last).toBeNull();
+
+    // Positive: with the store readable and empty, a socket opens and nothing is asked.
+    const { ws } = await freshReattach();
+    expect(reattachFrames(ws)).toHaveLength(1);
+    expect(reattachFrames(ws)[0]).not.toHaveProperty("pending_command");
+  });
+
+  it.each(["i: a match transition", "ii: a transition the unwritten reattach left", "iii: an incumbent swap"] as const)(
+    "a reattach holds durable sends until its result (%s)",
+    async (arm) => {
+      const matchStart = (matchId: string) => ({
+        match_id: matchId, round: 1, game_code: FULL_KEY.game_code, full_key: FULL_KEY,
+        player_token: TOKEN, your_player: 0, opponent_name: "Bo",
+      });
+      const { adapter, ws } = await joined(arm === "iii: an incumbent swap" ? 2 : 3);
+      let answering = ws;
+      let reconnecting: Promise<void> | null = null;
+      if (arm === "i: a match transition") {
+        receive(ws, "DraftMatchStart", matchStart("m1"));
+      } else if (arm === "ii: a transition the unwritten reattach left") {
+        MockWebSocket.last = null;
+        reconnecting = adapter.reconnectDraft();
+        void reconnecting.catch(() => undefined);
+        const candidate = MockWebSocket.last!;
+        let failWrite!: (error: Error) => void;
+        candidate.sendReceipt = vi.fn(() => new Promise<void>((_, reject) => { failWrite = reject; }));
+        candidate.dispatchSynthetic("message", SERVER_HELLO);
+        await vi.waitFor(() => expect(candidate.sendReceipt).toHaveBeenCalledOnce());
+        receive(ws, "DraftMatchStart", matchStart("m1"));
+        failWrite(new Error("write failed"));
+        await expect(reconnecting).rejects.toMatchObject({ message: "Failed to send setup frame" });
+        // The incumbent attached the transition itself.
+        expect(reattachFrames(ws)).toHaveLength(1);
+      } else {
+        receive(ws, "DraftMatchStart", matchStart("m1"));
+        acceptCommand(ws, "ReconnectDraft", { type: "Reconnected", data: { view: Q, stream_generation: 3 } });
+        MockWebSocket.last = null;
+        reconnecting = adapter.reconnectDraft();
+        void reconnecting.catch(() => undefined);
+        const candidate = await openUntilSetup("ReconnectDraft");
+        // The candidate is confirmed by the current match's transition: no
+        // match reattach is sent, and the reattach's own result is still due.
+        receive(candidate, "DraftMatchStart", matchStart("m1"));
+        await drainArt();
+        expect(reattachFrames(candidate)).toHaveLength(1);
+        answering = candidate;
+        // Hostile: a result carrying the reattach's id on the retired incumbent changes nothing.
+        receive(ws, "DraftCommandAccepted", {
+          request_id: sentRequestId(candidate, "ReconnectDraft"),
+          result: { type: "Reconnected", data: { view: W, stream_generation: 9 } },
+        });
+      }
+      const saves = commandStore.save.mock.calls.length;
+      await expect(selectOnQ(adapter)).rejects.toMatchObject({
+        code: AdapterErrorCode.ACTION_NOT_SENT, message: RECONNECTING,
+      });
+      expect(actionTexts(ws)).toEqual([]);
+      expect(actionTexts(answering)).toEqual([]);
+      expect(commandStore.save.mock.calls.length).toBe(saves);
+
+      acceptCommand(answering, "ReconnectDraft", { type: "Reconnected", data: { view: Q, stream_generation: 4 } });
+      if (reconnecting !== null && arm === "iii: an incumbent swap") await reconnecting;
+      // Positive: the next selection is saved and sent under the new generation.
+      const selecting = trackRejection(selectOnQ(adapter));
+      await vi.waitFor(() => expect(actionTexts(answering)).toHaveLength(1));
+      expect(commandStore.save.mock.calls.length).toBe(saves + 1);
+      expect((JSON.parse(actionTexts(answering)[0]!) as { data: Record<string, unknown> }).data.stream_generation).toBe(4);
+      expect(await storedCommand()).toMatchObject({ generation: 4 });
+      void selecting;
+    },
+  );
+
+  it("a displaced tab's save does not replace the current tab's record", async () => {
+    const { adapter: first, ws: firstWs } = await joined(3);
+    const { adapter: second, ws: secondWs } = await joined(4);
+    const { record: current } = await sentSelection(second, secondWs);
+    expect(current.generation).toBe(4);
+
+    await expect(selectOnQ(first)).rejects.toMatchObject({
+      code: AdapterErrorCode.ACTION_NOT_SENT, message: SAVE_FAILED,
+    });
+    // Reach: the displaced tab's save ran and was superseded.
+    await expect(commandStore.save.mock.results.at(-1)!.value).resolves.toBe("superseded");
+    expect(actionTexts(firstWs)).toEqual([]);
+    expect(await storedCommand()).toEqual(current);
+
+    const { ws: next } = await freshReattach();
+    expect(reattachFrames(next)[0]).toMatchObject({
+      pending_command: { stream_generation: 4, request_id: current.requestId },
+    });
+  });
+
+  it("a displaced tab's save racing the current tab's does not replace its record", async () => {
+    const { adapter: first, ws: firstWs } = await joined(3);
+    const { adapter: second, ws: secondWs } = await joined(4);
+    const held = gate<void>();
+    const saveOnRelease = async (input: DraftPersistence.NativeDraftCommand) => {
+      await held.promise;
+      return real().savePendingNativeDraftCommand(input);
+    };
+    commandStore.save.mockImplementationOnce(saveOnRelease).mockImplementationOnce(saveOnRelease);
+    const current = trackRejection(selectOnQ(second));
+    const displaced = trackRejection(selectOnQ(first));
+    // Both saves have begun before either completes: the current tab's first.
+    await vi.waitFor(() => expect(commandStore.save).toHaveBeenCalledTimes(2));
+    expect(commandStore.save.mock.calls.map(([input]) => (input as DraftPersistence.NativeDraftCommand).generation))
+      .toEqual([4, 3]);
+    held.release();
+    const answers = await Promise.all(commandStore.save.mock.results.map(({ value }) => value as Promise<unknown>));
+
+    const record = await storedCommand();
+    expect(record).toMatchObject({ generation: 4, playerToken: TOKEN });
+    await vi.waitFor(() => expect(actionTexts(secondWs)).toHaveLength(1));
+    expect(actionTexts(secondWs)).toEqual([record?.frame]);
+    expect(answers).toEqual(["saved", "superseded"]);
+    expect(await displaced()).toMatchObject({ code: AdapterErrorCode.ACTION_NOT_SENT, message: SAVE_FAILED });
+    expect(actionTexts(firstWs)).toEqual([]);
+    void current;
+  });
+
+  it("a socket lost during the save writes nothing and keeps the record", async () => {
+    const { adapter, ws } = await joined(3);
+    const held = gate<void>();
+    commandStore.save.mockImplementationOnce(async (input: DraftPersistence.NativeDraftCommand) => {
+      await held.promise;
+      return real().savePendingNativeDraftCommand(input);
+    });
+    const sends = ws.send.mock.calls.length;
+    const outcome = trackRejection(selectOnQ(adapter));
+    await vi.waitFor(() => expect(commandStore.save).toHaveBeenCalledTimes(1));
+    lose(ws);
+    held.release();
+    expect(await outcome()).toMatchObject({ code: "WS_CLOSED" });
+    await vi.waitFor(async () => expect(await storedCommand()).not.toBeNull());
+    expect(ws.send.mock.calls.length).toBe(sends);
+    const record = (await storedCommand())!;
+
+    const { ws: next, reconnecting } = await freshReattach();
+    expect(reattachFrames(next)[0]).toMatchObject({
+      pending_command: { stream_generation: 3, request_id: record.requestId },
+    });
+    acceptCommand(next, "ReconnectDraft", {
+      type: "Reconnected", data: { view: Q, stream_generation: 4, pending_command: { type: "NotCommitted" } },
+    });
+    await reconnecting;
+    await vi.waitFor(async () => expect(await storedCommand()).toBeNull());
+  });
+
+  it("a reattach that begins during the save writes nothing", async () => {
+    const { adapter, ws } = await joined(3);
+    const held = gate<void>();
+    commandStore.save.mockImplementationOnce(async (input: DraftPersistence.NativeDraftCommand) => {
+      await held.promise;
+      return real().savePendingNativeDraftCommand(input);
+    });
+    const outcome = trackRejection(selectOnQ(adapter));
+    await vi.waitFor(() => expect(commandStore.save).toHaveBeenCalledTimes(1));
+    receive(ws, "DraftMatchStart", {
+      match_id: "m1", round: 1, game_code: FULL_KEY.game_code, full_key: FULL_KEY,
+      player_token: TOKEN, your_player: 0, opponent_name: "Bo",
+    });
+    expect(reattachFrames(ws)).toHaveLength(1);
+    held.release();
+    // The real save runs after the release; its answer precedes the outcome.
+    await expect(commandStore.save.mock.results[0]!.value).resolves.toBe("saved");
+    expect(await outcome()).toMatchObject({ code: AdapterErrorCode.ACTION_NOT_SENT, message: RECONNECTING });
+    expect(actionTexts(ws)).toEqual([]);
+    await vi.waitFor(async () => expect(await storedCommand()).not.toBeNull());
+  });
+
+  it("a generation granted during the save holds the action back and keeps it to ask about", async () => {
+    const { adapter, ws } = await joined(3);
+    const held = gate<void>();
+    commandStore.save.mockImplementationOnce(async (input: DraftPersistence.NativeDraftCommand) => {
+      await held.promise;
+      return real().savePendingNativeDraftCommand(input);
+    });
+    const outcome = trackRejection(selectOnQ(adapter));
+    await vi.waitFor(() => expect(commandStore.save).toHaveBeenCalledTimes(1));
+    // The match transition's reattach is sent and answered before the save
+    // ends: the seat now holds generation 4 and no reattach is outstanding.
+    receive(ws, "DraftMatchStart", {
+      match_id: "m1", round: 1, game_code: FULL_KEY.game_code, full_key: FULL_KEY,
+      player_token: TOKEN, your_player: 0, opponent_name: "Bo",
+    });
+    expect(reattachFrames(ws)).toHaveLength(1);
+    acceptCommand(ws, "ReconnectDraft", { type: "Reconnected", data: { view: Q, stream_generation: 4 } });
+    held.release();
+    await expect(commandStore.save.mock.results[0]!.value).resolves.toBe("saved");
+    expect(await outcome()).toMatchObject({ code: AdapterErrorCode.ACTION_NOT_SENT, message: RECONNECTING });
+    expect(actionTexts(ws)).toEqual([]);
+    const record = (await storedCommand())!;
+    expect(record).toMatchObject({ generation: 3 });
+
+    // The seat's next reattach asks about the action it saved and never sent.
+    MockWebSocket.last = null;
+    void adapter.reconnectDraft().catch(() => undefined);
+    const candidate = await openUntilSetup("ReconnectDraft");
+    expect(reattachFrames(candidate)[0]).toMatchObject({
+      pending_command: { stream_generation: 3, request_id: record.requestId },
+    });
+  });
+
+  it("a socket closing during the save writes nothing and announces nothing", async () => {
+    const { adapter, ws } = await joined(3);
+    const errors: string[] = [];
+    adapter.onEvent((event) => {
+      if (event.type === "error") errors.push(event.message);
+    });
+    const held = gate<void>();
+    commandStore.save.mockImplementationOnce(async (input: DraftPersistence.NativeDraftCommand) => {
+      await held.promise;
+      return real().savePendingNativeDraftCommand(input);
+    });
+    const sends = ws.send.mock.calls.length;
+    const outcome = trackRejection(selectOnQ(adapter));
+    await vi.waitFor(() => expect(commandStore.save).toHaveBeenCalledTimes(1));
+    // The transport has begun closing; its close event has not arrived.
+    ws.readyState = MockWebSocket.CLOSING;
+    held.release();
+    await expect(commandStore.save.mock.results[0]!.value).resolves.toBe("saved");
+    expect(await outcome()).toMatchObject({ code: "WS_CLOSED", message: "Failed to send draft action" });
+    expect(ws.send.mock.calls.length).toBe(sends);
+    // Settled before any write was tried, so no write failure is announced.
+    expect(errors).toEqual([]);
+    expect(await storedCommand()).toMatchObject({ generation: 3 });
+  });
+
+  it("an action started after the socket closed saves nothing over the sent one", async () => {
+    const { adapter, ws } = await joined(3);
+    const { outcome, record } = await sentSelection(adapter, ws);
+    lose(ws);
+    expect(await outcome()).toMatchObject({ code: "WS_CLOSED" });
+    await expect(selectOnQ(adapter)).rejects.toMatchObject({ code: "WS_CLOSED", message: "Failed to send draft action" });
+    expect(commandStore.save).toHaveBeenCalledTimes(1);
+    expect(await storedCommand()).toEqual(record);
+  });
+
+  it.each([
+    ["malformed", { endpoint: ENDPOINT, draftCode: CODE, seatIndex: 2, playerToken: TOKEN, generation: "three" }],
+    ["expired", null],
+  ] as const)("a fresh reattach with a %s record asks nothing and replaces it", async (_label, raw) => {
+    let stored: unknown = raw;
+    if (stored === null) {
+      await real().savePendingNativeDraftCommand({
+        ...SEAT, generation: 2, requestId: 9,
+        frame: savedFrame(2, 9, { type: "Pick", data: { seat: 2, card_instance_ids: ["s2-r0-a"] } }),
+      });
+      const saved = await idbGet(COMMAND_KEY, getDraftStore()) as PendingNativeDraftCommand;
+      stored = { ...saved, timestamp: saved.timestamp - 5 * 60 * 60 * 1000 };
+    }
+    await idbSet(COMMAND_KEY, stored, getDraftStore());
+
+    const { adapter, ws, reconnecting } = await freshReattach();
+    expect(commandStore.load).toHaveBeenCalledTimes(1);
+    expect(reattachFrames(ws)).toHaveLength(1);
+    expect(reattachFrames(ws)[0]).not.toHaveProperty("pending_command");
+    await expect(idbGet(COMMAND_KEY, getDraftStore())).resolves.toEqual(stored);
+    acceptCommand(ws, "ReconnectDraft", { type: "Reconnected", data: { view: Q, stream_generation: 5 } });
+    await reconnecting;
+
+    const selecting = trackRejection(selectOnQ(adapter));
+    await vi.waitFor(() => expect(actionTexts(ws)).toHaveLength(1));
+    await expect(commandStore.save.mock.results[0]!.value).resolves.toBe("saved");
+    const record = await storedCommand();
+    expect(record).toMatchObject({ generation: 5 });
+    expect(actionTexts(ws)).toEqual([record?.frame]);
+    void selecting;
+  });
+
+  it("a legacy seat's action answered ResultUnsaved is refused, not resent", async () => {
+    // Labelled hostile: the server sends ResultUnsaved only to a held stream key.
+    const { adapter, ws } = await joined(undefined, createMockDraftView({ pick_number: 1 }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const picking = adapter.submitPick(["x"]);
+    const settled = picking.then(() => "resolved", (error: unknown) => error);
+    // Reach: the legacy frame was the action's own.
+    expect(actionTexts(ws)).toHaveLength(1);
+    refuseCommand(ws, "DraftAction", { type: "ResultUnsaved" });
+    await expect(settled).resolves.toMatchObject({ code: AdapterErrorCode.ACTION_NOT_SENT, message: SAVE_FAILED });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(actionTexts(ws)).toHaveLength(1);
+  });
+
+  it.each(["dispose", "join", "a second reattach"] as const)(
+    "a reattach overtaken during its record read writes nothing (%s)",
+    async (overtaker) => {
+      const held = gate<void>();
+      commandStore.load.mockImplementationOnce(async (seat: DraftPersistence.NativeDraftCommandSeat) => {
+        await held.promise;
+        return real().loadPendingNativeDraftCommand(seat);
+      });
+      const opened = openedUrls.length;
+      const adapter = fresh();
+      const outcome = trackRejection(adapter.reconnectDraft(CREDENTIAL));
+      await vi.waitFor(() => expect(commandStore.load).toHaveBeenCalledTimes(1));
+      expect(openedUrls.length).toBe(opened);
+
+      let later: MockWebSocket | null = null;
+      if (overtaker === "dispose") {
+        adapter.dispose();
+      } else if (overtaker === "join") {
+        void adapter.joinDraft(CODE, "Cara").catch(() => undefined);
+        later = await openUntilSetup("JoinDraftWithPassword");
+      } else {
+        void adapter.reconnectDraft(CREDENTIAL).catch(() => undefined);
+        later = await openUntilSetup("ReconnectDraft");
+        expect(commandStore.load).toHaveBeenCalledTimes(2);
+      }
+      held.release();
+      await drainArt();
+      await new Promise((settle) => setTimeout(settle, 20));
+
+      if (overtaker === "dispose") {
+        expect(await outcome()).toMatchObject({ code: "WS_CLOSED", message: "Adapter disposed before draft started" });
+        expect(openedUrls.length).toBe(opened);
+        expect(MockWebSocket.last).toBeNull();
+      } else {
+        expect(await outcome()).toMatchObject({
+          code: "WS_CLOSED", message: "Draft attachment superseded by a new operation",
+        });
+        expect(openedUrls.length).toBe(opened + 1);
+        expect(MockWebSocket.last).toBe(later);
+        expect(reattachFrames(later!)).toHaveLength(overtaker === "join" ? 0 : 1);
+      }
+    },
+  );
+
+  it("a reattach with no interleaving dials only after its record read", async () => {
+    const held = gate<void>();
+    commandStore.load.mockImplementationOnce(async (seat: DraftPersistence.NativeDraftCommandSeat) => {
+      await held.promise;
+      return real().loadPendingNativeDraftCommand(seat);
+    });
+    const opened = openedUrls.length;
+    const adapter = fresh();
+    void adapter.reconnectDraft(CREDENTIAL).catch(() => undefined);
+    await vi.waitFor(() => expect(commandStore.load).toHaveBeenCalledTimes(1));
+    await drainArt();
+    expect(openedUrls.length).toBe(opened);
+    held.release();
+    const ws = await openUntilSetup("ReconnectDraft");
+    expect(openedUrls.length).toBe(opened + 1);
+    expect(reattachFrames(ws)).toHaveLength(1);
+  });
+
+  it("an attached seat asks about its own unanswered command", async () => {
+    const { adapter, ws } = await joined(3);
+    const { outcome, record } = await sentSelection(adapter, ws);
+    lose(ws);
+    expect(await outcome()).toMatchObject({ code: "WS_CLOSED" });
+    // Another tab's fresh reattach and send left the seat's record at generation 5.
+    const other = {
+      ...SEAT, generation: 5, requestId: 1,
+      frame: savedFrame(5, 1, { type: "Pick", data: { seat: 2, card_instance_ids: ["s2-r0-a"] } }),
+    };
+    await expect(real().savePendingNativeDraftCommand(other)).resolves.toBe("saved");
+
+    MockWebSocket.last = null;
+    const reconnecting = adapter.reconnectDraft();
+    // Dialled within the call: no store read precedes the socket.
+    expect(MockWebSocket.last).not.toBeNull();
+    const candidate = await openUntilSetup("ReconnectDraft");
+    expect(reattachFrames(candidate)[0]).toMatchObject({
+      pending_command: { stream_generation: 3, request_id: record.requestId },
+    });
+    expect(commandStore.load).not.toHaveBeenCalled();
+    acceptCommand(candidate, "ReconnectDraft", {
+      type: "Reconnected", data: { view: Q, stream_generation: 6, pending_command: { type: "NotCommitted" } },
+    });
+    await reconnecting;
+    await drainArt();
+    await new Promise((settle) => setTimeout(settle, 20));
+    expect(await storedCommand()).toMatchObject({ generation: 5, requestId: 1 });
+
+    // Positive: the answer cleared what it remembered, so the next reattach asks nothing.
+    MockWebSocket.last = null;
+    void adapter.reconnectDraft().catch(() => undefined);
+    const again = await openUntilSetup("ReconnectDraft");
+    expect(reattachFrames(again)[0]).not.toHaveProperty("pending_command");
+  });
+
+  it("a recovered result never displaces the reattach's own view", async () => {
+    // Labelled: the shape a pod that is not FIFO answers once its seats hold
+    // streams; its views carry no revision, and a pick inside one round's
+    // drafting has an equal display key.
+    const pick = { type: "Pick", data: { seat: 2, card_instance_ids: ["x"] } };
+    await expect(real().savePendingNativeDraftCommand({
+      ...SEAT, generation: 3, requestId: 7, frame: savedFrame(3, 7, pick),
+    })).resolves.toBe("saved");
+    const first = createMockDraftView({ pick_number: 1 });
+    const second = createMockDraftView({ pick_number: 2 });
+
+    const { adapter, ws, reconnecting, views } = await freshReattach();
+    expect(reattachFrames(ws)[0]).toMatchObject({ pending_command: { stream_generation: 3, request_id: 7 } });
+    acceptCommand(ws, "ReconnectDraft", {
+      type: "Reconnected",
+      data: { view: second, stream_generation: 4, pending_command: { type: "Committed", data: { prompt_id: null, view: first } } },
+    });
+    await reconnecting;
+    expect(adapter.currentDraftView).toEqual(second);
+    expect(views).toEqual([second]);
+    // Reach: the outcome's prompt (none, as the pick answered) matched, so Committed cleared it.
+    await vi.waitFor(async () => expect(await storedCommand()).toBeNull());
+  });
+
+  it.each(
+    (["a create", "a join", "a reattach", "a match transition's reattach"] as const)
+      .flatMap((arm) => [[arm, 0], [arm, "3"]] as const),
+  )("an attachment result naming an invalid stream is refused (%s, %j)", async (arm, generation) => {
+    const INVALID_STREAM = "The server named an invalid draft command stream";
+    // An attachment that holds no seat yet starts from a fresh adapter, as
+    // production builds one per create or join; a reattach starts from a seat granted 3.
+    const seated = arm === "a reattach" || arm === "a match transition's reattach";
+    const { adapter, ws } = seated ? await joined(3) : { adapter: fresh(), ws: null };
+    const events: ServerDraftAdapterEvent[] = [];
+    adapter.onEvent((event) => events.push(event));
+    let settled: (() => Promise<unknown>) | null = null;
+    let answering: MockWebSocket;
+    let answer: () => void;
+    if (arm === "a create") {
+      MockWebSocket.last = null;
+      settled = trackRejection(adapter.createDraft({
+        displayName: "Cara", setCodes: ["MKM"], kind: "Premier", public: true,
+        tournamentFormat: "Swiss", podPolicy: "Competitive", podSize: 8,
+      }));
+      answering = await openUntilSetup("CreateDraftWithSettings");
+      answer = () => acceptCommand(answering, "CreateDraftWithSettings", {
+        type: "Created",
+        data: { draft_code: CODE, player_token: TOKEN, seat_index: 2, stream_generation: generation },
+      } as unknown as DraftCommandResult);
+    } else if (arm === "a join") {
+      MockWebSocket.last = null;
+      settled = trackRejection(adapter.joinDraft(CODE, "Cara"));
+      answering = await openUntilSetup("JoinDraftWithPassword");
+      answer = () => acceptCommand(answering, "JoinDraftWithPassword", {
+        type: "Joined",
+        data: { draft_code: CODE, player_token: TOKEN, seat_index: 2, view: Q, stream_generation: generation },
+      } as unknown as DraftCommandResult);
+    } else if (arm === "a reattach") {
+      MockWebSocket.last = null;
+      settled = trackRejection(adapter.reconnectDraft());
+      answering = await openUntilSetup("ReconnectDraft");
+      answer = () => acceptCommand(answering, "ReconnectDraft", {
+        type: "Reconnected", data: { view: W, stream_generation: generation },
+      } as unknown as DraftCommandResult);
+    } else {
+      answering = ws!;
+      receive(answering, "DraftMatchStart", {
+        match_id: "m1", round: 1, game_code: FULL_KEY.game_code, full_key: FULL_KEY,
+        player_token: TOKEN, your_player: 0, opponent_name: "Bo",
+      });
+      expect(reattachFrames(answering)).toHaveLength(1);
+      answer = () => acceptCommand(answering, "ReconnectDraft", {
+        type: "Reconnected", data: { view: W, stream_generation: generation },
+      } as unknown as DraftCommandResult);
+    }
+    events.length = 0;
+    answer();
+    if (settled !== null) {
+      expect(await settled()).toMatchObject({ code: "ACTION_REJECTED", message: INVALID_STREAM });
+    }
+    await drainArt();
+    // Nothing is displayed or announced. A reattach's socket is adopted on the
+    // answer's arrival and names its server, as it does for any answer.
+    expect(events.filter(({ type }) => type !== "serverHello")).toEqual([]);
+    expect(adapter.currentDraftView).toEqual(seated ? Q : null);
+
+    // The seat's stream is unchanged: the next selection takes the path it took before.
+    if (!seated) {
+      await expect(selectOnQ(adapter)).rejects.toMatchObject({ code: "PHASE_ERROR", message: "Not in a draft session" });
+      expect(commandStore.save).not.toHaveBeenCalled();
+      expect(actionTexts(answering)).toEqual([]);
+      return;
+    }
+    const sockets = [...new Set([ws!, answering])];
+    const selecting = trackRejection(selectOnQ(adapter));
+    await vi.waitFor(() => expect(sockets.flatMap(actionTexts)).toHaveLength(1));
+    expect(commandStore.save).toHaveBeenCalledTimes(1);
+    const record = await storedCommand();
+    expect(record).toMatchObject({ generation: 3 });
+    expect(sockets.flatMap(actionTexts)).toEqual([record?.frame]);
+    void selecting;
   });
 });

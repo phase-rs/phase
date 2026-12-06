@@ -1,4 +1,7 @@
 import "fake-indexeddb/auto";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { clear as idbClear } from "idb-keyval";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -83,7 +86,13 @@ import type { DraftCardInstance, DraftPlayerView, FifoPlayerView, FifoPromptId }
 import { EMPTY_DRAFT_POOL_GROUPS } from "../../adapter/draft-adapter";
 import type { ServerDraftAdapter } from "../../adapter/server-draft-adapter";
 import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
-import { getDraftStore } from "../../services/draftPersistence";
+import {
+  getDraftStore,
+  loadPendingNativeDraftCommand,
+  publishActiveNativeDraft,
+  saveNativeDraftCapability,
+  savePendingNativeDraftCommand,
+} from "../../services/draftPersistence";
 import { currentDraftOwnerGeneration, useMultiplayerDraftStore } from "../multiplayerDraftStore";
 import { useGameStore } from "../gameStore";
 
@@ -805,5 +814,61 @@ describe("a view pushed during an in-flight native pick", () => {
     expect(store().timerRemainingMs).toBe(45000);
     const placements = store().workspaceState!.placements;
     expect(placements.costly.column).toBeGreaterThan(placements.cheap.column);
+  });
+});
+
+describe("a reload's native resume", () => {
+  // Core's own views of one session, seat 2: Q holds the seat's prompt
+  // (revision 2); W is the later review (revision 5, no prompt).
+  const contract = JSON.parse(readFileSync(resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    "../../../../fixtures/draft-contract/fifo_legacy_admission.json",
+  ), "utf8")) as { queued_view: DraftPlayerView; review_view: DraftPlayerView };
+  const Q = contract.queued_view;
+  const W = contract.review_view;
+  const Q_PROMPT = (Q as DraftPlayerView & { fifo: FifoPlayerView }).fifo.prompt_id!;
+  const RELOADED_SEAT = { endpoint: ENDPOINT, draftCode: "NAT001", seatIndex: 2, playerToken: "tok-seat-2" };
+
+  /** The stored seat, and a selection on Q's prompt saved under generation 3 and never sent. */
+  async function reloadedTab(): Promise<number> {
+    const pointer = await saveNativeDraftCapability({
+      capabilityId: "cap-reloaded", endpoint: ENDPOINT, draftCode: "NAT001",
+      playerToken: "tok-seat-2", seatIndex: 2, participant: "guest",
+    });
+    await publishActiveNativeDraft(pointer);
+    const requestId = 4;
+    const action = {
+      type: "Select",
+      data: {
+        seat: 2, prompt_id: Q_PROMPT, picked_card_instance_ids: ["s2-r0-a"],
+        burned_card_instance_ids: [], effect_card_instance_ids: [],
+      },
+    };
+    await expect(savePendingNativeDraftCommand({
+      ...RELOADED_SEAT, generation: 3, requestId,
+      frame: JSON.stringify({
+        type: "DraftAction", data: { draft_code: "NAT001", action, request_id: requestId, stream_generation: 3 },
+      }),
+    })).resolves.toBe("saved");
+    return requestId;
+  }
+
+  it.each([
+    ["not committed", Q, { type: "NotCommitted" }, 2],
+    ["committed, in the production order", W, { type: "Committed", data: { prompt_id: Q_PROMPT, view: Q } }, 5],
+    // Labelled: the order in which a reattach's view is read before its grant.
+    ["committed, the reattach's view read first", Q, { type: "Committed", data: { prompt_id: Q_PROMPT, view: W } }, 5],
+  ] as const)("a reload asks about the command it never sent: %s", async (_label, view, outcome, revision) => {
+    const requestId = await reloadedTab();
+    const resuming = store().resumeNativeDraft();
+    const ws = await openSocket("ReconnectDraft");
+    expect(frames(ws).filter(({ type }) => type === "ReconnectDraft").map(({ data }) => data?.pending_command))
+      .toEqual([{ stream_generation: 3, request_id: requestId }]);
+    accept(ws, "ReconnectDraft", {
+      type: "Reconnected", data: { view, stream_generation: 4, pending_command: outcome },
+    });
+    await expect(resuming).resolves.toEqual({ status: "resumed" });
+    expect(revisionOf(store().view)).toBe(revision);
+    await vi.waitFor(async () => expect(await loadPendingNativeDraftCommand(RELOADED_SEAT)).toEqual({ type: "absent" }));
   });
 });
