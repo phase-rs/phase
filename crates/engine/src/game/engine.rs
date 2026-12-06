@@ -11776,6 +11776,11 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
                     limit: None,
                 };
             }
+            // The same member with a stale bounded request: drop that request (the
+            // Full Control preference outranks it) and keep scanning.
+            AutoPassDecision::Finish if priority::holds_full_control(state, candidate) => {
+                scrub_seat_auto_pass(state, candidate);
+            }
             AutoPassDecision::Finish => {
                 scrub_seat_auto_pass(state, candidate);
                 return AutoPassDrive::Stop;
@@ -11784,11 +11789,6 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
             // never passes, but that is its own preference only; a teammate on a
             // standing preference is still driven from its own setting.
             AutoPassDecision::Break if priority::holds_full_control(state, candidate) => {}
-            // The same member with a stale bounded request: drop that request (the
-            // Full Control preference outranks it) and keep scanning.
-            AutoPassDecision::Finish if priority::holds_full_control(state, candidate) => {
-                scrub_seat_auto_pass(state, candidate);
-            }
             AutoPassDecision::Break => return AutoPassDrive::Stop,
             AutoPassDecision::Exit => {}
         }

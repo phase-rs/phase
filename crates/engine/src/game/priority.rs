@@ -430,8 +430,12 @@ pub(crate) fn auto_pass_standing(state: &GameState, player: PlayerId) -> Option<
     if !holds_auto_pass(state, player) {
         return None;
     }
+    // CR 732.2c: a shortcut replay applies the transcript's recorded, explicit
+    // actions; a standing pass never adds a pass of its own while it is replayed.
     Some(
-        if auto_pass_interrupted(state, player) || precast_copy_shortcut::blocks_pass(state, player)
+        if auto_pass_interrupted(state, player)
+            || precast_copy_shortcut::blocks_pass(state, player)
+            || state.precast_shortcut_runtime.materializing
         {
             StandingAutoPass::Holds
         } else {

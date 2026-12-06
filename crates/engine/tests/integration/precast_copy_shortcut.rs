@@ -719,6 +719,37 @@ fn precast_shorten_requires_meaningful_divergence_before_manual_or_auto_pass() {
         .expect("the owner may pass after a meaningful divergence");
 }
 
+/// CR 732.2c + CR 117.3d: a standing Auto-pass responder does not break the
+/// accepted route's replay: the recorded transcript's explicit actions are applied
+/// as they are, with no extra pass added by the standing preference.
+#[test]
+fn accepting_the_route_with_an_auto_pass_responder_replays_the_transcript() {
+    use engine::types::game_state::PriorityPassingMode;
+
+    let (mut runner, chain, _) = setup_shortcut(2);
+    runner
+        .state_mut()
+        .priority_passing_modes
+        .insert(P1, PriorityPassingMode::AutoPass);
+    let epoch = cast_to_offer(&mut runner, chain);
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+        })
+        .expect("declare shortcut");
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Accept,
+        })
+        .expect("the Auto-pass responder accepts; the route replays");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
 /// CR 732.2c + CR 117.3d: a standing Auto-pass never passes a shortened shortcut's
 /// boundary. P1's Auto-pass is seeded BEFORE the shortcut is shortened (selecting a
 /// mode is a preference action and never runs the auto-pass runner), so the runner
