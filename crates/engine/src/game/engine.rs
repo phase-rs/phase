@@ -11304,12 +11304,13 @@ pub(crate) fn automatic_pass_authorization(state: &GameState, owner: PlayerId) -
         ) => stopped_request_authorization(state, owner),
         Some(StackResolutionSessionPriorityDecision::NotActive) => {
             match priority_auto_pass_decision(state, owner) {
+                AutoPassDecision::Exit => None,
                 // CR 117.1 + CR 805.5b: an unpassed Full Control teammate keeps the
-                // team's window for a bounded request, as the runner does; a
-                // standing `AutoPass` is still passed.
-                AutoPassDecision::Pass
-                    if full_control_teammate_holds_window(state, owner)
-                        && !standing_auto_pass_passes(state, owner) =>
+                // team's window for a bounded request, as the runner does (whether
+                // the request would pass or stop here); a standing `AutoPass` is
+                // still passed.
+                _ if full_control_teammate_holds_window(state, owner)
+                    && !standing_auto_pass_passes(state, owner) =>
                 {
                     Some(false)
                 }
@@ -11317,7 +11318,6 @@ pub(crate) fn automatic_pass_authorization(state: &GameState, owner: PlayerId) -
                 AutoPassDecision::Finish | AutoPassDecision::Break => {
                     stopped_request_authorization(state, owner)
                 }
-                AutoPassDecision::Exit => None,
             }
         }
     }
@@ -11340,6 +11340,14 @@ fn stopped_request_authorization(state: &GameState, owner: PlayerId) -> Option<b
 /// CR 117.1 + CR 805.5b: whether another unpassed member of `seat`'s side holds
 /// Full Control, and so keeps the side's window for a bounded request of `seat`.
 fn full_control_teammate_holds_window(state: &GameState, seat: PlayerId) -> bool {
+    // Cheap exit before the side list is built: nobody holds Full Control.
+    if !state
+        .priority_passing_modes
+        .values()
+        .any(|mode| *mode == PriorityPassingMode::FullControl)
+    {
+        return false;
+    }
     super::topology::team_members(state, seat)
         .into_iter()
         .any(|member| {
@@ -11789,8 +11797,15 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
         .any(|member| standing_auto_pass_passes(state, *member));
     // While an unpassed member holds Full Control, only a member on a standing
     // `AutoPass` is driven, per candidate: a bounded request of another member
-    // waits for the holder (it is skipped, never passed, and never blocks a later
-    // standing-`AutoPass` member).
+    // waits for the holder (it is skipped, never passed, and a request that would
+    // pass or stop at this window does not block a later standing-`AutoPass`
+    // member). A stale `UntilStackEmpty` request (`Finish`) of a member without Full
+    // Control still stops the scan, as it always did.
+    //
+    // Product decision, not a rule: a standing `AutoPass` is Howard's "full pass"
+    // and every setting is per seat, so it passes past a teammate's Full Control;
+    // entry 11 keeps a teammate's bounded request waiting for the holder. This
+    // asymmetry awaits Howard's and Matt's confirmation.
     let full_control_holds = candidates
         .iter()
         .any(|member| priority::holds_full_control(state, *member));

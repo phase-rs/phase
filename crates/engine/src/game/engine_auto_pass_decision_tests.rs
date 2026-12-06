@@ -4533,9 +4533,9 @@ fn a_full_control_member_with_a_stale_bounded_request_does_not_block_its_teammat
 /// CR 117.1 + CR 805.5b: the boundary of the Full Control carve-out. A teammate's
 /// bounded request (`SetAutoPass`, not the standing Auto-pass mode) armed under the
 /// holder's Full Control does NOT pass: the holder keeps the team's window until it
-/// hands priority on. This is the state entry 11's
-/// `teammate_arming_auto_pass_under_full_control_keeps_the_identity` pins (there on
-/// the whole action path); here at the runner decision.
+/// hands priority on. Entry 11 (#11824) pins this state on the whole action path in
+/// `teammate_arming_auto_pass_under_full_control_keeps_the_identity`; that test is
+/// not in this branch yet, so only the runner decision is covered here.
 #[test]
 fn a_teammates_bounded_request_still_waits_for_a_full_control_holder() {
     let mut state = two_headed_giant_priority_state();
@@ -4609,11 +4609,16 @@ fn the_full_control_carve_out_is_per_candidate_on_a_shared_side_of_three() {
         automatic_pass_authorization(&state, PlayerId(3)),
         Some(true)
     );
-    assert_ne!(
+    assert_eq!(
         automatic_pass_authorization(&state, PlayerId(2)),
-        Some(true),
-        "a bounded request is never recommended past the holder"
+        Some(false),
+        "a bounded request that would stop here is not recommended past the holder"
     );
+    assert!(!crate::ai_support::auto_pass_recommended_for_viewer(
+        &state,
+        PlayerId(2),
+        &[GameAction::PassPriority]
+    ));
     assert_eq!(
         automatic_pass_authorization(&state, PlayerId(1)),
         Some(false)
@@ -4639,6 +4644,84 @@ fn the_full_control_carve_out_is_per_candidate_on_a_shared_side_of_three() {
         AutoPassDrive::Stop
     ));
     assert_ne!(automatic_pass_authorization(&none, PlayerId(2)), Some(true));
+}
+
+/// CR 117.1 + CR 805.5b: the quiet-window half of the per-candidate carve-out. Same
+/// shared side of three, empty stack: P2's bounded request WOULD pass this window
+/// (`Pass`), but the holder's Full Control keeps the side's window for it. The
+/// runner skips P2 and drives P3 (standing Auto-pass); the recommendation for P2 is
+/// exactly `Some(false)`.
+#[test]
+fn a_bounded_request_that_would_pass_a_quiet_window_waits_for_a_full_control_holder() {
+    let mut state = GameState::new(crate::types::format::FormatConfig::archenemy(), 4, 42);
+    state.turn_number = 1;
+    state.phase = Phase::PreCombatMain;
+    state.active_player = PlayerId(1);
+    state.priority_player = PlayerId(1);
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(1),
+    };
+    state
+        .priority_passing_modes
+        .insert(PlayerId(1), PriorityPassingMode::FullControl);
+    state
+        .priority_passing_modes
+        .insert(PlayerId(3), PriorityPassingMode::AutoPass);
+    state.auto_pass.insert(
+        PlayerId(2),
+        AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    );
+    assert!(state.stack.is_empty(), "quiet window");
+    assert!(
+        matches!(
+            priority_auto_pass_decision(&state, PlayerId(2)),
+            AutoPassDecision::Pass
+        ),
+        "reach guard: P2's own request would pass this window"
+    );
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(2)),
+        Some(false)
+    );
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(3)),
+        Some(true)
+    );
+    assert!(matches!(
+        select_auto_pass_drive(&mut state.clone(), PlayerId(1)),
+        AutoPassDrive::Drive {
+            seat: PlayerId(3),
+            limit: None
+        }
+    ));
+    let waiting_for = state.waiting_for.clone();
+    let mut result = ActionResult::applied(Vec::new(), waiting_for);
+    run_auto_pass_loop(&mut state, &mut result).expect("the drive is representable");
+    assert!(state.priority_passes.contains(&PlayerId(3)));
+    assert!(!state.priority_passes.contains(&PlayerId(2)));
+}
+
+/// CR 732.2c: the replay-hold clause itself. While a shortcut transcript is being
+/// materialized a standing Auto-pass never adds a pass of its own; outside the
+/// replay it passes. The discriminator is `precast_shortcut_runtime.materializing`.
+#[test]
+fn a_standing_auto_pass_holds_only_while_a_shortcut_transcript_is_replayed() {
+    let mut state = priority_state();
+    state
+        .priority_passing_modes
+        .insert(PlayerId(0), PriorityPassingMode::AutoPass);
+    assert_eq!(
+        priority::auto_pass_standing(&state, PlayerId(0)),
+        Some(priority::StandingAutoPass::Passes)
+    );
+    state.precast_shortcut_runtime.materializing = true;
+    assert_eq!(
+        priority::auto_pass_standing(&state, PlayerId(0)),
+        Some(priority::StandingAutoPass::Holds)
+    );
+    assert!(is_break(&priority_auto_pass_decision(&state, PlayerId(0))));
 }
 
 /// CR 732.2c + CR 117.3d: a standing Auto-pass never passes through a CR 732.2c
