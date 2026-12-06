@@ -41514,6 +41514,435 @@ fn damage_cant_be_prevented_rider_is_source_scoped_and_precedes_its_damage() {
     ));
 }
 
+mod x_in_mana_cost_filter {
+    use super::*;
+    use crate::parser::oracle_nom::filter::{parse_x_in_cost_predicate, CostSlot};
+    use crate::types::ability::{DigRestOrder, DigRestRemainder};
+
+    #[test]
+    fn shared_cost_predicate_and_object_slot() {
+        for (text, slot) in [
+            ("{x} in its mana cost", CostSlot::Mana),
+            ("an {x} in its mana cost", CostSlot::Mana),
+            ("a mana cost that contains {x}", CostSlot::Mana),
+            ("{x} in their mana costs", CostSlot::Mana),
+            ("{x} in its activation cost", CostSlot::Activation),
+            ("an activation cost that contains {x}", CostSlot::Activation),
+        ] {
+            assert_eq!(parse_x_in_cost_predicate(text).unwrap(), ("", slot));
+            let phrase = format!("a card with {text}");
+            let (filter, remainder) = crate::parser::oracle_target::parse_target(&phrase);
+            let TargetFilter::Typed(filter) = filter else {
+                panic!("expected a card filter for {phrase}");
+            };
+            if slot == CostSlot::Mana {
+                assert_eq!(filter.properties, [FilterProp::HasXInManaCost]);
+                assert!(remainder.is_empty(), "{remainder:?}");
+            } else {
+                assert!(filter.properties.is_empty(), "{filter:?}");
+                assert_eq!(remainder.trim(), format!("with {text}"));
+            }
+        }
+        assert!(parse_x_in_cost_predicate("{x} in its power").is_err());
+    }
+
+    #[test]
+    fn frontline_medic_counter_conjoins_stack_and_cost() {
+        let card = parse(
+            "Battalion — Whenever this creature and at least two other creatures attack, creatures you control gain indestructible until end of turn.\nSacrifice this creature: Counter target spell with {X} in its mana cost unless its controller pays {3}.",
+            "Frontline Medic",
+            &[],
+            &["Creature"],
+            &["Human", "Cleric"],
+        );
+        let Effect::Counter { target, .. } = &*card.abilities[0].effect else {
+            panic!("expected counter, got {:?}", card.abilities[0]);
+        };
+        assert_eq!(
+            *target,
+            TargetFilter::And {
+                filters: vec![
+                    TargetFilter::StackSpell,
+                    TargetFilter::Typed(TypedFilter {
+                        type_filters: vec![],
+                        controller: None,
+                        properties: vec![FilterProp::HasXInManaCost],
+                    }),
+                ],
+            }
+        );
+        assert!(card.abilities[0].unless_pay.is_some());
+    }
+
+    #[test]
+    fn paradox_surveyor_scopes_x_to_the_second_leg() {
+        let card = parse(
+            "Reach\nWhen this creature enters, look at the top five cards of your library. You may reveal a land card or a card with {X} in its mana cost from among them and put it into your hand. Put the rest on the bottom of your library in a random order.",
+            "Paradox Surveyor",
+            &[Keyword::Reach],
+            &["Creature"],
+            &["Elf", "Druid"],
+        );
+        assert!(!parsed_has_unimplemented(&card), "{card:#?}");
+        let Effect::Dig { filter, .. } = &*card.triggers[0].execute.as_ref().unwrap().effect else {
+            panic!("expected Dig, got {:?}", card.triggers[0]);
+        };
+        assert_eq!(
+            *filter,
+            TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Land)),
+                    TargetFilter::Typed(
+                        TypedFilter::new(TypeFilter::Card)
+                            .properties(vec![FilterProp::HasXInManaCost])
+                    ),
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn rosheen_filters_the_milled_set() {
+        let card = parse(
+            "When Rosheen enters, mill six cards. You may put a card with {X} in its mana cost from among them into your hand.\n{T}: Reveal any number of cards with {X} in their mana cost in your hand. Add {C}{C} for each card revealed this way. Spend this mana only on costs that contain {X}.",
+            "Rosheen, Roaring Prophet",
+            &[],
+            &["Legendary", "Creature"],
+            &["Giant", "Shaman"],
+        );
+        let mill = card.triggers[0].execute.as_ref().unwrap();
+        assert!(matches!(*mill.effect, Effect::Mill { .. }));
+        let Effect::ChangeZone {
+            target: TargetFilter::TrackedSetFiltered { filter, .. },
+            ..
+        } = &*mill.sub_ability.as_ref().unwrap().effect
+        else {
+            panic!("expected a tracked-set move after the mill, got {mill:?}");
+        };
+        assert_eq!(
+            **filter,
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Card).properties(vec![FilterProp::HasXInManaCost])
+            )
+        );
+        assert!(matches!(
+            *card.abilities[0].effect,
+            Effect::Unimplemented { .. }
+        ));
+    }
+
+    #[test]
+    fn scalar_scholar_filters_owned_x_cards() {
+        let card = parse(
+            "Increment\nWhen this creature enters, each card you own with {X} in its mana cost perpetually gains \"This spell costs {1} less to cast.\"",
+            "Scalar Scholar",
+            &[Keyword::Increment],
+            &["Creature"],
+            &["Salamander", "Wizard"],
+        );
+        let Effect::GenericEffect {
+            static_abilities, ..
+        } = &*card.triggers[0].execute.as_ref().unwrap().effect
+        else {
+            panic!("expected the cost grant, got {:?}", card.triggers[0]);
+        };
+        assert_eq!(
+            static_abilities[0].affected,
+            Some(TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Card).properties(vec![
+                    FilterProp::Owned {
+                        controller: ControllerRef::You
+                    },
+                    FilterProp::HasXInManaCost,
+                ])
+            ))
+        );
+    }
+
+    fn is_rejected_selection(effect: &Effect, selection: &str) -> bool {
+        matches!(
+            effect,
+            Effect::Unimplemented { name, description: Some(description) }
+                if name == "dig_from_among_filter"
+                    && description.trim_end_matches('.').eq_ignore_ascii_case(selection)
+        )
+    }
+
+    #[test]
+    fn overgrown_pest_declines_unreadable_look_selection() {
+        // Overgrown Pest's printed enters ability.
+        let selection =
+            "You may reveal a land or double-faced card from among them and put that card into your hand";
+        let text = format!(
+            "When this creature enters, look at the top five cards of your library. {selection}. Put the rest on the bottom of your library in a random order."
+        );
+        let card = parse(&text, "Unreadable Selection", &[], &["Creature"], &[]);
+        let effects = collect_all_effects(&card);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| is_rejected_selection(effect, selection)),
+            "expected a marker for the rejected selection: {card:#?}"
+        );
+        assert!(
+            !effects.iter().any(|effect| matches!(
+                effect,
+                Effect::Dig { .. }
+                    if !matches!(effect, Effect::Dig {
+                        keep_count: Some(0),
+                        keep_count_expr: None,
+                        filter: TargetFilter::Any,
+                        destination: None,
+                        rest_destination: None,
+                        rest_remainder: DigRestRemainder::Route,
+                        rest_split_top_count: None,
+                        rest_order: DigRestOrder::Preserve,
+                        reveal: false,
+                        second_keep: None,
+                        ..
+                    })
+            ) || matches!(
+                effect,
+                Effect::ChangeZone {
+                    destination: Zone::Hand,
+                    ..
+                } | Effect::ChangeZoneAll {
+                    destination: Zone::Hand,
+                    ..
+                } | Effect::Bounce { .. }
+                    | Effect::ChooseFromZone { .. }
+            )),
+            "unreadable selection must leave the look without a selection or remainder instruction: {card:#?}"
+        );
+    }
+
+    #[test]
+    fn tazri_declines_unreadable_mill_selection() {
+        // Tazri, Stalwart Survivor's printed activated ability.
+        let selection =
+            "Put all creature cards with activated abilities that aren't mana abilities from among the milled cards into your hand";
+        let text = format!("{{W}}{{U}}{{B}}{{R}}{{G}}, {{T}}: Mill five cards. {selection}.");
+        let card = parse(&text, "Unreadable Selection", &[], &["Creature"], &[]);
+        let effects = collect_all_effects(&card);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Mill { .. })),
+            "{card:#?}"
+        );
+        assert!(
+            !effects.iter().any(|effect| matches!(
+                effect,
+                Effect::ChangeZone { .. }
+                    | Effect::ChangeZoneAll { .. }
+                    | Effect::Bounce { .. }
+                    | Effect::ChooseFromZone { .. }
+                    | Effect::Dig { .. }
+            )),
+            "unreadable selection must not move any milled cards: {card:#?}"
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|effect| is_rejected_selection(effect, selection)),
+            "expected a marker for the rejected selection: {card:#?}"
+        );
+    }
+
+    // CR 608.2c: The "instead" selection replaces the base selection when the condition holds.
+    fn dig_instead_branches<'a>(
+        card: &'a ParsedAbilities,
+        separator: &str,
+        condition: AbilityCondition,
+    ) -> (&'a AbilityDefinition, &'a AbilityDefinition) {
+        let [root] = card.abilities.as_slice() else {
+            panic!("expected one spell ability, got {card:#?}");
+        };
+        let (alternative, fallback) = if separator == "\n" {
+            // A cross-line ConditionInstead sub-ability replaces its parent effect.
+            let alternative = root.sub_ability.as_deref().expect("instead selection");
+            assert_eq!(
+                alternative.condition,
+                Some(AbilityCondition::ConditionInstead {
+                    inner: Box::new(condition),
+                }),
+                "{card:#?}"
+            );
+            (alternative, root)
+        } else {
+            assert_eq!(root.condition, Some(condition), "{card:#?}");
+            (root, root.else_ability.as_deref().expect("base selection"))
+        };
+        assert!(fallback.condition.is_none(), "{card:#?}");
+        (alternative, fallback)
+    }
+
+    #[test]
+    fn dig_keeps_instead_selection_conditional() {
+        let creature = TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature));
+        let creature_or_land = TargetFilter::Or {
+            filters: vec![
+                creature.clone(),
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Land)),
+            ],
+        };
+        for separator in [" ", "\n"] {
+            let text = format!(
+                "Infusion — Look at the top four cards of your library. You may reveal a creature or land card from among them and put it into your hand.{separator}If you gained life this turn, you may instead reveal two creature and/or land cards from among them and put them into your hand. Put the rest on the bottom of your library in a random order."
+            );
+            let card = parse(&text, "Follow the Lumarets", &[], &["Sorcery"], &[]);
+            let (alternative, fallback) = dig_instead_branches(
+                &card,
+                separator,
+                AbilityCondition::QuantityCheck {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::LifeGainedThisTurn {
+                            player: PlayerScope::Controller,
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 1 },
+                },
+            );
+            assert!(
+                matches!(
+                    alternative.effect.as_ref(),
+                    Effect::Dig { keep_count: Some(2), filter, .. } if filter == &creature_or_land
+                ),
+                "{text}: {card:#?}"
+            );
+            assert!(
+                matches!(
+                    fallback.effect.as_ref(),
+                    Effect::Dig { keep_count: Some(1), up_to: true, filter, .. } if filter == &creature_or_land
+                ),
+                "{text}: {card:#?}"
+            );
+        }
+    }
+
+    fn assert_unreadable_instead_selection(separator: &str) {
+        // Follow the Lumarets is the nearest printed analogue. This synthetic
+        // alternative gives its replacement selection an unreadable second leg.
+        let selection =
+            "reveal a land card or a card with a striped border from among them and put it into your hand";
+        let text = format!(
+            "Look at the top five cards of your library. You may put a creature card from among them into your hand.{separator}If you control a creature, you may instead {selection}."
+        );
+        let card = parse(&text, "Unreadable Selection", &[], &["Sorcery"], &[]);
+        let (alternative, fallback) = dig_instead_branches(
+            &card,
+            separator,
+            AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: TargetFilter::Typed(
+                            TypedFilter::new(TypeFilter::Creature)
+                                .controller(ControllerRef::You)
+                                .properties(vec![FilterProp::InZone {
+                                    zone: Zone::Battlefield,
+                                }]),
+                        ),
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            },
+        );
+        let creature = TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature));
+        let effects = collect_all_effects(&card);
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::Dig { .. }))
+                .count(),
+            1,
+            "only the base branch should select cards: {card:#?}"
+        );
+        assert!(
+            !effects.iter().any(|effect| matches!(
+                effect,
+                Effect::ChangeZone { .. }
+                    | Effect::ChangeZoneAll { .. }
+                    | Effect::Bounce { .. }
+                    | Effect::ChooseFromZone { .. }
+            )),
+            "unreadable selection must not move cards: {card:#?}"
+        );
+        assert!(
+            is_rejected_selection(&alternative.effect, selection),
+            "{text}: {card:#?}"
+        );
+        assert!(
+            matches!(
+                fallback.effect.as_ref(),
+                Effect::Dig { keep_count: Some(1), up_to: true, filter, .. } if filter == &creature
+            ),
+            "{text}: {card:#?}"
+        );
+    }
+
+    #[test]
+    fn inline_instead_declines_unreadable_selection() {
+        assert_unreadable_instead_selection(" ");
+    }
+
+    #[test]
+    fn cross_line_instead_declines_unreadable_selection() {
+        assert_unreadable_instead_selection("\n");
+    }
+
+    #[test]
+    fn shipwreck_sifters_keeps_its_existing_discard_filter() {
+        let card = parse(
+            "When this creature enters, draw a card, then discard a card.\nWhenever you discard a Spirit card or a card with disturb, put a +1/+1 counter on this creature.",
+            "Shipwreck Sifters",
+            &[],
+            &["Creature"],
+            &["Spirit"],
+        );
+        assert_eq!(card.triggers[1].mode, TriggerMode::Discarded);
+        assert_eq!(
+            card.triggers[1].valid_card,
+            Some(TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype(
+                "Spirit".into()
+            ))))
+        );
+    }
+
+    #[test]
+    fn recommission_shares_the_mana_value_limit() {
+        let card = parse(
+            "Return target artifact or creature card with mana value 3 or less from your graveyard to the battlefield. If a creature enters this way, it enters with an additional +1/+1 counter on it.",
+            "Recommission",
+            &[],
+            &["Sorcery"],
+            &[],
+        );
+        let Effect::ChangeZone {
+            target: TargetFilter::Or { filters },
+            ..
+        } = &*card.abilities[0].effect
+        else {
+            panic!("expected both legs, got {:?}", card.abilities[0]);
+        };
+        assert_eq!(filters.len(), 2);
+        for (filter, card_type) in filters
+            .iter()
+            .zip([TypeFilter::Artifact, TypeFilter::Creature])
+        {
+            let TargetFilter::Typed(typed) = filter else {
+                panic!("expected typed leg, got {filter:?}");
+            };
+            assert_eq!(typed.type_filters, [card_type]);
+            assert!(typed.properties.contains(&FilterProp::Cmc {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 3 },
+            }));
+        }
+    }
+}
+
 // These full-card baselines preserve distinct antecedents across the controller
 // grammar change, including Karmic Justice's existing unresolved controller.
 #[test]

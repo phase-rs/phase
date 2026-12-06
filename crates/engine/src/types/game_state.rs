@@ -15875,6 +15875,27 @@ pub enum ManaAbilityResume {
     ManaAbilityManaPayment {
         pending_mana_ability: Box<PendingManaAbility>,
     },
+    /// CR 605.3a + CR 608.2d: A mana ability activated while a
+    /// resolving optional "you may pay {cost}" instruction (a
+    /// [`crate::types::ability::Effect::PayCost`] behind a
+    /// `WaitingFor::OptionalEffectChoice` prompt, e.g. Extort) was pending.
+    /// Mana abilities function while a spell or ability is resolving, so the
+    /// payer may build the pool before answering; the prompt's fields are
+    /// parked verbatim so the completed ability returns to the exact offer.
+    /// The payment itself is spent from that pool when the player answers, so
+    /// no cost travels here.
+    OptionalEffectPayment {
+        player: PlayerId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision_subject_id: Option<ObjectId>,
+        source_id: ObjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        may_trigger_key: Option<MayTriggerAutoChoiceKey>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        same_card_may_trigger_choice_available: bool,
+    },
 }
 
 /// CR 104.4b: the trigger events (and deferred cost events) a paused payment
@@ -15988,6 +16009,10 @@ fn visit_mana_ability_resume_events(
         | ManaAbilityResume::ManaPayment { .. }
         | ManaAbilityResume::ManaSourceSelection { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
+        // CR 608.2d: the parked optional-effect prompt carries no trigger
+        // event — the parked `OptionalEffectFrame` in the resolution stack owns
+        // the resolution's own event context.
+        | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::EffectPayCost { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. } => {}
@@ -16115,6 +16140,7 @@ impl ManaAbilityResume {
             | ManaAbilityResume::RoomUnlock { .. }
             | ManaAbilityResume::Foretell { .. }
             | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. }
             | ManaAbilityResume::CombatTaxPayment { .. }
             | ManaAbilityResume::EffectPayCost { .. } => false,
         }
@@ -16147,7 +16173,8 @@ impl ManaAbilityResume {
             ManaAbilityResume::Priority
             | ManaAbilityResume::ManaPayment { .. }
             | ManaAbilityResume::ManaSourceSelection { .. }
-            | ManaAbilityResume::UnlessPayment { .. } => false,
+            | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. } => false,
         }
     }
 
@@ -16176,6 +16203,7 @@ impl ManaAbilityResume {
             | ManaAbilityResume::ManaSourceSelection { .. }
             | ManaAbilityResume::ManaAbilityManaPayment { .. }
             | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. }
             | ManaAbilityResume::CombatTaxPayment { .. }
             | ManaAbilityResume::EffectPayCost { .. }
             | ManaAbilityResume::PhyrexianCastPayment { .. }
@@ -16236,6 +16264,10 @@ impl ManaAbilityResume {
             ManaAbilityResume::UnlessPayment { .. } | ManaAbilityResume::EffectPayCost { .. } => {
                 false
             }
+            // CR 608.2d + CR 605.3a: the mana ability returns to the parked
+            // optional-effect offer, which resolves like any other resolution
+            // prompt.
+            ManaAbilityResume::OptionalEffectPayment { .. } => false,
             // No outer process: the mana ability itself returns to priority.
             ManaAbilityResume::Priority => false,
         }
@@ -16560,6 +16592,7 @@ impl PendingManaAbility {
             | ManaAbilityResume::ManaPayment { .. }
             | ManaAbilityResume::ManaSourceSelection { .. }
             | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. }
             | ManaAbilityResume::CombatTaxPayment { .. }
             | ManaAbilityResume::EffectPayCost { .. }
             | ManaAbilityResume::PhyrexianCastPayment { .. }
@@ -37354,6 +37387,10 @@ fn visit_mana_ability_resume_chains<'a>(
         | ManaAbilityResume::Foretell { .. }
         | ManaAbilityResume::ManaPayment { .. }
         | ManaAbilityResume::ManaSourceSelection { .. }
+        // CR 608.2d: the parked optional-effect prompt holds no suspended
+        // chain — its resolution authority stays in the parked
+        // `OptionalEffectFrame` on the resolution stack.
+        | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. } => Ok(()),
@@ -41273,6 +41310,7 @@ impl GameState {
                 | ManaAbilityResume::UnlessPayment { .. }
                 | ManaAbilityResume::CombatTaxPayment { .. }
                 | ManaAbilityResume::EffectPayCost { .. }
+                | ManaAbilityResume::OptionalEffectPayment { .. }
                 | ManaAbilityResume::PhyrexianCastPayment { .. }
                 | ManaAbilityResume::FinalizePendingManaPayment { .. } => false,
             }
@@ -42341,6 +42379,21 @@ impl GameState {
     /// Mutably accesses only the active optional-effect frame.
     pub fn active_optional_effect_frame_mut(&mut self) -> Option<&mut OptionalEffectFrame> {
         self.resolution_stack.active_optional_effect_mut()
+    }
+
+    /// CR 605.3a + CR 608.2d: hands the active optional-effect offer's prompt
+    /// to `owner`. `ManaAbility` while a mana ability activated at the offer
+    /// asks its own question (the frame then owns no prompt,
+    /// `FrameGate::AfterChild`); `Frame` once that ability's root restores the
+    /// offer (`mana_abilities::restore_optional_effect_offer`). Idempotent; a
+    /// no-op when no optional-effect frame is active.
+    pub fn set_optional_effect_prompt_owner(
+        &mut self,
+        owner: crate::types::resolution::OptionalEffectPromptOwner,
+    ) {
+        if let Some(frame) = self.active_optional_effect_frame_mut() {
+            frame.prompt_owner = owner;
+        }
     }
 
     /// Parks one optional-effect prompt with its trigger context.
@@ -68802,6 +68855,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 trigger_match_count: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
             })
         }
 
@@ -79629,6 +79683,7 @@ mod restored_exact_attack_authority_tests {
                             trigger_match_count: None,
                             return_result_occurrence: None,
                             replacement_action: None,
+                            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                         });
                     state
                         .resolution_stack
@@ -79872,6 +79927,7 @@ mod restored_exact_attack_authority_tests {
                 trigger_match_count: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
             });
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: P0,
@@ -80035,6 +80091,7 @@ mod restored_exact_attack_authority_tests {
                         trigger_match_count: None,
                         return_result_occurrence: None,
                         replacement_action: None,
+                        prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                     });
                 state
                     .resolution_stack
@@ -81087,6 +81144,7 @@ mod restored_exact_attack_authority_tests {
                                     trigger_match_count: None,
                                     return_result_occurrence: None,
                                     replacement_action: None,
+                                    prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                                 }),
                                 selected: vec![],
                             },

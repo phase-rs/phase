@@ -16631,6 +16631,43 @@ fn defer_rejected_mana_frame_contexts(state: &mut GameState, ordinary: Vec<Pendi
     .expect("completed mana-frame deferred trigger collection cause must be live");
 }
 
+/// CR 800.4a + CR 800.4f + CR 605.4a: retire a paused accepted triggered-mana
+/// carrier whose enclosing mana-ability activation is being retired because
+/// the player paying with it left the game
+/// (`engine_payment_choices::return_departed_payer_to_optional_offer`).
+///
+/// A triggered mana ability "resolves immediately after the mana ability that
+/// triggered it, without waiting for priority" (CR 605.4a), so the paused
+/// occurrence and its accepted tail exist only inside that activation, and
+/// nothing they would add can pay a cost a departed player no longer pays
+/// (CR 800.4f). They are retired with it. Every ordinary ability the frame
+/// collected still triggered (CR 603.2), so it joins the deferred queue
+/// through the same classifier and authority a completed frame uses; the
+/// departure's pruning drops those whose controller left before they could
+/// go on the stack (CR 800.4d).
+///
+/// Returns the carrier's outer continuation, or `None` with no live carrier.
+pub(crate) fn retire_triggered_mana_carrier(
+    state: &mut GameState,
+) -> Option<crate::types::game_state::ManaTriggerFixedPointResume> {
+    let carrier = *state.pending_triggered_mana_resume.take()?;
+    let crate::types::game_state::TriggeredManaResume {
+        accepted_tail,
+        collected_batches,
+        outer_resume,
+        ..
+    } = carrier;
+    let stored: Vec<PendingTriggerContext> = collected_batches
+        .into_iter()
+        .flat_map(|batch| batch.contexts)
+        .chain(accepted_tail)
+        .collect();
+    let (_retired_with_activation, ordinary) =
+        partition_collected_mana_frame_contexts(state, stored);
+    defer_rejected_mana_frame_contexts(state, ordinary);
+    Some(outer_resume)
+}
+
 /// CR 603.3b + CR 605.4a: the one ordered driver for a completed mana frame.
 ///
 /// It performs exactly one normal observation pass and one delayed match pass
@@ -34849,6 +34886,7 @@ pub mod tests {
                 trigger_match_count: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
             }
         }
 
