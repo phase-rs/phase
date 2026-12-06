@@ -533,13 +533,31 @@ impl CostSourceRole {
 /// How many objects one object-using leg needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ObjectLegDemand {
-    /// Exactly this many distinct objects.
+    /// Exactly this many distinct objects, chosen by the player.
     Exactly(usize),
+    /// CR 701.9b + CR 601.2h: exactly this many distinct cards the game selects
+    /// at random. Random costs are paid after every chosen cost, so the leg is
+    /// payable when this many eligible cards remain once the chosen legs have
+    /// taken theirs: the joint assignment reserves this many slots for it. The
+    /// player can't steer which cards it takes, so it still fails closed when
+    /// it shares a candidate with another leg under the overlap policy.
+    AtRandom(usize),
     /// A count the joint model doesn't represent: an announced X, "any number",
-    /// an aggregate threshold, a dynamic quantity, a random discard, or an
-    /// unchosen `OneOf` branch. Such a leg may never compete with another leg
-    /// for an object (it fails closed instead).
+    /// an aggregate threshold, a dynamic quantity, or an unchosen `OneOf`
+    /// branch. Such a leg may never compete with another leg for an object (it
+    /// fails closed instead).
     Unmodeled,
+}
+
+impl ObjectLegDemand {
+    /// How many distinct objects the joint assignment must reserve for the
+    /// leg; `None` for a count the model can't represent.
+    fn assignment_slots(self) -> Option<usize> {
+        match self {
+            Self::Exactly(count) | Self::AtRandom(count) => Some(count),
+            Self::Unmodeled => None,
+        }
+    }
 }
 
 /// CR 118.3 + CR 601.2h: one leg of a composite cost that is paid with chosen
@@ -773,6 +791,11 @@ fn object_leg_demand_and_candidates(
                 (QuantityExpr::Fixed { value }, CardSelectionMode::Chosen) => {
                     ObjectLegDemand::Exactly((*value).max(0) as usize)
                 }
+                // CR 701.9b + CR 601.2h: "discard a card at random" takes a
+                // fixed number of cards, after every chosen cost is paid.
+                (QuantityExpr::Fixed { value }, CardSelectionMode::Random) => {
+                    ObjectLegDemand::AtRandom((*value).max(0) as usize)
+                }
                 _ => ObjectLegDemand::Unmodeled,
             };
             (demand, candidates)
@@ -954,7 +977,7 @@ fn collect_object_cost_legs<'a>(
 fn object_legs_have_joint_assignment(legs: &[ObjectCostLeg<'_>]) -> bool {
     let mut slots: Vec<&[ObjectId]> = Vec::new();
     for leg in legs {
-        if let ObjectLegDemand::Exactly(demand) = leg.demand {
+        if let Some(demand) = leg.demand.assignment_slots() {
             if leg.candidates.len() < demand {
                 return false;
             }
@@ -1103,7 +1126,10 @@ pub(crate) fn object_cost_legs_jointly_payable(
 /// whether *some* valid disjoint assignment exists across the complete total
 /// (e.g., 6 Swamps cover Forage's 3 + Escape's 3, while 5 Swamps do not).
 /// Any `OneOf` inside `costs` is satisfied if at least one of its branches
-/// admits a disjoint assignment with the rest.
+/// admits a disjoint assignment with the rest. A random discard reserves its
+/// fixed count after the chosen legs (Retrace's land discard beside Sonic
+/// Seizure's "discard a card at random" needs two cards), and a leg whose
+/// count the model can't represent fails closed if it shares a candidate.
 pub(crate) fn spell_costs_have_disjoint_object_assignment(
     state: &GameState,
     player: PlayerId,
@@ -1142,7 +1168,25 @@ pub(crate) fn spell_costs_have_disjoint_object_assignment(
                 }
             }
         }
-        object_legs_have_joint_assignment(&legs)
+        !unmodeled_leg_competes(&legs) && object_legs_have_joint_assignment(&legs)
+    })
+}
+
+/// CR 118.3 + CR 601.2h: the overlap guard for legs the joint assignment can't
+/// represent. An [`ObjectLegDemand::Unmodeled`] leg reserves no slot, so the
+/// assignment alone would let it count an object another leg also needs; such
+/// a leg fails closed whenever it shares a candidate with any other leg.
+fn unmodeled_leg_competes(legs: &[ObjectCostLeg<'_>]) -> bool {
+    legs.iter().enumerate().any(|(index, leg)| {
+        leg.demand == ObjectLegDemand::Unmodeled
+            && legs.iter().enumerate().any(|(other_index, other)| {
+                other_index != index
+                    && other.demand != ObjectLegDemand::Exactly(0)
+                    && other
+                        .candidates
+                        .iter()
+                        .any(|id| leg.candidates.contains(id))
+            })
     })
 }
 
@@ -3480,6 +3524,64 @@ mod tests {
             None,
             &[chosen_hand_discard(None)]
         ));
+    }
+
+    /// CR 702.81a + CR 701.9b + CR 601.2h: a spell's chosen Island discard
+    /// beside a random discard needs a card for each: the random discard is
+    /// paid after the chosen one, from whatever is left.
+    #[test]
+    fn spell_joint_assignment_reserves_a_random_discard() {
+        let random = AbilityCost::Discard {
+            count: QuantityExpr::Fixed { value: 1 },
+            filter: None,
+            selection: CardSelectionMode::Random,
+            self_scope: DiscardSelfScope::FromHand,
+        };
+        let chosen_island = chosen_hand_discard(Some(island_filter()));
+        let costs = [&random, &chosen_island];
+        let (state, source) = joint_discard_state(&[true]);
+        assert!(!spell_costs_have_disjoint_object_assignment(
+            &state, P0, source, &costs
+        ));
+        let (state, source) = joint_discard_state(&[true, false]);
+        assert!(spell_costs_have_disjoint_object_assignment(
+            &state, P0, source, &costs
+        ));
+    }
+
+    /// CR 118.3 + CR 601.2h: a leg whose count the joint model can't represent
+    /// (Skeletal Scrying's "exile X cards from your graveyard", X announced
+    /// later) reserves no slot, so it fails closed when it could take a card
+    /// another leg needs, however many cards there are.
+    #[test]
+    fn spell_joint_assignment_fails_closed_on_unmodeled_overlap() {
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_card_to_hand(P0, "Source Spell");
+        for i in 0..4 {
+            scenario.add_creature_to_graveyard(P0, &format!("Graveyard Card {i}"), 1, 1);
+        }
+        let state = scenario.state;
+        let graveyard_exile = |count| AbilityCost::Exile {
+            count,
+            zone: Some(Zone::Graveyard),
+            filter: None,
+        };
+        let (exile_x, exile_one) = (graveyard_exile(EXILE_COST_X), graveyard_exile(1));
+        assert!(!spell_costs_have_disjoint_object_assignment(
+            &state,
+            P0,
+            source,
+            &[&exile_x, &exile_one]
+        ));
+        // Reach: each leg alone is payable, so only the overlap refuses.
+        for leg in [&exile_x, &exile_one] {
+            assert!(spell_costs_have_disjoint_object_assignment(
+                &state,
+                P0,
+                source,
+                &[leg]
+            ));
+        }
     }
 
     /// Mana-ability exclusion (fail closed): the mana-ability payment path pays

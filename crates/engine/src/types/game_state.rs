@@ -13500,6 +13500,31 @@ impl CastTimingRoute {
     }
 }
 
+/// CR 118.10 + CR 601.2g-h: the deferred commit-time payment of a pending
+/// spell that holds an object, so no other cost may use it up first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeferredObjectReservation {
+    /// CR 701.21a: the object is chosen for the spell's sacrifice cost.
+    Sacrifice,
+    /// CR 701.13a: the object is chosen for the spell's exile cost.
+    Exile,
+    /// CR 701.26a: the permanent is chosen for the spell's tap cost.
+    Tap,
+}
+
+impl DeferredObjectReservation {
+    /// The refusal text for an attempt to spend the held `object` ("This
+    /// permanent", "Selected card", ...) on another cost.
+    pub(crate) fn refusal(self, object: &str) -> String {
+        let cost = match self {
+            Self::Sacrifice => "sacrifice",
+            Self::Exile => "exile",
+            Self::Tap => "tap",
+        };
+        format!("{object} is already committed to a spell {cost} cost")
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PendingCast {
     /// CR 601.2a: The paired suppliers of the card before it becomes a spell.
@@ -15043,13 +15068,22 @@ impl PendingCast {
             .any(|exile| exile.object_ids.contains(&id))
     }
 
-    /// CR 118.10 + CR 601.2g-h: whether `id` is held for one of this spell's
-    /// deferred commit-time object payments (sacrifice, exile, or tap), so a
-    /// mana ability activated during payment cannot remove it from its zone.
-    pub(crate) fn holds_deferred_object_reservation(&self, id: ObjectId) -> bool {
-        self.holds_tap_reservation(id)
-            || self.holds_deferred_sacrifice(id)
-            || self.holds_deferred_exile(id)
+    /// CR 118.10 + CR 601.2g-h: which of this spell's deferred commit-time
+    /// object payments (sacrifice, exile, or tap) holds `id`, if any, so a mana
+    /// ability activated during payment cannot remove it from its zone.
+    pub(crate) fn deferred_object_reservation(
+        &self,
+        id: ObjectId,
+    ) -> Option<DeferredObjectReservation> {
+        if self.holds_deferred_sacrifice(id) {
+            Some(DeferredObjectReservation::Sacrifice)
+        } else if self.holds_deferred_exile(id) {
+            Some(DeferredObjectReservation::Exile)
+        } else if self.holds_tap_reservation(id) {
+            Some(DeferredObjectReservation::Tap)
+        } else {
+            None
+        }
     }
 
     /// CR 118.3 + CR 601.2h: this cast as the payment root, when it holds

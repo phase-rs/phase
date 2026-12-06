@@ -14,7 +14,9 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::{CastPaymentMode, ConvokeMode, PayCostKind, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, CastingVariant, ConvokeMode, PayCostKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -2788,4 +2790,232 @@ fn held_cantor_excluded_from_auto_tap_and_bulk_mana_siblings() {
         assert_cast_committed(&runner, spell);
         assert_eq!(runner.state().objects[&cantor1].zone, Zone::Exile);
     }
+}
+
+/// Verbatim Oracle text (Scryfall, `{R}` Instant).
+const SONIC_SEIZURE: &str = "As an additional cost to cast this spell, discard a card at random.\nSonic Seizure deals 3 damage to any target.";
+
+/// The emblem Wrenn and Six's −7 creates, verbatim. The scenario has no
+/// command-zone emblem helper, so an enchantment carries the same static.
+const WRENN_AND_SIX_EMBLEM: &str = "Instant and sorcery cards in your graveyard have retrace.";
+
+/// P0 with Sonic Seizure in `seizure_zone`, `hand` (each a land when `true`)
+/// in hand, and one Mountain. With `retrace` the emblem's static is in play;
+/// with `omniscience`, Omniscience is.
+fn sonic_seizure_board(
+    seizure_zone: Zone,
+    hand: &[bool],
+    retrace: bool,
+    omniscience: bool,
+) -> (GameRunner, ObjectId, Vec<ObjectId>, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    if retrace {
+        scenario.add_enchantment_from_oracle(P0, "Wrenn and Six Emblem", WRENN_AND_SIX_EMBLEM);
+    }
+    if omniscience {
+        scenario.add_enchantment_from_oracle(P0, "Omniscience", OMNISCIENCE);
+    }
+    let mountain = scenario.add_basic_land(P0, ManaColor::Red);
+    let red = ManaCost::Cost {
+        generic: 0,
+        shards: vec![ManaCostShard::Red],
+    };
+    let seizure = match seizure_zone {
+        Zone::Graveyard => scenario
+            .add_spell_to_graveyard(P0, "Sonic Seizure", true)
+            .from_oracle_text(SONIC_SEIZURE)
+            .with_mana_cost(red)
+            .id(),
+        Zone::Hand => scenario
+            .add_spell_to_hand_from_oracle(P0, "Sonic Seizure", true, SONIC_SEIZURE)
+            .with_mana_cost(red)
+            .id(),
+        other => panic!("Sonic Seizure is staged in a hand or graveyard, not {other:?}"),
+    };
+    let hand = hand
+        .iter()
+        .map(|&land| {
+            if land {
+                scenario.add_land_to_hand(P0, "Swamp").id()
+            } else {
+                scenario
+                    .add_spell_to_hand_from_oracle(P0, "Counterspell", true, COUNTERSPELL)
+                    .with_mana_cost(ManaCost::Cost {
+                        generic: 0,
+                        shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+                    })
+                    .id()
+            }
+        })
+        .collect();
+    (scenario.build(), seizure, hand, mountain)
+}
+
+fn offers_cast(runner: &GameRunner, spell: ObjectId) -> bool {
+    legal_actions(runner.state()).iter().any(
+        |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == spell),
+    )
+}
+
+fn discards_of(events: &[GameEvent], card: ObjectId) -> usize {
+    events
+        .iter()
+        .filter(
+            |event| matches!(event, GameEvent::Discarded { object_id, .. } if *object_id == card),
+        )
+        .count()
+}
+
+/// How a driven Sonic Seizure cast ended.
+struct SeizureDrive {
+    events: Vec<GameEvent>,
+    prompts: Vec<&'static str>,
+    /// The engine refused an answer (the cast can't be completed).
+    refused: bool,
+}
+
+/// Drive Sonic Seizure's cast through its public prompts, aimed at P1,
+/// discarding `land` for retrace when that prompt opens and paying mana with
+/// `mountain`, until the cast is back at priority or an answer is refused.
+fn drive_sonic_seizure(
+    runner: &mut GameRunner,
+    seizure: ObjectId,
+    land: Option<ObjectId>,
+    mountain: ObjectId,
+) -> SeizureDrive {
+    let card_id = runner.state().objects[&seizure].card_id;
+    let mut drive = SeizureDrive {
+        events: Vec::new(),
+        prompts: Vec::new(),
+        refused: false,
+    };
+    let mut action = GameAction::CastSpell {
+        object_id: seizure,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Manual,
+    };
+    for _ in 0..12 {
+        match runner.act(action) {
+            Ok(result) => drive.events.extend(result.events),
+            Err(_) => {
+                drive.refused = true;
+                return drive;
+            }
+        }
+        let waiting_for = runner.state().waiting_for.clone();
+        drive.prompts.push(waiting_for.variant_name());
+        action = match waiting_for {
+            WaitingFor::Priority { .. } => return drive,
+            // Retrace from the graveyard; Omniscience's free cast from hand.
+            WaitingFor::CastingVariantChoice { options, .. } => GameAction::ChooseCastingVariant {
+                index: options
+                    .iter()
+                    .position(|option| {
+                        option.variant == CastingVariant::Retrace
+                            || (land.is_none() && option.mana_cost.mana_value() == 0)
+                    })
+                    .unwrap_or_else(|| panic!("no retrace or free option: {options:?}")),
+            },
+            WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost { index: 0 },
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            },
+            WaitingFor::PayCost {
+                kind: PayCostKind::Discard,
+                choices,
+                ..
+            } => {
+                let land = land.expect("only retrace prompts for a discard");
+                assert!(
+                    choices.contains(&land),
+                    "retrace offers the land: {choices:?}"
+                );
+                GameAction::SelectCards { cards: vec![land] }
+            }
+            // CR 601.2g: tap the Mountain for {R}, then finish paying.
+            WaitingFor::ManaPayment { .. } => {
+                match engine::game::mana_sources::activatable_mana_source_selections(
+                    runner.state(),
+                    P0,
+                )
+                .into_iter()
+                .find(|selection| selection.source.object_id == mountain)
+                {
+                    Some(selection) => GameAction::TapLandForMana { selection },
+                    None => GameAction::PassPriority,
+                }
+            }
+            other => panic!("unexpected Sonic Seizure prompt {other:?}"),
+        };
+    }
+    panic!(
+        "Sonic Seizure's cast did not return to priority: {:?}",
+        drive.prompts
+    );
+}
+
+/// CR 702.81a + CR 601.2h + CR 701.9b: retraced Sonic Seizure owes two discards
+/// — the chosen land for retrace, then (random costs are paid last) one card at
+/// random. With only a Swamp in hand, the one card can't pay both: the cast is
+/// not offered, and announcing it anyway discards nothing and never reaches
+/// the stack (CR 733.1). With a Swamp and a second card, the land pays retrace
+/// and the random discard takes the other card: each is discarded exactly
+/// once, and the cast commits.
+#[test]
+fn retraced_sonic_seizure_needs_a_card_for_each_discard() {
+    let (mut runner, seizure, hand, mountain) =
+        sonic_seizure_board(Zone::Graveyard, &[true], true, false);
+    let swamp = hand[0];
+    assert!(
+        !offers_cast(&runner, seizure),
+        "CR 601.2h: one card can't pay both discards"
+    );
+    let drive = drive_sonic_seizure(&mut runner, seizure, Some(swamp), mountain);
+    assert_eq!(discards_of(&drive.events, swamp), 0, "{:?}", drive.prompts);
+    assert_eq!(runner.state().objects[&swamp].zone, Zone::Hand);
+    assert_eq!(runner.state().objects[&seizure].zone, Zone::Graveyard);
+    assert!(
+        drive.refused || matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the one-card cast is refused or reversed: {:?}",
+        drive.prompts
+    );
+
+    let (mut runner, seizure, hand, mountain) =
+        sonic_seizure_board(Zone::Graveyard, &[true, false], true, false);
+    let (swamp, spare) = (hand[0], hand[1]);
+    assert!(
+        offers_cast(&runner, seizure),
+        "reach: a land and a spare card"
+    );
+    let drive = drive_sonic_seizure(&mut runner, seizure, Some(swamp), mountain);
+    assert!(!drive.refused, "{:?}", drive.prompts);
+    assert_cast_committed(&runner, seizure);
+    assert_eq!(runner.state().objects[&swamp].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&spare].zone, Zone::Graveyard);
+    assert_eq!(discards_of(&drive.events, swamp), 1);
+    assert_eq!(discards_of(&drive.events, spare), 1);
+}
+
+/// CR 601.2g + CR 118.5: Sonic Seizure cast for free with Omniscience has a
+/// locked total of `{0}` and a commit-time random discard. No mana is owed, so
+/// no mana-ability window opens: the cast commits directly, discarding the
+/// spare Swamp once, and the Mountain stays untapped.
+#[test]
+fn free_sonic_seizure_discards_at_random_without_a_mana_window() {
+    let (mut runner, seizure, hand, mountain) =
+        sonic_seizure_board(Zone::Hand, &[true], false, true);
+    let swamp = hand[0];
+    let drive = drive_sonic_seizure(&mut runner, seizure, None, mountain);
+    assert!(!drive.refused, "{:?}", drive.prompts);
+    assert!(
+        !drive.prompts.contains(&"ManaPayment"),
+        "CR 601.2g: no mana-ability window at {{0}}: {:?}",
+        drive.prompts
+    );
+    assert_cast_committed(&runner, seizure);
+    assert_eq!(discards_of(&drive.events, swamp), 1);
+    assert_eq!(runner.state().objects[&swamp].zone, Zone::Graveyard);
+    assert!(!runner.state().objects[&mountain].tapped);
 }

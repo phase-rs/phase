@@ -168,6 +168,12 @@ fn settle(runner: &mut GameRunner) -> Vec<GameEvent> {
 
 /// Castable: "You gain 3 life." Uncastable while no spell is on the stack
 /// (CR 601.2c): "Counter target spell."
+/// Trinisphere, verbatim.
+const TRINISPHERE: &str = "As long as this artifact is untapped, each spell that would cost less \
+than three mana to cast costs three mana to cast. (Additional mana in the cost may be paid with any \
+color of mana or colorless mana. For example, a spell that would cost {1}{B} to cast costs {2}{B} to \
+cast instead.)";
+
 const GAIN_THREE: &str = "You gain 3 life.";
 const GAIN_ONE: &str = "You gain 1 life.";
 const COUNTERSPELL: &str = "Counter target spell.";
@@ -1762,6 +1768,10 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
                 card,
                 WarpedSpace::Unspent,
                 |scenario| {
+                    // CR 601.2f + CR 601.2g: Trinisphere raises Warped Space's
+                    // {0} to {3}, so the locked total includes a mana payment
+                    // and the mana-ability window this cancellation needs opens.
+                    scenario.add_artifact_from_oracle(P1, "Trinisphere", TRINISPHERE);
                     scenario.add_creature_from_oracle(P0, "Anhelo, the Painter", 1, 1, ANHELO);
                     scenario.add_land_to_hand(P0, "Plains");
                     scenario.add_land_to_hand(P0, "Island");
@@ -2483,6 +2493,10 @@ fn canceling_a_linked_cast_refunds_prior_life_and_a_later_mana_sacrifice() {
                 cost: ManaCost::Cost { shards: vec![ManaCostShard::Black], generic: 1 },
                 text: "As an additional cost to cast this spell, discard a card or pay 3 life.\nDestroy target creature or planeswalker." },
             WarpedSpace::Unspent, |scenario| {
+                // CR 601.2f + CR 601.2g: Trinisphere raises Warped Space's {0}
+                // to {3}, so the locked total includes a mana payment and the
+                // mana-ability window the Blood Vassal activation needs opens.
+                scenario.add_artifact_from_oracle(P1, "Trinisphere", TRINISPHERE);
                 scenario.add_land_to_hand(P0, "Forest");
                 scenario.add_creature_from_oracle(P0, "Anhelo, the Painter", 1, 1, ANHELO);
                 let reserved = scenario.add_creature_from_oracle(P0, "Blood Vassal", 2, 2,
