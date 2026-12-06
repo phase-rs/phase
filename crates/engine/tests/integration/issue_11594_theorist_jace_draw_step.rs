@@ -134,7 +134,7 @@ fn theorist_draws_card_during_opponent_draw_step() {
     assert_eq!(runner.state().phase, Phase::Draw);
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1),
-        "CR 504.2: P1 must hold draw-step priority after The Theorist's trigger resolves; got {:?}",
+        "CR 117.3b: P1, the active player, must hold draw-step priority after The Theorist's trigger resolves; got {:?}",
         runner.state().waiting_for
     );
     assert_eq!(
@@ -342,7 +342,7 @@ fn theorist_draws_at_opposing_team_shared_draw_step() {
     );
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P2),
-        "CR 504.2: P2 must hold priority with the held Theorist trigger on the stack; got {:?}",
+        "CR 504.2 + CR 805.5: P2, representing the active team, must hold priority with the held Theorist trigger on the stack; got {:?}",
         runner.state().waiting_for
     );
     assert_single_theorist_trigger_on_stack(&runner, theorist);
@@ -356,7 +356,7 @@ fn theorist_draws_at_opposing_team_shared_draw_step() {
     assert_eq!(runner.state().phase, Phase::Draw);
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P2),
-        "CR 504.2: P2 must hold normal draw-step priority after resolution; got {:?}",
+        "CR 805.5b: P2, representing the active team, must hold normal draw-step priority after resolution; got {:?}",
         runner.state().waiting_for
     );
     assert_eq!(
