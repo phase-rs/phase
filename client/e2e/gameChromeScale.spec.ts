@@ -218,7 +218,7 @@ const libraries = [0, 1, 2, 3].map((seat) => Array.from({ length: 20 }, (_, inde
 async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
-  attachmentZone = "lands", collapsedZone, summaryScale,
+  attachmentZone = "lands", collapsedZone, summaryScale, railScale,
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
@@ -226,12 +226,13 @@ async function loadBoard(page: Page, {
   motion?: "normal" | "reduced";
   auraCount?: number;
   attachmentZone?: "lands" | "support"; collapsedZone?: "lands" | "support"; summaryScale?: number;
+  railScale?: number;
 } = {}) {
   await page.emulateMedia({ reducedMotion: motion === "normal" ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale }) => {
+  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
@@ -242,13 +243,16 @@ async function loadBoard(page: Page, {
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
         ...(scene ? { priorityPassingMode: "FullControl" } : {}),
         ...(collapsedZone ? { [collapsedZone === "lands" ? "collapseLands" : "collapseSupport"]: "on" } : {}),
-        ...(bands || summaryScale !== undefined ? { flexLayout: {
+        ...(bands || summaryScale !== undefined || railScale !== undefined ? { flexLayout: {
           ...(bands ? { gridBands: bands } : {}),
-          ...(summaryScale !== undefined ? { scales: { summaryTile: summaryScale } } : {}),
+          ...(summaryScale !== undefined || railScale !== undefined ? { scales: {
+            ...(summaryScale !== undefined ? { summaryTile: summaryScale } : {}),
+            ...(railScale !== undefined ? { actionRail: railScale } : {}),
+          } } : {}),
         } } : {}),
       },
     }));
-  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale });
+  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, withBattle, scene, auraCount, attachmentZone)));
@@ -998,6 +1002,111 @@ for (const display of ["art_crop", "full_card"] as const) {
 
 // Measure the real clipping ancestor by the pre-existing row structure, not the
 // new data attribute: at the reviewed head the premises must still be reached.
+/** The number of first-run hints in the action rail on each of `frames` animation frames. */
+async function railHintCountsOverFrames(page: Page, frames = 60) {
+  return page.evaluate((frames) => new Promise<number[]>((resolve) => {
+    const counts: number[] = [];
+    const tick = () => {
+      counts.push(document.querySelectorAll("[data-mobile-action-right] [data-rail-nudge]").length);
+      if (counts.length >= frames) resolve(counts);
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }), frames);
+}
+
+/** Drags the action rail vertically by `dy` in Customize Layout, grabbing it near its bottom. */
+async function dragRail(page: Page, dy: number) {
+  const box = (await page.locator("[data-mobile-action-right]").boundingBox())!;
+  const start = { x: box.x + box.width / 2, y: box.y + box.height - 12 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x, start.y + dy / 2, { steps: 6 });
+  await page.mouse.move(start.x, start.y + dy, { steps: 6 });
+  await page.mouse.up();
+}
+
+for (const railScale of [1, 2] as const) {
+  test(`${railScale}x rail: a first-run hint yields while a dragged rail would cover an opponent's rows and returns with room`, async ({ page }) => {
+    await page.setViewportSize({ width: 1600, height: 1200 });
+    await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused", railScale });
+    const rail = page.locator("[data-mobile-action-right]");
+    const hint = rail.locator("[data-rail-nudge]");
+    const rows = page.getByTestId("player-area-1").locator("[data-opponent-rows-scroller]").first();
+    await expect(hint).toHaveCount(1);
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await settings.getByRole("button", { name: "Visual", exact: true }).click();
+    await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+    await expect(settings).toHaveCount(0);
+    // Premise: the hint starts clear of the opponent's rows, which span the rail's column.
+    await expect(hint).toHaveCount(1);
+    const rowsBox = (await rows.boundingBox())!;
+    const hintBox = (await hint.boundingBox())!;
+    const railBox = (await rail.boundingBox())!;
+    const rowsBottom = rowsBox.y + rowsBox.height;
+    expect(hintBox.y).toBeGreaterThan(rowsBottom + 40);
+    expect(rowsBox.x).toBeLessThan(railBox.x);
+    expect(rowsBox.x + rowsBox.width).toBeGreaterThan(railBox.x + railBox.width / 2);
+    if (railScale !== 1) {
+      const scale = await rail.evaluate((element) => {
+        if (!(element instanceof HTMLElement)) throw new Error("Not the action rail");
+        return element.getBoundingClientRect().height / element.offsetHeight;
+      });
+      expect(scale).toBeCloseTo(railScale, 1);
+    }
+
+    // Drag up until the shown hint would cross the rows' bottom edge by 2 px.
+    // Only the rail's translate changes: no resize and no game action.
+    await dragRail(page, rowsBottom - 2 - hintBox.y);
+    await expect(hint).toHaveCount(0);
+    expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+
+    // Drag 8 px back down: 6 px of room, so the hint returns and stays.
+    await dragRail(page, 8);
+    await expect(hint).toHaveCount(1);
+    expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+    const returned = (await hint.boundingBox())!;
+    expect(returned.y).toBeGreaterThanOrEqual(rowsBottom);
+    expect(returned.y).toBeLessThan(rowsBottom + 12);
+  });
+}
+
+test("a first-run hint yields while the open game log carries the rail over an opponent's rows and returns when it closes", async ({ page }) => {
+  // Mobile landscape: the log opens below the board, which shrinks and carries
+  // the fixed rail up with it; the rail itself neither resizes nor restyles.
+  await page.setViewportSize({ width: 900, height: 700 });
+  await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const rows = page.getByTestId("player-area-1").locator("[data-opponent-rows-scroller]").first();
+  const log = page.getByRole("region", { name: "Game log panel", exact: true });
+  await expect(hint).toHaveCount(1);
+  await expect(log).toHaveCount(0);
+  const hintBox = (await hint.boundingBox())!;
+  // The hint's share of the rail: its box plus the rail's 6 px column gap (gap-1.5).
+  const footprint = hintBox.height + 6;
+  const toggleLog = async (name: "Open Game Log" | "Close Game Log") => {
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name, exact: true }).click();
+  };
+
+  await toggleLog("Open Game Log");
+  await expect(log).toBeVisible();
+  await expect(hint).toHaveCount(0);
+  // Premise: drawn on the carried rail, the hint would cross the opponent's rows.
+  const carried = (await rail.boundingBox())!;
+  const rowsBox = (await rows.boundingBox())!;
+  expect(carried.y - footprint).toBeLessThan(rowsBox.y + rowsBox.height);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+
+  await toggleLog("Close Game Log");
+  await expect(log).toHaveCount(0);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the returned hint stays shown").toEqual(new Set([1]));
+});
+
 async function targetGeometry(target: Locator) {
   return target.evaluate((element) => {
     const rows = element.closest('[data-testid^="player-area-"]')

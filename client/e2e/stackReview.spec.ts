@@ -526,25 +526,64 @@ async function tabTo(page: Page, control: Locator) {
   await expect(control).toBeFocused();
 }
 
+/** How far a control reaches outside its pile scroller's visible area (0 when wholly inside). */
+async function clippedByPile(control: Locator) {
+  return control.evaluate((element) => {
+    const scroller = element.closest("[data-stack-pile-scroller]");
+    if (!scroller) throw new Error("The control is not in the stack pile scroller");
+    // The scroller's client area: inside its borders, above a horizontal scrollbar.
+    const top = scroller.getBoundingClientRect().top + scroller.clientTop;
+    const bottom = top + scroller.clientHeight;
+    const rect = element.getBoundingClientRect();
+    return Math.max(0, top - rect.top, rect.bottom - bottom);
+  });
+}
+
 /** A control the pile scroller holds outside its visible area is still reachable:
- *  by Tab (the browser scrolls the focused control into view) and by scrolling.
- *  The panel's top and header stay on screen meanwhile. */
+ *  by Tab (the browser scrolls the focused control into view) and by the
+ *  mouse wheel from the clipped start, after which a tap at its centre reaches
+ *  it. The panel's top and header stay on screen meanwhile. */
 async function expectReachableInPile(page: Page, control: Locator) {
   const panel = page.getByTestId("stack-panel");
+  const scroller = control.locator("xpath=ancestor::*[@data-stack-pile-scroller][1]");
   const onScreen = async () => {
     const frame = await rectangle(panel);
     const viewport = page.viewportSize()!;
     expect(frame.y).toBeGreaterThanOrEqual(0);
-    expect(frame.y + 36).toBeLessThanOrEqual(viewport.height);
+    // The whole 44 px panel header (PANEL_HEADER_HEIGHT) stays on screen.
+    expect(frame.y + 44).toBeLessThanOrEqual(viewport.height);
   };
   await onScreen();
+  await expect(scroller).toHaveCSS("overflow-y", "auto");
+  // The pile overflows its scroller (scrollEnd > 0), with no pixel metric assumed.
+  expect(await scroller.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
+  const start = await scroller.evaluate((element) => element.scrollTop);
+  expect(await clippedByPile(control), "premise: the pile starts with the control clipped").toBeGreaterThan(0);
+
   await tabTo(page, control);
   await expect(control).toBeFocused();
   await expect(control).toBeInViewport();
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-  await control.evaluate((element) => element.scrollIntoView({ block: "center" }));
+
+  // Back to the clipped start, then scroll as a pointer user does.
+  await scroller.evaluate((element, start) => { element.scrollTop = start; }, start);
   await waitForStill(control);
-  await expect(control).toBeInViewport();
+  expect(await clippedByPile(control)).toBeGreaterThan(0);
+  const port = await rectangle(scroller);
+  await page.mouse.move(port.x + port.width / 2, port.y + port.height / 2);
+  const above = await control.evaluate((element) =>
+    element.getBoundingClientRect().top < element.closest("[data-stack-pile-scroller]")!.getBoundingClientRect().top);
+  for (let step = 0; step < 40 && await clippedByPile(control) > 0; step++) {
+    await page.mouse.wheel(0, above ? -40 : 40);
+    await page.waitForTimeout(30);
+  }
+  await waitForStill(control);
+  expect(await clippedByPile(control), "the wheel brings the control wholly into the pile").toBe(0);
+  const target = await rectangle(control);
+  expect(await control.evaluate((element, point) => {
+    const hit = document.elementFromPoint(point.x, point.y);
+    return hit !== null && (hit === element || element.contains(hit));
+  }, { x: target.x + target.width / 2, y: target.y + target.height / 2 }), "a tap at its centre reaches the control").toBe(true);
   await onScreen();
 }
 
