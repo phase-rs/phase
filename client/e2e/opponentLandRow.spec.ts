@@ -64,6 +64,11 @@ const database = {
     oracle_text: "(As a Siege enters, choose an opponent to protect it. You and others can attack it. When it's defeated, exile it, then cast it transformed.)\nWhen this Siege enters, tap target artifact or creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)",
     ...noAbilities,
   },
+  "isamaru, hound of konda": {
+    name: "Isamaru, Hound of Konda", mana_cost: { type: "Cost", generic: 0, shards: ["White"] },
+    card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Dog"] },
+    power: { type: "Fixed", value: 2 }, toughness: { type: "Fixed", value: 2 }, loyalty: null, defense: null, oracle_text: null, ...noAbilities,
+  },
   "sol ring": {
     name: "Sol Ring", mana_cost: { type: "Cost", generic: 1, shards: [] },
     card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
@@ -105,11 +110,14 @@ type Scene = {
   attach?: boolean;
   /** An Invasion of Kamigawa Battle in each opponent's "other" row. */
   battle?: boolean;
+  /** Isamaru, Hound of Konda as each opponent's commander: the command dock is an unshrunk sibling of the land row. */
+  command?: boolean;
 };
 
 function boardState(scene: Scene) {
   const { seats } = scene;
   const objects: ReturnType<typeof boardObject>[] = [];
+  const commanders: ReturnType<typeof boardObject>[] = [];
   let nextId = 100;
   for (let seat = 0; seat < seats; seat++) {
     const tapped = seat !== 0 && !scene.untapped;
@@ -139,10 +147,14 @@ function boardState(scene: Scene) {
     }
     objects.push(boardObject("grizzly bears", nextId++, seat));
     objects.push(boardObject("sol ring", nextId++, seat));
+    if (scene.command && seat !== 0) {
+      const commander = boardObject("isamaru, hound of konda", nextId++, seat, { zone: "Command", is_commander: true });
+      commanders.push(commander);
+    }
   }
   // The viewer's hand is mounted too: a real neighbour of the opponent band.
   const hand = [boardObject("island", nextId++, 0, { zone: "Hand" }), boardObject("swamp", nextId++, 0, { zone: "Hand" })];
-  const all = [...objects, ...hand];
+  const all = [...objects, ...commanders, ...hand];
   const formatConfig = scene.twoHG
     ? { ...nativeDefaults.format_config as Record<string, unknown>, format: "TwoHeadedGiant", team_based: true, min_players: 4, max_players: 4, starting_life: 30 }
     : nativeDefaults.format_config;
@@ -156,7 +168,7 @@ function boardState(scene: Scene) {
     seat_order: Array.from({ length: seats }, (_, id) => id),
     objects: Object.fromEntries(all.map((object) => [object.id, object])),
     battlefield: objects.map((object) => object.id),
-    stack: [], exile: [], command_zone: [], next_object_id: 5000,
+    stack: [], exile: [], command_zone: commanders.map((object) => object.id), next_object_id: 5000,
     priority_player: 0, priority_passes: [],
     waiting_for: { type: "Priority", data: { player: 0 } },
     priority_passing_modes: { 0: "FullControl" },
@@ -183,7 +195,7 @@ async function loadBoard(page: Page, setup: Setup) {
       state: {
         language: "en", cardSize, multiplayerBoardLayout: layout, multiplayerSplitLayoutNudgeDismissed: true,
         animationSpeedMultiplier: 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0,
-        battlefieldCardDisplay: display, tapRotation, logPanelLastChoice: log,
+        battlefieldCardDisplay: display, tapRotation, logPanelLastChoice: log, commandZoneDisplay: "inline",
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
         priorityPassingMode: "FullControl",
       },
@@ -225,13 +237,32 @@ function paintedOverflow(page: Page, rowSelector: string) {
   }, rowSelector);
 }
 
+/** Inline land and support cards per opponent seat (collapsed rows render a summary tile instead and drop out of these selectors). */
+function inlineCounts(page: Page) {
+  return page.evaluate(() => Array.from(document.querySelectorAll('[data-testid^="player-area-"]'))
+    .filter((area) => area.getAttribute("data-testid") !== "player-area-0")
+    .map((area) => ({
+      lands: area.querySelectorAll("[data-opponent-paint-row='lands'] [data-permanent-card]").length,
+      support: area.querySelectorAll("[data-opponent-paint-row='support'] [data-permanent-card]").length,
+      all: area.querySelectorAll("[data-permanent-card]").length,
+    })));
+}
+
 const rowCards = "[data-opponent-paint-row='lands'] [data-permanent-card], [data-opponent-paint-row='support'] [data-permanent-card]";
 const scene2: Scene = { seats: 2 };
 const base = { display: "full_card" as Display, tapRotation: "mtga" as TapRotation, log: "closed" as const, cardSize: "medium" as CardSize, layout: "focused" as const };
 const ipad = { width: 1024, height: 768 };
 const desktop = { width: 1440, height: 900 };
 
-const cases: { name: string; viewport: { width: number; height: number }; setup: Setup }[] = [
+/** What each opponent must show inline: land cards, support cards (grouped tokens count once, an Aura is a card), or, when a row collapses
+ * to a summary tile, 0 plus that tile's name. Split overview has no fitted rows: every permanent is counted instead. */
+type Inline = { lands: number; support: number; landsSummary?: RegExp };
+const printed: Inline = { lands: 4, support: 1 };
+const withAura: Inline = { lands: 5, support: 1 };
+const withTokens: Inline = { lands: 4, support: 2 };
+const eightLands: Inline = { lands: 8, support: 1 };
+const splitCards = 6;
+const cases: { name: string; viewport: { width: number; height: number }; setup: Setup; inline?: Inline }[] = [
   // Howard's screenshot: iPad-class landscape, art-crop faces, two seats.
   ...(["art_crop", "full_card"] as const).flatMap((display) =>
     (["mtga", "classic"] as const).flatMap((tapRotation) => [
@@ -241,14 +272,14 @@ const cases: { name: string; viewport: { width: number; height: number }; setup:
     ])),
   { name: "phone 390x844, 2 seats", viewport: { width: 390, height: 844 }, setup: { ...base, scene: scene2 } },
   { name: "phone 844x390 (compact), 2 seats", viewport: { width: 844, height: 390 }, setup: { ...base, scene: scene2 } },
-  { name: "phone 640x300 (compact, tiny), 2 seats, 8 lands", viewport: { width: 640, height: 300 }, setup: { ...base, scene: { seats: 2, extraLands: 4 } } },
+  { name: "phone 640x300 (compact, tiny), 2 seats, 8 lands", viewport: { width: 640, height: 300 }, setup: { ...base, scene: { seats: 2, extraLands: 4 } }, inline: { lands: 0, support: 1, landsSummary: /Open lands drawer \(8 lands\)/ } },
   { name: "phone 844x390 (compact), 4 seats focused", viewport: { width: 844, height: 390 }, setup: { ...base, scene: { seats: 4 } } },
   // Untapped and tapped lands mixed, wrapping lands plus support.
-  { name: "iPad log open, 2 seats, 8 lands (4 untapped), art_crop", viewport: ipad, setup: { ...base, scene: { seats: 2, extraLands: 4 }, display: "art_crop", log: "open" } },
+  { name: "iPad log open, 2 seats, 8 lands (4 untapped), art_crop", viewport: ipad, setup: { ...base, scene: { seats: 2, extraLands: 4 }, display: "art_crop", log: "open" }, inline: eightLands },
   { name: "iPad, 2 seats, all lands untapped", viewport: ipad, setup: { ...base, scene: { seats: 2, untapped: true, extraLands: 4 }, log: "open" } },
-  { name: "phone 390x844, 2 seats, 6 Treasure tokens", viewport: { width: 390, height: 844 }, setup: { ...base, scene: { seats: 2, tokens: true } } },
-  { name: "phone 390x844, 2 seats, Aura on a land", viewport: { width: 390, height: 844 }, setup: { ...base, scene: { seats: 2, attach: true } } },
-  { name: "iPad log open, 2 seats, Aura on a land, art_crop", viewport: ipad, setup: { ...base, scene: { seats: 2, attach: true }, display: "art_crop", log: "open" } },
+  { name: "phone 390x844, 2 seats, 6 Treasure tokens", viewport: { width: 390, height: 844 }, setup: { ...base, scene: { seats: 2, tokens: true } }, inline: withTokens },
+  { name: "phone 390x844, 2 seats, Aura on a land", viewport: { width: 390, height: 844 }, setup: { ...base, scene: { seats: 2, attach: true } }, inline: withAura },
+  { name: "iPad log open, 2 seats, Aura on a land, art_crop", viewport: ipad, setup: { ...base, scene: { seats: 2, attach: true }, display: "art_crop", log: "open" }, inline: withAura },
   // Seat counts and formats.
   { name: "iPad, 4 seats focused", viewport: ipad, setup: { ...base, scene: { seats: 4 } } },
   { name: "desktop, 4 seats focused, art_crop", viewport: desktop, setup: { ...base, scene: { seats: 4 }, display: "art_crop" } },
@@ -257,6 +288,11 @@ const cases: { name: string; viewport: { width: number; height: number }; setup:
   { name: "desktop, 3 seats split overview", viewport: desktop, setup: { ...base, scene: { seats: 3 }, layout: "split" } },
   { name: "desktop, 4 seats split overview", viewport: desktop, setup: { ...base, scene: { seats: 4 }, layout: "split" } },
   { name: "desktop, 2HG split overview", viewport: desktop, setup: { ...base, scene: { seats: 4, twoHG: true }, layout: "split" } },
+  // An inline command dock is an unshrunk, vertically centred sibling of the land row in the same middle row.
+  { name: "iPad log open, 2 seats, command dock, art_crop", viewport: ipad, setup: { ...base, scene: { seats: 2, command: true }, display: "art_crop", log: "open" } },
+  { name: "iPad log open, 2 seats, command dock and Aura, art_crop", viewport: ipad, setup: { ...base, scene: { seats: 2, command: true, attach: true }, display: "art_crop", log: "open" }, inline: withAura },
+  { name: "desktop, 3 seats focused, command dock", viewport: desktop, setup: { ...base, scene: { seats: 3, command: true } } },
+  { name: "phone 390x844, 2 seats, command dock, Treasure tokens", viewport: { width: 390, height: 844 }, setup: { ...base, scene: { seats: 2, command: true, tokens: true } }, inline: withTokens },
   // The Card Size preference at both ends.
   { name: "iPad log open, Card Size small, art_crop", viewport: ipad, setup: { ...base, scene: scene2, display: "art_crop", log: "open", cardSize: "small" } },
   { name: "iPad log open, Card Size large, art_crop", viewport: ipad, setup: { ...base, scene: scene2, display: "art_crop", log: "open", cardSize: "large" } },
@@ -275,10 +311,30 @@ for (const scenario of cases) {
       expect(await rows.evaluate((element) => element.scrollTop)).toBe(0);
     }
     // The split overview has no fitted rows (and no scroller): check every permanent there.
-    const selector = scenario.setup.layout === "split" ? "[data-permanent-card]" : rowCards;
+    const split = scenario.setup.layout === "split";
+    const inline = scenario.inline ?? printed;
+    // A focused layout mounts one opponent (the focused seat); the split overview mounts every opponent.
+    const opponents = split ? scenario.setup.scene.seats - 1 : 1;
+    // Presence invariant: every expected land and support card (and nothing else) is mounted and measured. Removing lands must fail here
+    // instead of passing on whatever is left.
+    const counts = await inlineCounts(page);
+    expect(counts).toHaveLength(opponents);
+    for (const count of counts) {
+      if (split) expect(count.all).toBe(splitCards);
+      else {
+        expect(count.lands).toBe(inline.lands);
+        expect(count.support).toBe(inline.support);
+      }
+    }
+    if (inline.landsSummary && !split) {
+      await expect(opponent.getByRole("button", { name: inline.landsSummary })).toBeVisible();
+    }
+    if (scenario.setup.scene.command) await expect(opponent.locator("[data-command-dock]")).toBeVisible();
+    const selector = split ? "[data-permanent-card]" : rowCards;
+    const expectedReadings = opponents * (split ? splitCards : inline.lands + inline.support);
     await expect.poll(async () => {
       const readings = await paintedOverflow(page, selector);
-      expect(readings.length).toBeGreaterThan(0);
+      expect(readings).toHaveLength(expectedReadings);
       return Math.max(...readings.map((reading) => reading.px));
     }).toBeLessThan(0.6);
     // The faces are readable, not collapsed to hide the clip.
@@ -298,7 +354,12 @@ test("a Battle above the lands keeps Card Size and scrolls: lands are reachable 
   const rows = opponent.locator("[data-opponent-rows-scroller]");
   await expect(opponent.locator("[data-permanent-card]").filter({ hasText: "Invasion of Kamigawa" }).first()).toBeVisible();
   await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
-  await expect.poll(async () => Math.max(...(await paintedOverflow(page, "[data-opponent-paint-row='lands'] [data-permanent-card]")).map((reading) => reading.px)), {
+  await expect.poll(async () => {
+    const readings = await paintedOverflow(page, "[data-opponent-paint-row='lands'] [data-permanent-card]");
+    // All four printed lands are mounted and measured (an empty list must not pass as "inside").
+    expect(readings).toHaveLength(printed.lands);
+    return Math.max(...readings.map((reading) => reading.px));
+  }, {
     message: "after scrolling the band to its end, every land is inside it",
   }).toBeLessThan(0.6);
 });
