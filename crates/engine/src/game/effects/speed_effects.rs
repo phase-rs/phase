@@ -191,6 +191,19 @@ pub(crate) fn players_for_filter(
             .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
             .into_iter()
             .collect(),
+        // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's controller.
+        // Delegates to the single scope authority (`matches_player_scope`).
+        PlayerFilter::TriggeringSourceController => state
+            .players
+            .iter()
+            .filter(|player| !player.is_eliminated)
+            .filter(|player| {
+                crate::game::effects::matches_player_scope(
+                    state, player.id, filter, controller, source_id,
+                )
+            })
+            .map(|player| player.id)
+            .collect(),
         // CR 120.3 + CR 603.2c: Each opponent other than the triggering opponent.
         // Falls back to plain Opponent semantics when no trigger event is in scope.
         PlayerFilter::OpponentOtherThanTriggering => {

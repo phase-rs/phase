@@ -275,6 +275,7 @@ fn scope_reaches_only_opponents(scope: &PlayerFilter) -> bool {
         | PlayerFilter::ZoneChangedThisWay
         | PlayerFilter::OwnersOfCardsExiledBySource
         | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
         | PlayerFilter::VotedFor { .. }

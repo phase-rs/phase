@@ -16161,7 +16161,7 @@ fn dispatch_pending_trigger_context_core(
                     modal_ref,
                 ) {
                     Ok(offer) => offer,
-                    Err(reason) => {
+                    Err(refusal) => {
                         // CR 603.2 + CR 603.3c: it triggered even when no mode can be chosen.
                         emit_ability_triggered(
                             state,
@@ -16172,7 +16172,7 @@ fn dispatch_pending_trigger_context_core(
                             firing,
                             causes,
                         );
-                        return match reason {
+                        return match refusal.reason {
                             super::ability_utils::ModalPlacementFailure::NoLegalTarget => {
                                 super::stack::report_unplaced_trigger_without_legal_target(
                                     state, events_out,
@@ -16629,6 +16629,43 @@ fn defer_rejected_mana_frame_contexts(state: &mut GameState, ordinary: Vec<Pendi
         },
     )
     .expect("completed mana-frame deferred trigger collection cause must be live");
+}
+
+/// CR 800.4a + CR 800.4f + CR 605.4a: retire a paused accepted triggered-mana
+/// carrier whose enclosing mana-ability activation is being retired because
+/// the player paying with it left the game
+/// (`engine_payment_choices::return_departed_payer_to_optional_offer`).
+///
+/// A triggered mana ability "resolves immediately after the mana ability that
+/// triggered it, without waiting for priority" (CR 605.4a), so the paused
+/// occurrence and its accepted tail exist only inside that activation, and
+/// nothing they would add can pay a cost a departed player no longer pays
+/// (CR 800.4f). They are retired with it. Every ordinary ability the frame
+/// collected still triggered (CR 603.2), so it joins the deferred queue
+/// through the same classifier and authority a completed frame uses; the
+/// departure's pruning drops those whose controller left before they could
+/// go on the stack (CR 800.4d).
+///
+/// Returns the carrier's outer continuation, or `None` with no live carrier.
+pub(crate) fn retire_triggered_mana_carrier(
+    state: &mut GameState,
+) -> Option<crate::types::game_state::ManaTriggerFixedPointResume> {
+    let carrier = *state.pending_triggered_mana_resume.take()?;
+    let crate::types::game_state::TriggeredManaResume {
+        accepted_tail,
+        collected_batches,
+        outer_resume,
+        ..
+    } = carrier;
+    let stored: Vec<PendingTriggerContext> = collected_batches
+        .into_iter()
+        .flat_map(|batch| batch.contexts)
+        .chain(accepted_tail)
+        .collect();
+    let (_retired_with_activation, ordinary) =
+        partition_collected_mana_frame_contexts(state, stored);
+    defer_rejected_mana_frame_contexts(state, ordinary);
+    Some(outer_resume)
 }
 
 /// CR 603.3b + CR 605.4a: the one ordered driver for a completed mana frame.
@@ -21044,6 +21081,7 @@ pub(crate) fn player_filter_binding_diverges(player: &PlayerFilter, reader: Bind
         // `state.current_trigger_event` DIRECTLY, with no detection-time
         // thread-local fallback, so they match nobody at fire time.
         | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked => true,
@@ -24648,6 +24686,11 @@ fn evaluate_trigger_condition_with_source(
             // currently the active player.
             PlayerFilter::TriggeringPlayer => trigger_event
                 .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
+                .is_some_and(|p| super::players::is_turn_player(state, p)),
+            // CR 603.4 + CR 102.1 + CR 109.4: "that creature's controller's
+            // turn" — the event object's controller is the active player.
+            PlayerFilter::TriggeringSourceController => trigger_event
+                .and_then(|e| crate::game::targeting::event_referent_controller(state, e))
                 .is_some_and(|p| super::players::is_turn_player(state, p)),
             // Set-valued / action-result / no-turn-binding variants: no natural
             // "whose turn" semantic. Fail-closed.
@@ -34849,6 +34892,7 @@ pub mod tests {
                 trigger_match_count: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
             }
         }
 
@@ -41191,6 +41235,122 @@ pub mod tests {
                 );
             }
         }
+    }
+
+    /// CR 700.2b: a failed offer carries the effective selection that
+    /// `prepare_trigger_modal` computed in the trigger's occurrence context, not
+    /// the printed one, so its callers never evaluate the modal again.
+    #[test]
+    fn prepare_trigger_modal_refusal_carries_the_effective_selection() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::ability::{
+            Comparator, ModalSelectionConstraint, PlayerScope, QuantityRef, StaticCondition,
+            TargetSelectionMode,
+        };
+        // No creature anywhere, so neither creature-targeting mode has a target.
+        let mut scenario = GameScenario::new();
+        let source = scenario
+            .add_artifact_from_oracle(P0, "Darksteel Relic", "Indestructible")
+            .id();
+        let base = scenario.build().state().clone();
+        let mut pending = two_mode_creature_target_trigger(source, P0);
+        let modal = pending.modal.as_mut().unwrap();
+        modal.selection = TargetSelectionMode::Random;
+        modal
+            .constraints
+            .push(ModalSelectionConstraint::ConditionalSelection {
+                condition: StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::CardsDiscardedThisTurn {
+                            player: PlayerScope::Controller,
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 1 },
+                },
+                selection: TargetSelectionMode::Chosen,
+            });
+        for (discarder, expected) in [
+            (Some(P0), TargetSelectionMode::Chosen),
+            (None, TargetSelectionMode::Random),
+            (Some(P1), TargetSelectionMode::Random),
+        ] {
+            let mut state = base.clone();
+            if let Some(player) = discarder {
+                state.cards_discarded_this_turn_by_player.insert(player, 1);
+            }
+            let event_before = state.current_trigger_event.clone();
+            let events_before = state.current_trigger_events.clone();
+            let Err(refusal) = super::super::ability_utils::prepare_trigger_modal(
+                &mut state,
+                &pending,
+                &[],
+                pending.modal.as_ref().unwrap(),
+            ) else {
+                panic!("{discarder:?}: no mode has a legal target, so no offer is placed");
+            };
+            assert!(
+                refusal.reason == super::super::ability_utils::ModalPlacementFailure::NoLegalTarget,
+                "{discarder:?}: reach: the refusal is a missing-target refusal"
+            );
+            assert_eq!(refusal.selection, expected, "{discarder:?}");
+            assert_eq!(state.current_trigger_event, event_before);
+            assert_eq!(state.current_trigger_events, events_before);
+        }
+    }
+
+    /// CR 603.3c + CR 700.2b: when the router re-offers a paused modal trigger
+    /// whose effective selection is chosen (a random base flipped by a
+    /// conditional override) and the offer fails, it reports the missing target
+    /// instead of treating the trigger as random.
+    ///
+    /// Synthetic card: no printed card has the random-to-chosen flip together
+    /// with targeted modes. The nearest printed cards are Typhoid Mary,
+    /// Fractured (the flip; its modes are untargeted), Damage Control Crew
+    /// (Impound: "Exile target artifact or enchantment.") and Shatter
+    /// ("Destroy target artifact.").
+    #[test]
+    fn flip_modal_trigger_failed_reoffer_reports_no_legal_target() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        let source = scenario.add_creature_to_hand_from_oracle(
+            P0, "Flip Modal Test", 3, 3,
+            "When this creature enters, choose one at random. If you discarded a card this turn, you choose one instead.\n• Exile target artifact or enchantment.\n• Destroy target artifact."
+        ).id();
+        let artifact = scenario
+            .add_artifact_from_oracle(P1, "Darksteel Relic", "Indestructible")
+            .id();
+        let mut state = scenario.build().state().clone();
+        state.cards_discarded_this_turn_by_player.insert(P0, 1);
+        let mut input = Vec::new();
+        move_to_zone(&mut state, source, Zone::Battlefield, &mut input);
+        let mut output = Vec::new();
+        process_triggers_observing(&mut state, &input, None, &mut output);
+        let entry = state
+            .pending_trigger_entry
+            .expect("reach: the chosen selection paused this trigger for a mode choice");
+        move_to_zone(&mut state, artifact, Zone::Exile, &mut Vec::new());
+        let mut events = Vec::new();
+        assert!(
+            super::super::engine::begin_pending_trigger_target_selection(&mut state, &mut events)
+                .unwrap()
+                .is_none()
+        );
+        assert!(state.pending_trigger_entry.is_none());
+        let reports: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::StackResolved { object_id, outcome } => Some((*object_id, *outcome)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reports,
+            [(
+                entry,
+                crate::types::events::StackResolutionOutcome::NoLegalTarget
+            )]
+        );
     }
 
     /// CR 603.3c + CR 603.3d: a random-modal trigger whose construction fails
@@ -54099,6 +54259,57 @@ pub mod tests {
             check_trigger_condition(&state, &negation, controller, None, Some(&off_turn_draw)),
             "Tataru Taru MUST trigger when an opponent draws on a turn that isn't theirs"
         );
+    }
+
+    /// CR 603.4 + CR 102.1 + CR 109.4 — `DuringPlayersTurn { TriggeringSourceController }`
+    /// is true iff the trigger event object's controller is the active player.
+    /// No printed card has a "during that creature's controller's turn" trigger
+    /// condition; the arm exists because the match is exhaustive. The nearest
+    /// card is Tataru Taru's Scions' Secretary (`DuringPlayersTurn
+    /// { TriggeringPlayer }`, pinned above). The creature is a textless filler body.
+    #[test]
+    fn during_players_turn_triggering_source_controller_tracks_event_objects_controller() {
+        let mut state = setup();
+        let controller = PlayerId(0);
+        let creature = create_object(
+            &mut state,
+            CardId(60),
+            PlayerId(1),
+            "Entering Creature".to_string(),
+            Zone::Hand,
+        );
+        let obj = state.objects.get_mut(&creature).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.base_card_types = obj.card_types.clone();
+        let mut events = Vec::new();
+        move_to_zone(&mut state, creature, Zone::Battlefield, &mut events);
+        let entered = events
+            .into_iter()
+            .find(
+                |e| matches!(e, GameEvent::ZoneChanged { object_id, .. } if *object_id == creature),
+            )
+            .expect("reach guard: the entry emits a ZoneChanged event");
+        let condition = TriggerCondition::DuringPlayersTurn {
+            player: PlayerFilter::TriggeringSourceController,
+        };
+        let check = |state: &GameState| {
+            check_trigger_condition(state, &condition, controller, None, Some(&entered))
+        };
+
+        // The creature's controller (P1) is active.
+        state.active_player = PlayerId(1);
+        assert!(check(&state), "the event object's controller is active");
+
+        // Another player is active.
+        state.active_player = PlayerId(0);
+        assert!(
+            !check(&state),
+            "the event object's controller is not active"
+        );
+
+        // P0 gains control of the creature: now P0's turn is that controller's turn.
+        state.objects.get_mut(&creature).unwrap().controller = PlayerId(0);
+        assert!(check(&state), "the referent follows the current controller");
     }
 
     /// CR 603.4 + CR 102.1 — `DuringPlayersTurn { Controller }` preserves the

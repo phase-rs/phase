@@ -2246,7 +2246,7 @@ describe("ServerDraftAdapter game-command correlation", () => {
         expect(events).not.toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
 
         socket.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp", command_id: id }));
-        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "no-op" } });
         expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
       } finally {
         seat.dispose();
@@ -2269,9 +2269,61 @@ describe("ServerDraftAdapter game-command correlation", () => {
         withheld(id + 1);
         expect(await outcome()).toBe("never settled");
         withheld(id);
-        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "withheld" } });
         expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
         expect(events).toHaveBeenCalledWith({ type: "error", message: "too large to deliver" });
+      } finally {
+        seat.dispose();
+      }
+    });
+
+    it.each([
+      { board: 8, notice: 6, withheld: false },
+      { board: 6, notice: 6, withheld: false },
+      { board: 5, notice: 6, withheld: true },
+    ])("answers a withheld notice at $notice as withheld=$withheld when the delivered board is at $board", async ({ board, notice, withheld }) => {
+      const { seat, socket } = await seatInMatch(CORRELATED_HELLO);
+      try {
+        socket.dispatchSynthetic("message", JSON.stringify({
+          type: "StateUpdate",
+          data: { state: matchState(`board-${board}`), events: [], state_revision: board, full_key: FULL_KEY },
+        }));
+        const outcome = trackRejection(seat.submitAction(keep, 0));
+        const id = sentCommandId(socket);
+        socket.dispatchSynthetic("message", JSON.stringify({
+          type: "StateWithheld",
+          command_id: id,
+          data: { full_key: FULL_KEY, state_revision: notice, withheld: { type: "StateUpdate" }, reason: "too large to deliver" },
+        }));
+        await expect(outcome()).resolves.toEqual({ resolvedWith: withheld
+          ? { events: [], log_entries: [], delivery: "withheld" }
+          : { events: [], log_entries: [] } });
+      } finally {
+        seat.dispose();
+      }
+    });
+
+    it.each([
+      { reply: 6, plain: false },
+      { reply: 8, plain: true },
+    ])("answers a command with its own reply at $reply as plain=$plain when the delivered board is at 8", async ({ reply, plain }) => {
+      const { seat, socket } = await seatInMatch(CORRELATED_HELLO);
+      try {
+        socket.dispatchSynthetic("message", JSON.stringify({
+          type: "StateUpdate",
+          data: { state: matchState("board-8"), events: [], state_revision: 8, full_key: FULL_KEY },
+        }));
+        const outcome = trackRejection(seat.submitAction(keep, 0));
+        const id = sentCommandId(socket);
+        socket.dispatchSynthetic("message", JSON.stringify({
+          type: "StateUpdate",
+          command_id: id,
+          data: { state: matchState(`reply-${reply}`), events: [], state_revision: reply, full_key: FULL_KEY },
+        }));
+        // A reply older than the delivered board is dropped, so the board a caller reads is a newer one.
+        await expect(outcome()).resolves.toEqual({ resolvedWith: plain
+          ? { events: [], log_entries: undefined }
+          : { events: [], log_entries: undefined, delivery: "advanced" } });
       } finally {
         seat.dispose();
       }
@@ -8465,6 +8517,40 @@ describe("ServerDraftAdapter — commands across socket replacement", () => {
       expect(await labelOf(adapter)).toMatchObject({ label: "replacement-own" });
       expect(events).toContainEqual({ type: "actionPendingChanged", pending: false });
       expect(events).not.toContainEqual(expect.objectContaining({ type: "gameStateUpdated" }));
+      adapter.dispose();
+    });
+
+    it.each([
+      { retired: 6, stale: true },
+      { retired: 8, stale: false },
+    ])("answers the retired socket's command with its reply at $retired as stale=$stale when the replacement's board is at 8", async ({ retired, stale }) => {
+      const session = draftCodecSession(decodeEnvelope);
+      const { adapter, ws, provider } = await startCodecDraft(session.session);
+      const events: unknown[] = [];
+      adapter.onEvent((event) => events.push(event));
+      await enterCodecMatch(ws, events);
+
+      const claimed = adapter.submitAction(passPriority, 0);
+      const claimedId = lastSubmissionCommandId(ws);
+      const { replacement } = await replaceSocket(adapter, provider, ws);
+      await enterCodecMatch(replacement, events);
+      replacement.dispatchSynthetic("message", draftFrame("Delta", {
+        type: "StateUpdate",
+        data: { state: matchState("replacement-own"), events: [], full_key: FULL_KEY, state_revision: 8 },
+      }));
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+        type: "gameStateUpdated", state: expect.objectContaining({ label: "replacement-own" }),
+      })));
+
+      ws.dispatchSynthetic("message", draftFrame("Delta", {
+        type: "StateUpdate", command_id: claimedId,
+        data: { state: matchState("retired-answer"), events: [{ marker: "retired-answer" }], full_key: FULL_KEY, state_revision: retired },
+      }));
+      const result = await claimed;
+      expect(result.events).toEqual([{ marker: "retired-answer" }]);
+      // A reply older than the replacement's board is not applied and is not the command's pair.
+      expect(result.delivery).toBe(stale ? "advanced" : undefined);
+      expect(await labelOf(adapter)).toMatchObject({ label: "replacement-own" });
       adapter.dispose();
     });
 

@@ -15875,6 +15875,27 @@ pub enum ManaAbilityResume {
     ManaAbilityManaPayment {
         pending_mana_ability: Box<PendingManaAbility>,
     },
+    /// CR 605.3a + CR 608.2d: A mana ability activated while a
+    /// resolving optional "you may pay {cost}" instruction (a
+    /// [`crate::types::ability::Effect::PayCost`] behind a
+    /// `WaitingFor::OptionalEffectChoice` prompt, e.g. Extort) was pending.
+    /// Mana abilities function while a spell or ability is resolving, so the
+    /// payer may build the pool before answering; the prompt's fields are
+    /// parked verbatim so the completed ability returns to the exact offer.
+    /// The payment itself is spent from that pool when the player answers, so
+    /// no cost travels here.
+    OptionalEffectPayment {
+        player: PlayerId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision_subject_id: Option<ObjectId>,
+        source_id: ObjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        may_trigger_key: Option<MayTriggerAutoChoiceKey>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        same_card_may_trigger_choice_available: bool,
+    },
 }
 
 /// CR 104.4b: the trigger events (and deferred cost events) a paused payment
@@ -15988,6 +16009,10 @@ fn visit_mana_ability_resume_events(
         | ManaAbilityResume::ManaPayment { .. }
         | ManaAbilityResume::ManaSourceSelection { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
+        // CR 608.2d: the parked optional-effect prompt carries no trigger
+        // event — the parked `OptionalEffectFrame` in the resolution stack owns
+        // the resolution's own event context.
+        | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::EffectPayCost { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. } => {}
@@ -16115,6 +16140,7 @@ impl ManaAbilityResume {
             | ManaAbilityResume::RoomUnlock { .. }
             | ManaAbilityResume::Foretell { .. }
             | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. }
             | ManaAbilityResume::CombatTaxPayment { .. }
             | ManaAbilityResume::EffectPayCost { .. } => false,
         }
@@ -16147,7 +16173,8 @@ impl ManaAbilityResume {
             ManaAbilityResume::Priority
             | ManaAbilityResume::ManaPayment { .. }
             | ManaAbilityResume::ManaSourceSelection { .. }
-            | ManaAbilityResume::UnlessPayment { .. } => false,
+            | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. } => false,
         }
     }
 
@@ -16176,6 +16203,7 @@ impl ManaAbilityResume {
             | ManaAbilityResume::ManaSourceSelection { .. }
             | ManaAbilityResume::ManaAbilityManaPayment { .. }
             | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. }
             | ManaAbilityResume::CombatTaxPayment { .. }
             | ManaAbilityResume::EffectPayCost { .. }
             | ManaAbilityResume::PhyrexianCastPayment { .. }
@@ -16236,6 +16264,10 @@ impl ManaAbilityResume {
             ManaAbilityResume::UnlessPayment { .. } | ManaAbilityResume::EffectPayCost { .. } => {
                 false
             }
+            // CR 608.2d + CR 605.3a: the mana ability returns to the parked
+            // optional-effect offer, which resolves like any other resolution
+            // prompt.
+            ManaAbilityResume::OptionalEffectPayment { .. } => false,
             // No outer process: the mana ability itself returns to priority.
             ManaAbilityResume::Priority => false,
         }
@@ -16560,6 +16592,7 @@ impl PendingManaAbility {
             | ManaAbilityResume::ManaPayment { .. }
             | ManaAbilityResume::ManaSourceSelection { .. }
             | ManaAbilityResume::UnlessPayment { .. }
+            | ManaAbilityResume::OptionalEffectPayment { .. }
             | ManaAbilityResume::CombatTaxPayment { .. }
             | ManaAbilityResume::EffectPayCost { .. }
             | ManaAbilityResume::PhyrexianCastPayment { .. }
@@ -16687,7 +16720,99 @@ pub enum TargetEffectDetail {
     /// CR 613.4: Direction of a P/T modification (`Pump`, `PumpAll`). Absent
     /// when the modification is dynamic (X or count-based) or genuinely
     /// opposing ("+2/-2"), because then no direction is true.
-    Modification(PtDirection),
+    ///
+    /// A named field, not a newtype: `PtDirection` is itself internally tagged
+    /// on `"type"`, and a newtype payload would be merged into this map and
+    /// write a second `"type"` key (issue #10763). Nested the same way
+    /// `Effect::SetTapState` carries `TapStateChange`.
+    Modification { direction: PtDirection },
+}
+
+#[cfg(test)]
+mod target_effect_detail_serde_tests {
+    use super::*;
+
+    /// Every `TargetEffectDetail` value: `None`, `Destination` for every zone,
+    /// and `Modification` for both directions.
+    fn every_value() -> Vec<TargetEffectDetail> {
+        // Exhaustive, no wildcard: a new variant fails to compile here until
+        // it is listed below.
+        match TargetEffectDetail::None {
+            TargetEffectDetail::None
+            | TargetEffectDetail::Destination(_)
+            | TargetEffectDetail::Modification { .. } => {}
+        }
+        std::iter::once(TargetEffectDetail::None)
+            .chain(Zone::ALL.into_iter().map(TargetEffectDetail::Destination))
+            .chain(
+                [PtDirection::Increase, PtDirection::Decrease]
+                    .into_iter()
+                    .map(|direction| TargetEffectDetail::Modification { direction }),
+            )
+            .collect()
+    }
+
+    /// Issue #10763: each value survives (a) text decode, (b) text decoded
+    /// through `serde_json::Value` (the restore path, where a duplicate key
+    /// collapses to its last value), and (c) a `Value` round trip.
+    #[test]
+    fn every_target_effect_detail_round_trips_through_text_and_value() {
+        for detail in every_value() {
+            let text = serde_json::to_string(&detail)
+                .unwrap_or_else(|e| panic!("serialize {detail:?}: {e}"));
+
+            let from_text: TargetEffectDetail = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("text decode of {detail:?} ({text}): {e}"));
+            assert_eq!(from_text, detail, "text round trip of {text}");
+
+            let value: Value = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("Value parse of {detail:?} ({text}): {e}"));
+            let from_text_value: TargetEffectDetail = serde_json::from_value(value)
+                .unwrap_or_else(|e| panic!("Value decode of {detail:?} ({text}): {e}"));
+            assert_eq!(
+                from_text_value, detail,
+                "text -> Value round trip of {text}"
+            );
+
+            let direct_value = serde_json::to_value(detail)
+                .unwrap_or_else(|e| panic!("to_value of {detail:?}: {e}"));
+            let from_value: TargetEffectDetail = serde_json::from_value(direct_value)
+                .unwrap_or_else(|e| panic!("from_value of {detail:?}: {e}"));
+            assert_eq!(from_value, detail, "Value round trip of {detail:?}");
+        }
+    }
+
+    /// `None` and `Destination` keep their wire shapes; `Modification` nests
+    /// the direction under a named field instead of merging a second `"type"`.
+    #[test]
+    fn target_effect_detail_wire_shapes_are_pinned() {
+        let pinned = [
+            (
+                TargetEffectDetail::None,
+                serde_json::json!({"type": "None"}),
+            ),
+            (
+                TargetEffectDetail::Destination(Zone::Exile),
+                serde_json::json!({"type": "Destination", "Exile": null}),
+            ),
+            (
+                TargetEffectDetail::Modification {
+                    direction: PtDirection::Decrease,
+                },
+                serde_json::json!({"type": "Modification", "direction": {"type": "Decrease"}}),
+            ),
+        ];
+        for (detail, json) in pinned {
+            assert_eq!(
+                serde_json::to_value(detail).expect("serialize detail"),
+                json,
+                "wire shape of {detail:?}"
+            );
+            let decoded: TargetEffectDetail = serde_json::from_value(json.clone())
+                .unwrap_or_else(|e| panic!("decode {json}: {e}"));
+            assert_eq!(decoded, detail, "decode of pinned {json}");
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -17813,6 +17938,16 @@ pub struct CastingVariantChoiceOption {
     /// Blitz, Bestow); `None` for every other option.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<CastAuthorityChoice>,
+    /// CR 601.2a + CR 601.2b: the top-of-library permission this option casts
+    /// under, announced with the option. `Some` when two or more top-of-library
+    /// grants admit the card after each grant whose terms equal an earlier
+    /// unlimited grant's is dropped (`library_permission_announcements`): their
+    /// terms differ, or each is its own once-each-turn permission (two Assemble
+    /// the Players). `None` for every other option. For a face-down option the
+    /// grants are those that admit the face-down 2/2 (CR 708.4) and carry no
+    /// alternative cost of their own (CR 118.9a).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_permission: Option<TopOfLibraryCastLatch>,
     /// CR 113.2c + CR 601.2b + CR 118.9a: the keyword instance whose
     /// alternative cost this option pays, for a card with more than one
     /// distinct instance of the same graveyard-cast keyword (Deep Analysis'
@@ -17879,6 +18014,8 @@ pub(crate) struct ForeignLibraryLookSnapshot {
 
 /// CR 601.2a + CR 609.4b: Terms of the library permission elected before
 /// costs are paid, retained even if payment changes the top or grant source.
+/// The latch is announced (CR 601.2b) or, for an unannounced read, the first
+/// payable grant in preference order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopOfLibraryCastLatch {
     pub spell_id: ObjectId,
@@ -37342,6 +37479,10 @@ fn visit_mana_ability_resume_chains<'a>(
         | ManaAbilityResume::Foretell { .. }
         | ManaAbilityResume::ManaPayment { .. }
         | ManaAbilityResume::ManaSourceSelection { .. }
+        // CR 608.2d: the parked optional-effect prompt holds no suspended
+        // chain — its resolution authority stays in the parked
+        // `OptionalEffectFrame` on the resolution stack.
+        | ManaAbilityResume::OptionalEffectPayment { .. }
         | ManaAbilityResume::CombatTaxPayment { .. }
         | ManaAbilityResume::PhyrexianCastPayment { .. }
         | ManaAbilityResume::FinalizePendingManaPayment { .. } => Ok(()),
@@ -41261,6 +41402,7 @@ impl GameState {
                 | ManaAbilityResume::UnlessPayment { .. }
                 | ManaAbilityResume::CombatTaxPayment { .. }
                 | ManaAbilityResume::EffectPayCost { .. }
+                | ManaAbilityResume::OptionalEffectPayment { .. }
                 | ManaAbilityResume::PhyrexianCastPayment { .. }
                 | ManaAbilityResume::FinalizePendingManaPayment { .. } => false,
             }
@@ -42329,6 +42471,21 @@ impl GameState {
     /// Mutably accesses only the active optional-effect frame.
     pub fn active_optional_effect_frame_mut(&mut self) -> Option<&mut OptionalEffectFrame> {
         self.resolution_stack.active_optional_effect_mut()
+    }
+
+    /// CR 605.3a + CR 608.2d: hands the active optional-effect offer's prompt
+    /// to `owner`. `ManaAbility` while a mana ability activated at the offer
+    /// asks its own question (the frame then owns no prompt,
+    /// `FrameGate::AfterChild`); `Frame` once that ability's root restores the
+    /// offer (`mana_abilities::restore_optional_effect_offer`). Idempotent; a
+    /// no-op when no optional-effect frame is active.
+    pub fn set_optional_effect_prompt_owner(
+        &mut self,
+        owner: crate::types::resolution::OptionalEffectPromptOwner,
+    ) {
+        if let Some(frame) = self.active_optional_effect_frame_mut() {
+            frame.prompt_owner = owner;
+        }
     }
 
     /// Parks one optional-effect prompt with its trigger context.
@@ -68790,6 +68947,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 trigger_match_count: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
             })
         }
 
@@ -73943,6 +74101,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             mana_cost: ManaCost::SelfManaCost,
             additional_cost: None,
             authority: None,
+            library_permission: None,
             alternative_cost_keyword: Some(keyword.clone()),
         };
         let mut json = serde_json::to_value(&option).expect("serialize option");
@@ -79616,6 +79775,7 @@ mod restored_exact_attack_authority_tests {
                             trigger_match_count: None,
                             return_result_occurrence: None,
                             replacement_action: None,
+                            prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                         });
                     state
                         .resolution_stack
@@ -79859,6 +80019,7 @@ mod restored_exact_attack_authority_tests {
                 trigger_match_count: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
             });
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: P0,
@@ -80022,6 +80183,7 @@ mod restored_exact_attack_authority_tests {
                         trigger_match_count: None,
                         return_result_occurrence: None,
                         replacement_action: None,
+                        prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                     });
                 state
                     .resolution_stack
@@ -81074,6 +81236,7 @@ mod restored_exact_attack_authority_tests {
                                     trigger_match_count: None,
                                     return_result_occurrence: None,
                                     replacement_action: None,
+                                    prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
                                 }),
                                 selected: vec![],
                             },
