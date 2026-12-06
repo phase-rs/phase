@@ -719,11 +719,14 @@ fn precast_shorten_requires_meaningful_divergence_before_manual_or_auto_pass() {
         .expect("the owner may pass after a meaningful divergence");
 }
 
-/// CR 732.2c + CR 117.3d: a standing Auto-pass responder does not break the
-/// accepted route's replay: the recorded transcript's explicit actions are applied
-/// as they are, with no extra pass added by the standing preference.
+/// CR 732.2c + CR 117.3d: control for the accepted route. The same accepted route
+/// is played with and without a standing Auto-pass responder and ends in the same
+/// game. It does NOT prove the replay hold (the end state is identical with or
+/// without it); that is asserted by
+/// `a_standing_auto_pass_holds_only_while_a_shortcut_transcript_is_replayed` in the
+/// engine's auto-pass decision tests.
 #[test]
-fn accepting_the_route_with_an_auto_pass_responder_replays_the_transcript() {
+fn accepting_the_route_is_the_same_game_with_an_auto_pass_responder() {
     use engine::types::game_state::PriorityPassingMode;
 
     // The same accepted route, with and without P1's standing Auto-pass: the replay
@@ -769,11 +772,6 @@ fn accepting_the_route_with_an_auto_pass_responder_replays_the_transcript() {
     let plain = play(false);
     let seeded = play(true);
     assert!(matches!(plain.0, WaitingFor::Priority { .. }));
-    // Control only, not a proof of the replay hold: the route returns after the stack
-    // empties (passes cleared) and an extra pass equals the pass the route makes next, so
-    // the end state is the same with or without the hold. The hold itself is asserted by
-    // `a_standing_auto_pass_holds_only_while_a_shortcut_transcript_is_replayed` and by the
-    // shortened-boundary test above.
     assert_eq!(
         seeded, plain,
         "an Auto-pass responder changes nothing in the replay"

@@ -11340,12 +11340,8 @@ fn stopped_request_authorization(state: &GameState, owner: PlayerId) -> Option<b
 /// CR 117.1 + CR 805.5b: whether another unpassed member of `seat`'s side holds
 /// Full Control, and so keeps the side's window for a bounded request of `seat`.
 fn full_control_teammate_holds_window(state: &GameState, seat: PlayerId) -> bool {
-    // Cheap exit before the side list is built: nobody holds Full Control.
-    if !state
-        .priority_passing_modes
-        .values()
-        .any(|mode| *mode == crate::types::game_state::PriorityPassingMode::FullControl)
-    {
+    // Cheap exit before the side list is built: no seat has a stored preference.
+    if state.priority_passing_modes.is_empty() {
         return false;
     }
     super::topology::team_members(state, seat)
@@ -11799,8 +11795,10 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
     // `AutoPass` is driven, per candidate: a bounded request of another member
     // waits for the holder (it is skipped, never passed, and a request that would
     // pass or stop at this window does not block a later standing-`AutoPass`
-    // member). A stale `UntilStackEmpty` request (`Finish`) of a member without Full
-    // Control still stops the scan, as it always did.
+    // member), and so does a request that would finish here (a completed
+    // `UntilStackEmpty`, or a phase stop reached by a turn-boundary request): its
+    // seat's request is scrubbed and the member skipped. With no Full Control member
+    // holding the window, a `Finish` still stops the scan, as it always did.
     //
     // Product decision, not a rule: a standing `AutoPass` is Howard's "full pass"
     // and every setting is per seat, so it passes past a teammate's Full Control;
@@ -11840,6 +11838,18 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
                     && priority::holds_full_control(state, candidate) =>
             {
                 scrub_seat_auto_pass(state, candidate);
+            }
+            // A request that finishes here for a member that is not on a standing
+            // `AutoPass`, while a Full Control member holds the window and a
+            // standing member is still to be driven: scrub it and keep scanning
+            // (the same per-candidate rule `Break` follows).
+            AutoPassDecision::Finish
+                if full_control_holds
+                    && teammate_on_standing_auto_pass
+                    && !standing_auto_pass_passes(state, candidate) =>
+            {
+                scrub_seat_auto_pass(state, candidate);
+                skipped += 1;
             }
             AutoPassDecision::Finish => {
                 scrub_seat_auto_pass(state, candidate);

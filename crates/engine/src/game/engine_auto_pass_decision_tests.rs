@@ -4533,9 +4533,8 @@ fn a_full_control_member_with_a_stale_bounded_request_does_not_block_its_teammat
 /// CR 117.1 + CR 805.5b: the boundary of the Full Control carve-out. A teammate's
 /// bounded request (`SetAutoPass`, not the standing Auto-pass mode) armed under the
 /// holder's Full Control does NOT pass: the holder keeps the team's window until it
-/// hands priority on. Entry 11 (#11824) pins this state on the whole action path in
-/// `teammate_arming_auto_pass_under_full_control_keeps_the_identity`; that test is
-/// not in this branch yet, so only the runner decision is covered here.
+/// hands priority on. Covered at the runner decision here and on the public action
+/// path in `a_teammate_arming_a_bounded_request_under_full_control_passes_nothing`.
 #[test]
 fn a_teammates_bounded_request_still_waits_for_a_full_control_holder() {
     let mut state = two_headed_giant_priority_state();
@@ -4609,6 +4608,13 @@ fn the_full_control_carve_out_is_per_candidate_on_a_shared_side_of_three() {
         automatic_pass_authorization(&state, PlayerId(3)),
         Some(true)
     );
+    assert!(
+        matches!(
+            priority_auto_pass_decision(&state, PlayerId(2)),
+            AutoPassDecision::Break
+        ),
+        "reach guard: P2's own request would stop at this window"
+    );
     assert_eq!(
         automatic_pass_authorization(&state, PlayerId(2)),
         Some(false),
@@ -4643,7 +4649,102 @@ fn the_full_control_carve_out_is_per_candidate_on_a_shared_side_of_three() {
         select_auto_pass_drive(&mut none, PlayerId(1)),
         AutoPassDrive::Stop
     ));
-    assert_ne!(automatic_pass_authorization(&none, PlayerId(2)), Some(true));
+    assert_eq!(
+        automatic_pass_authorization(&none, PlayerId(2)),
+        Some(false)
+    );
+}
+
+/// CR 117.1 + CR 805.5b: the `Finish` half of the per-candidate carve-out. Same
+/// shared side of three and empty stack, but P2's request is an `UntilStackEmpty`
+/// that is already complete (it finishes at this window). It is scrubbed and
+/// skipped, the standing-Auto-pass P3 is still driven, and the recommendation for P2
+/// is exactly `Some(false)`, as the runner's.
+#[test]
+fn a_request_that_finishes_here_does_not_stop_a_standing_member_behind_it() {
+    let mut state = GameState::new(crate::types::format::FormatConfig::archenemy(), 4, 42);
+    state.turn_number = 1;
+    state.phase = Phase::PreCombatMain;
+    state.active_player = PlayerId(1);
+    state.priority_player = PlayerId(1);
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(1),
+    };
+    state
+        .priority_passing_modes
+        .insert(PlayerId(1), PriorityPassingMode::FullControl);
+    state
+        .priority_passing_modes
+        .insert(PlayerId(3), PriorityPassingMode::AutoPass);
+    state.auto_pass.insert(
+        PlayerId(2),
+        AutoPassMode::UntilStackEmpty {
+            initial_stack_len: 0,
+            policy: StackResolutionPolicy::Committed,
+        },
+    );
+    assert!(
+        matches!(
+            priority_auto_pass_decision(&state, PlayerId(2)),
+            AutoPassDecision::Finish
+        ),
+        "reach guard: P2's own request finishes at this window"
+    );
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(2)),
+        Some(false)
+    );
+    assert_eq!(
+        automatic_pass_authorization(&state, PlayerId(3)),
+        Some(true)
+    );
+    assert!(matches!(
+        select_auto_pass_drive(&mut state, PlayerId(1)),
+        AutoPassDrive::Drive {
+            seat: PlayerId(3),
+            limit: None
+        }
+    ));
+    assert!(
+        !state.auto_pass.contains_key(&PlayerId(2)),
+        "the finished request was scrubbed"
+    );
+}
+
+/// CR 117.1 + CR 805.5b: the public action path for the state the runner tests
+/// pin. P0 selects Full Control, then teammate P1 arms a bounded `SetAutoPass` on
+/// the team's window: the request is stored, nothing is passed, and the window stays
+/// P0's.
+#[test]
+fn a_teammate_arming_a_bounded_request_under_full_control_passes_nothing() {
+    let mut state = two_headed_giant_priority_state();
+    apply(
+        &mut state,
+        PlayerId(0),
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("P0 selects Full Control");
+    apply(
+        &mut state,
+        PlayerId(1),
+        GameAction::SetAutoPass {
+            mode: AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            },
+        },
+    )
+    .expect("a teammate may arm a request on the team's window");
+    assert!(state.auto_pass.contains_key(&PlayerId(1)));
+    assert!(state.priority_passes.is_empty());
+    assert_eq!(
+        state.waiting_for,
+        WaitingFor::Priority {
+            player: PlayerId(0)
+        }
+    );
+    assert!(state.stack.is_empty());
 }
 
 /// CR 117.1 + CR 805.5b: the quiet-window half of the per-candidate carve-out. Same
