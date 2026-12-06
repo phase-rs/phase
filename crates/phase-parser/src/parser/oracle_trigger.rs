@@ -2656,14 +2656,16 @@ fn has_later_sentence_if(lower: &str) -> bool {
     })
 }
 
-/// True when a resolution-time optional cast names a player-chosen target that
+/// True when a resolution-time optional instruction names a player-chosen target that
 /// must be announced when the triggered ability is put on the stack (CR 603.3d).
 fn trigger_effect_requires_stack_time_targets(ability: &AbilityDefinition) -> bool {
-    matches!(ability.effect.as_ref(), Effect::CastFromZone { .. })
+    (matches!(ability.effect.as_ref(), Effect::CastFromZone { .. })
         && ability
             .effect
             .target_filter()
-            .is_some_and(|filter| !filter.is_context_ref())
+            .is_some_and(|filter| !filter.is_context_ref()))
+        || crate::types::ability::effect_target_slot_filter(&ability.effect)
+            .is_some_and(|slot| slot.binding == Some(crate::types::ability::CountBinding::Explicit))
 }
 
 /// Lowering: assemble a `TriggerDefinition` from a `TriggerIr`.
@@ -3495,6 +3497,7 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // may" is resolution-time optionality on the cast (`execute.optional`), not
     // permission to skip putting the triggered ability on the stack. Target
     // selection happens when the ability is put on the stack (CR 603.3d).
+    // An explicit derived slot likewise requires a choice on announcement.
     // CR 601.3: nor is it for a granted graveyard cast permission, whose "may"
     // is the later cast (as for the execute ability above).
     if def.optional
@@ -10604,12 +10607,14 @@ fn entering_pt_vs_source_prop(stats: &[PtStat]) -> FilterProp {
             let qty = match stat {
                 PtStat::Power => QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
                 PtStat::Toughness => QuantityRef::Toughness {
                     scope: ObjectScope::Source,
                 },
                 PtStat::TotalPowerToughness => QuantityRef::Power {
                     scope: ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             };
             FilterProp::PtComparison {
@@ -11539,7 +11544,8 @@ fn strict_pronoun_pt_comparison(fragment: &str, sc: &StaticCondition) -> bool {
     matches!(
         qty,
         QuantityRef::Power {
-            scope: ObjectScope::Source
+            scope: ObjectScope::Source,
+            ..
         } | QuantityRef::Toughness {
             scope: ObjectScope::Source
         }
@@ -20738,6 +20744,7 @@ fn parse_damage_equal_to_recipient_pt(input: &str) -> OracleResult<'_, QuantityR
         value(
             QuantityRef::Power {
                 scope: ObjectScope::EventTarget,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag("power"),
         ),
