@@ -94,21 +94,25 @@ for (const layout of LAYOUTS) {
     expect(columns).toBe(layout.columns);
 
     // Every point on a grid inside each visible tile lands on that tile, not on the badge.
-    for (let index = 0; index < 4; index++) {
-      const box = await tiles.nth(index).boundingBox();
-      if (!box) throw new Error("tile has no box");
-      for (const fx of [0.02, 0.25, 0.5, 0.75, 0.98]) {
-        for (const fy of [0.05, 0.5, 0.95]) {
-          const x = box.x + box.width * fx;
-          const y = box.y + box.height * fy;
-          const hit = await page.evaluate(([px, py]) => {
-            const target = document.elementFromPoint(px, py);
-            return target?.closest("button")?.getAttribute("aria-label") ?? null;
-          }, [x, y]);
-          expect(hit, `tile ${index} at ${fx},${fy}`).toBe(await tiles.nth(index).getAttribute("aria-label"));
+    // The tile boxes are read in the same task as the hit test, so a late layout
+    // change between reading a box and probing it cannot mix two layouts.
+    await page.waitForTimeout(300);
+    const misses = await group.evaluate((element) => {
+      const found: string[] = [];
+      const buttons = Array.from(element.querySelectorAll("button"));
+      buttons.forEach((button, index) => {
+        const box = button.getBoundingClientRect();
+        for (const fx of [0.02, 0.25, 0.5, 0.75, 0.98]) {
+          for (const fy of [0.05, 0.5, 0.95]) {
+            const hit = document.elementFromPoint(box.x + box.width * fx, box.y + box.height * fy)
+              ?.closest("button")?.getAttribute("aria-label") ?? null;
+            if (hit !== button.getAttribute("aria-label")) found.push(`tile ${index} at ${fx},${fy}: ${hit}`);
+          }
         }
-      }
-    }
+      });
+      return found;
+    });
+    expect(misses).toEqual([]);
 
     // A real tap on the outer corner of the top-right tile selects it and leaves help closed.
     const topRight = tiles.nth(layout.columns === 4 ? 3 : 1);
