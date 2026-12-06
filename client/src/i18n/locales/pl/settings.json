@@ -85,6 +85,8 @@
     }
   },
   "visual": {
+    "battlefieldCards": "Karty na polu bitwy",
+    "useArtCrop": "Pokaż samą ilustrację",
     "title": "Grafika",
     "vfxQuality": "Jakość efektów wizualnych",
     "cardAnimationStyle": "Animacje kart",

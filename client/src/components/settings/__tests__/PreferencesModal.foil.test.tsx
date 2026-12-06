@@ -46,3 +46,23 @@ it("lets the viewer toggle foil in Visual and describes reduced motion accessibl
   expect(reopened).toBeChecked();
   expect(usePreferencesStore.getState().showFoilEffects).toBe(true);
 });
+
+it("persists the battlefield art-crop switch", async () => {
+  const modal = render(<PreferencesModal onClose={vi.fn()} initialTab="visual" />);
+  const toggle = screen.getByRole("switch", { name: "Use art-crop" });
+  expect(toggle).toBeChecked();
+  fireEvent.click(toggle);
+  expect(usePreferencesStore.getState().battlefieldCardDisplay).toBe("full_card");
+  const saved = localStorage.getItem("phase-preferences")!;
+  modal.unmount();
+
+  usePreferencesStore.setState(usePreferencesStore.getInitialState());
+  localStorage.setItem("phase-preferences", saved);
+  await act(async () => { await usePreferencesStore.persist.rehydrate(); });
+
+  render(<PreferencesModal onClose={vi.fn()} initialTab="visual" />);
+  const reopened = screen.getByRole("switch", { name: "Use art-crop" });
+  expect(reopened).not.toBeChecked();
+  fireEvent.click(reopened);
+  expect(usePreferencesStore.getState().battlefieldCardDisplay).toBe("art_crop");
+});

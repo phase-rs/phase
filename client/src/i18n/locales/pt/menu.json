@@ -35,6 +35,15 @@
       "description": "Jogue uma partida solo contra um oponente de IA — escolha formato, deck, arquétipo e dificuldade."
     },
     "jumpstart": {
+      "intro": {
+        "title": "Os decks da partida",
+        "description": "Jumpstart · Todos na mesma partida",
+        "you": "Você",
+        "opponent": "Oponente {{number}}",
+        "countdown": "A partida começa em {{seconds}} s. Prepare seu deck!",
+        "starting": "Iniciando a partida…",
+        "skip": "Pular apresentação"
+      },
       "title": "Batalha de Jumpstart",
       "description": "Combine dois boosters de Jumpstart em um deck de 40 cartas e jogue contra bots.",
       "bots": "Quantidade de bots",

@@ -209,7 +209,7 @@ const SUPPORT_TILE_MIN: CSSProperties = {
 // Fixed, readable card size for the scrollable creature grid. Big enough to
 // read P/T, keywords, and counters; the parent scrolls the overflow.
 const CREATURE_GRID_VARS: CSSProperties = {
-  "--art-crop-w": "clamp(5.6rem, 4.4vw, 7.4rem)",
+  "--art-crop-w": "calc(clamp(4.2rem, 3.3vw, 5.55rem) * 5 / 7)",
   "--art-crop-h": "clamp(4.2rem, 3.3vw, 5.55rem)",
   "--card-w": "clamp(3.85rem, 3.05vw, 5.15rem)",
   "--card-h": "clamp(5.4rem, 4.25vw, 7.2rem)",
@@ -893,7 +893,7 @@ function BattlefieldZoneDrawer({
           data-card-swing-clip=""
           className="thin-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain p-3"
           style={{
-            "--art-crop-w": "7rem",
+            "--art-crop-w": "3.75rem",
             "--art-crop-h": "5.25rem",
             "--card-w": "5rem",
             "--card-h": "7rem",

@@ -85,6 +85,8 @@
     }
   },
   "visual": {
+    "battlefieldCards": "戦場のカード",
+    "useArtCrop": "イラストだけを表示",
     "title": "表示",
     "vfxQuality": "視覚効果の品質",
     "cardAnimationStyle": "カードアニメーション",

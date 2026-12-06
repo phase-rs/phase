@@ -153,8 +153,8 @@
   --hand-card-h: calc(var(--card-h) * var(--hand-card-scale));
   --card-radius: 6px;
   --art-crop-base: clamp(6rem, calc((10vw + 14vh) / 2), 9.5rem);
-  --art-crop-w: calc(var(--art-crop-base) * var(--card-size-scale) * var(--art-crop-viewport-scale));
-  --art-crop-h: calc(var(--art-crop-w) * 0.75);
+  --art-crop-h: calc(var(--art-crop-base) * var(--card-size-scale) * var(--art-crop-viewport-scale) * 0.75);
+  --art-crop-w: calc(var(--art-crop-h) * 5 / 7);
 }
 
 /* Hand-card scale steps mirror the old Tailwind sm:/md: breakpoints (640/768px)
@@ -731,8 +731,8 @@ select.select-dark option {
   --art-crop-viewport-scale: 1;
   --card-w: calc(var(--card-base) * var(--card-size-scale) * 1);
   --card-h: calc(var(--card-w) * 1.4);
-  --art-crop-w: calc(var(--art-crop-base) * var(--card-size-scale) * 1);
-  --art-crop-h: calc(var(--art-crop-w) * 0.75);
+  --art-crop-h: calc(var(--art-crop-base) * var(--card-size-scale) * 1 * 0.75);
+  --art-crop-w: calc(var(--art-crop-h) * 5 / 7);
 }
 
 /* Horizontal card strips (card choices, zone viewers). Never size strip cards

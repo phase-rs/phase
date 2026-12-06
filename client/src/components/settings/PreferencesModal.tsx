@@ -258,6 +258,8 @@ export function PreferencesModal({
   const showOpponentsSleeves = usePreferencesStore((s) => s.showOpponentsSleeves);
   const setShowOpponentsSleeves = usePreferencesStore((s) => s.setShowOpponentsSleeves);
   const foilEffectsHintId = useId();
+  const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
+  const setBattlefieldCardDisplay = usePreferencesStore((s) => s.setBattlefieldCardDisplay);
   const showFoilEffects = usePreferencesStore((s) => s.showFoilEffects);
   const setShowFoilEffects = usePreferencesStore((s) => s.setShowFoilEffects);
   const showOwnerPrintings = usePreferencesStore((s) => s.showOwnerPrintings);
@@ -763,6 +765,20 @@ export function PreferencesModal({
                         className="accent-cyan-500"
                       />
                       {t("sleeves.showOpponents", { ns: "common" })}
+                    </label>
+                  </SettingGroup>
+
+                  <SettingGroup label={t("visual.battlefieldCards")}>
+                    <label className="flex min-h-11 items-center gap-3 text-sm text-slate-200">
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        checked={battlefieldCardDisplay === "art_crop"}
+                        onChange={(event) => setBattlefieldCardDisplay(event.target.checked ? "art_crop" : "full_card")}
+                        className="peer sr-only"
+                      />
+                      <span aria-hidden className="relative h-6 w-11 rounded-full bg-slate-600 transition-colors after:absolute after:left-0.5 after:top-0.5 after:size-5 after:rounded-full after:bg-white after:transition-transform peer-checked:bg-cyan-700 peer-checked:after:translate-x-5 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-cyan-300" />
+                      {t("visual.useArtCrop")}
                     </label>
                   </SettingGroup>
 

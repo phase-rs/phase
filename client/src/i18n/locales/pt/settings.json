@@ -85,6 +85,8 @@
     }
   },
   "visual": {
+    "battlefieldCards": "Cartas no campo de batalha",
+    "useArtCrop": "Usar art-crop",
     "title": "Visual",
     "vfxQuality": "Qualidade dos VFX",
     "cardAnimationStyle": "Animações das cartas",

@@ -39,8 +39,16 @@ it.each(["tle", "free"])("keeps the room's %s setting when submitting the select
     { name: "Toph", color: "Green", image: "https://example.test/toph.jpg" },
   ];
   mocks.query.mockReset();
+  mocks.navigate.mockClear();
   mocks.query.mockResolvedValueOnce(editions);
-  mocks.query.mockResolvedValueOnce({ edition: editions[1], themes, player_count: 4 });
+  const opponents = Array.from({ length: 3 }, (_, index) => ({
+    edition: editions[0],
+    themes: [
+      { name: `Angels ${index}`, color: "White", image: "https://cards.scryfall.io/normal/front/7/6/76ce0bb4-0b40-4304-bfe3-bfe26eb2bbae.jpg" },
+      { name: `Armed ${index}`, color: "Red", image: null },
+    ],
+  }));
+  mocks.query.mockResolvedValueOnce({ edition: editions[1], themes, opponents, player_count: 4 });
 
   render(<MemoryRouter><JumpstartPage /></MemoryRouter>);
   await screen.findByRole("option", { name: "Avatar: The Last Airbender" });
@@ -65,6 +73,13 @@ it.each(["tle", "free"])("keeps the room's %s setting when submitting the select
   await user.click(katara);
   await user.click(toph);
   await user.click(start);
+
+  expect(screen.getByRole("heading", { name: "Match decks" })).toBeVisible();
+  expect(screen.getByText("Angels 0").closest("div")?.parentElement?.querySelector("img"))
+    .toHaveAttribute("src", opponents[0].themes[0].image?.replace("/normal/", "/art_crop/"));
+  expect(screen.getByText("Armed 2")).toBeInTheDocument();
+  expect(mocks.navigate).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Skip intro" }));
 
   const seed = mocks.query.mock.calls.find(([name]) => name === "jumpstartOffer")?.[1];
   const jumpstart = { seed, bots: 3, edition: setting, picks: [0, 2] };

@@ -85,6 +85,8 @@
     }
   },
   "visual": {
+    "battlefieldCards": "Cartes sur le champ de bataille",
+    "useArtCrop": "Afficher l’illustration seule",
     "title": "Visuel",
     "vfxQuality": "Qualité des effets visuels",
     "cardAnimationStyle": "Animations des cartes",

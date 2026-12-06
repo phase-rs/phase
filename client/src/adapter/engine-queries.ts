@@ -59,10 +59,16 @@ export interface JumpstartEdition {
   source: string;
 }
 
+export interface JumpstartSeatThemes {
+  edition: JumpstartEdition;
+  themes: [JumpstartThemeCard, JumpstartThemeCard];
+}
+
 export interface JumpstartOffer {
   edition: JumpstartEdition;
   themes: [JumpstartThemeCard, JumpstartThemeCard, JumpstartThemeCard];
   player_count: number;
+  opponents?: JumpstartSeatThemes[];
 }
 
 export interface JumpstartSelection {

@@ -35,6 +35,15 @@
       "description": "Play a solo match against an AI opponent — choose format, deck, archetype, and difficulty."
     },
     "jumpstart": {
+      "intro": {
+        "title": "Match decks",
+        "description": "Jumpstart · Everyone in one game",
+        "you": "You",
+        "opponent": "Opponent {{number}}",
+        "countdown": "The match starts in {{seconds}} s. Shuffle up!",
+        "starting": "Starting the match…",
+        "skip": "Skip intro"
+      },
       "title": "Jumpstart Battle",
       "description": "Combine two Jumpstart boosters into a 40-card deck and play against bots.",
       "bots": "Number of bots",

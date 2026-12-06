@@ -129,10 +129,17 @@ struct Booster<'a> {
 }
 
 #[derive(Serialize)]
+pub struct SeatThemes {
+    pub edition: &'static EditionInfo,
+    pub themes: [&'static ThemeCard; 2],
+}
+
+#[derive(Serialize)]
 pub struct JumpstartOffer {
     pub edition: &'static EditionInfo,
     pub themes: [&'static ThemeCard; 3],
     pub player_count: u8,
+    pub opponents: Vec<SeatThemes>,
 }
 
 fn player_count(bots: u8) -> Result<u8, &'static str> {
@@ -174,11 +181,34 @@ pub fn offer(
     let choice = EditionChoice::from_id(edition_id)?;
     let mut rng = ChaCha20Rng::seed_from_u64(u64::from(seed));
     let edition = choice.for_seat(&mut rng);
+    let themes = deal(edition, &mut rng).map(|booster| booster.theme);
+    let opponents = (0..bots)
+        .map(|_| {
+            let (edition, boosters) = deal_opponent(choice, &mut rng);
+            SeatThemes {
+                edition: &edition.info,
+                themes: boosters.map(|booster| booster.theme),
+            }
+        })
+        .collect();
     Ok(JumpstartOffer {
         edition: &edition.info,
-        themes: deal(edition, &mut rng).map(|booster| booster.theme),
+        themes,
         player_count,
+        opponents,
     })
+}
+
+fn deal_opponent(
+    choice: EditionChoice,
+    rng: &mut impl Rng,
+) -> (&'static Edition, [Booster<'static>; 2]) {
+    let edition = choice.for_seat(rng);
+    let mut offered = deal(edition, rng);
+    let unpicked = rng.random_range(0..3);
+    offered.rotate_left((unpicked + 1) % 3);
+    let [first, second, _] = offered;
+    (edition, [first, second])
 }
 
 fn draw_slot<'a>(slot: &'a CardCounts, rng: &mut impl Rng) -> &'a str {
@@ -224,9 +254,8 @@ pub fn decks(
     let offered = deal(choice.for_seat(&mut rng), &mut rng);
     let player = deck(&offered[usize::from(first)], &offered[usize::from(second)]);
     let mut opponents = (0..bots).map(|_| {
-        let offered = deal(choice.for_seat(&mut rng), &mut rng);
-        let unpicked = rng.random_range(0..3);
-        deck(&offered[(unpicked + 1) % 3], &offered[(unpicked + 2) % 3])
+        let (_, [first, second]) = deal_opponent(choice, &mut rng);
+        deck(&first, &second)
     });
     Ok(DeckList {
         player,
@@ -317,6 +346,7 @@ mod tests {
                 }
                 let view = offer(seed, 3, Some(setting)).unwrap();
                 assert_eq!(view.player_count, 4);
+                assert_eq!(view.opponents.len(), 3);
                 let seats = std::iter::once(&result.player)
                     .chain(std::iter::once(&result.opponent))
                     .chain(&result.ai_decks);
@@ -345,7 +375,15 @@ mod tests {
                         deck(&offered[0], &offered[2])
                     } else {
                         let unpicked = rng.random_range(0..3);
-                        deck(&offered[(unpicked + 1) % 3], &offered[(unpicked + 2) % 3])
+                        let first = &offered[(unpicked + 1) % 3];
+                        let second = &offered[(unpicked + 2) % 3];
+                        let opponent = &view.opponents[index - 1];
+                        assert_eq!(opponent.edition.id, edition.info.id);
+                        assert_eq!(
+                            opponent.themes.map(|theme| &theme.name),
+                            [&first.theme.name, &second.theme.name]
+                        );
+                        deck(first, second)
                     };
                     assert_eq!(seat.main_deck, expected.main_deck);
                     assert_eq!(seat.main_deck.len(), 40);

@@ -85,6 +85,8 @@
     }
   },
   "visual": {
+    "battlefieldCards": "Karten auf dem Spielfeld",
+    "useArtCrop": "Bildausschnitt verwenden",
     "title": "Grafik",
     "vfxQuality": "VFX-Qualität",
     "cardAnimationStyle": "Kartenanimationen",

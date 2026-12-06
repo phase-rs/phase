@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router";
 
-import type { JumpstartEdition, JumpstartOffer, JumpstartSelection } from "../adapter/engine-queries";
+import type { JumpstartEdition, JumpstartOffer, JumpstartSeatThemes, JumpstartSelection } from "../adapter/engine-queries";
 import { getSharedAdapter } from "../adapter/wasm-adapter";
 import { useAudioContext } from "../audio/useAudioContext";
 import { ScreenChrome } from "../components/chrome/ScreenChrome";
 import { menuButtonClass } from "../components/menu/buttonStyles";
 import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
+import { JumpstartIntro } from "../components/menu/JumpstartIntro.tsx";
 import { FORMAT_DEFAULTS } from "../stores/multiplayerStore";
 import { saveActiveGame, useGameStore } from "../stores/gameStore";
 
@@ -31,6 +32,7 @@ export function JumpstartPage() {
   const edition = editionOverride ?? editions[0]?.id ?? "";
   const [dealt, setDealt] = useState<{ seed: number; edition: string; offer: JumpstartOffer } | null>(null);
   const [picks, setPicks] = useState<number[]>([]);
+  const [intro, setIntro] = useState<JumpstartSeatThemes[] | null>(null);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(location.state?.setupError ?? null);
 
@@ -70,6 +72,16 @@ export function JumpstartPage() {
     });
   }
 
+  function showIntro() {
+    if (!dealt || picks.length !== 2) return;
+    const { edition, themes, opponents } = dealt.offer;
+    if (!opponents || opponents.length !== bots) {
+      startGame();
+      return;
+    }
+    setIntro([{ edition, themes: [themes[picks[0]], themes[picks[1]]] }, ...opponents]);
+  }
+
   function startGame() {
     if (!dealt || picks.length !== 2) return;
     const gameId = crypto.randomUUID();
@@ -102,6 +114,8 @@ export function JumpstartPage() {
     setDealt(null);
     setPicks([]);
   };
+
+  if (intro) return <JumpstartIntro seats={intro} onFinish={startGame} />;
 
   return (
     <div className="menu-scene relative flex min-h-screen flex-col">
@@ -165,7 +179,7 @@ export function JumpstartPage() {
                 <button
                   type="button"
                   disabled={picks.length !== 2}
-                  onClick={startGame}
+                  onClick={showIntro}
                   className={menuButtonClass({ tone: "amber", disabled: picks.length !== 2 })}
                 >
                   {t("start")}

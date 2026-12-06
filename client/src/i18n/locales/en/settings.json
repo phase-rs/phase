@@ -85,6 +85,8 @@
     }
   },
   "visual": {
+    "battlefieldCards": "Battlefield cards",
+    "useArtCrop": "Use art-crop",
     "title": "Visual",
     "vfxQuality": "VFX Quality",
     "cardAnimationStyle": "Card Animations",
