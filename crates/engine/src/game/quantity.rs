@@ -4096,9 +4096,14 @@ fn enclosing_trigger_event_amount(state: &GameState) -> Option<i32> {
         return None;
     }
     state
-        .current_trigger_event
-        .as_ref()
-        .and_then(crate::game::targeting::extract_amount_from_event)
+        .current_trigger_damage_total
+        .map(u32_to_i32_saturating)
+        .or_else(|| {
+            state
+                .current_trigger_event
+                .as_ref()
+                .and_then(crate::game::targeting::extract_amount_from_event)
+        })
         .or_else(|| {
             detection_trigger_event()
                 .as_ref()
@@ -8910,9 +8915,9 @@ fn battlefield_departure_counter_context(
 ///      the combat damage / life change that triggered it.
 ///   3. `last_effect_counts_by_player` — APNAP per-player counts from
 ///      the preceding effect in the same resolution.
-///   4. `extract_amount_from_event(current_trigger_event)` — scalar
-///      events with an inherent amount (damage dealt, life changed,
-///      cards drawn, counters added/removed, die rolls).
+///   4. The grouped damage total, or the triggering event's own scalar amount
+///      (damage dealt, life changed, cards drawn, counters added/removed,
+///      die rolls).
 ///   5. `last_effect_count` / `last_effect_amount` — sub_ability
 ///      continuation fallbacks (e.g. "discard up to N, then draw that
 ///      many"; "dealt excess damage this way, add that much {R}").
@@ -24052,6 +24057,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

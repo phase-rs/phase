@@ -1117,6 +1117,7 @@ mod resolution_choices_route_to_the_live_controller {
                 description: None,
                 source_name: "Trigger Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
