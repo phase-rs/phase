@@ -10634,7 +10634,9 @@ enum AutoPassDecision {
 /// player's own top is `Held` (`priority::standing_priority_pass`), or when the
 /// current phase is in the user-supplied `phase_stops` list. The per-window
 /// interrupt logic is boundary-agnostic — both `EndOfCurrentTurn` and
-/// `MyNextTurnStart` behave identically within a priority window.
+/// `MyNextTurnStart` behave identically within a priority window. A standing
+/// `AutoPass` is read first and passes over both kinds of request; only a phase
+/// stop ends its own turn-boundary request.
 fn priority_auto_pass_decision(state: &GameState, player: PlayerId) -> AutoPassDecision {
     // CR 117.1 + CR 723.5: Full Control is the player's standing refusal to have
     // any window taken from them, and it outranks every auto-pass session —
@@ -11693,8 +11695,9 @@ enum AutoPassDrive {
 /// CR 805.5b + CR 117.4: select which living unpassed seat of the holder's
 /// team the auto-pass runner passes for on this beat, consulting only each
 /// candidate's own preference. An individual window drives the holder alone,
-/// exactly as before; a shared-team window scans holder-first across the
-/// living unpassed members.
+/// and a standing `AutoPass` holder is driven past a session that would pause
+/// it; a shared-team window scans holder-first across the living unpassed
+/// members.
 ///
 /// CR 732.2c: a seat whose divergence latch is set is skipped before its
 /// preference is read — a bare pass can never discharge that obligation.
@@ -11816,12 +11819,13 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
     let candidates = side_pass_candidates(state, holder);
     let mut skipped = 0usize;
     // CR 117.1 + CR 805.5b: a member on Full Control ends the scan, so no request
-    // behind it is acted on. The one exception is a member on a standing
+    // behind it passes. The one exception is a member on a standing
     // `AutoPass`: each player's mode is its own, so that member is still driven
     // from its own setting, and the scan continues past the Full Control member
     // to reach it. Within this scan, bounded requests (`SetAutoPass`) behind a
-    // Full Control member keep waiting for it, and any ahead of it behave as
-    // without one. The representative's own stack-resolution session is decided
+    // Full Control member keep waiting for it (one that finishes at this window is
+    // dropped), and any ahead of it behave as without one. The representative's
+    // own stack-resolution session is decided
     // above and still passes the representative.
     let teammate_on_standing_auto_pass = candidates
         .iter()
