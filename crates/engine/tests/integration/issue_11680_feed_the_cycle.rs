@@ -1171,7 +1171,7 @@ fn battlefield_exile_cost_waits_for_its_own_mana_ability() {
     assert_eq!(runner.state().players[0].mana_pool.total(), 0);
 }
 
-/// Verbatim Oracle text (Scryfall, `{2}{R}` 1/4 Creature — Dwarf Berserker).
+/// Verbatim Oracle text (Scryfall, `{2}{R}` 1/4 Creature — Dwarf Sorcerer).
 const RUBBLE_ROUSER: &str = "When this creature enters, you may discard a card. If you do, draw a card.\n{T}, Exile a card from your graveyard: Add {R}. When you do, this creature deals 1 damage to each opponent.";
 
 /// CR 118.3 + CR 601.2g-h: cards chosen for the forage exile are held for it
@@ -1208,7 +1208,8 @@ fn held_forage_cards_cannot_pay_a_mana_abilitys_exile_cost() {
 
     let mut events = manual_cast(&mut runner, spell);
     events.extend(choose_target(&mut runner, bears));
-    // Rubble Rouser's {R} can make the pay-{B} branch payable too; choose forage.
+    // Forage is the only payable branch: the floating {B} pays the black pip and
+    // Rubble Rouser's {R} can pay the generic pip, leaving nothing for pay-{B}.
     if matches!(
         runner.state().waiting_for,
         WaitingFor::OptionalCostChoice { .. }
