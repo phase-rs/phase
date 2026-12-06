@@ -1795,6 +1795,181 @@ test("sixth review: the game menu opens over an open bubble and stays usable", a
   await expectLogState(page, "open");
 });
 
+/** Open Flex Layout's editor from the game menu; returns its Done button. */
+async function customizeLayout(page: Page) {
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Visual", exact: true }).click();
+  await settings.getByRole("button", { name: "Customize layout…", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+  const done = page.getByRole("button", { name: "Done", exact: true });
+  await expect(done).toBeVisible();
+  return done;
+}
+
+/** Drag the stack panel horizontally by `dx` from a point of its own that the pointer reaches
+ *  (no control, no menu over it), and release. */
+async function dragPanel(page: Page, dx: number) {
+  const pointer = await page.getByTestId("stack-panel").evaluate((panel) => {
+    const box = panel.getBoundingClientRect();
+    const widget = panel.closest('[data-flex-zone="stackPanel"]')!;
+    for (let y = box.top + 6; y < box.bottom - 6; y += 6) {
+      for (let x = box.left + 6; x < box.right - 6; x += 6) {
+        const hit = document.elementFromPoint(x, y);
+        if (hit && widget.contains(hit) && !hit.closest("button, [data-stack-callout]")) return { x, y };
+      }
+    }
+    return null;
+  });
+  if (!pointer) throw new Error("No point of the stack panel is under the pointer");
+  await page.mouse.move(pointer.x, pointer.y);
+  await page.mouse.down();
+  await page.mouse.move(pointer.x + Math.sign(dx) * 8, pointer.y);
+  await page.mouse.move(pointer.x + dx, pointer.y, { steps: 8 });
+  await page.mouse.up();
+  await waitForStill(page.getByTestId("stack-panel"));
+}
+
+/** The panel's room on the board, left and right of it. */
+async function panelSideRoom(page: Page) {
+  return page.getByTestId("stack-panel").evaluate((panel) => {
+    const box = panel.getBoundingClientRect();
+    const board = panel.closest(".contain-paint")!.getBoundingClientRect();
+    return { left: box.left - board.left, right: board.right - box.right };
+  });
+}
+
+test("seventh review: dragging the panel across the bubble's room shuts and reopens the unasked bubble", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  await loadBoard(page, { dock: "right", scale: 2, logPanelLastChoice: "closed" });
+  // A board 130px wider than the panel on each side once it is centred: docked, the room on its
+  // free side is well over a bubble's 160px; centred, neither side has it. The panel's width
+  // follows the screen's, so settle the two together.
+  for (let round = 0; round < 4; round++) {
+    const width = (await rectangle(page.getByTestId("stack-panel"))).width;
+    const target = Math.round(width + 2 * 130);
+    if (page.viewportSize()!.width === target) break;
+    await page.setViewportSize({ width: target, height: 800 });
+    await waitForStill(page.getByTestId("stack-panel"));
+  }
+  // Premise: docked, a bubble fits beside the panel, so the next ability's opens unasked.
+  await expect(shownCallout(page)).toContainText(triggerText);
+  const done = await customizeLayout(page);
+  const docked = await rectangle(page.getByTestId("stack-panel"));
+  const board = await panelSideRoom(page);
+  // Centred, neither side has a readable bubble's 160px (plus its gap and edge).
+  const toCentre = Math.round((board.right - board.left) / 2);
+  expect(toCentre).toBeLessThan(-10);
+  await dragPanel(page, toCentre);
+  const centred = await panelSideRoom(page);
+  expect(Math.max(centred.left, centred.right)).toBeLessThan(160);
+  // Released there, no bubble stays open unasked, in the editor and after it.
+  await expect(shownCallout(page)).toHaveCount(0);
+  await done.click();
+  await expect(done).toHaveCount(0);
+  await expect(shownCallout(page)).toHaveCount(0);
+
+  // Dragged back to its dock, the next ability's bubble opens again beside it.
+  const back = await customizeLayout(page);
+  const now = await rectangle(page.getByTestId("stack-panel"));
+  await dragPanel(page, Math.round(docked.x - now.x));
+  await expect(shownCallout(page)).toContainText(triggerText);
+  await back.click();
+  await expect(back).toHaveCount(0);
+  await expect(shownCallout(page)).toContainText(triggerText);
+  const bubble = await rectangle(shownCallout(page));
+  const panel = await rectangle(page.getByTestId("stack-panel"));
+  expect(bubble.x + bubble.width).toBeLessThanOrEqual(panel.x);
+});
+
+// Birthing Ritual's end-step trigger (the engine's committed export of the printed card): one of
+// the longest printed triggers, no targets. Every nested ability carries its source.
+function longTriggerState() {
+  const base = imagoBoardState();
+  const ritual = cardExport("birthing ritual") as CardExport & { triggers: Array<{ description: string; execute: Record<string, unknown> }> };
+  const trigger = ritual.triggers[0];
+  const sourceId = 113;
+  const stamp = (ability: unknown): unknown => {
+    if (!ability || typeof ability !== "object") return ability;
+    const node = ability as Record<string, unknown>;
+    return {
+      ...node, source_id: sourceId, controller: 0, targets: [],
+      ...(node.sub_ability ? { sub_ability: stamp(node.sub_ability) } : {}),
+      ...(node.else_ability ? { else_ability: stamp(node.else_ability) } : {}),
+    };
+  };
+  const imago = base.objects[landfallIds[0]];
+  const source = {
+    ...imago, id: sourceId, name: ritual.name, card_id: 12, card_types: ritual.card_type, mana_cost: ritual.mana_cost,
+    power: null, base_power: null, toughness: null, base_toughness: null,
+    color: ["Green"], base_color: ["Green"], timestamp: sourceId,
+  };
+  return {
+    ...base,
+    objects: { ...base.objects, [sourceId]: source },
+    battlefield: [...base.battlefield, sourceId],
+    stack: [{
+      id: 200, source_id: sourceId, controller: 0,
+      kind: { type: "TriggeredAbility", data: {
+        source_id: sourceId, source_name: ritual.name, description: trigger.description,
+        ability: { ...(stamp(trigger.execute) as Record<string, unknown>), source_card_id: 12, description: trigger.description },
+      } },
+    }],
+  };
+}
+
+test("seventh review: a keyboard reaches and scrolls to the last line of ability text taller than its cap", async ({ page }) => {
+  // The smallest phone on its side: the text's cap is 40% of 320px.
+  await page.setViewportSize({ width: 568, height: 320 });
+  await loadBoard(page, { dock: "right", scale: 1, logPanelLastChoice: "closed", custom: { state: longTriggerState(), count: 1 } });
+  const entry = page.locator('[data-stack-entry="200"]');
+  const bubble = await openCallout(page, entry);
+  // The ability's text, by its 40vh cap (the box that scrolls).
+  const description = bubble.locator('[class*="max-h-[40vh]"]');
+  await expect(description).toHaveCount(1);
+  // Premise: the printed text is taller than its 40vh cap here, so it scrolls.
+  await expect.poll(() => description.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(8);
+  // Tab from the card reaches the text before any of the bubble's controls (the card's Tab
+  // bridge; Chromium also makes scrollers focusable on its own, Safari does not, so the order
+  // is what matters).
+  const stops: string[] = [];
+  for (let press = 0; press < 30; press++) {
+    await page.keyboard.press("Tab");
+    const stop = await page.evaluate(() => {
+      const active = document.activeElement as HTMLElement | null;
+      if (!active?.closest("[data-stack-callout]")) return "outside";
+      if (active.matches('[class*="max-h-[40vh]"]')) return "text";
+      return active.tagName === "BUTTON" ? "button" : "other";
+    });
+    stops.push(stop);
+    if (stop === "text" || stop === "button") break;
+  }
+  expect(stops[stops.length - 1], `stops from the card: ${stops.join(", ")}`).toBe("text");
+  await expect(description).toBeFocused();
+  const sent = () => page.evaluate(() => (window as unknown as EngineObservation).stackReviewMessages.length);
+  const sentBefore = await sent();
+  for (let press = 0; press < 20; press++) await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("End");
+  await expect.poll(() => description.evaluate((element) =>
+    element.scrollTop + element.clientHeight >= element.scrollHeight - 1)).toBe(true);
+  // Its last line is on screen, inside the text's own box.
+  const lastLine = await description.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const rects = Array.from(range.getClientRects());
+    const last = rects[rects.length - 1];
+    const box = element.getBoundingClientRect();
+    return { bottom: last.bottom, boxBottom: box.bottom, top: last.top, boxTop: box.top };
+  });
+  expect(lastLine.bottom).toBeLessThanOrEqual(lastLine.boxBottom + 1);
+  expect(lastLine.top).toBeGreaterThanOrEqual(lastLine.boxTop - 1);
+  // Scrolling the text sent nothing to the game.
+  await expect(description).toBeFocused();
+  expect(await sent()).toBe(sentBefore);
+  await expect(shownCallout(page)).toBeVisible();
+});
+
 test("fifth review F1: crossing the menu preserves a held stack drag and saves the drop", async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 800 });
   await loadBoard(page, { dock: "left", scale: 0.5, shockOnly: true, logPanelLastChoice: "closed" });

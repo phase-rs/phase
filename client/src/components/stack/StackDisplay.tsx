@@ -284,8 +284,13 @@ export function StackDisplay({
   const [hoveredStackEntryId, setHoveredStackEntryId] = useState<ObjectId | null>(null);
   const [focusedStackEntryId, setFocusedStackEntryId] = useState<ObjectId | null>(null);
   const [pinnedStackEntryId, setPinnedStackEntryId] = useState<ObjectId | null>(null);
-  // The entry whose bubble Escape shut; it stays shut until a bubble is asked for again.
+  // The entry whose bubble Escape shut. It stays shut, also as the default bubble, until that
+  // entry itself is asked for again (hovered, tapped, or focus arriving at it); focus or hover
+  // leaving, or another entry asked for, does not reopen it.
   const [dismissedCalloutEntryId, setDismissedCalloutEntryId] = useState<ObjectId | null>(null);
+  const clearCalloutDismissal = useCallback((entryId: ObjectId) => {
+    setDismissedCalloutEntryId((current) => current === entryId ? null : current);
+  }, []);
   // Whether an ability callout fits beside the panel, measured after every render (resize,
   // dock, drag and scale all re-render) and when the panel's slide-in or collapse settles.
   const stackPanelRef = useRef<HTMLDivElement>(null);
@@ -318,6 +323,32 @@ export function StackDisplay({
 
   useEffect(() => observeViewportSize(() => setViewport(getViewportSize())), []);
 
+  // A drag moves the panel by its Flex Layout widget's transform, which re-renders nothing
+  // here, and a resize can leave the panel's own size unchanged: re-measure the bubble room
+  // on each (once a frame), so the bubble that opens unasked follows where the panel is now,
+  // during the drag and after its release.
+  useEffect(() => {
+    if (!panelAnchor) return;
+    let frame: number | null = null;
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        measureCalloutFit();
+      });
+    };
+    const styleObserver = new MutationObserver(schedule);
+    styleObserver.observe(panelAnchor, { attributes: true, attributeFilter: ["style"] });
+    window.addEventListener("resize", schedule);
+    window.addEventListener("pointerup", schedule, true);
+    return () => {
+      styleObserver.disconnect();
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("pointerup", schedule, true);
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
+  }, [panelAnchor, measureCalloutFit]);
+
   // Leaving a card whose callout is open keeps it hovered for a moment, so the pointer can cross
   // the gap to the callout beside the panel; entering the callout (a child of the card in React)
   // hovers it again. A card with no callout lets go at once.
@@ -329,7 +360,7 @@ export function StackDisplay({
     }
     if (hovered) {
       setHoveredStackEntryId(entryId);
-      setDismissedCalloutEntryId(null);
+      clearCalloutDismissal(entryId);
       return;
     }
     if (!calloutOpen) {
@@ -340,17 +371,24 @@ export function StackDisplay({
       hoverLeaveTimer.current = null;
       setHoveredStackEntryId((current) => current === entryId ? null : current);
     }, STACK_CALLOUT_HOVER_GRACE_MS);
-  }, []);
+  }, [clearCalloutDismissal]);
   useEffect(() => () => {
     if (hoverLeaveTimer.current !== null) clearTimeout(hoverLeaveTimer.current);
   }, []);
 
+  // The entry focus is in now, kept beside the state so a focus event can tell arriving
+  // focus (from outside the entry and its bubble) from focus moving inside them.
+  const focusedEntryRef = useRef<ObjectId | null>(null);
   const handleStackEntryFocus = useCallback((entryId: ObjectId, focused: boolean) => {
-    setFocusedStackEntryId((current) => focused ? entryId : current === entryId ? null : current);
-    // Focus moved, so a bubble is asked for again: one Escape shut may show again. (Escape
-    // inside a bubble focuses its card first, then shuts it, so this does not undo it.)
-    setDismissedCalloutEntryId(null);
-  }, []);
+    const arriving = focused && focusedEntryRef.current !== entryId;
+    const current = focusedEntryRef.current;
+    focusedEntryRef.current = focused ? entryId : current === entryId ? null : current;
+    setFocusedStackEntryId(focusedEntryRef.current);
+    // Only asking for the shut bubble's own entry again (focus arriving at it) reopens it.
+    // Focus leaving, or moving inside the entry and its bubble (Escape inside a bubble
+    // focuses its card first), keeps it shut.
+    if (arriving) clearCalloutDismissal(entryId);
+  }, [clearCalloutDismissal]);
 
   useEffect(() => {
     if (hasStack) setPanelExited(false);
@@ -770,7 +808,7 @@ export function StackDisplay({
                         onFocusChange={(focused) => handleStackEntryFocus(entry.id, focused)}
                         onTap={() => {
                           setPinnedStackEntryId(entry.id);
-                          setDismissedCalloutEntryId(null);
+                          clearCalloutDismissal(entry.id);
                         }}
                         onDismissCallout={() => {
                           setDismissedCalloutEntryId(entry.id);

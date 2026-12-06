@@ -229,7 +229,13 @@ export function StackCallout({
       )}
       <div
         ref={contentRef}
-        className={placement?.maxContentHeight == null ? undefined : "overflow-y-auto overscroll-contain"}
+        data-testid="stack-callout-content"
+        // Capped, it scrolls: in the tab order (first, through the card's Tab bridge), so the
+        // keyboard can scroll to its end.
+        tabIndex={placement?.maxContentHeight == null ? undefined : 0}
+        className={placement?.maxContentHeight == null
+          ? undefined
+          : "overflow-y-auto overscroll-contain rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-300"}
         style={placement?.maxContentHeight == null ? undefined : { maxHeight: placement.maxContentHeight }}
       >
         {children}

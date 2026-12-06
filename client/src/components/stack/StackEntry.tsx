@@ -1,5 +1,7 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
-import { useId, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from "react";
+import {
+  useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode,
+} from "react";
 
 import { AnimatePresence, motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -811,13 +813,13 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           <div className="px-3 pb-1.5 pt-2.5" style={{ fontSize: stackCalloutFontPx(cardSize.height) }}>
             <RichLabel text={abilityLabel} size="xs" className="block font-semibold leading-tight text-purple-300" />
             {triggerDescription && (
-              <div className="mt-1 max-h-[40vh] overflow-y-auto overscroll-contain">
+              <CalloutDescription>
                 <RichLabel
                   text={triggerDescription}
                   size="xs"
                   className="block whitespace-pre-wrap break-words leading-snug text-slate-100"
                 />
-              </div>
+              </CalloutDescription>
             )}
             {metadata}
             {/* Wraps in a narrow bubble, so no 44px control is pushed past its edge. */}
@@ -1029,6 +1031,39 @@ function formatPaidFact(fact: StackPaidFactView, t: TFunction<"game">): string {
   }
 }
 
+
+/**
+ * An ability's text in its bubble, capped at 40% of the screen's height. When it is longer it
+ * scrolls, and it joins the tab order (the bubble's Tab bridge reaches it before the bubble's
+ * controls), so the keyboard can reach and scroll its last line; arrow and page keys scroll it.
+ */
+function CalloutDescription({ children }: { children: ReactNode }) {
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
+  const [overflows, setOverflows] = useState(false);
+  // After every render (new text, new card size) and whenever its box or text resizes.
+  useLayoutEffect(() => {
+    if (element) setOverflows(element.scrollHeight > element.clientHeight + 1);
+  });
+  useLayoutEffect(() => {
+    if (!element) return;
+    const measure = () => setOverflows(element.scrollHeight > element.clientHeight + 1);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    if (element.firstElementChild) observer.observe(element.firstElementChild);
+    return () => observer.disconnect();
+  }, [element]);
+  return (
+    <div
+      ref={setElement}
+      data-testid="stack-callout-description"
+      tabIndex={overflows ? 0 : undefined}
+      className="mt-1 max-h-[40vh] overflow-y-auto overscroll-contain rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-300"
+    >
+      {children}
+    </div>
+  );
+}
 
 const TABBABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 

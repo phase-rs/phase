@@ -166,4 +166,63 @@ describe("StackDisplay revealed cards", () => {
       useMultiplayerStore.setState({ isSpectator, activePlayerId });
     }
   });
+
+  // Escape shuts the bubble that opened unasked, and it stays shut when focus leaves or
+  // another entry is asked for; only asking for that entry again reopens it.
+  it("keeps an Escaped bubble shut until its own entry is asked for again", () => {
+    const reflexive = (id: number) =>
+      buildStackEntry({
+        id,
+        source_id: 0,
+        controller: 0,
+        kind: {
+          type: "TriggeredAbility",
+          data: { source_id: 0, ability: { targets: [] }, source_name: "Calibrated Blast" },
+        },
+      });
+    const gameState = buildGameState({
+      objects: {},
+      stack: [reflexive(6), reflexive(7)],
+      derived: {
+        stack_display_groups: [
+          { representative: 6, count: 1, member_ids: [6] },
+          { representative: 7, count: 1, member_ids: [7] },
+        ],
+        stack_revealed_cards: { "6": ["Two Drop"], "7": ["Three Drop"] },
+      },
+    });
+    act(() => {
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    });
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        <StackDisplay effectiveMultiplayerBoardLayout="focused" />
+      </>,
+    );
+
+    const shown = () => screen.queryByTestId("stack-callout") === null
+      ? []
+      : within(screen.getByTestId("stack-callout")).getAllByTestId("stack-revealed-cards").map((chip) => chip.textContent);
+    const top = document.querySelector<HTMLElement>('[data-stack-entry="7"]')!;
+    const covered = document.querySelector<HTMLElement>('[data-stack-entry="6"]')!;
+    act(() => top.focus());
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+    fireEvent.keyDown(top, { key: "Escape" });
+    expect(shown()).toEqual([]);
+
+    // Focus leaves for a control outside the stack: the default bubble stays shut.
+    act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+    expect(shown()).toEqual([]);
+    // Another entry asked for shows its own; when it lets go, the shut one stays shut.
+    fireEvent.mouseEnter(covered);
+    expect(shown()).toEqual(["Revealed: Two Drop"]);
+    fireEvent.mouseLeave(covered);
+    act(() => vi.advanceTimersByTime(300));
+    expect(shown()).toEqual([]);
+
+    // Asking for it again (focus arriving at it) reopens it.
+    act(() => top.focus());
+    expect(shown()).toEqual(["Revealed: Three Drop"]);
+  });
 });
