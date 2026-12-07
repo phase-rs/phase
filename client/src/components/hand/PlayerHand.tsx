@@ -1323,7 +1323,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       {...longPressHandlers}
     >
       <div
-        className={`relative overflow-hidden rounded-lg border ${theme.cardBorder} ${
+        className={`relative overflow-hidden rounded-lg ${
           isSelected ? "ring-2 ring-cyan-400" : ""
         }`}
       >
@@ -1337,8 +1337,10 @@ const ZoneFanCard = memo(function ZoneFanCard({
           unimplementedMechanics={unimplementedMechanics}
           className="!w-[var(--hand-card-w)] !h-[var(--hand-card-h)]"
         />
-        {/* Per-zone translucent wash marking "castable from elsewhere". */}
-        <div className={`pointer-events-none absolute inset-0 transition-colors ${theme.overlayCard}`} />
+        {/* Per-zone translucent wash marking "castable from elsewhere". It draws
+            the zone's border over the face, so the card keeps a hand card's
+            width, which is what the row's width budget counts. */}
+        <div className={`pointer-events-none absolute inset-0 rounded-lg border transition-colors ${theme.cardBorder} ${theme.overlayCard}`} />
       </div>
       {/* Per-zone castable glow ring (sibling of the clipped image so it isn't cropped). */}
       <div className={`pointer-events-none absolute inset-0 rounded-lg ${choosing ? "" : theme.ring}`} />

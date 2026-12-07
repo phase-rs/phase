@@ -466,7 +466,16 @@ export function PlayerBar({
             ariaLabel={t("phaseStop.chipAria", { phase: step.step })}
             menuWidthPx={248}
             ownsActivationKeys
-            closeWhenTriggerHidden
+            // The same step's control on the bar, else the current step's.
+            focusWhenTriggerHidden={(focused) => {
+              const shown = Array.from(contentRef.current?.querySelectorAll<HTMLElement>("button[aria-pressed]") ?? [])
+                .filter((tile) => tile.getClientRects().length > 0);
+              const name = focused.getAttribute("aria-label");
+              return shown.find((tile) => tile.getAttribute("aria-label") === name)
+                ?? shown.find((tile) => tile.dataset.phaseCurrent === "true")
+                ?? shown[0]
+                ?? null;
+            }}
             triggerClassName="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/10 bg-slate-950/90 text-sm font-bold text-slate-300 hover:border-white/20 hover:text-white touch-tablet:before:absolute touch-tablet:before:-inset-[9px] touch-tablet:before:content-['']"
           >
             {(close) => (

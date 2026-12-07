@@ -50,9 +50,10 @@ interface PopoverMenuProps {
   /** Extra classes on the default kebab trigger button (ignored when
    *  `renderTrigger` is supplied). */
   triggerClassName?: string;
-  /** Close the open panel once the trigger is no longer displayed, for a
-   *  trigger that a layout change hides while leaving it mounted. */
-  closeWhenTriggerHidden?: boolean;
+  /** Given, the open panel closes once the trigger is no longer displayed, for a
+   *  trigger that a layout change hides while leaving it mounted. If focus was
+   *  in the panel or on the trigger, it moves to the element returned here. */
+  focusWhenTriggerHidden?: (focused: Element) => HTMLElement | null;
   /** Custom trigger in place of the default kebab (⋯). The returned element
    *  MUST attach `ref` and call `toggle`. Used by the stack yield control to
    *  keep its labeled pill while reusing this portaled-popover authority. */
@@ -76,7 +77,7 @@ export function PopoverMenu({
   ariaLabel,
   variant = "menu",
   ownsActivationKeys = false,
-  closeWhenTriggerHidden = false,
+  focusWhenTriggerHidden,
   menuWidthPx = 224,
   triggerClassName,
   renderTrigger,
@@ -191,13 +192,19 @@ export function PopoverMenu({
   // hides the trigger only in passing does not close the panel.
   useEffect(() => {
     const trigger = triggerRef.current;
-    if (!open || !closeWhenTriggerHidden || !trigger || typeof ResizeObserver === "undefined") return;
+    if (!open || !focusWhenTriggerHidden || !trigger || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (trigger.getClientRects().length === 0) close();
+      if (trigger.getClientRects().length > 0) return;
+      const focused = document.activeElement;
+      const next = focused && (focused === trigger || menuRef.current?.contains(focused))
+        ? focusWhenTriggerHidden(focused)
+        : null;
+      close();
+      next?.focus();
     });
     observer.observe(trigger);
     return () => observer.disconnect();
-  }, [close, closeWhenTriggerHidden, open]);
+  }, [close, focusWhenTriggerHidden, open]);
 
   return (
     <>

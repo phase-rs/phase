@@ -361,17 +361,34 @@ for (const [width, height] of [[744, 1133], [768, 1024], [820, 1180], [1024, 768
     const host = (await page.getByTestId("table-wash-host").boundingBox())!;
     expect(Math.abs(host.y + host.height - board.y - board.height)).toBeLessThanOrEqual(1);
     const card = (await page.locator("[data-hand-card]").nth(3).boundingBox())!;
-    // Just below the edge, in the short fade, where the card has risen over it.
-    const y = Math.max(board.y + board.height + 4, card.y + 8);
+    // Below the edge, in the short fade, on the plain part of a card's face: the
+    // text above it draws mana symbols that may still be loading.
+    const y = Math.max(board.y + board.height + 4, Math.min(card.y + card.height * 0.65, board.y + board.height + 60, height - 12));
     const shot = (x: number, top: number) => page.screenshot({ animations: "disabled", clip: { x, y: top, width: 24, height: 8 } });
     const onCardAt = card.x + card.width / 2 - 12;
     // The glow at the board's edge, read as one strip so that whatever sits on
     // part of it (piles, the plate) does not decide the answer.
     const edge = () => page.screenshot({ animations: "disabled", clip: { x: width * 0.15, y: board.y + board.height - 8, width: width * 0.55, height: 6 } });
-    const [onCard, onTable] = [await shot(onCardAt, y), await edge()];
+    // And the bare table below the edge, which only the fade reaches.
+    const below = () => page.screenshot({ animations: "disabled", clip: { x: width * 0.1, y: board.y + board.height + 6, width: width * 0.6, height: 4 } });
+    // The fan's springs are script-driven, which `animations: "disabled"` does
+    // not stop: take each baseline once two reads in a row agree.
+    const settled = async (take: () => Promise<Buffer>) => {
+      let last = await take();
+      await expect(async () => {
+        await page.waitForTimeout(250);
+        const next = await take();
+        const same = next.equals(last);
+        last = next;
+        expect(same).toBe(true);
+      }).toPass();
+      return last;
+    };
+    const [onCard, onTable, underBoard] = [await settled(() => shot(onCardAt, y)), await settled(edge), await settled(below)];
     await page.addStyleTag({ content: ".state-light { display: none !important }" });
     expect((await shot(onCardAt, y)).equals(onCard)).toBe(true);
     expect((await edge()).equals(onTable)).toBe(false);
+    expect((await below()).equals(underBoard)).toBe(false);
   });
 }
 
@@ -389,7 +406,12 @@ test("the compact stop popover closes when the bar widens past it", async ({ pag
   await expect(bar).toHaveAttribute("data-player-bar-layout", "compact");
   await bar.locator("button[aria-haspopup]:visible").click();
   await expect(page.getByRole("menu")).toBeVisible();
+  const stop = page.getByRole("menu").getByRole("button").nth(4);
+  const name = (await stop.getAttribute("aria-label"))!;
+  await stop.focus();
   await page.setViewportSize({ width: 2200, height: 1080 });
   await expect(bar).toHaveAttribute("data-player-bar-layout", "full");
   await expect(page.getByRole("menu")).toHaveCount(0);
+  // The focus goes to the same step's control on the bar, not to the page.
+  await expect(bar.getByRole("button", { name, exact: true }).filter({ visible: true })).toBeFocused();
 });
