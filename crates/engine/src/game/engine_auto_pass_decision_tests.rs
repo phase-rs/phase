@@ -7059,7 +7059,7 @@ fn a_trigger_made_by_the_auto_pass_seats_own_pass_does_not_hold_it() {
     assert!(runner.state().priority_passing_interrupted.is_empty());
 }
 
-/// CR 117.3d + CR 400.2: every viewer's projection of a window reached by public
+/// CR 117.3d: every viewer's projection of a window reached by public
 /// actions. Three seats, P2 on Auto-pass. P0 passes, P1 casts Lightning Bolt at P0
 /// and passes, and P2 is passed from its own mode, so the window returns to P0.
 /// On that one window P0 is recommended nothing while Standard and the standing
