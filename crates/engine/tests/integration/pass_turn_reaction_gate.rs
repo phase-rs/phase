@@ -1587,3 +1587,94 @@ fn pass_turn_kept_window_ends_with_the_pass_and_not_on_a_recast() {
     assert_eq!(runner.life(P0), 14, "P0 has no response and is not stopped");
     assert!(runner.state().stack.is_empty());
 }
+
+/// CR 117.3d: the client sends the seat's mode ahead of the request, so a press
+/// that outran the preference sync still holds an opposing Bolt it can answer.
+#[test]
+fn pass_turn_mode_sent_ahead_of_the_request_holds_a_bolt_on_the_stack() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, bolt) = board(db, true);
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    cast_bolt(&mut runner, bolt, P0);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert_eq!(waiting_player(&runner), P0, "reach guard: Bolt on top");
+
+    runner
+        .act(GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::SkipLowUseWindows,
+        })
+        .expect("the mode arrives first");
+    runner.act(armed()).expect("P0 installs the request");
+
+    assert!(record(&runner, P0).is_some());
+    assert_eq!(runner.life(P0), 20, "Bolt has not resolved");
+    assert_eq!(waiting_player(&runner), P0);
+}
+
+/// CR 605.1b + CR 605.4a: a choice inside a triggered mana ability is part of
+/// producing mana, not a response. Mana Flare asks which of Simic Growth
+/// Chamber's types to add; the Pass turn, its record and the held window stay.
+#[test]
+fn pass_turn_survives_a_triggered_mana_ability_choice() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    scenario.add_enchantment_from_oracle(
+        P0,
+        "Mana Flare",
+        "Whenever a player taps a land for mana, that player adds one mana of any type that land produced.",
+    );
+    let chamber = scenario
+        .add_land_from_oracle(
+            P0,
+            "Simic Growth Chamber",
+            "This land enters tapped.\nWhen this land enters, return a land you control to its owner's hand.\n{T}: Add {G}{U}.",
+        )
+        .id();
+    scenario.add_real_card(P0, "Counterspell", Zone::Hand, db);
+    scenario.add_basic_land(P1, ManaColor::Red);
+    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    fill_libraries(&mut scenario, db, &[P0, P1]);
+    let mut runner = scenario.build();
+    fewer_stops_p0(&mut runner);
+    install_then_opposing_bolt(&mut runner, bolt, armed());
+    assert_eq!(
+        waiting_player(&runner),
+        P0,
+        "reach guard: held for the response"
+    );
+
+    let tap = engine::ai_support::legal_actions(runner.state())
+        .into_iter()
+        .find(|action| {
+            matches!(action, GameAction::TapLandForMana { selection }
+            | GameAction::ActivateManaSource { selection }
+            if selection.source.object_id == chamber)
+        })
+        .expect("the Chamber can tap for mana");
+    runner.act(tap).expect("the tap applies");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseManaColor { .. }
+        ),
+        "reach guard: Mana Flare asks for a type, got {:?}",
+        runner.state().waiting_for
+    );
+
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Green),
+            count: 1,
+        })
+        .expect("P0 chooses green");
+
+    assert!(
+        runner.state().auto_pass.contains_key(&P0),
+        "the request is kept"
+    );
+    assert!(record(&runner, P0).is_some_and(|rec| rec.held_for.is_some()));
+    assert_eq!(runner.life(P0), 20);
+    assert_eq!(waiting_player(&runner), P0);
+}

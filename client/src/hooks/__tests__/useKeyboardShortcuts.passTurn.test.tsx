@@ -25,6 +25,8 @@ vi.mock("../../game/dispatch", async (importOriginal) => {
 const BASE_MODE = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as const;
 const initialMode = usePreferencesStore.getState().priorityPassingMode;
 
+const MODE_FIRST = { type: "SetPriorityPassingMode", data: { mode: "SkipLowUseWindows" } };
+
 function Harness() {
   useKeyboardShortcuts();
   return null;
@@ -89,19 +91,21 @@ describe("Enter sends the shared Pass-turn request", () => {
     ["SkipLowUseWindows", { ...BASE_MODE, first_pass: "UnlessResponse" }],
   ];
 
-  it.each(cases)("%s", (mode, expected) => {
+  it.each(cases)("%s", async (mode, expected) => {
     usePreferencesStore.setState({ priorityPassingMode: mode });
     mountSeat(0, seatState(0));
 
     pressEnterOnBoard();
 
-    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
-      type: "SetAutoPass",
-      data: { mode: expected },
-    });
+    // Fewer stops sends the seat's mode first: the engine reads its own copy,
+    // which a press can outrun.
+    await vi.waitFor(() => expect(vi.mocked(dispatchAction).mock.calls).toEqual([
+      ...(mode === "SkipLowUseWindows" ? [[MODE_FIRST]] : []),
+      [{ type: "SetAutoPass", data: { mode: expected } }],
+    ]));
   });
 
-  it("reads the local seat's own request and mode in a three-seat game", () => {
+  it("reads the local seat's own request and mode in a three-seat game", async () => {
     // Seat 0 has an armed request; the local seat (2) has none, so Enter arms
     // seat 2's own request, with seat 2's saved mode.
     usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
@@ -109,10 +113,10 @@ describe("Enter sends the shared Pass-turn request", () => {
 
     pressEnterOnBoard();
 
-    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
-      type: "SetAutoPass",
-      data: { mode: { ...BASE_MODE, first_pass: "UnlessResponse" } },
-    });
+    await vi.waitFor(() => expect(vi.mocked(dispatchAction).mock.calls).toEqual([
+      [MODE_FIRST],
+      [{ type: "SetAutoPass", data: { mode: { ...BASE_MODE, first_pass: "UnlessResponse" } } }],
+    ]));
     expect(vi.mocked(dispatchAction)).not.toHaveBeenCalledWith({ type: "CancelAutoPass" });
   });
 

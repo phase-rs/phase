@@ -8,7 +8,7 @@ import {
 import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStore";
 import { useUiStore } from "../stores/uiStore";
 import { actionsEqual, dispatchAction, reportActionError, undoLastAction } from "../game/dispatch";
-import { currentPassTurnRequest } from "../game/passTurnRequest";
+import { dispatchPassTurn } from "../game/passTurnRequest";
 import { getCanActForWaitingState, getPlayerId } from "./usePlayerId";
 import { isSpectatorModeNow } from "./useSpectatorMode";
 import { useAltToggle } from "./useAltToggle";
@@ -212,10 +212,7 @@ export function useKeyboardShortcuts({
           if (canCancelAutoPass) {
             dispatchAction({ type: "CancelAutoPass" });
           } else if (mayArmPassTurn) {
-            dispatchAction({
-              type: "SetAutoPass",
-              data: { mode: currentPassTurnRequest() },
-            });
+            void dispatchPassTurn();
           }
           break;
         }

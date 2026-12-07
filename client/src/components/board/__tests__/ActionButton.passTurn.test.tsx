@@ -63,6 +63,8 @@ afterEach(() => {
   useGameStore.setState({ viewerInteraction: null });
 });
 
+const MODE_FIRST = { type: "SetPriorityPassingMode", data: { mode: "SkipLowUseWindows" } };
+
 describe("ActionButton secondary Pass sends the shared Pass-turn request", () => {
   const cases: Array<[PriorityPassingMode, object]> = [
     ["Standard", BASE_MODE],
@@ -71,30 +73,32 @@ describe("ActionButton secondary Pass sends the shared Pass-turn request", () =>
     ["SkipLowUseWindows", { ...BASE_MODE, first_pass: "UnlessResponse" }],
   ];
 
-  it.each(cases)("%s", (mode, expected) => {
+  it.each(cases)("%s", async (mode, expected) => {
     usePreferencesStore.setState({ priorityPassingMode: mode });
     seatLocalPlayer(0, priorityState(0));
     render(<ActionButton />);
 
     fireEvent.click(screen.getByRole("button", { name: "Pass" }));
 
-    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
-      type: "SetAutoPass",
-      data: { mode: expected },
-    });
+    // Fewer stops sends the seat's mode first: the engine reads its own copy,
+    // which a press can outrun.
+    await vi.waitFor(() => expect(vi.mocked(dispatchAction).mock.calls).toEqual([
+      ...(mode === "SkipLowUseWindows" ? [[MODE_FIRST]] : []),
+      [{ type: "SetAutoPass", data: { mode: expected } }],
+    ]));
   });
 
-  it("a third seat on Fewer stops sends first_pass for itself, whatever the other seats use", () => {
+  it("a third seat on Fewer stops sends first_pass for itself, whatever the other seats use", async () => {
     usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
     seatLocalPlayer(2, priorityState(2));
     render(<ActionButton />);
 
     fireEvent.click(screen.getByRole("button", { name: "Pass" }));
 
-    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
-      type: "SetAutoPass",
-      data: { mode: { ...BASE_MODE, first_pass: "UnlessResponse" } },
-    });
+    await vi.waitFor(() => expect(vi.mocked(dispatchAction).mock.calls).toEqual([
+      [MODE_FIRST],
+      [{ type: "SetAutoPass", data: { mode: { ...BASE_MODE, first_pass: "UnlessResponse" } } }],
+    ]));
   });
 });
 

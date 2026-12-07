@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
 import { usePlayerId, useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
-import { currentPassTurnRequest } from "../../game/passTurnRequest.ts";
+import { dispatchPassTurn } from "../../game/passTurnRequest.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -519,12 +519,7 @@ export function ActionButton() {
             )}
             <button
               disabled={blocked}
-              onClick={() =>
-                dispatchAction({
-                  type: "SetAutoPass",
-                  data: { mode: currentPassTurnRequest() },
-                })
-              }
+              onClick={() => void dispatchPassTurn()}
               aria-describedby={passToEndTooltipId}
               className={`group relative ${gameButtonClass({ tone: "slate", size: "md", disabled: blocked, className: secondaryButtonClass })}`}
             >

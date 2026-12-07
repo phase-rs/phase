@@ -1,5 +1,6 @@
 import type { AutoPassRequest, PriorityPassingMode } from "../adapter/types";
 import { effectivePriorityPassingMode } from "../stores/effectivePriorityPassingMode";
+import { dispatchAction } from "./dispatch";
 
 /**
  * The one request the secondary Pass button and the Enter shortcut send: pass
@@ -22,7 +23,17 @@ export function buildPassTurnRequest(mode: PriorityPassingMode): AutoPassRequest
   return { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" };
 }
 
-/** The Pass-turn request for the local player's saved mode. */
-export function currentPassTurnRequest(): AutoPassRequest {
-  return buildPassTurnRequest(effectivePriorityPassingMode());
+/**
+ * Send the Pass turn for the local player's saved mode.
+ *
+ * On "Fewer stops" the mode goes to the engine first. The engine decides from
+ * its own copy, and a press that outran the preference sync would otherwise be
+ * installed as a plain pass. Re-sending an unchanged mode changes nothing.
+ */
+export async function dispatchPassTurn(): Promise<void> {
+  const mode = effectivePriorityPassingMode();
+  if (mode === "SkipLowUseWindows") {
+    await dispatchAction({ type: "SetPriorityPassingMode", data: { mode } });
+  }
+  await dispatchAction({ type: "SetAutoPass", data: { mode: buildPassTurnRequest(mode) } });
 }

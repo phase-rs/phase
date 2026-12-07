@@ -12839,8 +12839,13 @@ fn store_legacy_auto_pass_request(
 /// choice that paused its cost payment (the activation is parked as
 /// `PendingCostMoveResume::ManaAbilityPayment` while that choice is open, e.g.
 /// Basal Thrull's sacrifice under Rest in Peace).
+///
+/// CR 605.1b + CR 605.4a: a triggered mana ability resolves immediately, so a
+/// choice it asks for (Mana Flare's type) is part of producing mana too. Its
+/// prompt is an effect-resolution one; the parked continuation is what marks it.
 fn mana_ability_activation_continues(state: &GameState) -> bool {
     state.waiting_for.is_mana_ability_continuation()
+        || state.pending_triggered_mana_resume.is_some()
         || (matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. })
             && matches!(
                 state.pending_cost_move_resume,
