@@ -802,7 +802,7 @@ fn control_team_turn(runner: &mut GameRunner) {
 /// of those windows, so a Bolt on either seat is in the holder's own list and holds
 /// Normal; the controller's Fewer stops passes both.
 #[test]
-fn a_controller_of_two_teammates_needs_every_pending_window_passable() {
+fn a_controllers_own_mode_governs_both_teammates_windows() {
     let fewer = Some(PriorityPassingMode::SkipLowUseWindows);
     let owned = |runner: &GameRunner| -> Vec<PlayerId> {
         engine::game::turn_control::pending_decision_bindings(runner.state())
@@ -951,6 +951,10 @@ fn a_real_upkeep_or_draw_trigger_is_not_skipped_and_the_window_after_it_is() {
         .add_artifact_from_oracle(P0, "Mana Vault", MANA_VAULT)
         .id();
     sc.add_card_to_library_top(P0, "Mountain");
+    // Four untapped lands, so P0 can pay {4} and is therefore asked (CR 118.3).
+    for _ in 0..4 {
+        sc.add_basic_land(P0, ManaColor::Red);
+    }
     give_bolt(&mut sc, P1);
     let mut runner = sc.build();
     runner.state_mut().objects.get_mut(&vault).unwrap().tapped = true;

@@ -16530,17 +16530,19 @@ mod state_transport_derived_tests {
             .guarded(&code)
             .expect("broadcastable land play");
         for seat in [host, guest] {
-            let wire = to_value(build_state_update_message(
-                &source,
-                &full_key,
-                seat,
-                session.rewind_options(),
-                &[],
-            ))
-            .unwrap();
+            let message =
+                build_state_update_message(&source, &full_key, seat, session.rewind_options(), &[]);
+            let wire = to_value(&message).unwrap();
             assert_eq!(wire["type"], "StateUpdate");
             assert_printing(&wire["data"]["state"]["objects"][&key]);
             assert!(wire["data"]["derived"].get("auto_pass_refusal").is_none());
+            let ServerMessage::StateUpdate { derived, .. } =
+                serde_json::from_str(&serde_json::to_string(&message).unwrap())
+                    .expect("the playable frame decodes")
+            else {
+                panic!("expected a StateUpdate")
+            };
+            assert_eq!(derived.auto_pass_refusal, None);
         }
 
         // An intermediate frame has the same board and holder as the playable
@@ -16548,22 +16550,19 @@ mod state_transport_derived_tests {
         let mut intermediate =
             game_executor::StateUpdateSource::from_result(&result, session.state_revision);
         intermediate.decision = None;
-        let wire = to_value(build_state_update_message(
-            &intermediate,
-            &full_key,
-            host,
-            Vec::new(),
-            &[],
-        ))
-        .unwrap();
-        assert_eq!(wire["data"]["derived"]["auto_pass_refusal"], "NoDecision");
+        let message = build_state_update_message(&intermediate, &full_key, host, Vec::new(), &[]);
+        assert_eq!(
+            to_value(&message).unwrap()["data"]["derived"]["auto_pass_refusal"],
+            "NoDecision"
+        );
         let ServerMessage::StateUpdate {
             derived,
             viewer_interaction,
             auto_pass_recommended,
             legal_actions,
             ..
-        } = serde_json::from_value(wire).expect("the intermediate frame decodes")
+        } = serde_json::from_str(&serde_json::to_string(&message).unwrap())
+            .expect("the intermediate frame decodes")
         else {
             panic!("expected an intermediate land-play frame")
         };
@@ -33538,16 +33537,11 @@ mod auto_pass_refusal_wire_tests {
             game_code: "REFUSE".to_string(),
             generation: 1,
         };
-        let wire = serde_json::to_value(build_state_update_message(
-            &source,
-            &full_key,
-            viewer,
-            Vec::new(),
-            &[],
-        ))
-        .unwrap();
-        let decoded = serde_json::from_value(wire.clone()).expect("the frame decodes");
-        (wire, decoded)
+        let message = build_state_update_message(&source, &full_key, viewer, Vec::new(), &[]);
+        // Decode the message's own text, which carries the "type" tag first.
+        let decoded = serde_json::from_str(&serde_json::to_string(&message).unwrap())
+            .expect("the frame decodes");
+        (serde_json::to_value(&message).unwrap(), decoded)
     }
 
     /// CR 732.2c: a real shortened pre-cast shortcut (Witherbloom Apprentice and
