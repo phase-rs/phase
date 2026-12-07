@@ -354,3 +354,83 @@ fn parker_luck_eliminated_target_fails_closed() {
         "the survivor still puts its own revealed card into hand"
     );
 }
+
+/// Captured with the v0.140.0 trusted-envelope writer after Time Ebb put Satoru
+/// Umezawa on top of P0's library. Parker Luck revealed Satoru and Grizzly
+/// Bears, applied P0's loss, and parked P1's remaining instructions when
+/// putting Satoru in hand offered the commander replacement.
+fn released_parker_luck_commander_pause() -> serde_json::Value {
+    use std::io::Read;
+
+    let fixture = include_bytes!("../fixtures/v0_140_0_parker_luck_commander_pause.json.gz");
+    let mut json = Vec::new();
+    flate2::read::GzDecoder::new(fixture.as_slice())
+        .read_to_end(&mut json)
+        .unwrap();
+    serde_json::from_slice(&json).unwrap()
+}
+
+#[test]
+fn parker_luck_restores_released_commander_pause() {
+    use engine::types::game_state::{PersistedGameState, ReplacementChoiceKind};
+
+    let save = released_parker_luck_commander_pause();
+    assert_eq!(save["state"]["resolution_state_version"], 21);
+    for (index, destination) in [(0, Zone::Command), (1, Zone::Hand)] {
+        let persisted: PersistedGameState = serde_json::from_value(save.clone()).unwrap();
+        let mut runner = GameRunner::from_state(persisted.into_game_state().unwrap());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P0,
+                kind: ReplacementChoiceKind::OptionalBranch,
+                ..
+            }
+        ));
+        let satoru = *runner.state().library_of(P0).front().unwrap();
+        let bears = *runner.state().library_of(P1).front().unwrap();
+        assert_eq!(runner.state().objects[&satoru].name, "Satoru Umezawa");
+        assert_eq!(runner.state().objects[&bears].name, "Grizzly Bears");
+        assert_eq!([runner.life(P0), runner.life(P1)], [38, 40]);
+
+        // CR 903.9b + CR 608.2c: either answer completes the pending move and
+        // then the remaining life loss. CR 202.3: Satoru's mana value is 3.
+        let result = runner.act(GameAction::ChooseReplacement { index }).unwrap();
+        assert_eq!([runner.life(P0), runner.life(P1)], [38, 37]);
+        let life_changes: Vec<_> = result
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::LifeChanged {
+                    player_id, amount, ..
+                } => Some((*player_id, *amount)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(life_changes, [(P1, -3)]);
+        assert_eq!(runner.state().objects[&satoru].zone, destination);
+        assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
+}
+
+#[test]
+fn parker_luck_refuses_released_pause_with_ambiguous_reveal() {
+    use engine::types::game_state::PersistedGameState;
+
+    let mut save = released_parker_luck_commander_pause();
+    serde_json::from_value::<PersistedGameState>(save.clone()).expect("control fixture loads");
+    save["state"]["last_revealed_ids"] = serde_json::json!([]);
+    let error = serde_json::from_value::<PersistedGameState>(save)
+        .expect_err("the missing reveal result must prevent restore");
+    assert!(
+        error
+            .to_string()
+            .contains("RESTORE_INCOMPATIBLE_COORDINATED_REVEAL"),
+        "{error}"
+    );
+}

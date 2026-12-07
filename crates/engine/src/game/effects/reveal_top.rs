@@ -461,8 +461,12 @@ mod tests {
         )
     }
 
+    /// Synthetic RevealTop → GainLife chain. The printed coordinated reveals
+    /// have no life-gain follower. Keen Duelist is the nearest printed pattern
+    /// and follows its reveal with LoseLife. This test checks that participant
+    /// selection is independent of the following instruction's verb.
     #[test]
-    fn keen_duelist_pair_binding_can_feed_a_different_following_verb() {
+    fn coordinated_reveal_binds_participants_with_a_gain_life_follower() {
         use crate::types::ability::{ObjectScope, QuantityExpr, QuantityRef};
 
         let mut state = GameState::new_two_player(42);
