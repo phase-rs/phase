@@ -569,6 +569,7 @@ mod pass_turn_reaction_gate;
 mod pass_turn_siblings;
 mod pass_turn_teams;
 mod path_of_discovery_explore;
+mod pay_cost_tap_eligibility_cant_become_tapped;
 mod payment_continuation;
 mod payment_surplus_certificate;
 mod peace_in_our_time;

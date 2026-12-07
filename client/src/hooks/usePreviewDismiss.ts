@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 
 import { useUiStore } from "../stores/uiStore.ts";
+import { elementInCardHover, pointerOverCardHover } from "../utils/cardHoverProbe.ts";
 
 /**
  * Safety mechanism to dismiss the card preview when the pointer is no longer
@@ -49,8 +50,8 @@ export function usePreviewDismiss() {
       // the interactive info/parse panel too (also `[data-card-hover]`), and
       // pointer-events-none surfaces (the preview image) never match it — the
       // same "over a card or its info panel" test the old sample performed.
-      const stillOverTarget = document.querySelector("[data-card-hover]:hover");
-      if (stillOverTarget == null) {
+      // A control of its own inside a card (`data-card-hover-exempt`) is not the card.
+      if (!pointerOverCardHover()) {
         dismissPreview();
         hoverObject(null);
       }
@@ -76,7 +77,7 @@ export function usePreviewDismiss() {
 
     function onPointerDown(event: PointerEvent) {
       const el = document.elementFromPoint(event.clientX, event.clientY);
-      const isOverCard = el?.closest("[data-card-hover]") != null;
+      const isOverCard = elementInCardHover(el);
       if (!isOverCard && !isOverPreview(event.clientX, event.clientY)) {
         dismissPreview();
         hoverObject(null);

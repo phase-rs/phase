@@ -883,6 +883,8 @@
     "dockLeft": "Ancora la pila a sinistra",
     "dockRight": "Ancora la pila a destra",
     "casting": "Lancio…",
+    "hideAbilityText": "Nascondi il testo dell'abilità",
+    "showAbilityText": "Mostra il testo dell'abilità",
     "selectedModes": "Modalità selezionate",
     "next": "Successivo",
     "activated": "Attivata",

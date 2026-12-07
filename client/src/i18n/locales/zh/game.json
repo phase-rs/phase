@@ -2722,6 +2722,8 @@
     "readAbility": "Read ability and printed card text",
     "activated": "起动式",
     "casting": "正在施放…",
+    "hideAbilityText": "隐藏异能文字",
+    "showAbilityText": "显示异能文字",
     "collapsePanel": "折叠堆叠面板",
     "dockLeft": "将堆叠停靠在左侧",
     "dockRight": "将堆叠停靠在右侧",

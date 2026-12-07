@@ -883,6 +883,8 @@
     "dockLeft": "Stapel links andocken",
     "dockRight": "Stapel rechts andocken",
     "casting": "Wird gewirkt…",
+    "hideAbilityText": "Fähigkeitstext ausblenden",
+    "showAbilityText": "Fähigkeitstext anzeigen",
     "selectedModes": "Ausgewählte Modi",
     "next": "Weiter",
     "activated": "Aktiviert",

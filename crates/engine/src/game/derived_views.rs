@@ -7717,6 +7717,7 @@ mod tests {
                 keywords: Vec::new(),
                 trigger_definitions: Vec::new(),
                 trigger_source_context: None,
+                departure_copy: None,
                 power: None,
                 toughness: None,
                 base_power: None,

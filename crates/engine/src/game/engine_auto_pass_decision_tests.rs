@@ -460,7 +460,7 @@ fn turn_boundary_auto_pass_retains_optional_blocker_declaration_for_both_boundar
 
         assert!(result.events.iter().any(|event| matches!(
             event,
-            GameEvent::BlockersDeclared { assignments }
+            GameEvent::BlockersDeclared { assignments, ..}
                 if assignments == &vec![(blocker, attacker)]
         )));
     }
@@ -495,7 +495,7 @@ fn no_legal_blockers_auto_submit_without_a_turn_boundary_preference() {
         .expect("the fixture's auto-pass drive is representable"));
     assert!(result.events.iter().any(|event| matches!(
         event,
-        GameEvent::BlockersDeclared { assignments } if assignments.is_empty()
+        GameEvent::BlockersDeclared { assignments, ..} if assignments.is_empty()
     )));
     assert!(!matches!(
         result.waiting_for,
@@ -530,7 +530,7 @@ fn blockers_auto_submit_when_all_attackers_left_play() {
         .expect("the fixture's auto-pass drive is representable"));
     assert!(result.events.iter().any(|event| matches!(
         event,
-        GameEvent::BlockersDeclared { assignments } if assignments.is_empty()
+        GameEvent::BlockersDeclared { assignments, ..} if assignments.is_empty()
     )));
     assert!(!matches!(
         result.waiting_for,

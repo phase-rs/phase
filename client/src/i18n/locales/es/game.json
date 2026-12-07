@@ -883,6 +883,8 @@
     "dockLeft": "Acoplar la pila a la izquierda",
     "dockRight": "Acoplar la pila a la derecha",
     "casting": "Lanzando…",
+    "hideAbilityText": "Ocultar el texto de la habilidad",
+    "showAbilityText": "Mostrar el texto de la habilidad",
     "selectedModes": "Modos seleccionados",
     "next": "Siguiente",
     "activated": "Activada",
