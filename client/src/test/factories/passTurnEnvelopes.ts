@@ -2,6 +2,7 @@ import armedNotHeld from "../../test-fixtures/pass-turn-envelopes/armed-not-held
 import delegatedControlled from "../../test-fixtures/pass-turn-envelopes/delegated-controlled.json";
 import delegatedController from "../../test-fixtures/pass-turn-envelopes/delegated-controller.json";
 import heldOwnSeat from "../../test-fixtures/pass-turn-envelopes/held-own-seat.json";
+import loopCancelled from "../../test-fixtures/pass-turn-envelopes/loop-cancelled.json";
 import loopHandedBack from "../../test-fixtures/pass-turn-envelopes/loop-handed-back.json";
 import plainOwnRequest from "../../test-fixtures/pass-turn-envelopes/plain-own-request.json";
 import shortenedDiverged from "../../test-fixtures/pass-turn-envelopes/shortened-diverged.json";
@@ -52,6 +53,8 @@ const windowEnvelope = (json: unknown): PassWindowEnvelope => json as PassWindow
 export const passWindowEnvelopes = {
   /** Worldgorger Dragon and Animate Dead: the window the loop guard hands back. */
   loopHandedBack: windowEnvelope(loopHandedBack),
+  /** The same window after Stop passing: still the player's. */
+  loopCancelled: windowEnvelope(loopCancelled),
   /** A shortened Chain of Smog shortcut: Pass turn is refused to the obliged seat. */
   shortenedWindow: windowEnvelope(shortenedWindow),
   /** The same seat after casting Lightning Bolt instead. */

@@ -24,6 +24,7 @@ use super::pass_turn_siblings::{held_with_extra_card, p0_arms, two_seat_board, U
 use super::pass_turn_teams::mindslaver_run;
 use super::precast_copy_shortcut::{cast_to_offer, setup_shortcut};
 use super::support::shared_card_db;
+use engine::database::card_db::CardDatabase;
 use engine::game::derived_views::ClientGameStateRef;
 use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -306,6 +307,157 @@ fn envelope_of_a_window_the_loop_guard_hands_back() {
         .act(GameAction::PassPriority)
         .expect("P1 chooses to pass");
     hands_back(&mut runner);
+
+    // Stop passing gives P1 that window: no request, no automatic pass.
+    runner
+        .act(GameAction::CancelAutoPass)
+        .expect("P1 stops passing");
+    let value = window_fragment(&mut runner, P1, "handed-back window after Stop passing");
+    assert_eq!(
+        value["viewerInteraction"]["autoPassRecommended"],
+        json!(false),
+        "the stopped window stays P1's"
+    );
+    assert_eq!(response_to(&value), None);
+    assert_eq!(cancel_seats(&value), Vec::<u64>::new());
+    check_fixture("loop-cancelled", &value);
+    let wire = serde_json::to_value(ClientGameStateRef::wrap(runner.state(), Some(P1)))
+        .expect("serializes");
+    assert!(wire["state"].get("pass_turn_shortcuts").is_none());
+    runner
+        .act(GameAction::CancelAutoPass)
+        .expect("a repeated cancel is accepted");
+    let again = window_fragment(&mut runner, P1, "second cancel");
+    assert_eq!(
+        again["viewerInteraction"]["autoPassRecommended"],
+        json!(false)
+    );
+
+    // P1's own pass ends it. The next time round there is no Pass turn to hold.
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1),
+        "reach guard: P1 holds the next window, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().pass_turn_shortcuts.is_empty());
+    let next = window_fragment(&mut runner, P1, "the next time round");
+    assert_eq!(
+        next["viewerInteraction"]["autoPassRecommended"],
+        json!(true)
+    );
+}
+
+/// A Worldgorger Dragon loop for P0 with `armed` seats on "Fewer stops", each of
+/// which arms its Pass turn in turn order over Animate Dead.
+fn armed_against_the_loop(db: &CardDatabase, seats: u8, armed: &[PlayerId]) -> GameRunner {
+    let mut scenario = GameScenario::new_n_player(seats, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Graveyard, db);
+    let animate = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..2)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    for &seat in armed {
+        runner
+            .state_mut()
+            .priority_passing_modes
+            .insert(seat, PriorityPassingMode::SkipLowUseWindows);
+    }
+    drop(runner.cast(animate).target_object(dragon).commit());
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes Animate Dead");
+    for &seat in armed {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == seat),
+            "reach guard: {seat:?} holds the window, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::SetAutoPass {
+                mode: AutoPassRequest::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                    first_pass: FirstPass::UnlessResponse,
+                },
+            })
+            .expect("the seat arms");
+    }
+    runner
+}
+
+/// Passes P0's own windows by hand, as its client would, until another seat's
+/// window is held for it.
+fn run_until_held(runner: &mut GameRunner) -> PlayerId {
+    for _ in 0..40 {
+        let WaitingFor::Priority { player } = runner.state().waiting_for else {
+            panic!("a priority window, got {:?}", runner.state().waiting_for);
+        };
+        if player != P0 && response_to(&window_fragment(runner, player, "probe")).is_some() {
+            return player;
+        }
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    panic!("the loop was never handed back");
+}
+
+/// The trigger's controller is on Standard with no request and passes by hand:
+/// the engine's recurrence rule still hands the armed seat the window.
+#[test]
+fn pass_turn_hands_back_a_loop_its_controller_passes_by_hand() {
+    let Some(db) = shared_card_db() else { return };
+    let mut runner = armed_against_the_loop(db, 2, &[P1]);
+    assert!(!runner.state().auto_pass.contains_key(&P0), "reach guard");
+    assert_eq!(run_until_held(&mut runner), P1);
+}
+
+/// Three seats: each armed seat is handed its own window, and one seat's Stop
+/// passing keeps that seat's window and leaves the other's request alone.
+#[test]
+fn pass_turn_stop_keeps_only_the_stopping_seats_window_with_three_seats() {
+    let Some(db) = shared_card_db() else { return };
+    let p2 = PlayerId(2);
+    let mut runner = armed_against_the_loop(db, 3, &[P1, p2]);
+    let recommended = |runner: &mut GameRunner, seat| {
+        window_fragment(runner, seat, "three seats")["viewerInteraction"]["autoPassRecommended"]
+            .clone()
+    };
+
+    assert_eq!(run_until_held(&mut runner), P1);
+    runner
+        .act(GameAction::CancelAutoPass)
+        .expect("P1 stops passing");
+    assert_eq!(recommended(&mut runner, P1), json!(false));
+    assert!(
+        runner.state().auto_pass.contains_key(&p2),
+        "P2's request is untouched"
+    );
+
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == p2),
+        "P2 is handed its own window, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(response_to(&window_fragment(&mut runner, p2, "three seats")).is_some());
+    runner
+        .act(GameAction::CancelAutoPass)
+        .expect("P2 stops passing");
+    assert_eq!(recommended(&mut runner, p2), json!(false));
+    assert_eq!(
+        runner
+            .state()
+            .pass_turn_shortcuts
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![p2],
+        "only P2 keeps a window"
+    );
 }
 
 /// CR 732.2c: after a shortened Chain of Smog shortcut P1 must act differently,

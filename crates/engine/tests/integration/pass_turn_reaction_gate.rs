@@ -846,6 +846,133 @@ fn pass_turn_passes_the_same_trigger_from_a_later_creature_spell() {
     );
 }
 
+/// Raise the Alarm cast over a creature spell, against Soul Warden: the token
+/// triggers are passed first, and the creature's own trigger afterwards is not
+/// theirs come round, because the seat passed a spell in between. Soul Warden:
+/// "Whenever another creature enters, you gain 1 life." Raise the Alarm:
+/// "Create two 1/1 white Soldier creature tokens."
+#[test]
+fn pass_turn_passes_the_trigger_of_a_spell_that_was_under_the_tokens() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature_from_oracle(
+        P1,
+        "Soul Warden",
+        1,
+        1,
+        "Whenever another creature enters, you gain 1 life.",
+    );
+    let recruit = scenario
+        .add_creature_to_hand(P1, "First Recruit", 1, 1)
+        .id();
+    let alarm = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Raise the Alarm",
+            true,
+            "Create two 1/1 white Soldier creature tokens.",
+        )
+        .id();
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        state.priority_passes.clear();
+        state.priority_pass_count = 0;
+    }
+    fewer_stops_p0(&mut runner);
+    let life_before = runner.state().players[1].life;
+    drop(runner.cast(recruit).commit());
+    drop(runner.cast(alarm).commit());
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner.act(armed()).expect("P0 installs the request");
+    // P1 passes everything by hand; P0's request passes what is not held.
+    for _ in 0..12 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { player } if player == P1 => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("P1 passes");
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order = (0..triggers.len()).collect();
+                runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("P1 orders its triggers");
+            }
+            _ => break,
+        }
+    }
+
+    assert!(
+        runner.state().stack.is_empty(),
+        "nothing handed P0 a window, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().players[1].life, life_before + 3);
+}
+
+/// A second instant cast while the first is still on the stack starts something
+/// new: its magecraft trigger is not the first one come round, although the seat
+/// never passed a spell in between. Witherbloom Apprentice: "Magecraft —
+/// Whenever you cast or copy an instant or sorcery spell, each opponent loses 1
+/// life and you gain 1 life."
+#[test]
+fn pass_turn_passes_the_trigger_of_a_second_spell_cast_over_the_first() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature_from_oracle(
+        P1,
+        "Witherbloom Apprentice",
+        2,
+        2,
+        "Magecraft — Whenever you cast or copy an instant or sorcery spell, each opponent loses 1 life and you gain 1 life.",
+    );
+    // Non-card names: only their being cast matters, and they cost nothing.
+    let first = scenario
+        .add_spell_to_hand_from_oracle(P1, "First Whim", true, "You gain 1 life.")
+        .id();
+    let second = scenario
+        .add_spell_to_hand_from_oracle(P1, "Second Whim", true, "You gain 1 life.")
+        .id();
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        state.priority_passes.clear();
+        state.priority_pass_count = 0;
+    }
+    fewer_stops_p0(&mut runner);
+    let life_before = runner.state().players[0].life;
+    drop(runner.cast(first).commit());
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner.act(armed()).expect("P0 installs the request");
+    assert_eq!(
+        runner.life(P0),
+        life_before - 1,
+        "reach guard: first trigger"
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach guard: first spell waits"
+    );
+
+    drop(runner.cast(second).commit());
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(
+        runner.life(P0),
+        life_before - 2,
+        "the second trigger resolved: nothing handed P0 the window"
+    );
+}
+
 fn view_of(runner: &mut GameRunner, viewer: PlayerId) -> ViewerInteraction {
     // A second view of the same runner finds the authority already bound.
     let _ = bind_interaction_authority(
@@ -1604,8 +1731,22 @@ fn pass_turn_keeps_the_held_window_when_mana_removes_the_response() {
     assert!(!view.auto_pass_recommended, "no automatic pass is advised");
     assert_eq!(view.pass_turn_response_to, Some(bolt.0));
 
+    // Stopping the request leaves the window with P0 although nothing in P0's
+    // hand can be paid for now.
+    runner
+        .act(GameAction::CancelAutoPass)
+        .expect("P0 stops passing");
+    assert!(!runner.state().auto_pass.contains_key(&P0), "reach guard");
+    let view = view_of(&mut runner, P0);
+    assert!(
+        !view.auto_pass_recommended,
+        "the stopped window is not passed for P0"
+    );
+    assert_eq!(view.pass_turn_response_to, None);
+
     runner.act(GameAction::PassPriority).expect("P0 passes");
     assert_eq!(runner.life(P0), 17, "P0's own pass resolves Bolt");
+    assert!(runner.state().pass_turn_shortcuts.is_empty());
 }
 
 /// CR 117.3d + CR 400.7: the kept window ends with the seat's pass. The same

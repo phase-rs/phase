@@ -31213,6 +31213,11 @@ pub struct PassTurnShortcut {
     /// round again can be told from one seen for the first time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub passed_triggers: Vec<PassedTrigger>,
+    /// CR 117.3d: set only on a record kept after its request was cancelled at a
+    /// window published as held. That stack entry stays the seat's own decision
+    /// until the seat passes it. Such a record has no `auto_pass` entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_window: Option<ObjectIncarnationRef>,
 }
 
 /// What the engine stores for auto-pass (includes captured state).

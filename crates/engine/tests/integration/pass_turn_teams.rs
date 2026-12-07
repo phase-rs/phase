@@ -546,7 +546,12 @@ fn pass_turn_mindslaver_cancel_follows_the_installer() {
 
     apply(runner.state_mut(), P0, GameAction::CancelAutoPass).expect("P0 cancels");
     assert!(!runner.state().auto_pass.contains_key(&P1));
-    assert!(record(&runner, P1).is_none());
+    // The window was held, so stopping leaves it with the controller.
+    assert!(
+        record(&runner, P1).is_some_and(|record| record.released_window.is_some()),
+        "the held window is kept for the controlled seat"
+    );
+    assert_eq!(published_response(&mut runner, P0), None);
 }
 
 /// CR 605.3a + CR 605.3b: the controller preparing mana from the controlled

@@ -10660,6 +10660,10 @@ fn auto_pass_decision_detail(
             None,
         );
     }
+    // A window the player took back by stopping a held Pass turn is not driven.
+    if priority::window_kept_after_cancel(state, player) {
+        return (AutoPassDecision::Break, None);
+    }
     // Explicit consent clears the interruption at action ingress. An older
     // bounded session cannot acknowledge an object added since that consent.
     if state.auto_pass.contains_key(&player) && priority::auto_pass_interrupted(state, player) {
@@ -11381,6 +11385,15 @@ pub(crate) fn pass_authorization(state: &GameState, owner: PlayerId) -> PassAuth
     } else {
         Some(StackResolutionSessionPriorityDecision::NotActive)
     };
+    // A window the seat took back by stopping its held Pass turn is its own,
+    // unless the seat has since agreed to resolve the stack.
+    if !matches!(
+        session,
+        Some(StackResolutionSessionPriorityDecision::Resolve { .. })
+    ) && priority::window_kept_after_cancel(state, owner)
+    {
+        return decided(Some(false));
+    }
     match session {
         Some(StackResolutionSessionPriorityDecision::Resolve { .. }) => decided(Some(true)),
         None
@@ -11413,17 +11426,14 @@ pub(crate) fn pass_authorization(state: &GameState, owner: PlayerId) -> PassAuth
     }
 }
 
-/// CR 732.2a + CR 732.2b: a shortcut is suggested by the player with priority
-/// and each other player may accept it, so two turn-boundary requests are not a
-/// mutual yield to a recurring trigger. When a reaction-aware Pass turn would
-/// pass an opposing, unyielded trigger that has come round (put on the stack
-/// after it passed the same one, in the same step, with no spell, ability or
-/// land of a player's between: see `priority::note_pass`), and that
-/// trigger's controller also runs a turn-boundary request (or an AutoPass
-/// preference), `seat`'s player takes a fresh decision instead. A trigger seen
-/// for the first time passes like any other object the seat can't answer. The
-/// opposing seat's own automation is read per seat: its turn-boundary request,
-/// or its own AutoPass mode.
+/// The engine's recurrence rule, so that standing pass requests do not run a
+/// loop of triggers by themselves (CR 732.2a covers shortcuts through loops).
+/// When a reaction-aware Pass turn would pass an opposing, unyielded trigger
+/// that has come round (put on the stack after it passed the same one, in the
+/// same step, with no spell, ability or land of a player's between: see
+/// `priority::note_pass`), `seat`'s player takes a fresh decision instead,
+/// however the trigger's controller passes. A trigger seen for the first time
+/// passes like any other object the seat can't answer.
 fn pass_turn_hands_back(state: &GameState, seat: PlayerId) -> bool {
     let Some(record) = priority::pass_turn_shortcut(state, seat) else {
         return false;
@@ -11437,8 +11447,6 @@ fn pass_turn_hands_back(state: &GameState, seat: PlayerId) -> bool {
             .iter()
             .any(|passed| passed.came_round(&trigger, top.id))
             && !state.is_priority_yielded(seat, top)
-            && (end_of_turn_active(state, top.controller)
-                || priority::holds_auto_pass(state, top.controller))
     })
 }
 
@@ -12919,6 +12927,33 @@ fn mana_ability_activation_continues(state: &GameState) -> bool {
 /// mirror would resurrect a preference the player withdrew while another
 /// representative was considering the authorization. CR 805.5b: the seat's own
 /// key only; every other seat is restored as it was.
+/// What a `CancelAutoPass` leaves behind for `seat`: nothing, or the record
+/// marked with the window it keeps. CR 117.3d: where the engine published the
+/// window as held (a response, or a trigger come round), stopping the request
+/// gives the player that window, so the ordinary ladder must not pass it. It
+/// asks the same evaluation that publishes the hold, so the control that offers
+/// to stop and this cannot disagree.
+fn record_keeping_window(state: &GameState, seat: PlayerId) -> Option<PassTurnShortcut> {
+    let record = state.pass_turn_shortcuts.get(&seat)?;
+    if record.released_window.is_some() {
+        return Some(record.clone());
+    }
+    let pending = matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && super::turn_control::pending_decision_bindings(state)
+            .iter()
+            .any(|binding| binding.semantic_owner == seat);
+    if !pending || pass_authorization(state, seat).response_to.is_none() {
+        return None;
+    }
+    Some(PassTurnShortcut {
+        released_window: priority::stack_top_ref(state),
+        held_for: None,
+        consumed_step: None,
+        passed_triggers: Vec::new(),
+        ..record.clone()
+    })
+}
+
 fn withdraw_auto_pass_seat(state: &mut GameState, seat: PlayerId) {
     scrub_seat_auto_pass(state, seat);
     if let Some(baseline) = state
@@ -13574,12 +13609,19 @@ fn apply_action(
                 .into_iter()
                 .filter(|&seat| seat != actor)
                 .collect();
-            for seat in delegated_out {
+            let mut withdrawn = delegated_out;
+            if !delegated_in {
+                withdrawn.push(actor);
+            }
+            // Read before withdrawing, which deletes what says the window is held.
+            let kept: Vec<(PlayerId, PassTurnShortcut)> = withdrawn
+                .iter()
+                .filter_map(|&seat| Some((seat, record_keeping_window(state, seat)?)))
+                .collect();
+            for seat in withdrawn {
                 withdraw_auto_pass_seat(state, seat);
             }
-            if !delegated_in {
-                withdraw_auto_pass_seat(state, actor);
-            }
+            state.pass_turn_shortcuts.extend(kept);
         }
         return Ok(ActionResult::applied(vec![], state.waiting_for.clone()));
     }
@@ -13618,6 +13660,12 @@ fn apply_action(
         // an unchanged re-send (preference sync, reconnect) preserves it.
         if state.priority_passing_mode(actor) != *mode {
             state.priority_passing_interrupted.remove(&actor);
+        }
+        // Choosing AutoPass is asking to be passed, kept windows included.
+        if *mode == crate::types::game_state::PriorityPassingMode::AutoPass {
+            state
+                .pass_turn_shortcuts
+                .retain(|_, record| record.released_window.is_none() || record.installer != actor);
         }
         if *mode == crate::types::game_state::PriorityPassingMode::Standard {
             state.priority_passing_modes.remove(&actor);
@@ -13913,6 +13961,25 @@ fn apply_action(
     // not passing keeps that window. Without this the runner would re-decide
     // after the ability and could pass it for a seat whose new mana no longer
     // pays for the response.
+    // A cast, an activation, a land or a special action taken from a priority
+    // window starts something new: a later trigger is not an earlier chain come
+    // round. Passes, pass authorisations and producing or undoing mana do not.
+    if matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && !matches!(
+            action,
+            GameAction::PassPriority
+                | GameAction::SetAutoPass { .. }
+                | GameAction::BeginResolveAll { .. }
+                | GameAction::RespondResolveAllConsent { .. }
+                | GameAction::RevokeResolveAllConsent { .. }
+                | GameAction::UntapLandForMana { .. }
+        )
+        && !crate::ai_support::activates_mana_ability(state, &action)
+    {
+        for record in state.pass_turn_shortcuts.values_mut() {
+            record.passed_triggers.clear();
+        }
+    }
     if keeps_pass_turn_for_mana
         && matches!(state.waiting_for, WaitingFor::Priority { .. })
         && matches!(
@@ -13969,7 +14036,13 @@ fn apply_action(
                 }
             }
             state.auto_pass.remove(&session_preference_owner);
-            state.pass_turn_shortcuts.remove(&session_preference_owner);
+            if state
+                .pass_turn_shortcuts
+                .get(&session_preference_owner)
+                .is_some_and(|record| record.released_window.is_none())
+            {
+                state.pass_turn_shortcuts.remove(&session_preference_owner);
+            }
         }
     }
 

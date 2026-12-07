@@ -172,6 +172,17 @@ describe("the window the engine hands back from a Pass turn loop", () => {
     controller.dispose();
   });
 
+  it("stays the player's after Stop passing", async () => {
+    publishEnvelope(passWindowEnvelopes.loopCancelled.viewerInteraction, 1);
+    const controller = createGameLoopController({ mode: "online" });
+    controller.start();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(passesSent()).toBe(0);
+    controller.dispose();
+  });
+
   // Reach guard: nothing but the recommendation holds this window.
   it("would be passed if the engine recommended it", async () => {
     publishEnvelope({ ...env.viewerInteraction, autoPassRecommended: true }, 1);

@@ -68,11 +68,14 @@ pub(crate) struct PriorityPassOutcome {
 /// The identity of the top stack entry. An ability entry has no object, and its
 /// id is never reused.
 pub(crate) fn stack_top_ref(state: &GameState) -> Option<ObjectIncarnationRef> {
-    let top = state.stack.back()?;
-    Some(state.objects.get(&top.id).map_or_else(
-        || ObjectIncarnationRef::of(top.id, 0),
+    state.stack.back().map(|top| stack_entry_ref(state, top))
+}
+
+fn stack_entry_ref(state: &GameState, entry: &StackEntry) -> ObjectIncarnationRef {
+    state.objects.get(&entry.id).map_or_else(
+        || ObjectIncarnationRef::of(entry.id, 0),
         ObjectIncarnationRef::from_object,
-    ))
+    )
 }
 
 /// What a seat's pass changes in its Pass turn record.
@@ -91,6 +94,18 @@ pub(crate) fn note_pass(state: &mut GameState, seat: PlayerId) {
         | StackEntryKind::KeywordAction { .. } => true,
         StackEntryKind::TriggeredAbility { .. } | StackEntryKind::CombatDamage { .. } => false,
     });
+    if let Some(kept) = state
+        .pass_turn_shortcuts
+        .get(&seat)
+        .and_then(|record| record.released_window)
+    {
+        // The kept window ends with the seat's pass over it, or with the entry
+        // leaving the stack another way. A pass over something above keeps it.
+        if Some(kept) == top || !stack_holds(state, kept) {
+            state.pass_turn_shortcuts.remove(&seat);
+        }
+        return;
+    }
     if let Some(record) = state.pass_turn_shortcuts.get_mut(&seat) {
         if record.held_for == top {
             record.held_for = None;
@@ -108,6 +123,23 @@ pub(crate) fn note_pass(state: &mut GameState, seat: PlayerId) {
             }
         }
     }
+}
+
+fn stack_holds(state: &GameState, entry: ObjectIncarnationRef) -> bool {
+    state
+        .stack
+        .iter()
+        .any(|held| stack_entry_ref(state, held) == entry)
+}
+
+/// CR 117.3d + CR 723.5: whether the live window is one `seat` took back by
+/// cancelling a held Pass turn, and the same player still answers for the seat.
+pub(crate) fn window_kept_after_cancel(state: &GameState, seat: PlayerId) -> bool {
+    state.pass_turn_shortcuts.get(&seat).is_some_and(|record| {
+        record.released_window.is_some()
+            && record.released_window == stack_top_ref(state)
+            && record.installer == turn_control::authorized_submitter_for_player(state, seat)
+    })
 }
 
 /// The opposing triggered ability on top of the stack, from `seat`'s side.
@@ -520,6 +552,7 @@ pub(crate) fn record_pass_turn_shortcut(
             consumed_step: None,
             held_for: None,
             passed_triggers: Vec::new(),
+            released_window: None,
         },
     );
 }
@@ -536,7 +569,8 @@ pub(crate) fn pass_turn_shortcut(state: &GameState, seat: PlayerId) -> Option<&P
         return None;
     }
     let record = state.pass_turn_shortcuts.get(&seat)?;
-    (state.auto_pass.get(&seat) == Some(&record.mode)
+    (record.released_window.is_none()
+        && state.auto_pass.get(&seat) == Some(&record.mode)
         && matches!(
             record.mode,
             AutoPassMode::UntilTurnBoundary {
@@ -583,7 +617,8 @@ pub(crate) fn pass_turn_record_expired(state: &GameState, seat: PlayerId) -> boo
 
 fn pass_turn_record_any_authority(state: &GameState, seat: PlayerId) -> Option<&PassTurnShortcut> {
     let record = state.pass_turn_shortcuts.get(&seat)?;
-    (state.auto_pass.get(&seat) == Some(&record.mode)
+    (record.released_window.is_none()
+        && state.auto_pass.get(&seat) == Some(&record.mode)
         && matches!(
             record.mode,
             AutoPassMode::UntilTurnBoundary {
