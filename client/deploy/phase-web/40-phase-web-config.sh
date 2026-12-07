@@ -14,8 +14,11 @@
 # project's auth redirect allow-list must include this site's origin. The anon
 # key is public by design; Row-Level Security is the access control.
 #
-# /config.js is served to every visitor, so both Supabase values are written
-# only in a shape that cannot carry a secret, and anything else is left out,
+# /config.js is served to every visitor, so each Supabase value is written
+# only when it matches the shape below, which screens out the listed credential
+# formats. It cannot prove an allowed URL path holds no secret: operators must
+# supply a public project base URL and a publishable key, and the client still
+# checks that the URL is usable. Anything else is left out,
 # reported at start by variable name, and the client keeps its build-time
 # project:
 #   - PHASE_SUPABASE_URL must be a lowercase http:// or https:// URL of a DNS

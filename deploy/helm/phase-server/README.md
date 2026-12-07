@@ -674,7 +674,10 @@ project's Site URL instead of back to this site. The anon key is public by
 design, as Row-Level Security is the access control.
 
 Because `/config.js` is served to every visitor, the container writes each
-Supabase value only in a shape that cannot carry a secret. Anything else is
+Supabase value only when it matches the shape below, which screens out the
+listed credential formats. The check cannot prove that an allowed URL path
+holds no secret, so supply a public project base URL and a publishable key;
+the client still checks that the URL is usable. Anything else is
 left out with a start-log line naming the variable, never its value, and the
 client keeps its build-time project:
 
