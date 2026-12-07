@@ -1499,6 +1499,10 @@ pub(crate) fn undoable_mana_taps(state: &GameState, player: PlayerId) -> Vec<Obj
 /// a tap made after an observed one is not undoable either. A tap whose
 /// triggered mana abilities are still suspended on a choice is not recorded:
 /// their observers are collected only once the choice is answered.
+/// CR 605.4a: nor is a tap recorded when a triggered mana ability it sets off
+/// does more than add mana (Overabundance's damage, Winter's Night's "doesn't
+/// untap" effect); that ability resolves with the tap, and undo reverses only
+/// the mana and the tap ([`tap_sets_off_non_mana_triggered_mana`]).
 /// Callers decide the penalty axis (`ManaSourcePenalty::is_undoable`) first.
 pub(crate) fn record_undoable_mana_tap(
     state: &mut GameState,
@@ -1526,6 +1530,7 @@ pub(crate) fn record_undoable_mana_tap(
             .deferred_triggers
             .iter()
             .any(|context| context.observes_mana_production())
+        || tap_sets_off_non_mana_triggered_mana(state, player, source_id, events)
     {
         return;
     }
@@ -1534,6 +1539,41 @@ pub(crate) fn record_undoable_mana_tap(
         .entry(player)
         .or_default()
         .push(source_id);
+}
+
+/// CR 605.4a + CR 605.3b: whether a triggered mana ability that `player`'s
+/// tap of `source_id` sets off does more than add mana. It resolves with the
+/// tap (CR 605.4a): after this record on the `ability_index: None` fallback
+/// route, before it on the printed-ability and `ActivateAbility` routes.
+/// Either way an undo returns only the mana and the tap, never the ability's
+/// damage or "doesn't untap" effect. The abilities asked about come from the
+/// inline pass's own coupling builder, its condition gate included, so the
+/// record and the resolution agree on which abilities fire.
+fn tap_sets_off_non_mana_triggered_mana(
+    state: &mut GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    events: &[GameEvent],
+) -> bool {
+    super::layers::flush_layers(state);
+    super::trigger_index::ensure_ready(state);
+    let state = &*state;
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::TappedForMana { player_id, source_id: tapped, .. }
+                    | GameEvent::ManaAbilityProduced { player_id, source_id: tapped, .. }
+                    if *player_id == player && *tapped == source_id
+            )
+        })
+        .any(|event| {
+            let candidates = super::trigger_index::candidates_for_event(state, event);
+            super::triggers::inline_tap_mana_trigger_abilities(state, event, candidates)
+                .iter()
+                .any(|(_, ability)| !mana_abilities::chain_is_all_mana(ability))
+        })
 }
 
 /// CR 605.3b: withdraw any undo recorded for `player`'s tap of `source_id` once
@@ -2225,14 +2265,17 @@ pub(crate) fn trigger_chain_benefits_controller(trigger: &TriggerDefinition) -> 
 /// ability — mode `TapsForMana`, `ManaAbilityProduced`, or `ManaAdded` whose `execute` chain contains
 /// any effect other than mana production.
 ///
-/// Such a trigger FAILS CR 605.1b's mana-ability criteria (it does not "add mana
-/// to a player's mana pool when it resolves"), so it goes on the stack and uses
-/// a priority window (CR 603.3) — unlike a pure-mana tap trigger, which is a
-/// mana ability that resolves inline without the stack (CR 605.4a). That stack
-/// use is exactly why a beneficial one is worth holding for. A whole-`Effect::Mana`
-/// chain (the aura mana-fixing case: Utopia Sprawl, Fertile Ground) is excluded —
-/// mirrors `chain_has_non_mana_effect`, but here the top-level `execute.effect`
-/// is also inspected (it carries the trigger's own effect, not mana production).
+/// When no link of that chain adds mana, the trigger fails CR 605.1b and goes on
+/// the stack, using a priority window (CR 605.5a, CR 603.3); that stack use is why
+/// a beneficial one is worth holding for. When the chain also adds mana
+/// (Overabundance, Barbflare Gremlin, Winter's Night) it is a triggered mana
+/// ability that resolves immediately without the stack (CR 605.1, CR 605.4a), and
+/// this predicate over-approximates it; no such printed chain passes
+/// [`trigger_chain_benefits_controller`], so no hold decision reads the
+/// over-approximation. A whole-`Effect::Mana` chain (the aura mana-fixing case:
+/// Utopia Sprawl, Fertile Ground) is excluded — mirrors
+/// `chain_has_non_mana_effect`, but here the top-level `execute.effect` is also
+/// inspected (it carries the trigger's own effect, not mana production).
 pub(crate) fn is_non_mana_tap_trigger(trigger: &TriggerDefinition) -> bool {
     matches!(
         trigger.mode,
