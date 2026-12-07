@@ -13817,6 +13817,7 @@ mod continuity_tests {
             }),
             GameAction::TapLandForMana {
                 selection: selection(),
+                payment_mode: CastPaymentMode::Auto,
             },
             GameAction::ActivateManaSource {
                 selection: selection(),
