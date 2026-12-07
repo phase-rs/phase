@@ -1035,9 +1035,9 @@ type CastOptions = Omit<Parameters<typeof loadBoard>[1] & object, "custom"> & { 
 
 // Fireball is cast the way a player could: printed cost {X}{R}, X=4, four legal targets (both
 // players and a Grizzly Bears on each side, CR 115.4), so {1} more for each target beyond the first
-// makes 4 + 1 + 3 = 8 mana from eight Mountains. It is a sorcery, so it is alone on the stack.
-// With `crasher`, player 0 also controls a Festival Crasher, whose trigger goes on the stack above
-// Fireball.
+// makes 4 + 1 + 3 = 8 mana from eight Mountains. It is a sorcery, cast on an empty stack.
+// With `crasher`, player 0 also controls a Festival Crasher (a fifth legal target, not chosen),
+// whose trigger goes on the stack above Fireball.
 async function castFireball(page: Page, { crasher = false, ...options }: CastOptions & { crasher?: boolean } = {}) {
   const bears = cardExport("grizzly bears");
   const mountains = Array.from({ length: 8 }, (_, index): [number, CardExport] => [50 + index, mountainExport]);
@@ -2128,7 +2128,7 @@ async function boltBoxesWithNeighbourRaised(page: Page, ids: number[], dock: "le
     expect(name.x - card.x).toBeCloseTo(dock === "right" ? 30 : 7, 0);
   }
   // Each card under the top one is raised in turn, over the cards drawn after it.
-  for (const raised of ids.keys().filter((index) => index < ids.length - 1)) {
+  for (const raised of ids.slice(0, -1).keys()) {
     for (const other of [...ids.keys()].filter((index) => index !== raised)) {
       for (const corner of ["top-left", "bottom-right"] as const) {
         // Raise the neighbour by a tap on its strip.
