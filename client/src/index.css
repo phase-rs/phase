@@ -186,7 +186,8 @@ html {
   }
 
   [data-tap-through] > :where(:not([data-tap-through])) {
-    pointer-events: auto;
+    /* An input gate above (GamePage while reconnecting) sets --tap-through-events: none, so nothing is switched back on. */
+    pointer-events: var(--tap-through-events, auto);
   }
 }
 

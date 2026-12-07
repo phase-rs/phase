@@ -30,7 +30,7 @@ import { type BlockerAssignments, useUiStore } from "../../stores/uiStore.ts";
 import { blockersByAttacker, blockTargetSelection, partitionBlockTargets } from "../../utils/combat.ts";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { MeldedCardFrame } from "./MeldedCardFrame.tsx";
-import { permanentTapAngle, tapRestOverhangCss } from "./tapGeometry.ts";
+import { permanentTapAngle, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
 import { useTiltHold } from "./useTiltHold.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { PermanentCard } from "./PermanentCard.tsx";
@@ -364,6 +364,8 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   }
 
   const staggerPx = groupStaggerPx(rowType);
+  // Each member sits in its own stacking context, so the layer a small tilt takes (PermanentCard) must be on that wrapper too.
+  const tiltLayer = groupTilted && permanentTapAngle(isCompactHeight, tapRotation) <= 45 ? TILTED_CARD_Z_INDEX : 0;
 
   return (
     <div
@@ -386,7 +388,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
             left: `${i * staggerPx}px`,
             // A preview source must rise above unselected cards in this local
             // stacking context; its own outline cannot escape this wrapper.
-            zIndex: manaPaymentPreviewSourceIds.includes(id) ? group.count + i : i,
+            zIndex: tiltLayer + (manaPaymentPreviewSourceIds.includes(id) ? group.count + i : i),
           }}
         >
           <PermanentCard objectId={id} />

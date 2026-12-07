@@ -267,6 +267,8 @@ function CompactCommandDock({
         type="button"
         onClick={openDock}
         className="relative flex h-12 w-12 items-center justify-center rounded-lg border border-amber-400/60 bg-stone-900 shadow-md transition-transform hover:scale-105"
+        // A split seat zoomed to fit its cards (useFitSeatZoom) must not shrink this touch target below its size.
+        style={{ zoom: "calc(1 / var(--seat-zoom, 1))" }}
         title={label}
         aria-expanded={open}
       >

@@ -157,29 +157,46 @@ export function tapSweepClearance(face: "--card" | "--art-crop", angle: number) 
   const blockPeak = `min(${sweep}rad, atan2(${width}, ${height}))`;
   const inlinePeak = `min(${sweep}rad, atan2(${height}, ${width}))`;
   return {
-    block: `max(0px, calc((${width} * sin(${blockPeak}) + ${height} * cos(${blockPeak}) - ${height}) / 2))`,
-    inline: `max(0px, calc((${height} * sin(${inlinePeak}) + ${width} * cos(${inlinePeak}) - ${width}) / 2))`,
+    block: `max(0px, calc(${projectedOverhangCss(height, width, blockPeak)}))`,
+    inline: `max(0px, calc(${projectedOverhangCss(width, height, inlinePeak)}))`,
   };
 }
 
 /** The full-card face is an inline-block inside a block wrapper, so the wrapper (and the tilting root) is taller than the face by the line
  * box's gap below the baseline, about 0.3em at the board's font. The tilt pivots on the taller box, so the reserve counts it. */
 export const FULL_CARD_LINE_GAP_EM = 0.3;
+/** A small tilt's layer: above the lands and support cells (z-10), below the seat HUD (z-20). */
+export const TILTED_CARD_Z_INDEX = 11;
 const ROOT_FONT_PX = 16;
 
 /** Rounding slack on each side of a tapped card: a split pane's zoomed cards round past an exact reserve. */
 const INLINE_SLACK_PX = 1;
 
-/** The part of a tapped card's inline overhang that does not scale with card height (the line gap above), in px per side. */
-export function tapRestOverhangFixedPx(isArtCrop: boolean, angle: number): number {
-  return INLINE_SLACK_PX + (isArtCrop ? 0 : FULL_CARD_LINE_GAP_EM * ROOT_FONT_PX * Math.sin(angle * Math.PI / 180) / 2);
-}
+/** How far a `width` x `height` face rotated by `angle` radians paints past each side of its own width, around the same centre.
+ * Swap the two to get how far it paints above and below its height. */
+const projectedOverhang = (width: number, height: number, angle: number) => (height * Math.sin(angle) + width * (Math.cos(angle) - 1)) / 2;
+/** The same projection in CSS, where `peak` is the angle expression to evaluate it at. */
+const projectedOverhangCss = (width: string, height: string, peak: string) =>
+  `(${height} * sin(${peak}) + ${width} * cos(${peak}) - ${width}) / 2`;
 
 /** The furthest angle (radians) the tap spring reaches on the way to `angle`: it overshoots. */
 const sweptAngle = (angle: number) => Math.min(Math.PI / 2, angle * Math.PI / 180 * SWEEP_MULTIPLIER);
 /** The angle the inline reserve is sized for. A small tilt takes its resting reserve (its overshoot paints into the row gap, and a
  * wider reserve wraps narrow lands rows); a quarter turn paints widest halfway, so it takes the whole sweep. */
 const inlineAngle = (angle: number) => (angle > 45 ? sweptAngle(angle) : angle * Math.PI / 180);
+/** The angle at which a face of aspect w/h = `aspect` paints widest within that reserve. */
+const inlinePeakAngle = (aspect: number, angle: number) => Math.min(inlineAngle(angle), Math.atan2(1, aspect));
+
+/** The part of a tapped card's inline overhang that does not scale with card height (the full-card line gap), in px per side, at the
+ * same angle as the part that does. */
+export function tapRestOverhangFixedPx(isArtCrop: boolean, aspect: number, angle: number): number {
+  return INLINE_SLACK_PX + (isArtCrop ? 0 : FULL_CARD_LINE_GAP_EM * ROOT_FONT_PX * Math.sin(inlinePeakAngle(aspect, angle)) / 2);
+}
+
+/** How far a resting tilt of `angle` degrees paints above (and below) a face, per unit of card height. */
+export function tapRestSpill(aspect: number, angle: number): number {
+  return projectedOverhang(1, aspect, angle * Math.PI / 180);
+}
 
 /** The room a row reserves per side for a tilting card, per unit of card height. A card of aspect w/h = `aspect` rotated by x paints
  * (h*sin x + w*cos x) wide and (w*sin x + h*cos x) tall around the same centre; each peaks at its own angle. A classic 90-degree tap
@@ -187,10 +204,9 @@ const inlineAngle = (angle: number) => (angle > 45 ? sweptAngle(angle) : angle *
  */
 export function tapRestOverhang(aspect: number, angle: number): { inline: number; block: number } {
   const block = Math.min(sweptAngle(angle), Math.atan2(aspect, 1));
-  const inline = Math.min(inlineAngle(angle), Math.atan2(1, aspect));
   return {
-    inline: Math.max(0, (Math.sin(inline) + aspect * (Math.cos(inline) - 1)) / 2),
-    block: reservesBlock(angle) ? Math.max(0, (aspect * Math.sin(block) + Math.cos(block) - 1) / 2) : 0,
+    inline: Math.max(0, projectedOverhang(aspect, 1, inlinePeakAngle(aspect, angle))),
+    block: reservesBlock(angle) ? Math.max(0, projectedOverhang(1, aspect, block)) : 0,
   };
 }
 
@@ -207,8 +223,8 @@ export function tapRestOverhangCss(face: "--card" | "--art-crop", angle: number,
   const blockPeak = `min(${sweptAngle(angle)}rad, atan2(${w}, ${h}))`;
   const inlinePeak = `min(${inlineAngle(angle)}rad, atan2(${hInline}, ${w}))`;
   return {
-    inline: `max(0px, calc((${hInline} * sin(${inlinePeak}) + ${w} * cos(${inlinePeak}) - ${w}) / 2 + ${INLINE_SLACK_PX}px))`,
-    block: reservesBlock(angle) ? `max(0px, calc((${w} * sin(${blockPeak}) + ${h} * cos(${blockPeak}) - ${h}) / 2))` : "0px",
+    inline: `max(0px, calc(${projectedOverhangCss(w, hInline, inlinePeak)} + ${INLINE_SLACK_PX}px))`,
+    block: reservesBlock(angle) ? `max(0px, calc(${projectedOverhangCss(h, w, blockPeak)}))` : "0px",
   };
 }
 

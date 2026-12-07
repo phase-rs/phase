@@ -59,7 +59,7 @@ import {
   collectObjectActions,
   resolveObjectActivation,
 } from "../../viewmodel/cardActionChoice.ts";
-import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, tapRestOverhangCss } from "./tapGeometry.ts";
+import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
 import { useTiltHold } from "./useTiltHold.ts";
 
 interface PermanentCardProps {
@@ -97,8 +97,6 @@ function attachmentReachPx(card: Element): number {
 // attached?" + "what type?" signal; the actual card is hover-accessible
 // via the recursive PermanentCard's existing handlers.
 const HOVERED_CARD_Z_INDEX = 60;
-/** Above the lands and support layer (z-10), below the seat HUD (z-20). */
-const TILTED_CARD_Z_INDEX = 11;
 const HOVERED_ATTACHMENT_HOST_Z_INDEX = 80;
 const EMPTY_KEYWORD_BADGES: Keyword[] = [];
 const EMPTY_LINKED_EXILE_IDS: ObjectId[] = [];

@@ -25,12 +25,14 @@ export function useTiltHold(tapped: number): number {
  */
 export function useHeldTapIds(tapped: readonly number[]): readonly number[] {
   const [held, setHeld] = useState(tapped);
-  const arrived = tapped.filter((id) => !held.includes(id));
+  const heldSet = new Set(held);
+  const arrived = tapped.filter((id) => !heldSet.has(id));
   if (arrived.length > 0) setHeld([...held, ...arrived]);
   const key = tapped.join(",");
   useEffect(() => {
     const current = key ? key.split(",").map(Number) : [];
-    if (held.every((id) => current.includes(id))) return;
+    const currentSet = new Set(current);
+    if (held.every((id) => currentSet.has(id))) return;
     const timeout = setTimeout(() => setHeld(current), TILT_SETTLE_MS);
     return () => clearTimeout(timeout);
   }, [key, held]);

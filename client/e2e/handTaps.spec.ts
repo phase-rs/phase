@@ -30,7 +30,20 @@ const database = {
   "sol ring": card("Sol Ring", "Artifact", 1, [], "{T}: Add {C}{C}."),
 };
 
-function boardState(hand: number, seats: number) {
+/** Cards the engine lets the viewer cast from outside the hand: they fan out as a wing on each side of it. */
+const wingCards = {
+  exile: {
+    name: "Brazen Borrower", card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Faerie", "Rogue"] },
+    mana_cost: { type: "Cost", generic: 1, shards: ["Blue", "Blue"] }, keywords: ["Flash", "Flying"],
+  },
+  graveyard: {
+    name: "Think Twice", card_type: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+    mana_cost: { type: "Cost", generic: 1, shards: ["Blue"] },
+    keywords: [{ Flashback: { type: "Mana", data: { type: "Cost", generic: 2, shards: ["Blue"] } } }],
+  },
+};
+
+function boardState(hand: number, seats: number, wings = false) {
   const ids = Array.from({ length: seats }, (_, id) => id);
   const object = (id: number, owner: number, zone: "Hand" | "Battlefield") => {
     const source = zone === "Hand" ? database["sol ring"] : database.island;
@@ -45,22 +58,36 @@ function boardState(hand: number, seats: number) {
   };
   const inHand = Array.from({ length: hand }, (_, index) => object(100 + index, 0, "Hand"));
   const lands = ids.map((seat) => object(200 + seat, seat, "Battlefield"));
-  const all = [...inHand, ...lands];
+  // Island's own mana ability, as the card data publishes it, so the engine can pay for the wing cards.
+  const tapForBlue = [{ kind: "Activated", effect: { type: "Mana", produced: { type: "Fixed", colors: ["Blue"] } }, cost: { type: "Tap" }, is_mana_ability: true }];
+  const island = (id: number) => ({ ...object(id, 0, "Battlefield"), card_types: database.island.card_type, base_card_types: database.island.card_type, abilities: tapForBlue, base_abilities: tapForBlue });
+  if (wings) lands.push(...([island(300), island(301), island(302)] as unknown as typeof lands));
+  const wing = (id: number, zone: "Exile" | "Graveyard") => {
+    const source = zone === "Exile" ? wingCards.exile : wingCards.graveyard;
+    return {
+      ...object(id, 0, "Hand"), zone, name: source.name, base_name: source.name, card_types: source.card_type, base_card_types: source.card_type,
+      mana_cost: source.mana_cost, base_mana_cost: source.mana_cost, keywords: source.keywords, base_keywords: source.keywords,
+      casting_permissions: zone === "Exile" ? [{ type: "AdventureCreature" }] : [],
+    };
+  };
+  const exiled = wings ? [wing(400, "Exile")] : [];
+  const graveyard = wings ? [wing(401, "Graveyard")] : [];
+  const all = [...inHand, ...lands, ...exiled, ...graveyard];
   return {
     ...nativeDefaults,
     rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
-    players: ids.map((id) => ({ ...nativePlayerDefaults, id, library: [], graveyard: [], hand: id === 0 ? inHand.map((entry) => entry.id) : [] })),
+    players: ids.map((id) => ({ ...nativePlayerDefaults, id, library: [], graveyard: id === 0 ? graveyard.map((entry) => entry.id) : [], hand: id === 0 ? inHand.map((entry) => entry.id) : [] })),
     seat_order: ids,
     objects: Object.fromEntries(all.map((entry) => [entry.id, entry])),
     battlefield: lands.map((entry) => entry.id),
-    stack: [], exile: [], command_zone: [], next_object_id: 5000,
+    stack: [], exile: exiled.map((entry) => entry.id), command_zone: [], next_object_id: 5000,
     priority_player: 0, priority_passes: [],
     waiting_for: { type: "Priority", data: { player: 0 } },
     priority_passing_modes: { 0: "FullControl" },
   };
 }
 
-async function loadBoard(page: Page, hand: number, seats = 2) {
+async function loadBoard(page: Page, hand: number, seats = 2, wings = false) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -75,19 +102,21 @@ async function loadBoard(page: Page, hand: number, seats = 2) {
   }, seats > 2 ? "split" : "focused");
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(hand, seats)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(hand, seats, wings)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
   await expect(page.locator("[data-hand-card]")).toHaveCount(hand);
   await page.waitForTimeout(2000);
 }
 
-/** Every point of every hand card (4px grid): how many reach a hand card, and which elements that paint nothing take the others. */
+/** Every point of every hand card (4px grid). Which card shows at a point is recorded first, with only the hand taking events: how
+ *  many points reach that card, which reach another card, and which elements that paint nothing take the rest. */
 async function sweepHand(page: Page) {
   return page.evaluate(() => {
     const only = document.createElement("style");
-    only.textContent = "* { pointer-events: none !important } [data-hand-card], [data-hand-card] * { pointer-events: auto !important }";
-    const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
+    const fan = "[data-hand-card], [data-zone-fan-card]";
+    only.textContent = "* { pointer-events: none !important } :is([data-hand-card], [data-zone-fan-card]), :is([data-hand-card], [data-zone-fan-card]) * { pointer-events: auto !important }";
+    const cards = Array.from(document.querySelectorAll<HTMLElement>(fan));
     const points: [number, number, HTMLElement][] = [];
     document.head.append(only);
     for (const card of cards) {
@@ -106,21 +135,32 @@ async function sweepHand(page: Page) {
     let tappable = 0;
     let highest: { x: number; y: number; id: string } | undefined;
     const unseen = new Set<string>();
+    const wrong = new Set<string>();
+    const overlapped = new Set<string>();
     for (const [x, y, card] of points) {
       const hit = document.elementFromPoint(x, y);
-      const taken = hit?.closest<HTMLElement>("[data-hand-card]");
+      const taken = hit?.closest<HTMLElement>(fan);
+      if (taken && taken !== card) {
+        wrong.add(`card ${card.dataset.objectId} gave its tap to card ${taken.dataset.objectId}`);
+        continue;
+      }
       if (taken) {
         tappable++;
         // A finger is not a pixel: a touch screen snaps a tap near an edge to the neighbouring card.
-        const solid = [[-12, 0], [12, 0], [0, 12], [0, -2]].every(([dx, dy]) => document.elementFromPoint(x + dx, y + dy)?.closest("[data-hand-card]") === taken);
-        if (solid && (!highest || y < highest.y)) highest = { x, y, id: taken.dataset.objectId! };
+        const solid = card.matches("[data-hand-card]") && [[-12, 0], [12, 0], [0, 12], [0, -2]].every(([dx, dy]) => document.elementFromPoint(x + dx, y + dy)?.closest(fan) === card);
+        if (card.matches("[data-zone-fan-card]") && cards.some((other) => {
+          if (!other.matches("[data-hand-card]")) return false;
+          const o = other.getBoundingClientRect();
+          return x > o.left && x < o.right && y > o.top && y < o.bottom;
+        })) overlapped.add(card.dataset.zoneFanCard!);
+        if (solid && (!highest || y < highest.y)) highest = { x, y, id: card.dataset.objectId! };
         continue;
       }
       let node = hit;
       while (node && !node.contains(card) && !paints(node)) node = node.parentElement;
       if (!node || node.contains(card)) unseen.add(`${hit?.tagName.toLowerCase()}.${hit?.getAttribute("class")}`.slice(0, 120));
     }
-    return { tappable, highest, unseen: [...unseen] };
+    return { tappable, highest, unseen: [...unseen], wrong: [...wrong], overlapped: [...overlapped].sort() };
   });
 }
 
@@ -153,7 +193,8 @@ for (const size of sizes) {
 
     test(`every part of ${size.hand} hand cards that shows takes the tap`, async ({ page }) => {
       await loadBoard(page, size.hand, size.seats);
-      const { tappable, highest, unseen } = await sweepHand(page);
+      const { tappable, highest, unseen, wrong } = await sweepHand(page);
+      expect(wrong).toEqual([]);
       expect(unseen).toEqual([]);
       expect(tappable).toBeGreaterThan(500);
       await expectRailButtonsTappable(page);
@@ -211,3 +252,114 @@ test.describe("the rail keeps its own taps, desktop", () => {
     await expect.poll(async () => Math.round(before.x - (await rail.boundingBox())!.x)).toBeGreaterThan(150);
   });
 });
+
+for (const [name, viewport, touch] of [["iPad portrait", { width: 768, height: 1024 }, true], ["desktop", { width: 1920, height: 1080 }, false]] as const) {
+  test.describe(`${name} with a castable card in exile and in the graveyard`, () => {
+    test.use({ viewport, hasTouch: touch, isMobile: touch });
+
+    test("each point where a wing and the hand overlap goes to the card painted on top", async ({ page }) => {
+      await loadBoard(page, 7, 2, true);
+      await expect(page.locator("[data-zone-fan-card]")).toHaveCount(2);
+      const { unseen, wrong, overlapped } = await sweepHand(page);
+      expect(overlapped).toEqual(["Exile", "Graveyard"]);
+      expect(wrong).toEqual([]);
+      expect(unseen).toEqual([]);
+    });
+  });
+}
+
+test.describe("the hand's own gestures, iPad portrait", () => {
+  test.use({ viewport: { width: 768, height: 1024 }, hasTouch: true, isMobile: true });
+
+  test("holding a fanned card previews it, and releasing does not open the drawer", async ({ page }) => {
+    await loadBoard(page, 7);
+    const card = page.locator("[data-hand-card]").last();
+    const box = (await card.boundingBox())!;
+    const point = { x: box.x + box.width / 2, y: box.y + 24 };
+    const touch = await page.context().newCDPSession(page);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+    await expect(card).toHaveAttribute("data-hand-touch-active", "true");
+    await expect(page.locator("[data-card-preview]").first()).toBeVisible();
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+    await expect(page.getByText("Hand (7)", { exact: true })).toHaveCount(0);
+  });
+
+  test("a rail control that covers a hand card keeps its own tap", async ({ page }) => {
+    await loadBoard(page, 12);
+    // Every enabled rail button that shares area with a fanned card, at a point inside both.
+    const shared = await page.evaluate(() => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-flex-zone="actionRail"] button'))
+      .filter((button) => button.checkVisibility() && !button.disabled)
+      .flatMap((button) => {
+        const b = button.getBoundingClientRect();
+        for (const card of Array.from(document.querySelectorAll("[data-hand-card]"))) {
+          const c = card.getBoundingClientRect();
+          const left = Math.max(b.left, c.left), right = Math.min(b.right, c.right), top = Math.max(b.top, c.top), bottom = Math.min(b.bottom, c.bottom);
+          if (right - left < 8 || bottom - top < 8) continue;
+          const x = (left + right) / 2, y = (top + bottom) / 2;
+          return [{ x, y, name: button.getAttribute("aria-label") ?? button.textContent ?? "", own: button.contains(document.elementFromPoint(x, y)) }];
+        }
+        return [];
+      }));
+    expect(shared.length, "a rail control covers the fan").toBeGreaterThan(0);
+    expect(shared.filter((entry) => !entry.own)).toEqual([]);
+
+    // And they act: a real tap at the shared point of each control that opens something opens it.
+    const at = (pattern: RegExp) => shared.find((entry) => pattern.test(entry.name))!;
+    const phases = at(/^Current phase/), drawer = at(/^View full hand/), fewer = at(/^Fewer stops$/);
+    await page.touchscreen.tap(phases.x, phases.y);
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    const pressed = () => page.getByRole("button", { name: "Fewer stops", exact: true }).getAttribute("aria-pressed");
+    const before = await pressed();
+    await page.touchscreen.tap(fewer.x, fewer.y);
+    await expect.poll(pressed).not.toBe(before);
+    const turn = page.getByRole("button", { name: /^Current phase/ });
+    const phase = await turn.getAttribute("aria-label");
+    const pass = at(/^Pass$/);
+    await page.touchscreen.tap(pass.x, pass.y);
+    await expect(turn).not.toHaveAttribute("aria-label", phase!);
+    await page.touchscreen.tap(drawer.x, drawer.y);
+    await expect(page.getByText("Hand (12)", { exact: true })).toBeVisible();
+  });
+});
+
+// While the page reconnects it gates the board grid with these classes (GamePage.tsx; GamePage.bracketViolation.test.tsx proves
+// the page adds and removes them). Nothing the tap-through rule switches on may take input then.
+const RECONNECT_GATE = ["pointer-events-none", "[--tap-through-events:none]"];
+
+for (const [name, viewport, touch] of [["touch", { width: 768, height: 1024 }, true], ["mouse", { width: 1920, height: 1080 }, false]] as const) {
+  test.describe(`the reconnect gate, ${name}`, () => {
+    test.use({ viewport, hasTouch: touch, isMobile: touch });
+
+    test("an opponent's card and the hand take nothing while gated, and work again after", async ({ page }) => {
+      await loadBoard(page, 7);
+      const grid = page.locator("[data-board-grid]");
+      const card = page.getByTestId("player-area-1").locator("[data-permanent-card]").first();
+      const box = (await card.boundingBox())!;
+      const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      const takers = () => page.evaluate(({ x, y }) => {
+        const hit = document.elementFromPoint(x, y);
+        const handCard = document.querySelector("[data-hand-card]:last-of-type") ?? document.querySelector("[data-hand-card]")!;
+        const h = handCard.getBoundingClientRect();
+        return {
+          card: Boolean(hit?.closest("[data-permanent-card]")),
+          hand: Boolean(document.elementFromPoint(h.left + h.width / 2, h.top + 24)?.closest("[data-player-hand]")),
+        };
+      }, at);
+      const press = () => (touch ? page.touchscreen.tap(at.x, at.y) : page.mouse.click(at.x, at.y));
+      await page.evaluate(() => addEventListener("pointerdown", (event) => {
+        document.body.dataset.pressed = (event.target as Element).closest("[data-permanent-card]") ? "card" : "other";
+      }, { capture: true }));
+      await grid.evaluate((element, classes) => element.classList.add(...classes), RECONNECT_GATE);
+      expect(await takers()).toEqual({ card: false, hand: false });
+      await press();
+      await expect(page.locator("body")).toHaveAttribute("data-pressed", "other");
+      await grid.evaluate((element, classes) => element.classList.remove(...classes), RECONNECT_GATE);
+      expect(await takers()).toEqual({ card: true, hand: true });
+      await press();
+      await expect(page.locator("body")).toHaveAttribute("data-pressed", "card");
+    });
+  });
+}

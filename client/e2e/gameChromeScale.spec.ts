@@ -2262,7 +2262,6 @@ for (const seats of [2, 4] as const) {
         bands: { top: { pct: 6, pxCap: 40 }, bottom: { pct: 6, pxCap: 40 } },
       });
       const area = page.getByTestId("player-area-1");
-      const middle = area.locator('[data-debug-label="Middle Row"]').locator("../..");
       const land = area.locator('[data-permanent-card="111"]');
       const support = area.locator('[data-permanent-card="121"]');
       let previousLandWidth = 0;
@@ -2273,35 +2272,29 @@ for (const seats of [2, 4] as const) {
         await expect(support).toBeVisible();
         // Strict painted growth, not merely an inherited CSS token. The
         // reviewed subtree override leaves both widths constant and fails.
-        // "Fitted" means the row carries a zoom (non-empty style) below 1; an
-        // unzoomed row reads Number("") = 0 and keeps the original 20% step.
-        // A band too short for the chosen size shrinks the lands and support rows
-        // to fit it (OpponentPaintRow) instead of cutting them: each must still
-        // outgrow the previous size, but by the fitted amount, not the full 20%
-        // step. Measured at 4 seats, 1920x1080, Large: the band is 166px, Large
-        // lands need 186px (fit zoom 0.89, growth x1.17) and Large support
-        // needs 227px (fit zoom 0.73, growth x1.15). The 20% step assumed a
-        // band tall enough for the largest size; 10% still fails a row that
-        // ignores Card Size.
+        // Which fixtures are short of room is a fact about their bands, not about what the row did: at 4 seats, 1920x1080, Large
+        // the band is 166px while Large lands need 186px and Large support 227px, so both rows are fitted into it (OpponentPaintRow)
+        // and grow by the fitted amount (x1.17 and x1.15); 10% still fails a row that ignores Card Size. Everywhere else the full
+        // 20% step is required.
+        const step = seats === 4 && viewport.width === 1920 && cardSize === "large" ? 1.1 : 1.2;
+        // One reading of both faces and their row, taken in one frame; settled means two readings 1s apart agree. The row
+        // measures again 900ms after its cards settle, so a shorter wait could accept the width from before that.
+        const read = () => area.evaluate((element) => {
+          const box = (selector: string) => { const r = element.querySelector(selector)!.getBoundingClientRect(); return { y: r.y, width: r.width, height: r.height }; };
+          const row = element.querySelector('[data-debug-label="Middle Row"]')!.parentElement!.parentElement!.getBoundingClientRect();
+          return { land: box('[data-permanent-card="111"]'), support: box('[data-permanent-card="121"]'), row: { y: row.y, height: row.height } };
+        });
+        let settled = await read();
         await expect.poll(async () => {
-          const width = (await land.boundingBox())?.width ?? 0;
-          const fitted = await land.evaluate((element) => {
-            const row = element.closest('[data-opponent-paint-row="lands"]');
-            return row instanceof HTMLElement && row.style.zoom !== "" && Number(row.style.zoom) < 1;
-          });
-          return width / previousLandWidth >= (fitted ? 1.1 : 1.2);
-        }).toBe(true);
-        await expect.poll(async () => {
-          const width = (await support.boundingBox())?.width ?? 0;
-          const fitted = await support.evaluate((element) => {
-            const row = element.closest('[data-opponent-paint-row="support"]');
-            return row instanceof HTMLElement && row.style.zoom !== "" && Number(row.style.zoom) < 1;
-          });
-          return width / previousSupportWidth >= (fitted ? 1.1 : 1.2);
-        }).toBe(true);
-        const landBox = (await land.boundingBox())!;
-        const supportBox = (await support.boundingBox())!;
-        const rowBox = (await middle.boundingBox())!;
+          await page.waitForTimeout(1000);
+          const now = await read();
+          const same = JSON.stringify(now) === JSON.stringify(settled);
+          settled = now;
+          return same;
+        }, { message: "the opponent's rows settle" }).toBe(true);
+        const { land: landBox, support: supportBox, row: rowBox } = settled;
+        expect(landBox.width, `lands at ${cardSize}`).toBeGreaterThanOrEqual(previousLandWidth * step);
+        expect(supportBox.width, `support at ${cardSize}`).toBeGreaterThanOrEqual(previousSupportWidth * step);
         // This fixture must be unconstrained: neither face is clipped/scrolled.
         expect(Math.min(landBox.y, supportBox.y)).toBeGreaterThanOrEqual(rowBox.y - 0.6);
         expect(Math.max(landBox.y + landBox.height, supportBox.y + supportBox.height)).toBeLessThanOrEqual(rowBox.y + rowBox.height + 0.6);

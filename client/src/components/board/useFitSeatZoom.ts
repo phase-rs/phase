@@ -45,18 +45,24 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
   useLayoutEffect(() => {
     const content = contentRef.current;
     if (!content || !enabled) return;
+    // The zoom is also published as --seat-zoom, so a control that must keep its size (the compact command launcher) can undo it.
+    const setZoom = (zoom: string) => {
+      content.style.zoom = zoom;
+      if (zoom) content.style.setProperty("--seat-zoom", zoom);
+      else content.style.removeProperty("--seat-zoom");
+    };
     const fit = () => {
-      content.style.zoom = "";
+      setZoom("");
       if (seatFits(content)) return;
       let low = MIN_SEAT_ZOOM;
       let high = 1;
       for (let step = 0; step < 7; step++) {
         const mid = (low + high) / 2;
-        content.style.zoom = String(mid);
+        setZoom(String(mid));
         if (seatFits(content)) low = mid;
         else high = mid;
       }
-      content.style.zoom = String(low);
+      setZoom(String(low));
     };
     fit();
     // Card art loading, the seat resizing and cards tilting change what fits; wait for the tap spring before the last look.
@@ -77,28 +83,62 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         relook = requestAnimationFrame(then);
       });
     };
+    // Rows can still be re-solving or cards still sliding when a size is chosen, and nothing renders here when they stop: look again
+    // after the spring. A seat that no longer fits steps down from where it is, a few times at most, so it cannot swing back.
+    let settled = 0;
+    const confirm = (looks = 3) => {
+      window.clearTimeout(settled);
+      settled = window.setTimeout(() => {
+        if (looks === 0 || seatFits(content)) return;
+        let zoom = Number(content.style.zoom || 1);
+        while (zoom > MIN_SEAT_ZOOM && !seatFits(content)) {
+          zoom = Math.max(MIN_SEAT_ZOOM, zoom - 0.01);
+          setZoom(String(zoom));
+        }
+        confirm(looks - 1);
+      }, 900);
+    };
     const settle = () => {
       const zoomed = content.style.zoom;
       if (!zoomed) {
         fit();
+        confirm();
         return;
       }
-      content.style.zoom = "";
+      setZoom("");
       afterRowsResolve(() => {
-        if (seatFits(content)) return;
-        content.style.zoom = zoomed;
-        afterRowsResolve(fit);
+        if (seatFits(content)) {
+          confirm();
+          return;
+        }
+        setZoom(zoomed);
+        afterRowsResolve(() => {
+          fit();
+          confirm();
+        });
       });
     };
-    const settled = window.setTimeout(settle, 900);
+    settled = window.setTimeout(settle, 900);
     const observer = new ResizeObserver(schedule);
     if (content.parentElement) observer.observe(content.parentElement);
+    // Expanding or regrouping a pile changes the footprint inside a pane that does not resize and renders nothing here. Only cards
+    // mounting or unmounting count: this hook's own zoom writes and hover decorations do not. The cards are fitted once they stop:
+    // a look taken mid-slide would zoom the seat to a size no resting layout needs.
+    const holdsCard = (node: Node) => node instanceof Element && (node.matches("[data-permanent-card]") || node.querySelector("[data-permanent-card]") !== null);
+    const mounted = new MutationObserver((records) => {
+      // A fan opened by selection widens its host without mounting anything: its reserve attribute says so.
+      if (!records.some((record) => record.type === "attributes" || [...record.addedNodes, ...record.removedNodes].some(holdsCard))) return;
+      window.clearTimeout(settled);
+      settled = window.setTimeout(settle, 900);
+    });
+    mounted.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-fan-reserve"] });
     return () => {
       observer.disconnect();
+      mounted.disconnect();
       cancelAnimationFrame(frame);
       cancelAnimationFrame(relook);
       window.clearTimeout(settled);
-      content.style.zoom = "";
+      setZoom("");
     };
   });
 }
