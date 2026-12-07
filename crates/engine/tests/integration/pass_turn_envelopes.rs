@@ -24,6 +24,7 @@ use super::pass_turn_siblings::{held_with_extra_card, p0_arms, two_seat_board, U
 use super::pass_turn_teams::mindslaver_run;
 use super::precast_copy_shortcut::{cast_to_offer, setup_shortcut};
 use super::support::shared_card_db;
+use engine::ai_support::{apply_ai_action_proposal, AiDecisionContract, AiProposalApplication};
 use engine::database::card_db::CardDatabase;
 use engine::game::derived_views::ClientGameStateRef;
 use engine::game::engine::apply;
@@ -34,8 +35,8 @@ use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{GameAction, PrecastCopyShortcutResponse};
 use engine::types::game_state::{
-    AutoPassRequest, CastPaymentMode, FirstPass, PriorityPassingMode, StackEntryKind, TurnBoundary,
-    WaitingFor,
+    AutoPassRequest, CastPaymentMode, FirstPass, PassedTrigger, PriorityPassingMode,
+    StackEntryKind, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::InteractionSessionId;
@@ -303,6 +304,16 @@ fn envelope_of_a_window_the_loop_guard_hands_back() {
     };
     let value = hands_back(&mut runner);
     check_fixture("loop-handed-back", &value);
+    // Four rounds were passed; this is the fifth, and the count stops there.
+    let spent = runner.state().pass_turn_shortcuts[&P1]
+        .passed_triggers
+        .clone();
+    assert!(
+        spent
+            .iter()
+            .any(|passed| passed.rounds == PassedTrigger::HOLD_FROM_ROUND - 1),
+        "the held trigger has spent its rounds: {spent:?}"
+    );
 
     runner
         .act(GameAction::PassPriority)
@@ -413,7 +424,7 @@ fn armed_against_the_loop(db: &CardDatabase, seats: u8, armed: &[PlayerId]) -> G
 /// Passes P0's own windows by hand, as its client would, until another seat's
 /// window is held for it.
 fn run_until_held(runner: &mut GameRunner) -> PlayerId {
-    for _ in 0..40 {
+    for _ in 0..200 {
         let WaitingFor::Priority { player } = runner.state().waiting_for else {
             panic!("a priority window, got {:?}", runner.state().waiting_for);
         };
@@ -612,4 +623,106 @@ fn pass_turn_the_kept_window_survives_what_the_player_does_at_it() {
     )
     .expect("P1 chooses Auto-pass");
     assert!(runner.state().pass_turn_shortcuts.is_empty());
+}
+
+/// The AI answers every one of P0's windows through its verified stack-priority
+/// path, which installs a rechecking session over both seats; P1's client passes
+/// only what the engine recommends. The loop is still handed to P1, and Stop
+/// passing there keeps the window.
+#[test]
+fn pass_turn_an_ai_stack_pass_does_not_switch_off_the_hand_back() {
+    let Some(db) = shared_card_db() else { return };
+    let mut runner = armed_against_the_loop(db, 2, &[P1]);
+    let mut ai_passes = 0;
+    let mut held = false;
+    for _ in 0..200 {
+        let WaitingFor::Priority { player } = runner.state().waiting_for else {
+            panic!("a priority window, got {:?}", runner.state().waiting_for);
+        };
+        if player == P0 {
+            let contract = AiDecisionContract::issue(runner.state(), P0);
+            let applied = apply_ai_action_proposal(
+                runner.state_mut(),
+                &contract,
+                P0,
+                GameAction::PassPriority,
+            );
+            assert!(
+                matches!(applied, AiProposalApplication::AppliedStackPass { .. }),
+                "the AI's verified pass, got {applied:?}"
+            );
+            ai_passes += 1;
+            continue;
+        }
+        let value = window_fragment(&mut runner, P1, "against the AI");
+        if value["viewerInteraction"]["autoPassRecommended"] == json!(false) {
+            assert!(response_to(&value).is_some(), "held for the trigger");
+            assert_eq!(cancel_seats(&value), vec![1]);
+            held = true;
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P1's client passes");
+    }
+    assert!(ai_passes > 0, "reach guard: the AI path ran");
+    assert!(held, "the loop was handed to P1");
+
+    runner
+        .act(GameAction::CancelAutoPass)
+        .expect("P1 stops passing");
+    let value = window_fragment(&mut runner, P1, "against the AI, stopped");
+    assert_eq!(
+        value["viewerInteraction"]["autoPassRecommended"],
+        json!(false)
+    );
+}
+
+/// CR 723.5: the controller of the armed seat is the one handed the window. Turn
+/// control is set directly here: an instant-speed start for this loop does not
+/// exist on a controlled turn.
+#[test]
+fn pass_turn_hands_a_controlled_seats_loop_window_to_its_controller() {
+    let Some(db) = shared_card_db() else { return };
+    let p2 = PlayerId(2);
+    let mut runner = armed_against_the_loop(db, 3, &[]);
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.turn_decision_controller = Some(p2);
+        state
+            .priority_passing_modes
+            .insert(p2, PriorityPassingMode::SkipLowUseWindows);
+    }
+    apply(
+        runner.state_mut(),
+        p2,
+        GameAction::SetAutoPass {
+            mode: AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::UnlessResponse,
+            },
+        },
+    )
+    .expect("the controller arms the controlled seat");
+    assert_eq!(runner.state().pass_turn_shortcuts[&P1].installer, p2);
+
+    for _ in 0..200 {
+        let WaitingFor::Priority { player } = runner.state().waiting_for else {
+            panic!("a priority window, got {:?}", runner.state().waiting_for);
+        };
+        if player == P1 {
+            let value = window_fragment(&mut runner, p2, "controlled seat");
+            if response_to(&value).is_some() {
+                assert_eq!(
+                    value["viewerInteraction"]["autoPassRecommended"],
+                    json!(false)
+                );
+                assert_eq!(cancel_seats(&value), vec![1]);
+                return;
+            }
+        }
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    panic!("the loop was never handed to the controller");
 }

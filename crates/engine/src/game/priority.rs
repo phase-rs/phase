@@ -88,6 +88,7 @@ fn stack_entry_ref(state: &GameState, entry: &StackEntry) -> ObjectIncarnationRe
 pub(crate) fn note_pass(state: &mut GameState, seat: PlayerId) {
     let top = stack_top_ref(state);
     let trigger = opposing_trigger_on_top(state, seat);
+    let entry = state.stack.back().map(|top| top.id);
     let started_by_a_player = state.stack.back().is_some_and(|top| match top.kind {
         StackEntryKind::Spell { .. }
         | StackEntryKind::ActivatedAbility { .. }
@@ -113,13 +114,14 @@ pub(crate) fn note_pass(state: &mut GameState, seat: PlayerId) {
         if started_by_a_player {
             record.passed_triggers.clear();
         }
-        if let Some(trigger) = trigger {
-            if !record
+        if let Some((entry, trigger)) = entry.zip(trigger) {
+            match record
                 .passed_triggers
-                .iter()
-                .any(|passed| passed.same_trigger(&trigger))
+                .iter_mut()
+                .find(|passed| passed.same_trigger(&trigger))
             {
-                record.passed_triggers.push(trigger);
+                Some(passed) => passed.count_pass(entry, trigger.later_from),
+                None => record.passed_triggers.push(trigger),
             }
         }
     }
@@ -142,6 +144,20 @@ pub(crate) fn window_kept_after_cancel(state: &GameState, seat: PlayerId) -> boo
     })
 }
 
+/// Whether a live stack-resolution session is covering `seat`'s armed
+/// reaction-aware Pass turn: the request and record are intact underneath it.
+pub(crate) fn overlaid_pass_turn(state: &GameState, seat: PlayerId) -> bool {
+    reaction_aware_pass_turn(state, seat)
+        && state
+            .stack_resolution_session
+            .as_ref()
+            .zip(state.pass_turn_shortcuts.get(&seat))
+            .is_some_and(|(session, record)| {
+                record.released_window.is_none()
+                    && session.auto_pass_overlay.baseline.get(&seat) == Some(&record.mode)
+            })
+}
+
 /// The opposing triggered ability on top of the stack, from `seat`'s side.
 pub(crate) fn opposing_trigger_on_top(state: &GameState, seat: PlayerId) -> Option<PassedTrigger> {
     let top = state.stack.back()?;
@@ -158,6 +174,7 @@ pub(crate) fn opposing_trigger_on_top(state: &GameState, seat: PlayerId) -> Opti
         source_name: source_name.clone(),
         description: description.clone(),
         later_from: state.next_object_id,
+        rounds: 1,
     })
 }
 

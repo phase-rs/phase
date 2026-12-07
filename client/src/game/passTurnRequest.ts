@@ -5,6 +5,7 @@ import { useGameStore } from "../stores/gameStore";
 import {
   captureDispatchBoundary,
   dispatchAction,
+  dispatchActionWhile,
   dispatchActionWithOutcome,
   reachedEngine,
   reportActionError,
@@ -68,6 +69,6 @@ export async function dispatchPassTurn(): Promise<void> {
   const write = { type: "SetPriorityPassingMode", data: { mode } } as const;
   const outcome = await dispatchActionWithOutcome(write, actor);
   if (outcome.status === "refused") reportActionError(outcome.error, write);
-  if (!reachedEngine(outcome) || !sameGame() || decisionKey() !== decision) return;
-  await dispatchAction(request, actor);
+  if (!reachedEngine(outcome)) return;
+  await dispatchActionWhile(request, actor, () => sameGame() && decisionKey() === decision);
 }

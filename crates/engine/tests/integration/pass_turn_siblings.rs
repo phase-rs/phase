@@ -213,18 +213,19 @@ fn pass_turn_special_action_only_response_follows_the_ordinary_ladder() {
 
     let (mut armed_runner, bolt) = build(true);
     let holds = waiting_player(&armed_runner) == P0 && armed_runner.state().stack.len() == 1;
-    assert!(holds && !ladder_passes, "reach guard: both keep the window");
-    assert_eq!(
-        holds, !ladder_passes,
-        "the armed seat holds exactly when the ordinary ladder keeps the window"
+    assert!(!ladder_passes, "the ordinary ladder keeps the window");
+    assert!(
+        holds,
+        "the armed seat keeps P0 at priority over the live Bolt, got {:?}",
+        armed_runner.state().waiting_for
     );
     // The published id is the top stack entry (the opposing Bolt), also when
     // the only meaningful action is a special action: the field is "the top
     // when the ordinary ladder keeps the window", not "an object this answers".
     assert_eq!(
         published_response(&mut armed_runner, P0),
-        holds.then_some(bolt.0),
-        "the reason is the top entry, published exactly when the window is held"
+        Some(bolt.0),
+        "the reason is the top entry"
     );
 }
 
@@ -699,17 +700,18 @@ fn pass_turn_spectator_and_opponent_envelopes_carry_no_pass_turn_state() {
     let interaction = |viewer: PlayerId| {
         let state = bound.state();
         let filtered = filter_state_for_viewer(state, viewer);
-        serde_json::to_string(&derive_viewer_interaction(state, &filtered, viewer))
+        serde_json::to_value(derive_viewer_interaction(state, &filtered, viewer))
             .expect("serializes")
     };
+    let spectator = PlayerId(u8::MAX);
     for key in ["passTurnResponseTo", "passTurnCancelSeats"] {
         assert!(
-            interaction(P0).contains(key),
-            "reach guard: the seat's own envelope carries `{key}`"
+            interaction(P0).get(key).is_some(),
+            "the held seat's envelope carries `{key}`"
         );
-        for outsider in [P1, PlayerId(9)] {
+        for outsider in [P1, spectator] {
             assert!(
-                !interaction(outsider).contains(key),
+                interaction(outsider).get(key).is_none(),
                 "{outsider:?}'s interaction carries `{key}`"
             );
         }

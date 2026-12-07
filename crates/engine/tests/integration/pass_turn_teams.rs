@@ -9,6 +9,7 @@
 
 use super::support::shared_card_db;
 use engine::database::card_db::CardDatabase;
+use engine::game::combat::AttackTarget;
 use engine::game::engine::apply;
 use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
 use engine::game::perf_counters;
@@ -1260,4 +1261,134 @@ fn pass_turn_delegated_cancel_survives_a_mode_change_of_the_installer() {
             && runner.state().pass_turn_shortcuts.is_empty(),
         "switching back does not revive the cancelled request"
     );
+}
+
+/// Mindslaver board with an attacker for the controlled seat: Llanowar Elves
+/// ("{T}: Add {G}."). P0 controls P1's turn, is on "Fewer stops" with a Declare
+/// Attackers stop, and arms Pass turn at P1's open declaration.
+fn armed_at_a_controlled_declaration(
+    db: &CardDatabase,
+    owner_mode: PriorityPassingMode,
+) -> (GameRunner, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let mindslaver = scenario.add_real_card(P0, "Mindslaver", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..4)
+            .map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let elves = scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, db);
+    for seat in [P0, P1, P2] {
+        for _ in 0..8 {
+            scenario.add_real_card(seat, "Plains", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    start_controlled_turn(&mut runner, mindslaver);
+    set_mode(&mut runner, P0, PriorityPassingMode::SkipLowUseWindows);
+    set_mode(&mut runner, P1, owner_mode);
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPhaseStops {
+            stops: vec![PhaseStop {
+                phase: Phase::DeclareAttackers,
+                scope: PhaseStopScope::AllTurns,
+            }],
+        },
+    )
+    .expect("P0 sets the stop");
+    for _ in 0..8 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::DeclareAttackers { player, valid_attacker_ids, .. }
+            if *player == P1 && valid_attacker_ids.contains(&elves)),
+        "reach guard: P1's declaration with the Elves, got {:?}",
+        runner.state().waiting_for
+    );
+    apply(runner.state_mut(), P0, armed()).expect("P0 arms at the declaration");
+    assert!(
+        record(&runner, P1).is_some_and(|rec| rec.installer == P0),
+        "reach guard: the controller's record"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ),
+        "reach guard: the stop keeps the declaration open"
+    );
+    (runner, elves)
+}
+
+/// CR 800.4a + CR 508.1a: when the controller concedes, its request ends with the
+/// control, and the surviving player declares its own attackers, whatever the
+/// player's own mode is.
+#[test]
+fn pass_turn_a_departed_controller_cannot_skip_the_owners_attack() {
+    let Some(db) = shared_card_db() else { return };
+    for owner_mode in [
+        PriorityPassingMode::SkipLowUseWindows,
+        PriorityPassingMode::Standard,
+    ] {
+        let (mut runner, elves) = armed_at_a_controlled_declaration(db, owner_mode);
+
+        apply(
+            runner.state_mut(),
+            P0,
+            GameAction::Concede { player_id: P0 },
+        )
+        .expect("P0 concedes");
+
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::DeclareAttackers { player, .. } if player == P1),
+            "{owner_mode:?}: P1 still declares, got {:?}",
+            runner.state().waiting_for
+        );
+        assert!(!runner.state().objects[&elves].tapped);
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::DeclareAttackers {
+                attacks: vec![(elves, AttackTarget::Player(P2))],
+                bands: Vec::new(),
+            },
+        )
+        .expect("P1 attacks");
+    }
+}
+
+/// The control: while the controller keeps its authority, clearing the stop and
+/// re-sending the request skips the optional attack.
+#[test]
+fn pass_turn_a_live_controllers_request_still_skips_the_attack() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, elves) =
+        armed_at_a_controlled_declaration(db, PriorityPassingMode::SkipLowUseWindows);
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPhaseStops { stops: Vec::new() },
+    )
+    .expect("P0 clears the stop");
+
+    apply(runner.state_mut(), P0, armed()).expect("P0 re-arms");
+
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ),
+        "the declaration was submitted"
+    );
+    assert!(!runner.state().objects[&elves].tapped);
 }

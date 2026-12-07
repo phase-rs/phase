@@ -26,7 +26,8 @@ vi.mock("../../game/dispatch", async (importOriginal) => {
     await dispatchAction(action);
     return { status: "applied" } as const;
   });
-  return { ...actual, dispatchAction, dispatchActionWithOutcome };
+  const dispatchActionWhile = vi.fn(async (action: unknown) => { await dispatchAction(action); });
+  return { ...actual, dispatchAction, dispatchActionWhile, dispatchActionWithOutcome };
 });
 
 const BASE_MODE = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as const;

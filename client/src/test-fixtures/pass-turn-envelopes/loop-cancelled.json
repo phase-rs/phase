@@ -29,7 +29,7 @@
           "interactionId": "pass-turn-envelopes.0.4",
           "response": {
             "data": {
-              "choiceId": "pass-turn-envelopes.0.4.pass.8"
+              "choiceId": "pass-turn-envelopes.0.4.pass.20"
             },
             "type": "choose"
           }
@@ -52,7 +52,7 @@
           "data": {
             "choices": [
               {
-                "id": "pass-turn-envelopes.0.4.pass.8",
+                "id": "pass-turn-envelopes.0.4.pass.20",
                 "status": {
                   "type": "available"
                 },

@@ -6547,6 +6547,7 @@ fn state_with_a_passed_trigger(state: &mut GameState) {
             source_name: "Soul Warden".to_string(),
             description: None,
             later_from: 1,
+            rounds: 1,
         });
 }
 
