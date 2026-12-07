@@ -237,7 +237,7 @@
     "resolveAll": "Alles auflösen",
     "resolveAllTooltip": "Gib die Priorität weiter ab, während sich der Stapel auflöst. Eine erforderliche Wahl oder ein Stopp kann es unterbrechen.",
     "priorityTooltip": "Priorität abgeben. Wenn der Stapel leer ist, rückt dies durch das aktuelle Prioritätsfenster vor. Tastenkürzel: Leertaste.",
-    "pass": "Abgeben",
+    "pass": "Zug abgeben",
     "passToEndTooltip": "Bis zum Endschritt automatisch abgeben, sofern keine Wahl, kein Stopp oder die volle Kontrolle unterbricht. Tastenkürzel: Eingabe.",
     "autoPassing": "Automatisch bis zum Endschritt abgeben...",
     "resolvingStack": "Stapel wird aufgelöst..."
@@ -2768,8 +2768,7 @@
   "advance": {
     "resolve": "Auflösen",
     "passPriority": "Priorität abgeben",
-    "toPhase": "Zu {{phase}}",
-    "toNextTurn": "Zum nächsten Zug"
+    "toNextTurn": "Nächster Zug"
   },
   "outsideGame": {
     "fromExile": "Aus dem Exil",
@@ -3193,7 +3192,7 @@
     "description": {
       "FullControl": "Hält jedes Mal an, wenn du Priorität erhältst.",
       "Standard": "Hält an, wenn du handeln kannst, und an deinen gesetzten Stopps.",
-      "SkipLowUseWindows": "Passt bei leerem Stapel auch in deinem Versorgungs-, Zieh- und Endsegment. Deine Stopps gelten weiterhin.",
+      "SkipLowUseWindows": "Passt zusätzlich bei leerem Stapel im Versorgungs-, Zieh- und Endsegment in jedem Zug, auch mit einem Spontanzauber oder einer Fähigkeit. Deine Stopps gelten weiterhin.",
       "AutoPass": "Passt, bis ein Gegner einen Spruch oder eine Fähigkeit auf den Stapel legt, du eine Entscheidung treffen musst oder du den Modus ausschaltest."
     }
   }

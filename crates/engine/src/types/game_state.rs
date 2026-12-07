@@ -31281,8 +31281,9 @@ pub enum AutoPassMode {
 ///   Full Control rung.
 ///
 /// `Standard` is the meaningful-action-aware ladder. `SkipLowUseWindows` adds a
-/// narrow fast path for the active player's empty-stack Upkeep, Draw, and End
-/// windows. `FullControl` never auto-passes at all.
+/// narrow fast path for empty-stack Upkeep, Draw, and End windows on any
+/// turn (the seat's own team turn and an opponent's). `FullControl` never
+/// auto-passes at all.
 ///
 /// `AutoPass` passes every window the player receives until a *new* opposing
 /// stack object or a required choice interrupts it; the interruption is the
