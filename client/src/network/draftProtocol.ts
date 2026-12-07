@@ -402,12 +402,17 @@ export interface DraftRoomHostEndpoint {
   proofKey: string;
 }
 
+function isWireUuidV4(value: unknown): value is string {
+  return typeof value === "string" && value.length === 36
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+}
+
 export function isDraftRoomHostEndpoint(raw: unknown): raw is DraftRoomHostEndpoint {
   if (!raw || typeof raw !== "object") return false;
   const { roomId, proofKey } = raw as Record<string, unknown>;
-  return typeof roomId === "string" && typeof proofKey === "string"
-    && /^draft-endpoint-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(roomId)
-    && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(proofKey);
+  const prefix = "draft-endpoint-";
+  return typeof roomId === "string" && roomId.startsWith(prefix)
+    && isWireUuidV4(roomId.slice(prefix.length)) && isWireUuidV4(proofKey);
 }
 
 export async function draftRoomHostProof(
@@ -2009,21 +2014,25 @@ function validateDraftMatchStart(raw: Record<string, unknown>): DraftP2PMessage 
   const gameSeat = launch.type === "HumanHost" ? 0 : 1;
   const local = requireBoundedInt(launch, "localSeat", "match launch", 0, 255);
   const opponent = requireBoundedInt(launch, "opponentSeat", "match launch", 0, 255);
-  const textFields = ["podId", "matchId", "sessionKey", "lease", "nonce"];
+  const uuidFields = ["sessionKey", "lease", "nonce"];
+  const opaqueId = (value: unknown) => typeof value === "string" && value.length > 0
+    && value.length <= 256 && !/[^A-Za-z0-9_-]/.test(value);
   const integerFields = ["round", "revision", "matchAuthoritySeat"];
   if ((launch.type !== "HumanHost" && launch.type !== "HumanGuest")
     || matchConfig.match_type !== "Bo1" || room.route !== "OrdinaryLimited"
     || !isDraftRoomHostEndpoint(room.hostEndpoint)
-    || typeof room.lifetime !== "string" || !room.lifetime
-    || typeof room.roomCode !== "string" || !room.roomCode || room.roomCode !== launch.matchRoomCode
+    || !isWireUuidV4(room.lifetime)
+    || !opaqueId(room.roomCode) || room.roomCode !== launch.matchRoomCode || room.roomCode !== launch.matchHostPeerId
     || match.matchId !== launch.matchId || match.round !== launch.round
-    || textFields.some((field) => typeof match[field] !== "string" || !match[field] || match[field] !== launchMatch[field])
+    || ["podId", "matchId"].some((field) => !opaqueId(match[field]) || match[field] !== launchMatch[field])
+    || uuidFields.some((field) => !isWireUuidV4(match[field]) || match[field] !== launchMatch[field])
     || integerFields.some((field) => requireCount(match, field, "room match binding") !== launchMatch[field])
     || !Array.isArray(room.gameToPod) || room.gameToPod.length !== 2
     || local === opponent || room.gameToPod[gameSeat] !== local || room.gameToPod[1 - gameSeat] !== opponent
     || Object.keys(inverse).length !== 2 || inverse[local] !== gameSeat || inverse[opponent] !== 1 - gameSeat
-    || (gameSeat === 1 && (typeof admission.credential !== "string" || admission.credential.length !== 36))
+    || (gameSeat === 1 && !isWireUuidV4(admission.credential))
     || (gameSeat === 0 && (typeof admission.guestVerifier !== "string"
+      || admission.guestVerifier.length !== 64
       || !/^[0-9a-f]{64}$/.test(admission.guestVerifier)
       || !Array.isArray(admission.registrations) || admission.registrations.length !== 2))) {
     throw new Error("Invalid draft room admission");

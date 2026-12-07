@@ -307,7 +307,7 @@ describe("guest recovery pointer publication", () => {
     return { resumed };
   }
 
-  it.each(["missing", "uninstallable"] as const)("keeps an exact outbox with a %s ACK owner", async (invalidOwner) => {
+  it.each(["missing", "uninstallable", "names-only"] as const)("keeps an exact outbox with a %s ACK owner", async (invalidOwner) => {
     const { joined } = await startNewJoin();
     const conn = connFor("ABCDE");
     await conn.receiveRaw(rawMessage(welcome()));
@@ -326,7 +326,9 @@ describe("guest recovery pointer publication", () => {
       ...(acceptedDeckOwner ? { acceptedDeckOwner } : {}),
     }));
     await queue("second", "Forest");
-    await ack("second", invalidOwner === "missing" ? undefined : { ...owner, sideboardCopyIds: ["missing-card"] });
+    const { copySelection: _main, sideboardCopyIds: _sideboard, ...namesOnly } = owner;
+    const badOwner = { missing: undefined, uninstallable: { ...owner, sideboardCopyIds: ["missing-card"] }, "names-only": namesOnly };
+    await ack("second", badOwner[invalidOwner]);
     await expect(loadDraftDeckSubmission(host, identity)).resolves.toMatchObject({ submissionId: "second" });
     expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual([]);
     await ack("second", owner);
@@ -334,7 +336,7 @@ describe("guest recovery pointer publication", () => {
     expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
 
     await queue("first", "Island");
-    await ack("first", { ...owner, revision: 1, submissionId: "first", mainDeck: ["Island"] });
+    await ack("first", { ...namesOnly, revision: 1, submissionId: "first", mainDeck: ["Island"] });
     await expect(loadDraftDeckSubmission(host, identity)).resolves.toBeNull();
     expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
   });
@@ -465,18 +467,18 @@ describe("guest recovery pointer publication", () => {
 
   function reservedGuestLaunch(podId: string, seat: number): Extract<DraftMatchLaunch, { type: "HumanGuest" }> {
     const binding = {
-      podId, matchId: "pairing", round: 1, sessionKey: "match-session",
-      lease: "lease", nonce: "nonce", revision: 0, matchAuthoritySeat: 0,
+      podId, matchId: "pairing", round: 1, sessionKey: crypto.randomUUID(),
+      lease: crypto.randomUUID(), nonce: crypto.randomUUID(), revision: 0, matchAuthoritySeat: 0,
     };
     return {
       type: "HumanGuest", matchId: binding.matchId, round: 1, localSeat: seat, opponentSeat: 0,
-      opponentName: "Host", matchRoomCode: "FGAME", matchHostPeerId: "match-peer",
+      opponentName: "Host", matchRoomCode: "FGAME", matchHostPeerId: "FGAME",
       localDeck: { main_deck: ["Forest"], sideboard: [], commander: [] },
       matchConfig: { match_type: "Bo1" }, binding,
       roomAdmission: {
         credential: crypto.randomUUID(),
         binding: {
-          route: "OrdinaryLimited", roomCode: "FGAME", lifetime: "one", minimumDeckSize: 40,
+          route: "OrdinaryLimited", roomCode: "FGAME", lifetime: crypto.randomUUID(), minimumDeckSize: 40,
           hostEndpoint: { roomId: `draft-endpoint-${crypto.randomUUID()}`, proofKey: crypto.randomUUID() },
           match: binding, gameToPod: [0, seat], podToGame: { 0: 0, [seat]: 1 },
         },
@@ -494,6 +496,13 @@ describe("guest recovery pointer publication", () => {
     }));
     await publish("different-pod", 2);
     await publish("draft-xyz", 3);
+    expect(useMultiplayerDraftStore.getState().matchPairing).toBeNull();
+    const valid = reservedGuestLaunch("draft-xyz", 2);
+    await conn.receiveRaw(rawMessage({
+      type: "draft_match_start", launch: {
+        ...valid, roomAdmission: { ...valid.roomAdmission!, credential: "x".repeat(36) },
+      },
+    }));
     expect(useMultiplayerDraftStore.getState().matchPairing).toBeNull();
     await publish("draft-xyz", 2);
     expect(useMultiplayerDraftStore.getState().matchPairing).toMatchObject({ type: "HumanGuest", localSeat: 2 });
@@ -547,7 +556,8 @@ describe("guest recovery pointer publication", () => {
     const binding = launch.binding;
     useMultiplayerDraftStore.setState({ matchPairing: launch });
     const gameId = draftMatchGameId(launch);
-    const key = `${owner.capabilityId}:${gameId}:one`;
+    const lifetime = launch.roomAdmission!.binding.lifetime;
+    const key = `${owner.capabilityId}:${gameId}:${lifetime}`;
     await saveDraftRoomLaunch(owner, gameId, launch);
     await saveP2PSessionStrict(key, {
       playerToken: "match-token", playerId: 1,
@@ -566,7 +576,7 @@ describe("guest recovery pointer publication", () => {
       await saveDraftGuestSession(successor.hostPeerId, successor);
       await saveActiveDraftGuest(successor);
       await saveDraftRoomLaunch(successor, gameId, launch);
-      await saveP2PSessionStrict(`${successor.capabilityId}:${gameId}:one`, {
+      await saveP2PSessionStrict(`${successor.capabilityId}:${gameId}:${lifetime}`, {
         playerToken: "successor-match-token", playerId: 1,
         authority: { sessionKey: binding.sessionKey, hostIncarnation: "replacement" },
       });
@@ -578,7 +588,7 @@ describe("guest recovery pointer publication", () => {
     if (successor) {
       expect(inspectActiveDraftGuest()).toMatchObject({ type: "present", meta: { capabilityId: successor.capabilityId } });
       expect(await loadDraftRoomLaunch(successor, gameId)).toEqual(launch);
-      expect(await loadP2PSession(`${successor.capabilityId}:${gameId}:one`)).toMatchObject({
+      expect(await loadP2PSession(`${successor.capabilityId}:${gameId}:${lifetime}`)).toMatchObject({
         playerToken: "successor-match-token",
       });
     } else {

@@ -669,24 +669,37 @@ describe("draftProtocol", () => {
 
     it("rejects a reserved launch without its match binding during wire validation", () => {
       const binding = {
-        podId: "pod", matchId: "match", round: 1, sessionKey: "session",
-        lease: "lease", nonce: "nonce", revision: 0, matchAuthoritySeat: 0,
+        podId: "pod", matchId: "match", round: 1, sessionKey: crypto.randomUUID(),
+        lease: crypto.randomUUID(), nonce: crypto.randomUUID(), revision: 0, matchAuthoritySeat: 0,
       };
       const launch = {
-        type: "HumanGuest", matchId: "match", round: 1, matchRoomCode: "ABCDE",
+        type: "HumanGuest", matchId: "match", round: 1, matchRoomCode: "ABCDE", matchHostPeerId: "ABCDE",
         localSeat: 1, opponentSeat: 0, binding, matchConfig: { match_type: "Bo1" },
         localDeck: { main_deck: ["Forest"], sideboard: [], commander: [] },
       };
       const room = {
-        route: "OrdinaryLimited", roomCode: "ABCDE", lifetime: "lifetime", minimumDeckSize: 40,
+        route: "OrdinaryLimited", roomCode: "ABCDE", lifetime: crypto.randomUUID(), minimumDeckSize: 40,
         hostEndpoint: { roomId: `draft-endpoint-${crypto.randomUUID()}`, proofKey: crypto.randomUUID() },
         match: binding, gameToPod: [0, 1], podToGame: { 0: 0, 1: 1 },
       };
       const reserved = {
-        ...launch, roomAdmission: { binding: room, credential: "12345678-1234-1234-1234-123456789012" },
+        ...launch, roomAdmission: { binding: room, credential: crypto.randomUUID() },
       };
       expect(validateDraftMessage({ type: "draft_match_start", launch: reserved })).toMatchObject({ launch: reserved });
       expect(validateDraftMessage({ type: "draft_match_start", launch })).toMatchObject({ launch });
+      for (const credential of ["x".repeat(36), reserved.roomAdmission.credential + "\n",
+        `${reserved.roomAdmission.credential.slice(0, 14)}3${reserved.roomAdmission.credential.slice(15)}`]) {
+        expect(() => validateDraftMessage({
+          type: "draft_match_start", launch: { ...reserved, roomAdmission: { binding: room, credential } },
+        })).toThrow("room admission");
+      }
+      for (const key of ["sessionKey", "lease", "nonce"]) {
+        const malformed = { ...binding, [key]: "x".repeat(36) };
+        expect(() => validateDraftMessage({
+          type: "draft_match_start", launch: { ...reserved, binding: malformed,
+            roomAdmission: { ...reserved.roomAdmission, binding: { ...room, match: malformed } } },
+        })).toThrow("room admission");
+      }
       expect(() => validateDraftMessage({
         type: "draft_match_start",
         launch: { ...reserved, roomAdmission: { ...reserved.roomAdmission, binding: { ...room, match: undefined } } },
@@ -695,6 +708,8 @@ describe("draftProtocol", () => {
         { ...room, podToGame: { 0: 1, 1: 0 } },
         { ...room, podToGame: { 0: 0, 1: 1, 2: 1 } },
         { ...room, hostEndpoint: undefined },
+        { ...room, hostEndpoint: { ...room.hostEndpoint, proofKey: "x".repeat(36) } },
+        { ...room, lifetime: "x".repeat(36) },
       ]) {
         expect(() => validateDraftMessage({
           type: "draft_match_start",

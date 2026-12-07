@@ -5103,11 +5103,14 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
     case "viewUpdated":
       if (event.acceptedDeckOwner && event.confirmDeckOwner) {
         const requested = event.acceptedDeckOwner;
+        const carriesPartition = requested.copySelection !== undefined && requested.sideboardCopyIds !== undefined;
         const confirmsInstallation = () => installedDeckRevision?.seat === requested.seat
           && (installedDeckRevision.revision > requested.revision
-            || (installedDeckRevision.revision === requested.revision
+            || (carriesPartition && installedDeckRevision.revision === requested.revision
+              && installedDeckRevision.copySelection !== undefined
+              && installedDeckRevision.sideboardCopyIds !== undefined
               && installedDeckRevision.submissionId === requested.submissionId));
-        if (!confirmsInstallation()) installEventView(event.view, requested);
+        if (carriesPartition && !confirmsInstallation()) installEventView(event.view, requested);
         if (confirmsInstallation()) event.confirmDeckOwner();
       } else {
         installEventView(event.view, event.acceptedDeckOwner);
