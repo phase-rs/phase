@@ -103,7 +103,8 @@ describe("creature row attack room", () => {
     const lane = container.firstElementChild as HTMLElement;
     const row = lane.firstElementChild as HTMLElement;
     act(() => observers.find((candidate) => candidate.targets.has(lane))!.deliver(lane, 1200, laneHeight));
-    const unit = row.querySelector<HTMLElement>('[data-object-id="101"]')!.closest<HTMLElement>('[data-row-unit="101"]')!;
+    // The row's only child holds the one creature and carries its padding.
+    const unit = row.firstElementChild as HTMLElement;
     return { row, unit, cardH: parseFloat(row.style.getPropertyValue("--card-h")) };
   }
 
@@ -121,14 +122,14 @@ describe("creature row attack room", () => {
     // 16px inside the gutter: even the smallest face would not fit with its attack room.
     const { row, unit, cardH } = renderRow({ laneHeight: 16 });
     expect(cardH).toBe(80);
-    expect(unit.getAttribute("style")).toBeNull();
+    expect(unit.style.paddingTop).toBe("");
     expect(row.style.marginTop).toBe("-52px");
   });
 
   it("leaves a split pane's row as it was", () => {
     const { unit, cardH } = renderRow({ splitOverview: true });
     expect(cardH).toBe(116);
-    expect(unit.getAttribute("style")).toBeNull();
+    expect(unit.style.paddingTop).toBe("");
   });
 });
 
