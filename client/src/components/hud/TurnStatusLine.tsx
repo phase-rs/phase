@@ -24,7 +24,7 @@ import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
  * `compact` (short landscape screens) shows only a colored dot and the name of
  * whoever holds the decision, so the action rail fits beside the player HUD.
  */
-export function TurnStatusLine({ compact = false }: { compact?: boolean } = {}) {
+export function TurnStatusLine({ compact = false, className = "" }: { compact?: boolean; className?: string } = {}) {
   const { t } = useTranslation("game");
   const { waitingSeatId, canIActNow, reason } = useTurnStatus();
   // Hook must run unconditionally (before the early return). Resolves NEUTRAL
@@ -90,7 +90,7 @@ export function TurnStatusLine({ compact = false }: { compact?: boolean } = {}) 
       role="status"
       data-testid="turn-status-line"
       aria-live="polite"
-      className={`group relative flex max-w-[min(22rem,calc(100vw-1.25rem))] items-center rounded-[8px] border px-2.5 py-1 text-[11px] font-medium tracking-wide shadow-[0_8px_20px_rgba(15,23,42,0.38)] ${compact ? "gap-1" : ""} ${tone} ${turnBorderClass} ${attentionClass} [@media(max-height:500px)]:px-2 [@media(max-height:500px)]:py-0.5 [@media(max-height:500px)]:text-[10px]`}
+      className={`group relative flex max-w-[min(22rem,calc(100vw-1.25rem))] items-center rounded-[8px] border px-2.5 py-1 text-[11px] font-medium tracking-wide shadow-[0_8px_20px_rgba(15,23,42,0.38)] ${compact ? "gap-1" : ""} ${tone} ${turnBorderClass} ${attentionClass} [@media(max-height:500px)]:px-2 [@media(max-height:500px)]:py-0.5 [@media(max-height:500px)]:text-[10px] ${className}`}
     >
       {compact ? (
         // The dot and the name replace the corner badge and the sentence on

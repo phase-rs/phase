@@ -53,10 +53,8 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
           PlayerHud, which are hidden on mobile. */}
       <MobilePhaseChip className="lg:hidden" compact={compact} />
       {/* On desktop the status line takes its own full-width line under the
-          chips; elsewhere the wrapper does not exist for layout. */}
-      <div className="contents empty:hidden lg:order-last lg:block lg:w-full lg:*:max-w-none">
-        <TurnStatusLine compact={compact} />
-      </div>
+          chips. It stays a direct child: the row measures its children. */}
+      <TurnStatusLine compact={compact} className="lg:order-last lg:w-full lg:!max-w-none" />
       <HandBadge compact={compact} />
       <DayNightBadge />
       {/* CR 117.3d: standing priority-yield summary chip, beside the
