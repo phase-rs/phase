@@ -201,11 +201,11 @@ fn run_waiting_on_another_seat_publishes_no_pause() {
 
 /// P1 casts Worst Fears at P0 ("You control target player during that
 /// player's next turn"), and play passes into P0's turn, which P1 controls
-/// (CR 723.1). P0 has two Mountains and two Shocks.
-fn controlled_turn_board() -> (GameRunner, [ObjectId; 2]) {
-    let mut scenario = GameScenario::new_n_player(2, 7);
+/// (CR 723.1). P0 has two Mountains and two Shocks; every seat has a library.
+fn controlled_turn_board(seats: u8) -> (GameRunner, [ObjectId; 2]) {
+    let mut scenario = GameScenario::new_n_player(seats, 7);
     scenario.at_phase(Phase::PreCombatMain);
-    for seat in [P0, P1] {
+    for seat in (0..seats).map(PlayerId) {
         for _ in 0..5 {
             scenario.add_real_card(seat, "Forest", Zone::Library, card_db());
         }
@@ -272,11 +272,11 @@ fn main_phase_of(seat: PlayerId) -> impl Fn(&GameState) -> bool {
 /// own overlay, so P1 sees no run and no pause: P1 gets the ordinary Resolve,
 /// and its passes empty the stack. P0's snapshot does carry the run, and the
 /// session does stop at P0's window, but P0 answers nothing while controlled,
-/// so P0 is published no pause either. The paired Resolve-and-cancel is for a
-/// player answering their own seat only.
+/// so P0 is published no pause either. The paired Resolve-and-cancel is for the
+/// player who owns the run and answers the window.
 #[test]
 fn controlled_seat_run_offers_the_controller_an_ordinary_resolve() {
-    let (mut runner, shocks) = controlled_turn_board();
+    let (mut runner, shocks) = controlled_turn_board(2);
     set_mode(&mut runner, P1, PriorityPassingMode::FullControl);
     for shock in shocks {
         runner.cast(shock).target_player(P1).commit();
@@ -370,7 +370,7 @@ fn opposing_response_ends_an_auto_pass_owners_run() {
 /// the run. P0 still sees its run (the cancel) and no pause: P0 answers
 /// nothing here. P1 has no run and is offered an ordinary pass.
 ///
-/// This is the case the `viewer_answers_own_seat` clause of
+/// This is the case the `viewer_answers_runner_seat` clause of
 /// `engine::stack_run_pause` exists for. With P0 on Full Control, the other
 /// clauses (the run is P0's, the session holds a Committed run, P0 holds Full
 /// Control) all pass at P1's window, so only that clause withholds the pause.
@@ -421,8 +421,38 @@ fn full_control_owner_run_parked_at_another_seat_publishes_no_pause() {
 /// snapshot carries no run and no pause.
 #[test]
 fn controller_own_seat_run_during_a_controlled_turn_publishes_the_pause() {
-    let (mut runner, shocks) = controlled_turn_board();
+    controller_run_pauses_at_every_window_it_answers(2, &[]);
+}
+
+/// The same controlled-turn run at a three-seat table: the bystander P2 is
+/// passed by the run and is never published a pause, nor is P0.
+#[test]
+fn controller_run_in_a_three_seat_game_publishes_to_the_controller_only() {
+    controller_run_pauses_at_every_window_it_answers(3, &[]);
+}
+
+/// CR 117.1, per seat: the bystander P2 also holds Full Control, so the run
+/// stops at P2's own window too. P2 answers that window, so P1 keeps its run
+/// (the cancel) and is published no pause there, and P2, which owns no run, is
+/// published none either. P0's and P1's windows still publish the pause to P1.
+#[test]
+fn controller_run_parked_at_a_full_control_bystander_publishes_no_pause() {
+    controller_run_pauses_at_every_window_it_answers(3, &[P2]);
+}
+
+/// Drives P1's own Full Control Resolve All during P0's controlled turn
+/// (`seats` players, `full_control_bystanders` on Full Control too) to an empty
+/// stack, checking every window: P1 is published the pause exactly at the
+/// windows P1 answers, and no other seat is ever published one.
+fn controller_run_pauses_at_every_window_it_answers(
+    seats: u8,
+    full_control_bystanders: &[PlayerId],
+) {
+    let (mut runner, shocks) = controlled_turn_board(seats);
     set_mode(&mut runner, P1, PriorityPassingMode::FullControl);
+    for &seat in full_control_bystanders {
+        set_mode(&mut runner, seat, PriorityPassingMode::FullControl);
+    }
     for shock in shocks {
         runner.cast(shock).target_player(P1).commit();
     }
@@ -456,32 +486,54 @@ fn controller_own_seat_run_during_a_controlled_turn_publishes_the_pause() {
 
     let mut windows = Vec::new();
     while !runner.state().stack.is_empty() {
-        assert!(windows.len() < 6, "the run terminates");
+        assert!(windows.len() < 9, "the run terminates");
         let holder = priority_holder(runner.state());
         let (own_state, own) = viewer_snapshot(&runner, P1);
         assert!(
             sees_own_run(&own_state, P1),
             "P1's run is up at {holder:?}'s window"
         );
-        assert_eq!(
-            own.stack_run_pause,
-            Some(StackRunPause::FullControl),
-            "P1 answers {holder:?}'s window inside its own run"
-        );
-        assert_eq!(own.pass_destination, Some(PassDestination::Resolve));
-
-        let (controlled_state, controlled) = viewer_snapshot(&runner, P0);
-        assert!(!sees_own_run(&controlled_state, P0), "P0 has no run");
-        assert_eq!(controlled.stack_run_pause, None, "P0 answers nothing");
+        if holder == P0 || holder == P1 {
+            assert_eq!(
+                own.stack_run_pause,
+                Some(StackRunPause::FullControl),
+                "P1 answers {holder:?}'s window inside its own run"
+            );
+            assert_eq!(own.pass_destination, Some(PassDestination::Resolve));
+        } else {
+            assert_eq!(
+                own.stack_run_pause, None,
+                "{holder:?} answers its own window"
+            );
+        }
+        for seat in (0..seats).map(PlayerId).filter(|&seat| seat != P1) {
+            let (seat_state, view) = viewer_snapshot(&runner, seat);
+            assert!(!sees_own_run(&seat_state, seat), "{seat:?} has no run");
+            assert_eq!(view.stack_run_pause, None, "{seat:?} owns no run");
+        }
 
         windows.push(holder);
         runner
             .act(GameAction::PassPriority)
-            .expect("P1 passes the window it answers");
+            .expect("the answering player passes");
     }
     assert!(
         windows.contains(&P0),
         "reach guard: the run reached a window of the controlled seat P0"
+    );
+    for seat in (0..seats)
+        .map(PlayerId)
+        .filter(|&seat| seat != P0 && seat != P1)
+    {
+        assert_eq!(
+            windows.contains(&seat),
+            full_control_bystanders.contains(&seat),
+            "reach guard: the run stops at {seat:?}'s window only under its Full Control"
+        );
+    }
+    assert!(
+        runner.state().stack_resolution_session.is_none(),
+        "the run's session ends with the stack"
     );
     let (own_state, own) = viewer_snapshot(&runner, P1);
     assert!(!sees_own_run(&own_state, P1), "the run ends with the stack");
