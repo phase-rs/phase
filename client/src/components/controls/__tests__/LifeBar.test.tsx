@@ -333,13 +333,16 @@ describe("LifeBar", () => {
 
 describe("LifeBar hide threshold (Howard 2026-12-06: hide where it cannot be shown reliably)", () => {
   const originalHeight = window.innerHeight;
+  const originalWidth = window.innerWidth;
 
   afterEach(() => {
     cleanup();
     Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
   });
 
-  function renderAtHeight(height: number) {
+  function renderAtHeight(height: number, width = originalWidth) {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
     Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
     setGameState({
       players: buildPlayers([{ id: 0, life: 20 }, { id: 1, life: 20 }]),
@@ -351,6 +354,23 @@ describe("LifeBar hide threshold (Howard 2026-12-06: hide where it cannot be sho
         <LifeBar playerId={0} />
       </>,
     );
+  }
+
+  const phones = [[320, 844], [390, 844], [430, 932], [568, 667], [844, 667], [667, 1000]];
+  for (const [width, height] of phones) {
+    it(`hides the bar on a ${width}x${height} phone and keeps the number`, () => {
+      const { container } = renderAtHeight(height, width);
+      expect(container.querySelector("[data-life-bar]")).toBeNull();
+      expect(screen.getByText("20")).toBeInTheDocument();
+    });
+  }
+
+  const larger = [[744, 1133], [820, 1180], [1133, 744], [1280, 667], [1920, 1080], [3840, 2160]];
+  for (const [width, height] of larger) {
+    it(`draws the bar at tablet or desktop ${width}x${height}`, () => {
+      const { container } = renderAtHeight(height, width);
+      expect(container.querySelector("[data-life-bar]")).not.toBeNull();
+    });
   }
 
   it("draws the bar at the first measured clean height", () => {

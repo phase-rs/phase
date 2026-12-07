@@ -3,33 +3,32 @@ import { useEffect, useState } from "react";
 import { observeViewportSize } from "../utils/screenScale.ts";
 
 /**
- * The shortest viewport height (CSS px) at which the life bar renders without
- * being covered by the priority controls or pushing its plate into them. The
- * number and the name stay at every size; only the bar is hidden below this.
- *
- * Measured on EMPTY tables only: the bar was forced on and every seat setup (2
- * players, 3 and 4 seats free-for-all, Two-Headed Giant) was resized across
- * widths 320 to 932 and heights 320 to 932 at scale 1 and 2 (`audit/series/
- * e13-handoff.md`, "Hide threshold"). At 500 and below the bar was covered or
- * its plate collided with a control; from 510 up an empty table was clean.
- * POPULATED tables (hand, lands, mana, creatures) are NOT clean above 510: the
- * populated sweep (`audit/series/e13-frames/sweep-populated/`) finds the bar
- * covered or its plate overlapping a control in cells up to 667px high and on
- * portrait four-seat phones at 932. So 510 is the first clean height of an empty
- * table, not a proven rule; the rule is Howard's decision.
+ * Where the life bar is drawn. It is hidden at phone sizes, where another panel
+ * or control can cover it or its plate; the name and number stay at every size.
  * Howard 2026-12-06: "Life bars should just hide at resolutions they can't
  * reliably show."
+ *
+ * Shown from `LIFE_BAR_MIN_HEIGHT` up on desktop widths, and on narrower screens
+ * only at tablet sizes (iPad mini is 744x1133).
  */
 export const LIFE_BAR_MIN_HEIGHT = 510;
+export const LIFE_BAR_MIN_WIDTH = 700;
+const DESKTOP_WIDTH = 1024;
+const TABLET_MIN_HEIGHT = 700;
 
-/** True when the viewport is tall enough to draw the life bar reliably. */
+function lifeBarFitsViewport(width: number, height: number): boolean {
+  if (width < LIFE_BAR_MIN_WIDTH) return false;
+  return height >= (width < DESKTOP_WIDTH ? TABLET_MIN_HEIGHT : LIFE_BAR_MIN_HEIGHT);
+}
+
+/** True when the viewport can draw the life bar reliably. */
 export function useLifeBarFits(): boolean {
   const [fits, setFits] = useState(
-    typeof window === "undefined" || window.innerHeight >= LIFE_BAR_MIN_HEIGHT,
+    typeof window === "undefined" || lifeBarFitsViewport(window.innerWidth, window.innerHeight),
   );
 
   useEffect(
-    () => observeViewportSize(() => setFits(window.innerHeight >= LIFE_BAR_MIN_HEIGHT)),
+    () => observeViewportSize(() => setFits(lifeBarFitsViewport(window.innerWidth, window.innerHeight))),
     [],
   );
 
