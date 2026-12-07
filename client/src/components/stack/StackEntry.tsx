@@ -30,7 +30,7 @@ import { renderDescription } from "../../utils/description.ts";
 import { stackEntryDescription } from "../../utils/stackEntryDescription.ts";
 import { triggerArrival } from "./triggerArrival.ts";
 import { StackCallout } from "./StackCallout.tsx";
-import { tabbableElements } from "../ui/focusTarget.ts";
+import { tabbableElements, tabStopAfter } from "../ui/focusTarget.ts";
 import {
   stackCalloutFontPx, stackCalloutWidthPx, stackFanStepPx, stackNameTagFontPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
   stackNameTagMaxWidthPx, stackNameTagPadXPx, stackNameTagPillHeightPx, stackNameTagPillOffsetPx,
@@ -1463,10 +1463,7 @@ function tabbables(root: HTMLElement, withRoot: boolean): HTMLElement[] {
   return withRoot && root.tabIndex >= 0 ? [root, ...inside] : inside;
 }
 
-/** The first element Tab reaches after everything inside `root`. */
+/** The element Tab reaches after everything inside `root`, in the page's tab order. */
 function tabbableAfter(root: HTMLElement): HTMLElement | undefined {
-  return tabbables(document.body, false).find((element) =>
-    !root.contains(element)
-    && !element.closest("[data-stack-callout]")
-    && Boolean(root.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING));
+  return tabStopAfter(root, tabbables(document.body, false), (element) => Boolean(element.closest("[data-stack-callout]")));
 }
