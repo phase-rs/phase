@@ -38,7 +38,7 @@ function painted(amount: string) {
   };
 }
 
-function play(events: GameEvent[], readoutOnHud: boolean, panelOpen = false) {
+function play(events: GameEvent[], readoutOnHud: boolean, panelOpen = false, advanceMs = CARD_SLAM_FLIGHT_MS + 20) {
   render(
     <>
       <AnimationOverlay containerRef={containerRef} />
@@ -59,7 +59,7 @@ function play(events: GameEvent[], readoutOnHud: boolean, panelOpen = false) {
     useAnimationStore.getState().enqueueSteps(normalizeEvents(events), 1);
   });
   act(() => {
-    vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS + 20);
+    vi.advanceTimersByTime(advanceMs);
   });
 }
 
@@ -127,6 +127,94 @@ describe("a life change paints its amount once", () => {
         motionPreference.reduced = true;
         play(gain, true);
         expect(painted("+3")).toEqual({ floats: 1, pops: 0 });
+      });
+    });
+  }
+});
+
+// The engine reports each source's life loss just before its damage; the order
+// is pinned by `life_loss_precedes_combat_damage_event.rs`.
+const lose = (amount: number, newTotal: number): GameEvent =>
+  ({ type: "LifeChanged", data: { player_id: 1, amount: -amount, new_total: newTotal } });
+const strikeFrom = (source: number, amount: number): GameEvent =>
+  ({ type: "DamageDealt", data: { source_id: source, target: { Player: 1 }, amount, is_combat: true } });
+
+/** Flying Men (1/1) and Wind Drake (2/2), both unblocked. */
+const unequalHits: GameEvent[] = [lose(1, 19), strikeFrom(11, 1), lose(2, 17), strikeFrom(12, 2)];
+
+/** Eleven Warrior tokens and Glistener Elf: 12 damage, 11 life lost, 1 poison. */
+const flurry: GameEvent[] = [
+  ...Array.from({ length: 11 }, (_, i) => [lose(1, 19 - i), strikeFrom(20 + i, 1)]).flat(),
+  { type: "PlayerCounterChanged", data: { player: 1, counter_kind: "Poison", delta: 1 } },
+  strikeFrom(31, 1),
+  {
+    type: "CombatDamageDealtToPlayer",
+    data: {
+      player_id: 1,
+      source_amounts: Array.from({ length: 12 }, (_, i): [number, number] => [20 + i, 1]),
+      total_damage: 12,
+    },
+  },
+];
+
+/** Plays `events` to the end, recording when each painted amount first appeared
+ *  and what the seat had landed on at that moment. */
+function record(events: GameEvent[], amounts: string[]) {
+  const steps = normalizeEvents(events);
+  const seen = new Map<Element, { amount: string; at: number; total: number | undefined }>();
+  play(events, true, false, 0);
+  const end = steps.reduce((sum, step) => sum + step.duration, 0) + 200;
+  for (let at = 0; at <= end; at += 10) {
+    const total = useAnimationStore.getState().displayedLife?.totals.get(1);
+    for (const amount of amounts) {
+      for (const node of [...screen.queryAllByText(amount), ...document.querySelectorAll(`[data-pop="${amount}"]`)]) {
+        if (!seen.has(node)) seen.set(node, { amount, at, total });
+      }
+    }
+    act(() => {
+      vi.advanceTimersByTime(10);
+    });
+  }
+  return { steps, paints: [...seen.values()] };
+}
+
+describe("each hit paints its own amount at its own impact", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    currentSnapshot.clear();
+    useGameStore.setState({ gameState: buildGameState(), engineCommitEpoch: 1 });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useAnimationStore.getState().clearQueue();
+    useGameStore.getState().reset();
+    currentSnapshot.clear();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  for (const vfxQuality of ["full", "minimal"] as const) {
+    describe(`${vfxQuality} effects`, () => {
+      beforeEach(() => {
+        usePreferencesStore.setState({ vfxQuality, animationSpeedMultiplier: 1 });
+      });
+
+      it("two unequal hits show -1 then -2, once each, landing 19 then 17", () => {
+        const { steps, paints } = record(unequalHits, ["-1", "-2"]);
+        expect(paints.map(({ amount }) => amount)).toEqual(["-1", "-2"]);
+        const [first, second] = paints;
+        expect(first.at).toBeGreaterThanOrEqual(CARD_SLAM_FLIGHT_MS);
+        expect(first.at).toBeLessThan(steps[0].duration);
+        expect(first.total).toBe(19);
+        expect(second.at).toBeGreaterThanOrEqual(steps[0].duration + CARD_SLAM_FLIGHT_MS);
+        expect(second.total).toBe(17);
+      });
+
+      it("a grouped flurry shows its damage once, not the smaller life loss", () => {
+        const { paints } = record(flurry, ["-11", "-12"]);
+        expect(paints.map(({ amount }) => amount)).toEqual(["-12"]);
+        expect(useAnimationStore.getState().displayedLife?.totals.get(1)).toBe(9);
       });
     });
   }
