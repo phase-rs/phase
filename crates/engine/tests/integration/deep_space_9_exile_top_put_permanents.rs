@@ -16,10 +16,11 @@
 //! - the reported path: Arcum Dagsson's activated ability puts Deep Space 9
 //!   onto the battlefield, and its enters trigger resolves;
 //! - the upkeep path, with a fixed library order so the card below the top
-//!   four proves only four cards were exiled;
-//!   A permanent card already in exile before the trigger resolves is not
-//!   "exiled this way" and must stay there. (Source-departure reads are already
-//!   covered by `borg_cube_assimilate.rs` and the exile-link unit tests.)
+//!   four proves only four cards were exiled, and a permanent card already in
+//!   exile before the trigger resolves is not "exiled this way" and stays there.
+//!
+//! Source-departure reads of the pile are covered by `borg_cube_assimilate.rs`
+//! and the exile-link unit tests, so they are not repeated here.
 //!
 //! CR references (verified against the Comprehensive Rules text):
 //!   - CR 603.6a: enters-the-battlefield abilities trigger when a permanent
@@ -122,9 +123,9 @@ fn deep_space_9_entering_from_arcum_dagsson_puts_exiled_permanents_onto_battlefi
 
 /// Deep Space 9 on P0's battlefield since before this turn, with P0's library
 /// (top first) Forest, Lightning Bolt, Grizzly Bears, Sol Ring, then the
-/// Ornithopter P0 draws after the upkeep trigger resolves, and a Llanowar Elves
-/// that was already in exile before the trigger (not "exiled this way"). The game is staged at P0's untap step, so advancing reaches the
-/// upkeep trigger.
+/// Ornithopter P0 draws after the upkeep trigger resolves. A Llanowar Elves is
+/// already in exile before the trigger, so it was not "exiled this way". The
+/// game is staged at P0's untap step, so advancing reaches the upkeep trigger.
 struct UpkeepBoard {
     runner: GameRunner,
     deep_space_9: ObjectId,
@@ -203,7 +204,8 @@ fn assert_top_four_resolved(board: &UpkeepBoard) {
 /// CR 503.1a + CR 608.2c + CR 110.4a: at the beginning of P0's upkeep Deep
 /// Space 9 exiles exactly the top four cards and puts the permanent cards
 /// among them onto the battlefield. The fifth card stays in the library until
-/// the draw step, and the instant stays in exile.
+/// the draw step, the instant stays in exile, and the permanent card that was
+/// in exile before the trigger stays there.
 #[test]
 fn deep_space_9_upkeep_trigger_puts_only_exiled_permanents_onto_battlefield() {
     let Some(db) = load_db() else {
