@@ -477,6 +477,38 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     expect(result.current).toBe(true);
   });
 
+  it("does not count a staggered group's layout spacer while its cards are veiled, and yields once one is revealed", async () => {
+    // A staggered group as GroupedPermanent draws it (GroupedPermanent.tsx:355):
+    // a surface padded for the stagger, its two faces positioned (absolute) 12 px
+    // apart, an empty marked spacer sized to one card as its only child in the
+    // flow, and its ×N button positioned at the top left, clear of the band.
+    rows.removeAttribute("data-opponent-rows");
+    rows.setAttribute("data-opponent-cards", "");
+    const group = element({ "data-board-surface": "" }, rows);
+    const faces = [0, 1].map((i) => {
+      const face = element({}, group);
+      face.style.position = "absolute";
+      const card = element({ "data-permanent-card": String(7 + i) }, face);
+      for (const box of [face, card]) rects.set(box, { left: 1400 + 12 * i, right: 1460 + 12 * i, top: 126, bottom: 210 });
+      card.style.visibility = "hidden";
+      return card;
+    });
+    const spacer = element({ "aria-hidden": "true", "data-layout-spacer": "" }, group);
+    const expand = document.createElement("button");
+    expand.textContent = "2";
+    expand.style.position = "absolute";
+    group.appendChild(expand);
+    rects.set(group, { left: 1400, right: 1472, top: 126, bottom: 210 });
+    rects.set(spacer, { left: 1400, right: 1460, top: 126, bottom: 210 });
+    rects.set(expand, { left: 1404, right: 1424, top: 130, bottom: 150 });
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(result.current).toBe(false);
+    // The top face is revealed where it was: the hint yields.
+    faces[1].style.visibility = "";
+    await flushMutations();
+    expect(result.current).toBe(true);
+  });
+
   it.each<[string, (wrapper: HTMLElement) => void]>([
     // Opaque colours as a browser computes them: no alpha part, the last channel 0.
     ["a red background", (wrapper) => {

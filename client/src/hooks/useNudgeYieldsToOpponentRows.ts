@@ -106,6 +106,9 @@ const INTERACTIVE_SELECTOR = [
   "[role]", "[tabindex]", "button", "a", "input", "select", "textarea", "[data-permanent-card]",
 ].join(", ");
 
+/** An element that only sizes a box of positioned children (`GroupedPermanent`'s staggered spacer). */
+const LAYOUT_SPACER_SELECTOR = "[data-layout-spacer]";
+
 /** Computed `position` values that take a box out of its parent's flow. */
 const OUT_OF_FLOW: ReadonlySet<string> = new Set(["absolute", "fixed"]);
 
@@ -164,13 +167,18 @@ function drawsNothingItself(element: Element): boolean {
  * - one whose computed `visibility` is `hidden` or `collapse`: a card veiled
  *   while its flight or animation stands in for it, and its exile ghosts. A
  *   child that sets `visibility: visible` inside it still counts;
+ * - a layout spacer: an element marked `data-layout-spacer` that draws nothing
+ *   itself, which only gives a box of positioned children its size. A
+ *   staggered group's spacer, sized to one card under its positioned faces,
+ *   is one; the faces and its ×N button count for themselves;
  * - a wrapper around only those: an element that nobody presses or focuses,
  *   with no text of its own, that draws nothing itself (no background, border,
  *   outline, shadow or generated content), whose children in the flow (the
- *   ones its box is laid out from) are each veiled or such a wrapper
- *   themselves. A collapsed group's surface and ring wrappers around its
- *   veiled card are these; its ×N button, positioned over the wrapper, counts
- *   for itself. A wrapper that draws anything counts by its box.
+ *   ones its box is laid out from) are each veiled, a layout spacer or such a
+ *   wrapper themselves. A collapsed group's surface and ring wrappers around
+ *   its veiled card are these, and so is a staggered group's surface around
+ *   its spacer; the ×N button, positioned over the wrapper, counts for
+ *   itself. A wrapper that draws anything counts by its box.
  * An element with no children in the flow, and anything a player can press,
  * drag or focus, counts by its box alone: what it paints there (a font glyph
  * drawn by a pseudo-element, a transparent touch target) is never guessed at.
@@ -186,6 +194,7 @@ function paintedBoxes(holder: Element): DOMRect[] {
     for (const inner of Array.from(root.querySelectorAll("*"))) elements.add(inner);
   }
   const isHidden = (element: Element) => VEILED.has(getComputedStyle(element).visibility);
+  const isSpacer = (element: Element) => element.matches(LAYOUT_SPACER_SELECTOR) && drawsNothingItself(element);
   // Each answer is kept for this walk: a wrapper is asked about by each of its ancestors.
   const hollow = new Map<Element, boolean>();
   const isHollowWrapper = (element: Element): boolean => {
@@ -196,7 +205,7 @@ function paintedBoxes(holder: Element): DOMRect[] {
       && !Array.from(element.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())
       && drawsNothingItself(element)) {
       const inFlow = Array.from(element.children).filter((child) => !OUT_OF_FLOW.has(getComputedStyle(child).position));
-      answer = inFlow.length > 0 && inFlow.every((child) => isHidden(child) || isHollowWrapper(child));
+      answer = inFlow.length > 0 && inFlow.every((child) => isHidden(child) || isSpacer(child) || isHollowWrapper(child));
     }
     hollow.set(element, answer);
     return answer;
@@ -205,7 +214,7 @@ function paintedBoxes(holder: Element): DOMRect[] {
   for (const element of elements) {
     const box = visibleRect(element);
     if (box.width <= 0 || box.height <= 0) continue;
-    if (isHidden(element) || isHollowWrapper(element)) continue;
+    if (isHidden(element) || isSpacer(element) || isHollowWrapper(element)) continue;
     boxes.push(box);
   }
   return boxes;

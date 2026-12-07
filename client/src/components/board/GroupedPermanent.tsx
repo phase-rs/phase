@@ -377,9 +377,12 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
         </div>
       ))}
 
-      {/* Invisible spacer sized to first card for layout */}
+      {/* Invisible spacer sized to first card for layout. Marked, so the
+          first-run hint's yield measures the faces and the count button
+          rather than this empty box. */}
       <div
         aria-hidden="true"
+        data-layout-spacer=""
         className="pointer-events-none"
         style={
           battlefieldCardDisplay === "art_crop"
