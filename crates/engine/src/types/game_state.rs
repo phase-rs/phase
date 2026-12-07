@@ -33225,7 +33225,7 @@ declare_game_state! {
     pub(crate) active_simultaneous_entrants: Vec<ObjectId>,
     /// Combat facts for the member currently delivered inline.
     #[serde(skip)]
-    pub(crate) active_departure_combat: Option<DepartureCombatSnapshot>,
+    pub(crate) active_departure_combat: Option<Box<DepartureCombatSnapshot>>,
     /// CR 614.12: reusable scratch allocation for one synchronous copy-owner
     /// delivery segment. Not persisted, cloned, or compared; live state keeps
     /// every continuation and trigger journal authoritative.
