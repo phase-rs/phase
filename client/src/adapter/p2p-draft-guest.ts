@@ -70,8 +70,7 @@ import {
 // ── Types ──────────────────────────────────────────────────────────────
 
 interface DeckOwnerConfirmation {
-  submissionId: string;
-  acceptedRevision: number;
+  matches: (record: AcceptedDraftDeckOwner) => boolean;
   confirm: () => void;
 }
 
@@ -241,6 +240,8 @@ export class P2PDraftGuest {
   private recoveryRoute: GuestRecoveryRoute | null = null;
   private nextRecoveryGeneration = 0;
   private acceptedDeckOwnerSeat: number | null = null;
+  // Keep the order of durable commands even after their waiters settle.
+  private readonly deckSubmissionOrder = new Map<string, number>();
   private deckSubmissionWaiters = new Map<string, DraftDeckSubmissionWaiter>();
   private landSuggestionWaiters = new Map<
     string,
@@ -564,6 +565,9 @@ export class P2PDraftGuest {
   ): Promise<void> {
     const session = this.session;
     if (!session) throw new Error("Not connected to draft host");
+    if (!this.deckSubmissionOrder.has(submissionId)) {
+      this.deckSubmissionOrder.set(submissionId, this.deckSubmissionOrder.size);
+    }
     const route = this.recoveryRoute;
     let waiter = this.deckSubmissionWaiters.get(submissionId);
     if (!waiter) {
@@ -880,15 +884,28 @@ export class P2PDraftGuest {
           const sameSubmission = projection.submissionId === msg.submissionId;
           // Older peers only prove a revision when the projection names this command.
           const acceptedRevision = msg.acceptedRevision ?? (sameSubmission ? projection.revision : undefined);
-          if (exact && (acceptedRevision === undefined || (sameSubmission
-            ? projection.revision !== acceptedRevision
-            : projection.revision <= acceptedRevision))) break;
+          let confirmation: DeckOwnerConfirmation | undefined;
+          if (exact) {
+            if (acceptedRevision === undefined) break;
+            const submissionOrder = this.deckSubmissionOrder.get(msg.submissionId);
+            const matchesReceipt = (record: AcceptedDraftDeckOwner) => {
+              if (record.seat !== projection.seat) return false;
+              if (record.submissionId === msg.submissionId) {
+                return record.revision === acceptedRevision
+                  && record.copySelection !== undefined && record.sideboardCopyIds !== undefined;
+              }
+              const recordOrder = record.submissionId === undefined
+                ? undefined : this.deckSubmissionOrder.get(record.submissionId);
+              return submissionOrder !== undefined && recordOrder !== undefined && recordOrder > submissionOrder;
+            };
+            if (sameSubmission ? projection.revision !== acceptedRevision : !matchesReceipt(projection)) break;
+            confirmation = {
+              matches: matchesReceipt,
+              confirm: () => { installed = true; },
+            };
+          }
           this.currentView = msg.view;
-          this.publishView(msg.view, projection, exact && acceptedRevision !== undefined ? {
-            submissionId: msg.submissionId,
-            acceptedRevision,
-            confirm: () => { installed = true; },
-          } : undefined);
+          this.publishView(msg.view, projection, confirmation);
         }
         if (exact && (!installed || this.session !== session)) break;
         const outboxOwner = this.recoveryOwner();

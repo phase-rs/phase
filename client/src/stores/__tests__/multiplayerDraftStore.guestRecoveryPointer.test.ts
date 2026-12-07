@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { clear as idbClear, get, set as idbSet } from "idb-keyval";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeDraftDataConnection } from "../../network/__tests__/fakeDraftDataConnection";
-import { DRAFT_PROTOCOL_VERSION, type AcceptedDraftDeckOwner, type DraftMatchLaunch } from "../../network/draftProtocol";
+import { decodeDraftWireMessage, DRAFT_PROTOCOL_VERSION, type AcceptedDraftDeckOwner, type DraftMatchLaunch } from "../../network/draftProtocol";
 import type { ActiveDraftPointerTxn, DraftGuestCapability } from "../../services/draftPersistence";
 import { setCrossTabTxnLockWaitForTests } from "../../services/crossTabTransaction";
 import { watchPointerStepReads } from "../../test/helpers/pointerStepReads";
@@ -307,7 +307,7 @@ describe("guest recovery pointer publication", () => {
     return { resumed };
   }
 
-  it.each(["missing", "uninstallable", "names-only", "earlier submission", "wrong revision", "malformed revision"] as const)("keeps an exact outbox with a %s ACK owner", async (invalidOwner) => {
+  it.each(["missing", "uninstallable", "names-only", "unknown submission", "earlier submission", "earlier submission with a lower receipt revision", "wrong revision", "malformed revision"] as const)("keeps an exact outbox with a %s ACK owner", async (invalidOwner) => {
     const { joined } = await startNewJoin();
     const conn = connFor("ABCDE");
     await conn.receiveRaw(rawMessage(welcome()));
@@ -318,33 +318,37 @@ describe("guest recovery pointer publication", () => {
       ...identity, draftCode: "draft-xyz", submissionId, mainDeck: [name], commanders: [], copySelection: [null],
     });
     const owner: AcceptedDraftDeckOwner = {
-      seat: 2, revision: 2, submissionId: "second", mainDeck: ["Forest"], commanders: [],
+      seat: 2, revision: 3, submissionId: "second", mainDeck: ["Forest"], commanders: [],
       companion: null, copySelection: [null], sideboardCopyIds: [],
     };
     const ack = (submissionId: string, acceptedDeckOwner?: typeof owner, acceptedRevision?: unknown) => conn.receiveRaw(rawMessage({
       type: "draft_deck_submit_ack", submissionId, view: { ...lobbyView(), status: "Deckbuilding" },
       ...(acceptedDeckOwner ? { acceptedDeckOwner } : {}), acceptedRevision,
     }));
-    await queue("second", "Forest");
     const { copySelection: _main, sideboardCopyIds: _sideboard, ...namesOnly } = owner;
-    const earlier = { ...owner, revision: 1, submissionId: "first", mainDeck: ["Island"] };
-    const stale = invalidOwner === "earlier submission" || invalidOwner === "wrong revision";
+    const earlier = { ...owner, revision: 2, submissionId: "first", mainDeck: ["Island"] };
+    const stale = invalidOwner.startsWith("earlier submission") || invalidOwner === "wrong revision";
     if (stale) {
       await conn.receiveRaw(rawMessage({
         type: "draft_state_update", acceptedDeckOwner: earlier, view: { ...lobbyView(), status: "Deckbuilding" },
       }));
       expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Island"]);
     }
+    await queue("second", "Forest");
     const badOwner = {
       missing: undefined,
       uninstallable: { ...owner, sideboardCopyIds: ["missing-card"] },
       "names-only": namesOnly,
+      "unknown submission": { ...namesOnly, revision: 4, submissionId: "third", mainDeck: ["Island"] },
       "earlier submission": earlier,
+      "earlier submission with a lower receipt revision": earlier,
       "wrong revision": owner,
       "malformed revision": owner,
     };
-    const revision = invalidOwner === "wrong revision" ? 3
-      : invalidOwner === "malformed revision" ? "2" : 2;
+    const revision = invalidOwner === "wrong revision" ? 4
+      : invalidOwner === "malformed revision" ? "3"
+      : invalidOwner === "earlier submission with a lower receipt revision" ? 1
+      : invalidOwner === "earlier submission" ? 2 : 3;
     await ack("second", badOwner[invalidOwner], revision);
     await expect(loadDraftDeckSubmission(host, identity)).resolves.toMatchObject({ submissionId: "second" });
     expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(stale ? ["Island"] : []);
@@ -352,24 +356,71 @@ describe("guest recovery pointer publication", () => {
       await ack("second", earlier);
       await expect(loadDraftDeckSubmission(host, identity)).resolves.toMatchObject({ submissionId: "second" });
     }
-    await ack("second", owner, 2);
+    if (invalidOwner === "earlier submission with a lower receipt revision") {
+      // Even a projection naming B cannot settle it if the store retains A.
+      await ack("second", { ...owner, revision: 1 }, 1);
+      await expect(loadDraftDeckSubmission(host, identity)).resolves.toMatchObject({ submissionId: "second" });
+    }
+    await ack("second", owner, 3);
     await expect(loadDraftDeckSubmission(host, identity)).resolves.toBeNull();
     expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
+  });
 
-    await queue("first", "Island");
-    await ack("first", { ...namesOnly, revision: 1, submissionId: "first", mainDeck: ["Island"] });
-    await expect(loadDraftDeckSubmission(host, identity)).resolves.toBeNull();
-    expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
+  it("uses the guest's queue order to settle older receipts while retaining a newer installed deck", async () => {
+    const { joined } = await startNewJoin();
+    const conn = connFor("ABCDE");
+    await conn.receiveRaw(rawMessage(welcome()));
+    await expect(joined).resolves.toEqual({ status: "opened" });
+    const host = hostPeerIdFor("ABCDE");
+    const identity = { roomCode: "ABCDE", draftToken: "guest-token" };
+    const view = { ...lobbyView(), status: "Deckbuilding", deck_submission_open: true };
+    await conn.receiveRaw(rawMessage({ type: "draft_state_update", view }));
 
-    await queue("first", "Island");
-    await ack("first", owner, 1);
-    await expect(loadDraftDeckSubmission(host, identity)).resolves.toBeNull();
-    expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
+    async function submit(name: string) {
+      const start = conn.sentRaw.length;
+      useMultiplayerDraftStore.getState().addBasicLand(name);
+      const settled = useMultiplayerDraftStore.getState().submitDeck();
+      void settled.catch(() => undefined);
+      const record = await vi.waitFor(async () => {
+        const pending = await loadDraftDeckSubmission(host, identity);
+        if (!pending) throw new Error("Waiting for queued deck");
+        const messages = await Promise.all(conn.sentRaw.slice(start).map(decodeDraftWireMessage));
+        expect(messages).toContainEqual(expect.objectContaining({
+          type: "draft_submit_deck", submissionId: pending.submissionId, copySelection: [null],
+        }));
+        expect(pending.mainDeck).toEqual([name]);
+        return pending;
+      });
+      return { record, settled };
+    }
 
-    await queue("second", "Forest");
-    await ack("second", { ...namesOnly, revision: 3, submissionId: "third", mainDeck: ["Island"] }, 2);
-    await expect(loadDraftDeckSubmission(host, identity)).resolves.toBeNull();
+    const ack = (submissionId: string, acceptedDeckOwner: AcceptedDraftDeckOwner, acceptedRevision?: number) =>
+      conn.receiveRaw(rawMessage({ type: "draft_deck_submit_ack", submissionId, acceptedDeckOwner, acceptedRevision, view }));
+    const first = await submit("Island");
+    const earlier: AcceptedDraftDeckOwner = {
+      seat: 2, revision: 2, submissionId: first.record.submissionId, mainDeck: ["Island"], commanders: [],
+      companion: null, copySelection: [null], sideboardCopyIds: [],
+    };
+    await ack(first.record.submissionId, earlier, 2);
+    await first.settled;
+    useMultiplayerDraftStore.getState().removeBasicLand("Island");
+    const second = await submit("Forest");
+    const later = { ...earlier, revision: 3, submissionId: second.record.submissionId, mainDeck: ["Forest"] };
+    await ack(second.record.submissionId, earlier, 1);
+    await expect(loadDraftDeckSubmission(host, identity)).resolves.toMatchObject({ submissionId: second.record.submissionId });
     expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Island"]);
+    await ack(second.record.submissionId, later, 3);
+    await second.settled;
+    expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
+
+    // Reintroduce the durable older command to exercise receipt replay on this guest.
+    const { copySelection: _main, sideboardCopyIds: _sideboard, ...earlierNamesOnly } = earlier;
+    for (const [projection, revision] of [[earlierNamesOnly, undefined], [later, 2]] as const) {
+      await saveDraftDeckSubmission(host, first.record);
+      await ack(first.record.submissionId, projection, revision);
+      await expect(loadDraftDeckSubmission(host, identity)).resolves.toBeNull();
+      expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
+    }
   });
 
   it("publishes the committed pointer once", async () => {

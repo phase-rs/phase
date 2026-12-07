@@ -843,7 +843,7 @@ it("persists exact guest intent before sending and replays the same intent after
   second.onEvent((event) => {
     if (event.type === "viewUpdated" && event.acceptedDeckOwner) {
       ownerInstalledWhileQueued = persistence.loadDraftDeckSubmission(hostPeerId, identity);
-      event.confirmDeckOwner?.confirm();
+      if (event.confirmDeckOwner?.matches(event.acceptedDeckOwner)) event.confirmDeckOwner.confirm();
     }
   });
   await runtime(second).handleHostMessage({
@@ -851,7 +851,7 @@ it("persists exact guest intent before sending and replays the same intent after
   }, nextSession);
   expect(events).toHaveBeenCalledWith({
     type: "viewUpdated", view, acceptedDeckOwner,
-    confirmDeckOwner: { submissionId: submission.submissionId, acceptedRevision: 2, confirm: expect.any(Function) },
+    confirmDeckOwner: { matches: expect.any(Function), confirm: expect.any(Function) },
   });
   expect(await ownerInstalledWhileQueued).toMatchObject({ submissionId: submission.submissionId });
   expect(await persistence.loadDraftDeckSubmission(hostPeerId, identity)).toBeNull();
