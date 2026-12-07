@@ -2540,9 +2540,11 @@ fn pay_ability_cost_inner(
         // and context-ref draw forms, so the effect shape itself asks the payer
         // nothing. The self-to-library-position arm (shape:
         // `AbilityCost::is_self_library_position_cost`) and the `SetTapState`
-        // arm are activation-only shapes outside `supports_effect_cost_payment`. A replacement on the resulting event can still require a
-        // player choice, which parks the payment as `Paused` in the `PutCounter`
-        // and `Draw` arms below. A draw cost is one instruction of its printed size.
+        // arm are activation-only shapes outside `supports_effect_cost_payment`.
+        // A replacement on the resulting event can still require a player
+        // choice, which parks the payment as `Paused` in the `PutCounter`,
+        // `Draw` and self-to-library-position arms below. A draw cost is one
+        // instruction of its printed size.
         AbilityCost::EffectCost { effect } => {
             use crate::types::ability::Effect;
             match effect.as_ref() {
