@@ -2,7 +2,7 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 // Tapped (tilted) permanents must stay inside their own row: no painted overlap with a neighbour, nothing outside the window, and every
 // land of a seat on one line (tapped or not). Before the fix a row reserved nothing for the tilt: a 17-degree card paints about a tenth of
@@ -455,10 +455,25 @@ function measureSeats(page: Page, sampleMs = 0, command?: TapCommand) {
 type TapCommand = "Tap" | "Untap";
 
 /** Open the shipped sandbox card menu on one of the viewer's permanents, ready for its Tap or Untap item (a real engine action). */
+/** A real pointer click once the target stops moving. `locator.click()` retries a moving target by scrolling it into view, which can
+ *  scroll the board's clipping wrapper (a rail hint's close button hangs past its edge) and shift the whole board. */
+async function clickAtRest(target: Locator) {
+  await expect(target).toBeVisible();
+  let last = "";
+  await expect.poll(async () => {
+    const now = JSON.stringify(await target.boundingBox());
+    const still = now === last;
+    last = now;
+    return still;
+  }, { intervals: [100] }).toBe(true);
+  const box = (await target.boundingBox())!;
+  await target.page().mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
+
 async function openCardMenu(page: Page, id: number, command: TapCommand) {
   // A closing menu stays mounted for a moment: wait it out, or its stale item is the one found.
   await expect(page.getByRole("menu")).toHaveCount(0);
-  await page.getByTestId("player-area-0").locator(`[data-permanent-card="${id}"]`).click();
+  await clickAtRest(page.getByTestId("player-area-0").locator(`[data-permanent-card="${id}"]`));
   const item = page.getByRole("menu").getByRole("menuitem", { name: command, exact: true });
   await expect(item).toBeEnabled();
   // Marked so the frame sampler can press it from inside the page and measure from that same frame.
@@ -467,7 +482,7 @@ async function openCardMenu(page: Page, id: number, command: TapCommand) {
 
 async function tapThroughMenu(page: Page, id: number, command: TapCommand) {
   await openCardMenu(page, id, command);
-  await page.getByRole("menu").getByRole("menuitem", { name: command, exact: true }).click();
+  await clickAtRest(page.getByRole("menu").getByRole("menuitem", { name: command, exact: true }));
   await expect(page.getByRole("menu")).toHaveCount(0);
 }
 
