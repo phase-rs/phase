@@ -2027,7 +2027,7 @@ const draftFoilProof = {
     return selected.length;
   },
   enter: async () => {
-    useUiStore.setState({ fullControl: true });
+    usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
     const gameId = await draft().startMatch();
     requirePremise(gameId, draft().error ?? "room attached");
     const adapter = draft().matchAdapter;
