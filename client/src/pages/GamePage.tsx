@@ -1964,7 +1964,10 @@ function GamePageContent({
               <DraggableWidget
                 target={{ kind: "widget", key: "playerHud" }}
                 flexZone="playerHud"
-                className="pointer-events-auto w-fit min-w-0 max-w-full"
+                // Only the bar and its buttons take the pointer: the boxes
+                // around them would take it from a card showing past the
+                // bar's rounded corners.
+                className="pointer-events-none w-fit min-w-0 max-w-full [&_[data-hud-plate]]:pointer-events-auto"
               >
                 {playerHud}
               </DraggableWidget>

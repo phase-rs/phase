@@ -202,6 +202,20 @@ test.describe("on a touch tablet", () => {
   }
 });
 
+test("the boxes around the bar take no pointer at its rounded corners", async ({ page }) => {
+  await load(page, 1920, 1080, "closed");
+  const taken = await page.locator("[data-hud-plate]").last().evaluate((plate) => {
+    const box = plate.getBoundingClientRect();
+    return [[box.left + 1, box.top + 1], [box.right - 1, box.top + 1], [box.left + 1, box.bottom - 1], [box.right - 1, box.bottom - 1]]
+      // A button's own tap area may reach a corner; a box around the bar may not.
+      .map(([x, y]) => {
+        const hit = document.elementFromPoint(x, y);
+        return hit?.closest('[data-flex-zone="playerHud"]') != null && hit.closest("button") == null;
+      });
+  });
+  expect(taken).toEqual([false, false, false, false]);
+});
+
 test("a life change amount rising out of the bar is not clipped", async ({ page }) => {
   // With motion on: a reduced-motion readout draws no amount at all.
   await load(page, 1280, 800, "closed", 7, 2, "no-preference");
