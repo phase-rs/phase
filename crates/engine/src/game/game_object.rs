@@ -3329,6 +3329,7 @@ impl GameObject {
             supertypes: self.card_types.supertypes.clone(),
             keywords: self.keywords.clone(),
             trigger_definitions: self.trigger_definitions.iter_all().cloned().collect(),
+            departure_copy: None,
             trigger_source_context: Some(TriggerSourceContext {
                 identity: ObjectIdentityBinding::new(
                     ObjectIncarnationRef::from_object(self),

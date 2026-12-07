@@ -2373,6 +2373,11 @@ pub struct ZoneChangeRecord {
     /// identity disagrees with the record is malformed, not absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_source_context: Option<TriggerSourceContext>,
+    /// CR 608.2h + CR 707.8a: the copy observation of this departing incarnation.
+    /// An absent observation identifies a pre-observation save. An observation
+    /// with no source says the live departure supplied no attachment copy donor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub departure_copy: Option<DepartureCopyObservation>,
     /// CR 208.1: Power as of the zone change.
     pub power: Option<i32>,
     /// CR 208.1: Toughness as of the zone change.
@@ -2598,6 +2603,8 @@ struct ZoneChangeRecordWire {
     trigger_definitions: Vec<TriggerEntry>,
     #[serde(default)]
     trigger_source_context: Option<TriggerSourceContext>,
+    #[serde(default)]
+    departure_copy: Option<DepartureCopyObservation>,
     power: Option<i32>,
     toughness: Option<i32>,
     #[serde(default)]
@@ -2660,6 +2667,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             keywords,
             trigger_definitions,
             trigger_source_context,
+            departure_copy,
             power,
             toughness,
             base_power,
@@ -2699,6 +2707,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             keywords,
             trigger_definitions,
             trigger_source_context,
+            departure_copy,
             power,
             toughness,
             base_power,
@@ -3055,11 +3064,28 @@ impl BattlefieldEntryObservations {
     }
 }
 
+/// CR 608.2h + CR 707.8a: values and faces observed together on a battlefield
+/// departure, before the move resets them. Owned by the selected departure record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DepartedCopySource {
+    pub(crate) values: CopiableValues,
+    pub(crate) display: crate::game::game_object::DisplayIdentity,
+    pub(crate) double_faces: Option<super::proposed_event::CopiedDoubleFaces>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepartureCopyObservation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<Arc<DepartedCopySource>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DepartureCombatSnapshot {
     pub identity: ObjectIncarnationRef,
     pub status: ZoneChangeCombatStatus,
     pub block_pairs: Vec<BlockHistoryPair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) departure_copy: Option<DepartureCopyObservation>,
 }
 
 /// CR 506.4 / CR 508.1k / CR 509.1g / CR 509.1h: Combat role snapshot for an
@@ -3254,6 +3280,7 @@ impl ZoneChangeRecord {
             keywords: Vec::new(),
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
+            departure_copy: None,
             power: None,
             toughness: None,
             base_power: None,
@@ -5038,7 +5065,7 @@ pub struct LogicalZoneChangeGroup {
     /// permanent on the battlefield, as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub announced_members: Vec<ObjectIncarnationRef>,
-    /// CR 603.10a + CR 608.2h: combat facts from before simultaneous delivery.
+    /// CR 603.10a + CR 608.2h: combat and copy observations from before simultaneous delivery.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) departure_combat: Vec<DepartureCombatSnapshot>,
     /// CR 603.10 + CR 800.4a: the post-event authority of a player who left
@@ -25489,6 +25516,14 @@ impl PersistedGameState {
             .map_err(PersistedRestoreError::UnsupportedFormat)?;
         // Check pending work before terminal-rest recovery can consume it.
         state.refuse_unresolvable_persisted_stack()?;
+        refuse_incomplete_departed_attachment_copies(&state)?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+        {
+            refuse_incomplete_departed_attachment_copies(&checkpoint.state)?;
+        }
         if let Some(member) = state.resolution_stack.unresumable_shared_batch_pause() {
             return Err(PersistedRestoreError::UnresumableSharedBatchPause { member });
         }
@@ -33131,9 +33166,10 @@ declare_game_state! {
     /// instead. Never serialized and never compared.
     #[serde(skip)]
     pub(crate) active_simultaneous_entrants: Vec<ObjectId>,
-    /// Combat facts for the member currently delivered inline.
+    /// Combat facts for the member currently delivered inline. Boxed to keep
+    /// the temporary snapshot off the `GameState` stack footprint.
     #[serde(skip)]
-    pub(crate) active_departure_combat: Option<DepartureCombatSnapshot>,
+    pub(crate) active_departure_combat: Option<Box<DepartureCombatSnapshot>>,
     /// CR 614.12: reusable scratch allocation for one synchronous copy-owner
     /// delivery segment. Not persisted, cloned, or compared; live state keeps
     /// every continuation and trigger journal authoritative.
@@ -38431,6 +38467,51 @@ fn validate_restored_attack_authority(
         }
     };
     visit_suspended_chains(state, &mut suspended)
+}
+
+fn refuse_incomplete_departed_attachment_copies(
+    state: &GameState,
+) -> Result<(), PersistedRestoreError> {
+    use crate::game::effects::token_copy::lacks_departed_attachment_copy_observation;
+
+    const REASON: &str = "RESTORE_INCOMPATIBLE_DEPARTED_ATTACHMENT_COPY: This saved game was paused before copying a permanent that left the battlefield. The saved game lacks the information required to determine all its copiable faces.";
+
+    let incomplete = |ability| lacks_departed_attachment_copy_observation(state, ability);
+    let queued_triggers = state
+        .deferred_triggers
+        .iter()
+        .chain(
+            state
+                .pending_trigger_order
+                .iter()
+                .flat_map(|order| &order.groups)
+                .flat_map(|group| &group.triggers),
+        )
+        .map(|trigger| trigger.pending.ability.as_ref());
+    let mut pending = state
+        .stack
+        .iter()
+        .filter_map(StackEntry::ability)
+        .chain(
+            state
+                .pending_trigger
+                .iter()
+                .map(|trigger| trigger.ability.as_ref()),
+        )
+        .chain(queued_triggers);
+    if pending.any(incomplete) {
+        return Err(PersistedRestoreError::UnsupportedStackObject(REASON));
+    }
+
+    // The resolving entry is the origin. A suspended instruction owns the
+    // remaining work. A parked CopyTokenSpec already contains the donor data.
+    visit_suspended_chains(state, &mut |instruction, _| {
+        if incomplete(instruction.ability()) {
+            return Err(REASON.to_owned());
+        }
+        Ok(())
+    })
+    .map_err(|_| PersistedRestoreError::UnsupportedStackObject(REASON))
 }
 
 /// Visit the existing typed resume roots with each carrier's event authority.
@@ -48390,6 +48471,7 @@ impl GameState {
                 keywords: _,
                 trigger_definitions,
                 trigger_source_context,
+                departure_copy: _,
                 power: _,
                 toughness: _,
                 base_power: _,

@@ -3769,7 +3769,16 @@ pub(crate) fn allocate_logical_zone_change_group(
 ) -> LogicalZoneChangeGroup {
     let immediately_before_state = immediately_before_projection(state);
     let mut group = state.allocate_logical_zone_change_group(announced);
-    crate::game::zones::capture_batch_departure_combat(state, &mut group);
+    if group.prospective_battlefield_members.len() >= 2 {
+        let outward = announced
+            .iter()
+            .filter(|announcement| announcement.to != Zone::Battlefield)
+            .map(|announcement| announcement.object_id)
+            .collect::<HashSet<_>>();
+        crate::game::zones::capture_batch_departures(state, &mut group, |identity| {
+            outward.contains(&identity.object_id)
+        });
+    }
     latch_logical_zone_change_group_immediately_before(&immediately_before_state, &mut group);
     group
 }
