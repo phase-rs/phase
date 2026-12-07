@@ -1626,6 +1626,22 @@ pub fn resolve_set_life_total(
 mod tests {
     use super::*;
 
+    /// A parked `LifeLoss` saved before `damage_source` existed decodes with none.
+    #[test]
+    fn a_life_loss_record_decodes_with_and_without_a_damage_source() {
+        let decode = |value: serde_json::Value| match serde_json::from_value(value).unwrap() {
+            ProposedEvent::LifeLoss { damage_source, .. } => damage_source.0,
+            other => panic!("expected a LifeLoss, got {other:?}"),
+        };
+        let old = serde_json::json!({
+            "LifeLoss": { "player_id": 0, "amount": 2, "applied": [] }
+        });
+        assert_eq!(decode(old.clone()), None);
+        let mut named = old;
+        named["LifeLoss"]["damage_source"] = serde_json::json!(7);
+        assert_eq!(decode(named), Some(crate::types::identifiers::ObjectId(7)));
+    }
+
     #[test]
     fn optional_life_loss_classifies_an_announced_player_but_not_an_unbound_group() {
         use crate::database::card_db::CardDatabase;

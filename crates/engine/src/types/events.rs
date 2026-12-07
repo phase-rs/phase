@@ -3575,3 +3575,23 @@ mod pt_wire_tests {
         assert!(wire["data"].get("incarnation").is_none());
     }
 }
+
+#[cfg(test)]
+mod damage_result_source_tests {
+    use super::*;
+
+    /// CR 603.3b trigger ordering and loop detection compare events: the named damage
+    /// source must not tell two equal losses apart, while the amount still does.
+    #[test]
+    fn life_changed_equality_ignores_the_damage_source_but_not_the_amount() {
+        let loss = |amount, source| GameEvent::LifeChanged {
+            player_id: PlayerId(0),
+            amount,
+            new_total: Default::default(),
+            damage_source: DamageResultSource(source),
+        };
+        assert_eq!(loss(-2, Some(ObjectId(7))), loss(-2, Some(ObjectId(8))));
+        assert_eq!(loss(-2, Some(ObjectId(7))), loss(-2, None));
+        assert_ne!(loss(-2, Some(ObjectId(7))), loss(-3, Some(ObjectId(7))));
+    }
+}
