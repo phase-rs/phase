@@ -4778,8 +4778,8 @@ impl DistributionCoverage {
 }
 
 /// The total of a submitted division's portions, or `None` if it exceeds
-/// `u32::MAX`. Every validator of a client-submitted division sums through
-/// this — CR 510.1e combat damage, CR 601.2d / CR 608.2d distributions — so
+/// `u32::MAX`. The combat-damage (CR 510.1e) and distribution (CR 601.2d /
+/// CR 608.2d) validators of client-submitted divisions sum through this, so
 /// a crafted portion cannot wrap the total onto the required amount in a
 /// build without overflow checks.
 pub(crate) fn checked_division_total(amounts: impl IntoIterator<Item = u32>) -> Option<u32> {
