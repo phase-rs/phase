@@ -13,7 +13,7 @@ import i18n from "../../../i18n/index.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
-import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { holdsFullControl, usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import type { StackEntryDisplay } from "../../../adapter/types.ts";
 import { buildStackEntry, buildTargetSelectionProgress, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -689,7 +689,7 @@ describe("stack count and fan", () => {
     fireEvent.click(dock);
     expect(usePreferencesStore.getState().stackDockSide).toBe("left");
     fireEvent.keyDown(dock, { key: "F" });
-    expect(useUiStore.getState().fullControl).toBe(true);
+    expect(holdsFullControl(usePreferencesStore.getState())).toBe(true);
     fireEvent.keyDown(document.body, { key: " " });
     expect(dispatchActionMock).toHaveBeenCalledWith({ type: "PassPriority" });
   });

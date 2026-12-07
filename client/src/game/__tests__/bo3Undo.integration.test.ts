@@ -630,13 +630,12 @@ it("resumes the identical Ready Bolt with current Standard or Full Control in re
   const saved = reachReadyBolt();
   const stop = { phase: "PostCombatMain", scope: "AllTurns" } as const;
   const prior = usePreferencesStore.getState();
-  const fullControl = useUiStore.getState().fullControl;
   const life = saved.state.players[1].life;
   useGameStore.setState({ gameMode: "local" });
   usePreferencesStore.setState({ phaseStops: [stop], priorityPassingMode: "Standard" });
   try {
     for (const full of [false, true]) {
-      useUiStore.setState({ fullControl: full });
+      usePreferencesStore.setState({ priorityPassingMode: full ? "FullControl" : "Standard" });
       const gameId = `bo3-inline-ready-preferences-${full}`;
       await expect(useGameStore.getState().resumeGame(gameId, adapter, saved)).resolves.toBe("installed");
       const current = useGameStore.getState();
@@ -650,7 +649,6 @@ it("resumes the identical Ready Bolt with current Standard or Full Control in re
       }
     }
   } finally {
-    useUiStore.setState({ fullControl });
     usePreferencesStore.setState({ phaseStops: prior.phaseStops, priorityPassingMode: prior.priorityPassingMode });
   }
 }, 30_000);
@@ -2004,7 +2002,6 @@ it("keeps the Debug ring replacement when mounted preferences advance the held i
   const releaseSuccessors = defer<void>();
   const captures = new Map<string, LocalCaptureResult>();
   const priorPreferences = usePreferencesStore.getState();
-  const priorFullControl = useUiStore.getState().fullControl;
   const panel = mountDebugImport();
   const success = "State restored from import";
   const put = IDBObjectStore.prototype.put;
@@ -2030,7 +2027,7 @@ it("keeps the Debug ring replacement when mounted preferences advance the held i
     expect(screen.queryByText(success)).not.toBeInTheDocument();
 
     usePreferencesStore.setState({ phaseStops: [endStop], priorityPassingMode: "Standard" });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
     const mutation = vi.spyOn(adapter, "mutateLocal");
     unmountPreferences = renderHook(() => useGameplayPreferencesSync()).unmount;
     await waitFor(() => expect(useGameStore.getState().gameState?.phase_stops?.[0]).toEqual([endStop]));
@@ -2065,7 +2062,6 @@ it("keeps the Debug ring replacement when mounted preferences advance the held i
     usePreferencesStore.setState({
       phaseStops: priorPreferences.phaseStops, priorityPassingMode: priorPreferences.priorityPassingMode,
     });
-    useUiStore.setState({ fullControl: priorFullControl });
     panel.close();
   }
 }, 30_000);
@@ -3290,7 +3286,7 @@ it.each(["fresh", "resumed"] as const)(
   async (route) => {
     useGameStore.setState({ gameMode: "local" });
     usePreferencesStore.setState({ phaseStops: [endStop] });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
     const mutation = vi.spyOn(adapter, "mutateLocal");
     renderHook(() => useGameplayPreferencesSync());
     if (route === "fresh") {
@@ -3401,7 +3397,7 @@ it.each(["undo", "debug"] as const)(
     startMatch();
     await seed(`bo3-preferences-rewind-${origin}`, trusted());
     usePreferencesStore.setState({ phaseStops: [endStop], priorityPassingMode: "Standard" });
-    useUiStore.setState({ fullControl: false });
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
     renderHook(() => useGameplayPreferencesSync());
     await waitFor(() => expect(trusted().state.phase_stops?.[0]).toEqual([endStop]));
     await waitFor(() => expect(isDispatchIdle()).toBe(true));
@@ -3411,7 +3407,7 @@ it.each(["undo", "debug"] as const)(
     if (!checkpoint) throw new Error("Expected the real pass to have captured its pre-action state");
     expect(persistedGameStateView(checkpoint.state).priority_passing_modes?.[0]).not.toBe("FullControl");
     expect(before.waitingFor).toEqual({ type: "Priority", data: { player: 1 } });
-    act(() => useUiStore.setState({ fullControl: true }));
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "FullControl" }));
     await waitFor(() => expect(trusted().state.priority_passing_modes?.[0]).toBe("FullControl"));
     await waitFor(() => expect(isDispatchIdle()).toBe(true));
 
@@ -3466,7 +3462,7 @@ it.each(["undo", "debug"] as const)(
       });
     } finally {
       releasePair.resolve();
-      act(() => useUiStore.setState({ fullControl: false }));
+      act(() => usePreferencesStore.setState({ priorityPassingMode: "Standard" }));
       await rewinding;
       await waitFor(() => expect(isDispatchIdle()).toBe(true));
     }
@@ -3478,7 +3474,7 @@ it("retries a held WASM refusal on the next notification without caching it", as
   startMatch();
   await seed("bo3-preferences-unapplied", trusted());
   usePreferencesStore.setState({ phaseStops: [], priorityPassingMode: "Standard" });
-  useUiStore.setState({ fullControl: false });
+  usePreferencesStore.setState({ priorityPassingMode: "Standard" });
   renderHook(() => useGameplayPreferencesSync());
   await waitFor(() => expect(isDispatchIdle()).toBe(true));
   const realMutate = adapter.mutateLocal.bind(adapter);
@@ -3500,7 +3496,7 @@ it("retries a held WASM refusal on the next notification without caching it", as
     return result;
   });
   try {
-    act(() => useUiStore.setState({ fullControl: true }));
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "FullControl" }));
     expect(await refused.promise).toMatchObject({ kind: "notApplied", disposition: "stale" });
     expect(trusted().state.priority_passing_modes?.[0]).not.toBe("FullControl");
     deliver.resolve();
@@ -3517,7 +3513,7 @@ it("retries a held WASM refusal on the next notification without caching it", as
   } finally {
     deliver.resolve();
     releaseRefresh.resolve();
-    act(() => useUiStore.setState({ fullControl: false }));
+    act(() => usePreferencesStore.setState({ priorityPassingMode: "Standard" }));
     await waitFor(() => expect(isDispatchIdle()).toBe(true));
   }
 }, 30_000);
