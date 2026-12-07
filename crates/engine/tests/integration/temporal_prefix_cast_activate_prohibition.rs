@@ -1,6 +1,6 @@
-//! CR 101.2 + CR 109.2 + CR 109.5 + CR 506.1 + CR 506.6 + CR 601.3 + CR 602.5
-//! + CR 603.2a + CR 605.1a + CR 605.3a + CR 606.2 + CR 606.3 + CR 702.29a
-//! + CR 702.49a + CR 702.102b + CR 702.122a:
+//! CR 101.2 + CR 109.2 + CR 109.5 + CR 506.1 + CR 506.6 + CR 601.3 + CR 602.5 +
+//! CR 603.2a + CR 605.1a + CR 605.3a + CR 606.2 + CR 606.3 + CR 702.29a +
+//! CR 702.49a + CR 702.102b + CR 702.122a:
 //! Production-pipeline integration tests for the temporal-prefix cast+activate
 //! prohibition class:
 //! - **Yuriko, Blade of the Mighty** (`DuringCombat`, `AllPlayers`, `ManaAbilities`)
