@@ -1630,13 +1630,23 @@ for (const dock of ["left", "right"] as const) {
     // With the priority-mode control in the action rail the panel has less room,
     // so the pile scroller shows the pile's end (#11119). Docked right, the rail
     // takes the room and this controller starts clipped: scroll it into view as
-    // a player would. Docked left, it starts wholly in view.
-    await expectReachableInPile(page, nextController, { clippedAtStart: dock === "right" });
+    // a player would. Docked left no rail shortens the panel, and the two 48px
+    // rows and their card fit this board whole: the controller is in view with
+    // nothing to scroll.
+    if (dock === "right") {
+      await expectReachableInPile(page, nextController, { clippedAtStart: true });
+    } else {
+      await expect(page.getByTestId("stack-pile-scroller")).toHaveCSS("overflow-y", "hidden");
+      expect(await clippedByPile(nextController), "premise: the whole pile fits docked left").toBe(0);
+    }
     await tap(page, nextController);
     await expect(entries[1].getByRole("tooltip")).toHaveText(await nextController.getAttribute("aria-label") ?? "");
-    // Make the board smaller than the two compact entries (one 48px name strip and a 156px
-    // card). The log stays open and the production pile scroller, not an ancestor, must expose both.
-    await page.setViewportSize({ width: 900, height: 540 });
+    // Leave the panel less room than the two compact entries (one 48px name strip and a
+    // 156px card). The log stays open and the production pile scroller, not an ancestor,
+    // must expose both. Docked left the board itself must shrink; docked right the action
+    // rail already bounds the panel, and 720px (as on main) leaves it a pile scroller,
+    // where a shorter board would leave it only its header.
+    await page.setViewportSize({ width: 900, height: dock === "right" ? 720 : 540 });
     await waitForStill(panel);
     const scroller = page.getByTestId("stack-pile-scroller");
     expect(await scroller.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(20);
