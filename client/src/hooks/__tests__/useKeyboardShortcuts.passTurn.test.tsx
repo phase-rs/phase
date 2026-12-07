@@ -26,7 +26,8 @@ vi.mock("../../game/dispatch", async (importOriginal) => {
     await dispatchAction(action);
     return { status: "applied" } as const;
   });
-  return { ...actual, dispatchAction, dispatchActionWithOutcome };
+  const dispatchActionWhile = vi.fn(async (action: unknown) => { await dispatchAction(action); });
+  return { ...actual, dispatchAction, dispatchActionWhile, dispatchActionWithOutcome };
 });
 
 const BASE_MODE = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as const;
@@ -255,7 +256,7 @@ describe("Enter at a shortened shortcut (the engine's real envelopes)", () => {
     mountSeat(
       env.viewer,
       seatState(env.viewer, {
-        derived: { pass_destination: env.passDestination, auto_pass_refused: env.autoPassRefused },
+        derived: { pass_destination: env.passDestination, auto_pass_refusal: env.autoPassRefusal },
       }),
       env.viewerInteraction,
     );

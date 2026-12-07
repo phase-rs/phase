@@ -25,7 +25,8 @@ vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
     await dispatchAction(action);
     return { status: "applied" } as const;
   });
-  return { ...actual, dispatchAction, dispatchActionWithOutcome, dispatchResolveAll: vi.fn() };
+  const dispatchActionWhile = vi.fn(async (action: unknown) => { await dispatchAction(action); });
+  return { ...actual, dispatchAction, dispatchActionWhile, dispatchActionWithOutcome, dispatchResolveAll: vi.fn() };
 });
 
 const BASE_MODE = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as const;
@@ -416,7 +417,7 @@ describe("ActionButton at a shortened shortcut (the engine's real envelopes)", (
       players: buildPlayers([0, 1]),
       seat_order: [0, 1],
       stack: [buildStackEntry({ id: 1, controller: 0 })],
-      derived: { pass_destination: env.passDestination, auto_pass_refused: env.autoPassRefused },
+      derived: { pass_destination: env.passDestination, auto_pass_refusal: env.autoPassRefusal },
     });
     seatLocalPlayer(env.viewer, state);
     useGameStore.setState({ viewerInteraction: env.viewerInteraction });

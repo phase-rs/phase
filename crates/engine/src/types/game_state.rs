@@ -31265,23 +31265,46 @@ pub struct StackResolutionSession {
 /// (CR 732.2a covers shortcuts through loops; the rules give no identity test,
 /// so this is the engine's): the same ability text, from a source of the same
 /// name, under the same controller. A source that left and returned (a new
-/// object, CR 400.7) or a fresh token copy counts as the same.
+/// object, CR 400.7) or a fresh token copy counts as the same. It is held from
+/// the [`PassedTrigger::HOLD_FROM_ROUND`]th round: a round is a pass over one put
+/// on the stack since the last counted pass, so triggers put there together are
+/// one round.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassedTrigger {
     pub controller: PlayerId,
     pub source_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// The id allocator when it was first passed: a stack entry numbered from
+    /// The id allocator at the last counted pass: a stack entry numbered from
     /// here on went on the stack afterwards, so triggers that were put there
     /// together are not repeats of one another.
     pub later_from: u64,
+    /// Rounds passed so far, no further than one short of the hold.
+    #[serde(default)]
+    pub rounds: u8,
 }
 
 impl PassedTrigger {
+    /// The round on which the window is handed back instead of passed.
+    pub const HOLD_FROM_ROUND: u8 = 5;
+
     /// Whether `entry`, whose trigger reads as `seen`, is this one come round.
     pub fn came_round(&self, seen: &PassedTrigger, entry: ObjectId) -> bool {
         self.same_trigger(seen) && entry.0 >= self.later_from
+    }
+
+    /// Whether the next round of this one is handed back.
+    pub fn rounds_spent(&self) -> bool {
+        self.rounds >= Self::HOLD_FROM_ROUND - 1
+    }
+
+    /// Counts a pass over `entry`. Once the rounds are spent nothing changes
+    /// again, so a loop's states can still compare equal (CR 104.4b).
+    pub fn count_pass(&mut self, entry: ObjectId, next_object_id: u64) {
+        if entry.0 >= self.later_from && !self.rounds_spent() {
+            self.rounds += 1;
+            self.later_from = next_object_id;
+        }
     }
 
     pub fn same_trigger(&self, other: &PassedTrigger) -> bool {

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { PriorityPassingMode } from "../../adapter/types";
 import { usePreferencesStore } from "../../stores/preferencesStore";
-import { dispatchAction } from "../dispatch";
+import { dispatchAction, dispatchActionWhile } from "../dispatch";
 import { buildPassTurnRequest, dispatchPassTurn } from "../passTurnRequest";
 
 // The request every mode sent before the reaction-aware Pass turn existed.
@@ -11,6 +11,8 @@ const BASE_REQUEST = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as
 vi.mock("../dispatch", () => ({
   dispatchAction: vi.fn(),
   dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
+  // The follow-up goes through the same recorder as every other send.
+  dispatchActionWhile: vi.fn(),
   captureDispatchBoundary: () => () => true,
   reachedEngine: () => true,
   reportActionError: vi.fn(),
@@ -55,7 +57,8 @@ describe("buildPassTurnRequest", () => {
       vi.mocked(dispatchAction).mockClear();
       usePreferencesStore.setState({ priorityPassingMode: mode });
       await dispatchPassTurn();
-      expect(vi.mocked(dispatchAction).mock.lastCall?.[0]).toEqual(
+      const sent = mode === "SkipLowUseWindows" ? vi.mocked(dispatchActionWhile) : vi.mocked(dispatchAction);
+      expect(sent.mock.lastCall?.[0]).toEqual(
         { type: "SetAutoPass", data: { mode: buildPassTurnRequest(mode) } },
       );
     }

@@ -45,7 +45,7 @@ export const passTurnEnvelopes = {
 export interface PassWindowEnvelope extends PassTurnEnvelope {
   waitingFor: WaitingFor;
   passDestination: NonNullable<GameState["derived"]>["pass_destination"];
-  autoPassRefused: boolean;
+  autoPassRefusal: NonNullable<GameState["derived"]>["auto_pass_refusal"];
 }
 
 const windowEnvelope = (json: unknown): PassWindowEnvelope => json as PassWindowEnvelope;

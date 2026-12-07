@@ -5,6 +5,7 @@ import { useGameStore } from "../stores/gameStore";
 import {
   captureDispatchBoundary,
   dispatchAction,
+  dispatchActionWhile,
   dispatchActionWithOutcome,
   reachedEngine,
   reportActionError,
@@ -31,11 +32,13 @@ export function buildPassTurnRequest(mode: PriorityPassingMode): AutoPassRequest
   return { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" };
 }
 
-/** The decision on screen: the window, the turn position and what is on the stack. */
+/** The decision on screen: the window (and the engine's own count of it, which a
+ *  mana ability also advances), the turn position and what is on the stack. */
 function decisionKey(): string {
   const { waitingFor, gameState } = useGameStore.getState();
   return JSON.stringify([
     waitingFor,
+    gameState?.derived?.priority_window_identity,
     gameState?.turn_number,
     gameState?.phase,
     gameState?.stack.map((entry) => entry.id),
@@ -66,6 +69,6 @@ export async function dispatchPassTurn(): Promise<void> {
   const write = { type: "SetPriorityPassingMode", data: { mode } } as const;
   const outcome = await dispatchActionWithOutcome(write, actor);
   if (outcome.status === "refused") reportActionError(outcome.error, write);
-  if (!reachedEngine(outcome) || !sameGame() || decisionKey() !== decision) return;
-  await dispatchAction(request, actor);
+  if (!reachedEngine(outcome)) return;
+  await dispatchActionWhile(request, actor, () => sameGame() && decisionKey() === decision);
 }

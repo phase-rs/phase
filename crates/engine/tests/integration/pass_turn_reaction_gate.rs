@@ -22,7 +22,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{
     AutoPassMode, AutoPassRequest, CastPaymentMode, FirstPass, ManaChoice, ManaChoicePrompt,
-    PassTurnShortcut, PriorityPassingMode, TurnBoundary, WaitingFor,
+    PassTurnShortcut, PayCostKind, PriorityPassingMode, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{InteractionSessionId, ViewerInteraction};
@@ -356,6 +356,10 @@ fn pass_turn_consumed_stop_clears_on_step_change_and_on_stop_edit() {
         },
     )
     .expect("P0 edits the stops");
+    assert!(
+        record(&runner, P0).is_some_and(|rec| runner.state().auto_pass.get(&P0) == Some(&rec.mode)),
+        "the request and its record are still live"
+    );
     assert_eq!(record(&runner, P0).and_then(|rec| rec.consumed_step), None);
 
     // Re-consume, then change the step.
@@ -379,6 +383,10 @@ fn pass_turn_consumed_stop_clears_on_step_change_and_on_stop_edit() {
         runner.state().phase,
         Phase::PreCombatMain,
         "reach guard: the step changed"
+    );
+    assert!(
+        record(&runner, P0).is_some_and(|rec| runner.state().auto_pass.get(&P0) == Some(&rec.mode)),
+        "the request and its record are still live"
     );
     assert_eq!(
         record(&runner, P0).and_then(|rec| rec.consumed_step),
@@ -775,12 +783,19 @@ fn pass_turn_passes_identical_triggers_that_went_on_the_stack_together() {
         runner.state().waiting_for
     );
 
-    runner.act(plain()).expect("P1 installs a request");
+    // P1 passes each by hand, so the record stays live to read.
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
 
     assert_eq!(
         runner.state().players[1].life,
         life_before + 2,
         "both triggers resolved: nothing handed P0 the window"
+    );
+    assert_eq!(
+        rounds_of(&runner, "Soul Warden"),
+        1,
+        "triggers put on the stack together are one round"
     );
 }
 
@@ -829,21 +844,21 @@ fn pass_turn_passes_the_same_trigger_from_a_later_creature_spell() {
     );
 
     drop(runner.cast(second).commit());
-    // P1 passes the spell (P0's request passes it), then installs its own
-    // request over the second trigger.
+    // P1 passes the spell and then its trigger; P0's request passes both.
     runner.act(GameAction::PassPriority).expect("P1 passes");
     assert_eq!(
         runner.state().stack.len(),
         1,
         "reach guard: the second trigger"
     );
-    runner.act(plain()).expect("P1 installs a request");
+    runner.act(GameAction::PassPriority).expect("P1 passes");
 
     assert_eq!(
         runner.state().players[1].life,
         life_before + 2,
         "the second trigger resolved: nothing handed P0 the window"
     );
+    assert_eq!(rounds_of(&runner, "Soul Warden"), 1, "a new chain");
 }
 
 /// Raise the Alarm cast over a creature spell, against Soul Warden: the token
@@ -913,6 +928,11 @@ fn pass_turn_passes_the_trigger_of_a_spell_that_was_under_the_tokens() {
         runner.state().waiting_for
     );
     assert_eq!(runner.state().players[1].life, life_before + 3);
+    assert_eq!(
+        rounds_of(&runner, "Soul Warden"),
+        1,
+        "the creature's trigger started a new chain"
+    );
 }
 
 /// A second instant cast while the first is still on the stack starts something
@@ -971,6 +991,148 @@ fn pass_turn_passes_the_trigger_of_a_second_spell_cast_over_the_first() {
         life_before - 2,
         "the second trigger resolved: nothing handed P0 the window"
     );
+    assert_eq!(
+        rounds_of(&runner, "Witherbloom Apprentice"),
+        1,
+        "the second cast started a new chain"
+    );
+}
+
+/// How many rounds P0's live record has counted for `source`'s trigger.
+fn rounds_of(runner: &GameRunner, source: &str) -> u8 {
+    record(runner, P0)
+        .expect("the record is live")
+        .passed_triggers
+        .iter()
+        .find(|passed| passed.source_name == source)
+        .expect("the trigger was passed")
+        .rounds
+}
+
+/// Two Tendershoot Dryads and one Soul Warden are a finite chain, not a loop:
+/// each Dryad's token brings the Warden round again, twice. Tendershoot Dryad:
+/// "At the beginning of each upkeep, create a 1/1 green Saproling creature
+/// token." Soul Warden: "Whenever another creature enters, you gain 1 life."
+#[test]
+fn pass_turn_does_not_hold_a_finite_chain_from_two_dryads() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::End);
+    for _ in 0..2 {
+        scenario.add_creature_from_oracle(
+            P1,
+            "Tendershoot Dryad",
+            2,
+            2,
+            "At the beginning of each upkeep, create a 1/1 green Saproling creature token.",
+        );
+    }
+    scenario.add_creature_from_oracle(
+        P1,
+        "Soul Warden",
+        1,
+        1,
+        "Whenever another creature enters, you gain 1 life.",
+    );
+    let mut runner = scenario.build();
+    fewer_stops_p0(&mut runner);
+    // Play P0's end step out to P1's upkeep, where both Dryads trigger.
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order = (0..triggers.len()).collect();
+                runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("P1 orders its triggers");
+            }
+            _ if runner.state().stack.len() == 2 => break,
+            _ => {
+                runner.act(GameAction::PassPriority).expect("pass");
+            }
+        }
+    }
+    assert_eq!(
+        runner.state().phase,
+        Phase::Upkeep,
+        "reach guard: P1's upkeep"
+    );
+    assert_eq!(runner.state().active_player, P1);
+    let life_before = runner.state().players[1].life;
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner.act(armed()).expect("P0 installs the request");
+    pass_p1_until_the_stack_empties(&mut runner);
+
+    assert!(
+        runner.state().stack.is_empty(),
+        "nothing handed P0 a window, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().players[1].life, life_before + 2);
+}
+
+/// One spell that makes five tokens at once is one round, not five: no hold.
+/// Secure the Wastes: "Create X 1/1 white Warrior creature tokens." Soul Warden:
+/// "Whenever another creature enters, you gain 1 life."
+#[test]
+fn pass_turn_five_triggers_from_one_event_are_one_round() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature_from_oracle(
+        P1,
+        "Soul Warden",
+        1,
+        1,
+        "Whenever another creature enters, you gain 1 life.",
+    );
+    for _ in 0..6 {
+        scenario.add_basic_land(P1, ManaColor::White);
+    }
+    let wastes = scenario.add_real_card(P1, "Secure the Wastes", Zone::Hand, db);
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        state.priority_passes.clear();
+        state.priority_pass_count = 0;
+    }
+    fewer_stops_p0(&mut runner);
+    let life_before = runner.state().players[1].life;
+    drop(runner.cast(wastes).x(5).commit());
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+    runner.act(armed()).expect("P0 installs the request");
+    pass_p1_until_the_stack_empties(&mut runner);
+
+    assert_eq!(
+        runner.state().players[1].life,
+        life_before + 5,
+        "all five triggers resolved without a hold, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(rounds_of(&runner, "Soul Warden"), 1);
+}
+
+/// P1 passes by hand and orders its triggers; P0's request passes what is not
+/// held.
+fn pass_p1_until_the_stack_empties(runner: &mut GameRunner) {
+    for _ in 0..24 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { player } if player == P1 => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("P1 passes");
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let order = (0..triggers.len()).collect();
+                runner
+                    .act(GameAction::OrderTriggers { order })
+                    .expect("P1 orders its triggers");
+            }
+            _ => break,
+        }
+    }
 }
 
 fn view_of(runner: &mut GameRunner, viewer: PlayerId) -> ViewerInteraction {
@@ -1494,15 +1656,17 @@ fn pass_turn_survives_a_mana_ability_colour_choice() {
 
 /// A mana ability with a cost choice: Springleaf Drum ("{T}, Tap an untapped
 /// creature you control: Add one mana of any color.") asks which creature to tap
-/// and which colour; every step keeps the armed request.
+/// and then which colour; both answers keep the armed request.
 #[test]
 fn pass_turn_survives_a_mana_ability_cost_choice() {
     let Some(db) = shared_card_db() else { return };
     let mut drum = None;
+    let mut elves = Vec::new();
     let mut runner = mana_prep_board(db, |scenario, db| {
         drum = Some(scenario.add_real_card(P0, "Springleaf Drum", Zone::Battlefield, db));
-        scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
-        scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+        for _ in 0..2 {
+            elves.push(scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db));
+        }
     });
     runner
         .act(GameAction::ActivateAbility {
@@ -1511,40 +1675,45 @@ fn pass_turn_survives_a_mana_ability_cost_choice() {
             payment_mode: Default::default(),
         })
         .expect("P0 activates Springleaf Drum");
-    for _ in 0..6 {
-        assert_kept(&runner);
-        match runner.state().waiting_for.clone() {
-            WaitingFor::Priority { .. } => break,
-            WaitingFor::ChooseManaColor {
-                choice: ManaChoicePrompt::SingleColor { options },
-                ..
-            } => {
-                runner
-                    .act(GameAction::ChooseManaColor {
-                        choice: ManaChoice::SingleColor(options[0]),
-                        count: 1,
-                    })
-                    .expect("P0 chooses a colour");
-            }
-            other => {
-                let actions = engine::ai_support::legal_actions(runner.state());
-                let pick = actions
-                    .into_iter()
-                    .find(|action| {
-                        !matches!(action, GameAction::CancelCast | GameAction::PassPriority)
-                    })
-                    .unwrap_or_else(|| panic!("no way forward at {other:?}"));
-                runner
-                    .act(pick)
-                    .unwrap_or_else(|err| panic!("answering {other:?}: {err:?}"));
-            }
-        }
+    match &runner.state().waiting_for {
+        WaitingFor::PayCost {
+            kind: PayCostKind::TapCreatures { .. },
+            choices,
+            ..
+        } => assert!(
+            elves.iter().all(|elf| choices.contains(elf)),
+            "both Elves are offered, got {choices:?}"
+        ),
+        other => panic!("expected the creature-to-tap cost, got {other:?}"),
     }
+    assert_kept(&runner);
+
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![elves[1]],
+        })
+        .expect("P0 taps the second Elf");
+    assert_kept(&runner);
+    let colour = match &runner.state().waiting_for {
+        WaitingFor::ChooseManaColor {
+            choice: ManaChoicePrompt::SingleColor { options },
+            ..
+        } => options[0],
+        other => panic!("expected the colour choice, got {other:?}"),
+    };
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(colour),
+            count: 1,
+        })
+        .expect("P0 chooses a colour");
+
     assert_eq!(
         waiting_player(&runner),
         P0,
         "the mana ability completed back at P0's window"
     );
+    assert!(runner.state().objects[&elves[1]].tapped);
     assert!(
         runner.state().players[0].mana_pool.total() >= 1,
         "reach guard: Drum's mana was added"

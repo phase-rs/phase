@@ -10794,11 +10794,14 @@ fn standing_auto_pass_decision(state: &GameState, player: PlayerId) -> AutoPassD
 /// boundary). Both `EndOfCurrentTurn` and `MyNextTurnStart` drive the
 /// DeclareAttackers empty auto-submit arm, since both pre-commit that player
 /// to declaring no attackers within the current turn.
+///
+/// CR 800.4a + CR 508.1a: a request a controlling player installed ends with
+/// that control, so the player chooses their own attackers again.
 fn end_of_turn_active(state: &GameState, player: PlayerId) -> bool {
     matches!(
         state.auto_pass.get(&player),
         Some(AutoPassMode::UntilTurnBoundary { .. })
-    )
+    ) && !priority::pass_turn_record_expired(state, player)
 }
 
 struct PriorityPassPipelineOutcome {
@@ -11275,10 +11278,25 @@ fn stack_resolution_session_priority_decision(
     holder: PlayerId,
     pass_kind: StackResolutionSessionPassKind,
 ) -> StackResolutionSessionPriorityDecision {
-    inspect_stack_resolution_session(state, holder, pass_kind).unwrap_or_else(|| {
+    let decision =
+        inspect_stack_resolution_session(state, holder, pass_kind).unwrap_or_else(|| {
+            take_and_restore_stack_resolution_session(state);
+            StackResolutionSessionPriorityDecision::Pause
+        });
+    // CR 117.3d: a rechecking session lays its own pass mode over every
+    // representative, but it holds no consent from a seat it pauses on. Where
+    // that seat armed a reaction-aware Pass turn, the session ends there so the
+    // seat's own request decides the window (a response, a trigger come round,
+    // a stop), exactly as without the session.
+    if matches!(
+        decision,
+        StackResolutionSessionPriorityDecision::PauseRetained
+    ) && priority::overlaid_pass_turn(state, holder)
+    {
         take_and_restore_stack_resolution_session(state);
-        StackResolutionSessionPriorityDecision::Pause
-    })
+        return StackResolutionSessionPriorityDecision::NotActive;
+    }
+    decision
 }
 
 /// The decision of [`stack_resolution_session_priority_decision`] without its
@@ -11430,12 +11448,12 @@ pub(crate) fn pass_authorization(state: &GameState, owner: PlayerId) -> PassAuth
 
 /// The engine's recurrence rule, so that standing pass requests do not run a
 /// loop of triggers by themselves (CR 732.2a covers shortcuts through loops).
-/// When a reaction-aware Pass turn would pass an opposing, unyielded trigger
-/// that has come round (put on the stack after it passed the same one, in the
-/// same step, with no spell, ability or land of a player's between: see
-/// `priority::note_pass`), `seat`'s player takes a fresh decision instead,
-/// however the trigger's controller passes. A trigger seen for the first time
-/// passes like any other object the seat can't answer.
+/// When a reaction-aware Pass turn has passed the same opposing trigger for four
+/// rounds in the same step, with no spell, ability or land of a player's between
+/// (see `priority::note_pass`), the fifth is handed to `seat`'s player instead,
+/// however the trigger's controller passes. Anything short of that, one event
+/// that fires many triggers at once included, passes like any other object the
+/// seat can't answer.
 fn pass_turn_hands_back(state: &GameState, seat: PlayerId) -> bool {
     let Some(record) = priority::pass_turn_shortcut(state, seat) else {
         return false;
@@ -11447,7 +11465,7 @@ fn pass_turn_hands_back(state: &GameState, seat: PlayerId) -> bool {
         record
             .passed_triggers
             .iter()
-            .any(|passed| passed.came_round(&trigger, top.id))
+            .any(|passed| passed.came_round(&trigger, top.id) && passed.rounds_spent())
             && !state.is_priority_yielded(seat, top)
     })
 }

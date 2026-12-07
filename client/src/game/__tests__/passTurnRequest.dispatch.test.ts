@@ -10,7 +10,7 @@ import {
   buildStackEntry,
   gameStateFactory,
 } from "../../test/factories/gameStateFactory";
-import { abandonPendingDispatches } from "../dispatch";
+import { abandonPendingDispatches, dispatchAction } from "../dispatch";
 import { dispatchPassTurn } from "../passTurnRequest";
 
 // The deferred half of a "Fewer stops" Pass turn over the real dispatch
@@ -118,6 +118,50 @@ describe("dispatchPassTurn on Fewer stops", () => {
     await sent;
     expect(useGameStore.getState().gameState?.stack).toHaveLength(1);
     expect(submitted).toEqual([MODE]);
+  });
+
+  // CR 117.3c: a Foretell special action, or a Two-Headed Giant teammate's pass
+  // (CR 805.5b), leaves the holder, turn, phase and stack alone; only the
+  // engine's window count moves.
+  it("drops the request when the engine has opened a new window for the same seat", async () => {
+    const { submitted, release } = seed({ ...clicked, derived: { priority_window_identity: 7 } });
+    const sent = dispatchPassTurn();
+    await flush();
+
+    release();
+    await sent;
+    expect(useGameStore.getState().gameState?.derived?.priority_window_identity).toBe(7);
+    expect(submitted).toEqual([MODE]);
+  });
+
+  it("drops the request when a new window arrives while it waits in the queue", async () => {
+    // The mode write is acknowledged, but another action is ahead of the Pass
+    // turn in the queue and its board is a new window.
+    const { submitted, release } = seed();
+    let windows = 0;
+    const adapter = useGameStore.getState().adapter!;
+    vi.mocked(adapter.getSnapshot).mockImplementation(async () => ({
+      state: { ...clicked, derived: { priority_window_identity: windows } },
+      legalResult: legal,
+      seq: nextSnapshotSeq(),
+    }));
+    const submit = vi.mocked(adapter.submitAction);
+    const held = submit.getMockImplementation()!;
+    submit.mockImplementation(async (action, actor) => {
+      if (action.type === "SetPhaseStops") windows = 3;
+      return held(action, actor);
+    });
+
+    // The press and the board after the write carry the same window, so only a
+    // check made after the queued action can see the new one.
+    useGameStore.setState({ gameState: { ...clicked, derived: { priority_window_identity: 0 } } });
+    const sent = dispatchPassTurn();
+    await flush();
+    const ahead = dispatchAction({ type: "SetPhaseStops", data: { stops: [] } });
+    release();
+    await Promise.all([sent, ahead]);
+
+    expect(submitted.map((action) => action.type)).toEqual(["SetPriorityPassingMode", "SetPhaseStops"]);
   });
 
   it("does not send a plain request when the mode write is refused", async () => {

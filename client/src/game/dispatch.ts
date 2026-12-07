@@ -131,7 +131,11 @@ type OutcomeObserver = (outcome: DispatchOutcome) => void;
  * A pass whose binding no longer matches the live offer is dropped, never
  * replayed against a newer prompt (CR 117.4).
  */
-type PassBinding = InteractionSubmission | { seq: number; prompt: WaitingFor };
+type PassBinding =
+  | InteractionSubmission
+  | { seq: number; prompt: WaitingFor }
+  /** A follow-up that holds only while the decision it was chosen on does. */
+  | { stillApplies: () => boolean };
 
 interface PendingLocalAction {
   kind: "local";
@@ -499,6 +503,7 @@ function waitingForActorMatches(
 }
 
 function passStillApplies(pass: PassBinding, actor: number, automated: boolean): boolean {
+  if ("stillApplies" in pass) return pass.stillApplies();
   const store = useGameStore.getState();
   if (
     automated &&
@@ -1213,9 +1218,13 @@ async function dispatchActionInternal(
   retry?: DispatchRetry,
   quiet = false,
   observer?: OutcomeObserver,
+  /** Revalidated at dequeue and again before the send, like a pass. */
+  stillApplies?: () => boolean,
 ): Promise<DispatchOutcome> {
   try {
-    return await admitAction(action, actor, session, proposal, proposalOutcome, automated, retry, quiet, observer);
+    return await admitAction(
+      action, actor, session, proposal, proposalOutcome, automated, retry, quiet, observer, stillApplies,
+    );
   } catch (error) {
     // Also covers a failure before active processing begins.
     observer?.({ status: "refused", error });
@@ -1233,6 +1242,7 @@ async function admitAction(
   retry: DispatchRetry | undefined,
   quiet: boolean,
   observer: OutcomeObserver | undefined,
+  stillApplies: (() => boolean) | undefined,
 ): Promise<DispatchOutcome> {
   const decide = (outcome: DispatchOutcome) => publishOutcome(outcome, observer);
   if (!isBoundGameSessionCurrent(session)) return decide({ status: "superseded", cause: "abandoned" });
@@ -1269,7 +1279,7 @@ async function admitAction(
   // CR 117.4: a Priority pass answers the engine's current pass offer, not the
   // client's memory of it. Without an offer for this actor there is nothing to
   // send, so the pass is dropped rather than guessed.
-  let pass: PassBinding | undefined;
+  let pass: PassBinding | undefined = stillApplies ? { stillApplies } : undefined;
   if (!proposal && action.type === "PassPriority" && currentWaitingFor?.type === "Priority") {
     pass = needsBoundPass(currentDecision)
       ? currentPass(currentDecision, actor)
@@ -1367,6 +1377,18 @@ export async function dispatchAction(
   // The void signature keeps its meaning: a benign refusal (a stale click, a
   // lost-state recovery) and every supersession resolve; only a thrown failure rejects.
   await dispatchActionInternal(action, actor, null, undefined, undefined, opts?.automated ?? false);
+}
+
+/**
+ * Dispatch a follow-up chosen on an earlier frame: it is dropped, not replayed,
+ * if `stillApplies` no longer holds when it is dequeued or about to be sent.
+ */
+export async function dispatchActionWhile(
+  action: GameAction,
+  actor: number,
+  stillApplies: () => boolean,
+): Promise<void> {
+  await dispatchActionInternal(action, actor, null, undefined, undefined, false, undefined, false, undefined, stillApplies);
 }
 
 /**
