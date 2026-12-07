@@ -8116,8 +8116,8 @@ pub struct PendingDiscardBatch {
 /// once each time its trigger event occurs." CR 608.2f: "In most cases, each
 /// such action is processed simultaneously." A standalone discard instruction
 /// is one occurrence however many replacement prompts interrupt it (Mind
-/// Rot's two cards, whether the hand holds exactly two, the player selects
-/// two from more, or they are chosen at random), finished before the next
+/// Rot's two cards, whether forced or selected, or Hymn to Tourach's two
+/// random cards), finished before the next
 /// written instruction runs (Tourach's Canticle's "then discards a card at
 /// random"). A discard that is only part of an enclosing action — a cost
 /// payment (CR 118.12), including one inside a simultaneous unless delivery

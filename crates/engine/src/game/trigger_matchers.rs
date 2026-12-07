@@ -20613,9 +20613,9 @@ mod tests {
         assert_eq!(count, Some(2));
     }
 
-    /// CR 603.2c: no `valid_card` on a non-discard firing ⇒ "that many" is
-    /// undefined; callers fall back to the existing `EventContextAmount`
-    /// cascade. (An all-discard firing is counted — see above.)
+    /// An unfiltered non-discard firing returns `None`. Callers use the
+    /// existing `EventContextAmount` fallback. An all-discard firing is
+    /// counted instead.
     #[test]
     fn count_trigger_subjects_returns_none_without_filter() {
         let state = setup();
