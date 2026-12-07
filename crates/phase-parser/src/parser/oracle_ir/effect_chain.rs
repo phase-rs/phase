@@ -6,14 +6,13 @@
 //! list and performs all assembly operations (continuation patching, condition lifting,
 //! delayed-trigger wrapping, sub_ability chain wiring).
 
-use nom::bytes::complete::tag_no_case;
-use nom::Parser;
 use serde::Serialize;
 
 use super::ast::{with_clause_chain_duration, ClauseBoundary, ContinuationAst, ParsedEffectClause};
 use super::context::PlayerAntecedents;
 use super::doc::{OracleDocBuilder, OracleSourceSpan, OracleUnitSource};
 use crate::parser::oracle_effect::lower::strip_trailing_duration;
+use crate::parser::oracle_nom::condition::AffirmativeReflexiveConnector;
 use crate::parser::oracle_nom::filter::ChosenColorGrantReference;
 use crate::parser::oracle_nom::primitives::scan_at_word_boundaries;
 use crate::types::ability::{
@@ -940,6 +939,9 @@ pub(crate) struct ClauseIr {
     /// payment decision when creation is conditional on that decision.
     #[serde(skip)]
     pub(crate) token_creation_result: Option<TokenCreationResultRead>,
+    /// Form consumed by the shared Nom recognizer before this gate was lowered.
+    #[serde(skip)]
+    pub(crate) affirmative_connector: Option<AffirmativeReflexiveConnector>,
     /// Honest chain-relative source (`SpanPrecision::ChainRelative`): exact byte
     /// range within this chain + verbatim fragment. Replaces the former
     /// unaddressed `source_text` string (Plan 01 §5, line 341). Upgrades to a
@@ -1165,6 +1167,7 @@ impl ClauseIr {
             instruction_join,
             reads_return_result,
             token_creation_result,
+            affirmative_connector,
             source: _,
             disposition,
             parsed,
@@ -1209,6 +1212,7 @@ impl ClauseIr {
         };
         *parsed = crate::parser::oracle_ir::ast::parsed_clause(effect);
         *condition = None;
+        *affirmative_connector = None;
         *is_optional = false;
         *opponent_may_scope = None;
         accepting_player_bindings.clear();
@@ -1401,6 +1405,7 @@ impl ClauseIrBuilder {
             disposition,
             condition: None,
             token_creation_result_guard: None,
+            affirmative_connector: None,
             is_optional: false,
             opponent_may_scope: None,
             accepting_player_bindings: Vec::new(),
@@ -1489,6 +1494,7 @@ impl ClauseIrBuilder {
             c.disposition,
         )
         .condition(c.condition)
+        .affirmative_connector(c.affirmative_connector)
         // A nested ClauseId belongs to the old chain and cannot authorize the
         // re-minted reader, even if its producer stays adjacent.
         .token_creation_result_guard(
@@ -1594,6 +1600,7 @@ pub(crate) struct ClauseDraft<'a> {
     disposition: ClauseDisposition,
     condition: Option<AbilityCondition>,
     token_creation_result_guard: Option<TokenCreationResultGuard>,
+    affirmative_connector: Option<AffirmativeReflexiveConnector>,
     is_optional: bool,
     opponent_may_scope: Option<OpponentMayScope>,
     accepting_player_bindings: Vec<AcceptingPlayerBinding>,
@@ -1625,6 +1632,14 @@ impl ClauseDraft<'_> {
         guard: Option<TokenCreationResultGuard>,
     ) -> Self {
         self.token_creation_result_guard = guard;
+        self
+    }
+
+    pub(crate) fn affirmative_connector(
+        mut self,
+        connector: Option<AffirmativeReflexiveConnector>,
+    ) -> Self {
+        self.affirmative_connector = connector;
         self
     }
 
@@ -1676,13 +1691,11 @@ impl ClauseDraft<'_> {
                 .or(producer.parsed.condition.as_ref())
             {
                 None => None,
-                Some(condition) if condition.is_optional_effect_performed() => {
-                    // The AST latch also represents other subjects and echoed
-                    // actions such as discarding. This producer names the
-                    // controller's payment with the bare connector.
-                    tag_no_case::<_, _, ()>("if you do, ")
-                        .parse(producer.source.fragment()?)
-                        .ok()?;
+                Some(condition)
+                    if condition.is_optional_effect_performed()
+                        && producer.affirmative_connector
+                            == Some(AffirmativeReflexiveConnector::BareControllerIf) =>
+                {
                     let (payment, before_payment) = before_producer.split_last()?;
                     if !payment.is_token_result_antecedent(before_payment)
                         || !after_repeat(payment)
@@ -2120,6 +2133,7 @@ impl ClauseDraft<'_> {
             instruction_join: InstructionJoin::Own,
             reads_return_result,
             token_creation_result,
+            affirmative_connector: self.affirmative_connector,
             source,
             disposition: self.disposition,
             parsed: self.parsed,

@@ -8,6 +8,7 @@ use crate::game::layers::{
     subtype_matches_core_types,
 };
 use crate::game::quantity::resolve_quantity;
+use crate::game::targeting::HostProvenance;
 use crate::game::{targeting, zones};
 use crate::types::ability::{
     ChosenAttribute, ContinuousModification, CopiableValues, Duration, Effect, EffectError,
@@ -178,10 +179,29 @@ pub(crate) fn resolve_copy_token_specs(
     let reads_own_source = copies_own_source(&ability.effect)
         || (source_filter.is_none()
             && targeting::infers_own_source(state, resolution_ability, target_filter));
+    let attached_sources = if source_filter.is_none() && *target_filter == TargetFilter::AttachedTo
+    {
+        // CR 400.7 + CR 608.2h: name the host of the captured source incarnation.
+        match targeting::source_attachment_host_provenance(state, ability) {
+            HostProvenance::Live(host) => Some(
+                CopySource::live(state, host.object_id)
+                    .into_iter()
+                    .collect(),
+            ),
+            // Mirror Mockery can copy a departed double-faced host. The existing
+            // donor path reads both faces from its graveyard row (CR 707.8a).
+            HostProvenance::Departed { .. } => None,
+            HostProvenance::Unknown => Some(Vec::new()),
+        }
+    } else {
+        None
+    };
     let copy_sources: Vec<CopySource> = if reads_own_source {
         copy_source(state, ability, CopySourceReferent::OwnSource)
             .into_iter()
             .collect()
+    } else if let Some(sources) = attached_sources {
+        sources
     } else {
         let copy_source_ids: Vec<ObjectId> = if let Some(source_filter) = source_filter {
             let zones = {

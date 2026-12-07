@@ -38303,17 +38303,11 @@ pub(crate) fn evaluate_condition(
         // For the untapped sense, wrap with `Not`. No battlefield zone guard
         // (ability conditions; zone constrained by functioning-abilities path).
         AbilityCondition::SourceIsTapped => eval_source_is_tapped(state, ability.source_id),
-        // CR 301.5 + CR 303.4: "if this permanent is attached to a creature you
-        // control" — check the source Aura/Equipment's host. False when the
-        // source is unattached or its host isn't a creature controlled by the
-        // ability's controller. Lets bestow triggers like Springheart Nantuko
-        // skip their optional payment branch silently while still resolving
-        // the fallback sub-ability.
-        AbilityCondition::SourceAttachedToCreature => eval_source_attached_to_controlled_creature(
-            state,
-            ability.source_id,
-            ability.controller,
-        ),
+        // CR 113.7a + CR 608.2h: "if this permanent is attached to a creature
+        // you control" reads the resolving ability's exact source relationship.
+        AbilityCondition::SourceAttachedToCreature => {
+            eval_source_attached_to_controlled_creature(state, ability)
+        }
         // CR 608.2c: General "instead" — delegate to the wrapped inner condition.
         // The "instead" semantics are handled by the swap/guard in resolve_ability_chain.
         AbilityCondition::ConditionInstead { inner } => evaluate_condition(inner, state, ability),

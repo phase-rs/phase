@@ -7904,6 +7904,123 @@ mod arena_tests {
     }
 
     #[test]
+    fn token_creation_result_requires_the_bare_controller_connector() {
+        use crate::parser::oracle_nom::condition::AffirmativeReflexiveConnector::{
+            BareControllerIf, ControllerWhen, EchoedDiscardIf, OtherSubjectIf,
+        };
+
+        // Springheart Nantuko supplies the payment, creation and result pattern.
+        // Switch only the connector. Chains of Mephistopheles supplies the
+        // echoed-discard form that shares the same general outcome condition.
+        let parse = |connector| {
+            token_result_ir(&format!(
+            "You may pay {{1}}. {connector}, create a 1/1 green Insect creature token. If you didn't create a token this way, draw a card."
+        ))
+        };
+        let control = parse("If you do");
+        let [payment, producer, reader] = control.clauses.as_slice() else {
+            panic!("expected a payment, creation and result reader: {control:#?}");
+        };
+        assert!(payment.is_flat_token_result_clause() && producer.is_flat_token_result_clause());
+        assert!(payment.is_optional || payment.parsed.optional);
+        assert!(matches!(
+            payment.parsed.effect,
+            Effect::PayCost {
+                payer: TargetFilter::Controller,
+                ..
+            }
+        ));
+        assert!(!producer.is_optional && !producer.parsed.optional);
+        assert!(matches!(producer.parsed.effect, Effect::Token { .. }));
+        assert_eq!(
+            producer
+                .condition
+                .as_ref()
+                .or(producer.parsed.condition.as_ref()),
+            Some(&AbilityCondition::effect_performed())
+        );
+        assert_eq!(producer.affirmative_connector, Some(BareControllerIf));
+        assert_eq!(
+            reader.token_creation_result,
+            Some(TokenCreationResultRead::Bound {
+                producer: producer.id,
+                payment: Some(payment.id)
+            })
+        );
+        let assembled = assemble_effect_chain_with_provenance(&control).value;
+        assert_payment_or_creation_result(chain_nodes(&assembled).last().unwrap());
+
+        for (connector, form) in [
+            ("If a player does", OtherSubjectIf),
+            ("If they do", OtherSubjectIf),
+            ("If that player does", OtherSubjectIf),
+            ("If the player does", OtherSubjectIf),
+            ("If you discard a card this way", EchoedDiscardIf),
+            ("If the player discards a card this way", EchoedDiscardIf),
+        ] {
+            let ir = parse(connector);
+            let [same_payment, other_producer, other_reader] = ir.clauses.as_slice() else {
+                panic!("expected the three clauses for {connector:?}: {ir:#?}");
+            };
+            assert_eq!(same_payment, payment);
+            assert_eq!(
+                other_producer.affirmative_connector,
+                Some(form),
+                "{connector}"
+            );
+            // The subject can seed a where-X player antecedent, but neither
+            // instruction reads one. Compare the same flat mandatory producer,
+            // generic performed gate and standalone reader after removing only
+            // that unused context and the expected source/declaration differences.
+            assert!(producer.where_x_expression.is_none());
+            assert!(reader.where_x_expression.is_none());
+            assert!(other_producer.where_x_expression.is_none());
+            assert!(other_reader.where_x_expression.is_none());
+            let mut same_shape = other_producer.clone();
+            same_shape.source = producer.source.clone();
+            same_shape.affirmative_connector = producer.affirmative_connector;
+            same_shape.where_x_player_antecedents = producer.where_x_player_antecedents.clone();
+            assert_eq!(&same_shape, producer, "{connector}");
+            assert_eq!(
+                other_reader.token_creation_result,
+                Some(TokenCreationResultRead::Unproved),
+                "{connector}"
+            );
+            let mut same_reader = other_reader.clone();
+            same_reader.source = reader.source.clone();
+            same_reader.token_creation_result = reader.token_creation_result;
+            same_reader.where_x_player_antecedents = reader.where_x_player_antecedents.clone();
+            assert_eq!(&same_reader, reader, "{connector}");
+            assert!(
+                has_unproved_token_result(&assemble_effect_chain_with_provenance(&ir).value),
+                "{connector}"
+            );
+        }
+
+        let ir = parse("When you do");
+        let [same_payment, reflexive, reader] = ir.clauses.as_slice() else {
+            panic!("expected a payment, reflexive creation and result reader: {ir:#?}");
+        };
+        assert_eq!(same_payment, payment);
+        assert_eq!(reflexive.parsed.effect, producer.parsed.effect);
+        assert_eq!(reflexive.affirmative_connector, Some(ControllerWhen));
+        assert_eq!(
+            reflexive
+                .condition
+                .as_ref()
+                .or(reflexive.parsed.condition.as_ref()),
+            Some(&AbilityCondition::WhenYouDo)
+        );
+        assert_eq!(
+            reader.token_creation_result,
+            Some(TokenCreationResultRead::Unproved)
+        );
+        assert!(has_unproved_token_result(
+            &assemble_effect_chain_with_provenance(&ir).value
+        ));
+    }
+
+    #[test]
     fn token_creation_result_assembly_uses_the_declared_ids() {
         // Two pairs with identical lowered shapes. Only their ClauseIds differ.
         let ir = token_result_ir("You may pay {1}. If you do, create a 1/1 green Insect creature token. You may pay {1}. If you do, create a 1/1 green Insect creature token. If you didn't create a token this way, draw a card.");

@@ -5,8 +5,9 @@
 //! `effects/mod.rs` (AbilityCondition), and `replacement.rs` (ReplacementCondition).
 
 use crate::game::combat::AttackTarget;
-use crate::game::game_object::{AttachTarget, GameObject};
-use crate::types::ability::DamageKindFilter;
+use crate::game::game_object::GameObject;
+use crate::game::targeting::source_attachment_host;
+use crate::types::ability::{DamageKindFilter, ResolvedAbility};
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
 use crate::types::game_state::{GameState, LKISnapshot};
@@ -282,27 +283,20 @@ pub(crate) fn eval_shares_color_with_most_common_color(
         .is_some_and(|source| source.color.iter().any(|c| counts.get(c) == Some(&max)))
 }
 
-/// CR 301.5 + CR 303.4: True when the source object is attached to a creature
-/// controlled by `controller`. Returns false when the source has no host, when
-/// the host is a player (Curse-style Aura), or when the host is not a creature
-/// at the time of evaluation. Used by ability-resolution gates such as
-/// Springheart Nantuko's optional landfall payment, which only resolves when
-/// the bestowed Aura is currently attached to a creature its controller owns
-/// (so the fallback Insect token branch can still run when the Aura is bare).
+/// CR 113.7a + CR 608.2h: read the attachment of the exact source, using
+/// last known information if it has left the battlefield. CR 109.2 + CR 113.8:
+/// the host must still be a battlefield creature controlled by the ability's
+/// controller, as in Springheart Nantuko's Landfall payment gate.
 pub(crate) fn eval_source_attached_to_controlled_creature(
     state: &GameState,
-    source_id: ObjectId,
-    controller: PlayerId,
+    ability: &ResolvedAbility,
 ) -> bool {
-    let Some(source) = state.objects.get(&source_id) else {
-        return false;
-    };
-    let Some(AttachTarget::Object(host_id)) = source.attached_to else {
-        return false;
-    };
-    state.objects.get(&host_id).is_some_and(|host| {
-        host.controller == controller && host.card_types.core_types.contains(&CoreType::Creature)
-    })
+    source_attachment_host(state, ability)
+        .and_then(|host| state.objects.get(&host.object_id))
+        .is_some_and(|host| {
+            host.controller == ability.controller
+                && host.card_types.core_types.contains(&CoreType::Creature)
+        })
 }
 
 #[cfg(test)]
