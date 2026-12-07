@@ -30,7 +30,7 @@ import type {
   SharedStackRefusal,
   SharedStackView,
 } from "../adapter/draft-adapter";
-import type { DeckCardCount, MatchConfig, MatchScore } from "../adapter/types";
+import type { DeckCardCount, DeckPrinting, MatchConfig, MatchScore } from "../adapter/types";
 import {
   MAX_MATERIALIZED_VIRTUAL_BASICS,
   MAX_DRAFT_WORKSPACE_NETWORK_PLACEMENTS,
@@ -237,6 +237,46 @@ export function deckSubmissionFingerprint(mainDeck: readonly string[]): string {
   return JSON.stringify([...counts.entries()].sort(([left], [right]) => (
     left < right ? -1 : left > right ? 1 : 0
   )));
+}
+
+export interface DraftDeckExactIntent {
+  copySelection?: readonly (string | null)[];
+  printings?: readonly DeckPrinting[];
+}
+
+export interface AcceptedDraftDeckOwner extends DraftDeckExactIntent {
+  seat: number;
+  revision: number;
+  mainDeck: string[];
+  commanders: string[];
+  companion: string | null;
+}
+
+export function hasExactDraftDeckIntent(intent: DraftDeckExactIntent): boolean {
+  return intent.copySelection !== undefined || (intent.printings?.length ?? 0) > 0;
+}
+
+export function deckPayloadFingerprint(
+  mainDeck: readonly string[],
+  commanders: readonly string[],
+  companion?: string | null,
+  intent: DraftDeckExactIntent = {},
+): string {
+  if (hasExactDraftDeckIntent(intent)) {
+    return `exact:${JSON.stringify([
+      mainDeck, commanders, companion ?? null, intent.copySelection ?? null,
+      ownerArtRows(intent.printings ?? []),
+    ])}`;
+  }
+  const base = `${deckSubmissionFingerprint(mainDeck)}|${deckSubmissionFingerprint(commanders)}`;
+  return companion ? `${base}|${companion}` : base;
+}
+
+export function ownerArtRows(rows: readonly DeckPrinting[]): DeckPrinting[] {
+  return rows.map(({ section, name, count, printing }) => ({
+    section, name, count,
+    printing: { set_code: printing.set_code, collector_number: printing.collector_number },
+  }));
 }
 
 /** The host's reason for declining a first-contact draft connection. */
@@ -466,7 +506,7 @@ export type DraftP2PMessage =
       pile: number;
       decision: SharedStackPileDecision;
     }
-  | {
+  | ({
       type: "draft_submit_deck";
       /** Stable across reconnect/reload retries of this exact payload. */
       submissionId: string;
@@ -482,7 +522,7 @@ export type DraftP2PMessage =
        * CR 702.139a: optional companion designated for this deck.
        */
       companion?: string | null;
-    }
+    } & DraftDeckExactIntent)
   | {
       type: "draft_workspace_update";
       workspaceState: DraftWorkspaceState;
@@ -508,6 +548,7 @@ export type DraftP2PMessage =
       seatIndex: number;
       /** Filtered view for this player. */
       view: DraftPlayerView;
+      acceptedDeckOwner?: AcceptedDraftDeckOwner;
       /** Draft code for display / persistence key. */
       draftCode: string;
       workspaceState: DraftWorkspaceState | null;
@@ -517,6 +558,7 @@ export type DraftP2PMessage =
       draftProtocolVersion: typeof DRAFT_PROTOCOL_VERSION;
       seatIndex: number;
       view: DraftPlayerView;
+      acceptedDeckOwner?: AcceptedDraftDeckOwner;
       draftCode: string;
       workspaceState: DraftWorkspaceState | null;
     }
@@ -534,6 +576,7 @@ export type DraftP2PMessage =
   | {
       type: "draft_state_update";
       view: DraftPlayerView;
+      acceptedDeckOwner?: AcceptedDraftDeckOwner;
     }
   | {
       /** The submission is in the host's durable receipt ledger. */
@@ -969,7 +1012,66 @@ function validatePileDecision(raw: Record<string, unknown>): DraftP2PMessage {
   return { ...raw, type: "draft_pile_decision" } as DraftP2PMessage;
 }
 
-function validateSubmitDeck(raw: Record<string, unknown>): DraftP2PMessage {
+// Mirror the draft-core slot and card-printing limits at the wire boundary.
+const MAX_EXACT_DECK_SLOTS = MAX_MATERIALIZED_VIRTUAL_BASICS + 4 * 8 * 255;
+const MAX_OWNER_ART_ROWS = 2048;
+const OWNER_ART_SECTIONS = new Set([
+  "main_deck", "sideboard", "commander", "companion", "attraction_deck",
+  "planar_deck", "scheme_deck", "contraption_deck", "signature_spell", "unknown",
+]);
+const deckTextEncoder = new TextEncoder();
+
+function boundedDeckText(value: unknown, maxBytes: number): value is string {
+  return typeof value === "string" && value.length <= maxBytes
+    && deckTextEncoder.encode(value).length <= maxBytes;
+}
+
+export function validateDraftDeckExactIntent(raw: Record<string, unknown>): DraftDeckExactIntent {
+  const { copySelection, printings } = raw;
+  if (copySelection !== undefined && (
+    !Array.isArray(copySelection) || copySelection.length > MAX_EXACT_DECK_SLOTS
+    || !Array.from(copySelection).every((id) => id === null
+      || (boundedDeckText(id, 128) && id.length > 0 && !/\p{Cc}/u.test(id)))
+  )) throw new Error("Invalid draft deck copy selection");
+  if (printings !== undefined && (
+    !Array.isArray(printings) || printings.length > MAX_OWNER_ART_ROWS
+    || !Array.from(printings).every((row) => row && OWNER_ART_SECTIONS.has(row.section)
+      && boundedDeckText(row.name, 256) && Number.isInteger(row.count)
+      && row.count >= 0 && row.count <= 0xffff_ffff
+      && row.printing && boundedDeckText(row.printing.set_code, 32)
+      && boundedDeckText(row.printing.collector_number, 32))
+  )) throw new Error("Invalid draft deck owner art");
+  return {
+    ...(copySelection !== undefined ? { copySelection: copySelection as (string | null)[] } : {}),
+    ...(printings !== undefined ? { printings: ownerArtRows(printings as DeckPrinting[]) } : {}),
+  };
+}
+
+export function validateAcceptedDraftDeckOwner(value: unknown): AcceptedDraftDeckOwner {
+  if (!value || typeof value !== "object") throw new Error("Invalid accepted draft deck owner");
+  const raw = value as Record<string, unknown>;
+  const deck = validateDraftDeckSubmission({ ...raw, submissionId: "accepted" });
+  const physicalIds = deck.copySelection?.filter((id) => id !== null) ?? [];
+  if (typeof raw.seat !== "number"
+    || !Number.isInteger(raw.seat) || raw.seat < 0 || raw.seat > 255
+    || typeof raw.revision !== "number" || !Number.isSafeInteger(raw.revision) || raw.revision < 1
+    || (deck.copySelection !== undefined && (
+      deck.copySelection.length !== deck.mainDeck.length
+      || new Set(physicalIds).size !== physicalIds.length
+    ))) {
+    throw new Error("Invalid accepted draft deck owner");
+  }
+  return {
+    seat: raw.seat, revision: raw.revision,
+    mainDeck: deck.mainDeck, commanders: deck.commanders, companion: deck.companion ?? null,
+    ...(deck.copySelection !== undefined ? { copySelection: deck.copySelection } : {}),
+    ...(deck.printings !== undefined ? { printings: deck.printings } : {}),
+  };
+}
+
+export function validateDraftDeckSubmission(
+  raw: Record<string, unknown>,
+): Extract<DraftP2PMessage, { type: "draft_submit_deck" }> {
   // v14 (idempotency) and v17 (CR 903.3 designation) both added a REQUIRED
   // field to this one message, blind to each other. They are orthogonal, so
   // this validator enforces both rather than either superseding the other:
@@ -1024,7 +1126,12 @@ function validateSubmitDeck(raw: Record<string, unknown>): DraftP2PMessage {
     throw new Error("Invalid draft deck submission: companion must be a non-empty string or null");
   }
 
-  return { ...raw, type: "draft_submit_deck", commanders, ...(companion !== undefined ? { companion } : {}) } as DraftP2PMessage;
+  const intent = validateDraftDeckExactIntent(raw);
+  if (hasExactDraftDeckIntent(intent) && (
+    raw.mainDeck.length > MAX_EXACT_DECK_SLOTS
+    || !raw.mainDeck.every((name) => boundedDeckText(name, 256))
+  )) throw new Error("Invalid exact draft deck names");
+  return { ...raw, ...intent, type: "draft_submit_deck", commanders, ...(companion !== undefined ? { companion } : {}) } as Extract<DraftP2PMessage, { type: "draft_submit_deck" }>;
 }
 
 function validateDraftEffectPick(raw: Record<string, unknown>): DraftP2PMessage {
@@ -1764,7 +1871,7 @@ export function validateDraftMessage(raw: unknown): DraftP2PMessage {
     return validatePileDecision(raw as Record<string, unknown>);
   }
   if (msg.type === "draft_submit_deck") {
-    return validateSubmitDeck(raw as Record<string, unknown>);
+    return validateDraftDeckSubmission(raw as Record<string, unknown>);
   }
   if (msg.type === "draft_commander_launch") {
     return validateCommanderLaunch(raw as Record<string, unknown>);
@@ -1842,6 +1949,9 @@ export function validateDraftMessage(raw: unknown): DraftP2PMessage {
       : undefined;
     return {
       ...viewMessage,
+      ...("acceptedDeckOwner" in raw && raw.acceptedDeckOwner !== undefined
+        ? { acceptedDeckOwner: validateAcceptedDraftDeckOwner(raw.acceptedDeckOwner) }
+        : {}),
       view: normalizeDraftPlayerView(viewMessage.view),
       ...(workspaceState !== undefined ? { workspaceState } : {}),
     } as DraftP2PMessage;

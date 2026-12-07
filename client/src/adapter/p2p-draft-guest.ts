@@ -26,11 +26,14 @@ import {
 } from "../network/connection";
 import type { TransportConnection, TransportPeer } from "../network/transport";
 import {
-  deckSubmissionFingerprint,
+  deckPayloadFingerprint,
+  ownerArtRows,
   DRAFT_PROTOCOL_VERSION,
   type DraftReconnectRejectionKind,
 } from "../network/draftProtocol";
 import type {
+  AcceptedDraftDeckOwner,
+  DraftDeckExactIntent,
   DraftCommanderLaunch,
   DraftMatchLaunch,
   DraftMatchSettlement,
@@ -78,7 +81,7 @@ export type DraftGuestEvent =
   | { type: "joined"; seatIndex: number; draftCode: string }
   | { type: "reconnected"; seatIndex: number }
   | { type: "workspaceRestored"; workspaceState: DraftWorkspaceState | null }
-  | { type: "viewUpdated"; view: DraftPlayerView }
+  | { type: "viewUpdated"; view: DraftPlayerView; acceptedDeckOwner?: AcceptedDraftDeckOwner }
   | { type: "pickAcknowledged"; view: DraftPlayerView }
   | { type: "deckSubmissionAcknowledged"; submissionId: string; view: DraftPlayerView }
   | { type: "recoveredDeckSubmissionAccepted"; mainDeck: string[]; commanders: string[]; companion?: string | null; view: DraftPlayerView }
@@ -228,6 +231,7 @@ export class P2PDraftGuest {
   /** One route owns both the admitted session and any reconnect continuation. */
   private recoveryRoute: GuestRecoveryRoute | null = null;
   private nextRecoveryGeneration = 0;
+  private acceptedDeckOwnerSeat: number | null = null;
   private deckSubmissionWaiters = new Map<string, DraftDeckSubmissionWaiter>();
   private landSuggestionWaiters = new Map<
     string,
@@ -481,9 +485,14 @@ export class P2PDraftGuest {
     });
   }
 
-  submitDeck(mainDeck: string[], commanders: string[], companion?: string | null): Promise<void> {
+  submitDeck(
+    mainDeck: string[], commanders: string[], companion?: string | null, intent: DraftDeckExactIntent = {},
+  ): Promise<void> {
     if (this.pendingDeckSubmission) return this.pendingDeckSubmission;
-    const submission = this.submitDeckInner(mainDeck, commanders, companion);
+    const submission = this.submitDeckInner([...mainDeck], [...commanders], companion, {
+      ...(intent.copySelection !== undefined ? { copySelection: [...intent.copySelection] } : {}),
+      ...(intent.printings !== undefined ? { printings: ownerArtRows(intent.printings) } : {}),
+    });
     this.pendingDeckSubmission = submission;
     void submission.then(
       () => {
@@ -496,7 +505,10 @@ export class P2PDraftGuest {
     return submission;
   }
 
-  private async submitDeckInner(mainDeck: string[], commanders: string[], companion?: string | null): Promise<void> {
+  private async submitDeckInner(
+    mainDeck: string[], commanders: string[], companion: string | null | undefined, intent: DraftDeckExactIntent,
+  ): Promise<void> {
+    const session = this.session;
     const identity = this.deckSubmissionIdentity();
     if (!identity) throw new Error("Draft identity is unavailable");
     const existing = await loadDraftDeckSubmission(this.hostPeerId, identity);
@@ -505,9 +517,9 @@ export class P2PDraftGuest {
     // that changes only the commander read as "same payload" and silently
     // replay the STORED designation, discarding the player's change.
     const samePayload = existing !== null
-      && deckSubmissionFingerprint(existing.mainDeck) === deckSubmissionFingerprint(mainDeck)
-      && deckSubmissionFingerprint(existing.commanders) === deckSubmissionFingerprint(commanders)
-      && (existing.companion ?? null) === (companion ?? null);
+      && deckPayloadFingerprint(existing.mainDeck, existing.commanders, existing.companion, existing)
+        === deckPayloadFingerprint(mainDeck, commanders, companion, intent);
+    if (!session || this.session !== session) throw new Error("Draft connection changed");
     if (existing && !samePayload) {
       throw new Error("A deck submission is still awaiting host confirmation");
     }
@@ -523,9 +535,11 @@ export class P2PDraftGuest {
         mainDeck: payload,
         commanders: designation,
         companion: companionDesignation,
+        ...intent,
       });
     }
-    await this.sendDeckSubmission(submissionId, payload, designation, companionDesignation, "caller");
+    if (this.session !== session) throw new Error("Draft connection changed");
+    await this.sendDeckSubmission(submissionId, payload, designation, companionDesignation, "caller", existing ?? intent);
   }
 
   private async sendDeckSubmission(
@@ -534,6 +548,7 @@ export class P2PDraftGuest {
     commanders: string[],
     companion: string | null | undefined,
     origin: DeckSubmissionOrigin,
+    intent: DraftDeckExactIntent,
   ): Promise<void> {
     const session = this.session;
     if (!session) throw new Error("Not connected to draft host");
@@ -566,6 +581,8 @@ export class P2PDraftGuest {
           mainDeck,
           commanders,
           ...(companion !== undefined ? { companion } : {}),
+          ...(intent.copySelection !== undefined ? { copySelection: intent.copySelection } : {}),
+          ...(intent.printings !== undefined ? { printings: ownerArtRows(intent.printings) } : {}),
         }),
         waiter.acknowledgement,
       ]);
@@ -609,13 +626,14 @@ export class P2PDraftGuest {
 
   /** A reconnect makes the participant-owned command eligible for replay. */
   private async replayDeckSubmission(): Promise<void> {
+    const session = this.session;
     const identity = this.deckSubmissionIdentity();
     if (!identity) return;
     const pending = await loadDraftDeckSubmission(this.hostPeerId, identity);
-    if (!pending || !this.session) return;
+    if (!pending || !session || this.session !== session) return;
     // Do not await here: the reconnect handshake must finish before normal
     // state consumers run, while its durable submission can wait for its ack.
-    void this.sendDeckSubmission(pending.submissionId, pending.mainDeck, pending.commanders, pending.companion, "replay")
+    void this.sendDeckSubmission(pending.submissionId, pending.mainDeck, pending.commanders, pending.companion, "replay", pending)
       .catch((error: unknown) => this.emit({
         type: "error",
         message: error instanceof Error ? error.message : String(error),
@@ -708,6 +726,12 @@ export class P2PDraftGuest {
     this.emit({ type: "error", message: reason.message });
   }
 
+  private publishView(view: DraftPlayerView, record: AcceptedDraftDeckOwner | undefined): void {
+    const acceptedDeckOwner = this.draftToken && record?.seat === this.seatIndex ? record : undefined;
+    if (acceptedDeckOwner) this.acceptedDeckOwnerSeat = acceptedDeckOwner.seat;
+    this.emit({ type: "viewUpdated", view, ...(acceptedDeckOwner ? { acceptedDeckOwner } : {}) });
+  }
+
   private async handleHostMessage(msg: DraftP2PMessage, session: DraftPeerSession): Promise<void> {
     // Protocol version check on first-contact messages
     if (msg.type === "draft_welcome" || msg.type === "draft_reconnect_ack") {
@@ -754,7 +778,7 @@ export class P2PDraftGuest {
         this.resolveHandshake(session);
         this.emit({ type: "workspaceRestored", workspaceState: msg.workspaceState });
         this.emit({ type: "joined", seatIndex: msg.seatIndex, draftCode: msg.draftCode });
-        this.emit({ type: "viewUpdated", view: msg.view });
+        this.publishView(msg.view, msg.acceptedDeckOwner);
         void this.replayDeckSubmission();
         break;
       }
@@ -785,7 +809,7 @@ export class P2PDraftGuest {
         this.resolveHandshake(session);
         this.emit({ type: "workspaceRestored", workspaceState: msg.workspaceState });
         this.emit({ type: "reconnected", seatIndex: msg.seatIndex });
-        this.emit({ type: "viewUpdated", view: msg.view });
+        this.publishView(msg.view, msg.acceptedDeckOwner);
         void this.replayDeckSubmission();
         break;
       }
@@ -815,7 +839,7 @@ export class P2PDraftGuest {
       case "draft_state_update": {
         if (this.rejectIncompatibleView(msg.view, session)) break;
         this.currentView = msg.view;
-        this.emit({ type: "viewUpdated", view: msg.view });
+        this.publishView(msg.view, msg.acceptedDeckOwner);
         break;
       }
 
@@ -828,14 +852,14 @@ export class P2PDraftGuest {
 
       case "draft_deck_submit_ack": {
         if (this.rejectIncompatibleView(msg.view, session)) break;
-        this.currentView = msg.view;
         const outboxOwner = this.recoveryOwner();
         if (outboxOwner) await clearDraftDeckSubmission(outboxOwner, msg.submissionId);
         const ackWaiter = this.deckSubmissionWaiters.get(msg.submissionId);
         ackWaiter?.resolve();
         if (ackWaiter && !ackWaiter.acknowledged) {
           ackWaiter.acknowledged = true;
-          // Replay-only acceptance: no awaiting `submitDeck` caller will observe it.
+          // A recovered receipt can settle after transport loss. View and owner publication still
+          // belong to the installed session.
           if (ackWaiter.callerAttempts === 0) {
             this.emit({
               type: "recoveredDeckSubmissionAccepted",
@@ -850,7 +874,10 @@ export class P2PDraftGuest {
         // but its old view must not be published into a reconnect attempt.
         if (this.session !== session) return;
         this.emit({ type: "deckSubmissionAcknowledged", submissionId: msg.submissionId, view: msg.view });
-        this.emit({ type: "viewUpdated", view: msg.view });
+        if (this.acceptedDeckOwnerSeat !== this.seatIndex || this.acceptedDeckOwnerSeat === null) {
+          this.currentView = msg.view;
+          this.emit({ type: "viewUpdated", view: msg.view });
+        }
         break;
       }
 

@@ -11,6 +11,7 @@
  */
 
 import { DraftAdapter, draftViewPresentation } from "./draft-adapter";
+import type { AcceptedDraftDeckOwner, DraftDeckExactIntent } from "../network/draftProtocol";
 import type { DraftKind, DraftPlayerView, PairingView, PodPolicy, PoolInput, SeatPublicView, SharedStackPileDecision, TournamentFormat } from "./draft-adapter";
 import { Draft27IncompatibilityError, draftEngineRefusal, requireDraft27HostValue } from "./draft-compatibility";
 import type { DraftLobbyMetadata, MatchScore } from "./types";
@@ -46,7 +47,8 @@ export type DraftPodHostEvent =
   | { type: "statusChanged"; status: DraftPodHostStatus }
   | { type: "roomCreated"; roomCode: string }
   | { type: "workspaceRestored"; workspaceState: DraftWorkspaceState | null }
-  | { type: "viewUpdated"; view: DraftPlayerView }
+  | { type: "viewUpdated"; view: DraftPlayerView; acceptedDeckOwner?: AcceptedDraftDeckOwner }
+  | { type: "deckOwnerAccepted"; view: DraftPlayerView; acceptedDeckOwner: AcceptedDraftDeckOwner }
   | { type: "lobbyUpdate"; seats: SeatPublicView[]; joined: number; total: number }
   | { type: "lobbyFull" }
   | { type: "draftStarted"; view: DraftPlayerView }
@@ -453,7 +455,8 @@ export class DraftPodHostAdapter {
           if (admittedView) {
             this.setStatus(hostStatusForView(admittedView));
             this.emit({ type: "workspaceRestored", workspaceState: host.getHostWorkspaceState() });
-            this.emit({ type: "viewUpdated", view: admittedView });
+            const acceptedDeckOwner = persisted.session.acceptedDeckOwners?.find(({ seat }) => seat === 0);
+            this.emit({ type: "viewUpdated", view: admittedView, ...(acceptedDeckOwner ? { acceptedDeckOwner } : {}) });
           }
         }
       }
@@ -567,6 +570,9 @@ export class DraftPodHostAdapter {
       case "error":
         this.emit({ type: "error", message: event.message });
         break;
+      case "deckOwnerAccepted":
+        this.emit(event);
+        break;
       case "viewUpdated":
         // The engine-published view is the single status authority, matching
         // the restore path and `draftStarted`.
@@ -579,7 +585,7 @@ export class DraftPodHostAdapter {
         // back whatever the view-carrying form persisted rather than clearing
         // it, and either order leaves the same record.
         this.setStatus(hostStatusForView(event.view));
-        this.emit({ type: "viewUpdated", view: event.view });
+        this.emit(event);
         break;
       case "pairingsGenerated":
         this.setStatus("matchInProgress");
@@ -686,8 +692,11 @@ export class DraftPodHostAdapter {
     return this.host.submitHostSharedStackDecision(pile, decision);
   }
 
-  async submitDeck(mainDeck: string[], commanders: string[], companion?: string | null): Promise<DraftPlayerView> {
+  async submitDeck(
+    mainDeck: string[], commanders: string[], companion?: string | null, intent?: DraftDeckExactIntent,
+  ): Promise<DraftPlayerView> {
     if (!this.host) throw new Error("Host not initialized");
+    if (intent !== undefined) return this.host.submitHostDeck(mainDeck, commanders, companion, intent);
     if (companion !== undefined) {
       return this.host.submitHostDeck(mainDeck, commanders, companion);
     }

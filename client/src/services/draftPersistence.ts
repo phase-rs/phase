@@ -19,7 +19,8 @@ import {
   validateWorkspaceState,
   type DraftWorkspaceState,
 } from "../components/draft/workspace/types";
-import type { DraftMatchBinding, DraftMatchLaunch, DraftMatchSettlement } from "../network/draftProtocol";
+import { validateAcceptedDraftDeckOwner, validateDraftDeckExactIntent, validateDraftDeckSubmission } from "../network/draftProtocol";
+import type { AcceptedDraftDeckOwner, DraftDeckExactIntent, DraftMatchBinding, DraftMatchLaunch, DraftMatchSettlement } from "../network/draftProtocol";
 import { parseRoomCode } from "../network/connection";
 import { parseWebSocketUrl } from "../config/multiplayerServer";
 import { ACTIVE_DRAFT_GUEST_KEY, ACTIVE_DRAFT_POD_KEY } from "../constants/storage";
@@ -100,6 +101,7 @@ export interface PersistedDraftHostSession {
    * through the same launch-bound intergame ledger. */
   matchLaunches?: Array<{ matchId: string; seat: number; launch: DraftMatchLaunch }>;
   /** Durable idempotency ledger for participant deck-submission retries. */
+  acceptedDeckOwners?: AcceptedDraftDeckOwner[];
   deckSubmissionReceipts?: Array<{
     seat: number;
     submissionId: string;
@@ -132,7 +134,7 @@ export interface PersistedDraftGuestSession {
 }
 
 /** A participant-owned deck submission retained until the host acknowledges it. */
-export interface PersistedDraftDeckSubmission {
+export interface PersistedDraftDeckSubmission extends DraftDeckExactIntent {
   hostPeerId: string;
   /** Display identity captured at submit time; it can change from lobby pending. */
   draftCode: string;
@@ -722,13 +724,26 @@ function isOptionalCapabilityId(value: unknown): value is string | undefined {
  * snapshot into the P2P host; a type assertion here would turn bad storage
  * into a resume-time exception.
  */
+function isAcceptedDeckOwnerList(value: unknown, podSize: number): boolean {
+  if (value === undefined) return true;
+  if (!Array.isArray(value) || value.length > podSize) return false;
+  try {
+    const records = Array.from(value, validateAcceptedDraftDeckOwner);
+    return records.every(({ seat }) => seat < podSize)
+      && new Set(records.map(({ seat }) => seat)).size === records.length;
+  } catch {
+    return false;
+  }
+}
+
 function isPersistedDraftHostSession(value: unknown): value is PersistedDraftHostSession {
   if (!isRecord(value)) return false;
+  const { podSize } = value;
   return (
     isNonEmptyString(value.persistenceId) &&
     isCanonicalRoomCode(value.roomCode) &&
     isDraftKind(value.kind) &&
-    isPositiveInteger(value.podSize) &&
+    isPositiveInteger(podSize) &&
     isNonEmptyString(value.hostDisplayName) &&
     (value.tournamentFormat === "Swiss" || value.tournamentFormat === "SingleElimination") &&
     (value.podPolicy === "Competitive" || value.podPolicy === "Casual") &&
@@ -749,7 +764,13 @@ function isPersistedDraftHostSession(value: unknown): value is PersistedDraftHos
     isOptionalRecordArray(value.settlementOutbox) &&
     isOptionalRecordArray(value.settlementReceipts) &&
     isOptionalRecordArray(value.intergameCommands) &&
-    isOptionalRecordArray(value.deckSubmissionReceipts) &&
+    (value.deckSubmissionReceipts === undefined || (
+      Array.isArray(value.deckSubmissionReceipts) &&
+      Array.from(value.deckSubmissionReceipts).every((receipt) => isRecord(receipt) &&
+        isNonnegativeInteger(receipt.seat) && receipt.seat < podSize &&
+        isNonEmptyString(receipt.submissionId) && isNonEmptyString(receipt.payloadFingerprint))
+    )) &&
+    isAcceptedDeckOwnerList(value.acceptedDeckOwners, podSize) &&
     isOptionalRecordArray(value.bo3State) &&
     isOptionalRecordArray(value.launchDigests) &&
     isOptionalRecordArray(value.matchLaunches)
@@ -1610,6 +1631,7 @@ export async function saveDraftDeckSubmission(
     mainDeck: [...submission.mainDeck],
     commanders: [...submission.commanders],
     ...(submission.companion !== undefined ? { companion: submission.companion } : {}),
+    ...validateDraftDeckExactIntent({ ...submission }),
     timestamp: Date.now(),
   };
   await set(`${DRAFT_DECK_SUBMISSION_PREFIX}${hostPeerId}`, value, getDraftStore());
@@ -1656,17 +1678,17 @@ export async function clearDraftDeckSubmission(
 }
 
 function isPersistedDraftDeckSubmission(value: unknown): value is PersistedDraftDeckSubmission {
-  return isRecord(value)
-    && typeof value.hostPeerId === "string"
+  if (!isRecord(value)) return false;
+  try {
+    // An outbox is replayable only if its deck intent passes the wire decoder.
+    validateDraftDeckSubmission(value);
+  } catch {
+    return false;
+  }
+  return typeof value.hostPeerId === "string"
     && isNonEmptyString(value.draftCode)
     && isCanonicalRoomCode(value.roomCode)
-    && isNonEmptyString(value.draftToken) && isNonEmptyString(value.submissionId)
-    && Array.isArray(value.mainDeck) && value.mainDeck.every((card) => typeof card === "string")
-    // A record written before the designation existed cannot be replayed:
-    // the host would refuse it. Discarding it is the fail-safe answer — the
-    // guest simply builds a fresh submission.
-    && Array.isArray(value.commanders)
-    && value.commanders.every((card) => typeof card === "string");
+    && isNonEmptyString(value.draftToken);
 }
 
 function isPersistedDraftGuestSession(value: unknown): value is PersistedDraftGuestSession {

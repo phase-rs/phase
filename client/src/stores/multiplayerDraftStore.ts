@@ -26,7 +26,7 @@ import type {
 } from "../adapter/draft-adapter";
 import { draftViewPresentation } from "../adapter/draft-adapter";
 import type { EngineAdapter, GameAction, GameEvent, GameLogEntry, MatchScore, SubmitResult } from "../adapter/types";
-import type { DraftCommanderLaunch, DraftMatchDeckPayload, DraftMatchLaunch, DraftMatchSettlement, DraftPauseReason } from "../network/draftProtocol";
+import type { AcceptedDraftDeckOwner, DraftCommanderLaunch, DraftMatchDeckPayload, DraftMatchLaunch, DraftMatchSettlement, DraftPauseReason } from "../network/draftProtocol";
 import { MAX_MATERIALIZED_VIRTUAL_BASICS } from "../components/draft/workspace/types";
 import type { DraftCardPlacement, DraftWorkspaceState } from "../components/draft/workspace/types";
 import { BASIC_LAND_NAMES } from "../constants/game";
@@ -45,6 +45,7 @@ import { getArrivingCardBoardPreferences } from "../components/draft/workspace/w
 import {
   addVirtualBasic,
   countProjectedNames,
+  makeVirtualBasicInstanceId,
   projectWorkspaceLandCounts,
   projectWorkspaceMainDeck,
   projectWorkspacePartition,
@@ -920,6 +921,8 @@ export const COMMANDER_P2P_SEAT_CEILING = 6;
 let lifecycleGeneration = 0;
 let workspaceRevision = 0;
 let exclusivePickToken: symbol | null = null;
+// Reset by the same lifecycle generation that fences installed owner events.
+let installedDeckRevision: AcceptedDraftDeckOwner | null = null;
 let restoredWorkspace: { generation: number; state: DraftWorkspaceState | null } | null = null;
 let pendingGuestPick: {
   generation: number;
@@ -941,6 +944,7 @@ function beginDraftLifecycle(): number {
   workspaceRevision = 0;
   exclusivePickToken = null;
   restoredWorkspace = null;
+  installedDeckRevision = null;
   pendingGuestPick?.resolve(null);
   pendingGuestPick = null;
   return lifecycleGeneration;
@@ -1679,59 +1683,90 @@ function sameNameMultiset(left: readonly string[], right: readonly string[]): bo
     && [...leftCounts].every(([name, count]) => rightCounts.get(name) === count);
 }
 
-/**
- * The local workspace and its partition when it projects the replay-accepted main deck, else null: a
- * name-only main deck cannot tell a drafted card from a virtual one of the same name.
- */
-function recoveredSubmissionPartition(
-  mainDeck: readonly string[],
-  pool: DraftPlayerView["pool"],
-): { workspace: DraftWorkspaceState; partition: DraftWorkspacePartition } | null {
-  const { workspaceState } = useMultiplayerDraftStore.getState();
-  if (!workspaceState) return null;
-  const workspace = reconcileWorkspaceState(workspaceState, pool);
-  const partition = projectWorkspacePartition(workspace, pool);
-  return sameNameMultiset(partition.mainDeck, mainDeck) ? { workspace, partition } : null;
-}
-
-/**
- * The single authority for recording a deck submission the host ACCEPTED: the deck, its partition and the
- * companion it designated (CR 702.139a) are stored together, so a later re-edit (Casual RoundComplete)
- * starts from exactly what was accepted and an unchanged resubmit cannot drop the companion. Both the
- * ordinary submit path and the reconnect-recovery path (a replayed acceptance with no surviving caller)
- * record through here. `nextView` is the host's post-submit view, installed with the workspace; a guest
- * has none and only records the submission. A null `partition` (a recovered deck the local workspace
- * cannot project) still records the accepted deck and companion.
- */
-function recordAcceptedSubmission(input: {
+interface AcceptedSubmission {
   view: DraftPlayerView;
-  nextView?: DraftPlayerView;
   mainDeck: readonly string[];
   partition: DraftWorkspacePartition | null;
   workspace: DraftWorkspaceState | null;
   commanders: readonly string[];
   companion: string | null;
-}): void {
-  const patch: Partial<MultiplayerDraftState> = {
+}
+
+function acceptedSubmissionPatch(input: AcceptedSubmission): Partial<MultiplayerDraftState> {
+  return {
     submittedDeck: [...input.mainDeck],
     submittedPartition: input.partition,
     submittedCompanion: input.companion,
-    ...(input.workspace ? { submittedWorkspaceState: cloneWorkspace(input.workspace) } : {}),
+    submittedWorkspaceState: input.workspace ? cloneWorkspace(input.workspace) : null,
   };
-  if (input.nextView && input.workspace) {
-    installWorkspace({ view: input.nextView, base: input.workspace, publish: false, patch });
-  } else {
-    useMultiplayerDraftStore.setState(patch);
+}
+
+function saveAcceptedSubmission(input: AcceptedSubmission): void {
+  if (!input.partition) return;
+  void autosaveDraftDeck({
+    view: input.view,
+    setCode: null,
+    partition: input.partition,
+    commanders: input.commanders,
+    companion: input.companion,
+  });
+}
+
+function recordAcceptedSubmission(input: AcceptedSubmission): void {
+  const generation = lifecycleGeneration;
+  useMultiplayerDraftStore.setState(acceptedSubmissionPatch(input));
+  if (generation === lifecycleGeneration) saveAcceptedSubmission(input);
+}
+
+function prepareAcceptedDeckOwner(
+  record: AcceptedDraftDeckOwner | undefined,
+  view: DraftPlayerView,
+  base: DraftWorkspaceState,
+): AcceptedSubmission | null {
+  const owner = installedDraftOwner;
+  if (!record || !owner || owner.role === "native") return null;
+  const seat = owner.role === "host" ? 0 : useMultiplayerDraftStore.getState().seatIndex;
+  if (record.seat !== seat) return null;
+  if (installedDeckRevision && record.revision <= installedDeckRevision.revision) return null;
+
+  let workspace: DraftWorkspaceState | null = null;
+  let partition: DraftWorkspacePartition | null = null;
+  if (record.copySelection !== undefined) {
+    const poolById = new Map(view.pool.map((card) => [card.instance_id, card]));
+    if (record.copySelection.some((id, index) => id !== null
+      && poolById.get(id)?.name !== record.mainDeck[index])) return null;
+    const mainIds = new Set(record.copySelection);
+    workspace = createDraftWorkspaceState();
+    workspace.placements = Object.fromEntries(view.pool.map((card, order) => [
+      card.instance_id,
+      {
+        ...(base.placements[card.instance_id] ?? { row: 0, column: 0, order }),
+        zone: mainIds.has(card.instance_id) ? "deck" : "sideboard",
+      },
+    ]));
+    for (const [index, id] of record.copySelection.entries()) {
+      if (id !== null) continue;
+      const instanceId = makeVirtualBasicInstanceId(`accepted:${record.revision}:${index}`);
+      workspace.virtualBasics.push({ instanceId, name: record.mainDeck[index] });
+      workspace.placements[instanceId] = { zone: "deck", row: 0, column: 0, order: view.pool.length + index };
+    }
+    partition = projectWorkspacePartition(workspace, view.pool);
+  } else if (installedDeckRevision?.copySelection === undefined) {
+    // A legacy revision can confirm a matching layout without claiming physical IDs from an exact revision.
+    const projected = projectWorkspacePartition(base, view.pool);
+    if (sameNameMultiset(projected.mainDeck, record.mainDeck)) {
+      workspace = base;
+      partition = projected;
+    }
   }
-  if (input.partition) {
-    void autosaveDraftDeck({
-      view: input.view,
-      setCode: null,
-      partition: input.partition,
-      commanders: [...input.commanders],
-      companion: input.companion,
-    });
-  }
+
+  installedDeckRevision = record;
+  return {
+    view, workspace, partition,
+    mainDeck: record.mainDeck,
+    commanders: record.commanders,
+    companion: record.companion,
+  };
 }
 
 function disposeMatchController(): void {
@@ -3278,37 +3313,13 @@ export const useMultiplayerDraftStore = create<
       });
       return;
     }
-    const partition = projectWorkspacePartition(workspace, view.pool);
-
-    const host = installedHost();
-    const guest = installedGuest();
-    if (role === "host" && host) {
-      const nextView = companion
-        ? await host.submitDeck(partition.mainDeck, commanders, companion)
-        : await host.submitDeck(partition.mainDeck, commanders);
-      recordAcceptedSubmission({
-        view,
-        nextView,
-        mainDeck: partition.mainDeck,
-        partition,
-        workspace,
-        commanders,
-        companion,
-      });
-    } else if (role === "guest" && guest) {
-      if (companion) {
-        await guest.submitDeck(partition.mainDeck, commanders, companion);
-      } else {
-        await guest.submitDeck(partition.mainDeck, commanders);
-      }
-      recordAcceptedSubmission({
-        view,
-        mainDeck: partition.mainDeck,
-        partition,
-        workspace,
-        commanders,
-        companion,
-      });
+    const { mainDeck } = projectWorkspacePartition(workspace, view.pool);
+    const adapter = role === "host" ? installedHost() : role === "guest" ? installedGuest() : null;
+    if (!adapter) return;
+    if (companion) {
+      await adapter.submitDeck(mainDeck, commanders, companion);
+    } else {
+      await adapter.submitDeck(mainDeck, commanders);
     }
   },
 
@@ -4502,13 +4513,17 @@ type SetFn = (
     | ((state: MultiplayerDraftState) => Partial<MultiplayerDraftState>),
 ) => void;
 
-function installEventView(view: DraftPlayerView): void {
+function installEventView(view: DraftPlayerView, acceptedDeckOwner?: AcceptedDraftDeckOwner): void {
   if (exclusivePickToken) return;
+  const generation = lifecycleGeneration;
   const presentation = draftViewPresentation(view);
   const state = useMultiplayerDraftStore.getState();
   const restored = restoredWorkspace?.generation === lifecycleGeneration ? restoredWorkspace : null;
   restoredWorkspace = null;
-  const base = restored?.state ?? state.workspaceState ?? createDraftWorkspaceState();
+  const retained = installedDeckRevision?.copySelection !== undefined
+    && acceptedDeckOwner && acceptedDeckOwner.revision <= installedDeckRevision.revision;
+  const base = (retained ? state.workspaceState : restored?.state ?? state.workspaceState)
+    ?? createDraftWorkspaceState();
   // Cards can arrive on this path with no placement resolved for them: the host
   // decides for a timed-out seat and broadcasts the result, a guest receives
   // every one of its own shared-stack takes this way, and a reconnect or a
@@ -4521,12 +4536,14 @@ function installEventView(view: DraftPlayerView): void {
     view.pool_groups,
     getArrivingCardBoardPreferences(),
   );
-  const publish = !presentation.isReadOnly && (restored !== null
+  const accepted = prepareAcceptedDeckOwner(acceptedDeckOwner, view, workspace);
+  const exactWorkspace = acceptedDeckOwner?.copySelection !== undefined ? accepted?.workspace : null;
+  const publish = !exactWorkspace && !retained && !presentation.isReadOnly && (restored !== null
     ? (restored.state === null ? view.pool.length > 0 : workspace !== base)
     : workspace !== state.workspaceState);
   installWorkspace({
     view,
-    base: workspace,
+    base: exactWorkspace ?? workspace,
     publish,
     patch: {
       phase: presentation.podPhase,
@@ -4551,11 +4568,13 @@ function installEventView(view: DraftPlayerView): void {
       // PRESENT value is applied: an absent field never erases a designation,
       // which `recordAcceptedSubmission` clears when an accepted resubmit
       // drops the companion.
-      ...(typeof view.submitted_companion === "string"
+      ...(!acceptedDeckOwner && !installedDeckRevision && typeof view.submitted_companion === "string"
         ? { submittedCompanion: view.submitted_companion }
         : {}),
+      ...(accepted ? acceptedSubmissionPatch(accepted) : {}),
     },
   });
+  if (accepted && generation === lifecycleGeneration) saveAcceptedSubmission(accepted);
 }
 
 function handleHostEvent(event: DraftPodHostEvent, set: SetFn): void {
@@ -4577,9 +4596,12 @@ function handleHostEvent(event: DraftPodHostEvent, set: SetFn): void {
       set({ roomCode: event.roomCode });
       updateActiveDraftPod({ roomCode: event.roomCode });
       break;
+    case "deckOwnerAccepted":
+      installEventView(event.view, event.acceptedDeckOwner);
+      break;
     case "viewUpdated":
       {
-        installEventView(event.view);
+        installEventView(event.view, event.acceptedDeckOwner);
         const activePhase = activePhaseForDraftView(event.view);
         if (activePhase) saveDraftPodProgress(activePhase, event.view);
       }
@@ -4792,7 +4814,7 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
       set({ seatIndex: event.seatIndex });
       break;
     case "viewUpdated":
-      installEventView(event.view);
+      installEventView(event.view, event.acceptedDeckOwner);
       break;
     case "pickAcknowledged":
       if (pendingGuestPick?.generation === lifecycleGeneration) {
@@ -4901,18 +4923,9 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
     case "bo3ScoreUpdate":
       // Informational — standings update comes via viewUpdated
       break;
-    case "recoveredDeckSubmissionAccepted": {
-      const recovered = recoveredSubmissionPartition(event.mainDeck, event.view.pool);
-      recordAcceptedSubmission({
-        view: event.view,
-        mainDeck: event.mainDeck,
-        partition: recovered?.partition ?? null,
-        workspace: recovered?.workspace ?? null,
-        commanders: event.commanders,
-        companion: event.companion ?? null,
-      });
+    case "recoveredDeckSubmissionAccepted":
+      // The receipt settles the outbox. The owner projection records the deck.
       break;
-    }
   }
 }
 

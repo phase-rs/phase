@@ -18,6 +18,7 @@ import {
   type DraftGuestRecoveryFailure,
   type DraftGuestRecoveryPointer,
 } from "./p2p-draft-guest";
+import type { AcceptedDraftDeckOwner, DraftDeckExactIntent } from "../network/draftProtocol";
 import type {
   DraftCommanderLaunch,
   DraftMatchLaunch,
@@ -50,7 +51,7 @@ export type DraftPodGuestEvent =
   | { type: "joined"; seatIndex: number; draftCode: string }
   | { type: "reconnected"; seatIndex: number }
   | { type: "workspaceRestored"; workspaceState: DraftWorkspaceState | null }
-  | { type: "viewUpdated"; view: DraftPlayerView }
+  | { type: "viewUpdated"; view: DraftPlayerView; acceptedDeckOwner?: AcceptedDraftDeckOwner }
   | { type: "pickAcknowledged"; view: DraftPlayerView }
   | { type: "deckSubmissionAcknowledged"; submissionId: string; view: DraftPlayerView }
   | { type: "recoveredDeckSubmissionAccepted"; mainDeck: string[]; commanders: string[]; companion?: string | null; view: DraftPlayerView }
@@ -290,14 +291,13 @@ export class DraftPodGuestAdapter {
       case "viewUpdated":
         this._currentView = event.view;
         this.updateStatusFromView(event.view);
-        this.emit({ type: "viewUpdated", view: event.view });
+        this.emit(event);
         break;
       case "pickAcknowledged":
         this._currentView = event.view;
         this.emit({ type: "pickAcknowledged", view: event.view });
         break;
       case "deckSubmissionAcknowledged":
-        this._currentView = event.view;
         this.emit({
           type: "deckSubmissionAcknowledged",
           submissionId: event.submissionId,
@@ -484,9 +484,13 @@ export class DraftPodGuestAdapter {
     await this.guest.submitSharedStackDecision(pile, decision);
   }
 
-  async submitDeck(mainDeck: string[], commanders: string[], companion?: string | null): Promise<void> {
+  async submitDeck(
+    mainDeck: string[], commanders: string[], companion?: string | null, intent?: DraftDeckExactIntent,
+  ): Promise<void> {
     if (!this.guest) throw new Error("Guest not initialized");
-    if (companion !== undefined) {
+    if (intent !== undefined) {
+      await this.guest.submitDeck(mainDeck, commanders, companion, intent);
+    } else if (companion !== undefined) {
       await this.guest.submitDeck(mainDeck, commanders, companion);
     } else {
       await this.guest.submitDeck(mainDeck, commanders);

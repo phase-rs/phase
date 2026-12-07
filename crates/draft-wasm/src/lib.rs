@@ -1494,33 +1494,78 @@ pub fn set_seat_connected(seat: u8, connected: bool) -> Result<JsValue, JsValue>
 /// commander(s) (CR 903.3 / CR 702.124h). CR 903.1 puts the designation inside
 /// the Commander variant, so `[]` is the correct and meaningful value for every
 /// non-Commander kind.
-/// Returns the DraftPlayerView for the specified seat.
+/// Returns the seat view and its private accepted deck projection.
 #[wasm_bindgen]
 pub fn submit_deck_for_seat(
     seat: u8,
     main_deck_json: &str,
     commanders_json: &str,
     companion: Option<String>,
+    copy_selection_json: Option<String>,
+    printings_json: Option<String>,
 ) -> Result<JsValue, JsValue> {
-    let view =
-        submit_deck_for_seat_inner(seat, main_deck_json, commanders_json, companion.as_deref())
-            .map_err(|e| JsValue::from_str(&e))?;
-    Ok(to_js(&view))
+    let submission = submit_deck_for_seat_inner(
+        seat,
+        main_deck_json,
+        commanders_json,
+        companion.as_deref(),
+        copy_selection_json.as_deref(),
+        printings_json.as_deref(),
+    )
+    .map_err(|e| JsValue::from_str(&e))?;
+    Ok(to_js(&submission))
+}
+
+#[derive(Debug, Serialize)]
+struct P2pSeatDeckSubmission {
+    #[serde(flatten)]
+    view: DraftPlayerView,
+    accepted_deck: Option<P2pAcceptedDeck>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct P2pAcceptedDeck {
+    main_deck: Vec<String>,
+    commanders: Vec<String>,
+    companion: Option<String>,
+    printings: Vec<engine::types::card_printing::DeckPrinting>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copy_selection: Option<Vec<Option<String>>>,
 }
 
 /// Pure-Rust core for `submit_deck_for_seat`, mirroring `submit_deck_inner`:
-/// both parses precede `with_draft_mut_inner`, so a malformed payload fails
+/// parsing precedes `with_draft_mut_inner`, so a malformed payload fails
 /// before any session is mutated.
 fn submit_deck_for_seat_inner(
     seat: u8,
     main_deck_json: &str,
     commanders_json: &str,
     companion: Option<&str>,
-) -> Result<draft_core::view::DraftPlayerView, String> {
+    copy_selection_json: Option<&str>,
+    printings_json: Option<&str>,
+) -> Result<P2pSeatDeckSubmission, String> {
     let (main_deck, commanders) = parse_deck_payload(main_deck_json, commanders_json)?;
     let companion = companion_designation(companion);
 
+    let copy_selection = parse_copy_selection(copy_selection_json)?;
+    let printings = if let Some(json) = printings_json {
+        let mut decoder = serde_json::Deserializer::from_str(json);
+        let rows = engine::types::card_printing::deserialize_deck_printings(&mut decoder)
+            .map_err(|error| format!("Failed to parse owner printings: {error}"))?;
+        decoder.end().map_err(|error| error.to_string())?;
+        engine::types::card_printing::validate_deck_printings_bounds("printings", &rows)?;
+        rows
+    } else {
+        Vec::new()
+    };
+
     with_draft_mut_inner(|session| {
+        if (copy_selection.is_some() || !printings.is_empty())
+            && !matches!(session.kind, DraftKind::Premier | DraftKind::Sealed)
+        {
+            return Err("Exact submission is unavailable for this P2P draft kind".into());
+        }
         check_companion_before_submit(session, &main_deck, &commanders, companion.as_deref())?;
         session::apply(
             session,
@@ -1529,14 +1574,34 @@ fn submit_deck_for_seat_inner(
                 main_deck,
                 commanders,
                 companion,
-                copy_selection: None,
-                printings: Vec::new(),
+                copy_selection,
+                printings,
             },
             None,
         )
         .map_err(deck_submission_message)?;
 
-        Ok(filter_for_player(session, seat))
+        let accepted_deck = session
+            .submitted_decks
+            .values()
+            .find(|deck| deck.seat == seat)
+            .map(|deck| P2pAcceptedDeck {
+                main_deck: deck.main_deck.clone(),
+                commanders: deck.commanders.clone(),
+                companion: deck.companion.clone(),
+                printings: deck.printings.clone(),
+                copy_selection: deck.accepted_copy_partition.as_ref().map(|partition| {
+                    partition
+                        .main_slots
+                        .iter()
+                        .map(|slot| slot.as_ref().map(|copy| copy.instance_id.clone()))
+                        .collect()
+                }),
+            });
+        Ok(P2pSeatDeckSubmission {
+            view: filter_for_player(session, seat),
+            accepted_deck,
+        })
     })
 }
 
@@ -7189,13 +7254,27 @@ mod create_multiplayer_draft_tests {
 
         let seat0_deck = seat_deck(0, 60);
         let seat0_commanders = vec!["Seat 0 Card 0".to_string()];
-        submit_deck_for_seat_inner(0, &json(&seat0_deck), &json(&seat0_commanders), None)
-            .expect("seat 0 submits from its own pool");
+        submit_deck_for_seat_inner(
+            0,
+            &json(&seat0_deck),
+            &json(&seat0_commanders),
+            None,
+            None,
+            None,
+        )
+        .expect("seat 0 submits from its own pool");
 
         let seat2_deck = seat_deck(2, 60);
         let seat2_commanders = vec!["Seat 2 Card 1".to_string()];
-        submit_deck_for_seat_inner(2, &json(&seat2_deck), &json(&seat2_commanders), None)
-            .expect("seat 2 submits from its own pool");
+        submit_deck_for_seat_inner(
+            2,
+            &json(&seat2_deck),
+            &json(&seat2_commanders),
+            None,
+            None,
+            None,
+        )
+        .expect("seat 2 submits from its own pool");
 
         session_cell::with_installed(|session| {
             // Paired positive reach-guard: BOTH submissions inserted. A refused
@@ -7307,6 +7386,95 @@ mod create_multiplayer_draft_tests {
         let mut deck = seat_deck(0, 39);
         deck.push("Plains".to_string());
         (deck, "Seat 0 Card 39".to_string())
+    }
+
+    #[test]
+    fn p2p_wasm_exact_submission_admits_only_owned_matching_slots() {
+        use engine::types::card_printing::CardPrinting;
+        use serde_json::json;
+
+        clear_state();
+        premier_pod(2, 2);
+        session_cell::with_installed_mut(|session| {
+            for (index, card) in session.pools[2].iter_mut().enumerate() {
+                card.name = "Typhoid Rats".into();
+                card.set_code = "ISD".into();
+                card.collector_number = "120".into();
+                let mut printing = CardPrinting::owner("ISD", "120");
+                if index == 1 {
+                    printing.finish = Some(json!({"foil": "standard"}));
+                }
+                card.printing = Some(printing);
+            }
+        });
+        let mut deck = vec!["Typhoid Rats"; 2];
+        deck.extend(std::iter::repeat_n("Forest", 38));
+        let deck = serde_json::to_string(&deck).unwrap();
+        let mut ordered = vec![Some("seat-2-card-1"), Some("seat-2-card-0")];
+        ordered.resize(40, None);
+        let art = json!([{
+            "section": "main_deck", "name": "Forest", "count": 38,
+            "printing": {"set_code": "M21", "collector_number": "272", "finish": "nonfoil"}
+        }])
+        .to_string();
+        let submit = |slots: &[Option<&str>]| {
+            submit_deck_for_seat_inner(
+                2,
+                &deck,
+                "[]",
+                None,
+                Some(&serde_json::to_string(slots).unwrap()),
+                Some(&art),
+            )
+        };
+
+        session_cell::with_installed_mut(|session| session.kind = DraftKind::Traditional);
+        assert!(submit(&ordered).unwrap_err().contains("unavailable"));
+        session_cell::with_installed_mut(|session| session.kind = DraftKind::Premier);
+        assert!(submit(&ordered[..39])
+            .unwrap_err()
+            .contains("every main-deck slot"));
+        for (slot, message) in [
+            (Some("seat-0-card-0"), "missing from the seat"),
+            (Some("seat-2-card-0"), "already used"),
+            (None, "not an addable card"),
+        ] {
+            let mut slots = ordered.clone();
+            slots[0] = slot;
+            let error = submit(&slots).unwrap_err();
+            assert!(error.contains(message), "{error}");
+        }
+        let mismatch_deck = deck.replacen("Typhoid Rats", "Forest", 1);
+        let error = submit_deck_for_seat_inner(
+            2,
+            &mismatch_deck,
+            "[]",
+            None,
+            Some(&serde_json::to_string(&ordered).unwrap()),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("does not match"), "{error}");
+        session_cell::with_installed(|session| assert!(session.submitted_decks.is_empty()));
+        session_cell::with_installed_mut(|session| session.status = DraftStatus::RoundComplete);
+        assert!(submit(&ordered).unwrap_err().contains("RoundComplete"));
+        session_cell::with_installed_mut(|session| session.config.pod_policy = PodPolicy::Casual);
+        let accepted = submit(&ordered)
+            .expect("the authenticated seat owns both ordered physical slots")
+            .accepted_deck
+            .unwrap();
+        assert_eq!(
+            accepted.copy_selection.as_ref().unwrap()[0].as_deref(),
+            Some("seat-2-card-1")
+        );
+        session_cell::with_installed(|session| {
+            let deck = &session.submitted_decks[&engine::types::player::PlayerId(2)];
+            let slots = &deck.accepted_copy_partition.as_ref().unwrap().main_slots;
+            assert_eq!(slots[0].as_ref().unwrap().instance_id, "seat-2-card-1");
+            assert_eq!(slots[1].as_ref().unwrap().instance_id, "seat-2-card-0");
+            assert_eq!(deck.printings[0].name, "Forest");
+            assert!(deck.printings[0].printing.finish.is_none());
+        });
     }
 
     #[test]
@@ -7541,7 +7709,8 @@ mod create_multiplayer_draft_tests {
 
         for result in [
             submit_deck_inner(&json(&deck), "[]", Some(&companion), None),
-            submit_deck_for_seat_inner(0, &json(&deck), "[]", Some(&companion)),
+            submit_deck_for_seat_inner(0, &json(&deck), "[]", Some(&companion), None, None)
+                .map(|submission| submission.view),
         ] {
             let error = result.expect_err("an odd mana value breaks the Gyruda condition");
             assert!(error.contains("not a legal companion"), "{error}");
@@ -7552,7 +7721,8 @@ mod create_multiplayer_draft_tests {
             "a refused deck is not recorded"
         );
         // The same deck without the designation is an ordinary legal submission.
-        submit_deck_for_seat_inner(0, &json(&deck), "[]", None).expect("the deck itself is legal");
+        submit_deck_for_seat_inner(0, &json(&deck), "[]", None, None, None)
+            .expect("the deck itself is legal");
         clear_state();
     }
 
@@ -7724,7 +7894,7 @@ mod create_multiplayer_draft_tests {
         let (deck, companion) = companion_test_deck();
         CARD_DB.with(|cell| *cell.borrow_mut() = None);
 
-        let error = submit_deck_for_seat_inner(0, &json(&deck), "[]", Some(&companion))
+        let error = submit_deck_for_seat_inner(0, &json(&deck), "[]", Some(&companion), None, None)
             .expect_err("no card database, no verified designation");
         assert!(error.contains("cannot be verified"), "{error}");
         assert_eq!(submitted_companion(0), None);
@@ -8757,7 +8927,7 @@ mod local_fifo_runtime_tests {
         );
         assert_refused(
             "submit_deck_for_seat",
-            submit_deck_for_seat_inner(0, "[]", "[]", None).map(|_| ()),
+            submit_deck_for_seat_inner(0, "[]", "[]", None, None, None).map(|_| ()),
         );
         assert_refused(
             "suggest_lands_for_seat",

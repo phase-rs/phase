@@ -20,11 +20,15 @@ import {
 import { parseRoomCode } from "../network/connection";
 import type { TransportConnection, TransportPeer } from "../network/transport";
 import {
-  deckSubmissionFingerprint,
+  deckPayloadFingerprint,
+  hasExactDraftDeckIntent,
+  ownerArtRows,
   DRAFT_PROTOCOL_VERSION,
   DraftPauseReason,
 } from "../network/draftProtocol";
 import type {
+  AcceptedDraftDeckOwner,
+  DraftDeckExactIntent,
   CommanderSeatDecks,
   DraftCommanderLaunch,
   DraftDeckPayload,
@@ -96,6 +100,7 @@ function sanitizePublicBackup(
   // `P2P_BACKUP_SECRET_KEYS` in `server-core::p2p_backup_guard`.
   delete rawPublicSnapshot.deckSubmissionReceipts;
   delete rawPublicSnapshot.perSeatWorkspaceSnapshots;
+  delete publicSnapshot.acceptedDeckOwners;
   // DIGESTS OF DECK-BEARING PAYLOADS. `draftIntergameDigest` is an unsalted,
   // deterministic 32-bit checksum: a pod member who already knows a candidate
   // deck or partition can test guesses against it offline, so a retained digest
@@ -277,7 +282,8 @@ export type DraftHostEvent =
   | { type: "draftPaused"; reason: DraftPauseReason }
   | { type: "draftResumed" }
   | { type: "error"; message: string }
-  | { type: "viewUpdated"; view: DraftPlayerView }
+  | { type: "viewUpdated"; view: DraftPlayerView; acceptedDeckOwner?: AcceptedDraftDeckOwner }
+  | { type: "deckOwnerAccepted"; view: DraftPlayerView; acceptedDeckOwner: AcceptedDraftDeckOwner }
   | { type: "pairingsGenerated"; round: number; pairings: PairingView[] }
   | { type: "matchStart"; launch: DraftMatchLaunch }
   /**
@@ -609,6 +615,9 @@ export class P2PDraftHost {
   private settlementReceipts = new Map<string, { receiptId: string; revision: number }>();
   /** Submission id → immutable payload receipt. Persisted before its acknowledgement. */
   private deckSubmissionReceipts = new Map<string, { seat: number; payloadFingerprint: string }>();
+  private acceptedDeckOwners = new Map<number, AcceptedDraftDeckOwner>();
+  /** A reducer result awaiting its authoritative write, including before export succeeds. */
+  private pendingDeckWrite = false;
   /** Prevent duplicate local visibility while a connected guest retries its receipt. */
   private publishedDeckSubmissions = new Set<string>();
 
@@ -679,7 +688,13 @@ export class P2PDraftHost {
     };
   }
 
+  private ownerProjection(seat: number): { acceptedDeckOwner?: AcceptedDraftDeckOwner } {
+    const acceptedDeckOwner = this.acceptedDeckOwners.get(seat);
+    return acceptedDeckOwner ? { acceptedDeckOwner } : {};
+  }
+
   private emit(event: DraftHostEvent): void {
+    if (event.type === "viewUpdated") event = { ...event, ...this.ownerProjection(0) };
     for (const listener of this.listeners) {
       listener(event);
     }
@@ -976,6 +991,7 @@ export class P2PDraftHost {
       view: emptyView,
       draftCode: this.draftCode || "pending",
       workspaceState: null,
+      ...this.ownerProjection(seat),
     });
 
     // `send` yields for wire encoding. A close during that await runs the
@@ -1093,6 +1109,7 @@ export class P2PDraftHost {
         view,
         draftCode: this.draftCode,
         workspaceState: reconciliation.workspaceState,
+        ...this.ownerProjection(reconnectSeat),
       });
       if (this.draftStarted) await this.broadcastViews();
       if (view.status === "MatchInProgress") await this.dispatchMatchLaunchesForSeat(view, reconnectSeat);
@@ -1253,6 +1270,7 @@ export class P2PDraftHost {
         break;
       }
       case "draft_submit_deck": {
+        if (!originatingSession) return;
         if (!this.draftStarted) {
           this.guestSessions.get(seat)?.send({
             type: "draft_error",
@@ -1265,7 +1283,7 @@ export class P2PDraftHost {
         await this.handleDeckSubmission(seat, msg.mainDeck, msg.commanders, msg.submissionId, {
           kind: "network",
           deliverySession: originatingSession,
-        }, msg.companion);
+        }, msg.companion, msg);
         break;
       }
       case "draft_workspace_update": {
@@ -1514,7 +1532,15 @@ export class P2PDraftHost {
   /**
    * Host submits their own deck (seat 0).
    */
-  async submitHostDeck(mainDeck: string[], commanders: string[], companion?: string | null): Promise<DraftPlayerView> {
+  async submitHostDeck(
+    mainDeck: string[], commanders: string[], companion?: string | null, intent: DraftDeckExactIntent = {},
+  ): Promise<DraftPlayerView> {
+    mainDeck = [...mainDeck];
+    commanders = [...commanders];
+    intent = {
+      copySelection: intent.copySelection && [...intent.copySelection],
+      printings: intent.printings && ownerArtRows(intent.printings),
+    };
     return this.enqueueAuthoritativeMutation(() => {
       if (!this.draftStarted) throw new Error("Draft not started");
       // CR 903.3: the designation is part of the payload's identity, so it
@@ -1529,10 +1555,8 @@ export class P2PDraftHost {
       // and must reach the reducer, or `submitted_decks` keeps B. Receipts are
       // set only under new ids and persisted/restored in insertion order, so
       // the last seat-0 entry is the latest accepted one.
-      const payloadFingerprint = this.deckPayloadFingerprint(mainDeck, commanders, companion);
-      const latestReceipt = [...this.deckSubmissionReceipts.entries()]
-        .filter(([, receipt]) => receipt.seat === 0)
-        .pop();
+      const payloadFingerprint = deckPayloadFingerprint(mainDeck, commanders, companion, intent);
+      const latestReceipt = this.latestDeckReceipt(0);
       const retrySubmission = latestReceipt?.[1].payloadFingerprint === payloadFingerprint
         ? latestReceipt[0]
         : undefined;
@@ -1543,6 +1567,7 @@ export class P2PDraftHost {
         retrySubmission ?? crypto.randomUUID(),
         { kind: "hostLocal" },
         companion,
+        intent,
       );
     });
   }
@@ -1868,6 +1893,10 @@ export class P2PDraftHost {
     }
   }
 
+  private latestDeckReceipt(seat: number) {
+    return [...this.deckSubmissionReceipts].reverse().find(([, receipt]) => receipt.seat === seat);
+  }
+
   private async handleDeckSubmission(
     seat: number,
     mainDeck: string[],
@@ -1875,11 +1904,12 @@ export class P2PDraftHost {
     submissionId: string,
     origin: DeckSubmissionOrigin,
     companion?: string | null,
+    intent: DraftDeckExactIntent = {},
   ): Promise<DraftPlayerView> {
     let submissionAccepted = false;
     let receiptDurable = false;
     try {
-      const payloadFingerprint = this.deckPayloadFingerprint(mainDeck, commanders, companion);
+      const payloadFingerprint = deckPayloadFingerprint(mainDeck, commanders, companion, intent);
       const previous = this.deckSubmissionReceipts.get(submissionId);
       let view: DraftPlayerView;
       if (previous) {
@@ -1892,30 +1922,75 @@ export class P2PDraftHost {
         // immutable pending snapshot before issuing a receipt, without ever
         // submitting the deck to the reducer again.
         await this.persistSessionStrict();
+        this.pendingDeckWrite = false;
         receiptDurable = true;
       } else {
-        view = await this.awaitAdmittedHostView(() =>
-          companion !== undefined
+        const exact = hasExactDraftDeckIntent(intent);
+        if (exact && this.kind !== "Premier" && this.kind !== "Sealed") {
+          throw new Error("Exact submission is unavailable for this P2P draft kind");
+        }
+        if (this.pendingDeckWrite || this.pendingDraftSnapshot) {
+          await this.persistSessionStrict();
+          this.pendingDeckWrite = false;
+        }
+        const submitted = await (exact
+          ? this.adapter.submitDeckForSeat(
+            seat, mainDeck, commanders, companion, intent.copySelection, ownerArtRows(intent.printings ?? []),
+          )
+          : companion !== undefined
             ? this.adapter.submitDeckForSeat(seat, mainDeck, commanders, companion)
-            : this.adapter.submitDeckForSeat(seat, mainDeck, commanders),
-        );
-        // Record before saving the post-reducer snapshot. A retry after a host
-        // reload therefore sees the same result and cannot feed the reducer a
-        // second submission.
+            : this.adapter.submitDeckForSeat(seat, mainDeck, commanders));
+        const { accepted_deck: accepted, ...publicView } = submitted;
+        view = this.admitHostView(publicView);
+        if (exact && (!accepted || (intent.copySelection !== undefined && accepted.copySelection === undefined))) {
+          throw new Error("Draft engine did not return the accepted exact deck");
+        }
+        // The receipt and owner projection belong to the same reducer result.
+        // Both are retained if the subsequent snapshot write needs a retry.
+        this.acceptedDeckOwners.set(seat, {
+          seat,
+          revision: (this.acceptedDeckOwners.get(seat)?.revision ?? 0) + 1,
+          mainDeck: accepted?.mainDeck ?? view.submitted_main_deck ?? [...mainDeck],
+          commanders: accepted?.commanders ?? [...commanders],
+          companion: accepted ? accepted.companion : view.submitted_companion ?? companion ?? null,
+          printings: accepted?.printings ?? [],
+          ...(accepted?.copySelection !== undefined ? { copySelection: accepted.copySelection } : {}),
+        });
         this.deckSubmissionReceipts.set(submissionId, { seat, payloadFingerprint });
         submissionAccepted = true;
+        this.pendingDeckWrite = true;
         await this.persistSessionStrict();
+        this.pendingDeckWrite = false;
         receiptDurable = true;
       }
 
+      // The current owner projection is sent independently of the receipt.
+      const acceptedDeckOwner = this.acceptedDeckOwners.get(seat);
+      if (acceptedDeckOwner && seat === 0) {
+        this.emit({ type: "deckOwnerAccepted", view, acceptedDeckOwner });
+      }
+      const recipient = origin.kind === "network" && this.guestSessions.get(seat) === origin.deliverySession
+        ? origin.deliverySession : undefined;
+      if (acceptedDeckOwner && recipient) {
+        try {
+          await recipient.send({ type: "draft_state_update", view, acceptedDeckOwner });
+        } catch (error) {
+          console.warn("[P2PDraftHost] owner projection send failed:", error);
+        }
+      }
       try {
-        await this.sendDeckSubmissionAck(seat, submissionId, view);
+        if (recipient && this.guestSessions.get(seat) === recipient) {
+          await recipient.send({ type: "draft_deck_submit_ack", submissionId, view });
+        }
       } catch (error) {
         // The receipt is already durable. Continue host progression; a later
         // retry will receive the same acknowledgement without re-reducing.
         console.warn("[P2PDraftHost] deck submission acknowledgement failed:", error);
       }
-      await this.publishAcceptedDeckSubmission(seat, submissionId, previous !== undefined);
+      const latest = this.latestDeckReceipt(seat);
+      if (latest?.[0] === submissionId) {
+        await this.publishAcceptedDeckSubmission(seat, submissionId, previous !== undefined);
+      }
 
       return seat === 0 ? view : await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
     } catch (err) {
@@ -1947,19 +2022,6 @@ export class P2PDraftHost {
       }
       throw err;
     }
-  }
-
-  /** Runs delayed downstream deck visibility after a durable receipt retry. */
-  /**
-   * CR 903.3: a deck submission's identity is its main deck AND its commander
-   * designation. Both call sites must agree, or a receipt lookup and a receipt
-   * comparison can disagree about whether two submissions are the same.
-   */
-  private deckPayloadFingerprint(mainDeck: string[], commanders: string[], companion?: string | null): string {
-    // A companion-free payload keeps the original two-part form, so receipts
-    // persisted before companion designations existed still match a retry.
-    const base = `${deckSubmissionFingerprint(mainDeck)}|${deckSubmissionFingerprint(commanders)}`;
-    return companion ? `${base}|${companion}` : base;
   }
 
   private async publishAcceptedDeckSubmission(
@@ -2040,27 +2102,18 @@ export class P2PDraftHost {
     this.publishedDeckSubmissions.add(submissionId);
   }
 
-  private async sendDeckSubmissionAck(
-    seat: number,
-    submissionId: string,
-    view: DraftPlayerView,
-  ): Promise<void> {
-    if (seat === 0) return;
-    await this.guestSessions.get(seat)?.send({
-      type: "draft_deck_submit_ack",
-      submissionId,
-      view,
-    });
-  }
-
   // ── Broadcast ──────────────────────────────────────────────────────
 
   private async broadcastViews(): Promise<void> {
+    if (this.pendingDeckWrite || this.pendingDraftSnapshot) {
+      await this.persistSessionStrict();
+      this.pendingDeckWrite = false;
+    }
     for (const [seat, session] of this.guestSessions) {
       if (this.disconnectedSeats.has(seat)) continue;
       try {
         const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(seat));
-        await session.send({ type: "draft_state_update", view });
+        await session.send({ type: "draft_state_update", view, ...this.ownerProjection(seat) });
       } catch (err) {
         console.error(`[P2PDraftHost] broadcast view error seat ${seat}:`, err);
       }
@@ -3847,6 +3900,7 @@ export class P2PDraftHost {
 
       try {
         await saveDraftHostSession(this.persistenceId!, snapshot);
+        this.pendingDeckWrite = false;
       } catch (error) {
         // Admission has its own transactional rollback.  Only an engine-backed
         // snapshot represents a reducer result that must be replayed exactly.
@@ -3905,6 +3959,7 @@ export class P2PDraftHost {
       deckSubmissionReceipts: [...this.deckSubmissionReceipts.entries()].map(
         ([submissionId, receipt]) => ({ submissionId, ...receipt }),
       ),
+      acceptedDeckOwners: [...this.acceptedDeckOwners.values()],
       perSeatWorkspaceSnapshots: Object.fromEntries(this.perSeatWorkspaceSnapshots),
     };
   }
@@ -3986,6 +4041,7 @@ export class P2PDraftHost {
         revision: receipt.revision,
       });
     }
+    for (const record of session.acceptedDeckOwners ?? []) this.acceptedDeckOwners.set(record.seat, record);
     for (const receipt of session.deckSubmissionReceipts ?? []) {
       this.deckSubmissionReceipts.set(receipt.submissionId, {
         seat: receipt.seat,
