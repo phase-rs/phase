@@ -1,3 +1,4 @@
+import { attackRoomPx } from "../../animation/attackSlide.ts";
 import type { ParseKeys } from "i18next";
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Reorder, useDragControls } from "framer-motion";
@@ -617,6 +618,10 @@ export function PlayerArea({
       ? "justify-start py-1"
       : isCompactHeight ? "justify-end py-0" : "justify-end py-1";
   const mirroredCreatureAlign = "items-end";
+  // The side of a creature row that faces the middle of the table keeps room
+  // for attacking and tapped creatures. Split panes and compact-height screens
+  // are too short to give it up.
+  const gutter = splitOverview || isCompactHeight ? 0 : attackRoomPx(false);
 
   return (
     <div
@@ -650,6 +655,7 @@ export function PlayerArea({
             </div>
             <div
               className={`flex min-h-0 flex-1 ${mirroredCreatureAlign} px-2`}
+              style={{ paddingBottom: gutter }}
               data-debug-label="Opp Creatures"
             >
               <BattlefieldZoneOverflow
@@ -664,7 +670,7 @@ export function PlayerArea({
           </>
         ) : (
           <>
-            <div className="min-h-0 flex-1 px-2" data-debug-label="Creatures">
+            <div className="min-h-0 flex-1 px-2" style={{ paddingTop: gutter }} data-debug-label="Creatures">
               <BattlefieldZoneOverflow
                 groups={creatures}
                 zone="creatures"

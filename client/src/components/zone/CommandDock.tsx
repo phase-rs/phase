@@ -296,17 +296,17 @@ function CompactCommandDock({
         )}
       </button>
       {totalCards > 1 && (
-        <span className="pointer-events-none absolute left-0 top-0 rounded-br bg-amber-700 px-1 text-[9px] font-bold text-amber-100">
+        <span className="game-scaled-chrome pointer-events-none absolute left-0 top-0 rounded-br bg-amber-700 px-1 text-[9px] font-bold text-amber-100">
           ×{totalCards}
         </span>
       )}
       {emblemCount > 0 && (
-        <span className="pointer-events-none absolute -bottom-1 -left-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-black/70 bg-amber-600 px-1 text-[9px] font-bold text-black shadow">
+        <span className="game-scaled-chrome pointer-events-none absolute -bottom-1 -left-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-black/70 bg-amber-600 px-1 text-[9px] font-bold text-black shadow">
           ✦{emblemCount}
         </span>
       )}
       {totalDamage > 0 && (
-        <span className="pointer-events-none absolute -bottom-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-black/70 bg-red-700 px-1 text-[9px] font-bold text-red-100 shadow">
+        <span className="game-scaled-chrome pointer-events-none absolute -bottom-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-black/70 bg-red-700 px-1 text-[9px] font-bold text-red-100 shadow">
           {totalDamage}
         </span>
       )}

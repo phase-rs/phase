@@ -7,6 +7,61 @@ const CARD_ASPECT_RATIO = 63 / 88; // ~0.716
  */
 export const MELDED_CARD_SCALE = 1.4;
 
+/** One contiguous render unit. Width/height include the paint outside the
+ * unturned card and any fixed-width stagger, badges or divider. */
+export interface RowFootprint {
+  widthFactor: number;
+  extraWidth: number;
+  heightFactor: number;
+  extraHeight: number;
+}
+
+/** Preserve order. For mixed heights, the fullest first line isn't always
+ * the shortest packing: retain the least total height for each prefix. */
+export function fitBattlefieldLines(
+  items: readonly RowFootprint[], width: number, height: number,
+  demand: number, floor: number, gap: number, rowGap: number,
+) {
+  const end = items.length;
+  const used = new Float64Array(end + 1);
+  const from = new Int32Array(end + 1);
+  function fits(h: number) {
+    used.fill(Infinity, 1);
+    for (let i = 0; i < end; i++) {
+      if (used[i] > height) continue;
+      let w = 0, tallest = 0;
+      for (let j = i; j < end; j++) {
+        const item = items[j];
+        w += item.widthFactor * h + item.extraWidth + (j === i ? 0 : gap);
+        if (w > width) break;
+        tallest = Math.max(tallest, item.heightFactor * h + item.extraHeight);
+        const y = used[i] + (i ? rowGap : 0) + tallest;
+        if (y > height) break;
+        if (y < used[j + 1]) {
+          used[j + 1] = y;
+          from[j + 1] = i;
+        }
+      }
+    }
+    return used[end] <= height;
+  }
+  let h = demand;
+  if (!fits(h)) {
+    if (floor >= demand || !fits(floor)) return null;
+    let hi = demand;
+    h = floor;
+    while (hi - h > .125) {
+      const mid = (h + hi) / 2;
+      if (fits(mid)) h = mid;
+      else hi = mid;
+    }
+    fits(h);
+  }
+  const ends: number[] = [];
+  for (let j = end; j > 0; j = from[j]) ends.push(j);
+  return { height: h, paintedHeight: used[end], ends: ends.reverse() };
+}
+
 interface CardSizeOptions {
   baseWidth?: number;
   minWidth?: number;

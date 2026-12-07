@@ -63,13 +63,13 @@ export function ExilePile({ playerId, onClick, size }: ExilePileProps) {
               full-size wordmark; capped at the original 10px for big piles. */}
           <span
             className="font-bold uppercase tracking-wider text-indigo-300/80"
-            style={{ fontSize: `min(10px, calc(${w} * 0.24))` }}
+            style={{ fontSize: `min(calc(10px * var(--screen-scale)), calc(${w} * 0.24))` }}
           >
             {t("zone.exile")}
           </span>
         </div>
       </div>
-      <div className="absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-indigo-950 text-[9px] font-bold text-indigo-200 ring-1 ring-indigo-500/60">
+      <div className="game-scaled-chrome absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-indigo-950 text-[9px] font-bold text-indigo-200 ring-1 ring-indigo-500/60">
         {count}
       </div>
     </button>

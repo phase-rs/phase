@@ -1872,7 +1872,8 @@ function GamePageContent({
         )}
         <div
           data-mobile-action-right
-          className="flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end"
+          data-corner-controls=""
+          className="game-scaled-chrome flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end"
         >
           {railNudge === "flow" && !railNudgeYields && <FlowHelpNudge />}
           {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}

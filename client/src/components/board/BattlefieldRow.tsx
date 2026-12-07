@@ -1,6 +1,10 @@
 import { Fragment, useRef, useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
+import { attackSlidePx } from "../../animation/attackSlide.ts";
+import { fitBattlefieldLines } from "./boardSizing.ts";
+import { permanentTapAngle } from "./tapGeometry.ts";
+
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { observeViewportSize, screenScale } from "../../utils/screenScale.ts";
@@ -90,12 +94,13 @@ export function BattlefieldRow({
   const { t } = useTranslation("game");
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
   const isCompactHeight = useIsCompactHeight();
+  const tapRotation = usePreferencesStore((s) => s.tapRotation);
   const combatMode = useUiStore((s) => s.combatMode);
   const [viewportScale, setViewportScale] = useState(screenScale);
   useEffect(() => observeViewportSize(() => setViewportScale(screenScale())), []);
   const { blockableAttackerIds } = useBoardInteractionState();
   const containerRef = useRef<HTMLDivElement>(null);
-  const [containerSize, setContainerSize] = useState<{ width: number; height: number } | null>(null);
+  const [containerSize, setContainerSize] = useState<{ width: number; height: number; gutter: number } | null>(null);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<number>>(() => new Set());
 
   // groups.length in deps ensures the observer is set up after the first
@@ -108,9 +113,11 @@ export function BattlefieldRow({
     const el = containerRef.current?.parentElement;
     if (!el) return;
     const observer = new ResizeObserver(([entry]) => {
+      const css = getComputedStyle(el);
       setContainerSize({
         width: entry.contentRect.width,
         height: entry.contentRect.height,
+        gutter: (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0),
       });
     });
     observer.observe(el);
@@ -154,6 +161,8 @@ export function BattlefieldRow({
   /** Maximum creature card height — prevents oversized cards with few creatures */
   const MAX_CARD_H = isCompactHeight ? 90 : Math.round(150 * viewportScale);
   let creatureWrap = false;
+  /** Per-group padding that holds a creature's turned and attacking positions. */
+  let unitStyles: React.CSSProperties[] | undefined;
   const renderedGroups = groups.map((group) => {
     const manualExpanded = expandedGroupIds.has(group.ids[0]);
     const containsBlockableAttackerDuringBlockers =
@@ -186,6 +195,48 @@ export function BattlefieldRow({
     // Inherit card size from the parent's CSS vars; wrap top-down and let the
     // parent scroll. No rowStyle override.
     creatureWrap = true;
+  } else if (rowType === "creatures" && !splitOverview && !isCompactHeight && containerSize && containerSize.height > 0) {
+    const ar = isArtCrop ? ART_CROP_AR : FULL_CARD_AR;
+    const angle = permanentTapAngle(false, tapRotation) * Math.PI / 180;
+    const advance = attackSlidePx(false);
+    // A creature keeps room for its turned footprint while untapped, so
+    // tapping it neither resizes the row nor pushes its neighbors.
+    const units = renderedGroups.map(({ group, renderMode }, index) => {
+      const scale = groupCardScale(group);
+      const dx = scale * Math.max(0, ar * Math.cos(angle) + Math.sin(angle) - ar) / 2;
+      const dy = scale * Math.max(0, ar * Math.sin(angle) + Math.cos(angle) - 1) / 2;
+      return {
+        dx,
+        dy,
+        widthFactor: visibleCardSlotWidth(renderMode, group) * ar + 2 * dx,
+        heightFactor: scale + 2 * dy,
+        extraWidth: visibleStaggerCount(renderMode, group) * groupStaggerPx(rowType)
+          + (visibleCardSlotCount(renderMode, group) - 1) * 4
+          + (index === dividerBeforeIndex ? 17 : 0),
+        extraHeight: advance,
+      };
+    });
+    // A sparse opponent row never needs a minimum; 44px and 32px are the
+    // smallest faces a crowded row shrinks to before it wraps past the lane.
+    const floor = Math.min(MAX_CARD_H, opponentCards ? (totalVisibleCardSlots === 1 ? 0 : 32) : 44);
+    const { width, height, gutter } = containerSize;
+    const fit = fitBattlefieldLines(units, width, height + gutter, MAX_CARD_H, floor, 8, 12);
+    const cardH = fit?.height ?? floor;
+    creatureWrap = fit == null || fit.ends.length > 1;
+    const gutterUsed = fit ? Math.min(gutter, Math.max(advance, fit.paintedHeight - height)) : 0;
+    rowStyle = {
+      "--art-crop-w": `${cardH * ART_CROP_AR}px`,
+      "--art-crop-h": `${cardH}px`,
+      "--card-w": `${cardH * FULL_CARD_AR}px`,
+      "--card-h": `${cardH}px`,
+      marginTop: opponentCards ? undefined : -gutterUsed,
+      marginBottom: opponentCards ? -gutterUsed : undefined,
+    } as React.CSSProperties;
+    unitStyles = units.map(({ dx, dy }) => ({
+      paddingInline: cardH * dx,
+      paddingTop: cardH * dy + (opponentCards ? 0 : advance),
+      paddingBottom: cardH * dy + (opponentCards ? advance : 0),
+    }));
   } else if (rowType === "creatures") {
     if (containerSize && containerSize.height > 0) {
       // Measure-based sizing: fill available space
@@ -295,22 +346,29 @@ export function BattlefieldRow({
           {index === dividerBeforeIndex && (
             <div aria-hidden className="mx-1 w-px self-stretch rounded bg-white/15" />
           )}
-          <GroupedPermanentDisplay
-            group={group}
-            rowType={rowType}
-            renderMode={renderMode}
-            onExpand={() => {
-              setExpandedGroupIds((previous) => {
-                const next = new Set(previous);
-                if (next.has(group.ids[0])) {
-                  next.delete(group.ids[0]);
-                } else {
-                  next.add(group.ids[0]);
-                }
-                return next;
-              });
-            }}
-          />
+          {/* Always the same wrapper, so a card is not remounted when the row is first measured. */}
+          <div
+            data-row-unit={group.ids[0]}
+            className={rowType === "creatures" ? "flex items-end" : "contents"}
+            style={unitStyles?.[index]}
+          >
+            <GroupedPermanentDisplay
+              group={group}
+              rowType={rowType}
+              renderMode={renderMode}
+              onExpand={() => {
+                setExpandedGroupIds((previous) => {
+                  const next = new Set(previous);
+                  if (next.has(group.ids[0])) {
+                    next.delete(group.ids[0]);
+                  } else {
+                    next.add(group.ids[0]);
+                  }
+                  return next;
+                });
+              }}
+            />
+          </div>
         </Fragment>
       ))}
     </div>

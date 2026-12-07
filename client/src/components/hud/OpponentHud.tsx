@@ -47,6 +47,22 @@ import type { ObjectId } from "../../adapter/types.ts";
 
 const EMPTY_OBJECT_IDS: readonly ObjectId[] = [];
 
+// In focused multiplayer the two seats split the free space equally. A
+// basis of twice the tabs' extra height buys the opponent exactly that height
+// after the split, so a larger nameplate does not shrink its creature lane.
+function reserveTabHeight(tabs: HTMLDivElement | null) {
+  const seat = tabs?.closest<HTMLElement>("[data-focused-opponent]");
+  if (!tabs || !seat) return;
+  const measure = () => seat.style.setProperty("--opponent-tabs-height", `${tabs.offsetHeight}px`);
+  measure();
+  const observer = new ResizeObserver(measure);
+  observer.observe(tabs);
+  return () => {
+    observer.disconnect();
+    seat.style.removeProperty("--opponent-tabs-height");
+  };
+}
+
 interface OpponentHudProps {
   opponentName?: string | null;
   splitOverview?: boolean;
@@ -281,6 +297,7 @@ export function OpponentHud({
     return (
       <div
         data-player-hud={String(opponentId)}
+        style={{ zoom: "var(--screen-scale)" }}
         data-phased-out={isOpponentPhasedOut ? "true" : undefined}
         className={`relative flex items-center ${compact ? "gap-1 py-0.5" : "gap-1.5 py-1"} ${
           isOpponentPhasedOut ? "opacity-40 grayscale" : ""
@@ -367,7 +384,7 @@ export function OpponentHud({
     // overlay portaled to document.body: this rail can sit inside a Flex Layout
     // DraggableWidget whose transform would otherwise become the containing
     // block for the dialog's `fixed` positioning and clip it to the rail box.
-    <div className={`flex w-full items-center justify-center ${splitOverview ? "gap-1 px-1 py-0.5" : "gap-1.5 px-2 py-1"}`}>
+    <div ref={reserveTabHeight} className={`game-scaled-chrome flex w-full items-center justify-center ${splitOverview ? "gap-1 px-1 py-0.5" : "gap-1.5 px-2 py-1"}`}>
       {allOpponents.map((opId) => (
         <OpponentTab
           key={opId}

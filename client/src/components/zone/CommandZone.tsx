@@ -306,7 +306,7 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
               <RichLabel
                 text={group.description}
                 size="xs"
-                className={`relative z-10 px-1 text-center leading-tight text-amber-50/90 drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] ${
+                className={`game-scaled-chrome relative z-10 px-1 text-center leading-tight text-amber-50/90 drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] ${
                   isCompactHeight ? "line-clamp-2 text-[6px]" : "line-clamp-3 text-[7px]"
                 }`}
               />
@@ -315,7 +315,7 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
 
           {/* "Emblem" ribbon along the bottom — always visible so the chip is
               identifiable regardless of the underlying art. */}
-          <div className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/85 via-black/60 to-transparent px-1 pb-[2px] pt-[6px]">
+          <div className="game-scaled-chrome absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/85 via-black/60 to-transparent px-1 pb-[2px] pt-[6px]">
             <span
               className={`flex items-center gap-[2px] font-extrabold uppercase leading-none tracking-wide text-amber-300 drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] ${
                 isCompactHeight ? "text-[6px]" : "text-[7.5px]"
@@ -333,7 +333,7 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
           cannot drift from the ids the chip can actually act on. */}
       {group.members.length > 1 && (
         <div
-          className={`absolute -bottom-[3px] -right-[3px] z-20 inline-flex items-center justify-center rounded-full border border-black/80 bg-amber-600 px-1 font-bold text-black shadow-[0_2px_4px_rgba(0,0,0,0.8)] ${
+          className={`game-scaled-chrome absolute -bottom-[3px] -right-[3px] z-20 inline-flex items-center justify-center rounded-full border border-black/80 bg-amber-600 px-1 font-bold text-black shadow-[0_2px_4px_rgba(0,0,0,0.8)] ${
             isCompactHeight ? "h-3.5 min-w-3.5 text-[8px]" : "h-4 min-w-4 text-[9px]"
           }`}
         >

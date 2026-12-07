@@ -2,7 +2,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
-import { getStackCardSize } from "../boardSizing.ts";
+import { fitBattlefieldLines, getStackCardSize } from "../boardSizing.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
@@ -20,9 +20,9 @@ class MeasuredResizeObserver implements ResizeObserver {
   observe(target: Element) { this.targets.add(target); }
   unobserve(target: Element) { this.targets.delete(target); }
   disconnect() { this.targets.clear(); }
-  deliver(target: Element) {
+  deliver(target: Element, width = 1200, height = 600) {
     this.callback([{
-      target, contentRect: new DOMRect(0, 0, 1200, 600),
+      target, contentRect: new DOMRect(0, 0, width, height),
       borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [],
     }], this);
   }
@@ -82,6 +82,60 @@ describe("BattlefieldRow responsive ceiling", () => {
     }
     act(() => { size(844, 390); window.dispatchEvent(new Event("resize")); });
     expect(row!.style.getPropertyValue("--card-h")).toBe("90px");
+  });
+});
+
+describe("creature row attack room", () => {
+  // A 116px lane with the 52px gutter facing the middle of the table.
+  function renderRow({ opponent = false, splitOverview = false } = {}) {
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+    size(1440, 900);
+    const bear = gameObjectFactory.creature(2, 2).named("Grizzly Bears").onBattlefield().ownedBy(0).withId(101).build();
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(bear).priority(0).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", tapRotation: "mtga" });
+    const groups = buildPlayerBattlefieldView(state, 0, false).creatures;
+    const { container } = render(
+      <div style={opponent ? { paddingBottom: 52 } : { paddingTop: 52 }}>
+        <BattlefieldRow groups={groups} rowType="creatures" opponentCards={opponent} splitOverview={splitOverview} />
+      </div>,
+    );
+    const lane = container.firstElementChild as HTMLElement;
+    const row = lane.firstElementChild as HTMLElement;
+    act(() => observers.find((candidate) => candidate.targets.has(lane))!.deliver(lane, 1200, 116));
+    const unit = row.querySelector<HTMLElement>('[data-object-id="101"]')!.closest<HTMLElement>('[data-row-unit="101"]')!;
+    return { row, unit, cardH: parseFloat(row.style.getPropertyValue("--card-h")) };
+  }
+
+  it.each([false, true])("fits a card's turned box and attack step inside the lane (opponent=%s)", (opponent) => {
+    const { row, unit, cardH } = renderRow({ opponent });
+    // 168px of lane and gutter, less the 30px step, over a 17 degree turned 4:3 face.
+    expect(cardH).toBeCloseTo(102.4, 0);
+    const step = opponent ? unit.style.paddingBottom : unit.style.paddingTop;
+    const rest = opponent ? unit.style.paddingTop : unit.style.paddingBottom;
+    expect(parseFloat(step) - parseFloat(rest)).toBeCloseTo(30, 1);
+    expect(parseFloat(opponent ? row.style.marginBottom : row.style.marginTop)).toBeCloseTo(-52, 0);
+  });
+
+  it("leaves a split pane's row as it was", () => {
+    const { unit, cardH } = renderRow({ splitOverview: true });
+    expect(cardH).toBe(116);
+    expect(unit.getAttribute("style")).toBeNull();
+  });
+});
+
+describe("fitBattlefieldLines", () => {
+  it("breaks before two tall groups instead of averaging them across two lines", () => {
+    const items = [0.25, 1, 1].map((heightFactor) => ({
+      heightFactor, widthFactor: 1, extraHeight: 0, extraWidth: 0,
+    }));
+    expect(fitBattlefieldLines(items, 168, 112, 80, 80, 8, 12))
+      .toEqual({ height: 80, paintedHeight: 112, ends: [1, 3] });
+  });
+
+  it("returns nothing when even the floor does not fit", () => {
+    const pile = [{ widthFactor: 1, heightFactor: 1, extraWidth: 20, extraHeight: 8 }];
+    expect(fitBattlefieldLines(pile, 50, 100, 80, 40, 8, 12)).toBeNull();
   });
 });
 

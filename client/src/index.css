@@ -129,6 +129,9 @@
 
 :root {
   --screen-scale: 1;
+  /* The corner column grows more gently than the rest of the furniture: at full
+     screen scale its buttons crowded large screens. 1080p is unchanged. */
+  --corner-scale: calc(1 + (var(--screen-scale) - 1) * 0.6);
   --card-size-scale: 1;
   --card-viewport-scale: 1;
   --art-crop-viewport-scale: 1;
@@ -510,6 +513,22 @@ select.select-dark option {
   .deck-builder-shell {
     height: calc(100dvh - env(safe-area-inset-top) - 56px - env(safe-area-inset-bottom));
   }
+}
+
+/* Layout zoom only on chrome with fixed metrics. Never zoom a card, a
+   battlefield, or the rail widget: their dimensions already follow the viewport. */
+.game-scaled-chrome {
+  zoom: var(--screen-scale);
+}
+
+.game-scaled-chrome[data-corner-controls] {
+  zoom: var(--corner-scale);
+}
+
+.split-seat-band {
+  --seat-header-base: 3.5rem;
+  --game-seat-header-height: calc(var(--seat-header-base) * var(--screen-scale));
+  flex-basis: calc(60% + var(--game-seat-header-height) - var(--seat-header-base));
 }
 
 @media (min-width: 1200px) {

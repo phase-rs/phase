@@ -256,7 +256,7 @@ export const GameBoard = memo(function GameBoard({
             <div className="flex flex-1 items-center justify-center" />
           )
         ) : splitBoardActive ? (
-          <div className="flex min-h-0 basis-[60%] flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]">
+          <div className="split-seat-band flex min-h-0 flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]">
             {opponents.length > 0 ? (
               <div
                 className="grid min-h-0 min-w-0 flex-1 items-stretch gap-1 overflow-visible px-1"
@@ -282,7 +282,13 @@ export const GameBoard = memo(function GameBoard({
             )}
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div
+            data-focused-opponent=""
+            className="relative flex min-h-0 flex-1 flex-col"
+            // A basis of twice the tabs' extra height buys the opponent exactly the
+            // height after the split that a larger nameplate would have taken.
+            style={{ flexBasis: "calc(2 * var(--opponent-tabs-height, 0px) * (var(--screen-scale) - 1))" }}
+          >
             {/* Keep opponent controls above overflowing command-zone cards.
                 The multiplayer opponent HUD is the table-size-keyed widget —
                 repositioning it stores under the "multiplayer" slot, distinct

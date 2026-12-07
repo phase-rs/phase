@@ -48,6 +48,21 @@ describe("PlayerArea", () => {
     cleanup();
   });
 
+  it.each([
+    [0, "full", "Creatures", "paddingTop"],
+    [1, "focused", "Opp Creatures", "paddingBottom"],
+  ] as const)("keeps attack room on the side of seat %i's creatures that faces the table", (playerId, mode, label, side) => {
+    const { container } = render(<PlayerArea playerId={playerId} mode={mode} />);
+
+    expect(container.querySelector<HTMLElement>(`[data-debug-label="${label}"]`)!.style[side]).toBe("52px");
+  });
+
+  it("gives up no room in a split pane", () => {
+    const { container } = render(<PlayerArea playerId={1} mode="focused" splitOverview />);
+
+    expect(container.querySelector<HTMLElement>('[data-debug-label="Opp Creatures"]')!.style.paddingBottom).toBe("0px");
+  });
+
   it("renders an opponent commander as a command-zone card", () => {
     const { container } = render(<PlayerArea playerId={1} mode="focused" />);
 

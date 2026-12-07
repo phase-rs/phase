@@ -42,14 +42,14 @@ export interface CardArtFallbackProps {
 const tileClassesByVariant = {
   artCrop: {
     tile: "p-1",
-    body: "justify-center",
+    body: "game-scaled-chrome justify-center",
     name: "text-[9px] font-semibold text-gray-100 leading-tight text-center break-words",
     rules: null,
     rulesSymbolSize: "xs",
   },
   fullCard: {
     tile: "p-2",
-    body: "",
+    body: "game-scaled-chrome",
     name: "text-xs font-semibold text-gray-100 mb-1 truncate",
     rules: "text-[10px] text-gray-300 whitespace-pre-wrap leading-tight overflow-hidden",
     rulesSymbolSize: "xs",

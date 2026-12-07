@@ -305,7 +305,7 @@ function CommanderCard({
       {/* Commander badge — omitted in split panes where it would blanket the
           card and hide the cost pips. */}
       {!splitOverview && (
-        <div className="absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-amber-700 px-1.5 py-px text-[8px] font-bold text-amber-100 shadow">
+        <div className="game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-amber-700 px-1.5 py-px text-[8px] font-bold text-amber-100 shadow">
           {isSignatureSpell ? t("zone.signatureSpell") : t("zone.commander")}
         </div>
       )}
@@ -320,7 +320,7 @@ function CommanderCard({
           into two lines; centered overhang beats a wrapped pill. */}
       {tax > 0 && (
         <div
-          className={`absolute -bottom-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-amber-900 py-px font-bold text-amber-200 shadow ${
+          className={`game-scaled-chrome absolute -bottom-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-amber-900 py-px font-bold text-amber-200 shadow ${
             splitOverview ? "px-1 text-[7px]" : "px-1.5 text-[8px]"
           }`}
         >
@@ -334,7 +334,7 @@ function CommanderCard({
           cost={displayCost}
           isReduced={false}
           size={splitOverview || isCompactHeight ? "2xs" : "xs"}
-          className="absolute right-[4%] top-[2%]"
+          className="game-scaled-chrome absolute right-[4%] top-[2%]"
         />
       )}
     </motion.button>
@@ -475,7 +475,7 @@ function ConspiracyCard({
 
       {/* Conspiracy badge */}
       {!splitOverview && (
-        <div className="absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-purple-800 px-1.5 py-px text-[8px] font-bold text-purple-100 shadow">
+        <div className="game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-purple-800 px-1.5 py-px text-[8px] font-bold text-purple-100 shadow">
           {t("zone.conspiracy")}
         </div>
       )}
@@ -591,7 +591,7 @@ function BossCard({
 
       {/* Boss badge */}
       {!splitOverview && (
-        <div className="absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-rose-800 px-1.5 py-px text-[8px] font-bold text-rose-100 shadow">
+        <div className="game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-rose-800 px-1.5 py-px text-[8px] font-bold text-rose-100 shadow">
           {t("zone.boss")}
         </div>
       )}

@@ -435,6 +435,22 @@ for (const layout of ["focused", "split"] as const) {
   }
 }
 
+test("2 seats: action buttons and life plate grow with a 4K window and the creature rows keep a gap", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { seats: 2 });
+  const height = async (selector: string) => (await page.locator(selector).first().boundingBox())?.height ?? 0;
+  const parts = ["[data-corner-controls]", "[data-player-hud]"] as const;
+  await expect.poll(async () => await height(parts[0])).toBeGreaterThan(0);
+  const before = { rail: await height(parts[0]), hud: await height(parts[1]) };
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  // The corner column grows 1.6x at twice the reference size, other chrome 2x.
+  await expect.poll(async () => (await height(parts[0])) / before.rail).toBeCloseTo(1.6, 1);
+  await expect.poll(async () => (await height(parts[1])) / before.hud).toBeCloseTo(2, 1);
+  for (const selector of ['[data-debug-label="Creatures"]', '[data-debug-label="Opp Creatures"]']) {
+    await expect(page.locator(selector)).toHaveCSS(selector.includes("Opp") ? "padding-bottom" : "padding-top", "52px");
+  }
+});
+
 for (const layout of ["focused", "split"] as const) {
   test(`${layout}: 4K bottom handle follows the live band while the default hand dock stays anchored`, async ({ page }) => {
     await page.setViewportSize({ width: 3840, height: 2160 });

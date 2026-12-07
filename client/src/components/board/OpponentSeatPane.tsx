@@ -50,7 +50,6 @@ export function OpponentSeatPane({
     "--card-size-scale": "0.62",
     "--card-w": "clamp(30px, 2.7vw, 58px)",
     "--card-h": "clamp(42px, 3.8vw, 81px)",
-    "--game-seat-header-height": "3.5rem",
     "--game-seat-hand-peek": "calc(var(--card-h) * 0.56)",
     borderColor: isActiveTurn ? "rgba(253,164,175,0.7)" : `${seatColor}55`,
     boxShadow: isActiveTurn
@@ -80,7 +79,12 @@ export function OpponentSeatPane({
         className="pointer-events-none absolute inset-x-0 top-0 h-0.5 opacity-80 transition-opacity duration-200 group-hover/opponent-seat:opacity-100 group-focus-within/opponent-seat:opacity-100"
         style={laneAccentStyle}
       />
-      <div className="absolute inset-x-1 top-1 z-40">
+      <div
+        className="game-scaled-chrome absolute inset-x-1 top-1 z-40"
+        style={{ "--game-seat-header-height": "var(--seat-header-base, 3.5rem)" } as CSSProperties}
+      >
+        {/* The header's zoom scales its own 3.5rem; the hand and piles outside
+            the zoomed subtree reserve that visual height once. */}
         <OpponentSeatHeader
           playerId={playerId}
           compact={false}
@@ -104,7 +108,7 @@ export function OpponentSeatPane({
         <div className="flex min-w-0 items-center justify-start pl-1.5">
           {waitingReasonText && (
             <span
-              className="pointer-events-auto inline-flex min-w-0 items-center gap-1 rounded-full bg-amber-400/16 px-2 py-0.5 text-[10px] font-semibold text-amber-100 ring-1 ring-amber-300/30"
+              className="game-scaled-chrome pointer-events-auto inline-flex min-w-0 items-center gap-1 rounded-full bg-amber-400/16 px-2 py-0.5 text-[10px] font-semibold text-amber-100 ring-1 ring-amber-300/30"
               data-testid={`seat-waiting-reason-${playerId}`}
               title={waitingReasonText}
             >

@@ -84,6 +84,7 @@ export function PlayerHud({ ref }: PlayerHudProps) {
   return (
     <div
       ref={ref}
+      style={{ zoom: "var(--screen-scale)" }}
       data-player-hud={playerId}
       data-phased-out={isPhasedOut ? "true" : undefined}
       className={`relative z-20 flex shrink-0 flex-row flex-nowrap items-center justify-center ${compact ? "gap-1 px-0.5 py-0.5" : "gap-1.5 px-1 py-1 lg:gap-2 lg:px-2"} ${

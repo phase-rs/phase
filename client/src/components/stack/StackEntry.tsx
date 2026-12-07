@@ -628,19 +628,22 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           style={{ top: stackFanStepPx(cardSize.height, followsAbility) }}
           title={stackEntryTitle(abilityLabel, triggerDescription, targetLabels, paidLabels, contextLabels, t)}
         >
-          <RichLabel
-            text={abilityLabel}
-            size="xs"
-            className="block truncate text-[11px] font-semibold text-purple-300"
-          />
-          {triggerDescription && (
+          {/* The zoom sits inside: this box's `top` is a measured pixel offset. */}
+          <div className="game-scaled-chrome">
             <RichLabel
-              text={triggerDescription}
+              text={abilityLabel}
               size="xs"
-              className="mt-0.5 block break-words text-[10px] leading-tight text-gray-300"
+              className="block truncate text-[11px] font-semibold text-purple-300"
             />
-          )}
-          {metadata}
+            {triggerDescription && (
+              <RichLabel
+                text={triggerDescription}
+                size="xs"
+                className="mt-0.5 block break-words text-[10px] leading-tight text-gray-300"
+              />
+            )}
+            {metadata}
+          </div>
         </div>
       )}
 
@@ -707,22 +710,24 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         >
           {targetsPopover && <div className="shrink-0">{targetsPopover}</div>}
           <div data-testid="stack-spell-details" className="min-h-0 flex-1 overflow-y-auto">
-          {metadata}
-          {selectedModeLabels.length > 0 && (
-            <section
-              aria-label={t("stack.selectedModes")}
-              className="mt-1 rounded-b-lg border-t border-white/10 bg-gray-900/95 px-1.5 py-1 backdrop-blur-sm"
-            >
-              <span className="block break-words text-[10px] font-semibold uppercase tracking-wide text-purple-300">
-                {t("stack.selectedModes")}
-              </span>
-              <ul className="mt-0.5 list-inside list-disc break-words text-[10px] leading-tight text-gray-300">
-                {selectedModeLabels.map((label, index) => (
-                  <li key={`${index}-${label}`}>{renderDescription(label, sourceName)}</li>
-                ))}
-              </ul>
-            </section>
-          )}
+          <div className="game-scaled-chrome">
+            {metadata}
+            {selectedModeLabels.length > 0 && (
+              <section
+                aria-label={t("stack.selectedModes")}
+                className="mt-1 rounded-b-lg border-t border-white/10 bg-gray-900/95 px-1.5 py-1 backdrop-blur-sm"
+              >
+                <span className="block break-words text-[10px] font-semibold uppercase tracking-wide text-purple-300">
+                  {t("stack.selectedModes")}
+                </span>
+                <ul className="mt-0.5 list-inside list-disc break-words text-[10px] leading-tight text-gray-300">
+                  {selectedModeLabels.map((label, index) => (
+                    <li key={`${index}-${label}`}>{renderDescription(label, sourceName)}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            </div>
           </div>
         </div>
       )}
@@ -888,7 +893,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
         </div>
       )}
       {showControllerName && (
-        <span role="tooltip" className="pointer-events-none absolute bottom-2 left-2 z-40 max-w-[calc(100%-8px)] break-words rounded-md bg-slate-950/95 px-2 py-1 text-[10px] font-semibold text-white shadow-lg ring-1 ring-white/20">
+        <span role="tooltip" className="game-scaled-chrome pointer-events-none absolute bottom-2 left-2 z-40 max-w-[calc(100%-8px)] break-words rounded-md bg-slate-950/95 px-2 py-1 text-[10px] font-semibold text-white shadow-lg ring-1 ring-white/20">
           {controllerName}
         </span>
       )}
