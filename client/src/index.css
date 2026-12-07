@@ -533,8 +533,10 @@ select.select-dark option {
 
 /* Touch tablets: a small control takes taps over at least 44x44. `touch-hit`
    grows only the hit area; `touch-size` grows the control, for the ones packed
-   too closely to share space. A mouse sees no change. */
-@media (pointer: coarse) and (min-width: 744px) and (min-height: 600px) {
+   too closely to share space. A mouse sees no change.
+   The query is that of the `touch-tablet` variant proposed in #11885; use the
+   variant once it lands. */
+@media (pointer: coarse) and (min-width: 700px) and (min-height: 700px) {
   :where(.touch-hit) {
     position: relative;
   }

@@ -453,17 +453,17 @@ test("2 seats: action buttons and life plate grow with a 4K window and the creat
 
 for (const { pointer, hasTouch, side } of [
   { pointer: "touch", hasTouch: true, side: 44 },
-  { pointer: "mouse", hasTouch: false, side: 32 },
+  { pointer: "mouse", hasTouch: false, side: 36 },
 ]) {
   test.describe(`${pointer} at tablet size`, () => {
     test.use({ hasTouch });
 
-    test(`${pointer}: a phase stop is ${side}px square`, async ({ page }) => {
+    test(`${pointer}: the opponent bar's density toggle is ${side}px square`, async ({ page }) => {
       await page.setViewportSize({ width: 1180, height: 820 });
-      await loadBoard(page, { seats: 2 });
-      const stop = page.getByRole("button", { name: /^Phase stop:/ }).filter({ visible: true }).first();
-      await expect.poll(async () => (await stop.boundingBox())?.width ?? 0).toBeCloseTo(side, 0);
-      expect((await stop.boundingBox())!.height).toBeCloseTo(side, 0);
+      await loadBoard(page, { seats: 4 });
+      const toggle = page.getByRole("button", { name: /opponent HUD\./ });
+      await expect.poll(async () => (await toggle.boundingBox())?.width ?? 0).toBeCloseTo(side, 0);
+      expect((await toggle.boundingBox())!.height).toBeCloseTo(side, 0);
     });
   });
 }
