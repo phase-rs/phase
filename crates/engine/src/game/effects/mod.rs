@@ -27796,6 +27796,7 @@ pub(crate) fn drain_pending_discard_batch(
         return Ok(PendingDiscardBatchOutcome::Idle);
     };
 
+    let drain_start = events.len();
     stamp_resumed_discard_if_unrecorded(
         state,
         batch.paused_card,
@@ -27906,6 +27907,16 @@ pub(crate) fn drain_pending_discard_batch(
             }
         }
     }
+
+    // CR 608.2c + CR 603.2c: the discards this resume settled finish the
+    // paused instruction. Queue them as their own occurrence before the parked
+    // continuation can run the next written instruction (Tourach's Canticle's
+    // "then discards a card at random"), so two instructions never share one
+    // "that many" count.
+    let settled: Vec<usize> = (drain_start..events.len())
+        .filter(|&index| matches!(events[index], GameEvent::Discarded { .. }))
+        .collect();
+    crate::game::triggers::collect_completed_hand_discard(state, events, drain_start, &settled);
 
     if matches!(
         &batch.completion,

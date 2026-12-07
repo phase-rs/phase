@@ -910,6 +910,117 @@ fn tourachs_canticle_preserves_rielles_first_discard_when_both_finish_in_the_rev
     assert_eq!(runner.state().players[1].life, 18);
 }
 
+/// Cast Tourach's Canticle at P1, who controls Rielle and holds `hand`; P0 answers
+/// the reveal by choosing `chosen`. Returns the runner after that answer.
+fn canticle_reveal_answered(
+    mut scenario: GameScenario,
+    hand: &[&str],
+    chosen_name: &str,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId, Vec<ObjectId>) {
+    let db = shared_card_db().expect("integration card database for Tourach's Canticle");
+    let spell = scenario.add_real_card(P0, "Tourach's Canticle", Zone::Hand, db);
+    let rielle = add_rielle(&mut scenario);
+    let cards: Vec<_> = hand
+        .iter()
+        .map(|name| scenario.add_real_card(P1, name, Zone::Hand, db))
+        .collect();
+    for name in ["Mountain", "Forest"] {
+        scenario.add_real_card(P1, name, Zone::Library, db);
+    }
+    let mut runner = scenario.build();
+    runner.cast(spell).target_player(P1).commit();
+    pass_to_resolve(&mut runner);
+    let chosen = cards[hand.iter().position(|name| *name == chosen_name).unwrap()];
+    act(
+        &mut runner,
+        GameAction::SelectCards {
+            cards: vec![chosen],
+        },
+    );
+    (runner, spell, rielle, chosen, cards)
+}
+
+/// CR 608.2c + CR 603.2c: the selected card's discard is its own occurrence even
+/// when its replacement prompt pauses the instruction — the random discard that
+/// follows on the resume never joins Rielle's firing, so she draws one.
+#[test]
+fn tourachs_canticle_replacement_prompt_keeps_the_selected_discard_its_own_rielle_occurrence() {
+    let db = shared_card_db().expect("integration card database containing Dryad Militant");
+    let mut scenario = main_phase(&[
+        ManaType::Black,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ]);
+    let dryad = scenario.add_real_card(P0, "Dryad Militant", Zone::Battlefield, db);
+    let leyline = scenario.add_real_card(P0, "Leyline of the Void", Zone::Battlefield, db);
+    let (mut runner, spell, rielle, bolt, cards) =
+        canticle_reveal_answered(scenario, &["Island", "Lightning Bolt"], "Lightning Bolt");
+    let island = cards[0];
+    let [select_leyline, _] = replacement_options(
+        runner.state(),
+        P1,
+        ReplacementChoiceKind::Order,
+        [leyline, dryad],
+    );
+    act(
+        &mut runner,
+        GameAction::ChooseReplacement {
+            index: select_leyline,
+        },
+    );
+    for id in [bolt, island] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Exile);
+    }
+    order_observer_if_offered(&mut runner, P0, rielle);
+    let rielle_firings: Vec<_> = stack_discards(runner.state())
+        .into_iter()
+        .filter(|context| context.0 == rielle)
+        .collect();
+    assert_eq!(
+        rielle_firings,
+        [(rielle, P1, vec![(P1, bolt, Some(spell))])],
+        "only the selected card belongs to Rielle's first-discard firing"
+    );
+    let effects = resolve_observers(&mut runner, None);
+    assert_eq!(drawn_by(&effects, P1).len(), 1);
+}
+
+/// CR 702.35a + CR 608.2c: a Madness redirect of the selected card is likewise
+/// its own occurrence: it is exiled, then the random discard follows.
+#[test]
+fn tourachs_canticle_madness_redirect_keeps_the_selected_discard_its_own_rielle_occurrence() {
+    let scenario = main_phase(&[
+        ManaType::Black,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ]);
+    let (runner, spell, rielle, rootwalla, _cards) = canticle_reveal_answered(
+        scenario,
+        &["Island", "Basking Rootwalla"],
+        "Basking Rootwalla",
+    );
+    assert_eq!(runner.state().objects[&rootwalla].zone, Zone::Exile);
+    // The Madness trigger and Rielle share P1's order group.
+    let order = runner
+        .state()
+        .pending_trigger_order
+        .as_ref()
+        .expect("P1 orders Rootwalla's Madness trigger and Rielle");
+    let rielle_firings: Vec<_> = order
+        .groups
+        .iter()
+        .flat_map(|group| group.triggers.iter().map(discard_context))
+        .filter(|context| context.0 == rielle)
+        .collect();
+    assert_eq!(
+        rielle_firings,
+        [(rielle, P1, vec![(P1, rootwalla, Some(spell))])],
+        "only the Madness-redirected card belongs to Rielle's firing"
+    );
+}
+
 struct MindRot {
     runner: GameRunner,
     spell: ObjectId,
