@@ -542,8 +542,9 @@ describe("the shared priority pause", () => {
   });
 
   it("restarts the pause when a land is played and priority returns on an empty stack", () => {
-    // CR 117.3c: a special action leaves the turn, step, seat and stack as they
-    // were; the engine's land count is the only published change.
+    // CR 117.3c: in this empty-stack fixture the land play triggers nothing, so
+    // turn, step, seat and stack stay as they were and the engine's land count
+    // is the only published change.
     setWait(buildPriorityWaitingFor({ data: { player: 0 } }), {
       phase: "PreCombatMain",
       lands_played_this_turn: 0,

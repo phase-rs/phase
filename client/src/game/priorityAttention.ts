@@ -66,9 +66,10 @@ export function windowKey(gameState: GameState, seat: PlayerId): string {
   const stack = gameState.stack.map((entry) => entry.id).join(",");
   const occurrence = gameState.steps_started_this_turn?.[gameState.phase] ?? 0;
   // CR 117.3c: playing a land is a special action that does not use the stack,
-  // and the player receives priority afterward, so the window that follows has
-  // the same turn, step, seat and stack. The land count is the engine's record
-  // of that action.
+  // and the player receives priority afterward. When the land triggers nothing,
+  // the window that follows has the same turn, step, seat and stack, so the land
+  // count (the engine's record of that action) is what makes it a new window. A
+  // landfall trigger (CR 603.3) changes the stack ids as well.
   const landsPlayed = gameState.lands_played_this_turn ?? 0;
   return `${gameState.turn_number}:${gameState.phase}#${occurrence}:${seat}:${landsPlayed}:${stack}`;
 }
