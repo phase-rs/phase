@@ -5044,7 +5044,7 @@ impl ResolutionStack {
     }
 
     /// The mutable twin of [`Self::post_replacement_frame`].
-    fn post_replacement_frame_mut(
+    pub(crate) fn post_replacement_frame_mut(
         &mut self,
         id: PostReplacementFrameId,
     ) -> Option<&mut PostReplacementDrainStack> {
@@ -9196,6 +9196,7 @@ impl LegacyReplacementTailsWire {
                         // to the affected object's controller, exactly as it did
                         // before the field existed.
                         controller: None,
+                        enclosing_discard_receipt: None,
                         parked_entrants: Vec::new(),
                     },
                     ResidentDrainPolicy::Replace,

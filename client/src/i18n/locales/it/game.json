@@ -457,16 +457,6 @@
     "targetTotal_one": "{{count}} attaccante · {{damage}} danni",
     "targetTotal_other": "{{count}} attaccanti · {{damage}} danni"
   },
-  "fullControl": {
-    "label": "Controllo",
-    "on": "Controllo totale attivo",
-    "off": "Controllo totale disattivato",
-    "tooltip": "Mantieni le finestre di priorità invece di lasciare che i punti tranquilli passino automaticamente. Scorciatoia: F."
-  },
-  "passButton": {
-    "resolve": "Risolvi",
-    "done": "Fatto"
-  },
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
     "sharedTeam": "Vita condivisa della squadra",
@@ -3190,5 +3180,19 @@
   },
   "triggerTag": {
     "more": "+{{n}} altri"
+  },
+  "priorityControl": {
+    "info": "Cosa fanno le modalità di priorità",
+    "label": "Controllo della priorità",
+    "FullControl": "Controllo totale",
+    "Standard": "Normale",
+    "SkipLowUseWindows": "Meno soste",
+    "AutoPass": "Passa in auto",
+    "description": {
+      "FullControl": "Si ferma ogni volta che ricevi la priorità.",
+      "Standard": "Si ferma quando puoi agire e alle soste che hai impostato.",
+      "SkipLowUseWindows": "Passa anche durante il tuo mantenimento, la tua acquisizione e la tua sottofase finale se la pila è vuota. Le soste impostate restano attive.",
+      "AutoPass": "Passa finché un avversario non mette una magia o abilità in pila, non devi fare una scelta o non disattivi questa modalità."
+    }
   }
 }

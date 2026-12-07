@@ -7,6 +7,7 @@ import { FolderActionsMenu } from "../FolderActionsMenu.tsx";
 import { ConfirmDialog } from "../../ui/ConfirmDialog.tsx";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { holdsFullControl, usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
@@ -47,14 +48,14 @@ describe("PopoverMenu", () => {
       dispatchActionMock.mockClear();
       useGameStore.getState().reset();
       act(() => {
-        useUiStore.setState({ helpSheetOpen: false, flexEditMode: false, fullControl: false, selectedCardIds: [10] });
+        useUiStore.setState({ helpSheetOpen: false, flexEditMode: false, selectedCardIds: [10] });
       });
     });
 
     afterEach(() => {
       cleanup();
       useGameStore.getState().reset();
-      act(() => useUiStore.setState({ selectedCardIds: [], fullControl: false }));
+      act(() => useUiStore.setState({ selectedCardIds: [] }));
     });
 
     it.each(["Enter", " "])("blocks the active game shortcut for %j inside a dialog", (key) => {
@@ -107,7 +108,7 @@ describe("PopoverMenu", () => {
         expect(event.defaultPrevented).toBe(false);
         expect(documentKeyDown).not.toHaveBeenCalled();
         expect(windowKeyDown).not.toHaveBeenCalled();
-        expect(useUiStore.getState().fullControl).toBe(false);
+        expect(holdsFullControl(usePreferencesStore.getState())).toBe(false);
       } finally {
         document.removeEventListener("keydown", documentKeyDown);
         window.removeEventListener("keydown", windowKeyDown);

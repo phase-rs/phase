@@ -399,9 +399,8 @@ pub(crate) fn close_companion_reveals(state: &mut GameState) {
             continue;
         }
         let released = std::mem::take(std::sync::Arc::make_mut(&mut pool.current_companion));
-        let sideboard = std::sync::Arc::make_mut(&mut pool.current_sideboard);
         for entry in released {
-            deck_loading::add_deck_copies(sideboard, &entry, entry.count);
+            deck_loading::release_companion_to_sideboard(pool, &entry, state.game_number);
         }
     }
 }

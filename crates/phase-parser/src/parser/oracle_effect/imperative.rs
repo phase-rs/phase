@@ -1040,6 +1040,22 @@ pub(super) fn parse_fixed_life_amount(input: &str) -> OracleResult<'_, QuantityE
     Ok((remainder, amount))
 }
 
+pub(super) fn parse_life_loss_instruction(
+    text: &str,
+    lower: &str,
+    ctx: &mut ParseContext,
+) -> Option<QuantityExpr> {
+    let ((), body) = nom_on_lower(text, lower, |input| {
+        parse_anchored_life_verb(input, "lose", "loses")
+    })?;
+    parse_life_loss_amount(body, ctx)
+}
+
+fn parse_life_loss_amount(body: &str, ctx: &mut ParseContext) -> Option<QuantityExpr> {
+    try_parse_half_life_amount(&body.to_ascii_lowercase())
+        .or_else(|| parse_life_amount(body, ctx, super::parse_count_slot))
+}
+
 type CountSlotParser =
     for<'a> fn(&'a str, &mut ParseContext) -> Option<crate::parser::oracle_util::CountSlot<'a>>;
 
@@ -1510,11 +1526,8 @@ fn parse_numeric_imperative_ast_with_bare_card_source(
         return parse_gain_life_numeric(after_gain, ctx);
     }
 
-    if let Some(after_lose) = parse_life_verb_remainder(text, lower, "lose", "loses") {
-        if let Some(expr) = try_parse_half_life_amount(&after_lose.to_ascii_lowercase()) {
-            return Some(NumericImperativeAst::LoseLife { amount: expr });
-        }
-        let amount = parse_life_amount(after_lose, ctx, super::parse_count_slot)?;
+    if let Some(body) = parse_life_verb_remainder(text, lower, "lose", "loses") {
+        let amount = parse_life_loss_amount(body, ctx)?;
         return Some(NumericImperativeAst::LoseLife { amount });
     }
 
@@ -3067,6 +3080,7 @@ pub(super) fn parse_targeted_action_ast(
                     ctx.prior_zone_choice_partition,
                     Some(PriorZoneChoicePartition {
                         candidate_source: ZoneChoiceCandidateSource::CostPaidObjects,
+                        zone: Zone::Exile,
                     })
                 );
                 let is_cost_paid_complement = follows_cost_paid_partition
@@ -18285,7 +18299,7 @@ fn try_parse_exchange_control_targets(
     // CR 601.2c + CR 115.1: a trailing "controlled by different players"
     // (Kitsune, Dragon's Daughter: "exchange control of two other target
     // creatures controlled by different players") is a target-SET constraint
-    // (`TargetSelectionConstraint::DifferentObjectControllers`), extracted
+    // (`TargetSelectionConstraint::ObjectControllers { relation: SharedQualityRelation::DoesNotShare }`), extracted
     // separately in the chain lowerer — it is not part of either per-slot filter.
     // Strip it via the shared `strip_controlled_by_different_players` combinator
     // (single source of truth with the detector
