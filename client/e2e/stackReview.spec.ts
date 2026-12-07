@@ -1918,18 +1918,21 @@ test("sixth review F1: menu-anchored short stack keeps screen position across bo
 });
 
 // CR 117.1 + CR 117.4: Full Control is never auto-passed, so the player's own
-// Resolve All resolves one entry per explicit pass. The engine hands every
-// window of that run back to the requester; the action button keeps its
-// Resolve beside "Resolving Stack..." until the stack is empty, then the run
-// and its overlay end. Before the fix the button hid Resolve, and the run hung.
-function landfallTable(table: "two seats" | "three-seat free-for-all" | "two-headed giant") {
+// Resolve All stops at each of their windows for their explicit pass. The
+// engine publishes that pause (`derived.stack_run_pause`), and the action
+// button shows Resolve beside "Resolving Stack..." until the stack is empty;
+// then the run and its overlay end. Before the fix the button showed only the
+// cancel, with no on-screen control that passes. The seat on Full Control is
+// seat 0, its team's representative in Two-Headed Giant: a teammate's own
+// Resolve All is a seat-local request, not this run.
+function landfallTable(table: "two seats" | "three-seat free-for-all" | "two-headed giant, representative") {
   const base = landfallBoardState("hellkites");
   if (table === "two seats") return base;
-  const seats = table === "two-headed giant" ? 4 : 3;
-  const life = table === "two-headed giant" ? 30 : 20;
+  const seats = table === "two-headed giant, representative" ? 4 : 3;
+  const life = table === "two-headed giant, representative" ? 30 : 20;
   // The contract save's own format, re-pointed at the table's variant.
   const { format_config: standard } = contract.data.state as unknown as { format_config: Record<string, unknown> };
-  const format_config = table === "two-headed giant"
+  const format_config = table === "two-headed giant, representative"
     ? { ...standard, format: "TwoHeadedGiant", starting_life: 30, min_players: 4, max_players: 4, team_based: true }
     : { ...standard, format: "FreeForAll", min_players: 2, max_players: 6 };
   return {
@@ -1940,7 +1943,7 @@ function landfallTable(table: "two seats" | "three-seat free-for-all" | "two-hea
   };
 }
 
-for (const table of ["two seats", "three-seat free-for-all", "two-headed giant"] as const) {
+for (const table of ["two seats", "three-seat free-for-all", "two-headed giant, representative"] as const) {
   for (const { device, viewport } of [
     { device: "phone", viewport: { width: 390, height: 740 } },
     { device: "desktop", viewport: { width: 1440, height: 900 } },

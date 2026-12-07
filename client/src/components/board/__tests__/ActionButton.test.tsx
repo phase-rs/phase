@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameState, PassDestination, WaitingFor } from "../../../adapter/types";
+import type { GameState, PassDestination, StackRunPause, WaitingFor } from "../../../adapter/types";
 import { dispatchAction, dispatchResolveAll } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerDraftStore } from "../../../stores/multiplayerDraftStore";
@@ -338,7 +338,13 @@ describe("ActionButton", () => {
     expect(screen.queryByRole("button", { name: "Resolve All" })).not.toBeInTheDocument();
   });
 
-  function fullControlRunState(priorityHolder: number, passDestination: PassDestination | null) {
+  // The viewer's own Resolve All overlay with priority on `priorityHolder`.
+  // `stack_run_pause` and `pass_destination` are the engine's projection.
+  function ownStackRunState(
+    priorityHolder: number,
+    passDestination: PassDestination | null,
+    stackRunPause?: StackRunPause,
+  ) {
     const gameState = createGameState(priorityPrompt(priorityHolder));
     return {
       gameMode: "online" as const,
@@ -347,17 +353,20 @@ describe("ActionButton", () => {
         phase: "PostCombatMain",
         active_player: 0,
         auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 3, policy: "Committed" } },
-        priority_passing_modes: { 0: "FullControl" },
         stack: [spellStackEntry()],
-        derived: { ...gameState.derived, pass_destination: passDestination },
+        derived: {
+          ...gameState.derived,
+          pass_destination: passDestination,
+          ...(stackRunPause ? { stack_run_pause: stackRunPause } : {}),
+        },
       } as GameState,
       waitingFor: priorityPrompt(priorityHolder),
       legalActions: [],
     };
   }
 
-  it("offers Resolve beside the cancel while a Full Control player's own Resolve All waits on their pass", () => {
-    useGameStore.setState(fullControlRunState(0, { type: "Resolve" }));
+  it("renders Resolve beside the cancel when the engine publishes the viewer's own run pause", () => {
+    useGameStore.setState(ownStackRunState(0, { type: "Resolve" }, "FullControl"));
     useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
 
     render(<ActionButton />);
@@ -366,13 +375,13 @@ describe("ActionButton", () => {
     expect(resolve).not.toBeNull();
     expect(resolve).toBeEnabled();
     expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: /^Resolve All/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Resolve All/ })).toBeNull();
     fireEvent.click(resolve as HTMLElement);
     expect(vi.mocked(dispatchAction)).toHaveBeenLastCalledWith({ type: "PassPriority" });
   });
 
-  it("keeps the Full Control Resolve disabled when the engine withholds the pass", () => {
-    useGameStore.setState(fullControlRunState(0, null));
+  it("keeps the run-pause Resolve disabled when the engine withholds the pass", () => {
+    useGameStore.setState(ownStackRunState(0, null, "FullControl"));
     useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
 
     render(<ActionButton />);
@@ -380,54 +389,31 @@ describe("ActionButton", () => {
     const resolve = screen.queryByRole("button", { name: "Resolve" });
     expect(resolve).not.toBeNull();
     expect(resolve).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
   });
 
-  it("reads Full Control from the viewer's own seat, not another seat's", () => {
-    const state = fullControlRunState(0, { type: "Resolve" });
+  it("does not infer a run pause from the viewer's Full Control preference", () => {
+    const state = ownStackRunState(0, { type: "Resolve" });
     useGameStore.setState({
       ...state,
-      gameState: { ...state.gameState, priority_passing_modes: { 1: "FullControl" } } as GameState,
+      gameState: { ...state.gameState, priority_passing_modes: { 0: "FullControl" } } as GameState,
     });
     useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
 
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Resolve" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
   });
 
-  it("offers Resolve to a Full Control controller answering the seat it controls (CR 723.5)", () => {
-    // Viewer 1 controls seat 0's turn. Seat 0 holds the window, while the overlay
-    // and Full Control are the viewer's own, as the engine's
-    // `holds_full_control` reads the authorized submitter's mode.
-    const state = fullControlRunState(0, { type: "Resolve" });
-    useGameStore.setState({
-      ...state,
-      gameState: {
-        ...state.gameState,
-        turn_decision_controller: 1,
-        auto_pass: { 1: { type: "UntilStackEmpty", initial_stack_len: 3, policy: "Committed" } },
-        priority_passing_modes: { 1: "FullControl" },
-      } as GameState,
-    });
-    useMultiplayerStore.setState({ activePlayerId: 1, actionPending: false });
-
-    render(<ActionButton />);
-
-    const resolve = screen.queryByRole("button", { name: "Resolve" });
-    expect(resolve).not.toBeNull();
-    expect(resolve).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
-  });
-
-  it("shows only Resolving Stack... for a Full Control run while another seat holds priority", () => {
-    useGameStore.setState(fullControlRunState(1, null));
+  it("shows only Resolving Stack... while the viewer's run waits on another seat", () => {
+    useGameStore.setState(ownStackRunState(1, null));
     useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
 
     render(<ActionButton />);
 
     expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Resolve" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
   });
 
   it("does not surface an AI recheck session as a human Resolving Stack control", () => {
