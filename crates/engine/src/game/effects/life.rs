@@ -2267,7 +2267,8 @@ mod tests {
         );
 
         let mut events = Vec::new();
-        let lost = apply_damage_life_loss(&mut state, PlayerId(0), ObjectId(100), 4, &mut events).unwrap();
+        let lost =
+            apply_damage_life_loss(&mut state, PlayerId(0), ObjectId(100), 4, &mut events).unwrap();
 
         assert_eq!(lost, 0);
         assert_eq!(state.players[0].life, 20);
