@@ -1,5 +1,23 @@
 @import "tailwindcss";
 
+/* A tablet-sized desktop table, where a full-width action panel would squeeze
+   the hand: under 1120px of table, the docked game log taking 20rem of it. From
+   1440px up the panel keeps its full size. */
+@custom-variant tight-rail {
+  @media (min-width: 1024px) and (max-width: 1119px) {
+    & { @slot; }
+  }
+  @media (min-width: 1024px) and (max-width: 1439px) {
+    [data-log-open] & { @slot; }
+  }
+}
+
+/* A touch screen of tablet size, in either orientation. Phones are excluded:
+   their action panel stays compact. */
+@custom-variant touch-tablet {
+  @media (pointer: coarse) and (min-width: 700px) and (min-height: 700px) { @slot; }
+}
+
 /* ============================================================================
    Design-system theme — the "modern client" redesign vocabulary, registered as
    Tailwind v4 @theme tokens so they generate first-class utilities

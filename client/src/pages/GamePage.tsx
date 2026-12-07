@@ -1681,6 +1681,7 @@ function GamePageContent({
     >
       <div
         ref={containerRef}
+        data-log-open={logPanelOpen ? "" : undefined}
         // Where focus lands when an ability chooser closes and the control that
         // opened it is gone (a drawer or viewer that closed as it opened it).
         data-focus-fallback=""
@@ -2000,7 +2001,7 @@ function GamePageContent({
         )}
         <div
           data-mobile-action-right
-          className="flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end"
+          className="flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end tight-rail:w-[12.5rem] tight-rail:[&>*]:max-w-full"
         >
           {railNudge === "flow" && !railNudgeYields && <FlowHelpNudge />}
           {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
@@ -2024,7 +2025,7 @@ function GamePageContent({
               {/* The control is as wide as the action panel under it, never wider:
                   `w-0 min-w-full` keeps it out of the column's content width, so the
                   panel sets that width and the control stretches to it. */}
-              <div className="flex min-w-[15rem] w-fit flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0">
+              <div className="flex min-w-[15rem] w-fit flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0 tight-rail:w-full tight-rail:min-w-0">
                 <PriorityControl className="w-0 min-w-full" />
                 <ActionButton />
               </div>
