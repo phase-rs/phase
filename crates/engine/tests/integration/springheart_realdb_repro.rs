@@ -7,17 +7,24 @@ use super::support::shared_card_db;
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{Effect, ResolvedAbility};
+use engine::types::ability::{
+    AbilityCondition, Effect, EffectOutcomeSignal, ResolvedAbility, TargetFilter,
+};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastingVariant, StackEntryKind, TriggerSourceContext, WaitingFor};
+use engine::types::game_state::{
+    CastingVariant, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
+    ReplacementChoiceKind, StackEntryKind, TriggerSourceContext, WaitingFor,
+};
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::proposed_event::{CopiedFaceUp, ProposedEvent};
 use engine::types::zones::Zone;
+use serde_json::Value;
 
 fn insect_tokens(runner: &engine::game::scenario::GameRunner) -> usize {
     runner
@@ -448,6 +455,38 @@ fn expect_optional_offer(runner: &GameRunner, source: ObjectIncarnationRef) -> &
     &frame.ability
 }
 
+fn bestow_nantuko(
+    runner: &mut GameRunner,
+    nantuko: ObjectId,
+    bears: ObjectId,
+) -> ObjectIncarnationRef {
+    // CR 702.103a + CR 702.103b: announce the printed bestow cost and target.
+    fund(runner, P0, &[ManaType::Colorless, ManaType::Green]);
+    runner
+        .cast(nantuko)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Bestow)
+        .target_object(bears)
+        .commit();
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, nantuko);
+    pass_from(runner, P0);
+    pass_from(runner, P1);
+    assert_priority(runner, P0);
+    assert!(runner.state().stack.is_empty());
+    let aura = &runner.state().objects[&nantuko];
+    assert_eq!(
+        (aura.zone, aura.attached_to),
+        (Zone::Battlefield, Some(bears.into()))
+    );
+    assert!(aura
+        .card_types
+        .subtypes
+        .iter()
+        .any(|subtype| subtype == "Aura"));
+    current_ref(runner, nantuko)
+}
+
 struct PendingLandfall {
     runner: GameRunner,
     nantuko: ObjectIncarnationRef,
@@ -471,31 +510,7 @@ impl PendingLandfall {
         let mut runner = scenario.build();
         engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
-        // CR 702.103a + CR 702.103b: announce the printed bestow cost and target.
-        fund(&mut runner, P0, &[ManaType::Colorless, ManaType::Green]);
-        runner
-            .cast(nantuko)
-            .alternative_cast(AlternativeCastDecision::Alternative)
-            .casting_variant(CastingVariant::Bestow)
-            .target_object(bears)
-            .commit();
-        assert_eq!(runner.state().stack.len(), 1);
-        assert_eq!(runner.state().stack[0].source_id, nantuko);
-        pass_from(&mut runner, P0);
-        pass_from(&mut runner, P1);
-        assert_priority(&runner, P0);
-        assert!(runner.state().stack.is_empty());
-        let aura = &runner.state().objects[&nantuko];
-        assert_eq!(
-            (aura.zone, aura.attached_to),
-            (Zone::Battlefield, Some(bears.into()))
-        );
-        assert!(aura
-            .card_types
-            .subtypes
-            .iter()
-            .any(|subtype| subtype == "Aura"));
-        let nantuko = current_ref(&runner, nantuko);
+        let nantuko = bestow_nantuko(&mut runner, nantuko, bears);
         let bears = current_ref(&runner, bears);
         assert_eq!(runner.state().players[0].mana_pool.total(), 0);
         fund(&mut runner, P0, &[ManaType::Colorless, ManaType::Green]);
@@ -723,9 +738,113 @@ fn springheart_realdb_source_blink_keeps_payment_and_donor() {
     );
 }
 
+#[test]
+fn springheart_realdb_restores_gated_landfall_after_both_departures() {
+    let db = shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let delver = scenario.add_real_card(P0, "Delver of Secrets", Zone::Battlefield, db);
+    let nantuko = scenario.add_real_card(P0, "Springheart Nantuko", Zone::Hand, db);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    let naturalize = scenario.add_real_card(P1, "Naturalize", Zone::Hand, db);
+    let murder = scenario.add_real_card(P1, "Murder", Zone::Hand, db);
+    scenario.add_real_card(P0, "Opt", Zone::Library, db);
+    scenario.add_real_card(P0, "Forest", Zone::Library, db);
+    scenario.add_real_card(P1, "Forest", Zone::Library, db);
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    let nantuko = bestow_nantuko(&mut runner, nantuko, delver);
+    let delver = current_ref(&runner, delver);
+    transform_delver_at_next_upkeep(&mut runner, delver);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    fund(&mut runner, P0, &[ManaType::Colorless, ManaType::Green]);
+    let card_id = runner.state().objects[&forest].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: forest,
+            card_id,
+        })
+        .unwrap();
+    let trigger = assert_pending_trigger(&runner, nantuko);
+    let naturalize = resolve_response(
+        &mut runner,
+        nantuko,
+        naturalize,
+        nantuko.object_id,
+        &[ManaType::Colorless, ManaType::Green],
+    );
+    assert_eq!(
+        departure(&naturalize, nantuko, Zone::Graveyard).attached_to,
+        Some(delver.object_id.into())
+    );
+    let murder = resolve_response(
+        &mut runner,
+        nantuko,
+        murder,
+        delver.object_id,
+        &[ManaType::Colorless, ManaType::Black, ManaType::Black],
+    );
+    assert!(departure(&murder, delver, Zone::Graveyard).transformed_permanent);
+    assert_eq!(assert_pending_trigger(&runner, nantuko), trigger);
+    let mut save = capture_save(&mut runner);
+    assert_eq!(save["state"]["resolution_state_version"], 23);
+    set_departure_observation(&mut save["state"], delver, None);
+    let mut runner = checked_restore(save).expect("restore gated landfall");
+    assert_eq!(assert_pending_trigger(&runner, nantuko), trigger);
+    let donor = runner
+        .state()
+        .zone_changes_this_turn
+        .iter()
+        .find(|row| {
+            row.trigger_source_context()
+                .is_some_and(|context| context.identity.reference == delver)
+        })
+        .expect("exact transformed donor departure");
+    assert!(donor.departure_copy.is_none());
+    assert!(
+        donor
+            .trigger_source_context()
+            .unwrap()
+            .transformed_permanent
+    );
+    let pay = runner.state().stack[0].ability().unwrap();
+    assert!(matches!(pay.effect, Effect::PayCost { .. }));
+    assert_eq!(
+        pay.condition,
+        Some(AbilityCondition::SourceAttachedToCreature)
+    );
+    let copy = pay.sub_ability.as_ref().expect("paid copy instruction");
+    assert!(matches!(
+        copy.effect,
+        Effect::CopyTokenOf {
+            target: TargetFilter::AttachedTo,
+            ..
+        }
+    ));
+    assert!(matches!(
+        copy.condition,
+        Some(AbilityCondition::EffectOutcome {
+            signal: EffectOutcomeSignal::OptionalEffectPerformed,
+            ..
+        })
+    ));
+    assert_eq!(
+        copy.trigger_source.as_ref().unwrap().identity.reference,
+        nantuko
+    );
+    assert_eq!(runner.state().players[0].mana_pool.total(), 2);
+    pass_into_trigger(&mut runner, nantuko);
+    assert_priority(&runner, P0);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().players[0].mana_pool.total(), 2);
+    assert_eq!(only_battlefield_token(&runner).name, "Insect");
+    assert_eq!(insect_tokens(&runner), 1);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MirrorResponse {
     Murder,
+    UnrelatedMurder,
     NaturalizeThenMurder,
     Condemn,
 }
@@ -735,7 +854,11 @@ enum MirrorAnswer {
     Copy,
     Decline,
     RestoreLegacy,
+    RestoreLegacyOptional,
+    RefuseMissingObservation { legacy: bool, parked: bool },
+    RestoreCaptured,
     RestoreUnavailable,
+    RestoreReplacement,
 }
 
 #[test]
@@ -770,6 +893,74 @@ fn mirror_mockery_copies_transformed_delver_after_condemn() {
 #[test]
 fn mirror_mockery_legacy_save_resumes_with_both_front_up_faces() {
     mirror_mockery_copies_delver(false, MirrorResponse::Murder, MirrorAnswer::RestoreLegacy);
+}
+
+#[test]
+fn mirror_mockery_released_back_up_save_requires_observation() {
+    mirror_mockery_copies_delver(
+        true,
+        MirrorResponse::Murder,
+        MirrorAnswer::RefuseMissingObservation {
+            legacy: true,
+            parked: false,
+        },
+    );
+}
+
+#[test]
+fn mirror_mockery_released_optional_owner_requires_observation() {
+    mirror_mockery_copies_delver(
+        true,
+        MirrorResponse::Murder,
+        MirrorAnswer::RefuseMissingObservation {
+            legacy: true,
+            parked: true,
+        },
+    );
+}
+
+#[test]
+fn mirror_mockery_current_wire_requires_missing_observation() {
+    mirror_mockery_copies_delver(
+        true,
+        MirrorResponse::Murder,
+        MirrorAnswer::RefuseMissingObservation {
+            legacy: false,
+            parked: false,
+        },
+    );
+}
+
+#[test]
+fn mirror_mockery_released_save_resumes_parked_front_up_copy() {
+    mirror_mockery_copies_delver(
+        false,
+        MirrorResponse::Murder,
+        MirrorAnswer::RestoreLegacyOptional,
+    );
+}
+
+#[test]
+fn mirror_mockery_released_save_ignores_unrelated_departure() {
+    mirror_mockery_copies_delver(
+        true,
+        MirrorResponse::UnrelatedMurder,
+        MirrorAnswer::RestoreLegacy,
+    );
+}
+
+#[test]
+fn mirror_mockery_restores_captured_back_up_copy() {
+    mirror_mockery_copies_delver(true, MirrorResponse::Murder, MirrorAnswer::RestoreCaptured);
+}
+
+#[test]
+fn mirror_mockery_restores_copy_already_parked_at_replacement() {
+    mirror_mockery_copies_delver(
+        true,
+        MirrorResponse::Murder,
+        MirrorAnswer::RestoreReplacement,
+    );
 }
 
 #[test]
@@ -868,8 +1059,15 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let delver = scenario.add_real_card(P0, "Delver of Secrets", Zone::Battlefield, db);
+    let host = if response == MirrorResponse::UnrelatedMurder {
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db)
+    } else {
+        delver
+    };
     let (spell, destination, mana): (_, _, &[_]) = match response {
-        MirrorResponse::Murder | MirrorResponse::NaturalizeThenMurder => (
+        MirrorResponse::Murder
+        | MirrorResponse::NaturalizeThenMurder
+        | MirrorResponse::UnrelatedMurder => (
             scenario.add_real_card(P1, "Murder", Zone::Hand, db),
             Zone::Graveyard,
             &[ManaType::Colorless, ManaType::Black, ManaType::Black],
@@ -883,6 +1081,18 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
     let naturalize = (response == MirrorResponse::NaturalizeThenMurder)
         .then(|| scenario.add_real_card(P1, "Naturalize", Zone::Hand, db));
     let mirror = add_mirror_mockery(&mut scenario, db);
+    if matches!(answer, MirrorAnswer::RestoreReplacement) {
+        const NAME: &str = "Jinnie Fay, Jetmir's Second";
+        if db.get_face_by_name(NAME).is_some() {
+            scenario.add_real_card(P0, NAME, Zone::Battlefield, db);
+        } else {
+            assert!(std::env::var_os("FORGE_TEST_FULL_DB").is_none());
+            scenario.add_creature_from_oracle(
+                P0, NAME, 3, 4,
+                "If you would create one or more tokens, you may instead create that many 2/2 green Cat creature tokens with haste or that many 3/1 green Dog creature tokens with vigilance.",
+            );
+        }
+    }
     if transform {
         scenario.add_real_card(P0, "Opt", Zone::Library, db);
         scenario.add_real_card(P0, "Forest", Zone::Library, db);
@@ -890,25 +1100,33 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
     }
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
-    let mirror = cast_mirror_mockery(&mut runner, mirror, delver);
+    let mirror = cast_mirror_mockery(&mut runner, mirror, host);
+    let host = current_ref(&runner, host);
     let delver = current_ref(&runner, delver);
     if transform {
         transform_delver_at_next_upkeep(&mut runner, delver);
         assert_eq!(
             runner.state().objects[&mirror.object_id].attached_to,
-            Some(delver.object_id.into())
+            Some(host.object_id.into())
         );
     }
-    let (face_up, other_face) = if transform {
-        ("Insectile Aberration", "Delver of Secrets")
+    let face_up = if transform {
+        "Insectile Aberration"
     } else {
-        ("Delver of Secrets", "Insectile Aberration")
+        "Delver of Secrets"
     };
 
     runner.advance_to_combat();
     runner
-        .declare_attackers(&[(delver.object_id, AttackTarget::Player(P1))])
+        .declare_attackers(&[(host.object_id, AttackTarget::Player(P1))])
         .expect("the enchanted permanent attacks");
+    assert_pending_trigger(&runner, mirror);
+    assert!(matches!(
+        &runner.state().stack[0].kind,
+        StackEntryKind::TriggeredAbility {
+            trigger_event: Some(GameEvent::AttackersDeclared { attacks, .. }), ..
+        } if attacks.as_slice() == [(host.object_id, AttackTarget::Player(P1))]
+    ));
     if let Some(naturalize) = naturalize {
         let events = resolve_response(
             &mut runner,
@@ -925,17 +1143,38 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
     let events = resolve_response(&mut runner, mirror, spell, delver.object_id, mana);
     let previous = departure(&events, delver, destination);
     assert_eq!(previous.lki.name, face_up);
+    assert_eq!(previous.transformed_permanent, transform);
+    assert_eq!(
+        runner.state().lki_copiable_values_by_incarnation[&delver.object_id][&delver.incarnation]
+            .name,
+        face_up
+    );
     assert_eq!(
         previous
             .attachments
             .iter()
             .any(|aura| aura.identity == Some(mirror)),
-        naturalize.is_none()
+        naturalize.is_none() && host == delver
     );
     assert_eq!(
         runner.state().objects[&mirror.object_id].zone,
-        Zone::Graveyard
+        if host == delver {
+            Zone::Graveyard
+        } else {
+            Zone::Battlefield
+        }
     );
+    if host != delver {
+        assert_eq!(current_ref(&runner, host.object_id), host);
+        assert_eq!(
+            runner.state().objects[&host.object_id].zone,
+            Zone::Battlefield
+        );
+        assert_eq!(
+            runner.state().objects[&mirror.object_id].attached_to,
+            Some(host.object_id.into())
+        );
+    }
     let departed_card = &runner.state().objects[&delver.object_id];
     assert_eq!(
         (departed_card.zone, departed_card.name.as_str()),
@@ -952,17 +1191,77 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
         );
         assert_eq!(runner.life(P0), life_before + 2);
     }
-    if transform {
+    if transform && host == delver {
         verify_copy_observation(&runner, &events, delver, destination);
     }
-    if matches!(
+    let parked = matches!(
         answer,
-        MirrorAnswer::RestoreLegacy | MirrorAnswer::RestoreUnavailable
-    ) {
-        runner = restore_delver_save(runner, delver, answer, db);
+        MirrorAnswer::RestoreLegacyOptional
+            | MirrorAnswer::RefuseMissingObservation { parked: true, .. }
+    );
+    let replacement = matches!(answer, MirrorAnswer::RestoreReplacement);
+    let entry = assert_pending_trigger(&runner, mirror);
+    if parked || replacement {
+        pass_into_trigger(&mut runner, mirror);
+        let ability = expect_optional_offer(&runner, mirror);
+        assert!(matches!(ability.effect, Effect::CopyTokenOf { .. }));
+        if replacement {
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: true })
+                .unwrap();
+            assert_parked_copy(&runner, entry, mirror, delver);
+        }
     }
     let accept = !matches!(answer, MirrorAnswer::Decline);
-    answer_mirror_copy(&mut runner, mirror, accept);
+    if !matches!(answer, MirrorAnswer::Copy | MirrorAnswer::Decline) {
+        let mut save = capture_save(&mut runner);
+        let wire = &mut save["state"];
+        let legacy = matches!(
+            answer,
+            MirrorAnswer::RestoreLegacy
+                | MirrorAnswer::RestoreLegacyOptional
+                | MirrorAnswer::RefuseMissingObservation { legacy: true, .. }
+        );
+        if legacy {
+            project_v0140(wire, delver, face_up, transform, host == delver, parked);
+        } else if let MirrorAnswer::RefuseMissingObservation { .. }
+        | MirrorAnswer::RestoreUnavailable
+        | MirrorAnswer::RestoreReplacement = answer
+        {
+            assert_eq!(wire["resolution_state_version"], 23);
+            let unavailable = matches!(answer, MirrorAnswer::RestoreUnavailable);
+            set_departure_observation(wire, delver, unavailable.then(|| serde_json::json!({})));
+        }
+        if let MirrorAnswer::RefuseMissingObservation { .. } = answer {
+            let raw = legacy.then(|| save["state"].clone());
+            assert_missing_donor_refused(save, mirror, parked);
+            if let Some(raw) = raw {
+                assert_missing_donor_refused(raw, mirror, parked);
+            }
+            return;
+        }
+        let raw_front = matches!(answer, MirrorAnswer::RestoreLegacy) && !transform;
+        if raw_front {
+            let mut raw = checked_restore(save["state"].clone()).expect("restore raw v21 front");
+            answer_mirror_copy(&mut raw, mirror, true);
+            let token = assert_delver_token(&raw, false);
+            assert_exile_at_end_combat(&mut raw, mirror, token);
+        }
+        runner = checked_restore(save).expect("checked Mirror Mockery restore");
+    }
+    if replacement {
+        assert_parked_copy(&runner, entry, mirror, delver);
+        runner
+            .act(GameAction::ChooseReplacement { index: 1 })
+            .unwrap();
+        assert_priority(&runner, P0);
+        assert!(runner.state().stack.is_empty());
+    } else {
+        if !parked {
+            pass_into_trigger(&mut runner, mirror);
+        }
+        decide_mirror_copy(&mut runner, mirror, accept);
+    }
     if !accept || matches!(answer, MirrorAnswer::RestoreUnavailable) {
         assert_eq!(battlefield_tokens(&runner).count(), 0);
         let mut events = reach_end_combat(&mut runner);
@@ -985,21 +1284,17 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
         )));
         return;
     }
-    let token = only_battlefield_token(&runner);
-    // CR 608.2h + CR 707.8a: use both faces and the last battlefield orientation.
-    assert_eq!(
-        (token.owner, token.controller, token.name.as_str()),
-        (P0, P0, face_up),
-        "copy uses the departed permanent's battlefield face"
-    );
-    assert_eq!(token.transformed, transform);
-    assert_eq!(
-        token.back_face.as_ref().expect("double-faced token").name,
-        other_face
-    );
-    if transform {
-        assert!(token.keywords.contains(&engine::types::Keyword::Flying));
-    }
+    let token_id = if host == delver {
+        assert_delver_token(&runner, transform)
+    } else {
+        let token = only_battlefield_token(&runner);
+        assert_eq!(
+            (token.owner, token.controller, token.name.as_str()),
+            (P0, P0, "Grizzly Bears")
+        );
+        assert!(token.back_face.is_none());
+        token.id
+    };
     assert!(!runner
         .state()
         .combat
@@ -1007,13 +1302,43 @@ fn mirror_mockery_copies_delver(transform: bool, response: MirrorResponse, answe
         .unwrap()
         .attackers
         .iter()
-        .any(|attacker| attacker.object_id == token.id));
-    let token = token.id;
-    assert_exile_at_end_combat(&mut runner, mirror, token);
+        .any(|attacker| attacker.object_id == token_id));
+    assert_exile_at_end_combat(&mut runner, mirror, token_id);
+}
+
+fn assert_delver_token(runner: &GameRunner, back_up: bool) -> ObjectId {
+    let token = only_battlefield_token(runner);
+    let (up, hidden) = if back_up {
+        ("Insectile Aberration", "Delver of Secrets")
+    } else {
+        ("Delver of Secrets", "Insectile Aberration")
+    };
+    // CR 608.2h + CR 707.8a: use both faces and the last battlefield orientation.
+    assert_eq!(
+        (token.owner, token.controller, token.name.as_str()),
+        (P0, P0, up)
+    );
+    if back_up {
+        assert!(token.keywords.contains(&engine::types::Keyword::Flying));
+    }
+    assert_eq!(
+        token.back_face.as_ref().map(|face| face.name.as_str()),
+        Some(hidden),
+        "token {:?} (up: {}, Flying: {}) needs its other printed face",
+        token.id,
+        token.name,
+        token.keywords.contains(&engine::types::Keyword::Flying)
+    );
+    assert_eq!(token.transformed, back_up);
+    token.id
 }
 
 fn answer_mirror_copy(runner: &mut GameRunner, mirror: ObjectIncarnationRef, accept: bool) {
     pass_into_trigger(runner, mirror);
+    decide_mirror_copy(runner, mirror, accept);
+}
+
+fn decide_mirror_copy(runner: &mut GameRunner, mirror: ObjectIncarnationRef, accept: bool) {
     expect_optional_offer(runner, mirror);
     runner
         .act(GameAction::DecideOptionalEffect { accept })
@@ -1173,63 +1498,229 @@ fn verify_copy_observation(
     );
 }
 
-fn restore_delver_save(
-    mut runner: GameRunner,
-    donor: ObjectIncarnationRef,
-    answer: MirrorAnswer,
-    db: &engine::database::CardDatabase,
-) -> GameRunner {
-    use serde_json::Value;
-    fn rewrite_copy_observation(value: &mut Value, replacement: Option<&Value>) {
-        match value {
-            Value::Object(object) => {
-                if let Some(field) = object.get_mut("departure_copy") {
-                    if let Some(replacement) = replacement {
-                        *field = replacement.clone();
-                    } else {
-                        object.remove("departure_copy");
-                    }
-                }
-                for child in object.values_mut() {
-                    rewrite_copy_observation(child, replacement);
-                }
+fn capture_save(runner: &mut GameRunner) -> Value {
+    runner.state_mut().capture_rng_word_pos();
+    let save = serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    assert_eq!(save["block_history_format"], 1);
+    assert!(save.get("precast_shortcut_runtime").is_some());
+    save
+}
+
+fn checked_restore(save: Value) -> Result<GameRunner, PersistedRestoreError> {
+    let save: PersistedGameState = serde_json::from_value(save).expect("decode saved game");
+    let state = save
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)?
+        .finalize_after_rehydration(|state| {
+            // The browser also installs a runtime database handle. These continuations
+            // use the objects and abilities rehydrated from the same borrowed database.
+            engine::game::rehydrate_game_from_card_db_with_finalization(
+                state,
+                shared_card_db().unwrap(),
+                engine::game::CardDbRehydrationFinalization::Defer,
+            );
+            engine::game::combat::refresh_combat_declaration_waiting_for(state);
+            state.rehydrate_rng();
+            Ok(())
+        })?;
+    Ok(GameRunner::from_state(state))
+}
+
+fn assert_missing_donor_refused(save: Value, mirror: ObjectIncarnationRef, parked: bool) {
+    match checked_restore(save) {
+        Err(PersistedRestoreError::UnsupportedStackObject(reason)) => assert!(
+            reason.starts_with("RESTORE_INCOMPATIBLE_DEPARTED_ATTACHMENT_COPY:"),
+            "unexpected compatibility refusal: {reason}"
+        ),
+        Err(other) => panic!("unexpected restore failure: {other}"),
+        Ok(mut runner) => {
+            if !parked {
+                pass_into_trigger(&mut runner, mirror);
             }
-            Value::Array(values) => {
-                for child in values {
-                    rewrite_copy_observation(child, replacement);
-                }
-            }
-            _ => {}
+            decide_mirror_copy(&mut runner, mirror, true);
+            assert_delver_token(&runner, true);
+            panic!("restore admitted an unobserved historical copy");
         }
     }
-    let index = runner
-        .state()
-        .zone_changes_this_turn
+}
+
+fn assert_parked_copy(
+    runner: &GameRunner,
+    entry: ObjectId,
+    mirror: ObjectIncarnationRef,
+    donor: ObjectIncarnationRef,
+) {
+    let state = runner.state();
+    let WaitingFor::ReplacementChoice {
+        player: P0,
+        kind: ReplacementChoiceKind::OptionalBranch,
+        candidates,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "expected Jinnie Fay's optional replacement, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0].source_name, "Jinnie Fay, Jetmir's Second");
+    assert_eq!(candidates[1].description, "Decline");
+    assert!(state.active_copy_token().is_some());
+    let enclosing = state
+        .resolving_stack_entry
+        .as_ref()
+        .expect("enclosing Mirror trigger");
+    assert_eq!(
+        (enclosing.id, enclosing.source_id),
+        (entry, mirror.object_id)
+    );
+    assert_eq!(
+        enclosing
+            .ability()
+            .unwrap()
+            .trigger_source
+            .as_ref()
+            .unwrap()
+            .identity
+            .reference,
+        mirror
+    );
+    let pending = state.pending_replacement.as_ref().expect("parked creation");
+    let ProposedEvent::CreateToken {
+        owner: P0,
+        count: 1,
+        copy: Some(copy),
+        ..
+    } = &pending.proposed
+    else {
+        panic!("expected the parked copy, got {:?}", pending.proposed);
+    };
+    assert_eq!(
+        (copy.donor, copy.values.name.as_str()),
+        (Some(donor), "Insectile Aberration")
+    );
+    let faces = copy.double_faced.as_ref().expect("latched two-face copy");
+    assert_eq!(
+        (faces.up, faces.hidden.name.as_str()),
+        (CopiedFaceUp::TransformedBack, "Delver of Secrets")
+    );
+    assert_eq!(battlefield_tokens(runner).count(), 0);
+}
+
+fn set_departure_observation(
+    wire: &mut Value,
+    donor: ObjectIncarnationRef,
+    replacement: Option<Value>,
+) {
+    let reference = serde_json::to_value(donor).unwrap();
+    let record = wire["zone_changes_this_turn"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["trigger_source_context"]["identity"]["reference"] == reference)
+        .expect("the exact battlefield departure");
+    let observation = record
+        .as_object_mut()
+        .unwrap()
+        .remove("departure_copy")
+        .expect("captured turn observation");
+    if let Some(replacement) = &replacement {
+        record["departure_copy"] = replacement.clone();
+    }
+    let commands = wire["resolved_rules_journal"]["entries"]
+        .as_array_mut()
+        .unwrap();
+    let command = commands
+        .iter_mut()
+        .find(|entry| entry["command"]["ZoneChange"]["object"] == reference)
+        .expect("Murder's exact outward move command");
+    let record = &mut command["command"]["ZoneChange"]["zone_change_record"];
+    assert_eq!(
+        record.as_object_mut().unwrap().remove("departure_copy"),
+        Some(observation)
+    );
+    if let Some(replacement) = replacement {
+        record["departure_copy"] = replacement;
+    }
+}
+
+fn project_v0140(
+    wire: &mut Value,
+    donor: ObjectIncarnationRef,
+    face_up: &str,
+    back_up: bool,
+    was_mirror_host: bool,
+    parked: bool,
+) {
+    // v0.140.0 exports the trusted envelope with ResolutionStateWire v21.
+    // Its ZoneChangeRecordWire carries the exact context and per-incarnation
+    // LKI cache, without a departure_copy on turn or journal records.
+    assert_eq!(wire["resolution_state_version"], 23);
+    let reference = serde_json::to_value(donor).unwrap();
+    let record = wire["zone_changes_this_turn"]
+        .as_array()
+        .unwrap()
         .iter()
-        .position(|record| {
-            record.object_id == donor.object_id && record.from_zone == Some(Zone::Battlefield)
-        })
-        .expect("Delver's original move is still recorded");
-    runner.state_mut().capture_rng_word_pos();
-    let mut wire = serde_json::to_value(runner.state()).unwrap();
+        .find(|row| row["trigger_source_context"]["identity"]["reference"] == reference)
+        .expect("exact v21 departure context");
+    let context = &record["trigger_source_context"];
+    assert_eq!(context["lki"]["name"], face_up);
+    assert_eq!(context["face_down"], false);
     assert_eq!(
-        wire["zone_changes_this_turn"][index]["departure_copy"]["source"]["values"]["name"],
-        "Delver of Secrets"
+        context.get("transformed_permanent"),
+        back_up.then_some(&Value::Bool(true))
     );
-    let unavailable = serde_json::json!({});
-    let replacement = matches!(answer, MirrorAnswer::RestoreUnavailable).then_some(&unavailable);
-    rewrite_copy_observation(&mut wire, replacement);
-    let mut restored: engine::types::game_state::GameState =
-        serde_json::from_value(wire).expect("load the pending game");
-    assert_eq!(
-        restored.zone_changes_this_turn[index]
-            .departure_copy
-            .is_some(),
-        replacement.is_some()
-    );
-    restored.rehydrate_rng();
-    engine::game::rehydrate_game_from_card_db(&mut restored, db);
-    GameRunner::from_state(restored)
+    if was_mirror_host {
+        assert_eq!(
+            record["departure_copy"]["source"]["values"]["name"],
+            face_up
+        );
+    } else {
+        // This unrelated Delver left without attachments. The current writer
+        // records an explicitly unavailable source for that departure.
+        assert_eq!(record["departure_copy"], serde_json::json!({}));
+    }
+    assert!(context.get("created_outside_game").is_none());
+    // The post-tag counter and layer grants are runtime-only. This board
+    // has no priority automation, cleanup, cast permission, or damage pause.
+    for field in [
+        "priority_windows_opened",
+        "priority_passing_interrupted",
+        "pending_cleanup_discards",
+        "current_trigger_damage_total",
+    ] {
+        assert!(
+            wire.get(field).is_none(),
+            "{field} was absent from the v21 writer"
+        );
+    }
+    let frames = wire["resolution_frames"]["frames"].as_array().unwrap();
+    if parked {
+        let frame = frames.last().expect("released optional owner");
+        assert_eq!(frame["type"], "OptionalEffect");
+        assert_eq!(frame["data"]["ability"]["effect"]["type"], "CopyTokenOf");
+        for field in ["damage_total", "prompt_owner"] {
+            assert!(frame["data"].get(field).is_none());
+        }
+    } else {
+        assert!(frames.is_empty());
+    }
+    set_departure_observation(wire, donor, None);
+    // There may be another departure in the same move (the unattached Aura).
+    // Only the two typed v21 carrier paths can contain these observations here.
+    for row in wire["zone_changes_this_turn"].as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("departure_copy");
+    }
+    for entry in wire["resolved_rules_journal"]["entries"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if let Some(row) = entry.pointer_mut("/command/ZoneChange/zone_change_record") {
+            row.as_object_mut().unwrap().remove("departure_copy");
+        }
+    }
+    assert!(!wire.to_string().contains("\"departure_copy\""));
+    wire["resolution_state_version"] = Value::from(21);
 }
 
 #[test]

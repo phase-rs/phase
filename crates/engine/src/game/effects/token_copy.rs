@@ -24,7 +24,7 @@ use crate::types::game_state::{
     battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext,
     CopyTokenEntryTail, DepartedCopySource, GameState, LiminalEntry, OfferedBatchCustody,
     PendingCopyTokenBatch, PendingCopyTokenResolution, PendingCounterPostAction,
-    PendingLiminalEntryResume, WaitingFor,
+    PendingLiminalEntryResume, TriggerSourceContext, WaitingFor, ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
@@ -181,8 +181,7 @@ pub(crate) fn resolve_copy_token_specs(
     let reads_own_source = copies_own_source(&ability.effect)
         || (source_filter.is_none()
             && targeting::infers_own_source(state, resolution_ability, target_filter));
-    let attached_sources = if source_filter.is_none() && *target_filter == TargetFilter::AttachedTo
-    {
+    let attached_sources = if copies_attachment_host(&ability.effect) {
         // CR 400.7 + CR 608.2h: name the host of the captured source incarnation.
         match targeting::source_attachment_host_provenance(state, ability) {
             HostProvenance::Live(host) => Some(
@@ -472,6 +471,53 @@ pub(crate) enum CopySourceReferent {
     Object(ObjectId),
 }
 
+fn copies_attachment_host(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::CopyTokenOf {
+            target: TargetFilter::AttachedTo,
+            source_filter: None,
+            ..
+        }
+    )
+}
+
+fn departed_attachment_host_record(
+    state: &GameState,
+    host: ObjectId,
+    index: usize,
+) -> Option<(&ZoneChangeRecord, &TriggerSourceContext)> {
+    let record = state
+        .zone_changes_this_turn
+        .get(index)
+        .filter(|record| record.object_id == host)?;
+    let BattlefieldDepartureSourceContext::Present(context) =
+        battlefield_departure_source_context_from_record(record)
+    else {
+        return None;
+    };
+    Some((record, context))
+}
+
+/// CR 608.2h + CR 707.8a: a pending copy needs both faces of its exact donor.
+/// A departure observed back face up in an older save can lack the other face.
+pub(crate) fn lacks_departed_attachment_copy_observation(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    if !copies_attachment_host(&ability.effect) {
+        return false;
+    }
+    let HostProvenance::Departed { host, record } =
+        targeting::source_attachment_host_provenance(state, ability)
+    else {
+        return false;
+    };
+    departed_attachment_host_record(state, host, record).is_some_and(|(record, context)| {
+        record.departure_copy.is_none() && !context.face_down && context.transformed_permanent
+    })
+}
+
 /// CR 707.2: one copy source as a copy effect reads it: the incarnation it
 /// was read from, its copiable values, and the display identity the copy
 /// records with them (not copiable).
@@ -529,15 +575,7 @@ impl CopySource {
     }
 
     fn departed_attachment_host(state: &GameState, host: ObjectId, index: usize) -> Option<Self> {
-        let record = state
-            .zone_changes_this_turn
-            .get(index)
-            .filter(|record| record.object_id == host)?;
-        let BattlefieldDepartureSourceContext::Present(context) =
-            battlefield_departure_source_context_from_record(record)
-        else {
-            return None;
-        };
+        let (record, context) = departed_attachment_host_record(state, host, index)?;
         let incarnation = context.identity.reference;
         if let Some(observation) = &record.departure_copy {
             let donor = observation.source.as_deref()?;

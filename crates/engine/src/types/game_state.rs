@@ -25470,6 +25470,14 @@ impl PersistedGameState {
             .map_err(PersistedRestoreError::UnsupportedFormat)?;
         // Check pending work before terminal-rest recovery can consume it.
         state.refuse_unresolvable_persisted_stack()?;
+        refuse_incomplete_departed_attachment_copies(&state)?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+        {
+            refuse_incomplete_departed_attachment_copies(&checkpoint.state)?;
+        }
         if let Some(member) = state.resolution_stack.unresumable_shared_batch_pause() {
             return Err(PersistedRestoreError::UnresumableSharedBatchPause { member });
         }
@@ -38408,6 +38416,51 @@ fn validate_restored_attack_authority(
         }
     };
     visit_suspended_chains(state, &mut suspended)
+}
+
+fn refuse_incomplete_departed_attachment_copies(
+    state: &GameState,
+) -> Result<(), PersistedRestoreError> {
+    use crate::game::effects::token_copy::lacks_departed_attachment_copy_observation;
+
+    const REASON: &str = "RESTORE_INCOMPATIBLE_DEPARTED_ATTACHMENT_COPY: This saved game was paused before copying a creature that left the battlefield with its back face up. The saved game lacks the information required to copy both faces.";
+
+    let incomplete = |ability| lacks_departed_attachment_copy_observation(state, ability);
+    let queued_triggers = state
+        .deferred_triggers
+        .iter()
+        .chain(
+            state
+                .pending_trigger_order
+                .iter()
+                .flat_map(|order| &order.groups)
+                .flat_map(|group| &group.triggers),
+        )
+        .map(|trigger| trigger.pending.ability.as_ref());
+    let mut pending = state
+        .stack
+        .iter()
+        .filter_map(StackEntry::ability)
+        .chain(
+            state
+                .pending_trigger
+                .iter()
+                .map(|trigger| trigger.ability.as_ref()),
+        )
+        .chain(queued_triggers);
+    if pending.any(incomplete) {
+        return Err(PersistedRestoreError::UnsupportedStackObject(REASON));
+    }
+
+    // The resolving entry is the origin. A suspended instruction owns the
+    // remaining work. A parked CopyTokenSpec already contains the donor data.
+    visit_suspended_chains(state, &mut |instruction, _| {
+        if incomplete(instruction.ability()) {
+            return Err(REASON.to_owned());
+        }
+        Ok(())
+    })
+    .map_err(|_| PersistedRestoreError::UnsupportedStackObject(REASON))
 }
 
 /// Visit the existing typed resume roots with each carrier's event authority.
