@@ -3775,7 +3775,13 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
             staged_copies: _,
             spell_copy_sources: _,
             spell_copy_base_counts: _,
+            mut created_tokens,
         } = pending;
+        // CR 608.2c: the frame resumes only once the repetition that paused
+        // has completed, so the ledger now holds that repetition's tokens.
+        if let Some(created) = created_tokens.as_mut() {
+            fold_repetition_created_referent(state, created);
+        }
         // CR 608.2c + CR 608.2d (E1′): a per-object player choice — members
         // snapshotted and the repeated process the choice alone. The
         // template's `repeat_for` is cleared, so the member snapshot (which
@@ -3815,6 +3821,7 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                         staged_copies: None,
                         spell_copy_sources: Default::default(),
                         spell_copy_base_counts: None,
+                        created_tokens: None,
                     },
                     boundary,
                 );
@@ -3869,6 +3876,16 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 iteration,
                 total_iterations,
             );
+            // CR 608.2c: a gated token repetition's following instruction runs
+            // once, after the repetition, never inside a repetition.
+            if created_tokens.is_some()
+                && sibling_tail_deferred
+                    .sub_ability
+                    .as_deref()
+                    .is_some_and(|sub| sub.sub_link == SubAbilityLink::SequentialSibling)
+            {
+                sibling_tail_deferred.sub_ability = None;
+            }
             let iter_effective = &sibling_tail_deferred;
             let progress = match within_counted_repeat_iteration(state, |state| {
                 with_iteration_return_result_occurrence(state, iter_effective, |state| {
@@ -3885,7 +3902,9 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
             }
             if progress.is_pending() {
                 let next = iteration + 1;
-                if next < total_iterations {
+                // A gated token repetition re-parks even after its last
+                // repetition: the frame completes the repetition.
+                if next < total_iterations || created_tokens.is_some() {
                     park_repeat_for_after_current_iteration(
                         state,
                         crate::types::game_state::PendingRepeatIteration {
@@ -3898,6 +3917,7 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                             staged_copies: None,
                             spell_copy_sources: Default::default(),
                             spell_copy_base_counts: None,
+                            created_tokens: created_tokens.clone(),
                         },
                         stack_depth_before_iteration,
                     );
@@ -3951,9 +3971,19 @@ fn drain_active_repeat_for(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 paused = true;
                 break;
             }
+            if let Some(created) = created_tokens.as_mut() {
+                fold_repetition_created_referent(state, created);
+            }
             iteration += 1;
         }
-        if per_object {
+        if !paused {
+            if let Some(created) = created_tokens.as_deref() {
+                publish_created_token_pins(state, created);
+            }
+        }
+        // CR 608.2c: the instruction following a gated token repetition, like
+        // a per-object choice's, is performed once, after the repetition.
+        if per_object || (!paused && created_tokens.is_some()) {
             // CR 608.2c + CR 609.3: every remaining repetition resolved
             // without a prompt (an impossible choice does nothing), so the
             // following instruction runs once, now.
@@ -24084,6 +24114,7 @@ fn drive_repeat_for_outermost(
                         staged_copies: None,
                         spell_copy_sources: Default::default(),
                         spell_copy_base_counts: None,
+                        created_tokens: None,
                     },
                     stack_depth_before_iteration,
                 );
@@ -25958,12 +25989,33 @@ pub(crate) fn created_token_union_from_events(
 /// Called only at clause completion: a paused copy-token creation resumes from
 /// the ledger, so it must never be overwritten mid-fan-out.
 pub(crate) fn publish_created_token_union(state: &mut GameState, seats: &[SeatCreatedTokens]) {
-    state.last_created_token_ids = seats
-        .iter()
-        .flat_map(|entry| &entry.tokens)
+    publish_created_token_pins(state, seats.iter().flat_map(|entry| &entry.tokens));
+}
+
+/// CR 608.2c + CR 400.7: publish one token instruction's created referent: the
+/// pinned tokens that are still the objects they were when created.
+fn publish_created_token_pins<'a>(
+    state: &mut GameState,
+    pins: impl IntoIterator<Item = &'a ObjectIncarnationRef>,
+) {
+    state.last_created_token_ids = pins
+        .into_iter()
         .filter(|pin| pin.is_current(state))
         .map(|pin| pin.object_id)
         .collect();
+}
+
+/// CR 608.2c + CR 400.7: add one completed repetition's created referent (its
+/// producer's assignment to `last_created_token_ids`) to the repetition's
+/// union, pinned; an id already present is not re-added.
+fn fold_repetition_created_referent(state: &GameState, created: &mut Vec<ObjectIncarnationRef>) {
+    let pins = state
+        .last_created_token_ids
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .filter(|object| object.zone == Zone::Battlefield)
+        .map(ObjectIncarnationRef::from_object);
+    extend_pinned_batch(created, pins);
 }
 
 /// CR 608.2e: `seat`'s instruction of the clause in progress begins. Its entry
@@ -32808,6 +32860,7 @@ fn resolve_chain_body(
                         staged_copies: Some(Vec::new()),
                         spell_copy_sources: Default::default(),
                         spell_copy_base_counts,
+                        created_tokens: None,
                     },
                     events,
                 );
@@ -32858,6 +32911,19 @@ fn resolve_chain_body(
             // CR 608.2f: the controller orders per-member unless payments
             // such as Sword-Point Diplomacy one member at a time.
             let order_fixed = has_tracked_set_unless_member_loop(effective).then_some(0);
+            // CR 608.2c + CR 603.7c: a counted repeat of a token instruction is one
+            // instruction. When a following instruction reads its created referent
+            // ("the tokens", "them", "those tokens"), that referent is every token its
+            // repetitions created (none when it repeated zero times), and the
+            // following instruction is performed once, after the repetition.
+            let publishes_created_union = ability.repeat_for.is_some()
+                && !repeated_full_chain
+                && effective.effect.is_token_creator()
+                && effective
+                    .sub_ability
+                    .as_deref()
+                    .is_some_and(tail_reads_created_referent);
+            let mut repetition_created: Vec<ObjectIncarnationRef> = Vec::new();
             while iteration < iterations {
                 // CR 104.1: a prior iteration ended the game; the counted loop
                 // must not resolve its effect again.
@@ -32889,6 +32955,7 @@ fn resolve_chain_body(
                             staged_copies: None,
                             spell_copy_sources: Default::default(),
                             spell_copy_base_counts: None,
+                            created_tokens: None,
                         },
                         boundary,
                     );
@@ -33146,7 +33213,9 @@ fn resolve_chain_body(
                 // remaining iterations would be silently dropped.
                 if progress.is_pending() {
                     let next_iteration = iteration + 1;
-                    if next_iteration < iterations {
+                    // A gated token repetition parks even when the paused
+                    // repetition is the last: the frame completes the repetition.
+                    if next_iteration < iterations || publishes_created_union {
                         // CR 608.2c + CR 109.5: Each resumed iteration must run
                         // through the FULL chain (parent effect + sub_ability)
                         // exactly the way iteration 0 just did. The drain path
@@ -33187,9 +33256,17 @@ fn resolve_chain_body(
                                 staged_copies: None,
                                 spell_copy_sources: Default::default(),
                                 spell_copy_base_counts: None,
+                                created_tokens: publishes_created_union
+                                    .then(|| repetition_created.clone()),
                             },
                             stack_depth_before_iteration,
                         );
+                    }
+                    // CR 608.2c: the gated repetition's completion owns the
+                    // following instruction; the generic sub tail must not
+                    // park it after this repetition.
+                    if publishes_created_union {
+                        return Ok(progress);
                     }
                     if per_object {
                         // CR 608.2c: the following instruction is owned by the
@@ -33217,10 +33294,16 @@ fn resolve_chain_body(
                     }
                     break;
                 }
+                if publishes_created_union {
+                    fold_repetition_created_referent(state, &mut repetition_created);
+                }
                 iteration += 1;
             }
             if repeated_full_chain {
                 return Ok(progress);
+            }
+            if publishes_created_union && !progress.is_pending() {
+                publish_created_token_pins(state, &repetition_created);
             }
         } // end shares_quality_failed else
     }
@@ -61816,6 +61899,7 @@ mod tests {
             staged_copies: None,
             spell_copy_sources: Default::default(),
             spell_copy_base_counts: None,
+            created_tokens: None,
         };
 
         // An owned repeat template on top.
@@ -61962,6 +62046,7 @@ mod tests {
             staged_copies: None,
             spell_copy_sources: Default::default(),
             spell_copy_base_counts: None,
+            created_tokens: None,
         });
 
         let mut events = Vec::new();
@@ -79929,6 +80014,7 @@ mod entry_observation_settlement_tests {
             staged_copies: None,
             spell_copy_sources: Default::default(),
             spell_copy_base_counts: None,
+            created_tokens: None,
         };
         let mut state = GameState::new_two_player(3);
         state
@@ -81894,6 +81980,7 @@ mod resolution_progress_contract_tests {
             staged_copies: None,
             spell_copy_sources: Default::default(),
             spell_copy_base_counts: None,
+            created_tokens: None,
         });
         let mut events = Vec::new();
         drain_active_repeat_for(&mut state, &mut events);

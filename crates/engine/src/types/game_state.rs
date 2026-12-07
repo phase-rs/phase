@@ -4733,6 +4733,13 @@ pub struct PendingRepeatIteration {
     /// Older saves without base counts only carry the adjusted iterations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spell_copy_base_counts: Option<Vec<(ObjectId, usize)>>,
+    /// CR 608.2c + CR 603.7c: `Some` while a counted repetition of a token
+    /// instruction whose following instruction reads the created referent
+    /// ("the tokens") is paused: the tokens its completed repetitions created,
+    /// pinned (CR 400.7). The repetition publishes them as the instruction's
+    /// referent, and performs the following instruction once, when it completes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_tokens: Option<Vec<ObjectIncarnationRef>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80280,6 +80287,7 @@ mod restored_exact_attack_authority_tests {
                     staged_copies: None,
                     spell_copy_sources: Default::default(),
                     spell_copy_base_counts: None,
+                    created_tokens: None,
                 }),
                 1 => ResolutionFrame::RepeatUntil(PendingRepeatUntil {
                     ability: node.clone(),
