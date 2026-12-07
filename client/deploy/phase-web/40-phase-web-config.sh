@@ -18,14 +18,17 @@
 # only in a shape that cannot carry a secret, and anything else is left out,
 # reported at start by variable name, and the client keeps its build-time
 # project:
-#   - PHASE_SUPABASE_URL must be an http(s) URL of a host, an optional port and
-#     an optional path: no user or password, query or fragment, so neither a
-#     key pasted into the wrong variable nor a URL with credentials gets out.
+#   - PHASE_SUPABASE_URL must be a lowercase http:// or https:// URL of a DNS
+#     name or IPv4 address, an optional port and an optional path, with no
+#     user or password, query or fragment, and nothing that starts like a
+#     Supabase key (sb_) or a JWT (eyJ) anywhere in it, so neither a key
+#     pasted into or after the URL nor a URL with credentials gets out.
 #   - PHASE_SUPABASE_ANON_KEY must be one publishable key in the documented
 #     shape, sb_publishable_<22 characters>_<8-character checksum>. A secret key
 #     (sb_secret_...), a legacy JWT key of any role, or a value holding more
-#     than one key is refused. A deployment still on a legacy anon key mounts
-#     its own config.js instead.
+#     than one key is refused. A deployment still on a legacy anon key serves
+#     its own config.js instead: mount it at /tmp/phase-web/config.js and set
+#     PHASE_WEB_CONFIG_DIR to another directory, so this script writes there.
 #
 # Every variable is optional. An unset or empty one leaves its key out, as the
 # phase-server chart's ConfigMap does, and the client then keeps its build-time
@@ -33,7 +36,9 @@
 # nginx.conf serves the result from /tmp/phase-web/config.js. The chart mounts
 # its own nginx.conf and config.js, so there this file is written but unused.
 #
-# PHASE_WEB_CONFIG_DIR moves the output, for tests.
+# PHASE_WEB_CONFIG_DIR moves the output: tests use it, and so does a
+# deployment that mounts its own /tmp/phase-web/config.js (the script cannot
+# write next to a mounted file).
 set -eu
 
 ME=$(basename "$0")
@@ -55,13 +60,16 @@ js_string() {
 # Succeeds when $1 is an http(s) URL made of a host, an optional port and an
 # optional path, and nothing else. Narrower than what the client accepts on
 # purpose: a value that passes cannot hold credentials (user:password@),
-# a query or fragment, or a key pasted into the wrong variable.
+# a query or fragment, or a key pasted into or after the URL. Publishable and
+# secret keys start with sb_ and a JWT's header with eyJ; neither occurs in a
+# project URL, so either one anywhere refuses the value.
 supabase_project_url() {
   case $1 in
     http://* | https://*) ;;
     *) return 1 ;;
   esac
   rest=${1#*://}
+  case $rest in *sb_* | *eyJ*) return 1 ;; esac
   authority=${rest%%/*}
   url_path=${rest#"$authority"}
   case $authority in

@@ -678,15 +678,28 @@ Supabase value only in a shape that cannot carry a secret. Anything else is
 left out with a start-log line naming the variable, never its value, and the
 client keeps its build-time project:
 
-- `PHASE_SUPABASE_URL` must be an `http` or `https` URL of a host, an optional
-  port and an optional path, such as `https://<ref>.supabase.co` or
-  `http://localhost:8000`. A user or password, a query or a fragment is
-  refused, and so is a key put in this variable by mistake.
+- `PHASE_SUPABASE_URL` must be a lowercase `http://` or `https://` URL of a
+  DNS name or IPv4 address, an optional port and an optional path, such as
+  `https://<ref>.supabase.co`, `http://localhost:8000` or
+  `https://example.com/supabase`. A user or password, a query, a fragment or an
+  IPv6 address is refused, and so is anything that starts like a Supabase key
+  (`sb_`) or a JWT (`eyJ`), so a key put in this variable by mistake, or pasted
+  after the URL, is not published.
 - `PHASE_SUPABASE_ANON_KEY` must be one publishable key in Supabase's
   documented shape, `sb_publishable_<22 characters>_<8-character checksum>`.
   A secret key (`sb_secret_…`), a legacy JWT key of any role, or a value
-  holding more than one key is refused. A deployment still on a legacy `anon`
-  JWT can mount its own `config.js` instead.
+  holding more than one key is refused.
+
+A deployment still on a legacy `anon` JWT serves its own `config.js` instead.
+Mount it at `/tmp/phase-web/config.js` and point the start script somewhere
+else, since it cannot write next to a mounted file:
+
+```bash
+docker run -p 8080:8080 \
+  -e PHASE_WEB_CONFIG_DIR=/tmp/phase-web-generated \
+  -v ./config.js:/tmp/phase-web/config.js:ro \
+  ghcr.io/phase-rs/phase-web:<the server's tag>
+```
 
 The [version rule](#serving-the-web-client) applies here too: run the web image
 of the same release as the server it points at.

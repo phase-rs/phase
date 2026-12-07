@@ -270,6 +270,9 @@ done
 for value in "$secret_key" "$service_role_jwt" \
   https://user:password@supabase.example.test https://supabase.example.test@evil.example.test \
   "https://supabase.example.test/?apikey=$secret_key" https://supabase.example.test/#token \
+  "$supabase_url/$secret_key" "$supabase_url/api$secret_key" "$supabase_url/$supabase_key" \
+  "$supabase_url/$service_role_jwt" "$supabase_url.$service_role_jwt" \
+  https://user:password:8000 https://supabase.example.test:80:80 \
   "https://supabase.example.test/$secret_key%" ftp://supabase.example.test https:// \
   https://:8000 https://supabase.example.test: https://supabase.example.test:80a \
   "https://supabase example.test" https://-supabase.example.test "javascript:alert(1)"; do
