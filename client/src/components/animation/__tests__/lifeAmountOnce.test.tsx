@@ -167,11 +167,13 @@ const replacedFlurry: GameEvent[] = [
   ...flurry.slice(23),
 ];
 
-/** Lightning Helix aimed at its own caster: 3 damage, then 3 life gained. */
-const damageThenGain: GameEvent[] = [
-  lose(3, 17),
-  { type: "DamageDealt", data: { source_id: 11, target: { Player: 1 }, amount: 3, is_combat: false } },
-  { type: "LifeChanged", data: { player_id: 1, amount: 3, new_total: { total: 20 } } },
+/** A lifelink-style exchange on one seat: damage to itself, then the same gain
+ *  (CR 120.3a, CR 120.3f). The order is pinned by
+ *  `life_loss_precedes_combat_damage_event.rs`. */
+const selfDamageThenGain = (amount: number): GameEvent[] => [
+  lose(amount, 20 - amount),
+  { type: "DamageDealt", data: { source_id: 11, target: { Player: 1 }, amount, is_combat: false } },
+  { type: "LifeChanged", data: { player_id: 1, amount, new_total: { total: 20 } } },
 ];
 
 /** Plays `events` to the end, recording when each painted amount first appeared
@@ -240,12 +242,15 @@ describe("each hit paints its own amount at its own impact", () => {
         expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(8);
       });
 
-      for (const readoutOnHud of [true, false]) {
-        it(`damage then a gain on one seat paints each amount once, ${readoutOnHud ? "with" : "without"} a readout`, () => {
-          const { paints } = record(damageThenGain, ["-3", "+3"], readoutOnHud);
-          expect(paints.map(({ amount }) => amount).sort()).toEqual(["+3", "-3"]);
-          expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(20);
-        });
+      // Each card is aimed at its own controller.
+      for (const [card, amount] of [["Lightning Helix", 3], ["a kicked Archangel of Wrath", 2]] as const) {
+        for (const readoutOnHud of [true, false]) {
+          it(`${card} on yourself paints -${amount} and +${amount} once each, ${readoutOnHud ? "with" : "without"} a readout`, () => {
+            const { paints } = record(selfDamageThenGain(amount), [`-${amount}`, `+${amount}`], readoutOnHud);
+            expect(paints.map((paint) => paint.amount).sort()).toEqual([`+${amount}`, `-${amount}`]);
+            expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(20);
+          });
+        }
       }
     });
   }
