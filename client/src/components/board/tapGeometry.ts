@@ -42,8 +42,8 @@ export function permanentKeywordStrip(
   const width = `calc(var(${face}-w) * ${faceScale})`;
   const height = `calc(var(${face}-h) * ${faceScale})`;
   const badgeSize = artCrop
-    ? `clamp(11px, calc(${width} * 0.22), 22px)`
-    : `clamp(13px, calc(${width} * 0.2), 26px)`;
+    ? `clamp(11px, calc(${width} * 0.22), calc(22px * var(--screen-scale, 1)))`
+    : `clamp(13px, calc(${width} * 0.2), calc(26px * var(--screen-scale, 1)))`;
   const maxVisible = artCrop ? 4 : 5;
   const cells = Math.min(keywordCount, maxVisible);
   const { top, leftOverlap, gap, detailFontScale, detailOffset } = KEYWORD_STRIP_GEOMETRY;
@@ -90,9 +90,9 @@ export function permanentPaintEnvelope(
     const peek = attachmentPeekPx(index);
     // This center offset rotates with its ancestors, not with the child itself.
     const offset = tapOffsetSweep(peek, tapAngle * path.size);
-    starts.push(`calc(${offset.blockStart}px + ${child.blockStart})`);
-    ends.push(`calc(${offset.blockEnd}px + ${child.blockEnd})`);
-    inlines.push(`calc(${peek}px + ${child.inline})`);
+    starts.push(`calc(${offset.blockStart}px * var(--screen-scale, 1) + ${child.blockStart})`);
+    ends.push(`calc(${offset.blockEnd}px * var(--screen-scale, 1) + ${child.blockEnd})`);
+    inlines.push(`calc(${peek}px * var(--screen-scale, 1) + ${child.inline})`);
     // A nested permanent can rotate independently inside its rotating host.
     rotations = Math.max(rotations, child.rotations + 1);
   });

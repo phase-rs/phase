@@ -1068,7 +1068,7 @@ export const PermanentCard = memo(function PermanentCard({
             className="absolute top-0"
             style={{
               left: "100%",
-              transform: `translateX(calc(-100% + ${peekPx}px))`,
+              transform: `translateX(calc(-100% + ${peekPx}px * var(--screen-scale, 1)))`,
               zIndex: 5 - i,
             }}
           >
