@@ -14844,7 +14844,9 @@ mod tests {
                 cause: crate::types::game_state::DiscardCause::Effect,
                 fan_out: None,
                 preceding_events: Vec::new(),
-                occurrence_owner: crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+                occurrence_owner: Some(
+                    crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+                ),
             }));
         state.clause_minimum_snapshot =
             Some(crate::types::game_state::ClauseMinimumSnapshot::default());

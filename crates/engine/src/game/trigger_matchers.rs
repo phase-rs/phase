@@ -1285,12 +1285,13 @@ fn subject_counters_at_event_boundary(
 /// card per report: `Some(n)`, which `quantity.rs` reads ahead of the scalar
 /// event amount. The firing holds only one occurrence's discards — the
 /// discard resolver collects each completed instruction on its own
-/// (`triggers::collect_completed_hand_discard`, CR 608.2c) — including the
-/// card a replacement prompt paused, which its resume collects before the next
-/// written instruction runs — so two discard instructions in sequence never
-/// share a count. A replacement prompt in the middle of ONE instruction still
-/// splits that instruction's cards across firings (Mind Rot's two cards); each
-/// firing then counts only its own cards, and the total is unchanged.
+/// (`triggers::collect_completed_hand_discard`, CR 608.2c), so two discard
+/// instructions in sequence never share a count. A standalone instruction that
+/// replacement prompts pause is still one simultaneous discard (CR 608.2f):
+/// its pauses hold the cards already discarded and its completion collects
+/// them with the rest as one firing, before the next written instruction runs
+/// (`triggers::collect_completed_paused_instruction_discards`; Mind Rot's two
+/// cards under Library of Leng count two).
 ///
 /// Otherwise returns `None` when the count is undefined — `valid_card` is
 /// absent or is `SelfRef` (the trigger source is its own subject and the

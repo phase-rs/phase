@@ -10,7 +10,8 @@ use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     CastOfferKind, DiscardBatchCursor, DiscardCause, GameRng, GameState,
-    PendingDiscardBatchCompletion, RandomDraw, ReplacementChoiceKind, StackEntryKind, WaitingFor,
+    PendingDiscardBatchCompletion, PersistedGameState, PersistedRestoreFinalization, RandomDraw,
+    ReplacementChoiceKind, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -1237,10 +1238,10 @@ fn mind_rot_retains_grimoires_first_card_while_the_second_card_chooses_a_replace
         Some(spell)
     );
     assert_no_placement(state);
-    assert_eq!(
-        deferred_discards(state),
-        [(grimoire, P0, vec![land_report])]
-    );
+    // CR 608.2f: Mind Rot is one standalone instruction whose two cards are
+    // discarded simultaneously, so the land's report is held — not lost —
+    // until the instant's replacement is chosen.
+    assert!(deferred_discards(state).is_empty());
 
     let answer = act(
         &mut runner,
@@ -1268,4 +1269,187 @@ fn mind_rot_retains_grimoires_first_card_while_the_second_card_chooses_a_replace
         ]
     );
     resolve_observers(&mut runner, Some((grimoire, P0)));
+}
+
+/// Answer the live Library of Leng prompt with "Decline" — the card goes to
+/// its owner's graveyard. Returns the answer's events.
+fn decline_library_of_leng(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected Library of Leng's offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P1, "Library of Leng's controller chooses");
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.description == "Decline")
+        .expect("Library of Leng's offer can be declined");
+    act(runner, GameAction::ChooseReplacement { index })
+}
+
+/// CR 608.2f + CR 603.2c: Mind Rot's two cards are one simultaneous discard,
+/// even when Library of Leng asks about each card in turn. The first card's
+/// report is held while the second card's offer is open, then both reach
+/// Magmakin Artillerist as one firing: "deals that much damage" is two.
+#[test]
+fn mind_rot_library_of_leng_prompts_keep_both_discards_one_magmakin_occurrence() {
+    let db = shared_card_db().expect("integration card database for Mind Rot");
+    let mut scenario = main_phase(&[ManaType::Black, ManaType::Colorless, ManaType::Colorless]);
+    let spell = scenario.add_real_card(P0, "Mind Rot", Zone::Hand, db);
+    let magmakin = scenario.add_real_card(P1, "Magmakin Artillerist", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Library of Leng", Zone::Battlefield, db);
+    let hand = ["Island", "Forest"].map(|name| scenario.add_real_card(P1, name, Zone::Hand, db));
+    let mut runner = scenario.build();
+    runner.cast(spell).target_player(P1).commit();
+
+    let resolution = pass_to_resolve(&mut runner);
+    assert!(
+        discards(&resolution).is_empty(),
+        "the first card is offered"
+    );
+    let first = decline_library_of_leng(&mut runner);
+    let [first_report] = discards(&first)[..] else {
+        panic!("the first answer discards one card: {first:?}");
+    };
+    // The second card's offer is open: the first card's discard is held,
+    // not queued as an occurrence of its own.
+    let pending = runner
+        .state()
+        .pending_discard_batch
+        .as_ref()
+        .expect("the second card's offer parks the instruction");
+    assert_eq!(discards(&pending.preceding_events), [first_report]);
+    assert!(
+        deferred_discards(runner.state()).is_empty(),
+        "the first card's report must wait for the rest of its instruction"
+    );
+    assert_no_placement(runner.state());
+
+    let second = decline_library_of_leng(&mut runner);
+    let [second_report] = discards(&second)[..] else {
+        panic!("the second answer discards one card: {second:?}");
+    };
+    let mut reported = [first_report.1, second_report.1];
+    reported.sort_unstable();
+    let mut expected_hand = hand;
+    expected_hand.sort_unstable();
+    assert_eq!(reported, expected_hand);
+    for id in hand {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+    }
+    assert!(runner.state().pending_discard_batch.is_none());
+    assert_eq!(
+        stack_discards(runner.state()),
+        [(magmakin, P1, vec![first_report, second_report])],
+        "one Magmakin firing holds both cards of the one instruction"
+    );
+    let effects = resolve_observers(&mut runner, None);
+    let magmakin_damage: Vec<_> = effects
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                ..
+            } if *source_id == magmakin => Some((target.clone(), *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(magmakin_damage, [(TargetRef::Player(P0), 2)]);
+    assert_eq!(runner.state().players[0].life, 18);
+}
+
+/// Remove `occurrence_owner` from every serialized paused discard batch, as a
+/// writer from before the field existed would have left it.
+fn strip_discard_occurrence_owner(value: &mut serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(object) => {
+            let own = object
+                .get_mut("pending_discard_batch")
+                .and_then(serde_json::Value::as_object_mut)
+                .and_then(|batch| batch.remove("occurrence_owner"))
+                .map_or(0, |_| 1);
+            own + object
+                .values_mut()
+                .map(strip_discard_occurrence_owner)
+                .sum::<usize>()
+        }
+        serde_json::Value::Array(values) => {
+            values.iter_mut().map(strip_discard_occurrence_owner).sum()
+        }
+        _ => 0,
+    }
+}
+
+fn restore(json: &serde_json::Value) -> Result<GameState, String> {
+    serde_json::from_value::<PersistedGameState>(json.clone())
+        .map_err(|error| error.to_string())?
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .map_err(|error| error.to_string())?
+        .finalize_after_rehydration(|_| Ok(()))
+        .map_err(|error| error.to_string())
+}
+
+/// CR 608.2c + CR 603.2c: a save taken at Tourach's Canticle's first
+/// replacement prompt resumes with the selected card as its own occurrence
+/// (Rielle draws one). The same save without the paused batch's occurrence
+/// owner — the shape a released writer produced — cannot tell its discard from
+/// the random discard that follows, so restore refuses it explicitly.
+#[test]
+fn tourachs_canticle_paused_save_restores_only_with_its_occurrence_owner() {
+    let db = shared_card_db().expect("integration card database containing Dryad Militant");
+    let mut scenario = main_phase(&[
+        ManaType::Black,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ]);
+    let dryad = scenario.add_real_card(P0, "Dryad Militant", Zone::Battlefield, db);
+    let leyline = scenario.add_real_card(P0, "Leyline of the Void", Zone::Battlefield, db);
+    let (runner, spell, rielle, bolt, cards) =
+        canticle_reveal_answered(scenario, &["Island", "Lightning Bolt"], "Lightning Bolt");
+    assert!(runner.state().pending_discard_batch.is_some());
+    let save = serde_json::to_value(PersistedGameState::Raw(Box::new(runner.state().clone())))
+        .expect("the paused discard serializes");
+
+    let mut legacy = save.clone();
+    assert_eq!(strip_discard_occurrence_owner(&mut legacy), 1);
+    let refused = restore(&legacy).expect_err("an unowned paused discard is refused");
+    assert!(
+        refused.contains("RESTORE_INCOMPATIBLE_DISCARD_OCCURRENCE"),
+        "unexpected refusal: {refused}"
+    );
+
+    let mut runner = GameRunner::from_state(restore(&save).expect("a current save restores"));
+    let [select_leyline, _] = replacement_options(
+        runner.state(),
+        P1,
+        ReplacementChoiceKind::Order,
+        [leyline, dryad],
+    );
+    act(
+        &mut runner,
+        GameAction::ChooseReplacement {
+            index: select_leyline,
+        },
+    );
+    for id in [bolt, cards[0]] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Exile);
+    }
+    order_observer_if_offered(&mut runner, P0, rielle);
+    let rielle_firings: Vec<_> = stack_discards(runner.state())
+        .into_iter()
+        .filter(|context| context.0 == rielle)
+        .collect();
+    assert_eq!(
+        rielle_firings,
+        [(rielle, P1, vec![(P1, bolt, Some(spell))])]
+    );
+    let effects = resolve_observers(&mut runner, None);
+    assert_eq!(drawn_by(&effects, P1).len(), 1);
 }

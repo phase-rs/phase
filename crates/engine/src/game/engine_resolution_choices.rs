@@ -8253,7 +8253,7 @@ pub(super) fn handle_resolution_choice(
                             preceding_events: events[events_before_effect..].to_vec(),
                             // A discard choice's reports are left to the
                             // action's scan, paused or not.
-                            occurrence_owner: crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+                            occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction),
                         },
                     ));
                     super::triggers::defer_observer_triggers_for_paused_choice(

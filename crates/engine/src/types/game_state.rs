@@ -8094,43 +8094,48 @@ pub struct PendingDiscardBatch {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preceding_events: Vec<GameEvent>,
     /// CR 608.2c + CR 603.2c: who queues the ordinary trigger occurrence of
-    /// the discards this batch settles when it resumes. Latched at the pause
-    /// from the same ownership test the un-paused resolver applies, because
-    /// the resume no longer has the instruction's node to test.
-    #[serde(
-        default,
-        skip_serializing_if = "DiscardOccurrenceOwner::is_enclosing_action"
-    )]
-    pub occurrence_owner: DiscardOccurrenceOwner,
+    /// this batch's discards. Latched at the pause from the same ownership
+    /// test the un-paused resolver applies, because the resume no longer has
+    /// the instruction's node to test. Every live pause writes `Some`.
+    ///
+    /// `None` is only the reading of a save written before this field
+    /// existed. That writer gave no ownership and had already queued the
+    /// pre-pause discards as their own occurrence, so neither reading can be
+    /// rebuilt: restore refuses the save
+    /// (`PersistedRestoreError::LegacyDiscardOccurrenceNotRestorable`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence_owner: Option<DiscardOccurrenceOwner>,
 }
 
-/// Who queues the ordinary trigger occurrence of a resumed discard batch.
+/// Who queues the ordinary trigger occurrence of a paused discard batch.
 ///
 /// CR 608.2c: "The controller of the spell or ability follows its
 /// instructions in the order written." CR 603.2c: "An ability triggers only
-/// once each time its trigger event occurs." A standalone discard instruction
-/// is one occurrence, finished before the next written instruction runs
+/// once each time its trigger event occurs." CR 608.2f: "In most cases, each
+/// such action is processed simultaneously." A standalone discard instruction
+/// is one occurrence however many replacement prompts interrupt it (Mind
+/// Rot's two cards), finished before the next written instruction runs
 /// (Tourach's Canticle's "then discards a card at random"). A discard that is
 /// only part of an enclosing action — a cost payment inside a simultaneous
 /// unless delivery (CR 118.12, Rottenmouth Viper), a seat leg, a list slot, a
-/// counted repeat or a framed discard — belongs to that action, whose own
-/// settlement collects it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// counted repeat, a framed discard or a discard choice's answer — belongs to
+/// that action, whose own settlement collects it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DiscardOccurrenceOwner {
-    /// The enclosing action collects the discards when it settles. Also the
-    /// reading of a save written before this field existed: that writer left
-    /// every resumed discard to the action's scan.
-    #[default]
+    /// The enclosing action collects the discards when it settles.
     EnclosingAction,
-    /// The paused discard is a standalone instruction: its resume collects
-    /// the discards it settles as their own occurrence.
+    /// The paused discard is a standalone instruction. Its pauses hold the
+    /// discards already made (`triggers::hold_paused_instruction_discards`),
+    /// and its completion collects them together with the rest as one
+    /// occurrence.
     Instruction,
 }
 
-impl DiscardOccurrenceOwner {
-    /// `skip_serializing_if` predicate — the default needs no JSON byte.
-    pub fn is_enclosing_action(owner: &Self) -> bool {
-        matches!(owner, Self::EnclosingAction)
+impl PendingDiscardBatch {
+    /// Whether this batch's discards are one standalone instruction's
+    /// occurrence (see [`DiscardOccurrenceOwner::Instruction`]).
+    pub fn instruction_owns_occurrence(&self) -> bool {
+        self.occurrence_owner == Some(DiscardOccurrenceOwner::Instruction)
     }
 }
 
@@ -25004,6 +25009,12 @@ pub enum PersistedRestoreError {
     LegacyTriggerPlacementNotRestorable,
     #[error("RESTORE_INCOMPATIBLE_ESCAPE_ENTRY: This saved game was paused while a permanent cast with Escape was entering. The earlier version could apply both counter amounts. Load a save from before the cast or start a new game.")]
     LegacyEscapeEntryNotRestorable,
+    /// CR 608.2c + CR 603.2c: a discard instruction paused at a replacement
+    /// choice by a writer that did not record who owns its trigger
+    /// occurrence. Resuming it would either merge it with the next written
+    /// instruction or count its pre-pause discards twice.
+    #[error("RESTORE_INCOMPATIBLE_DISCARD_OCCURRENCE: This saved game was paused while a discard waited for a replacement choice, and it was made by an earlier version of the game that did not record which discards belong together. Their triggers cannot be rebuilt as the rules require, so it cannot be continued. Load a save from before the discard or start a new game.")]
+    LegacyDiscardOccurrenceNotRestorable,
     /// CR 613.11: the old writer did not retain this emblem's relative order.
     #[error("old save has an emblem {emblem:?} with timestamp 0 and a competing hand-size source; their relative hand-size order cannot be known")]
     AmbiguousLegacyHandSizeOrder { emblem: ObjectId },
@@ -25439,6 +25450,7 @@ impl PersistedGameState {
         if crate::game::replacement::has_ambiguous_legacy_escape_entry(&state) {
             return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
         }
+        state.refuse_unowned_paused_discard()?;
         // The recovery checkpoint becomes the game when its payment settles,
         // so it must pass the same repair or refusal.
         if let Some(checkpoint) = state
@@ -25456,6 +25468,7 @@ impl PersistedGameState {
             if crate::game::replacement::has_ambiguous_legacy_escape_entry(&checkpoint.state) {
                 return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
             }
+            checkpoint.state.refuse_unowned_paused_discard()?;
         }
         state.rehydrate_recovered_checkpoint_rng();
         crate::game::engine_casting::restore_legacy_cast_timing_routes(&mut state)?;
@@ -45473,6 +45486,18 @@ impl GameState {
         }
     }
 
+    /// CR 608.2c + CR 603.2c: refuse a discard batch paused by a writer that
+    /// did not record its occurrence owner (see
+    /// [`PendingDiscardBatch::occurrence_owner`]).
+    fn refuse_unowned_paused_discard(&self) -> Result<(), PersistedRestoreError> {
+        match self.pending_discard_batch.as_deref() {
+            Some(batch) if batch.occurrence_owner.is_none() => {
+                Err(PersistedRestoreError::LegacyDiscardOccurrenceNotRestorable)
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn validate_restored_life_setup(&self) -> Result<(), String> {
         if self.format_config.format == GameFormat::Horde {
             self.format_config.validate_restored_for_player_count(
@@ -58259,7 +58284,7 @@ mod tests {
             cause: DiscardCause::Effect,
             fan_out: None,
             preceding_events: vec![persisted_zone_change_event(record)],
-            occurrence_owner: DiscardOccurrenceOwner::EnclosingAction,
+            occurrence_owner: Some(DiscardOccurrenceOwner::EnclosingAction),
         })
     }
 

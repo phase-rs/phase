@@ -263,7 +263,7 @@ fn park_discard_batch(
         // as it unwinds — this layer only knows about one seat.
         fan_out: None,
         preceding_events,
-        occurrence_owner,
+        occurrence_owner: Some(occurrence_owner),
     }));
     crate::game::triggers::defer_observer_triggers_for_paused_choice(
         state,

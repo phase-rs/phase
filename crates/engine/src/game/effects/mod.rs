@@ -50,17 +50,16 @@ use crate::types::events::{ClashResult, GameEvent, ManaTapState, PlayerActionKin
 use crate::types::format::ZoneScope;
 use crate::types::game_state::{
     AutoMayChoice, CastOfferKind, ClauseMinimumSnapshot, ContinuationXAnnouncement,
-    CreatedTokenSeatsHandoff, DayNight, DiscardBatchCursor, DiscardOccurrenceOwner, GameState,
-    LKISnapshot, ManaAbilityResume, MayTriggerAutoChoiceKey, MemberOrderPurpose,
-    PendingContinuation, PendingCostMoveResume, PendingDiscardBatchCompletion,
-    PendingPlayerScopeReveal, PendingPlayerScopeSacrificeChoice,
-    PendingPlayerScopeSacrificeCompletion, PendingPlayerScopeSacrificeFollowUp,
-    PendingPlayerScopeTail, PendingSacrificeMove, PendingSacrificeProvenance,
-    RepeatIterationChoice, RepeatIterationMovement, RepeatProcessRequest,
-    RepeatUntilIterationWitness, RepeatUntilStopWitness, ResolutionOptionalPaymentOption,
-    ResolutionPaymentOrigin, ReturnResultOccurrenceId, ScopedLibrarySearchCompletion,
-    SeatCreatedTokens, TrackedMemberOrigin, WaitingFor, ZoneChangeRecord,
-    ZoneOpponentChooserPurpose,
+    CreatedTokenSeatsHandoff, DayNight, DiscardBatchCursor, GameState, LKISnapshot,
+    ManaAbilityResume, MayTriggerAutoChoiceKey, MemberOrderPurpose, PendingContinuation,
+    PendingCostMoveResume, PendingDiscardBatchCompletion, PendingPlayerScopeReveal,
+    PendingPlayerScopeSacrificeChoice, PendingPlayerScopeSacrificeCompletion,
+    PendingPlayerScopeSacrificeFollowUp, PendingPlayerScopeTail, PendingSacrificeMove,
+    PendingSacrificeProvenance, RepeatIterationChoice, RepeatIterationMovement,
+    RepeatProcessRequest, RepeatUntilIterationWitness, RepeatUntilStopWitness,
+    ResolutionOptionalPaymentOption, ResolutionPaymentOrigin, ReturnResultOccurrenceId,
+    ScopedLibrarySearchCompletion, SeatCreatedTokens, TrackedMemberOrigin, WaitingFor,
+    ZoneChangeRecord, ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{
     DamageDeliveryOwnerId, DiscardFrameId, ObjectId, ObjectIncarnationRef, TrackedSetId,
@@ -27797,7 +27796,6 @@ pub(crate) fn drain_pending_discard_batch(
         return Ok(PendingDiscardBatchOutcome::Idle);
     };
 
-    let drain_start = events.len();
     stamp_resumed_discard_if_unrecorded(
         state,
         batch.paused_card,
@@ -27909,20 +27907,16 @@ pub(crate) fn drain_pending_discard_batch(
         }
     }
 
-    // CR 608.2c + CR 603.2c: when the paused discard is a standalone
-    // instruction, the discards this resume settled finish it. Queue them as
-    // their own occurrence before the parked continuation can run the next
+    // CR 608.2c + CR 608.2f + CR 603.2c: when the paused discard is a
+    // standalone instruction, this resume finishes it. Queue every card it
+    // discarded — the ones its pauses held, the paused card, and the rest —
+    // as one occurrence before the parked continuation can run the next
     // written instruction (Tourach's Canticle's "then discards a card at
-    // random"), so two instructions never share one "that many" count. A
-    // discard that is part of an enclosing action (a CR 118.12 unless-cost
-    // delivery that still holds its sacrifice batch, Rottenmouth Viper) is
-    // left to that action, which releases its reports when it settles.
-    if batch.occurrence_owner == DiscardOccurrenceOwner::Instruction {
-        let settled: Vec<usize> = (drain_start..events.len())
-            .filter(|&index| matches!(events[index], GameEvent::Discarded { .. }))
-            .collect();
-        crate::game::triggers::collect_completed_hand_discard(state, events, drain_start, &settled);
-    }
+    // random"). A discard that is part of an enclosing action (a CR 118.12
+    // unless-cost delivery that still holds its sacrifice batch, Rottenmouth
+    // Viper) is left to that action, which releases its reports when it
+    // settles.
+    crate::game::triggers::collect_completed_paused_instruction_discards(state, events, &batch);
 
     if matches!(
         &batch.completion,
@@ -56250,7 +56244,9 @@ mod tests {
                 cause: crate::types::game_state::DiscardCause::Effect,
                 fan_out,
                 preceding_events: Vec::new(),
-                occurrence_owner: crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+                occurrence_owner: Some(
+                    crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+                ),
             }));
     }
 
