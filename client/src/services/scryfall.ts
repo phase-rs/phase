@@ -140,6 +140,9 @@ export interface PrintingEntry {
 
 export type FinishPrintingEntry = Pick<PrintingEntry, "set" | "collector_number" | "finishes" | "promo_types" | "games" | "frame">;
 
+/** `scryfall-data.json`, keyed by lowercased Oracle id, card name and front-face
+ * name. After `admitScryfallDataMap`, the keys of one Oracle may share one entry
+ * object; entries are read-only. */
 type ScryfallDataMap = Record<string, ScryfallDataEntry>;
 type PrintingsDataMap = Record<string, PrintingEntry[]>;
 type TokenImagesDataMap = Record<string, ScryfallDataEntry & { scryfall_id: string; layout: string }>;
@@ -194,6 +197,51 @@ function isScryfallDataMap(value: unknown): value is ScryfallDataMap {
   return isNonEmptyRecord(value) && Object.values(value).every(isScryfallDataEntry);
 }
 
+/**
+ * Structural equality of two values as `JSON.parse` produces them: equal
+ * primitives, or two arrays / two plain objects with the same keys in the same
+ * order and equal values. Key order counts, so a value substituted for an equal
+ * one is indistinguishable even to `Object.keys` and `JSON.stringify`.
+ */
+function jsonValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (let index = 0; index < aKeys.length; index += 1) {
+    const key = aKeys[index];
+    if (key !== bKeys[index]) return false;
+    if (!jsonValuesEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) return false;
+  }
+  return true;
+}
+
+/**
+ * The single admission authority for a parsed `scryfall-data.json` payload,
+ * used by `loadScryfallData` and by the owner art reader. Returns null when the
+ * payload is not a valid map. Otherwise it points every key whose entry equals
+ * the entry at that entry's own Oracle-id key at that one object, in place, and
+ * returns the payload itself.
+ *
+ * The generator emits one entry under up to three keys (Oracle id, card name,
+ * front-face name), and `JSON.parse` makes a separate copy for each; sharing
+ * them roughly halves the resident map. Entries are read-only after admission,
+ * so no lookup can tell a shared entry from a copy.
+ */
+function admitScryfallDataMap(value: unknown): ScryfallDataMap | null {
+  if (!isScryfallDataMap(value)) return null;
+  for (const key of Object.keys(value)) {
+    const entry = value[key];
+    const oracleKey = entry.oracle_id.toLowerCase();
+    if (oracleKey === key || !Object.hasOwn(value, oracleKey)) continue;
+    const canonical = value[oracleKey];
+    if (canonical !== entry && jsonValuesEqual(canonical, entry)) value[key] = canonical;
+  }
+  return value;
+}
+
 function isPrintingEntry(value: unknown): value is PrintingEntry {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const entry = value as Partial<PrintingEntry>;
@@ -222,8 +270,8 @@ export function loadScryfallData(): Promise<ScryfallDataMap | null> {
     const pending = (async () => {
       const response = await fetch(__SCRYFALL_DATA_URL__);
       if (!response.ok) return null;
-      const data: unknown = await response.json();
-      if (!isScryfallDataMap(data)) return null;
+      const data = admitScryfallDataMap(await response.json());
+      if (!data) return null;
       const foldedNameIndex = buildFoldedNameIndex(data);
       scryfallDataResolved = data;
       scryfallFoldedNameIndex = foldedNameIndex;
@@ -1739,7 +1787,7 @@ export function createOwnerArtCatalogReader(canFetchNetwork: () => boolean = () 
       retain(ownerPrintings, () => {});
       await Promise.all([
         prepareOwnerResource(ownerMain, __SCRYFALL_DATA_URL__, input.offline,
-          () => scryfallDataResolved, (value) => isScryfallDataMap(value) ? value : null),
+          () => scryfallDataResolved, admitScryfallDataMap),
         prepareOwnerResource(ownerPrintings, __SCRYFALL_PRINTINGS_URL__, input.offline,
           () => printingsDataResolved, (value) => isPrintingsDataMap(value) ? value : null),
       ]);

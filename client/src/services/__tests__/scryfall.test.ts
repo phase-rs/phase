@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { PrintingEntry } from "../scryfall.ts";
 
@@ -78,6 +78,12 @@ function rejectedJsonResponse(): Response {
   return Object.assign(new Response("", { status: 200 }), {
     json: vi.fn().mockRejectedValue(new Error("invalid JSON")),
   });
+}
+
+/** A 200 response whose `json()` hands back `value` itself, so a test can see
+ * what admission did to the payload object. */
+function heldJsonResponse(value: unknown): Response {
+  return Object.assign(new Response("", { status: 200 }), { json: vi.fn().mockResolvedValue(value) });
 }
 
 function validCardEntry() {
@@ -295,6 +301,226 @@ describe("local Scryfall data authorities", () => {
     expect(resolvePrintingImageUrl(validPrintingEntry(), 0, "normal")).toBeNull();
     await expect(loadPrintingsData()).resolves.toEqual({ "lightning-bolt": [validPrintingEntry()] });
     expect(fetchMock).toHaveBeenCalledTimes(9);
+  });
+});
+
+describe("scryfall-data admission shares equal entries", () => {
+  const PINNACLE = "f3d48efa-910a-4872-a5b1-a353c5dbce99";
+  const FIRE_ICE = "ae92942b-919c-4ea9-b693-85fcef765d5a";
+  const BOLT = "4457ed35-7c10-48c8-9776-456485fdf070";
+  const AMAJIG_FIRST = "03d38eac-5240-4ca3-bfc7-0ba2fecc2c93";
+  const AMAJIG_LAST = "ee6abc45-daf8-4bb8-9788-0b08582e9ed7";
+  const GOBLIN = "fa8ea5cd-b390-41a1-9a2a-11af1bc6bfd0";
+  const MYSTIC_PEAK_NORMAL = "https://img.example/Mystic%20Peak.jpg";
+  const BOLT_NORMAL = "https://img.example/Lightning%20Bolt.jpg";
+
+  type RawMap = Record<string, Record<string, unknown>>;
+
+  function images(name: string) {
+    return {
+      image_uris: {
+        normal: `https://img.example/${encodeURIComponent(name)}.jpg`,
+        art_crop: `https://img.example/${encodeURIComponent(name)}-art.jpg`,
+      },
+    };
+  }
+
+  // The real generator's output over a minimal oracle-cards input. The second
+  // Everythingamajig (a real Unstable variant with its own Oracle id) comes after
+  // the first, so the generator overwrites the shared name key with it while the
+  // key keeps the first variant's position: that alias precedes its canonical key.
+  let generatedText = "";
+  beforeAll(() => {
+    withTempDir((dir) => {
+      const input = path.join(dir, "oracle-cards.json");
+      const output = path.join(dir, "scryfall-data.json");
+      writeFileSync(input, JSON.stringify([
+        {
+          oracle_id: AMAJIG_FIRST, layout: "normal", name: "Everythingamajig", mana_cost: "{5}", cmc: 5,
+          type_line: "Artifact", colors: [], color_identity: [], keywords: [],
+          image_uris: {
+            normal: "https://img.example/Everythingamajig-first.jpg",
+            art_crop: "https://img.example/Everythingamajig-first-art.jpg",
+          },
+        },
+        {
+          oracle_id: PINNACLE, layout: "modal_dfc", name: "Pinnacle Monk // Mystic Peak", cmc: 5,
+          type_line: "Creature — Djinn Monk // Land", colors: ["R"], color_identity: ["R"], keywords: ["Prowess"],
+          card_faces: [
+            { name: "Pinnacle Monk", mana_cost: "{3}{R}{R}", type_line: "Creature — Djinn Monk", ...images("Pinnacle Monk") },
+            { name: "Mystic Peak", mana_cost: "", type_line: "Land", ...images("Mystic Peak") },
+          ],
+        },
+        {
+          oracle_id: FIRE_ICE, layout: "split", name: "Fire // Ice", mana_cost: "{1}{R} // {1}{U}", cmc: 4,
+          type_line: "Instant // Instant", colors: ["R", "U"], color_identity: ["R", "U"], keywords: [],
+          ...images("Fire // Ice"),
+          card_faces: [
+            { name: "Fire", mana_cost: "{1}{R}", type_line: "Instant" },
+            { name: "Ice", mana_cost: "{1}{U}", type_line: "Instant" },
+          ],
+        },
+        {
+          oracle_id: BOLT, layout: "normal", name: "Lightning Bolt", mana_cost: "{R}", cmc: 1,
+          type_line: "Instant", colors: ["R"], color_identity: ["R"], keywords: [], ...images("Lightning Bolt"),
+        },
+        {
+          oracle_id: AMAJIG_LAST, layout: "normal", name: "Everythingamajig", mana_cost: "{5}", cmc: 5,
+          type_line: "Artifact", colors: [], color_identity: [], keywords: [],
+          image_uris: {
+            normal: "https://img.example/Everythingamajig-last.jpg",
+            art_crop: "https://img.example/Everythingamajig-last-art.jpg",
+          },
+        },
+        {
+          oracle_id: GOBLIN, layout: "token", name: "Goblin", type_line: "Token Creature — Goblin",
+          oracle_text: "Haste", colors: ["R"], color_identity: ["R"], keywords: ["Haste"],
+          power: "2", toughness: "1", ...images("Goblin"),
+        },
+      ]));
+      execFileSync("bash", [path.join(REPO_ROOT, "scripts/gen-scryfall-images.sh")], {
+        cwd: REPO_ROOT,
+        env: { ...process.env, SCRYFALL_ORACLE_FILE: input, SCRYFALL_IMAGES_OUTPUT: output },
+        stdio: "pipe",
+      });
+      generatedText = readFileSync(output, "utf8");
+    });
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** A fresh parse of the generated asset: every key holds its own objects. */
+  function freshPayload(): RawMap {
+    return JSON.parse(generatedText) as RawMap;
+  }
+
+  async function loadHeld(payload: RawMap) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(heldJsonResponse(payload)));
+    const mod = await loadScryfallModule();
+    const data = await mod.loadScryfallData();
+    return { mod, data };
+  }
+
+  it("points every alias at its own Oracle's entry, in place, for every key shape the generator emits", async () => {
+    const raw = freshPayload();
+    const keys = Object.keys(raw);
+    expect(keys).toEqual(expect.arrayContaining([
+      PINNACLE, "pinnacle monk", "pinnacle monk // mystic peak", FIRE_ICE, "fire", "fire // ice",
+      BOLT, "lightning bolt", AMAJIG_FIRST, AMAJIG_LAST, "everythingamajig", "token:goblin",
+    ]));
+    expect(keys.indexOf("everythingamajig")).toBeLessThan(keys.indexOf(AMAJIG_LAST));
+    expect(raw["pinnacle monk"]).not.toBe(raw[PINNACLE]);
+
+    const { data } = await loadHeld(raw);
+
+    expect(data).toBe(raw);
+    expect(data!["pinnacle monk"]).toBe(data![PINNACLE]);
+    expect(data!["pinnacle monk // mystic peak"]).toBe(data![PINNACLE]);
+    expect(data!.fire).toBe(data![FIRE_ICE]);
+    expect(data!["fire // ice"]).toBe(data![FIRE_ICE]);
+    expect(data!["lightning bolt"]).toBe(data![BOLT]);
+    expect(data!.everythingamajig).toBe(data![AMAJIG_LAST]);
+    expect(data!.everythingamajig).not.toBe(data![AMAJIG_FIRST]);
+    expect(data![AMAJIG_FIRST]).not.toBe(data![AMAJIG_LAST]);
+    const equalGroups = new Set(Object.values(freshPayload()).map((entry) => JSON.stringify(entry)));
+    expect(new Set(Object.values(data!)).size).toBe(equalGroups.size);
+    expect(JSON.stringify(data)).toBe(JSON.stringify(freshPayload()));
+  });
+
+  it("keeps an alias that differs from its canonical entry in one leaf or in key order", async () => {
+    // No printed card's generated entry has either shape (the generator writes
+    // one `$entry` per card and emits it under every key); the nearest printed
+    // cards are Lightning Bolt and Fire // Ice. This guards the comparator.
+    const raw = freshPayload();
+    const bolt = raw["lightning bolt"] as { faces: Record<string, unknown>[] };
+    const otherArt = "https://img.example/Lightning%20Bolt-other-art.jpg";
+    raw["lightning bolt"] = { ...bolt, faces: [{ ...bolt.faces[0], art_crop: otherArt }] };
+    const { oracle_id: fireOracle, ...fireRest } = raw.fire;
+    raw.fire = { ...fireRest, oracle_id: fireOracle };
+    const fireKeys = Object.keys(raw.fire);
+    expect(fireKeys.at(-1)).toBe("oracle_id");
+
+    const { data } = await loadHeld(raw);
+
+    expect(data!["pinnacle monk"]).toBe(data![PINNACLE]);
+    expect(data!["lightning bolt"]).not.toBe(data![BOLT]);
+    expect(data!["lightning bolt"].faces[0].art_crop).toBe(otherArt);
+    expect(data!.fire).not.toBe(data![FIRE_ICE]);
+    expect(Object.keys(data!.fire)).toEqual(fireKeys);
+  });
+
+  it("answers every lookup over shared entries with each key's own content", async () => {
+    const raw = freshPayload();
+    const { mod } = await loadHeld(raw);
+
+    expect(mod.resolveOracleIdSync("Pinnacle Monk")).toBe(PINNACLE);
+    expect(mod.resolveOracleIdSync("Pinnacle Monk // Mystic Peak")).toBe(PINNACLE);
+    expect(mod.resolveOracleIdSync("Fire//Ice")).toBe(FIRE_ICE);
+    // Six printed cards share this name, so no card text says which Oracle the
+    // bare name means: the payload's own choice (the generator's last write) is
+    // preserved.
+    expect(mod.resolveOracleIdSync("Everythingamajig")).toBe(freshPayload().everythingamajig.oracle_id);
+    expect(mod.resolveOracleIdSync("Everythingamajig")).toBe(AMAJIG_LAST);
+    expect(mod.resolveFaceIndexSync(PINNACLE, "Mystic Peak")).toBe(1);
+    expect(mod.resolveAlternateCardFaceSync("Pinnacle Monk")).toEqual({ name: "Mystic Peak", faceIndex: 1, side: "back" });
+    expect(mod.isCardImageRotatedSync(FIRE_ICE, "Fire // Ice", 0)).toBe(true);
+    expect(mod.isCardImageRotatedSync(BOLT, "Lightning Bolt", 0)).toBe(false);
+    await expect(mod.fetchCardData("Pinnacle Monk")).resolves.toMatchObject({
+      name: "Pinnacle Monk // Mystic Peak", mana_cost: "{3}{R}{R}", colors: ["R"], keywords: ["Prowess"],
+    });
+    expect((await mod.fetchCardImageAsset("Pinnacle Monk // Mystic Peak", 1, "normal")).src).toBe(MYSTIC_PEAK_NORMAL);
+    expect((await mod.fetchCardImageAssetByOracleId(PINNACLE, "Mystic Peak", "normal")).src).toBe(MYSTIC_PEAK_NORMAL);
+    expect(mod.buildLocalSearchCard({
+      oracleId: BOLT, name: "Lightning Bolt", cmc: 1, colorIdentity: ["R"], legalities: {},
+    }).image_uris?.normal).toBe(BOLT_NORMAL);
+  });
+
+  function ownerFetch(ownerPayload: unknown) {
+    return vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost/");
+      if (url.pathname === "/scryfall-data.json" && url.searchParams.has("phase-owner-art")) {
+        return heldJsonResponse(ownerPayload);
+      }
+      if (url.pathname === "/scryfall-printings.json") return jsonResponse({}, 404);
+      throw new Error(`Unexpected fetch: ${url.href}`);
+    });
+  }
+
+  it("admits the owner reader's private snapshot through the same function", async () => {
+    const rawOwner = freshPayload();
+    const fetchMock = ownerFetch(rawOwner);
+    vi.stubGlobal("fetch", fetchMock);
+    const { createOwnerArtCatalogReader } = await loadScryfallModule();
+    const reader = createOwnerArtCatalogReader();
+    try {
+      await reader.prepare({ cardName: "Pinnacle Monk", faceIndex: 0, offline: false });
+
+      expect(rawOwner["pinnacle monk"]).toBe(rawOwner[PINNACLE]);
+      expect(rawOwner["lightning bolt"]).toBe(rawOwner[BOLT]);
+      const authority = reader.read({ cardName: "Pinnacle Monk", faceName: "Mystic Peak", faceIndex: 0, offline: false });
+      expect([authority.oracleId, authority.faceIndex]).toEqual([PINNACLE, 1]);
+      const dataRequests = fetchMock.mock.calls
+        .map(([input]) => new URL(String(input), "http://localhost/"))
+        .filter((url) => url.pathname === "/scryfall-data.json");
+      expect(dataRequests.length).toBeGreaterThan(0);
+      expect(dataRequests.filter((url) => !url.searchParams.has("phase-owner-art"))).toEqual([]);
+    } finally {
+      reader.release();
+    }
+  });
+
+  it("still rejects an invalid map on the owner reader's path", async () => {
+    const raw = freshPayload();
+    vi.stubGlobal("fetch", ownerFetch({ "lightning bolt": { ...raw["lightning bolt"], cmc: "1" } }));
+    const { createOwnerArtCatalogReader } = await loadScryfallModule();
+    const reader = createOwnerArtCatalogReader();
+    try {
+      await reader.prepare({ cardName: "Lightning Bolt", faceIndex: 0, offline: false });
+
+      expect(reader.read({ cardName: "Lightning Bolt", faceIndex: 0, offline: false }).oracleId).toBeNull();
+    } finally {
+      reader.release();
+    }
   });
 });
 
