@@ -599,6 +599,42 @@ describe("an ability bubble that leaves with its menu open, its entry staying", 
     expect(screen.queryByTestId("stack-panel")).not.toBeInTheDocument();
     expect(document.querySelector("[data-stack-callout]")).toBeNull();
   });
+
+  // Matt, third review F2: the bell is the bubble's last stop, and Tab from it once its menu
+  // was open left for the next row, whose bubble replaced A's and took the menu with it.
+  it("lets the keyboard alone reach and pick an option of a covered row's open auto-pass menu", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    dispatchActionMock.mockClear();
+    setGameStoreForTest({ gameState: gameStateFactory.withStack(a, b).build() });
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    const tabTo = async (done: () => boolean) => {
+      for (let step = 0; step < 20 && !done(); step += 1) {
+        await user.tab();
+        await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      }
+      expect(done()).toBe(true);
+    };
+    // Reach guard: A, drawn under B, is the covered row.
+    await tabTo(() => document.activeElement === card(10));
+    const aBubble = bubbleOf(10);
+    expect(aBubble).toHaveAttribute("data-testid", "stack-callout");
+    const bell = within(aBubble!).getByRole("button", { name: /auto-pass/i });
+    await tabTo(() => document.activeElement === bell);
+    await user.keyboard("{Enter}");
+    const menu = screen.getByRole("menu");
+    await user.tab();
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    // Tab went into A's menu, not on to B: A's bubble and its menu are both still there.
+    const onlyThis = within(menu).getByRole("menuitem", { name: /only this one/i });
+    expect(onlyThis).toHaveFocus();
+    expect(bubbleOf(10)).toBe(aBubble);
+    await user.keyboard("{Enter}");
+    expect(dispatchActionMock).toHaveBeenCalledWith({
+      type: "SetPriorityYield",
+      data: { op: { type: "Add", data: { source_id: 10, scope: "ThisObject" } } },
+    });
+  });
 });
 
 // Howard, 2026-12-06: when the stack emptied, the open ability bubble (drawn in the board layer,

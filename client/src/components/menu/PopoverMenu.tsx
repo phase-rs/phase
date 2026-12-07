@@ -197,6 +197,18 @@ export function PopoverMenu({
       if (event.key === "Escape") {
         close();
         if (variant === "menu") focusTrigger();
+        return;
+      }
+      // The menu is portaled to the end of the page, so Tab from its trigger would skip it:
+      // Tab from the trigger of an open menu goes to the menu's first option instead.
+      if (event.key === "Tab" && !event.shiftKey && !event.defaultPrevented
+        && document.activeElement === triggerRef.current) {
+        const first = menuRef.current?.querySelector<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        );
+        if (!first) return;
+        event.preventDefault();
+        first.focus();
       }
     };
     window.addEventListener("pointerdown", onPointerDown, true);

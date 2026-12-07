@@ -185,6 +185,44 @@ describe("PopoverMenu", () => {
     return { dialog: screen.getByRole("dialog", { name: "Layout" }), trigger };
   }
 
+  // The menu is portaled to the end of the page: content between its trigger and that point
+  // (here a later control) took Tab from the trigger, and the menu was never reached.
+  it("tab_from_an_open_menus_trigger_goes_to_its_first_option", () => {
+    render(
+      <>
+        <PopoverMenu ariaLabel="Auto-pass" variant="menu">
+          {(close) => (
+            <>
+              <button type="button" role="menuitem" onClick={close}>Only this one</button>
+              <button type="button" role="menuitem" onClick={close}>All copies</button>
+            </>
+          )}
+        </PopoverMenu>
+        <button type="button">Later control</button>
+      </>,
+    );
+    const trigger = screen.getByRole("button", { name: "Auto-pass" });
+    fireEvent.click(trigger);
+    act(() => trigger.focus());
+    // Reach guard: the menu is open and the trigger, not an option, has focus.
+    expect(screen.getByRole("menu", { name: "Auto-pass" })).toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    const event = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    act(() => { trigger.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+    expect(screen.getByRole("menuitem", { name: "Only this one" })).toHaveFocus();
+    // Shift+Tab and Tab with the menu shut keep their native order.
+    const back = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true });
+    act(() => trigger.focus());
+    act(() => { trigger.dispatchEvent(back); });
+    expect(back.defaultPrevented).toBe(false);
+    fireEvent.click(trigger);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    const shut = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    act(() => { trigger.dispatchEvent(shut); });
+    expect(shut.defaultPrevented).toBe(false);
+  });
+
   it("moves_focus_into_an_opt_in_dialog_on_open", () => {
     const { dialog } = openDialog();
 

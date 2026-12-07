@@ -572,6 +572,10 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const handleCalloutKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (dismissCallout(event)) return;
     if (event.key !== "Tab" || !calloutEnteredFromCardRef.current || !cardRef.current || !calloutRef.current) return;
+    // A menu opened from the bubble is portaled after it, so Tab from its trigger reaches
+    // the menu's options natively; leaving for the next row would replace this bubble and
+    // take the open menu with it.
+    if (openCalloutMenus.current > 0) return;
     const inCallout = tabbables(calloutRef.current, false);
     const edge = event.shiftKey ? inCallout[0] : inCallout[inCallout.length - 1];
     if (document.activeElement !== edge) return;

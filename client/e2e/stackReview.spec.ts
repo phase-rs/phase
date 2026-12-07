@@ -1598,6 +1598,33 @@ async function expectBoundedHeader(page: Page, inset = 0, count = "1") {
     .or(header.getByText(count, { exact: true })).or(header.getByRole("button")).all()) await hitTest(item);
 }
 
+// Matt, third review of the bubble, F2: Tab from the bubble's last control, its bell, once
+// its menu was open went on to the next row, whose bubble replaced this one's and took the menu.
+test("third bubble review F2: the keyboard alone picks an option of a covered row's auto-pass menu", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await loadBoard(page, { landfall: "imagos" });
+  const covered = page.locator('[data-stack-entry="200"]');
+  const next = page.locator('[data-stack-entry="201"]');
+  // The two triggers come from different Imagos (imagoBoardState), so "Only this one" is one row's.
+  await tabTo(page, covered);
+  const bell = shownCallout(page).getByRole("button", { name: "Auto-pass this trigger", exact: true });
+  await tabTo(page, bell);
+  await expect(covered).toHaveAttribute("aria-describedby", await shownCallout(page).getAttribute("id") ?? "");
+  await page.keyboard.press("Enter");
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Tab");
+  const onlyThis = menu.getByRole("menuitem", { name: /Only this one/ });
+  await expect(onlyThis).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeHidden();
+  // The covered row's trigger auto-passes; the next row's does not.
+  await openCallout(page, covered);
+  await expect(shownCallout(page).getByRole("button", { name: "Auto-passing — change or revoke", exact: true })).toBeVisible();
+  await openCallout(page, next);
+  await expect(shownCallout(page).getByRole("button", { name: "Auto-pass this trigger", exact: true })).toBeVisible();
+});
+
 for (const dock of ["left", "right"] as const) {
   test(`fourth review F1: open landscape log retains two Imago controllers and scrolling, ${dock}`, async ({ page }) => {
     await page.setViewportSize({ width: 900, height: 800 });
