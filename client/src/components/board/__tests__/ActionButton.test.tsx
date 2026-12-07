@@ -362,11 +362,12 @@ describe("ActionButton", () => {
 
     render(<ActionButton />);
 
-    const resolve = screen.getByRole("button", { name: "Resolve" });
+    const resolve = screen.queryByRole("button", { name: "Resolve" });
+    expect(resolve).toBeInTheDocument();
     expect(resolve).toBeEnabled();
     expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
     expect(screen.queryByRole("button", { name: /^Resolve All/ })).not.toBeInTheDocument();
-    fireEvent.click(resolve);
+    fireEvent.click(resolve as HTMLElement);
     expect(vi.mocked(dispatchAction)).toHaveBeenLastCalledWith({ type: "PassPriority" });
   });
 
@@ -376,7 +377,9 @@ describe("ActionButton", () => {
 
     render(<ActionButton />);
 
-    expect(screen.getByRole("button", { name: "Resolve" })).toBeDisabled();
+    const resolve = screen.queryByRole("button", { name: "Resolve" });
+    expect(resolve).toBeInTheDocument();
+    expect(resolve).toBeDisabled();
   });
 
   it("reads Full Control from the viewer's own seat, not another seat's", () => {
@@ -411,7 +414,9 @@ describe("ActionButton", () => {
 
     render(<ActionButton />);
 
-    expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
+    const resolve = screen.queryByRole("button", { name: "Resolve" });
+    expect(resolve).toBeInTheDocument();
+    expect(resolve).toBeEnabled();
     expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
   });
 
