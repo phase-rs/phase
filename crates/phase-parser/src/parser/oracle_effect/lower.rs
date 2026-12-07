@@ -7223,11 +7223,23 @@ pub(crate) fn strip_player_scope_subject(
     text: &str,
     target_anchor_in_scope: bool,
 ) -> (Option<PlayerFilter>, String) {
+    strip_player_scope_subject_with_discard_antecedent(text, target_anchor_in_scope, false)
+}
+
+pub(super) fn strip_player_scope_subject_with_discard_antecedent(
+    text: &str,
+    target_anchor_in_scope: bool,
+    discard_antecedent_in_scope: bool,
+) -> (Option<PlayerFilter>, String) {
     let (scope, stripped) = strip_linked_exile_owner_subject(text);
     if scope.is_some() {
         return (scope, stripped);
     }
-    strip_each_player_subject(text, target_anchor_in_scope)
+    strip_each_player_subject_with_discard_antecedent(
+        text,
+        target_anchor_in_scope,
+        discard_antecedent_in_scope,
+    )
 }
 
 /// CR 101.4 + CR 608.2c + CR 109.5: Strip a prepositional player-scoped
@@ -7315,6 +7327,14 @@ pub(crate) fn parse_each_of_triggering_players_opponents(
 pub(super) fn strip_each_player_subject(
     text: &str,
     target_anchor_in_scope: bool,
+) -> (Option<PlayerFilter>, String) {
+    strip_each_player_subject_with_discard_antecedent(text, target_anchor_in_scope, false)
+}
+
+fn strip_each_player_subject_with_discard_antecedent(
+    text: &str,
+    target_anchor_in_scope: bool,
+    discard_antecedent_in_scope: bool,
 ) -> (Option<PlayerFilter>, String) {
     // CR 701.9a + CR 608.2c: Reserve only the exact Kroxa/Strongarm
     // mandatory-FILTERED decline-tail grammar — with or without the "this
@@ -7510,7 +7530,8 @@ pub(super) fn strip_each_player_subject(
     // draw or had an empty library is excluded). Like the "who controls" /
     // attribute clauses above, the relative clause MUST be consumed and reflected
     // in the scope; dropping it would over-apply the effect to every player.
-    if let Some((action_scope, after_clause)) = strip_performed_action_this_way_clause(&scope, rest)
+    if let Some((action_scope, after_clause)) =
+        strip_performed_action_this_way_clause(&scope, rest, discard_antecedent_in_scope)
     {
         let deconjugated = subject::deconjugate_verb(&after_clause);
         return (Some(action_scope), deconjugated);
@@ -8375,6 +8396,7 @@ fn strip_chosen_number_clause(base: &PlayerFilter, rest: &str) -> Option<(Player
 fn strip_performed_action_this_way_clause(
     base: &PlayerFilter,
     rest: &str,
+    discard_antecedent_in_scope: bool,
 ) -> Option<(PlayerFilter, String)> {
     use crate::types::ability::PlayerRelation;
     let relation = match base {
@@ -8412,6 +8434,11 @@ fn strip_performed_action_this_way_clause(
     };
     let (remainder, action) =
         crate::parser::oracle_quantity::parse_who_action_this_way(rest).ok()?;
+    if action == crate::types::event_kinds::PlayerActionKind::Discard
+        && !discard_antecedent_in_scope
+    {
+        return None;
+    }
     let verb_phrase = remainder.trim_start();
     if verb_phrase.is_empty() {
         return None;

@@ -189,6 +189,7 @@ mod bombur_gentle_dreamer_conditional_untap;
 mod boneyard_parley_pile_separation;
 mod boon_reflection_gain_life_drain;
 mod booster_tutor_open_pack;
+mod borderland_explorer_relative_discard;
 mod borg_cube_assimilate;
 mod borg_queen_assimilate;
 mod borg_queen_exile_until_assimilate;
