@@ -10,6 +10,7 @@ import type {
   AiLlmProposalResult,
   AiProposalSubmission,
   ContestDriveResult,
+  DeckPrinting,
   FormatConfig,
   GameAction,
   GameEvent,
@@ -58,6 +59,17 @@ import {
 } from "./state-codec-runtime";
 import { debugLog } from "../game/debugLog";
 import { notifyEngineSlow } from "../game/engineRecovery";
+
+type AcceptedLimitedCopy = { name: string; printing?: DeckPrinting["printing"] };
+
+export interface AcceptedLimitedRegistration {
+  main_slots: Array<({ kind: "physical" } & AcceptedLimitedCopy) | { kind: "virtual" }>;
+  sideboard: AcceptedLimitedCopy[];
+  companion_index?: number;
+}
+
+/** Registrations in deck seat order, with null for a names-only seat. */
+export type AcceptedLimitedRegistrations = Array<AcceptedLimitedRegistration | null>;
 
 type EngineResponse =
   | { type: "result"; id: number; data: unknown }
@@ -331,6 +343,7 @@ export class EngineWorkerClient {
     playerCount?: number,
     firstPlayer?: number,
     draftSessionMinDeckSize?: number,
+    acceptedRegistrations?: AcceptedLimitedRegistrations,
   ): Promise<SubmitResult> {
     return this.request<SubmitResult>({
       type: "initializeGame",
@@ -341,6 +354,7 @@ export class EngineWorkerClient {
       playerCount,
       firstPlayer,
       draftSessionMinDeckSize,
+      acceptedRegistrations,
     });
   }
 
@@ -360,6 +374,7 @@ export class EngineWorkerClient {
     firstPlayer?: number,
     draftSessionMinDeckSize?: number,
     retainedDeckPrintings?: true,
+    acceptedRegistrations?: AcceptedLimitedRegistrations,
   ): Promise<SubmitResult> {
     return this.request<SubmitResult>({
       type: "initializeMultiplayerHostGame",
@@ -371,6 +386,7 @@ export class EngineWorkerClient {
       firstPlayer,
       draftSessionMinDeckSize,
       retainedDeckPrintings,
+      acceptedRegistrations,
     });
   }
 

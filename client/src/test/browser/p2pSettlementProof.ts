@@ -3,7 +3,9 @@ import { createRoot, type Root } from "react-dom/client";
 import "../../i18n";
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
 import { persistedGameStateView, type GameAction, type GameEvent, type PhaseStop, type SubmitResult } from "../../adapter/types";
-import { getSharedAdapter, type WasmAdapter } from "../../adapter/wasm-adapter";
+import { getSharedAdapter, WasmAdapter } from "../../adapter/wasm-adapter";
+import type { AcceptedLimitedRegistrations } from "../../adapter/engine-worker-client";
+import type { GameState } from "../../adapter/types";
 import { formatMetadata } from "../../data/formatRegistry";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import type { PeerSession } from "../../network/peer";
@@ -117,6 +119,51 @@ class BinaryConnection extends FakeDataConnection {
     this.pendingDecodes.push(this.forwardQueue);
   }
 }
+
+async function draftWorkerInitializersKeepTheSelectedFinish(): Promise<void> {
+  const rats = "Typhoid Rats";
+  const main_deck = [rats, ...Array<string>(39).fill("Forest")];
+  const registration: AcceptedLimitedRegistrations = [{
+    main_slots: [
+      { kind: "physical", name: rats, printing: {
+        set_code: "isd", collector_number: "120", finish: { foil: "standard" },
+      } },
+      ...Array.from({ length: 39 }, () => ({ kind: "virtual" as const })),
+    ],
+    sideboard: [{ name: rats, printing: { set_code: "isd", collector_number: "120", finish: "nonfoil" } }],
+  }, null];
+  const payload = {
+    player: { main_deck, sideboard: [rats] },
+    opponent: { main_deck: Array<string>(40).fill("Forest") },
+  };
+  const config = formatMetadata("Limited")!.default_config;
+  for (const host of [false, true]) {
+    const wasm = new WasmAdapter();
+    try {
+      await wasm.initialize();
+      requirePremise(wasm.getEngineClient(), "draft proof is using the real worker");
+      if (host) {
+        await wasm.initializeMultiplayerHostGame(payload, config, 2, undefined, 0, undefined, undefined, registration);
+      } else {
+        await wasm.initializeGame(payload, config, 2, undefined, 0, undefined, registration);
+      }
+      const { state } = JSON.parse(await wasm.exportPersistenceState()) as { state: GameState };
+      const copies = Object.values(state.objects).filter((object) =>
+        object.owner === 0 && object.name === rats && (object.zone === "Library" || object.zone === "Hand"));
+      requirePremise(copies.length === 1, "the selected Rat is in the live starting deck");
+      const printing = copies[0].printing;
+      requirePremise(
+        printing?.set_code === "isd" && printing.collector_number === "120"
+          && typeof printing.resolved_finish === "object" && printing.resolved_finish.foil === "standard",
+        `the ${host ? "host" : "local"} worker retains the selected Rat's printing and foil finish`,
+      );
+    } finally {
+      wasm.dispose();
+    }
+  }
+}
+
+Reflect.set(globalThis, "draftWorkerInitializersKeepTheSelectedFinish", draftWorkerInitializersKeepTheSelectedFinish);
 
 const channel = new BinaryConnection();
 const peer = { id: "settlement-proof", destroy() {} } as unknown as TransportPeer;

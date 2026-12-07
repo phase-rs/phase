@@ -1,3 +1,4 @@
+import type { AcceptedLimitedRegistrations } from "./engine-worker-client";
 /**
  * Engine Web Worker — owns a dedicated WASM instance and handles all engine operations.
  *
@@ -134,6 +135,7 @@ type EngineRequest =
       firstPlayer?: number;
       /** Present only for an accepted draft's match: selects the draft-match initializer. */
       draftSessionMinDeckSize?: number;
+      acceptedRegistrations?: AcceptedLimitedRegistrations;
     }
   | {
       type: "initializeMultiplayerHostGame";
@@ -145,6 +147,7 @@ type EngineRequest =
       playerCount?: number;
       firstPlayer?: number;
       draftSessionMinDeckSize?: number;
+      acceptedRegistrations?: AcceptedLimitedRegistrations;
       retainedDeckPrintings?: true;
     }
   | { type: "submitAction"; id: number; actor: number; action: GameAction }
@@ -512,6 +515,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
             msg.playerCount ?? undefined,
             msg.firstPlayer ?? undefined,
             msg.draftSessionMinDeckSize,
+            msg.acceptedRegistrations,
           );
         const failure = classifyInitFailure(gameResult);
         if (failure) {
@@ -558,6 +562,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
             msg.playerCount ?? undefined,
             msg.firstPlayer ?? undefined,
             msg.draftSessionMinDeckSize,
+            msg.acceptedRegistrations,
           );
         const failure = classifyInitFailure(gameResult);
         if (failure) {

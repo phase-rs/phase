@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import initDraft from "@wasm/draft";
 import initEngine, {
-  export_game_state_json, get_legal_actions_js, initialize_draft_match_game, initialize_game, load_card_database as loadEngineCards,
+  clear_game_state, export_game_state_json, get_legal_actions_js, submit_action, initialize_draft_match_game, initialize_game, load_card_database as loadEngineCards,
 } from "@wasm/engine";
 
 const { hostRoom, saveDraftHostSession } = vi.hoisted(() => ({
@@ -37,6 +37,8 @@ import {
 import { P2PDraftHost } from "../p2p-draft-host";
 import { formatMetadata } from "../../data/formatRegistry";
 import type { PersistedDraftHostSession } from "../../services/draftPersistence";
+import type { CardPrinting, DeckPrinting, GameAction, GameState, ManaType } from "../types";
+import type { AcceptedLimitedRegistrations } from "../engine-worker-client";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 
 const wasmDir = resolve(__dirname, "../../wasm");
@@ -585,4 +587,156 @@ describe("custom Cube submission to real Limited game", () => {
     expect(resolved.llmOutcome.used, resolved.llmOutcome.error).toBe(true);
     expect(resolved.view.seats[1].fifo_progress?.completed_steps).toBe(1);
   }, 300_000);
+  it.each([true, false])("draft_wasm_gyruda_reveal_purchase_or_decline_then_living_wish (reveal=%s)", async (reveal) => {
+    const fixtureDir = resolve(__dirname, "../../../../crates/engine/tests/fixtures/integration_cards");
+    const gyruda = "Gyruda, Doom of Depths";
+    const wish = "Living Wish";
+    const cards = await Promise.all(["Forest", gyruda, wish].map(async (name) => {
+      const key = name.toLowerCase();
+      const rows = await readFile(resolve(fixtureDir, `${key[0]}.jsonl`), "utf8");
+      const entry = rows.split("\n").find((row) => row.startsWith(`{"key":"${key}",`));
+      if (!entry) throw new Error(`No printed card fixture for ${name}`);
+      const { card } = JSON.parse(entry) as { card: unknown };
+      return [key, card] as const;
+    }));
+    expect(loadEngineCards(JSON.stringify(Object.fromEntries(cards)))).toBe(3);
+    try {
+      const stamp = (collector_number: string, finish: NonNullable<CardPrinting["resolved_finish"]>) => ({
+        set_code: "iko", collector_number, finish,
+      });
+      const foil = stamp("351", { foil: "standard" });
+      const nonfoil = stamp("221", "nonfoil");
+      const wishCount = 4;
+      const main_deck = [...Array<string>(wishCount).fill(wish), ...Array<string>(40 - wishCount).fill("Forest")];
+      const sideboard = [gyruda, gyruda];
+      const registrations: AcceptedLimitedRegistrations = [{
+        main_slots: main_deck.map((name) => name === wish
+          ? { kind: "physical", name, printing: { set_code: "a25", collector_number: "179" } }
+          : { kind: "virtual" }),
+        sideboard: [{ name: gyruda, printing: nonfoil }, { name: gyruda, printing: foil }],
+        companion_index: 1,
+      }, null];
+      const payload = {
+        player: { main_deck, sideboard, companion: [gyruda] },
+        opponent: { main_deck: Array<string>(40).fill("Forest") },
+      };
+      const config = { ...formatMetadata("Limited")!.default_config, allow_debug_actions: true };
+      // Seed 3 gives the declining player two Living Wishes in the kept opener.
+      const result = initialize_draft_match_game(payload, 3, config, { match_type: "Bo1" }, 2, 0, 40, registrations);
+      expect(result.error, result.reasons?.join("; ")).not.toBe(true);
+
+      const stateOf = () => (JSON.parse(export_game_state_json()) as {
+        state: GameState & { deck_pools: Array<{ printings: { rows: DeckPrinting[] } }> };
+      }).state;
+      const act = (actor: number, action: GameAction) => {
+        const outcome = submit_action(actor, action);
+        expect(outcome.status, JSON.stringify({ action, outcome })).toBe("applied");
+        expect(outcome.result?.disposition ?? "Applied").toBe("Applied");
+        return stateOf();
+      };
+      const addMana = (mana: ManaType[]) =>
+        act(0, { type: "Debug", data: { type: "AddMana", data: { player_id: 0, mana } } });
+      const assertStamp = (printing: CardPrinting | null | undefined, expected: typeof foil) => {
+        expect(printing).toMatchObject({ ...expected, resolved_finish: expected.finish });
+      };
+      const ownedInHand = (name: string) => Object.values(stateOf().objects).filter((object) =>
+        object.owner === 0 && object.zone === "Hand" && object.name === name);
+      const assertMainPriority = (state: GameState) => {
+        expect(state.phase).toBe("PreCombatMain");
+        expect(state.active_player).toBe(0);
+        expect(state.waiting_for).toEqual({ type: "Priority", data: { player: 0 } });
+        expect(state.stack).toHaveLength(0);
+      };
+
+      // CR 103.2b: The actor is offered the dedicated Gyruda before mulligans.
+      const initial = stateOf();
+      const opening = initial.waiting_for;
+      if (opening.type !== "CompanionReveal") throw new Error(`Expected companion reveal, got ${opening.type}`);
+      expect(opening.data.player).toBe(0);
+      const [candidate] = opening.data.eligible_companions;
+      expect(opening.data.eligible_companions).toEqual([{ name: gyruda, source: { type: "Dedicated" } }]);
+      const rows = initial.deck_pools[0].printings.rows;
+      const wishes = Object.values(initial.objects).filter((object) => object.owner === 0 && object.name === wish);
+      expect(wishes).toHaveLength(wishCount);
+      for (const card of wishes) {
+        expect(card.printing).toMatchObject({ set_code: "a25", collector_number: "179" });
+      }
+      let state = act(0, { type: "DeclareCompanion", data: {
+        choice: reveal ? { type: "Reveal", data: candidate } : { type: "Decline" },
+      } });
+      for (const actor of [0, 1]) {
+        const waiting = state.waiting_for;
+        if (waiting.type !== "MulliganDecision") throw new Error(`Expected mulligan for ${actor}`);
+        expect(waiting.data.pending.map((entry) => entry.player)).toContain(actor);
+        state = act(actor, { type: "MulliganDecision", data: { choice: { type: "Keep" } } });
+      }
+      for (let step = 0; step < 12 && state.phase !== "PreCombatMain"; step++) {
+        const waiting = state.waiting_for;
+        if (waiting.type !== "Priority") throw new Error(`Unexpected pre-main prompt ${waiting.type}`);
+        state = act(waiting.data.player, { type: "PassPriority" });
+      }
+      assertMainPriority(state);
+      expect(ownedInHand(gyruda)).toHaveLength(0);
+      expect(ownedInHand(wish).length).toBeGreaterThanOrEqual(reveal ? 1 : 2);
+
+      if (reveal) {
+        // CR 116.2g: Pay for the revealed copy through the companion special action.
+        addMana(["Green", "Green", "Green"]);
+        assertMainPriority(act(0, { type: "CompanionToHand" }));
+        const purchased = ownedInHand(gyruda);
+        expect(purchased).toHaveLength(1);
+        assertStamp(purchased[0].printing, foil);
+      }
+
+      const wishForCopy = (available: number, expected: typeof foil) => {
+        const before = new Set(ownedInHand(gyruda).map((object) => object.id));
+        const spell = ownedInHand(wish)[0];
+        expect(spell, "Living Wish must be in the kept hand").toBeDefined();
+        addMana(["Green", "Green"]);
+        // CR 601.2: Cast through the public action and pass both priority windows.
+        let current = act(0, { type: "CastSpell", data: {
+          object_id: spell.id, card_id: spell.card_id, targets: [], payment_mode: { type: "Auto" },
+        } });
+        expect(current.stack.map((entry) => entry.source_id)).toEqual([spell.id]);
+        for (const actor of [0, 1]) {
+          expect(current.waiting_for).toEqual({ type: "Priority", data: { player: actor } });
+          current = act(actor, { type: "PassPriority" });
+        }
+        const waiting = current.waiting_for;
+        if (waiting.type !== "OutsideGameChoice") throw new Error(`Expected Wish choice, got ${waiting.type}`);
+        expect(waiting.data).toMatchObject({ player: 0, source_id: spell.id, destination: "Hand" });
+        const offers = waiting.data.choices.filter((entry) => entry.name === gyruda);
+        expect(offers).toHaveLength(1);
+        const [offered] = offers;
+        // CR 400.11a: These copies are outside the game in the sideboard.
+        expect(offered.count).toBe(available);
+        if (offered.source.type !== "Sideboard") throw new Error("Expected a sideboard Gyruda");
+        current = act(0, { type: "ChooseOutsideGameCards", data: {
+          selections: [{ type: "Sideboard", data: { sideboard_index: offered.source.data.sideboard_index } }],
+        } });
+        assertMainPriority(current);
+        expect(current.objects[spell.id]?.zone).toBe("Exile");
+        const received = ownedInHand(gyruda).filter((object) => !before.has(object.id));
+        expect(received).toHaveLength(1);
+        assertStamp(received[0].printing, expected);
+      };
+
+      wishForCopy(reveal ? 1 : 2, nonfoil);
+      if (!reveal) wishForCopy(1, foil);
+      expect(rows.find((row) => row.section === "companion" && row.name === gyruda)?.printing).toEqual(foil);
+      expect(rows.find((row) => row.section === "sideboard" && row.name === gyruda)?.printing).toEqual(nonfoil);
+
+      const beforeRefusal = export_game_state_json();
+      const refusal = initialize_draft_match_game(
+        { ...payload, ai_decks: [payload.opponent] }, 3, config, { match_type: "Bo1" }, 2, 0, 40,
+        [...registrations, null],
+      );
+      expect(refusal).toMatchObject({ error: true, reasons: ["Accepted registrations do not match the game seats"] });
+      expect(export_game_state_json()).toBe(beforeRefusal);
+    } finally {
+      clear_game_state();
+      loadEngineCards(cardData());
+    }
+  });
+
 });
