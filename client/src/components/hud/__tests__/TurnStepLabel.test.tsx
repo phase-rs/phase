@@ -5,7 +5,7 @@
  * and stores so the copy is what a player sees.
  */
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DerivedViews, FormatConfig } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -177,5 +177,58 @@ describe("TurnStepLabel", () => {
     expect(label).toHaveTextContent("Turn continues (no active player)");
     expect(label).not.toHaveTextContent("Sorin");
     expect(label).toHaveClass("text-slate-300");
+  });
+
+  // The boxes are the ones measured on a 320x568 phone: the action panel's
+  // column starts at x=172, and the line centres on the plate at x=136.
+  function layOut({ labelWidth, labelTop }: { labelWidth: number; labelTop: number }) {
+    const panel = document.createElement("div");
+    panel.setAttribute("data-mobile-action-right", "");
+    document.body.appendChild(panel);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        if (this === panel) return new DOMRect(172, 378, 136, 120);
+        if (this.getAttribute("data-testid") !== "turn-step-label") return new DOMRect();
+        const style = (this as HTMLElement).style;
+        const { marginLeft } = style;
+        const width = parseFloat(style.width) || labelWidth;
+        return new DOMRect(136 - width / 2 + (parseFloat(marginLeft) || 0), labelTop, width, 20);
+      },
+    );
+    setup({ seat: 0, players: 2, activePlayer: 1 });
+    render(<TurnStepLabel />);
+    const label = screen.getByTestId("turn-step-label");
+    return {
+      label,
+      remove: () => {
+        panel.remove();
+        vi.restoreAllMocks();
+      },
+    };
+  }
+
+  it("moves the floating line left of the action panel where the two are level", () => {
+    const { label, remove } = layOut({ labelWidth: 150, labelTop: 383 });
+    // Right edge 211 comes back to 166, six pixels short of the panel.
+    expect(label.style.marginLeft).toBe("-45px");
+    expect(label.style.width).toBe("");
+    expect(label.style.whiteSpace).toBe("");
+    remove();
+  });
+
+  it("wraps the floating line only when the room left of the panel is too small", () => {
+    const { label, remove } = layOut({ labelWidth: 220, labelTop: 383 });
+    expect(label.style.width).toBe("158px");
+    expect(label.style.whiteSpace).toBe("normal");
+    expect(label.getBoundingClientRect().left).toBe(8);
+    expect(label.getBoundingClientRect().right).toBe(166);
+    remove();
+  });
+
+  it("leaves the floating line where it is when it sits above the action panel", () => {
+    const { label, remove } = layOut({ labelWidth: 150, labelTop: 340 });
+    expect(label.style.marginLeft).toBe("");
+    expect(label.style.width).toBe("");
+    remove();
   });
 });

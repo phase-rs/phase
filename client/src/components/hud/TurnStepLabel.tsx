@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { Phase } from "../../adapter/types.ts";
+import { useClearOfActionPanel } from "../../hooks/useClearOfActionPanel.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
@@ -88,16 +90,22 @@ export function TurnStepLabel({
 } = {}) {
   const { t } = useTranslation("game");
   const text = useTurnStepText();
+  const line = text
+    ? t("stateDisplay.stepAndTurn", { step: text.step, turn: text.turn })
+    : "";
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
+  useClearOfActionPanel(placement === "floating" ? element : null, line);
   if (!text) return null;
   return (
     <div
+      ref={setElement}
       data-testid="turn-step-label"
       className={`${placement === "inline"
         ? "inline-block max-w-full"
         : "pointer-events-none absolute bottom-full left-1/2 z-30 mb-1 max-w-[min(22rem,calc(100vw-1rem))] -translate-x-1/2"
       } truncate whitespace-nowrap rounded-md border border-white/15 bg-slate-950/90 px-1.5 py-0.5 text-center text-[11px] font-semibold tracking-[0.04em] [@media(max-height:500px)]:hidden ${text.tone} ${className}`}
     >
-      {t("stateDisplay.stepAndTurn", { step: text.step, turn: text.turn })}
+      {line}
     </div>
   );
 }
