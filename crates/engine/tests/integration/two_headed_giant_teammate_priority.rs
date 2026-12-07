@@ -3190,3 +3190,216 @@ fn rotated_window_evaluates_phase_stops_and_low_use_on_team_turn() {
         "reach: Standard mode must hold the Bolt window"
     );
 }
+
+// ===========================================================================
+// A teammate on standing Auto-pass behind a holder that keeps its window.
+// ===========================================================================
+
+fn select_auto_pass_mode(runner: &mut GameRunner, seat: PlayerId) {
+    game_engine::apply(
+        runner.state_mut(),
+        seat,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::AutoPass,
+        },
+    )
+    .expect("a seat may always set its own mode");
+}
+
+fn arm_auto_pass(runner: &mut GameRunner, seat: PlayerId, mode: AutoPassRequest) {
+    game_engine::apply(runner.state_mut(), seat, GameAction::SetAutoPass { mode })
+        .expect("a seat may arm a request on its team's window");
+}
+
+fn assert_window(runner: &GameRunner, seat: PlayerId) {
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == seat
+        ),
+        "expected the window on {seat:?}, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+fn offers_cast(runner: &GameRunner, viewer: PlayerId, spell: ObjectId) -> bool {
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), viewer);
+    actions.iter().any(|action| {
+        matches!(
+            action,
+            GameAction::CastSpell { object_id, .. } if *object_id == spell
+        )
+    })
+}
+
+/// CR 805.5b + CR 117.3d: the holder's Pass turn request stops at an opposing
+/// spell and keeps the holder's window. The teammate on standing Auto-pass still
+/// passes from its own setting, at both turn boundaries.
+#[test]
+fn a_stopped_pass_turn_request_does_not_stop_an_auto_pass_teammate() {
+    for until in [
+        TurnBoundary::EndOfCurrentTurn,
+        TurnBoundary::MyNextTurnStart,
+    ] {
+        let (sc, ids) = staged_bolt_scenario();
+        let mut runner = sc.build();
+        park_p0(&mut runner);
+        select_auto_pass_mode(&mut runner, P1);
+        arm_auto_pass(
+            &mut runner,
+            P0,
+            AutoPassRequest::UntilTurnBoundary { until },
+        );
+        assert_window(&runner, P2);
+        let _committed = runner.cast(ids.bolt).target_player(P0).commit();
+        assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+
+        runner
+            .pass_holding_team()
+            .expect("opposing team passes back");
+
+        assert_eq!(
+            passes_set(&runner),
+            BTreeSet::from([P2, P3, P1]),
+            "{until:?}"
+        );
+        assert_window(&runner, P0);
+        assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+        assert_eq!(
+            runner.state().auto_pass.get(&P0),
+            Some(&AutoPassMode::UntilTurnBoundary { until }),
+            "the holder's request stays stored"
+        );
+        assert!(offers_cast(&runner, P0, ids.p0_bolt), "{until:?}");
+        let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), P1);
+        assert!(
+            !ai_support::auto_pass_recommended_for_viewer(runner.state(), P1, &actions),
+            "P1 has already passed"
+        );
+    }
+}
+
+/// CR 805.5b + CR 117.3d: a holder on Auto-pass whose window carries a legacy
+/// latch keeps it, and the teammate on standing Auto-pass still passes.
+#[test]
+fn a_legacy_latched_holder_does_not_stop_an_auto_pass_teammate() {
+    let (sc, ids) = staged_bolt_scenario();
+    let mut runner = sc.build();
+    park_p0(&mut runner);
+    runner
+        .pass_holding_team()
+        .expect("active team passes to P2");
+    assert_window(&runner, P2);
+    let _committed = runner.cast(ids.bolt).target_player(P0).commit();
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    select_auto_pass_mode(&mut runner, P0);
+    select_auto_pass_mode(&mut runner, P1);
+    // Only a save or record from the previous reading carries the latch.
+    runner.state_mut().priority_passing_interrupted.insert(P0);
+
+    runner
+        .pass_holding_team()
+        .expect("opposing team passes back");
+
+    assert!(
+        runner.state().priority_passing_interrupted.contains(&P0),
+        "reach: P0's latch is live"
+    );
+    assert_eq!(passes_set(&runner), BTreeSet::from([P2, P3, P1]));
+    assert_window(&runner, P0);
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert!(offers_cast(&runner, P0, ids.p0_bolt));
+}
+
+/// CR 507.2 + CR 805.5b + CR 117.3d: the holder's phase stop ends its Pass turn
+/// request at beginning of combat. The request is dropped, the window stays the
+/// holder's, and the teammate on standing Auto-pass still passes.
+#[test]
+fn a_phase_stop_ending_the_holders_request_does_not_stop_an_auto_pass_teammate() {
+    let (sc, _) = staged_bolt_scenario();
+    let mut runner = sc.build();
+    park_p0(&mut runner);
+    select_auto_pass_mode(&mut runner, P1);
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPhaseStops {
+            stops: vec![PhaseStop {
+                phase: Phase::BeginCombat,
+                scope: PhaseStopScope::AllTurns,
+            }],
+        },
+    )
+    .expect("P0 sets a stop at beginning of combat");
+    arm_auto_pass(
+        &mut runner,
+        P0,
+        AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    );
+    assert_window(&runner, P2);
+
+    runner.pass_holding_team().expect("opposing team passes");
+
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+    assert_eq!(passes_set(&runner), BTreeSet::from([P1]));
+    assert_window(&runner, P0);
+    assert!(
+        !runner.state().auto_pass.contains_key(&P0),
+        "the finished request is dropped"
+    );
+}
+
+/// CR 805.5b + CR 117.3d: on a shared side of three (Archenemy's heroes) the
+/// holder's Pass turn request stops at an opposing spell. The member on standing
+/// Auto-pass passes; the bounded request between them waits.
+#[test]
+fn a_bounded_request_behind_a_stopped_holder_waits_on_a_side_of_three() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut sc = GameScenario::new_with_format(FormatConfig::archenemy(), 4, 42);
+    sc.at_phase(Phase::PreCombatMain);
+    let bolt = sc.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    sc.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut runner = sc.build();
+    // The heroes' turn, parked on P1.
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+
+    arm_auto_pass(
+        &mut runner,
+        P1,
+        AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    );
+    runner.pass_holding_team().expect("P2 and P3 pass");
+    assert_window(&runner, P0);
+    let _committed = runner.cast(bolt).target_player(P1).commit();
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
+    assert_window(&runner, P1);
+    assert_eq!(passes_set(&runner), BTreeSet::from([P0]));
+
+    select_auto_pass_mode(&mut runner, P3);
+    arm_auto_pass(&mut runner, P2, AutoPassRequest::UntilStackEmpty);
+
+    assert_eq!(passes_set(&runner), BTreeSet::from([P0, P3]));
+    assert!(
+        matches!(
+            runner.state().auto_pass.get(&P2),
+            Some(AutoPassMode::UntilStackEmpty {
+                initial_stack_len: 1,
+                ..
+            })
+        ),
+        "P2's request stays stored, got {:?}",
+        runner.state().auto_pass.get(&P2)
+    );
+    assert!(runner.state().auto_pass.contains_key(&P1));
+    assert_window(&runner, P1);
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+}

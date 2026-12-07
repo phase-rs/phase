@@ -6882,16 +6882,20 @@ fn a_trigger_made_by_the_auto_pass_seats_own_pass_does_not_hold_it() {
     assert!(runner.state().priority_passing_interrupted.is_empty());
 }
 
-/// CR 117.3d + CR 400.2: every viewer's projection after a real opposing cast.
-/// Three seats, P0 on Auto-pass, P1 and P2 Normal. P1 casts Lightning Bolt at P0
-/// (a real cast, not a hand-built stack entry): nothing is latched for anybody, and
-/// the pass the engine publishes is the standing resolve pass for the seat that owns
-/// the window; no other viewer, and no spectator, is shown a pass destination.
+/// CR 117.3d + CR 400.2: every viewer's projection of a window reached by public
+/// actions. Three seats, P2 on Auto-pass. P0 passes, P1 casts Lightning Bolt at P0
+/// and passes, and P2 is passed from its own mode, so the window returns to P0.
+/// On that one window P0 is recommended nothing while Standard and the standing
+/// resolve pass once it selects Auto-pass. Nothing is latched for anybody, and no
+/// other viewer, and no spectator, is shown the pass, P0's mode or a latch.
 #[test]
 fn an_opposing_put_leaves_every_viewers_projection_free_of_a_latch() {
+    use crate::ai_support::{auto_pass_recommended_for_viewer, legal_actions_for_viewer};
     use crate::game::derived_views::{derive_filtered_views, PassDestination};
+    use crate::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
     use crate::game::scenario::{GameScenario, P0, P1};
     use crate::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
+    use crate::types::interaction::InteractionSessionId;
     use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 
     const P2: PlayerId = PlayerId(2);
@@ -6902,63 +6906,117 @@ fn an_opposing_put_leaves_every_viewers_projection_free_of_a_latch() {
             scenario.add_card_to_library_top(PlayerId(seat), "Forest");
         }
     }
-    let bolt = scenario
-        .add_spell_to_hand_from_oracle(
-            P1,
-            "Lightning Bolt",
-            true,
-            "Lightning Bolt deals 3 damage to any target.",
-        )
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Red],
-            generic: 0,
-        })
-        .id();
-    scenario.with_mana_pool(
-        P1,
-        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
-    );
+    let [_, bolt] = [P0, P1].map(|seat| {
+        let bolt = scenario
+            .add_spell_to_hand_from_oracle(
+                seat,
+                "Lightning Bolt",
+                true,
+                "Lightning Bolt deals 3 damage to any target.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            })
+            .id();
+        scenario.with_mana_pool(
+            seat,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+        );
+        bolt
+    });
     let mut runner = scenario.build();
-    {
-        let state = runner.state_mut();
-        state.active_player = P0;
-        state.priority_player = P0;
-        state.waiting_for = WaitingFor::Priority { player: P0 };
-        state.priority_passes.clear();
-        state.priority_pass_count = 0;
-    }
-    idle_turn::opt_in(runner.state_mut(), [0]);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId(
+            "an_opposing_put_leaves_every_viewers_projection_free_of_a_latch".into(),
+        ),
+    )
+    .unwrap();
+    idle_turn::opt_in(runner.state_mut(), [2]);
     apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
     let _ = runner.cast(bolt).target_player(P0).commit();
+    apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes");
+
+    // Reach: the window is P0's, over P1's Bolt, with nothing latched.
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(
+        runner
+            .state()
+            .priority_passes
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        [P1, P2]
+    );
     assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
-    // Hand the window to P0 so the published pass can be read for its owner.
-    {
-        let state = runner.state_mut();
-        state.priority_player = P0;
-        state.waiting_for = WaitingFor::Priority { player: P0 };
-        state.priority_passes.clear();
-    }
+    assert!(runner.state().priority_passing_interrupted.is_empty());
+
+    // Control: on Standard the same window recommends nothing.
     let state = runner.state().clone();
+    let (actions, _, _) = legal_actions_for_viewer(&state, P0);
+    assert!(!auto_pass_recommended_for_viewer(&state, P0, &actions));
+    let filtered = filter_state_for_viewer(&state, P0);
+    assert!(!derive_viewer_interaction(&state, &filtered, P0).auto_pass_recommended);
+    assert!(derive_filtered_views(&state, &filtered, Some(P0))
+        .pass_submission
+        .is_some());
+
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::AutoPass,
+        },
+    )
+    .expect("P0 selects Auto-pass");
+    let state = runner.state().clone();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
     assert!(state.priority_passing_interrupted.is_empty());
 
-    let owner = derive_filtered_views(&state, &filter_state_for_viewer(&state, P0), Some(P0));
+    let (actions, _, _) = legal_actions_for_viewer(&state, P0);
+    assert!(auto_pass_recommended_for_viewer(&state, P0, &actions));
+    let filtered = filter_state_for_viewer(&state, P0);
+    assert!(derive_viewer_interaction(&state, &filtered, P0).auto_pass_recommended);
+    let owner = derive_filtered_views(&state, &filtered, Some(P0));
     assert_eq!(owner.pass_destination, Some(PassDestination::Resolve));
+    assert!(owner.pass_submission.is_some());
 
     for viewer in [P1, P2] {
+        let (actions, _, _) = legal_actions_for_viewer(&state, viewer);
+        assert!(!auto_pass_recommended_for_viewer(&state, viewer, &actions));
         let filtered = filter_state_for_viewer(&state, viewer);
+        assert!(!filtered.priority_passing_modes.contains_key(&P0));
         assert!(filtered.priority_passing_interrupted.is_empty());
+        assert!(!derive_viewer_interaction(&state, &filtered, viewer).auto_pass_recommended);
         let views = derive_filtered_views(&state, &filtered, Some(viewer));
         assert_eq!(
             views.pass_destination, None,
             "a seat that does not own the window is shown no pass: {viewer:?}"
         );
+        assert!(views.pass_submission.is_none(), "{viewer:?}");
     }
 
     let spectator = filter_state_for_unseated_viewer(&state);
     assert!(spectator.priority_passing_interrupted.is_empty());
     assert!(spectator.priority_passing_modes.is_empty());
+    assert!(
+        !derive_viewer_interaction(&state, &spectator, PlayerId(u8::MAX)).auto_pass_recommended
+    );
     let views = derive_filtered_views(&state, &spectator, None);
     assert_eq!(views.pass_destination, None);
+    assert!(views.pass_submission.is_none());
+
+    apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 takes the pass");
+    assert!(runner.stack_names().is_empty(), "the Bolt resolved");
+    assert_eq!(runner.state().players[0].life, 17);
 }
 
 /// CR 117.3d + CR 400.2: the legacy latch and the mode stay private to their own

@@ -3024,3 +3024,118 @@ fn an_auto_pass_seat_is_recommended_over_an_ai_recheck_after_checked_restore() {
     );
     assert_eq!(state.priority_passes, resumed.priority_passes);
 }
+
+/// CR 117.3d + CR 117.1b: a Committed session the requester starts through the
+/// public actions. On Standard, another seat with a legal activation keeps its
+/// window; on its own standing Auto-pass it is passed and the spell resolves. At
+/// three seats each seat's own mode decides its own window.
+#[test]
+fn a_committed_resolve_all_passes_only_the_seats_on_standing_auto_pass() {
+    use engine::ai_support::auto_pass_recommended_for_viewer;
+    use engine::game::scenario::GameRunner;
+    use engine::types::mana::{ManaCost, ManaCostShard};
+
+    // P1 holds a Prodigal Pyromancer with `p1_mode`; at three seats so does P2,
+    // on Standard. P0 casts Lightning Bolt at P1 and starts its own Resolve All.
+    fn run(seats: u8, p1_mode: PriorityPassingMode) -> (GameRunner, Vec<ObjectId>) {
+        let mut scenario = GameScenario::new_n_player(seats, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let bolt = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Lightning Bolt",
+                true,
+                "Lightning Bolt deals 3 damage to any target.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            })
+            .id();
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+        );
+        let pyromancers = (1..seats)
+            .map(|seat| {
+                scenario
+                    .add_creature_from_oracle(
+                        PlayerId(seat),
+                        "Prodigal Pyromancer",
+                        1,
+                        1,
+                        "{T}: This creature deals 1 damage to any target.",
+                    )
+                    .id()
+            })
+            .collect();
+        let mut runner = scenario.build();
+        bind_interaction_authority(
+            runner.state_mut(),
+            InteractionSessionId(
+                "a_committed_resolve_all_passes_only_the_seats_on_standing_auto_pass".into(),
+            ),
+        )
+        .unwrap();
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::SetPriorityPassingMode { mode: p1_mode },
+        )
+        .expect("P1 sets its own mode");
+        let _ = runner.cast(bolt).target_player(P1).commit();
+        apply(
+            runner.state_mut(),
+            P0,
+            GameAction::BeginResolveAll {
+                max_resolutions: 0,
+                scope: ResolveAllScope::Own,
+            },
+        )
+        .expect("P0 begins its own Resolve All");
+        (runner, pyromancers)
+    }
+
+    let held_at = |runner: &GameRunner, seat: PlayerId, pyromancer: ObjectId| {
+        let state = runner.state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: seat });
+        assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+        let session = state
+            .stack_resolution_session
+            .as_ref()
+            .expect("the session waits on this seat");
+        assert_eq!(session.policy, StackResolutionPolicy::Committed);
+        assert_eq!(session.representatives, BTreeSet::from([P0]));
+        let (actions, _, _) = legal_actions_for_viewer(state, seat);
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                GameAction::ActivateAbility { source_id, .. } if *source_id == pyromancer
+            )),
+            "reach: {seat:?} may activate its Pyromancer, got {actions:?}"
+        );
+        assert!(!auto_pass_recommended_for_viewer(state, seat, &actions));
+        assert!(
+            !derive_viewer_interaction(state, &filter_state_for_viewer(state, seat), seat)
+                .auto_pass_recommended
+        );
+    };
+
+    let (standard, pyromancers) = run(2, PriorityPassingMode::Standard);
+    held_at(&standard, P1, pyromancers[0]);
+    assert_eq!(standard.state().priority_passes, BTreeSet::from([P0]));
+
+    let (passed, pyromancers) = run(2, PriorityPassingMode::AutoPass);
+    assert!(passed.stack_names().is_empty(), "the Bolt resolved");
+    assert_eq!(passed.state().players[1].life, 17);
+    assert!(passed.state().stack_resolution_session.is_none());
+    assert_eq!(
+        passed.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert!(!passed.state().objects[&pyromancers[0]].tapped);
+
+    let (three, pyromancers) = run(3, PriorityPassingMode::AutoPass);
+    held_at(&three, P2, pyromancers[1]);
+    assert_eq!(three.state().priority_passes, BTreeSet::from([P0, P1]));
+}
