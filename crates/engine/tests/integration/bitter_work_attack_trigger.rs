@@ -428,8 +428,9 @@ fn two_headed_giant_own_qualifying_attacker_draws_in_either_order() {
 /// P0's Grizzly Bears, and the caller attaches Bonesplitter.
 ///
 /// The donor is P1's, not P0's: the copy keeps Akiri's name and supertypes, and
-/// two legendary permanents named Akiri under one controller would be removed
-/// by CR 704.5j before combat.
+/// with two legendary permanents named Akiri under one controller, CR 704.5j
+/// would make P0 keep one and put the other into its owner's graveyard before
+/// combat.
 fn printed_akiri_equipment_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let db = shared_card_db().expect("the committed integration card fixture is required");
     let mut scenario = GameScenario::new();

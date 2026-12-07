@@ -5793,7 +5793,7 @@ pub(super) fn match_excess_damage_all(
 /// CR 805.10a: `valid_target == Player` is the permissive per-attacker
 /// pass-through — the trigger's subject does not scope the attacking player, so
 /// every attacking player qualifies — and it carries no attacked-target
-/// narrowing (that lives solely in `attack_target_filter`, CR 508.3a).
+/// narrowing (that lives solely in `attack_target_filter`, CR 508.3e).
 ///
 /// CR 508.3e + CR 109.5: with no `valid_target`, "you attack" means the attacker
 /// is controlled by the source's controller — CR 508.3e's "one or more creatures
