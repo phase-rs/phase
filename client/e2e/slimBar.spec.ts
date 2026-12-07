@@ -325,3 +325,18 @@ for (const [width, height, name] of [
     await expect(page.getByRole("dialog")).toBeVisible();
   });
 }
+
+// The narrowed desktop panel wraps the mode tiles to two rows, as a portrait
+// tablet does, but is wide enough to keep each mode's name.
+test("the narrowed panel keeps the mode names", async ({ page }) => {
+  await load(page, 1024, 768, "open");
+  const tiles = page.getByTestId("priority-control").getByRole("group").getByRole("button");
+  await expect(tiles).toHaveCount(4);
+  expect(await tiles.evaluateAll((buttons) => buttons.map((button) => {
+    const name = button.querySelector("span")!;
+    return {
+      text: name.getBoundingClientRect().width > 0 && button.scrollWidth <= button.clientWidth,
+      glyph: button.querySelector("svg")!.getBoundingClientRect().width > 0,
+    };
+  }))).toEqual(Array(4).fill({ text: true, glyph: false }));
+});
