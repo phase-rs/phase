@@ -3301,10 +3301,16 @@ fn altar_without_spare_fuel_cant_pay_the_floor() {
 
 /// CR 118.3 + CR 601.2h: Blood Pets ("Sacrifice this creature: Add {B}.") the
 /// alternative sacrifices can't also make its floored {3}: with exactly three
-/// it isn't offered; with six, three pay the leg and three the mana.
+/// it isn't offered; with six, three pay the leg and three the mana. Manually,
+/// the player activates the three spare Pets; under automatic payment
+/// (CR 118.10) the planner skips the three held Pets and spends the spares.
 #[test]
 fn self_sacrificing_fuel_held_for_the_leg_cant_pay_the_floor() {
-    for (pets, offered_now) in [(3, false), (6, true)] {
+    for (pets, offered_now, payment_mode) in [
+        (3, false, CastPaymentMode::Auto),
+        (6, true, CastPaymentMode::Manual),
+        (6, true, CastPaymentMode::Auto),
+    ] {
         let mut scenario = board();
         add_trinisphere(&mut scenario);
         let pets = creatures(
@@ -3318,16 +3324,27 @@ fn self_sacrificing_fuel_held_for_the_leg_cant_pay_the_floor() {
         let mut runner = scenario.build();
         assert_eq!(offered(&runner, demon), offered_now, "{} Pets", pets.len());
 
-        let trail = cast(
-            &mut runner,
-            demon,
-            &Answers {
-                picks: pets[..3].to_vec(),
-                ..ACCEPT_BOTH
-            },
-        );
+        let answers = Answers {
+            picks: pets[..3].to_vec(),
+            ..ACCEPT_BOTH
+        };
+        let trail = if payment_mode == CastPaymentMode::Manual {
+            manual_cast(&mut runner, demon, &answers)
+        } else {
+            cast(&mut runner, demon, &answers)
+        };
 
-        if offered_now {
+        if offered_now && payment_mode == CastPaymentMode::Auto {
+            assert!(
+                trail.events.iter().any(
+                    |e| matches!(e, GameEvent::SpellCast { object_id, .. } if *object_id == demon)
+                ),
+                "automatic payment commits with the spare Pets: {:?}",
+                trail.prompts
+            );
+            assert_eq!(life(&runner), 14);
+            assert!(pets.iter().all(|&p| zone(&runner, p) == Zone::Graveyard));
+        } else if offered_now {
             // CR 605.3a: sacrificial mana is the player's to activate.
             for &pet in &pets[3..] {
                 runner

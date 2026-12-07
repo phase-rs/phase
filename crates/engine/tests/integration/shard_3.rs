@@ -478,6 +478,7 @@ mod issue_11503_frenetic_sliver;
 mod issue_1156_coin_of_mastery;
 mod issue_11594_theorist_jace_draw_step;
 mod issue_11610_big_game_hunter;
+mod issue_11680_feed_the_cycle;
 mod issue_11693_coat_of_arms_scute_swarm;
 mod issue_11696_extort_manual_mana_choice;
 mod issue_1202_prepared_spell_cast_timing;

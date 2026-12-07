@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "SpellCostSource gains PlayerAction(PlayerActionKind), and DeferredSpellSacrifice::Selected / PendingCostMoveResume::{Cast,SacrificeForCost} carry completed_action so keyword-action costs (CR 701.61a Forage) publish PlayerPerformedAction after payment and replacement choices; PendingCast gains deferred_exiled_objects and PendingCostMoveCompletion gains FinalizeDeferredExileCast so a spell's exile-cost selection moves at the payment commit, after the mana-ability window (CR 601.2g)"
+}

@@ -34410,12 +34410,19 @@ fn escape_phyrexian_cost_deducts_life_after_exile() {
         None,
         &mut events,
     )
-    .expect("exile cost payment should succeed");
+    .expect("exile cost selection should succeed");
 
-    // CR 107.4f + CR 601.2h: After the exile portion is paid, the Phyrexian
-    // {U/P} shard is `LifeOnly` (empty pool, 20 life), so the engine pauses to
-    // let the caster confirm or cancel rather than silently deducting life
-    // (issue #704). Submitting `PayLife` finalizes the cast and deducts 2 life.
+    // CR 107.4f + CR 601.2g + CR 601.2h: With empty pool and no mana sources,
+    // the Phyrexian {U/P} shard is `LifeOnly` (payable only with 2 life, not
+    // mana), so the Auto cast opens no `ManaPayment` window and pauses directly
+    // at `PhyrexianPayment` to let the caster confirm or cancel (issue #704).
+    // The three escape cards remain in the graveyard until the commit completes.
+    assert!(
+        chosen
+            .iter()
+            .all(|id| state.objects[id].zone == Zone::Graveyard),
+        "CR 601.2h: the escape exile waits for the commit"
+    );
     match waiting2 {
         WaitingFor::PhyrexianPayment { shards, .. } => {
             assert_eq!(shards.len(), 1);
@@ -34455,6 +34462,12 @@ fn escape_phyrexian_cost_deducts_life_after_exile() {
             } if *player_id == PlayerId(0)
         )),
         "must emit LifeChanged -2 for Phyrexian life payment"
+    );
+    assert!(
+        chosen
+            .iter()
+            .all(|id| state.objects[id].zone == Zone::Exile),
+        "CR 702.138a: the three escape cards are exiled when the cost is paid"
     );
 }
 

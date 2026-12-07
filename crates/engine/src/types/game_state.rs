@@ -13283,9 +13283,30 @@ pub enum DeferredSpellSacrifice {
         /// First deferred entry of a payment with no additional-cost instance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payment_start: Option<usize>,
+        /// CR 701.61a + CR 118.11: Keyword action this deferred sacrifice pays
+        /// (e.g. Forage), published once the sacrifice settles at commit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completed_action: Option<PlayerActionKind>,
     },
     /// CR 701.21a: "sacrifice all <filter>"; membership is read at the commit.
     All { filter: TargetFilter },
+}
+
+/// CR 601.2g + CR 601.2h: one spell exile-cost payment ("exile three cards from
+/// your graveyard", "exile a creature you control", the forage branch) whose
+/// objects were chosen while costs were announced but which move to exile only
+/// at the payment commit, after the mana-ability window. `source_zone` and
+/// `filter` are what the commit revalidates each object against.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeferredSpellExile {
+    pub object_ids: Vec<ObjectId>,
+    pub source_zone: Zone,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<TargetFilter>,
+    /// CR 701.61a + CR 118.11: Keyword action this exile pays (Forage),
+    /// published once every object of this payment has settled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_action: Option<PlayerActionKind>,
 }
 
 /// CR 601.2b + CR 601.2h: a spell tap cost selected before the spell's targets
@@ -13525,6 +13546,31 @@ impl CastTimingRoute {
     }
 }
 
+/// CR 118.10 + CR 601.2g-h: the deferred commit-time payment of a pending
+/// spell that holds an object, so no other cost may use it up first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeferredObjectReservation {
+    /// CR 701.21a: the object is chosen for the spell's sacrifice cost.
+    Sacrifice,
+    /// CR 701.13a: the object is chosen for the spell's exile cost.
+    Exile,
+    /// CR 701.26a: the permanent is chosen for the spell's tap cost.
+    Tap,
+}
+
+impl DeferredObjectReservation {
+    /// The refusal text for an attempt to spend the held `object` ("This
+    /// permanent", "Selected card", ...) on another cost.
+    pub(crate) fn refusal(self, object: &str) -> String {
+        let cost = match self {
+            Self::Sacrifice => "sacrifice",
+            Self::Exile => "exile",
+            Self::Tap => "tap",
+        };
+        format!("{object} is already committed to a spell {cost} cost")
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PendingCast {
     /// CR 601.2a: The paired suppliers of the card before it becomes a spell.
@@ -13736,6 +13782,14 @@ pub struct PendingCast {
     /// payment commit so mana abilities can be activated first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred_sacrificed_permanents: Vec<DeferredSpellSacrifice>,
+    /// CR 601.2g + CR 601.2h: Spell exile-cost selections whose moves wait for
+    /// the payment commit so mana abilities can be activated first (Crypt of
+    /// Agadeem counting the creature cards a forage will exile). Each entry is
+    /// one payment; its objects are held for it (`holds_deferred_exile`).
+    // Boxed behind one pointer: rarely populated, and `PendingCast` is
+    // threaded by value (the `game_state_size` budget).
+    #[serde(default, skip_serializing_if = "LazyBoxedVec::is_empty")]
+    pub deferred_exiled_objects: LazyBoxedVec<DeferredSpellExile>,
     /// CR 601.2b + CR 601.2h: Permanents selected, before this spell's targets
     /// were chosen, to pay one of its tap costs (conspire, teamwork). They are
     /// tapped at the payment commit, after the mana-ability window, and are
@@ -13956,6 +14010,15 @@ pub enum PendingCostMoveCompletion {
     FinalizeDelvedCast {
         phyrexian_choices: Option<Vec<ShardChoice>>,
         /// `None` when the first pass had not reached the pre-payment checks.
+        pre_payment_checks: Option<Box<FinalizePrePaymentChecks>>,
+    },
+    /// CR 601.2g + CR 601.2h: The cast's mana is already paid and `pending`
+    /// carries that payment; once one deferred exile-cost payment
+    /// (`PendingCast::deferred_exiled_objects`) settles, re-enter the inner
+    /// finalizer, which pays the next one. Unlike delve, these moves record the
+    /// cost's per-turn exile link rather than tracking by source.
+    FinalizeDeferredExileCast {
+        phyrexian_choices: Option<Vec<ShardChoice>>,
         pre_payment_checks: Option<Box<FinalizePrePaymentChecks>>,
     },
 }
@@ -14257,6 +14320,10 @@ pub enum PendingCostMoveResume {
         /// moves before a replacement-choice boundary.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         departure_record_indices: Vec<usize>,
+        /// CR 701.61a + CR 118.11: Keyword action whose cost move paused here,
+        /// published once every selected move in this component has settled.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completed_action: Option<PlayerActionKind>,
     },
     SacrificeForCost {
         player: PlayerId,
@@ -14279,6 +14346,10 @@ pub enum PendingCostMoveResume {
         /// sacrifices before a replacement-choice boundary.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         departure_record_indices: Vec<usize>,
+        /// CR 701.61a + CR 118.11: Keyword action whose immediate sacrifice
+        /// cost paused here, published once every selected sacrifice settles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completed_action: Option<PlayerActionKind>,
     },
     /// CR 702.21a + CR 701.21 + CR 614.1 + CR 616.1: A ward sacrifice payment
     /// that must wait for a competing replacement choice before its unpaid
@@ -14929,6 +15000,7 @@ impl PendingCast {
             convoked_creatures: Vec::new(),
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
+            deferred_exiled_objects: Default::default(),
             deferred_tapped_permanents: Vec::new(),
             unpaid_replicate_energy: 0,
             pinned_pool_units: Vec::new(),
@@ -15023,11 +15095,70 @@ impl PendingCast {
             .flat_map(|tap| tap.object_ids.iter().copied())
     }
 
+    /// CR 118.10 + CR 601.2g-h: whether `id` is held for one of this spell's
+    /// deferred sacrifice payments.
+    pub fn holds_deferred_sacrifice(&self, id: ObjectId) -> bool {
+        self.deferred_sacrificed_permanents
+            .iter()
+            .any(|selection| selection.selected_object() == Some(id))
+    }
+
+    /// CR 118.3 + CR 601.2h: whether `id` is held for one of this spell's
+    /// deferred exile payments. One object can't pay two costs, so a held object
+    /// is offered to no other cost while the cast is pending: a later exile
+    /// prompt, a mana ability's own exile cost (`is_held_by_payment_probe`), or
+    /// a delve selection. It is still in its zone for anything that only reads it.
+    pub fn holds_deferred_exile(&self, id: ObjectId) -> bool {
+        self.deferred_exiled_objects
+            .iter()
+            .any(|exile| exile.object_ids.contains(&id))
+    }
+
+    /// CR 118.10 + CR 601.2g-h: which of this spell's deferred commit-time
+    /// object payments (sacrifice, exile, or tap) holds `id`, if any, so a mana
+    /// ability activated during payment cannot remove it from its zone.
+    pub(crate) fn deferred_object_reservation(
+        &self,
+        id: ObjectId,
+    ) -> Option<DeferredObjectReservation> {
+        if self.holds_deferred_sacrifice(id) {
+            Some(DeferredObjectReservation::Sacrifice)
+        } else if self.holds_deferred_exile(id) {
+            Some(DeferredObjectReservation::Exile)
+        } else if self.holds_tap_reservation(id) {
+            Some(DeferredObjectReservation::Tap)
+        } else {
+            None
+        }
+    }
+
+    /// CR 118.3 + CR 601.2h: this cast as the payment root, when it holds
+    /// anything that cost authorities read through `GameState::pending_cast`:
+    /// a deferred tap (`holds_tap_reservation`), a deferred exile
+    /// (`holds_deferred_exile`) or replicate energy. While a cast is processed
+    /// it is not the published `pending_cast`, so every payability probe and
+    /// cost prompt in that window publishes this root first; otherwise an
+    /// object or resource already chosen for one cost is offered to another.
+    /// `None` when nothing is held, so the state is read as is.
+    pub(crate) fn payment_reservation_root(&self) -> Option<&Self> {
+        self.holds_payment_reservations().then_some(self)
+    }
+
+    /// Whether this cast holds a payment reservation that cost authorities
+    /// read through `GameState::pending_cast` (see `payment_reservation_root`).
+    pub(crate) fn holds_payment_reservations(&self) -> bool {
+        !self.deferred_tapped_permanents.is_empty()
+            || !self.deferred_sacrificed_permanents.is_empty()
+            || !self.deferred_exiled_objects.is_empty()
+            || self.unpaid_replicate_energy != 0
+    }
+
     /// CR 601.2g + CR 601.2h: whether a non-mana cost selected earlier is paid
     /// at the commit, after the mana-ability window: a deferred sacrifice,
-    /// hand discard or tap.
+    /// exile, hand discard or tap.
     pub(crate) fn has_commit_time_costs(&self) -> bool {
         !self.deferred_sacrificed_permanents.is_empty()
+            || !self.deferred_exiled_objects.is_empty()
             || self.deferred_hand_discard_cost.is_some()
             || !self.deferred_tapped_permanents.is_empty()
             || self.unpaid_replicate_energy != 0
@@ -18312,6 +18443,19 @@ pub enum SpellCostSource {
     Other,
     Offering,
     Emerge,
+    /// CR 701.61a + CR 118.11: A keyword action paid as a cost (e.g. Forage)
+    /// whose underlying leaf payment publishes a `PlayerPerformedAction` event
+    /// once it settles.
+    PlayerAction(PlayerActionKind),
+}
+
+impl SpellCostSource {
+    pub(crate) fn player_action(self) -> Option<PlayerActionKind> {
+        match self {
+            Self::PlayerAction(action) => Some(action),
+            Self::Other | Self::Offering | Self::Emerge => None,
+        }
+    }
 }
 
 /// Serde default for offer-payload source fields added after the variant
@@ -37675,6 +37819,9 @@ fn visit_cost_move_completion_chains<'a>(
             }),
         PendingCostMoveCompletion::FinalizeDelvedCast {
             pre_payment_checks, ..
+        }
+        | PendingCostMoveCompletion::FinalizeDeferredExileCast {
+            pre_payment_checks, ..
         } => pre_payment_checks
             .as_deref()
             .map_or(Ok(()), |checks| visit_pre_payment_checks_chains(checks, f)),
@@ -44409,6 +44556,9 @@ impl GameState {
             Some(pending) => {
                 self.is_delve_fuel_for(player, pending.object_id, object_id)
                     && !pending.delved_cards.contains(&object_id)
+                    // CR 118.3: a card held for this cast's exile cost can't
+                    // also pay its generic mana.
+                    && !pending.holds_deferred_exile(object_id)
             }
             None => self
                 .objects
@@ -64507,6 +64657,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![deferred_event],
             departure_record_indices: vec![],
+            completed_action: None,
         });
         // No stack entry or other carrier names either incarnation.
         state
@@ -64564,6 +64715,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![],
             departure_record_indices: vec![],
+            completed_action: None,
         };
         let json = serde_json::to_string(&root).expect("serialize the root");
         assert!(
@@ -64581,6 +64733,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             requested_cost_count: None,
             deferred_cost_events: vec![],
             departure_record_indices: vec![4, 5],
+            completed_action: None,
         };
         let populated_json = serde_json::to_string(&populated).expect("serialize");
         assert!(populated_json.contains("departure_record_indices"));
@@ -73595,6 +73748,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 convoked_creatures: Vec::new(),
                 delved_cards: Vec::new(),
                 deferred_sacrificed_permanents: Vec::new(),
+                deferred_exiled_objects: Default::default(),
                 deferred_tapped_permanents: Vec::new(),
                 unpaid_replicate_energy: 0,
                 pinned_pool_units: Vec::new(),
@@ -74356,6 +74510,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             convoked_creatures: Vec::new(),
             delved_cards: Vec::new(),
             deferred_sacrificed_permanents: Vec::new(),
+            deferred_exiled_objects: Default::default(),
             deferred_tapped_permanents: Vec::new(),
             unpaid_replicate_energy: 0,
             pinned_pool_units: Vec::new(),
@@ -80885,6 +81040,7 @@ mod restored_exact_attack_authority_tests {
                         requested_cost_count: None,
                         deferred_cost_events: vec![],
                         departure_record_indices: vec![],
+                        completed_action: None,
                     });
                     state.waiting_for.clone()
                 }
@@ -80904,6 +81060,7 @@ mod restored_exact_attack_authority_tests {
                         requested_cost_count: None,
                         deferred_cost_events: vec![],
                         departure_record_indices: vec![],
+                        completed_action: None,
                     });
                     state.waiting_for.clone()
                 }
@@ -80922,6 +81079,7 @@ mod restored_exact_attack_authority_tests {
                             },
                             deferred_cost_events: vec![],
                             departure_record_indices: vec![],
+                            completed_action: None,
                         });
                     state.waiting_for.clone()
                 }
@@ -81409,6 +81567,7 @@ mod restored_exact_attack_authority_tests {
                             },
                             deferred_cost_events: vec![],
                             departure_record_indices: vec![],
+                            completed_action: None,
                         });
                 }
                 _ => unreachable!(),
