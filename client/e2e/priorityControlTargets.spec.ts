@@ -183,3 +183,33 @@ for (const layout of LAYOUTS) {
     }
   });
 }
+
+// iPad portrait shows each mode as its glyph; the one-row layouts (landscape,
+// desktop) keep their text. Either way each tile keeps its name.
+const FORMS = [
+  { name: "iPad mini portrait", viewport: { width: 744, height: 1133 }, glyphs: true },
+  { name: "iPad Air portrait", viewport: { width: 820, height: 1180 }, glyphs: true },
+  { name: "iPad Air landscape", viewport: { width: 1180, height: 820 }, glyphs: false },
+  { name: "desktop", viewport: { width: 1440, height: 900 }, glyphs: false },
+];
+
+for (const form of FORMS) {
+  test(`the mode tiles show ${form.glyphs ? "glyphs" : "text"}: ${form.name}`, async ({ page }) => {
+    await page.setViewportSize(form.viewport);
+    const control = await loadControl(page);
+    const tiles = control.getByRole("group").getByRole("button");
+    await expect(tiles).toHaveCount(4);
+    const shown = await tiles.evaluateAll((buttons) => buttons.map((button) => {
+      const drawn = (element: Element | null) => !!element && getComputedStyle(element).display !== "none"
+        && element.getBoundingClientRect().width > 0;
+      return {
+        name: button.getAttribute("aria-label"),
+        glyph: drawn(button.querySelector("svg")),
+        text: drawn(button.querySelector("span")),
+      };
+    }));
+    expect(shown).toEqual(["Full control", "Normal", "Fewer stops", "Auto-pass"].map((name) => (
+      { name, glyph: form.glyphs, text: !form.glyphs }
+    )));
+  });
+}
