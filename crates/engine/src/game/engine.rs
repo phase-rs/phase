@@ -14450,7 +14450,7 @@ fn apply_non_priority_pass_action(
             );
             if resolution_permission.is_none()
                 && casting::library_spell_face_choice(state, *object_id)
-                && !casting::library_spell_face_is_castable(
+                && !casting::spell_face_is_castable(
                     state,
                     *player,
                     *object_id,

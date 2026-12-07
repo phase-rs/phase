@@ -565,6 +565,7 @@ mod parser_oracle_vote;
 mod parser_velocity_sprint_1_runtime;
 mod partner_family_keyword_remainder;
 mod path_of_discovery_explore;
+mod pay_cost_tap_eligibility_cant_become_tapped;
 mod payment_continuation;
 mod payment_surplus_certificate;
 mod peace_in_our_time;
