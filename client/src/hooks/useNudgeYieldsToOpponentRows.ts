@@ -194,16 +194,19 @@ function paintedBoxes(holder: Element): DOMRect[] {
     for (const inner of Array.from(root.querySelectorAll("*"))) elements.add(inner);
   }
   const isHidden = (element: Element) => VEILED.has(getComputedStyle(element).visibility);
-  const isSpacer = (element: Element) => element.matches(LAYOUT_SPACER_SELECTOR) && drawsNothingItself(element);
+  // Neither a control, nor holding text of its own, nor drawing anything: the
+  // shared premise of a layout spacer and of a hollow wrapper.
+  const isBlankBox = (element: Element) => !element.matches(INTERACTIVE_SELECTOR)
+    && !Array.from(element.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())
+    && drawsNothingItself(element);
+  const isSpacer = (element: Element) => element.matches(LAYOUT_SPACER_SELECTOR) && isBlankBox(element);
   // Each answer is kept for this walk: a wrapper is asked about by each of its ancestors.
   const hollow = new Map<Element, boolean>();
   const isHollowWrapper = (element: Element): boolean => {
     const known = hollow.get(element);
     if (known !== undefined) return known;
     let answer = false;
-    if (!element.matches(INTERACTIVE_SELECTOR)
-      && !Array.from(element.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())
-      && drawsNothingItself(element)) {
+    if (isBlankBox(element)) {
       const inFlow = Array.from(element.children).filter((child) => !OUT_OF_FLOW.has(getComputedStyle(child).position));
       answer = inFlow.length > 0 && inFlow.every((child) => isHidden(child) || isSpacer(child) || isHollowWrapper(child));
     }

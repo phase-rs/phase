@@ -509,6 +509,34 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     expect(result.current).toBe(true);
   });
 
+  it.each<[string, (spacer: HTMLElement) => HTMLElement]>([
+    ["holds text of its own", (spacer) => {
+      spacer.textContent = "2";
+      return spacer;
+    }],
+    ["is something a player can press", (spacer) => {
+      const button = document.createElement("button");
+      button.setAttribute("data-layout-spacer", "");
+      spacer.replaceWith(button);
+      return button;
+    }],
+  ])("counts an element marked as a layout spacer that %s", async (_kind, change) => {
+    // The mark only lets an empty box through: a marked box under the band
+    // that shows text or takes a press still counts.
+    rows.removeAttribute("data-opponent-rows");
+    rows.setAttribute("data-opponent-cards", "");
+    const group = element({ "data-board-surface": "" }, rows);
+    const spacer = element({ "data-layout-spacer": "" }, group);
+    rects.set(group, { left: 1400, right: 1460, top: 126, bottom: 210 });
+    rects.set(spacer, { left: 1400, right: 1460, top: 126, bottom: 210 });
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(result.current).toBe(false);
+    const changed = change(spacer);
+    rects.set(changed, { left: 1400, right: 1460, top: 126, bottom: 210 });
+    await flushMutations();
+    expect(result.current).toBe(true);
+  });
+
   it.each<[string, (wrapper: HTMLElement) => void]>([
     // Opaque colours as a browser computes them: no alpha part, the last channel 0.
     ["a red background", (wrapper) => {
