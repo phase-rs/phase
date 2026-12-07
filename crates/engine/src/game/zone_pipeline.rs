@@ -2647,7 +2647,8 @@ impl SimultaneousEntrants {
             self.departure_combat
                 .iter()
                 .find(|snapshot| snapshot.identity.object_id == member)
-                .cloned(),
+                .cloned()
+                .map(Box::new),
         );
         let result = deliver(state);
         state.active_departure_combat = previous;
