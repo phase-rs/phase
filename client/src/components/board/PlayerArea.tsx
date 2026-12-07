@@ -42,6 +42,8 @@ const MIN_ZONE_SCALE = 0.35;
 /** Smallest zoom an opponent row shrinks to when its cards wrap taller than the
  *  band; past it the band scrolls vertically rather than going illegible. */
 const MIN_WRAPPED_ROW_ZOOM = 0.5;
+/** Longer than the cards' layout and tap springs take to settle. */
+const ROW_SETTLE_MS = 900;
 
 /** Compute dynamic scale that shrinks as group count increases */
 function zoneScale(baseScale: number, groupCount: number): number {
@@ -215,24 +217,41 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
     };
     measure();
     let frame = 0;
-    const observer = new ResizeObserver(() => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        measure();
-      });
-    });
+    let settled = 0;
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; measure(); });
+      // Cards slide to their new places after a change (a wrap, a neighbour shrinking), and a measure taken mid-slide reads the old
+      // places: look once more when they have settled.
+      if (!fitActual) return;
+      window.clearTimeout(settled);
+      settled = window.setTimeout(measure, ROW_SETTLE_MS);
+    };
+    const observer = new ResizeObserver(schedule);
     observer.observe(area);
     observer.observe(probe);
     // Cards loading, wrapping or an added land change the row's own height.
     observer.observe(fittedRow);
-    // The fit also depends on the neighbour: a taller support row centres this one lower. When the neighbour is fitted after this
-    // row, only the shared middle row changes size, and without this the row would keep the smaller zoom it was given.
-    const sharedRow = fittedRow.closest('[data-debug-label="Middle Row"]');
-    if (fitActual && sharedRow) observer.observe(sharedRow);
+    // The fit also depends on the neighbour: a taller support row centres this one lower, and this row's box can stay stretched to the
+    // neighbour's height while its cards wrap inside it. So watch the shared middle row and the content, including what mounts later.
+    const watchContent = () => {
+      for (const content of fittedRow.querySelectorAll(":scope > *, [data-battlefield-row]")) observer.observe(content);
+    };
+    const mounted = new MutationObserver(() => {
+      watchContent();
+      schedule();
+    });
+    if (fitActual) {
+      const sharedRow = fittedRow.closest('[data-debug-label="Middle Row"]');
+      if (sharedRow) observer.observe(sharedRow);
+      watchContent();
+      mounted.observe(fittedRow, { childList: true, subtree: true });
+      schedule();
+    }
     return () => {
       observer.disconnect();
+      mounted.disconnect();
       cancelAnimationFrame(frame);
+      window.clearTimeout(settled);
       fittedRow.style.zoom = "";
     };
   }, [style, heightFraction, fitActual]);

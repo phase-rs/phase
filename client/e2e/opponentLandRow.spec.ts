@@ -362,8 +362,9 @@ test("a Battle above the lands keeps Card Size and scrolls: lands are reachable 
   const opponent = page.getByTestId("player-area-1");
   const rows = opponent.locator("[data-opponent-rows-scroller]");
   await expect(opponent.locator("[data-permanent-card]").filter({ hasText: "Invasion of Kamigawa" }).first()).toBeVisible();
-  await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
   await expect.poll(async () => {
+    // Scrolled on each try: the rows are still being fitted after the first paint, which can move the end of the band.
+    await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
     const readings = await paintedOverflow(page, "[data-opponent-paint-row='lands'] [data-permanent-card]");
     // All four printed lands are mounted and measured (an empty list must not pass as "inside").
     expect(readings).toHaveLength(printed.lands);
