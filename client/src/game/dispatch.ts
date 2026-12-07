@@ -5,6 +5,7 @@ import type {
   InteractionSubmission,
 } from "../adapter/generated/interaction";
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
+import { clearAutomaticPassHolds } from "./automaticPassHold";
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
@@ -422,6 +423,7 @@ export function abandonPendingDispatches({
     else discarded.resolve();
   }
   // Queued callers settled above, in order, ahead of the active one.
+  clearAutomaticPassHolds();
   for (const observer of replaced.observers ?? []) observer({ status: "superseded", cause });
 }
 

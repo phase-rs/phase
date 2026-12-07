@@ -13,6 +13,7 @@ import {
   recommendedPassView,
 } from "../../../test/factories/gameStateFactory";
 import { passTurnEnvelopes, passWindowEnvelopes } from "../../../test/factories/passTurnEnvelopes";
+import { holdAutomaticPass } from "../../automaticPassHold";
 import { createGameLoopController } from "../gameLoopController";
 
 const dispatchAction = vi.fn();
@@ -123,6 +124,25 @@ describe("the client beat follows the published recommendation (generic consumpt
 
     expect(passesSent()).toBeGreaterThanOrEqual(2);
     expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" }, LOCAL, { automated: true });
+    controller.dispose();
+  });
+});
+
+describe("the client beat while a Pass turn press is on its way", () => {
+  it("sends nothing while held, then passes without any new board", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
+    publishWindow(true, 1, {});
+    const release = holdAutomaticPass();
+    const controller = createGameLoopController({ mode: "online" });
+    controller.start();
+
+    // Far more beats than the three attempts an offer gets.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(passesSent()).toBe(0);
+
+    release();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(passesSent()).toBeGreaterThanOrEqual(1);
     controller.dispose();
   });
 });

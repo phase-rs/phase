@@ -10,6 +10,7 @@ import {
   buildStackEntry,
   gameStateFactory,
 } from "../../test/factories/gameStateFactory";
+import { isAutomaticPassHeld } from "../automaticPassHold";
 import { abandonPendingDispatches, dispatchAction } from "../dispatch";
 import { dispatchPassTurn } from "../passTurnRequest";
 
@@ -85,6 +86,44 @@ describe("dispatchPassTurn on Fewer stops", () => {
     release();
     await sent;
     expect(submitted).toEqual([MODE, REQUEST]);
+  });
+
+  it("holds the automatic pass from the press until the request is sent", async () => {
+    const { release } = seed();
+    expect(isAutomaticPassHeld()).toBe(false);
+    const sent = dispatchPassTurn();
+    await flush();
+    expect(isAutomaticPassHeld()).toBe(true);
+
+    release();
+    await sent;
+    expect(isAutomaticPassHeld()).toBe(false);
+  });
+
+  it("releases the automatic pass when the press is abandoned before it settles", async () => {
+    const { submitted } = seed();
+    const adapter = useGameStore.getState().adapter!;
+    const submit = vi.mocked(adapter.submitAction);
+    const inner = submit.getMockImplementation()!;
+    // The mode write is taken; the request itself never answers.
+    submit.mockImplementation(async (action, actor) => {
+      if (action.type === "SetAutoPass") {
+        submitted.push(action);
+        return new Promise<never>(() => {});
+      }
+      if (action.type === "SetPriorityPassingMode") {
+        submitted.push(action);
+        return { events: [] };
+      }
+      return inner(action, actor);
+    });
+
+    void dispatchPassTurn();
+    await vi.waitFor(() => expect(submitted).toEqual([MODE, REQUEST]));
+    expect(isAutomaticPassHeld()).toBe(true);
+
+    abandonPendingDispatches({ cause: "undo" });
+    expect(isAutomaticPassHeld()).toBe(false);
   });
 
   it("drops the request when an undo, restore or new game abandons the press", async () => {

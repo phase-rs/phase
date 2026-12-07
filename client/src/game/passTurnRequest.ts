@@ -2,6 +2,7 @@ import type { AutoPassRequest, PriorityPassingMode } from "../adapter/types";
 import { getPlayerId } from "../hooks/usePlayerId";
 import { effectivePriorityPassingMode } from "../stores/effectivePriorityPassingMode";
 import { useGameStore } from "../stores/gameStore";
+import { holdAutomaticPass } from "./automaticPassHold";
 import {
   captureDispatchBoundary,
   dispatchAction,
@@ -54,7 +55,8 @@ function decisionKey(): string {
  *
  * The press was made on one decision, so the request is dropped rather than sent
  * if the engine did not take the mode, or if the game or the decision changed
- * while the mode was on its way.
+ * while the mode was on its way. The automatic pass is held meanwhile: it would
+ * otherwise queue ahead of the request and take the decision away.
  */
 export async function dispatchPassTurn(): Promise<void> {
   const mode = effectivePriorityPassingMode();
@@ -67,8 +69,13 @@ export async function dispatchPassTurn(): Promise<void> {
   const sameGame = captureDispatchBoundary();
   const decision = decisionKey();
   const write = { type: "SetPriorityPassingMode", data: { mode } } as const;
-  const outcome = await dispatchActionWithOutcome(write, actor);
-  if (outcome.status === "refused") reportActionError(outcome.error, write);
-  if (!reachedEngine(outcome)) return;
-  await dispatchActionWhile(request, actor, () => sameGame() && decisionKey() === decision);
+  const release = holdAutomaticPass();
+  try {
+    const outcome = await dispatchActionWithOutcome(write, actor);
+    if (outcome.status === "refused") reportActionError(outcome.error, write);
+    if (!reachedEngine(outcome)) return;
+    await dispatchActionWhile(request, actor, () => sameGame() && decisionKey() === decision);
+  } finally {
+    release();
+  }
 }
