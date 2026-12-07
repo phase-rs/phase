@@ -1,3 +1,4 @@
+import { draftRoomCredentialVerifier, type DraftRoomHostAdmission } from "../network/draftProtocol";
 import type {
   AiActionProposal,
   AiDecisionDiagnosticReceipt,
@@ -1892,6 +1893,7 @@ export class P2PHostAdapter implements EngineAdapter {
     },
     native?: NativeP2PHostOptions,
     private readonly boundMatchConcede?: BoundP2PMatchConcede,
+    private readonly draftRoom?: DraftRoomHostAdmission,
   ) {
     this.supportsMatchConcede = boundMatchConcede ? true : undefined;
     if (playerCount < 2 || playerCount > 6) {
@@ -1923,6 +1925,7 @@ export class P2PHostAdapter implements EngineAdapter {
       this.rehydrateFromPersistedSession(persistence.resumeData.session);
       this.pregameSeatView = seatStateToView(this.pregameSeatState);
     }
+    const nativeOptions = this.draftRoom ? undefined : native;
     const nativeResume = persistence?.resumeData?.session.nativeSession;
     if (this.resumeTerminalResult && !nativeResume) {
       throw new AdapterError(
@@ -1931,28 +1934,28 @@ export class P2PHostAdapter implements EngineAdapter {
         false,
       );
     }
-    if (native && persistence?.resumeData && !nativeResume) {
+    if (nativeOptions && persistence?.resumeData && !nativeResume) {
       throw new AdapterError(
         "P2P_ERROR",
         "Native P2P sessions cannot resume through a persisted WASM snapshot",
         false,
       );
     }
-    if (!native && nativeResume) {
+    if (!nativeOptions && nativeResume) {
       throw new AdapterError(
         "P2P_ERROR",
         "This hosted game must reconnect to its local native engine",
         false,
       );
     }
-    if (native) {
+    if (nativeOptions) {
       this.nativeBridge = new NativeP2PBridge(
         hostDeckData as DeckListPayload,
         this.hostDisplayName ?? "Host",
         playerCount,
         formatConfig,
         matchConfig,
-        native,
+        nativeOptions,
         (revision, reports) => this.enqueueDelivery(
           () => this.handleNativeRevision(revision, reports),
         ),
@@ -3027,13 +3030,31 @@ export class P2PHostAdapter implements EngineAdapter {
         return;
       }
       if (this.closedPregameSessions.has(session)) return;
+      const draftRoom = this.draftRoom;
+      if (draftRoom) {
+        const verifier = reservationToken?.length === 36
+          ? await draftRoomCredentialVerifier(draftRoom.binding, reservationToken)
+          : undefined;
+        if (!this.ownsAuthority()) {
+          this.rejectSuperseded(session);
+          return;
+        }
+        if (this.closedPregameSessions.has(session)) return;
+        if (!verifier || verifier !== draftRoom.guestVerifier) {
+          void this.send(session, { type: "kick", reason: "Invalid draft room credential" });
+          session.close("Invalid draft room credential");
+          return;
+        }
+      }
       if (this.gameStarted) {
         void this.send(session, { type: "kick", reason: "Game already in progress" });
         session.close("Game in progress");
         return;
       }
-      const pid = this.firstWaitingSeat();
-      if (pid === null) {
+      const pid = draftRoom
+        ? draftRoom.binding.podToGame[draftRoom.binding.gameToPod[1]]
+        : this.firstWaitingSeat();
+      if (pid == null || this.pregameSeatState.seats[pid]?.type !== "WaitingHuman") {
         void this.send(session, { type: "kick", reason: "Lobby full" });
         session.close("Lobby full");
         return;
@@ -3053,6 +3074,11 @@ export class P2PHostAdapter implements EngineAdapter {
       )
         ? guestDeckRaw
         : { main_deck: [], sideboard: [], commander: [], planar_deck: [], scheme_deck: [] };
+
+      if (draftRoom) {
+        const { sleeve } = guestDeck;
+        guestDeck = { ...(this.hostDeckData as DeckListPayload).opponent, sleeve };
+      }
 
       // The engine shares the printing bounds and sleeve decoder with server ingress.
       // A refusal kicks before the deck is stored, persisted, or forwarded to native
@@ -3123,12 +3149,17 @@ export class P2PHostAdapter implements EngineAdapter {
       this.pregameSeatState.seats[pid] = { type: "JoinedHuman" };
       this.pregameSeatState.tokens[pid] = token;
       await this.refreshPregameSeatView();
+      if (!this.ownsAuthority()) {
+        this.rejectSuperseded(session);
+        return;
+      }
+      if (this.closedPregameSessions.has(session)) return;
       this.saveSession();
 
       session.onMessage((msg) => this.handleGuestMessage(session, msg));
 
       this.broadcastSeatSnapshot();
-      this.syncLobbyMetadata(reservationToken ? [reservationToken] : []);
+      this.syncLobbyMetadata(!draftRoom && reservationToken ? [reservationToken] : []);
 
       if (this.formatConfig) {
         void this.validateGuestDeck(pid, guestDeck);
@@ -3405,6 +3436,8 @@ export class P2PHostAdapter implements EngineAdapter {
           this.matchConfig,
           undefined,
           owner,
+          undefined,
+          this.draftRoom?.registrations,
         ));
       } catch (err) {
         // Nothing to compensate. The engine claims itself only on a successful

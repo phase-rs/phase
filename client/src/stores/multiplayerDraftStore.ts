@@ -1624,6 +1624,9 @@ function chooseAutoPickCards(view: DraftPlayerView | null): string[] {
 }
 
 function seatForLaunchGamePlayer(launch: DraftMatchLaunch, gamePlayer: number): number {
+  if (launch.type !== "Bot" && launch.roomAdmission) {
+    return launch.roomAdmission.binding.gameToPod[gamePlayer];
+  }
   switch (launch.type) {
     case "HumanHost":
       return gamePlayer === 0 ? launch.localSeat : launch.opponentSeat;
@@ -3928,7 +3931,8 @@ export const useMultiplayerDraftStore = create<
     // engine's "minimum deck size" companion condition reads.
     const matchFormatConfig = draftSessionFormatConfig(
       DRAFT_MATCH_FORMAT_CONFIG,
-      get().view?.min_deck_size,
+      (matchPairing.type === "Bot" ? undefined : matchPairing.roomAdmission?.binding.minimumDeckSize)
+        ?? get().view?.min_deck_size,
     );
     // A pod session already detached has no pod left to host or report this match.
     if (!activeWorkspaceAdapter()) return null;
@@ -3942,8 +3946,7 @@ export const useMultiplayerDraftStore = create<
     let built: { adapter: EngineAdapter; release: () => void } | undefined;
     let controller: GameLoopController | undefined;
     try {
-      // Draft handoffs stay name-only: bind pins/chain here, never pool art.
-      // The local owner also configures Bot seats, but never a human opponent.
+      // Presentation choices are local. The room roster supplies the accepted copies.
       const artSnapshot = captureSubmissionArtPreferences();
       const { presentation, localSleeve } = captureSeatSleeve();
       if (matchPairing.type !== "HumanGuest") activateOwnGameSleeve(gameId, 0, localSleeve);
@@ -3959,7 +3962,6 @@ export const useMultiplayerDraftStore = create<
           preferredRoomCode: matchPairing.matchRoomCode,
         });
         unowned = host;
-        // Only the host's own seat is ours to select; the guest stays name-only.
         const player = await submitDeckList({ ...matchPairing.deckPayload.player, ...presentation }, artSnapshot);
         abort.signal.throwIfAborted();
 
@@ -3979,6 +3981,7 @@ export const useMultiplayerDraftStore = create<
           {
             onConcede: (concedingGamePlayer) => get().reportActiveMatchConcession(concedingGamePlayer),
           },
+          matchPairing.roomAdmission,
         );
         // `terminateGame`, not `dispose`: a guest already seated must be told the game is over.
         let teardown: Promise<void> | undefined;
@@ -4072,7 +4075,8 @@ export const useMultiplayerDraftStore = create<
 
         const { conn, peer, destroyPeer } = await joinRoom(matchPairing.matchRoomCode, abort.signal);
         unowned = { destroy: destroyPeer };
-        const localDeck = await submitDeckList({ ...matchPairing.localDeck, ...presentation }, artSnapshot);
+        const { acceptedRegistration: _registration, ...deck } = matchPairing.localDeck;
+        const localDeck = await submitDeckList({ ...deck, ...presentation }, artSnapshot);
         abort.signal.throwIfAborted();
 
         const matchAdapter = new P2PGuestAdapter(
@@ -4084,7 +4088,7 @@ export const useMultiplayerDraftStore = create<
           conn,
           undefined,
           undefined,
-          undefined,
+          matchPairing.roomAdmission?.credential,
           undefined,
           undefined,
           true,

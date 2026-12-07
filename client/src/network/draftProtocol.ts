@@ -15,6 +15,7 @@
  * implying any change to the game-level wire format.
  */
 
+import type { AcceptedLimitedRegistration } from "../adapter/engine-worker-client";
 import { DRAFT_PROTOCOL_VERSION } from "../generated/protocol-versions";
 import { classifyDraft27Compatibility } from "../adapter/draft-compatibility";
 import type {
@@ -310,6 +311,8 @@ export interface DraftDeckPayload {
   sideboard: string[];
   commander: string[];
   companion?: string[];
+  printings?: DeckPrinting[];
+  acceptedRegistration?: AcceptedLimitedRegistration;
 }
 
 export interface DraftMatchDeckPayload {
@@ -380,6 +383,42 @@ export interface DraftMatchSettlement {
   winnerSeat: number | null;
 }
 
+/** Private routing data shared by the two endpoints of a frozen ordinary match. */
+export interface DraftRoomBinding {
+  route: "OrdinaryLimited";
+  roomCode: string;
+  lifetime: string;
+  match: DraftMatchBinding;
+  minimumDeckSize: number;
+  gameToPod: [number, number];
+  podToGame: Partial<Record<number, 0 | 1>>;
+}
+
+export interface DraftRoomHostAdmission {
+  binding: DraftRoomBinding;
+  guestVerifier: string;
+  registrations: [AcceptedLimitedRegistration | null, AcceptedLimitedRegistration | null];
+}
+
+export interface DraftRoomGuestAdmission {
+  binding: DraftRoomBinding;
+  credential: string;
+}
+
+export async function draftRoomCredentialVerifier(
+  binding: DraftRoomBinding,
+  credential: string,
+): Promise<string> {
+  const { match } = binding;
+  const bytes = new TextEncoder().encode(JSON.stringify([
+    binding.route, binding.roomCode, binding.lifetime, binding.minimumDeckSize, binding.gameToPod,
+    match.podId, match.matchId, match.round, match.sessionKey, match.lease, match.nonce,
+    match.revision, match.matchAuthoritySeat, credential,
+  ]));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export type DraftMatchLaunch =
   | {
       type: "HumanHost";
@@ -391,6 +430,7 @@ export type DraftMatchLaunch =
       opponentName: string;
       matchHostPeerId: string;
       deckPayload: DraftMatchDeckPayload;
+      roomAdmission?: DraftRoomHostAdmission;
       matchConfig: MatchConfig;
       binding: DraftMatchBinding;
     }
@@ -404,6 +444,7 @@ export type DraftMatchLaunch =
       opponentName: string;
       matchHostPeerId: string;
       localDeck: DraftDeckPayload;
+      roomAdmission?: DraftRoomGuestAdmission;
       matchConfig: MatchConfig;
       binding: DraftMatchBinding;
     }

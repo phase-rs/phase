@@ -21,6 +21,7 @@ import { parseRoomCode } from "../network/connection";
 import type { TransportConnection, TransportPeer } from "../network/transport";
 import {
   deckPayloadFingerprint,
+  draftRoomCredentialVerifier,
   hasExactDraftDeckIntent,
   ownerArtRows,
   DRAFT_PROTOCOL_VERSION,
@@ -36,10 +37,11 @@ import type {
   DraftMatchDeckPayload,
   DraftMatchLaunch,
   DraftMatchSettlement,
+  DraftRoomBinding,
   DraftP2PMessage,
   DraftReconnectRejectionKind,
 } from "../network/draftProtocol";
-import type { DeckCardCount, MatchConfig, MatchScore } from "./types";
+import type { CardPrinting, DeckCardCount, DeckPrinting, MatchConfig, MatchScore } from "./types";
 import {
   saveDraftHostSession,
   clearDraftHostSession,
@@ -126,6 +128,7 @@ function redactPoolInputCubeList(poolInput: unknown): void {
 function redactLaunchDecks(launch: Record<string, unknown>): void {
   delete launch.deckPayload;
   delete launch.localDeck;
+  delete launch.roomAdmission;
 }
 
 function redactMatchLaunchPools(matchLaunches: unknown): void {
@@ -436,6 +439,11 @@ interface PickOptions {
   resolveBots?: boolean;
 }
 
+interface AcceptedPhysicalCopy {
+  name: string;
+  printing?: CardPrinting;
+}
+
 interface ExportedDraftSession {
   pools?: Array<Array<{ name: string }>>;
   submitted_decks?: Record<
@@ -450,6 +458,12 @@ interface ExportedDraftSession {
        */
       commanders?: string[];
       companion?: string | null;
+      printings?: DeckPrinting[];
+      accepted_copy_partition?: {
+        main_slots: Array<AcceptedPhysicalCopy | null>;
+        sideboard: AcceptedPhysicalCopy[];
+        companion_index?: number;
+      };
     }
   >;
 }
@@ -3088,7 +3102,11 @@ export class P2PDraftHost {
     return authoritySeat === 0 ? this.adapter.boosterPackPoolForGame() : null;
   }
 
-  private async dispatchMatchLaunch(pairing: PairingView, view: DraftPlayerView): Promise<void> {
+  private async dispatchMatchLaunch(
+    pairing: PairingView,
+    view: DraftPlayerView,
+    replaySeat?: number,
+  ): Promise<void> {
     const seatA = pairing.seat_a;
     const seatB = pairing.seat_b;
     const seatAIsBot = this.isBotSeatFromView(view, seatA);
@@ -3098,9 +3116,8 @@ export class P2PDraftHost {
       return;
     }
 
-    const session = await this.exportDraftSession();
-
     if (seatAIsBot || seatBIsBot) {
+      const session = await this.exportDraftSession();
       const humanSeat = seatAIsBot ? seatB : seatA;
       const binding = this.matchBindingFor(pairing, humanSeat);
       const botSeat = seatAIsBot ? seatA : seatB;
@@ -3132,8 +3149,28 @@ export class P2PDraftHost {
     const binding = this.matchBindingFor(pairing, matchHostSeat);
     const guestSeat = matchHostSeat === seatA ? seatB : seatA;
     const matchRoomCode = `${this.draftCode ?? "draft"}-${pairing.match_id}`;
-    const hostDeck = this.submittedDeckForSeat(session, matchHostSeat);
-    const guestDeck = this.submittedDeckForSeat(session, guestSeat);
+    const ordinary = (this.kind === "Premier" || this.kind === "Sealed")
+      && view.match_config?.match_type === "Bo1";
+    const frozen = this.matchLaunches.get(pairing.match_id);
+    const frozenHost = frozen?.get(matchHostSeat);
+    const frozenGuest = frozen?.get(guestSeat);
+    if (ordinary && frozenHost?.type === "HumanHost" && frozenGuest?.type === "HumanGuest") {
+      // A retry may be replaying a pair whose first durable write failed.
+      await this.persistSessionStrict();
+      if (replaySeat === undefined || replaySeat === matchHostSeat) {
+        this.sendToSeat(matchHostSeat, { type: "draft_match_start", launch: frozenHost });
+      }
+      if (replaySeat === undefined || replaySeat === guestSeat) {
+        this.sendToSeat(guestSeat, { type: "draft_match_start", launch: frozenGuest });
+      }
+      return;
+    }
+
+    const route = ordinary && frozenHost === undefined && frozenGuest === undefined
+      ? "OrdinaryLimited" : undefined;
+    const session = await this.exportDraftSession();
+    const hostDeck = this.submittedDeckForSeat(session, matchHostSeat, route);
+    const guestDeck = this.submittedDeckForSeat(session, guestSeat, route);
     const hostOpponentName = matchHostSeat === seatA ? pairing.name_b : pairing.name_a;
     const guestOpponentName = matchHostSeat === seatA ? pairing.name_a : pairing.name_b;
     const deckPayload: DraftMatchDeckPayload = {
@@ -3143,35 +3180,69 @@ export class P2PDraftHost {
       booster_pack_pool: await this.boosterPackPoolForMatchAuthority(matchHostSeat),
     };
 
-    await this.sendMatchLaunch(matchHostSeat, {
-        type: "HumanHost",
-        matchId: pairing.match_id,
-        matchRoomCode,
-        round: pairing.round,
-        localSeat: matchHostSeat,
-        opponentSeat: guestSeat,
-        opponentName: hostOpponentName,
-        matchHostPeerId: matchRoomCode,
-        deckPayload,
-        matchConfig: matchConfigForView(view),
-        binding,
-    });
-    await this.sendMatchLaunch(guestSeat, {
-        type: "HumanGuest",
-        matchId: pairing.match_id,
-        matchRoomCode,
-        round: pairing.round,
-        localSeat: guestSeat,
-        opponentSeat: matchHostSeat,
-        opponentName: guestOpponentName,
-        matchHostPeerId: matchRoomCode,
-        localDeck: guestDeck,
-        matchConfig: matchConfigForView(view),
-        binding,
-    });
+    const hostLaunch: DraftMatchLaunch = {
+      type: "HumanHost",
+      matchId: pairing.match_id,
+      matchRoomCode,
+      round: pairing.round,
+      localSeat: matchHostSeat,
+      opponentSeat: guestSeat,
+      opponentName: hostOpponentName,
+      matchHostPeerId: matchRoomCode,
+      deckPayload,
+      matchConfig: matchConfigForView(view),
+      binding,
+    };
+    const guestLaunch: DraftMatchLaunch = {
+      type: "HumanGuest",
+      matchId: pairing.match_id,
+      matchRoomCode,
+      round: pairing.round,
+      localSeat: guestSeat,
+      opponentSeat: matchHostSeat,
+      opponentName: guestOpponentName,
+      matchHostPeerId: matchRoomCode,
+      localDeck: guestDeck,
+      matchConfig: matchConfigForView(view),
+      binding,
+    };
+    if (!route) {
+      await this.sendMatchLaunch(matchHostSeat, hostLaunch);
+      await this.sendMatchLaunch(guestSeat, guestLaunch);
+      return;
+    }
+
+    const roomBinding: DraftRoomBinding = {
+      route,
+      roomCode: matchRoomCode,
+      lifetime: crypto.randomUUID(),
+      match: binding,
+      minimumDeckSize: view.min_deck_size,
+      gameToPod: [matchHostSeat, guestSeat],
+      podToGame: { [matchHostSeat]: 0, [guestSeat]: 1 },
+    };
+    const credential = crypto.randomUUID();
+    hostLaunch.roomAdmission = {
+      binding: roomBinding,
+      guestVerifier: await draftRoomCredentialVerifier(roomBinding, credential),
+      registrations: [hostDeck.acceptedRegistration ?? null, guestDeck.acceptedRegistration ?? null],
+    };
+    guestLaunch.roomAdmission = { binding: roomBinding, credential };
+
+    this.rememberMatchLaunch(matchHostSeat, hostLaunch);
+    this.rememberMatchLaunch(guestSeat, guestLaunch);
+    await this.persistSessionStrict();
+    this.sendToSeat(matchHostSeat, { type: "draft_match_start", launch: hostLaunch });
+    this.sendToSeat(guestSeat, { type: "draft_match_start", launch: guestLaunch });
   }
 
   private async sendMatchLaunch(seat: number, launch: DraftMatchLaunch): Promise<void> {
+    this.rememberMatchLaunch(seat, launch);
+    await this.persistSessionStrict();
+    this.sendToSeat(seat, { type: "draft_match_start", launch });
+  }
+
+  private rememberMatchLaunch(seat: number, launch: DraftMatchLaunch): void {
     this.rememberMatchDecks(launch);
     let launches = this.matchLaunches.get(launch.matchId);
     if (!launches) {
@@ -3185,8 +3256,6 @@ export class P2PDraftHost {
       this.launchDigests.set(launch.matchId, digests);
     }
     digests.set(seat, draftIntergameDigest(launch));
-    await this.persistSessionStrict();
-    this.sendToSeat(seat, { type: "draft_match_start", launch });
   }
 
   private rememberMatchDecks(launch: DraftMatchLaunch): void {
@@ -3216,7 +3285,7 @@ export class P2PDraftHost {
       if (pairing.status !== "Pending" && pairing.status !== "InProgress") continue;
       if (pairing.seat_a !== seat && pairing.seat_b !== seat) continue;
 
-      await this.dispatchMatchLaunch(pairing, view);
+      await this.dispatchMatchLaunch(pairing, view, seat);
     }
   }
 
@@ -3229,19 +3298,37 @@ export class P2PDraftHost {
     return JSON.parse(sessionJson) as ExportedDraftSession;
   }
 
-  private submittedDeckForSeat(session: ExportedDraftSession, seat: number): DraftDeckPayload {
+  private submittedDeckForSeat(
+    session: ExportedDraftSession,
+    seat: number,
+    route?: DraftRoomBinding["route"],
+  ): DraftDeckPayload {
     const submitted = Object.values(session.submitted_decks ?? {}).find(
       (deck) => deck.seat === seat,
     );
     if (!submitted) {
       throw new Error(`Seat ${seat} has no submitted deck`);
     }
-    return deckPayload(
+    const partition = route === "OrdinaryLimited" ? submitted.accepted_copy_partition : undefined;
+    const deck = deckPayload(
       submitted.main_deck,
-      sideboardFromPool(session, seat, submitted.main_deck),
+      partition?.sideboard.map(({ name }) => name) ?? sideboardFromPool(session, seat, submitted.main_deck),
       submitted.commanders ?? [],
       submitted.companion ? [submitted.companion] : [],
     );
+    if (route === "OrdinaryLimited" && (partition || submitted.printings?.length)) {
+      deck.printings = ownerArtRows(submitted.printings ?? []);
+    }
+    if (partition) {
+      deck.acceptedRegistration = {
+        main_slots: partition.main_slots.map((copy) => copy ? {
+          kind: "physical", name: copy.name, printing: copy.printing,
+        } : { kind: "virtual" }),
+        sideboard: partition.sideboard.map(({ name, printing }) => ({ name, printing })),
+        companion_index: partition.companion_index,
+      };
+    }
+    return deck;
   }
 
   private async botDeckForSeat(

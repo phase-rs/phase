@@ -1,7 +1,15 @@
+import "fake-indexeddb/auto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import init, * as engine from "@wasm/engine";
+import initDraft from "@wasm/draft";
+import { DraftAdapter, type DraftKind, type DraftPlayerView, type PairingView, type PoolInput } from "../draft-adapter";
+import { P2PDraftHost } from "../p2p-draft-host";
+import type { DraftPeerSession } from "../../network/draftPeerSession";
+import type { DraftP2PMessage } from "../../network/draftProtocol";
+import { loadDraftHostSession, type PersistedDraftHostSession } from "../../services/draftPersistence";
+import * as draftPersistence from "../../services/draftPersistence";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import { WIRE_PROTOCOL_VERSION, type P2PMessage } from "../../network/protocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
@@ -57,7 +65,10 @@ beforeAll(async () => {
   const fixture = await readFile(resolve(__dirname, "../../../../crates/engine/tests/fixtures/integration_cards/i.jsonl"), "utf8");
   const island = fixture.trimEnd().split("\n").map((line) => JSON.parse(line)).find((entry) => entry.key === "island")?.card;
   expect(island?.oracle_text).toBe("({T}: Add {U}.)");
-  cardDatabaseJson = JSON.stringify({ forest, control, island });
+  const ratFixture = await readFile(resolve(__dirname, "../../../../crates/engine/tests/fixtures/integration_cards/t.jsonl"), "utf8");
+  const rats = ratFixture.trimEnd().split("\n").map((line) => JSON.parse(line)).find((entry) => entry.key === "typhoid rats")?.card;
+  expect(rats?.oracle_text).toBe("Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)");
+  cardDatabaseJson = JSON.stringify({ forest, control, island, "typhoid rats": rats });
   const bytes = await readFile(resolve(__dirname, "../../wasm/engine_wasm_bg.wasm"));
   const module = await WebAssembly.compile(bytes);
   expect((await init({ module_or_path: module })).memory).toBeInstanceOf(WebAssembly.Memory);
@@ -86,10 +97,12 @@ it("delivers assigned art through fresh setup, live updates and reconnect", asyn
     on() { return this; }, off() { return this; }, destroy() {},
   } as unknown as TransportPeer;
   let accept!: (connection: TransportConnection) => void;
+  const updateBroker = vi.fn();
+  const broker = { updateMetadata: updateBroker, unregister: async () => {} } as never;
   const host = new P2PHostAdapter({ player: deck, opponent }, peer, (handler) => {
     accept = handler;
     return () => {};
-  }, 2, FORMAT_DEFAULTS.Freeform);
+  }, 2, FORMAT_DEFAULTS.Freeform, undefined, undefined, broker, false, "ordinary-broker");
   const projection = vi.spyOn(host as unknown as {
     projectTransitionForViewer(viewer: number, events: GameEvent[], generation: number): Promise<{ fresh: boolean }>;
   }, "projectTransitionForViewer");
@@ -102,9 +115,12 @@ it("delivers assigned art through fresh setup, live updates and reconnect", asyn
     });
     await host.initialize();
     const initial = connectPair(accept);
-    guest = new P2PGuestAdapter({ player: opponent }, peer, peer.id, initial.guest);
+    guest = new P2PGuestAdapter(
+      { player: opponent }, peer, peer.id, initial.guest, undefined, undefined, "ordinary-reservation",
+    );
     await guest.initialize();
     await vi.waitFor(() => expect(joined).toHaveBeenCalled());
+    expect(updateBroker).toHaveBeenLastCalledWith("ordinary-broker", 2, 2, ["ordinary-reservation"]);
     const random = vi.spyOn(Math, "random").mockReturnValue(4910 / Number.MAX_SAFE_INTEGER);
     try {
       await host.initializeGame();
@@ -418,3 +434,306 @@ it.each([
     host.dispose();
   }
 }, 30_000);
+
+const ratName = "Typhoid Rats";
+const ratPrinting = { set_code: "isd", collector_number: "120" };
+const foilFinish = { foil: "standard" };
+const virtualForestPrinting = { set_code: "otj", collector_number: "276" };
+const ratBoosterCard = { name: ratName, ...ratPrinting, rarity: "common", weight: 1 };
+const ratPool = {
+  type: "Set",
+  data: {
+    pools: [{
+      code: "ISD",
+      name: "Innistrad",
+      release_date: null,
+      pack_variants: [{
+        contents: [
+          { slot: "common", count: 1, choices: [{ sheet: "common", weight: 1 }] },
+          { slot: "foil", count: 1, choices: [{ sheet: "foil", weight: 1 }] },
+        ],
+        weight: 1,
+      }],
+      pack_variants_total_weight: 1,
+      sheets: {
+        common: { cards: [ratBoosterCard], total_weight: 1, foil: false, balance_colors: false },
+        foil: { cards: [{ ...ratBoosterCard, foil_finish: foilFinish }], total_weight: 1, foil: true, balance_colors: false },
+      },
+      prints: [],
+      basic_lands: [],
+    }],
+    sequence: Array<string>(6).fill("ISD"),
+  },
+} satisfies PoolInput;
+
+function podPairing(id: string, first: number, second: number): PairingView {
+  return {
+    match_id: id, round: 1, seat_a: first, seat_b: second,
+    name_a: `Seat ${first}`, name_b: `Seat ${second}`, status: "InProgress",
+  } as PairingView;
+}
+
+async function freezeRatsPairing(kind: Extract<DraftKind, "Premier" | "Sealed">, peer: TransportPeer) {
+  const draftBytes = await readFile(resolve(__dirname, "../../wasm/draft_wasm_bg.wasm"));
+  await initDraft({ module_or_path: await WebAssembly.compile(draftBytes) });
+  const adapter = new DraftAdapter();
+  let view = await adapter.createMultiplayerDraft(
+    kind === "Sealed" ? ratPool : { ...ratPool, data: { ...ratPool.data, sequence: ["ISD", "ISD", "ISD"] } },
+    Array.from({ length: 4 }, (_, seat) => ({ type: "Human", player_id: seat, display_name: `Seat ${seat}` })),
+    kind, 117, "room-proof", "Swiss", "Competitive", 0,
+  );
+  for (let step = 0; step < 24 && view.status === "Drafting"; step++) {
+    for (const { seat_index: seat } of view.seats) {
+      const seatView = await adapter.getViewForSeat(seat);
+      if (seatView.current_pack?.length && seatView.seats[seat].pick_status === "Pending") {
+        await adapter.submitPickForSeat(seat, [seatView.current_pack[0].instance_id]);
+      }
+    }
+    view = await adapter.getViewForSeat(0);
+  }
+  expect(view.status).toBe("Deckbuilding");
+
+  // Select a fixed two-copy ordering before submission. The reducer still owns
+  // validation and builds the accepted partition from these opened copies.
+  const snapshot = JSON.parse(await adapter.exportSession());
+  for (const seat of [2, 3]) {
+    const cards = (await adapter.getViewForSeat(seat)).pool;
+    const nonfoil = cards.find((card) => card.printing && card.printing.finish === undefined);
+    const foil = cards.find((card) => typeof card.printing?.resolved_finish === "object");
+    expect(nonfoil?.printing).toMatchObject(ratPrinting);
+    expect(foil?.printing).toMatchObject({ ...ratPrinting, resolved_finish: foilFinish });
+    snapshot.pools[seat] = [
+      { ...nonfoil, printing: { ...ratPrinting, finish: "nonfoil" } },
+      foil,
+      ...cards.filter((card) => card !== nonfoil && card !== foil),
+    ];
+  }
+  await adapter.importSession(JSON.stringify(snapshot), 0);
+
+  const persistenceId = `room-proof-${kind}`;
+  const pod = new P2PDraftHost(peer, () => () => {}, ratPool, kind, 4, "Coordinator", "Swiss", "Competitive",
+    undefined, persistenceId, "ABCDE");
+  const runtime = pod as unknown as {
+    adapter: DraftAdapter;
+    draftStarted: boolean;
+    draftCode: string;
+    guestSessions: Map<number, DraftPeerSession>;
+    handleGuestMessage(seat: number, msg: DraftP2PMessage, session: DraftPeerSession): Promise<void>;
+    dispatchMatchLaunch(pairing: PairingView, view: DraftPlayerView, replaySeat?: number): Promise<void>;
+    broadcastViews(): Promise<void>;
+  };
+  runtime.adapter = adapter;
+  runtime.draftStarted = true;
+  runtime.draftCode = "ABCDE";
+
+  const mailboxes = new Map<number, DraftP2PMessage[]>();
+  const save = draftPersistence.saveDraftHostSession;
+  let committed: PersistedDraftHostSession["matchLaunches"];
+  let failedFreeze: PersistedDraftHostSession["matchLaunches"];
+  vi.spyOn(draftPersistence, "saveDraftHostSession").mockImplementation(async (id, snapshot) => {
+    if (!failedFreeze && snapshot.matchLaunches?.some(({ matchId }) => matchId === "rats")) {
+      failedFreeze = snapshot.matchLaunches;
+      throw new Error("freeze write failed");
+    }
+    await save(id, snapshot);
+    committed = snapshot.matchLaunches;
+  });
+  const launchCommitAtDelivery: Array<PersistedDraftHostSession["matchLaunches"]> = [];
+  for (const seat of [1, 2, 3]) {
+    const mailbox: DraftP2PMessage[] = [];
+    mailboxes.set(seat, mailbox);
+    const session: DraftPeerSession = {
+      send: async (msg) => {
+        if (msg.type === "draft_match_start") {
+          launchCommitAtDelivery.push(committed);
+        }
+        mailbox.push(msg);
+      },
+      onMessage: () => () => {},
+      onDisconnect: () => () => {},
+      close: () => {},
+    };
+    runtime.guestSessions.set(seat, session);
+  }
+
+  const mainDeck = [ratName, ...Array<string>(39).fill("Forest")];
+  for (const seat of [2, 3]) {
+    const { pool } = await adapter.getViewForSeat(seat);
+    expect(pool.slice(0, 2).map((copy) => copy.printing?.resolved_finish)).toEqual(["nonfoil", foilFinish]);
+    expect(pool[1].instance_id).not.toBe(pool[0].instance_id);
+    const copySelection = [pool[1].instance_id, ...Array<null>(39).fill(null)];
+    await runtime.handleGuestMessage(seat, {
+      type: "draft_submit_deck", submissionId: `submit-${seat}`, mainDeck, commanders: [], copySelection,
+      printings: [{ section: "main_deck", name: "Forest", count: 1, printing: virtualForestPrinting }],
+    }, runtime.guestSessions.get(seat)!);
+    expect(mailboxes.get(seat)).toContainEqual(expect.objectContaining({
+      type: "draft_state_update", acceptedDeckOwner: expect.objectContaining({ seat, copySelection }),
+    }));
+  }
+  view = await adapter.getViewForSeat(0);
+  const pairing = podPairing("rats", 3, 2);
+  const launchesFor = (seat: number) => mailboxes.get(seat)!.flatMap((msg) =>
+    msg.type === "draft_match_start" ? [msg.launch] : []);
+  await expect(runtime.dispatchMatchLaunch(pairing, view)).rejects.toThrow("freeze write failed");
+  expect(launchesFor(2)).toEqual([]);
+  expect(launchesFor(3)).toEqual([]);
+  await runtime.dispatchMatchLaunch(pairing, view);
+  await vi.waitFor(() => {
+    expect(launchesFor(2)).toHaveLength(1);
+    expect(launchesFor(3)).toHaveLength(1);
+  });
+  const hostLaunch = launchesFor(2)[0];
+  const guestLaunch = launchesFor(3)[0];
+  if (hostLaunch.type !== "HumanHost" || !hostLaunch.roomAdmission ||
+      guestLaunch.type !== "HumanGuest" || !guestLaunch.roomAdmission) throw new Error("expected frozen pair");
+  expect(hostLaunch.roomAdmission.binding).toMatchObject({ gameToPod: [2, 3], podToGame: { 2: 0, 3: 1 } });
+  expect(guestLaunch.roomAdmission.binding).toEqual(hostLaunch.roomAdmission.binding);
+  expect(hostLaunch.roomAdmission).not.toHaveProperty("credential");
+  expect(hostLaunch.roomAdmission.registrations.map((registration) => registration?.sideboard[0].printing?.finish))
+    .toEqual(["nonfoil", "nonfoil"]);
+  expect(guestLaunch.roomAdmission).not.toHaveProperty("registrations");
+  expect(guestLaunch.localDeck.main_deck).toEqual(mainDeck);
+  const frozenLaunches = [
+    { matchId: "rats", seat: 2, launch: hostLaunch },
+    { matchId: "rats", seat: 3, launch: guestLaunch },
+  ];
+  expect(failedFreeze).toEqual(frozenLaunches);
+  expect((await loadDraftHostSession(persistenceId)).type).toBe("admitted");
+
+  await runtime.broadcastViews();
+  const thirdSeat = mailboxes.get(1)!;
+  expect(thirdSeat).toContainEqual(expect.objectContaining({
+    type: "draft_state_update",
+    view: expect.objectContaining({
+      seats: expect.arrayContaining([2, 3].map((seat) =>
+        expect.objectContaining({ seat_index: seat, has_submitted_deck: true }))),
+    }),
+  }));
+  expect(thirdSeat.every((message) => message.type !== "draft_match_start" && !("acceptedDeckOwner" in message))).toBe(true);
+  expect(JSON.stringify(thirdSeat)).not.toContain(guestLaunch.roomAdmission.credential);
+  expect(JSON.stringify(thirdSeat)).not.toContain(hostLaunch.roomAdmission.guestVerifier);
+  expect(JSON.stringify(thirdSeat)).not.toContain("acceptedRegistration");
+  expect(launchCommitAtDelivery).toEqual([frozenLaunches, frozenLaunches]);
+
+  // Change both current reducer submissions, then target replay at one endpoint.
+  for (const seat of [2, 3]) {
+    const { pool } = await adapter.getViewForSeat(seat);
+    await adapter.submitDeckForSeat(seat, mainDeck, [], undefined, [pool[0].instance_id, ...Array<null>(39).fill(null)]);
+  }
+  await runtime.dispatchMatchLaunch(pairing, view, 3);
+  await vi.waitFor(() => expect(launchesFor(3)).toEqual([guestLaunch, guestLaunch]));
+  expect(launchesFor(2)).toEqual([hostLaunch]);
+
+  // A second frozen room produces a credential that must not admit this pairing.
+  for (const seat of [0, 1]) await adapter.submitDeckForSeat(seat, mainDeck, []);
+  await runtime.dispatchMatchLaunch(podPairing("other-rats", 0, 1), view);
+  await vi.waitFor(() => expect(launchesFor(1)).toHaveLength(1));
+  const crossed = launchesFor(1)[0];
+  if (crossed.type !== "HumanGuest" || !crossed.roomAdmission) throw new Error("expected a second room");
+  expect(crossed.localDeck).not.toHaveProperty("acceptedRegistration");
+  expect(crossed.localDeck.sideboard.length).toBeGreaterThan(0);
+  return { hostLaunch, guestLaunch, crossedCredential: crossed.roomAdmission.credential };
+}
+
+it.each(["Premier", "Sealed"] as const)("binds a nonzero %s pairing to both frozen foil registrations", async (kind) => {
+  vi.stubGlobal("Worker", class {
+    constructor() { throw new Error("force the production main-thread fallback"); }
+  });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+    String(input) === "/card-data.json" ? new Response(cardDatabaseJson) : new Response(null, { status: 404 })));
+
+  const peer = { id: `phase-rats-${kind}`, destroyed: false, disconnected: false,
+    on() { return this; }, off() { return this; }, destroy() {},
+  } as unknown as TransportPeer;
+  const { hostLaunch, guestLaunch, crossedCredential } = await freezeRatsPairing(kind, peer);
+  const updateBroker = vi.fn();
+  const broker = { updateMetadata: updateBroker, unregister: async () => {} } as never;
+  const initHost = vi.spyOn(WasmAdapter.prototype, "initializeMultiplayerHostGame");
+  let accept!: (connection: TransportConnection) => void;
+  const host = new P2PHostAdapter(hostLaunch.deckPayload, peer, (handler) => {
+    accept = handler;
+    return () => {};
+  }, 2, FORMAT_DEFAULTS.Limited, hostLaunch.matchConfig, undefined, broker, false, "broker-test",
+  undefined, { expectedServerVersion: "must-use-wasm" }, undefined, hostLaunch.roomAdmission);
+  expect(host).toHaveProperty("nativeBridge", null);
+  const firstWaitingSeat = vi.spyOn(host as unknown as { firstWaitingSeat(): number | null }, "firstWaitingSeat");
+  const roomFull = vi.fn();
+  host.onEvent((event) => { if (event.type === "roomFull") roomFull(); });
+  const guests: P2PGuestAdapter[] = [];
+  function join(credential?: string) {
+    const pair = connectPair(accept);
+    // A legal deck with no Rats, so successful initialization alone would miss
+    // an admission path that trusts this payload.
+    const guest = new P2PGuestAdapter({
+      player: { main_deck: Array<string>(40).fill("Forest"), sideboard: [], commander: [] },
+    }, peer, peer.id, pair.guest, undefined, undefined, credential);
+    guests.push(guest);
+    return { guest, pair };
+  }
+
+  try {
+    await host.initialize();
+    for (const credential of [undefined, crossedCredential]) {
+      const { guest, pair } = join(credential);
+      const setup = guest.initializeGame().catch((error: unknown) => error);
+      await guest.initialize();
+      await vi.waitFor(async () => expect(await pair.host.getSentMessages()).toContainEqual(
+        expect.objectContaining({ type: "kick", reason: "Invalid draft room credential" }),
+      ));
+      expect(String(await setup)).toContain("Invalid draft room credential");
+      expect(roomFull).not.toHaveBeenCalled();
+      expect(host.getPlayerSlots()[1].kind.type).toBe("WaitingHuman");
+    }
+    firstWaitingSeat.mockClear();
+    const { guest, pair } = join(guestLaunch.roomAdmission!.credential);
+    await guest.initialize();
+    await vi.waitFor(() => expect(roomFull).toHaveBeenCalledOnce());
+    // The only scan reports room fullness after assignment.
+    expect(firstWaitingSeat).toHaveBeenCalledOnce();
+    expect(firstWaitingSeat.mock.results[0].value).toBeNull();
+    expect(updateBroker).toHaveBeenLastCalledWith("broker-test", 2, 2, []);
+    await host.startPregameGame();
+    await guest.initializeGame();
+    expect(await pair.host.getSentMessages()).toContainEqual(expect.objectContaining({
+      type: "game_setup", assignedPlayerId: 1,
+    }));
+
+    const waiting = (await host.getState()).waiting_for;
+    if (waiting.type !== "ChooseStartingPlayer") throw new Error("expected starting-player choice");
+    const action: GameAction = { type: "ChooseStartingPlayer", data: { player: 0 } };
+    await (waiting.data.player === 0 ? host.submitAction(action, 0) : guest.submitAction(action, 1));
+
+    const wasm = initHost.mock.contexts[0] as WasmAdapter;
+    const hostView = await wasm.getViewerSnapshot(0);
+    expect(hostView.actions.some((candidate) => candidate.type === "MulliganDecision")).toBe(true);
+    const authoritative = JSON.parse(await wasm.exportPersistenceState()).state as GameState;
+    const ratIds = authoritative.players.map((player) => {
+      const inventory = [...player.hand, ...player.library].map((id) => authoritative.objects[id]);
+      expect(inventory).toContainEqual(expect.objectContaining({
+        name: "Forest", printing: expect.objectContaining(virtualForestPrinting),
+      }));
+      const chosen = inventory.filter((card) => card.name === ratName).map((card) => card.id);
+      expect(chosen).toHaveLength(1);
+      const loaded = authoritative.objects[chosen[0]];
+      const expected = { ...ratPrinting, resolved_finish: foilFinish };
+      expect(loaded.printing).toMatchObject(expected);
+      expect(loaded).toHaveProperty("base_printing", expect.objectContaining(expected));
+      return chosen[0];
+    });
+
+    function assertHidden(state: GameState, id: number) {
+      expect(state.objects[id]?.name).toBe("Hidden Card");
+      expect(state.objects[id]).not.toHaveProperty("printing");
+      expect(state.objects[id]).not.toHaveProperty("base_printing");
+    }
+    assertHidden(hostView.state, ratIds[1]);
+    await vi.waitFor(async () => {
+      const state = await guest.getState();
+      expect(state.waiting_for.type).toBe("MulliganDecision");
+      assertHidden(state, ratIds[0]);
+    });
+  } finally {
+    for (const guest of guests) guest.dispose();
+    host.dispose();
+  }
+}, 45_000);
