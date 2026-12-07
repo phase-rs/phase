@@ -11310,10 +11310,11 @@ pub(crate) fn automatic_pass_authorization(state: &GameState, owner: PlayerId) -
     }
     // CR 805.5b + CR 117.3d: a session records team representatives, so its
     // consent speaks for the representative's own window only. A teammate's
-    // window rests on that seat's own preference, as the runner drives it
-    // (`select_auto_pass_drive` scans members' preferences directly), except that
-    // a Full Control member ahead of the seat keeps the team's window from its
-    // bounded request (`behind_full_control_member`).
+    // window is recommended from that seat's own preference, except that a Full
+    // Control member ahead of the seat keeps the team's window from its bounded
+    // request (`behind_full_control_member`). The runner
+    // (`select_auto_pass_drive`) can also hold a bounded request behind another
+    // holder while this still recommends the pass.
     let session = if super::topology::priority_pass_representative(state, owner) == owner {
         inspect_stack_resolution_session(state, owner, StackResolutionSessionPassKind::Automatic)
     } else {

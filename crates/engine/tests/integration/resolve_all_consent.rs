@@ -37,8 +37,8 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::interaction::{
-    InteractionOpportunityResponse, InteractionResponse, InteractionSessionId,
-    InteractionSubmission,
+    InteractionAvailability, InteractionOpportunityResponse, InteractionResponse,
+    InteractionSessionId, InteractionSubmission,
 };
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
@@ -3115,10 +3115,13 @@ fn a_committed_resolve_all_passes_only_the_seats_on_standing_auto_pass() {
             "reach: {seat:?} may activate its Pyromancer, got {actions:?}"
         );
         assert!(!auto_pass_recommended_for_viewer(state, seat, &actions));
-        assert!(
-            !derive_viewer_interaction(state, &filter_state_for_viewer(state, seat), seat)
-                .auto_pass_recommended
-        );
+        let view = derive_viewer_interaction(state, &filter_state_for_viewer(state, seat), seat);
+        assert!(view.can_submit);
+        assert!(!matches!(
+            view.availability,
+            InteractionAvailability::Unsupported { .. }
+        ));
+        assert!(!view.auto_pass_recommended);
     };
 
     let (standard, pyromancers) = run(2, PriorityPassingMode::Standard);
