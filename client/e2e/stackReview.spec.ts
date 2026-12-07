@@ -2203,6 +2203,11 @@ for (const size of [{ width: 768, height: 1024 }, { width: 1024, height: 768 }, 
       expect(reach.height).toBeGreaterThanOrEqual(44);
       expect(reach.misses).toEqual([]);
       expect(overlaps(targetsBox, await rectangle(bolt))).toBe(false);
+      // Paid chips start below the targets row, beside the bolt's lower corners. They must
+      // stay clear geometrically too, rather than relying on a stand-in covering their text.
+      const paid = shock.getByTestId("stack-paid-chip");
+      await expect(paid).toHaveCount(1);
+      expect(overlaps(await rectangle(paid), await rectangle(bolt))).toBe(false);
       // However long its chip, the targets button never reaches the bolt's box: the row it sits
       // in ends short of it (docked left) or starts past it (docked right).
       const row = await targets.evaluate((element) => {
