@@ -111,8 +111,8 @@ describe("the empty-stack pass buttons say what the pass does", () => {
     });
   });
 
-  it("disables both pass buttons while the engine withholds the pass, and sends nothing", () => {
-    emptyStackWindow({ pass_destination: null, pass_submission: null, auto_pass_refusal: "NoDecision" });
+  it.each(["ShortenedShortcut", "NoDecision"] as const)("disables both pass buttons while %s withholds the pass, and sends nothing", (reason) => {
+    emptyStackWindow({ pass_destination: null, pass_submission: null, auto_pass_refusal: reason });
     render(<ActionButton />);
 
     const main = screen.getByRole("button", { name: "Pass Priority" });
