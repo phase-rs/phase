@@ -13,7 +13,7 @@ import type { PeerSession } from "../../network/peer";
 import { decodeWireMessage, type P2PMessage } from "../../network/protocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { installPeerTransportSelector } from "../../network/transport";
-import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
+import { useMultiplayerDraftStore, type DraftSessionOpenOutcome } from "../../stores/multiplayerDraftStore";
 import type { PoolInput } from "../../adapter/draft-adapter";
 import { TURN_CREDENTIALS_URL } from "../../network/connection";
 import { getPlayerId, waitingPlayer } from "../../hooks/usePlayerId";
@@ -1965,16 +1965,26 @@ function foilProofPool(kind: "Premier" | "Sealed"): PoolInput {
 }
 
 const draft = useMultiplayerDraftStore.getState;
+const foilProofRoomCode = "FDRAF";
+
+async function openFoilProofDraft(open: () => Promise<DraftSessionOpenOutcome>): Promise<DraftSessionOpenOutcome> {
+  try {
+    return await open();
+  } catch (error) {
+    return { status: "failed", error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 const draftFoilProof = {
   install: installDraftFoilTransport,
-  host: (kind: "Premier" | "Sealed") => draft().hostDraft({
+  host: (kind: "Premier" | "Sealed") => openFoilProofDraft(() => draft().hostDraft({
     poolInput: foilProofPool(kind), kind, podSize: 4, hostDisplayName: "Coordinator",
     tournamentFormat: "Swiss", podPolicy: "Casual", persistenceId: "foil-proof",
-    preferredRoomCode: "FOIL01",
-  }),
-  join: (seat: number) => draft().joinDraft({
-    kind: "new", roomCode: "FOIL01", displayName: `Drafter ${seat}`,
-  }),
+    preferredRoomCode: foilProofRoomCode,
+  })),
+  join: (seat: number) => openFoilProofDraft(() => draft().joinDraft({
+    kind: "new", roomCode: foilProofRoomCode, displayName: `Drafter ${seat}`,
+  })),
   start: () => draft().startDraft(false),
   pick: async () => {
     const { view, seatIndex } = draft();

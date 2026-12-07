@@ -2504,9 +2504,28 @@ pub fn initialize_game(
         player_count,
         first_player,
         None,
-        None,
         InitSessionKind::Local,
     )
+}
+
+#[derive(Deserialize)]
+struct DraftMatchOptions {
+    session_min_deck_size: u32,
+    accepted_registrations: Option<Vec<Option<AcceptedLimitedRegistration>>>,
+}
+
+#[wasm_bindgen(typescript_custom_section)]
+const DRAFT_MATCH_OPTIONS_TS: &str = r#"
+export interface DraftMatchOptions {
+    session_min_deck_size: number;
+    accepted_registrations?: ReadonlyArray<unknown> | null;
+}
+"#;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(typescript_type = "DraftMatchOptions")]
+    pub type DraftMatchOptionsJs;
 }
 
 /// Initialize the match of an ACCEPTED draft (CR 100.2b): the only entry that
@@ -2523,8 +2542,7 @@ pub fn initialize_draft_match_game(
     match_config_js: JsValue,
     player_count: Option<u8>,
     first_player: Option<u8>,
-    session_min_deck_size: u32,
-    accepted_registrations: Option<js_sys::Array>,
+    options: DraftMatchOptionsJs,
 ) -> JsValue {
     if let Err(reason) = init_guard(InitSessionKind::Local) {
         return occupied_refusal(reason);
@@ -2536,8 +2554,7 @@ pub fn initialize_draft_match_game(
         match_config_js,
         player_count,
         first_player,
-        Some(session_min_deck_size),
-        accepted_registrations,
+        Some(options),
         InitSessionKind::Local,
     )
 }
@@ -2581,7 +2598,6 @@ pub fn initialize_multiplayer_host_game(
         player_count,
         first_player,
         None,
-        None,
         InitSessionKind::MultiplayerHost,
     )
 }
@@ -2597,8 +2613,7 @@ pub fn initialize_draft_match_host_game(
     match_config_js: JsValue,
     player_count: Option<u8>,
     first_player: Option<u8>,
-    session_min_deck_size: u32,
-    accepted_registrations: Option<js_sys::Array>,
+    options: DraftMatchOptionsJs,
 ) -> JsValue {
     if let Err(reason) = init_guard(InitSessionKind::MultiplayerHost) {
         return occupied_refusal(reason);
@@ -2610,8 +2625,7 @@ pub fn initialize_draft_match_host_game(
         match_config_js,
         player_count,
         first_player,
-        Some(session_min_deck_size),
-        accepted_registrations,
+        Some(options),
         InitSessionKind::MultiplayerHost,
     )
 }
@@ -2706,8 +2720,7 @@ fn initialize_game_impl(
     match_config_js: JsValue,
     player_count: Option<u8>,
     first_player: Option<u8>,
-    draft_session_min_deck_size: Option<u32>,
-    accepted_registrations: Option<js_sys::Array>,
+    draft_options: Option<DraftMatchOptionsJs>,
     kind: InitSessionKind,
 ) -> JsValue {
     let deck_data = (!deck_data.is_null() && !deck_data.is_undefined()).then(|| {
@@ -2727,8 +2740,21 @@ fn initialize_game_impl(
         Ok(config) => config,
         Err(error) => return to_js(&error),
     };
-    let accepted_registrations = accepted_registrations
-        .map(|rows| serde_wasm_bindgen::from_value(rows.into()).map_err(|error| error.to_string()));
+    let (draft_session_min_deck_size, accepted_registrations) = match draft_options {
+        Some(options) => {
+            let decoded = serde_wasm_bindgen::from_value::<DraftMatchOptions>(options.into())
+                .map_err(|error| error.to_string());
+            let options = match parse_initialize_config(decoded, "Draft match options") {
+                Ok(options) => options,
+                Err(error) => return to_js(&error),
+            };
+            (
+                Some(options.session_min_deck_size),
+                options.accepted_registrations.map(Ok),
+            )
+        }
+        None => (None, None),
+    };
     match initialize_game_inner(
         deck_data,
         seed.map(|s| s as u64).unwrap_or(42),

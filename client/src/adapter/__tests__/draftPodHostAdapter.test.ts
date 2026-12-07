@@ -12,7 +12,7 @@ it("forwards seat zero's exact intent and relays the accepted owner projection",
   const runtime = host as unknown as { draftStarted: boolean; adapter: unknown };
   runtime.draftStarted = true;
   const view = {
-    status: "RoundComplete", deck_submission_open: true,
+    status: "RoundComplete", deck_submission_open: true, match_config: { match_type: "Bo1" },
     seats: [{ has_submitted_deck: false, is_bot: false }],
   } as DraftPlayerView;
   const submitDeckForSeat = vi.fn(async (

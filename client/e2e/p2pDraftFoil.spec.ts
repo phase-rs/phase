@@ -1,6 +1,8 @@
 import { access, readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 
+type OpenOutcome = { status: string; error?: string | null };
+
 type PodStatus = {
   status?: string;
   seat: number | null;
@@ -99,10 +101,12 @@ for (const kind of ["Premier", "Sealed"] as const) {
         }));
       }));
 
-      expect(await call(page, "host", kind)).toMatchObject({ status: "opened" });
+      const hosted = await call<OpenOutcome>(page, "host", kind);
+      expect(hosted.status, hosted.error ?? `Hosting ${kind} returned ${hosted.status}`).toBe("opened");
       for (const [index, guest] of pages.entries()) {
         if (index === 0) continue;
-        expect(await call(guest, "join", index)).toMatchObject({ status: "opened" });
+        const joined = await call<OpenOutcome>(guest, "join", index);
+        expect(joined.status, joined.error ?? `Seat ${index} join returned ${joined.status}`).toBe("opened");
         expect(await call<PodStatus>(guest, "status")).toMatchObject({ seat: index });
       }
       await call(page, "start");

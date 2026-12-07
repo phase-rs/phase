@@ -345,7 +345,9 @@ describe("engine worker — requests", () => {
         ? await client.initializeGame(deck, 42, null, null, 2, 0, 40, registration)
         : await client.initializeMultiplayerHostGame(deck, 42, null, null, 2, 0, 40, undefined, registration);
       expect(result).toEqual({ events: [], log_entries: [] });
-      expect(initialize).toHaveBeenCalledExactlyOnceWith(deck, 42, null, null, 2, 0, 40, registration);
+      expect(initialize).toHaveBeenCalledExactlyOnceWith(deck, 42, null, null, 2, 0, {
+        session_min_deck_size: 40, accepted_registrations: registration,
+      });
     } finally {
       client.dispose();
       fakeSelf.postMessage = previousPost;

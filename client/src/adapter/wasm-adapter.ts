@@ -2490,8 +2490,10 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
           )
           : wasm.initialize_draft_match_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
-            draftSessionMinDeckSize,
-            acceptedRegistrations,
+            {
+              session_min_deck_size: draftSessionMinDeckSize,
+              accepted_registrations: acceptedRegistrations,
+            },
           );
         throwInitFailure(r);
         return { events: r.events ?? [], log_entries: r.log_entries ?? [] };
@@ -2519,8 +2521,10 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
           )
           : wasm.initialize_draft_match_host_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
-            draftSessionMinDeckSize,
-            acceptedRegistrations,
+            {
+              session_min_deck_size: draftSessionMinDeckSize,
+              accepted_registrations: acceptedRegistrations,
+            },
           );
         throwInitFailure(r);
         if (owner) {

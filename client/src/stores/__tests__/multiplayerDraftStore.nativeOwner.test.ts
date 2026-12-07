@@ -712,11 +712,27 @@ describe("the native draft owner", () => {
       expect(store()).toMatchObject({ transport: "p2p", phase: "lobby", submittedDeck: [] });
 
       const peer = guests.instances[0]!;
-      peer.emit({ type: "viewUpdated", view: building });
+      const p2pBuilding = { ...building, seat_index: 1 };
+      peer.emit({ type: "joined", seatIndex: p2pBuilding.seat_index, draftCode: "DRAFT" });
+      peer.emit({ type: "viewUpdated", view: p2pBuilding });
       store().setWorkspacePlacement(moved, { zone: "sideboard", row: 0, column: 0, order: 0 });
       await store().submitDeck();
-      expect(peer.submitDeck).toHaveBeenCalledExactlyOnceWith(["Walking Corpse"], []);
-      expect(store().submittedDeck).toEqual(["Walking Corpse"]);
+      expect(peer.submitDeck).toHaveBeenCalledExactlyOnceWith(
+        ["Walking Corpse"], [], undefined, { copySelection: [kept], printings: undefined },
+      );
+      expect(store().submittedDeck).toEqual([]);
+      peer.emit({
+        type: "viewUpdated",
+        view: p2pBuilding,
+        acceptedDeckOwner: {
+          seat: p2pBuilding.seat_index, revision: 1, mainDeck: ["Walking Corpse"],
+          commanders: [], companion: null, printings: [], copySelection: [kept],
+        },
+      });
+      expect(store()).toMatchObject({
+        submittedDeck: ["Walking Corpse"],
+        submittedWorkspaceState: { placements: { [kept]: { zone: "deck" }, [moved]: { zone: "sideboard" } } },
+      });
     },
   );
 

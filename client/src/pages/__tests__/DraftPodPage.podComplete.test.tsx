@@ -156,6 +156,8 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
 
       const viewFor = (seat: number) => ({
         status: statusNow(),
+        deck_submission_open: statusNow() === "Deckbuilding",
+        addable_cards: ["Forest"],
         kind: stubConfig.postDraftPlay === "CompleteImmediately" ? "CommanderDraft" : "Premier",
         launch_capability: stubConfig.postDraftPlay === "CompleteImmediately"
           ? "CommanderMultiplayer"
@@ -209,9 +211,15 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
         // (no seat has submitted), so `startDraftInner`'s bot-pick branch —
         // gated on `Drafting` — is not entered and neither clock moves.
         createMultiplayerDraft: vi.fn(async () => {}),
-        submitDeckForSeat: vi.fn(async (seat: number) => {
+        submitDeckForSeat: vi.fn(async (
+          seat: number, mainDeck: string[], commanders: string[], companion?: string,
+          copySelection?: Array<string | null>,
+        ) => {
           submitted.add(seat);
-          return viewFor(seat);
+          return {
+            ...viewFor(seat),
+            accepted_deck: { mainDeck, commanders, companion: companion ?? null, printings: [], copySelection },
+          };
         }),
         getViewForSeat: vi.fn(async (seat: number) => viewFor(seat)),
         generatePairings: vi.fn(async () => {
@@ -494,7 +502,9 @@ describe("DraftPodPage — a completed pod reaches its launch screen", () => {
       useMultiplayerDraftStore.setState({ phase: "deckbuilding" });
       trajectory.length = 0;
 
-      await useMultiplayerDraftStore.getState().submitDeck(["Human Legend"]);
+      useMultiplayerDraftStore.getState().addBasicLand("Forest");
+      await useMultiplayerDraftStore.getState().submitDeck();
+      expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
 
       // Reach guard, TRUE ON BOTH TREES: a harness whose `hostDraft` threw
       // (its catch SWALLOWS) yields an empty trajectory, and "does not contain

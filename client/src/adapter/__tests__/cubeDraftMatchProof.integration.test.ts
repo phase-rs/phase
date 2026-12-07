@@ -190,7 +190,7 @@ describe("custom Cube submission to real Limited game", () => {
     const result = initialize_draft_match_game(
       payload, 291, formatMetadata("Limited")!.default_config, { match_type: "Bo1" }, 2, 0,
       // The draft-match initializer's authority: the session's resolved minimum.
-      view.min_deck_size,
+      { session_min_deck_size: view.min_deck_size },
     ) as { error?: boolean; reasons?: string[] };
     expect(result.error, result.reasons?.join("; ")).not.toBe(true);
     const decks = installedDecks();
@@ -202,7 +202,8 @@ describe("custom Cube submission to real Limited game", () => {
 
     const invalid = initialize_draft_match_game(
       { ...payload, player: { ...payload.player, main_deck: [...exported.main_deck.slice(1), "Unknown proof card"] } },
-      291, formatMetadata("Limited")!.default_config, { match_type: "Bo1" }, 2, 0, view.min_deck_size,
+      291, formatMetadata("Limited")!.default_config, { match_type: "Bo1" }, 2, 0,
+      { session_min_deck_size: view.min_deck_size },
     ) as { error?: boolean; reasons?: string[] };
     expect(invalid.error).toBe(true);
     expect(invalid.reasons?.join("; ")).toContain("Unknown proof card");
@@ -263,7 +264,9 @@ describe("custom Cube submission to real Limited game", () => {
     // takes no minimum; a number is the accepted draft's match launch.
     return (minimum === undefined
       ? initialize_game(payload, 291, config, { match_type: "Bo1" }, 2, 0)
-      : initialize_draft_match_game(payload, 291, config, { match_type: "Bo1" }, 2, 0, minimum)
+      : initialize_draft_match_game(
+        payload, 291, config, { match_type: "Bo1" }, 2, 0, { session_min_deck_size: minimum },
+      )
     ) as { error?: boolean; reasons?: string[] };
   }
 
@@ -622,7 +625,10 @@ describe("custom Cube submission to real Limited game", () => {
       };
       const config = { ...formatMetadata("Limited")!.default_config, allow_debug_actions: true };
       // Seed 3 gives the declining player two Living Wishes in the kept opener.
-      const result = initialize_draft_match_game(payload, 3, config, { match_type: "Bo1" }, 2, 0, 40, registrations);
+      const result = initialize_draft_match_game(
+        payload, 3, config, { match_type: "Bo1" }, 2, 0,
+        { session_min_deck_size: 40, accepted_registrations: registrations },
+      );
       expect(result.error, result.reasons?.join("; ")).not.toBe(true);
 
       const stateOf = () => (JSON.parse(export_game_state_json()) as {
@@ -728,8 +734,8 @@ describe("custom Cube submission to real Limited game", () => {
 
       const beforeRefusal = export_game_state_json();
       const refusal = initialize_draft_match_game(
-        { ...payload, ai_decks: [payload.opponent] }, 3, config, { match_type: "Bo1" }, 2, 0, 40,
-        [...registrations, null],
+        { ...payload, ai_decks: [payload.opponent] }, 3, config, { match_type: "Bo1" }, 2, 0,
+        { session_min_deck_size: 40, accepted_registrations: [...registrations, null] },
       );
       expect(refusal).toMatchObject({ error: true, reasons: ["Accepted registrations do not match the game seats"] });
       expect(export_game_state_json()).toBe(beforeRefusal);

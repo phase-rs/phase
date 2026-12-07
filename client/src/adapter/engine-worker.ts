@@ -514,8 +514,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
             msg.matchConfig ?? null,
             msg.playerCount ?? undefined,
             msg.firstPlayer ?? undefined,
-            msg.draftSessionMinDeckSize,
-            msg.acceptedRegistrations,
+            {
+              session_min_deck_size: msg.draftSessionMinDeckSize,
+              accepted_registrations: msg.acceptedRegistrations,
+            },
           );
         const failure = classifyInitFailure(gameResult);
         if (failure) {
@@ -561,8 +563,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
             msg.matchConfig ?? null,
             msg.playerCount ?? undefined,
             msg.firstPlayer ?? undefined,
-            msg.draftSessionMinDeckSize,
-            msg.acceptedRegistrations,
+            {
+              session_min_deck_size: msg.draftSessionMinDeckSize,
+              accepted_registrations: msg.acceptedRegistrations,
+            },
           );
         const failure = classifyInitFailure(gameResult);
         if (failure) {
