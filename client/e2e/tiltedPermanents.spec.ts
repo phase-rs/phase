@@ -137,7 +137,7 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
       const host = objects.find((object) => object.owner === seat && object.name === "Serra Angel");
       if (host) {
         const attached = Array.from({ length: equipment }, (_, copy) => boardObject(copy % 2 === 0 ? "bonesplitter" : "short sword", nextId++, seat, { attached_to: { type: "Object", data: host.id } }));
-        host.attachments = attached.map((object) => object.id);
+        Object.assign(host, { attachments: attached.map((object) => object.id) });
         objects.push(...attached);
       }
     }
