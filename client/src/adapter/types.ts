@@ -2824,8 +2824,9 @@ export interface TargetSelectionProgress {
 
 export type TargetSelectionConstraint =
   | { type: "DifferentTargetPlayers" }
-  // CR 115.1 + CR 601.2c: object targets must be controlled by different players.
-  | { type: "DifferentObjectControllers" }
+  // CR 115.1 + CR 601.2c: how the chosen object targets' controllers relate
+  // (different players, or all the same player).
+  | { type: "ObjectControllers"; relation: "DoesNotShare" | "Shares" }
   // CR 115.1 + CR 601.2c + CR 400.1: object targets must come from the same
   // player-owned zone of the given kind.
   | { type: "SameZoneOwner"; zone: Zone }
@@ -4847,6 +4848,8 @@ export interface DerivedViews {
   pass_destination?: PassDestination | null;
   /** The engine's own pass, as the exact interaction submission. */
   pass_submission?: InteractionSubmission;
+  /** A shortened-shortcut refusal for the eligible viewer, or a server frame without a decision. */
+  auto_pass_refusal?: "ShortenedShortcut" | "NoDecision";
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;
   /** Chooser-private printed creature types, ranked by deck frequency. */
   named_choice_suggestions?: string[];

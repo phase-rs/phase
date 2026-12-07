@@ -4315,7 +4315,7 @@ fn channel_harms_may_is_asked_after_the_batch() {
         assert_eq!(prevented(&events), 1, "{label}");
         assert_eq!(
             offered_in(&runner),
-            Some(ReplacementActionScope { amount: 3 }),
+            Some(ReplacementActionScope { amount: Some(3) }),
             "{label}"
         );
         // Seam guard (A3): the prompt is Phase D's park, not a leg's, and it was raised outside
@@ -4336,7 +4336,7 @@ fn channel_harms_may_is_asked_after_the_batch() {
             save_and_load(&mut runner);
             assert_eq!(
                 offered_in(&runner),
-                Some(ReplacementActionScope { amount: 3 }),
+                Some(ReplacementActionScope { amount: Some(3) }),
                 "{label}"
             );
         }
@@ -5097,7 +5097,7 @@ fn channel_harms_may_deals_the_prevented_amount_after_a_spell() {
             runner.state().waiting_for
         );
         assert_eq!(prevented(&events), 1, "{label}");
-        let action = Some(ReplacementActionScope { amount: 3 });
+        let action = Some(ReplacementActionScope { amount: Some(3) });
         assert_eq!(offered_in(&runner), action, "{label}");
         if reload {
             let json = serde_json::to_string(runner.state()).expect("serialize at the prompt");
@@ -5218,7 +5218,7 @@ fn channel_harms_may_reads_the_prevented_amount_inside_a_resolving_trigger() {
                     assert_eq!(prevented(&events), 1);
                     assert_eq!(
                         offered_in(&runner),
-                        Some(ReplacementActionScope { amount: 1 })
+                        Some(ReplacementActionScope { amount: Some(1) })
                     );
                     asked = true;
                     GameAction::DecideOptionalEffect { accept }
@@ -5426,7 +5426,7 @@ fn two_channel_harms_loop_until_a_player_declines() {
             choosers.push(player);
             assert_eq!(
                 offered_in(&runner),
-                Some(ReplacementActionScope { amount: 3 }),
+                Some(ReplacementActionScope { amount: Some(3) }),
                 "{label}"
             );
             decide(&mut runner, accept, &mut events);
@@ -5507,7 +5507,7 @@ fn a_riders_may_amount_does_not_reach_the_spells_tail() {
         assert_eq!(
             offered_in(&runner),
             Some(ReplacementActionScope {
-                amount: i32::try_from(rider).expect("a small amount")
+                amount: Some(i32::try_from(rider).expect("a small amount"))
             }),
             "{label}"
         );
@@ -7636,7 +7636,7 @@ fn channel_harms_may_is_asked_in_each_combat_damage_step() {
         GameAction::DecideOptionalEffect { accept: true }
     });
 
-    let one = Some(ReplacementActionScope { amount: 1 });
+    let one = Some(ReplacementActionScope { amount: Some(1) });
     // At the second step's prompt the Swiftblade holds the first step's 1 and the Bears' 2
     // regular damage (Phase C precedes the riders, CR 615.5); no state-based action has been
     // checked inside the batch (CR 704.3 + CR 510.2).

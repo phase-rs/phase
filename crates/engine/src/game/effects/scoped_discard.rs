@@ -10,9 +10,8 @@
 //!
 //! The pool, count and "up to" rules are the ones `discard::resolve` applies to
 //! one seat (`discard::player_hand_discard_pool` is their single authority).
-//! Delivery hands the collected cards to that same resolver as one specific-card
-//! discard, so replacement effects (CR 614.6), Madness-style redirects and a
-//! CR 616.1 ordering pause run exactly as for any other discard.
+//! Optional discards stage replacement decisions for the whole cohort before
+//! moving any of its cards (CR 101.4 + CR 614.6).
 
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
@@ -31,24 +30,27 @@ use super::discard::{discard_count, player_hand_discard_pool, PlayerHandDiscardP
 ///
 /// Only the bare instruction is collected. A random discard makes no choice
 /// (CR 701.9b); an "unless" discard (CR 608.2c) and any per-player rider — an
-/// unless-cost, an optional or "may" grant, a repeat, a condition or its
+/// unless-cost, a repeat, a condition or its
 /// "otherwise" branch, a published result — keep the generic per-seat route,
-/// which owns those prompts.
+/// which owns those prompts. "May discard a card" has the same legal picks
+/// as "discard up to one card" and collects the decision in the card prompt.
 pub(super) fn should_collect_player_scope_choices(ability: &ResolvedAbility) -> bool {
     matches!(
         &ability.effect,
         Effect::Discard {
             target,
             selection,
+            count,
             unless_filter: None,
             ..
         } if selection.is_chosen()
+            && (!ability.optional || (ability.multi_target.is_none()
+                && matches!(count, crate::types::ability::QuantityExpr::Fixed { value: 1 })))
             && (matches!(target, TargetFilter::Controller | TargetFilter::ScopedPlayer)
                 || (ability.multi_target.is_some() && super::is_multi_target_player_filter(target)))
     ) && ability.sub_ability.is_none()
         && ability.else_ability.is_none()
         && ability.unless_pay.is_none()
-        && !ability.optional
         && ability.optional_for.is_none()
         && ability.optional_player.is_none()
         && ability.condition.is_none()
@@ -110,7 +112,7 @@ fn scoped_discard_step(
         return ScopedDiscardStep::Noop;
     };
     // CR 701.9b + CR 608.2d: `UpTo` is the may-pick-fewer flag, not a count.
-    let up_to = count.peel_up_to().1;
+    let up_to = template.optional || count.peel_up_to().1;
     let (player, pool) = match player_hand_discard_pool(state, &scoped, target, filter.as_ref()) {
         Ok(PlayerHandDiscardPool::Eligible { player, cards }) => (player, cards),
         // CR 608.2b + CR 701.9a + CR 609.3: no player, or a player no spell or
@@ -158,6 +160,9 @@ fn set_scoped_discard_waiting_for(
         up_to,
         unless_filter: None,
         discard_frame: None,
+        // CR 101.4: a seat's pick belongs to the scoped clause, whose carrier
+        // delivers every seat's discards together.
+        occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction),
     };
 }
 
@@ -182,10 +187,9 @@ fn selection_is_in_hand(state: &GameState, pin: &ObjectIncarnationRef) -> bool {
             .is_some_and(|object| object.zone == Zone::Hand)
 }
 
-/// CR 101.4: deliver every announced discard as ONE simultaneous action through
-/// the discard resolver (CR 614.6 redirects fire; a CR 616.1 pause parks the
-/// remaining cards). CR 400.7: a pick that left its hand since it was chosen is
-/// a new object; it is not discarded from wherever it is now.
+/// CR 101.4 + CR 614.6: stage replacement approvals before delivering an
+/// optional discard cohort. Mandatory discards use the existing specific-card
+/// resolver. CR 400.7: a pick must still be the same occurrence in hand.
 fn deliver_scoped_discards(
     state: &mut GameState,
     template: &ResolvedAbility,
@@ -193,13 +197,13 @@ fn deliver_scoped_discards(
     events: &mut Vec<GameEvent>,
     depth: u32,
 ) -> Result<super::ResolutionProgress, EffectError> {
-    let cards: Vec<TargetRef> = selections
+    let cards: Vec<ObjectId> = selections
         .into_iter()
         .filter(|(_, pin)| selection_is_in_hand(state, pin))
-        .map(|(_, pin)| TargetRef::Object(pin.object_id))
+        .map(|(_, pin)| pin.object_id)
         .collect();
     if cards.is_empty() {
-        // The marker the delivery resolver would have ended with.
+        state.settled_discards_this_way = Some(Box::default());
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::DiscardCard,
             source_id: template.source_id,
@@ -207,6 +211,22 @@ fn deliver_scoped_discards(
         });
         return Ok(super::ResolutionProgress::Complete);
     }
+    if template.optional {
+        use crate::game::zone_pipeline::{
+            move_objects_simultaneously_then, BatchMoveResult, ZoneMoveRequest,
+        };
+        let requests = cards
+            .into_iter()
+            .map(|id| ZoneMoveRequest::discard(id, Some((template.source_id, template.controller))))
+            .collect();
+        return Ok(
+            match move_objects_simultaneously_then(state, requests, None, events) {
+                BatchMoveResult::Done => super::ResolutionProgress::Complete,
+                BatchMoveResult::NeedsChoice => super::ResolutionProgress::Waiting,
+            },
+        );
+    }
+    let cards = cards.into_iter().map(TargetRef::Object).collect();
     let delivery = scoped_discard_delivery_node(template, cards, DiscardCause::Effect);
     super::resolve_ability_chain_step(state, &delivery, events, depth)
 }
@@ -230,6 +250,7 @@ pub(super) fn scoped_discard_delivery_node(
     delivery.multi_target = None;
     delivery.targets = cards;
     delivery.context.discard_cause = cause;
+    delivery.optional = false;
     delivery.sub_ability = None;
     delivery
 }
@@ -246,8 +267,7 @@ fn collect_scoped_discard_choices(
     events: &mut Vec<GameEvent>,
     depth: u32,
 ) -> Result<Option<super::ResolutionProgress>, EffectError> {
-    while !remaining.is_empty() {
-        let seat = remaining.remove(0);
+    while let Some(&seat) = remaining.first() {
         match scoped_discard_step(state, template, original_controller, seat) {
             ScopedDiscardStep::Noop => {}
             ScopedDiscardStep::Forced(cards) => {
@@ -259,17 +279,79 @@ fn collect_scoped_discard_choices(
                 up_to,
                 cards,
             } => {
+                let order = if crate::game::topology::side_takes_shared_turn(state, seat) {
+                    let eligible: Vec<_> = remaining
+                        .iter()
+                        .copied()
+                        .filter(|&seat| {
+                            matches!(
+                                scoped_discard_step(state, template, original_controller, seat),
+                                ScopedDiscardStep::Prompt { .. }
+                            )
+                        })
+                        .collect();
+                    crate::game::turns::apnap_team_order_prompt(state, &eligible)
+                } else {
+                    None
+                };
+                if let Some(prompt) = order {
+                    state.waiting_for = prompt;
+                } else {
+                    remaining.remove(0);
+                    set_scoped_discard_waiting_for(state, template, player, count, up_to, cards);
+                }
                 state.pending_player_scope_choice = Some(PendingPlayerScopeChoice {
                     ability: Box::new(template.clone()),
                     remaining_players: remaining,
                     selections,
+                    announced_discarders: Default::default(),
                 });
-                set_scoped_discard_waiting_for(state, template, player, count, up_to, cards);
                 return Ok(None);
             }
         }
+        remaining.remove(0);
     }
     deliver_scoped_discards(state, template, selections, events, depth).map(Some)
+}
+
+pub(crate) fn awaits_team_order(state: &GameState) -> bool {
+    state
+        .pending_player_scope_choice
+        .as_ref()
+        .is_some_and(|pending| matches!(pending.ability.effect, Effect::Discard { .. }))
+}
+
+pub(crate) fn choose_team_order(state: &mut GameState, seat: PlayerId) -> Result<(), EffectError> {
+    let pending = state
+        .pending_player_scope_choice
+        .as_ref()
+        .expect("discard order requires the scoped carrier");
+    let template = &pending.ability;
+    let ScopedDiscardStep::Prompt {
+        player,
+        count,
+        up_to,
+        cards,
+    } = scoped_discard_step(state, template, template.controller, seat)
+    else {
+        return Err(EffectError::InvalidParam(
+            "No discard choice for that player".into(),
+        ));
+    };
+    if !pending.remaining_players.contains(&seat) || !crate::game::players::is_alive(state, seat) {
+        return Err(EffectError::InvalidParam(
+            "No remaining discard choice for that player".into(),
+        ));
+    }
+    let template = template.clone();
+    state
+        .pending_player_scope_choice
+        .as_mut()
+        .expect("carrier stays installed")
+        .remaining_players
+        .retain(|&player| player != seat);
+    set_scoped_discard_waiting_for(state, &template, player, count, up_to, cards);
+    Ok(())
 }
 
 /// Entry from the `player_scope` fan-out for a bare scoped discard.
@@ -346,7 +428,7 @@ pub(crate) fn advance_pending_player_scope_discard_choice(
         pending.remaining_players,
         pending.selections,
         events,
-        0,
+        1,
     )?;
     Ok(match progress {
         None => PendingPlayerScopeDiscardOutcome::WaitingForNextChoice,
@@ -390,6 +472,15 @@ pub(crate) fn reconcile_player_scope_discard(
         return PlayerScopeDiscardReconciliation::Unchanged;
     };
     let source_id = pending.ability.source_id;
+    let order_chooser = match &state.waiting_for {
+        WaitingFor::NamedChoice {
+            player,
+            choice_type: crate::types::ability::ChoiceType::Player { .. },
+            source: None,
+            ..
+        } => Some(*player),
+        _ => None,
+    };
     let open_chooser = match &state.waiting_for {
         WaitingFor::DiscardChoice {
             player,
@@ -405,6 +496,13 @@ pub(crate) fn reconcile_player_scope_discard(
     pending.selections.retain(|(chooser, pin)| {
         crate::game::players::is_alive(state, *chooser) && selection_is_in_hand(state, pin)
     });
+    // CR 800.4a + CR 805.6: replay a team order after pruning the roster.
+    // An empty internal answer records no discard and reuses the same drain.
+    if let Some(chooser) = order_chooser {
+        set_scoped_discard_waiting_for(state, &pending.ability, chooser, 0, false, Vec::new());
+        state.pending_player_scope_choice = Some(pending);
+        return PlayerScopeDiscardReconciliation::Settle;
+    }
     let Some(chooser) = open_chooser else {
         let actor_departed = state
             .waiting_for

@@ -1280,9 +1280,22 @@ fn subject_counters_at_event_boundary(
 /// <verb>, do <X> that many <thing>" patterns (The Ur-Dragon's attack-and-draw
 /// trigger, etc.).
 ///
-/// Returns `None` when the count is undefined — `valid_card` is absent or is
-/// `SelfRef` (the trigger source is its own subject and the "that many" math
-/// degenerates to 1). Callers fall back to the existing
+/// An unfiltered firing made only of `Discarded` reports ("Whenever you
+/// discard one or more cards, ... that much", Magmakin Artillerist) counts one
+/// card per report: `Some(n)`, which `quantity.rs` reads ahead of the scalar
+/// event amount. The firing holds only one occurrence's discards — the
+/// discard resolver collects each completed instruction on its own
+/// (`triggers::collect_completed_hand_discard`, CR 608.2c), so two discard
+/// instructions in sequence never share a count. A standalone instruction that
+/// replacement prompts pause is still one simultaneous discard (CR 608.2f):
+/// its pauses hold the cards already discarded and its completion collects
+/// them with the rest as one firing, before the next written instruction runs
+/// (`triggers::collect_completed_paused_instruction_discards`; Mind Rot's two
+/// cards under Library of Leng count two).
+///
+/// Otherwise returns `None` when the count is undefined — `valid_card` is
+/// absent or is `SelfRef` (the trigger source is its own subject and the
+/// "that many" math degenerates to 1). Callers fall back to the existing
 /// `EventContextAmount` cascade in `quantity.rs`.
 pub(crate) fn count_trigger_subjects_in_batch(
     state: &GameState,
@@ -1292,6 +1305,16 @@ pub(crate) fn count_trigger_subjects_in_batch(
 ) -> Option<u32> {
     let filter = match valid_card {
         Some(f) if !matches!(f, TargetFilter::SelfRef) => f,
+        // CR 701.9a: "Whenever you discard one or more cards, ... that much"
+        // (Magmakin Artillerist) has no card filter — every card discarded in
+        // this occurrence counts, one card per `Discarded` report.
+        None if !events.is_empty()
+            && events
+                .iter()
+                .all(|event| matches!(event, GameEvent::Discarded { .. })) =>
+        {
+            return Some(usize_to_u32_saturating(events.len()));
+        }
         _ => return None,
     };
     let count = events.iter().fold(0u32, |acc, event| {
@@ -3155,12 +3178,17 @@ pub(super) fn matching_block_events(
     state: &GameState,
 ) -> Vec<GameEvent> {
     let source_id = source_event_subject_id(source_context);
-    if let GameEvent::BlockersDeclared { assignments } = event {
+    if let GameEvent::BlockersDeclared {
+        assignments,
+        blocker_incarnations,
+    } = event
+    {
         let attacker_filter = combat_filter(trigger);
         let mut emitted_blockers: Vec<ObjectId> = Vec::new();
         assignments
             .iter()
-            .filter_map(|(blocker, attacker)| {
+            .enumerate()
+            .filter_map(|(assignment_index, (blocker, attacker))| {
                 let blocker_matches = if trigger.valid_card.is_some() {
                     valid_card_matches(trigger, state, *blocker, source_context)
                 } else {
@@ -3194,6 +3222,10 @@ pub(super) fn matching_block_events(
                 // CR 509.3b: qualified blocking retains each attacker binding.
                 Some(GameEvent::BlockersDeclared {
                     assignments: vec![(*blocker, *attacker)],
+                    blocker_incarnations: blocker_incarnations
+                        .get(assignment_index)
+                        .map(|incarnation| vec![*incarnation])
+                        .unwrap_or_default(),
                 })
             })
             .collect()
@@ -4189,7 +4221,7 @@ pub(super) fn match_attacker_blocked(
     state: &GameState,
 ) -> bool {
     let source_id = source_event_subject_id(source_context);
-    if let GameEvent::BlockersDeclared { assignments } = event {
+    if let GameEvent::BlockersDeclared { assignments, .. } = event {
         // Check if source is among the attackers that got blocked
         assignments
             .iter()
@@ -5319,7 +5351,7 @@ pub(super) fn matching_becomes_blocked_events(
             Vec::new()
         };
     }
-    if let GameEvent::BlockersDeclared { assignments } = event {
+    if let GameEvent::BlockersDeclared { assignments, .. } = event {
         // CR 509.3d: the "becomes blocked by a creature [with quality]" form
         // (carries a `valid_target` blocker filter) triggers once for each
         // matching blocker. CR 509.3c: the bare "becomes blocked" form (no
@@ -5362,6 +5394,7 @@ pub(super) fn matching_becomes_blocked_events(
                 } else {
                     GameEvent::BlockersDeclared {
                         assignments: vec![(*blocker, *attacker)],
+                        blocker_incarnations: Vec::new(),
                     }
                 })
             })
@@ -5448,7 +5481,7 @@ fn matching_blocker_count_events(
         })
     };
     match event {
-        GameEvent::BlockersDeclared { assignments } => {
+        GameEvent::BlockersDeclared { assignments, .. } => {
             let mut attackers: Vec<ObjectId> = Vec::new();
             for (_, attacker) in assignments {
                 if !attackers.contains(attacker) {
@@ -5780,21 +5813,42 @@ pub(super) fn match_excess_damage_all(
     }
 }
 
-/// YouAttack: fires once when a player declares attackers matching the trigger's
+/// YouAttack: fires when a player declares attackers matching the trigger's
 /// player-scope filter AND attacker-type filter.
 ///
-/// CR 508.1m + CR 603.2c: If `trigger.valid_target` is set, the matcher resolves
-/// the attacking player (the common controller of the attackers — CR 506.2 / CR
-/// 508.1) and checks it against the filter (e.g. `ControllerRef::Opponent` for
-/// "another player attacks"). With no filter, the legacy "you attack" semantics
-/// apply: fire when any attacker is controlled by the trigger's source controller.
+/// CR 805.10a + CR 805.10b: each player on the active team is an attacking
+/// player, and the team declares ONE combined attack, so a declaration has no
+/// single "common controller" to test. The player-scope gate (`valid_target`)
+/// is therefore decided PER ATTACKER, from that attacker's own controller:
+/// `Some(filter)` checks that controller against the filter (e.g.
+/// `ControllerRef::Opponent` for "another player attacks").
 ///
-/// CR 508.1 + CR 506.2: If `trigger.valid_card` is set, the trigger is an
-/// "attack with one or more <TYPE>" form — it fires iff at least one declared
-/// attacker (CR 506.2: controlled by the active player) matches the type filter.
-/// The batch fires the trigger once (CR 603.2c). With no `valid_card`, any
-/// attacker satisfies the type gate (legacy behavior preserved). Both the
-/// player-scope (`valid_target`) and type (`valid_card`) gates must hold.
+/// CR 805.10a: `valid_target == Player` is the permissive per-attacker
+/// pass-through — the trigger's subject does not scope the attacking player, so
+/// every attacking player qualifies — and it carries no attacked-target
+/// narrowing (that lives solely in `attack_target_filter`, CR 508.3e).
+///
+/// CR 508.3e + CR 109.5: with no `valid_target`, "you attack" means the attacker
+/// is controlled by the source's controller — CR 508.3e's "one or more creatures
+/// the first player controls are declared as attackers attacking the second
+/// player", with "you" resolved by CR 109.5. That stays per-player under shared
+/// team turns: CR 805.10a makes every active-team player an attacking player and
+/// CR 805.10b lets one declaration hold both teammates' creatures, but the
+/// condition names the creatures ONE player controls, so a teammate's creature
+/// does not satisfy this controller's "you attack". (CR 805.10c points the same
+/// way but does none of this work: CR 508.3e's condition contains no reference to
+/// "an attacking player", and CR 805.10a makes a player an attacking player with
+/// no attackers at all.) The permissive `Player` pass-through above belongs to
+/// unscoped subjects, and to attachment-relation subjects whose attacker may be
+/// opponent-controlled; for the unscoped heads the event is the team's one
+/// combined attack (CR 805.10b).
+///
+/// CR 506.2 + CR 603.2c: `trigger.valid_card` filters which declared attackers
+/// are eligible: an attacker counts only if it passes BOTH the player-scope gate
+/// and the type filter. With no `valid_card`, any attacker passes the type gate.
+/// This matcher admits the event when at least one attacker is eligible; how many
+/// must qualify is the trigger's own event condition (e.g. Argent Dais's "two or
+/// more creatures attack"), checked separately (CR 603.2).
 pub(super) fn match_you_attack(
     event: &GameEvent,
     trigger: &TriggerDefinition,
@@ -5882,38 +5936,40 @@ pub(super) fn matching_you_attack_pairs(
     if attacker_ids.is_empty() {
         return Vec::new();
     }
-    // CR 506.2: the active player is the attacking player. Under shared team
-    // turns one combined declaration can hold several attacking players'
-    // creatures (CR 805.10a + CR 805.10b); the player-scoped gates below read
-    // the first attacker's controller, while the `Player` pass-through admits
-    // every attacking player.
-    let Some(attacking_player) = attacker_ids
-        .iter()
-        .find_map(|id| state.objects.get(id).map(|o| o.controller))
-    else {
-        return Vec::new();
-    };
-    // CR 603.2c: the player-scope gate (valid_target). No filter ⇒ legacy
-    // "attackers controlled by the trigger's source controller" semantics.
-    let player_ok = match trigger.valid_target.as_ref() {
-        // CR 506.2 + CR 303.4e: `valid_target == Player` is purely the permissive
-        // attacking-player pass-through (any attacking player) and carries NO
-        // attack-target narrowing — that lives solely in `attack_target_filter`.
-        // Used by attachment-relation triggers ("enchanted by an Aura you control
-        // attack") whose enchanted/equipped attacker may be opponent-controlled,
-        // and (CR 603.2 + CR 506.2) by unscoped subject-led triggers ("whenever one
-        // or more creatures attack") that watch every attacking player.
-        Some(TargetFilter::Player) => true,
-        Some(_) => valid_player_matches(trigger, state, attacking_player, source_context),
-        None => attacking_player == source_context.source_read(state).controller(),
-    };
-    if !player_ok {
-        return Vec::new();
-    }
+    // CR 805.10a + CR 805.10b: each player on the active team is an attacking
+    // player and the team declares one combined attack, so the acting-player gate
+    // is decided PER ATTACKER from that attacker's own controller (CR 109.5:
+    // "you" is the source's controller). Reading the declaration's first
+    // attacker instead let a teammate's creature satisfy "you attack" and let
+    // submission order decide whether the trigger fired.
+    let source_controller = source_context.source_read(state).controller();
 
     attacker_ids
         .iter()
         .filter_map(|id| {
+            // CR 506.2 + CR 109.5 + CR 805.10a: the player-scope gate
+            // (valid_target), decided from the attacker's own controller. No filter
+            // ⇒ CR 508.3e own-controller semantics.
+            let controller = state.objects.get(id)?.controller;
+            let player_ok = match trigger.valid_target.as_ref() {
+                // CR 506.2 + CR 303.4b: `valid_target == Player` is purely the permissive
+                // attacking-player pass-through (any attacking player) and carries NO
+                // attack-target narrowing — that lives solely in `attack_target_filter`.
+                // Used by attachment-relation triggers ("enchanted by an Aura you control
+                // attack") whose enchanted (CR 303.4b) or equipped (CR 301.5a) attacker
+                // may be opponent-controlled,
+                // and (CR 603.2 + CR 506.2) by unscoped subject-led triggers ("whenever one
+                // or more creatures attack") that watch every attacking player.
+                Some(TargetFilter::Player) => true,
+                Some(_) => valid_player_matches(trigger, state, controller, source_context),
+                // CR 508.3e + CR 109.5: "you" is the source's controller — CR 508.3e's
+                // own "creatures the first player controls" — which during combat is
+                // the attacking player (CR 506.2).
+                None => controller == source_controller,
+            };
+            if !player_ok {
+                return None;
+            }
             if trigger.valid_card.as_ref().is_some_and(|filter| {
                 !target_filter_matches_object(state, *id, filter, source_context)
             }) {
@@ -7995,6 +8051,7 @@ mod tests {
         assert!(match_blockers_declared(
             &GameEvent::BlockersDeclared {
                 assignments: vec![(attacker, attacker)],
+                blocker_incarnations: Vec::new(),
             },
             &blocks,
             &test_trigger_source_context(&state, attacker),
@@ -13519,6 +13576,7 @@ mod tests {
 
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(blocker, attacker)],
+            blocker_incarnations: Vec::new(),
         };
         let trigger = make_trigger(TriggerMode::AttackerBlocked);
         assert!(match_attacker_blocked(
@@ -13537,6 +13595,7 @@ mod tests {
 
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(blocker, other)],
+            blocker_incarnations: Vec::new(),
         };
         let trigger = make_trigger(TriggerMode::AttackerBlocked);
         assert!(!match_attacker_blocked(
@@ -13581,8 +13640,10 @@ mod tests {
         }
         let mut trigger = make_trigger(TriggerMode::Blocks).valid_card(TargetFilter::SelfRef);
         trigger.valid_target = Some(TargetFilter::Typed(TypedFilter::creature()));
+        let blocker_incarnation = state.objects[&blocker].incarnation;
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(blocker, first_attacker), (blocker, second_attacker)],
+            blocker_incarnations: vec![Some(blocker_incarnation), Some(blocker_incarnation)],
         };
 
         let matched = matching_block_events(
@@ -13597,10 +13658,12 @@ mod tests {
             matched,
             vec![
                 GameEvent::BlockersDeclared {
-                    assignments: vec![(blocker, first_attacker)]
+                    assignments: vec![(blocker, first_attacker)],
+                    blocker_incarnations: vec![Some(blocker_incarnation)],
                 },
                 GameEvent::BlockersDeclared {
-                    assignments: vec![(blocker, second_attacker)]
+                    assignments: vec![(blocker, second_attacker)],
+                    blocker_incarnations: vec![Some(blocker_incarnation)],
                 },
             ]
         );
@@ -13621,6 +13684,9 @@ mod tests {
                 )
             })
             .collect();
+        // Use distinct incarnation values so the test detects a firing that
+        // accidentally reuses the first assignment's stamp.
+        state.objects.get_mut(&ids[1]).unwrap().incarnation = 1;
         let trigger = make_trigger(TriggerMode::Blocks);
         let context = test_trigger_source_context(&state, ids[0]);
         let mut all_blockers = trigger.clone();
@@ -13632,18 +13698,25 @@ mod tests {
             (ids[1], ids[2]),
         ];
         for ordered in [assignments.clone(), assignments.into_iter().rev().collect()] {
+            let blocker_incarnations: Vec<Option<u64>> = ordered
+                .iter()
+                .map(|(blocker, _)| Some(state.objects[blocker].incarnation))
+                .collect();
             let expected = vec![
                 GameEvent::BlockersDeclared {
                     assignments: vec![ordered[0]],
+                    blocker_incarnations: vec![blocker_incarnations[0]],
                 },
                 GameEvent::BlockersDeclared {
                     assignments: vec![ordered[1]],
+                    blocker_incarnations: vec![blocker_incarnations[1]],
                 },
             ];
             assert_eq!(
                 matching_block_events(
                     &GameEvent::BlockersDeclared {
-                        assignments: ordered
+                        assignments: ordered,
+                        blocker_incarnations,
                     },
                     &all_blockers,
                     &context,
@@ -13652,6 +13725,18 @@ mod tests {
                 expected
             );
         }
+
+        let unstamped_event = GameEvent::BlockersDeclared {
+            assignments: vec![(ids[0], ids[2])],
+            blocker_incarnations: Vec::new(),
+        };
+        assert_eq!(
+            matching_block_events(&unstamped_event, &all_blockers, &context, &state),
+            vec![GameEvent::BlockersDeclared {
+                assignments: vec![(ids[0], ids[2])],
+                blocker_incarnations: Vec::new(),
+            }]
+        );
     }
 
     #[test]
@@ -13713,6 +13798,7 @@ mod tests {
                 (second_blocker, attacker),
                 (flanking_blocker, attacker),
             ],
+            blocker_incarnations: Vec::new(),
         };
 
         let matched = matching_becomes_blocked_events(
@@ -13784,6 +13870,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::BecomesBlocked).valid_card(TargetFilter::SelfRef);
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(first_blocker, attacker), (second_blocker, attacker)],
+            blocker_incarnations: Vec::new(),
         };
 
         let matched = matching_becomes_blocked_events(
@@ -13796,7 +13883,8 @@ mod tests {
         assert_eq!(
             matched,
             vec![GameEvent::BlockersDeclared {
-                assignments: vec![(first_blocker, attacker)]
+                assignments: vec![(first_blocker, attacker)],
+                blocker_incarnations: Vec::new(),
             }],
             "CR 509.3c: bare 'becomes blocked' fires once per combat, not once per blocker"
         );
@@ -13853,6 +13941,7 @@ mod tests {
         );
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(blocker, attacker), (blocker, second_attacker)],
+            blocker_incarnations: Vec::new(),
         };
         let no_filter = make_trigger(TriggerMode::Blocks).valid_card(TargetFilter::SelfRef);
         let mut player_filter = make_trigger(TriggerMode::Blocks).valid_card(TargetFilter::SelfRef);
@@ -13912,6 +14001,7 @@ mod tests {
         );
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(first_blocker, attacker), (second_blocker, attacker)],
+            blocker_incarnations: Vec::new(),
         };
         let bare = make_trigger(TriggerMode::BecomesBlocked).valid_card(TargetFilter::SelfRef);
         let mut player_filter =
@@ -13928,7 +14018,8 @@ mod tests {
         assert_eq!(
             baseline,
             vec![GameEvent::BlockersDeclared {
-                assignments: vec![(first_blocker, attacker)]
+                assignments: vec![(first_blocker, attacker)],
+                blocker_incarnations: Vec::new(),
             }],
             "reach guard: bare becomes-blocked fires once per combat"
         );
@@ -13982,6 +14073,7 @@ mod tests {
                 .iter()
                 .map(|blocker| (*blocker, attacker))
                 .collect(),
+            blocker_incarnations: Vec::new(),
         };
         let context = test_trigger_source_context(&state, attacker);
         let mut trigger =
@@ -14083,6 +14175,7 @@ mod tests {
         // No blockers assigned to attacker
         let event = GameEvent::BlockersDeclared {
             assignments: vec![],
+            blocker_incarnations: Vec::new(),
         };
         let trigger = make_trigger(TriggerMode::AttackerUnblocked);
         assert!(match_attacker_unblocked(
@@ -14114,6 +14207,7 @@ mod tests {
 
         let event = GameEvent::BlockersDeclared {
             assignments: vec![],
+            blocker_incarnations: Vec::new(),
         };
         let trigger = make_trigger(TriggerMode::AttackerUnblocked);
         assert!(!match_attacker_unblocked(
@@ -14164,6 +14258,7 @@ mod tests {
         trigger.valid_target = Some(TargetFilter::Controller);
         let event = GameEvent::BlockersDeclared {
             assignments: vec![],
+            blocker_incarnations: Vec::new(),
         };
         assert!(match_you_attack_unblocked(
             &event,
@@ -14213,6 +14308,7 @@ mod tests {
         trigger.valid_target = Some(TargetFilter::Controller);
         let event = GameEvent::BlockersDeclared {
             assignments: vec![],
+            blocker_incarnations: Vec::new(),
         };
 
         assert!(
@@ -14272,6 +14368,7 @@ mod tests {
         trigger.attack_target_filter = Some(crate::types::triggers::AttackTargetFilter::Player);
         let event = GameEvent::BlockersDeclared {
             assignments: vec![(blocker, attacker)],
+            blocker_incarnations: Vec::new(),
         };
         assert!(!match_you_attack_unblocked(
             &event,
@@ -20571,8 +20668,28 @@ mod tests {
         assert_eq!(count, Some(3));
     }
 
-    /// CR 603.2c: no `valid_card` ⇒ "that many" is undefined; callers fall
-    /// back to the existing `EventContextAmount` cascade.
+    /// CR 701.9a: an unfiltered firing of discard reports counts one card per
+    /// report — the "that much" of "whenever you discard one or more cards".
+    #[test]
+    fn count_trigger_subjects_counts_unfiltered_discards() {
+        let state = setup();
+        let discard = |object_id| GameEvent::Discarded {
+            player_id: PlayerId(0),
+            object_id,
+            source_id: None,
+        };
+        let count = count_trigger_subjects_in_batch(
+            &state,
+            None,
+            &test_trigger_source_context(&state, ObjectId(99)),
+            &[discard(ObjectId(1)), discard(ObjectId(2))],
+        );
+        assert_eq!(count, Some(2));
+    }
+
+    /// An unfiltered non-discard firing returns `None`. Callers use the
+    /// existing `EventContextAmount` fallback. An all-discard firing is
+    /// counted instead.
     #[test]
     fn count_trigger_subjects_returns_none_without_filter() {
         let state = setup();

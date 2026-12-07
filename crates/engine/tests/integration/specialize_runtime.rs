@@ -102,16 +102,9 @@ fn specialize_applies_chosen_face_and_emits_event() {
         })
         .expect("activate specialize");
 
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::PayCost { .. }
-    ));
-
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![discard],
-        })
-        .expect("pay discard cost");
+    // CR 701.9b: the discard card is the whole hand, so the discard is paid
+    // without a selection prompt.
+    assert_eq!(runner.state().objects[&discard].zone, Zone::Graveyard);
 
     for _ in 0..8 {
         if matches!(
@@ -197,14 +190,9 @@ fn specialize_accepts_basic_land_subtype_discard() {
         })
         .expect("activate specialize with land discard available");
 
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::PayCost { .. }
-    ));
-
-    runner
-        .act(GameAction::SelectCards { cards: vec![land] })
-        .expect("pay specialize discard with land subtype");
+    // CR 701.9b: the land is the whole hand, so the discard is paid without a
+    // selection prompt.
+    assert_eq!(runner.state().objects[&land].zone, Zone::Graveyard);
 
     for _ in 0..8 {
         if runner
@@ -486,9 +474,8 @@ fn specialize_prepared_face(
         .expect("activate Specialize");
 
     // The {1} component rides floated mana through a `ManaPayment` confirmation
-    // (CR 601.2g); the discard component is the `PayCost` choice. The two may
-    // be announced in either order, so drive both until control returns.
-    let mut discard_paid = false;
+    // (CR 601.2g). The discard card is the whole hand, so CR 701.9b pays it
+    // without a `PayCost` selection.
     for _ in 0..16 {
         match board.runner.state().waiting_for.clone() {
             WaitingFor::ManaPayment { .. } => {
@@ -497,24 +484,16 @@ fn specialize_prepared_face(
                     .act(GameAction::PassPriority)
                     .expect("finalize the floated mana payment");
             }
-            WaitingFor::PayCost { .. } => {
-                board
-                    .runner
-                    .act(GameAction::SelectCards {
-                        cards: vec![board.discard],
-                    })
-                    .expect("pay the discard half of Specialize");
-                discard_paid = true;
-            }
             WaitingFor::Priority { .. }
             | WaitingFor::TriggerTargetSelection { .. }
             | WaitingFor::TargetSelection { .. } => break,
             other => panic!("unexpected prompt while paying Specialize: {other:?}"),
         }
     }
-    assert!(
-        discard_paid,
-        "Specialize's discard cost must prompt and be paid"
+    assert_eq!(
+        board.runner.state().objects[&board.discard].zone,
+        Zone::Graveyard,
+        "Specialize's discard cost must be paid"
     );
 
     settle_stack(&mut board.runner, trigger_target);

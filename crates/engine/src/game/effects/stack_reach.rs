@@ -967,6 +967,7 @@ fn proposed_events(
                 player_id: object.owner,
                 object_id: object.id,
                 source_id: source,
+                source_controller: None,
                 caused_by_effect: true,
                 discard_frame: None,
                 applied: Default::default(),

@@ -12,8 +12,8 @@ use crate::types::actions::{GameAction, ResolveAllScope};
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    CastingVariant, PriorityPassingMode, StackResolutionBudget, StackResolutionPolicy,
-    TurnBoundary, YieldTarget,
+    AutoPassRequest, CastingVariant, PriorityPassingMode, StackResolutionBudget,
+    StackResolutionPolicy, TurnBoundary, YieldTarget,
 };
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::mana::ManaColor;
@@ -449,7 +449,7 @@ fn turn_boundary_auto_pass_retains_optional_blocker_declaration_for_both_boundar
 
         assert!(result.events.iter().any(|event| matches!(
             event,
-            GameEvent::BlockersDeclared { assignments }
+            GameEvent::BlockersDeclared { assignments, ..}
                 if assignments == &vec![(blocker, attacker)]
         )));
     }
@@ -484,7 +484,7 @@ fn no_legal_blockers_auto_submit_without_a_turn_boundary_preference() {
         .expect("the fixture's auto-pass drive is representable"));
     assert!(result.events.iter().any(|event| matches!(
         event,
-        GameEvent::BlockersDeclared { assignments } if assignments.is_empty()
+        GameEvent::BlockersDeclared { assignments, ..} if assignments.is_empty()
     )));
     assert!(!matches!(
         result.waiting_for,
@@ -519,7 +519,7 @@ fn blockers_auto_submit_when_all_attackers_left_play() {
         .expect("the fixture's auto-pass drive is representable"));
     assert!(result.events.iter().any(|event| matches!(
         event,
-        GameEvent::BlockersDeclared { assignments } if assignments.is_empty()
+        GameEvent::BlockersDeclared { assignments, ..} if assignments.is_empty()
     )));
     assert!(!matches!(
         result.waiting_for,
@@ -7680,4 +7680,93 @@ fn an_unanswered_interruption_survives_a_save_and_load() {
         std::collections::BTreeSet::from([PlayerId(0)])
     );
     assert!(priority::auto_pass_interrupted(&loaded, PlayerId(0)));
+}
+
+fn arm_end_of_turn() -> GameAction {
+    GameAction::SetAutoPass {
+        mode: AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    }
+}
+
+/// CR 723.5 + CR 805.8 + CR 732.2c: P2 controls the other team's shared turn and
+/// the window is on P1, who owes a different action before passing. P2's
+/// auto-pass request resolves to the holder P1 and is refused, and the engine
+/// publishes that refusal to P2 only.
+#[test]
+fn pass_turn_refusal_is_published_to_a_controller_of_the_obliged_seat() {
+    let mut state = GameState::new(
+        crate::types::format::FormatConfig::two_headed_giant(),
+        4,
+        42,
+    );
+    state.turn_number = 2;
+    state.phase = Phase::PreCombatMain;
+    state.active_player = PlayerId(0);
+    state.priority_player = PlayerId(2);
+    state.waiting_for = WaitingFor::Priority {
+        player: PlayerId(1),
+    };
+    state.turn_decision_controller = Some(PlayerId(2));
+    let views =
+        |state: &GameState| crate::game::derived_views::derive_views(state, Some(PlayerId(2)));
+
+    // Reach: without the obligation the request is accepted and not refused.
+    assert!(views(&state).pass_destination.is_some());
+    assert_eq!(views(&state).auto_pass_refusal, None);
+    assert!(apply(&mut state.clone(), PlayerId(2), arm_end_of_turn()).is_ok());
+
+    state.precast_shortcut_runtime.must_diverge = Some(PlayerId(1));
+    assert_eq!(
+        views(&state).auto_pass_refusal,
+        Some(AutoPassRefusal::ShortenedShortcut)
+    );
+    assert!(matches!(
+        apply(&mut state.clone(), PlayerId(2), arm_end_of_turn()),
+        Err(EngineError::ActionNotAllowed(_))
+    ));
+    // A viewer who may not answer this window (P3, with P2 in control) is refused
+    // nothing here, although the request would resolve to the obliged holder.
+    assert_eq!(
+        crate::game::derived_views::derive_views(&state, Some(PlayerId(3))).auto_pass_refusal,
+        None
+    );
+}
+
+/// CR 805.5a + CR 805.5b: a teammate who already passed has no manual pass left,
+/// but may still arm the end-of-turn auto-pass for their own seat even while the
+/// new holder is obliged to act, on a Two-Headed Giant team turn and on the
+/// Archenemy heroes' turn.
+#[test]
+fn a_teammate_who_already_passed_is_not_refused_pass_turn() {
+    use crate::types::format::FormatConfig;
+    for (config, active, mate) in [
+        (FormatConfig::two_headed_giant(), PlayerId(0), PlayerId(1)),
+        (FormatConfig::archenemy(), PlayerId(1), PlayerId(2)),
+    ] {
+        let mut state = GameState::new(config, 4, 42);
+        state.turn_number = 2;
+        state.phase = Phase::PreCombatMain;
+        state.active_player = active;
+        state.priority_player = active;
+        state.waiting_for = WaitingFor::Priority { player: active };
+        apply(&mut state, active, GameAction::PassPriority).expect("the seat passes");
+        assert!(state.priority_passes.contains(&active), "reach: {mate:?}");
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: mate });
+        state.precast_shortcut_runtime.must_diverge = Some(mate);
+        assert_eq!(
+            crate::game::derived_views::derive_views(&state, Some(mate)).auto_pass_refusal,
+            Some(AutoPassRefusal::ShortenedShortcut),
+            "the obliged holder is refused"
+        );
+
+        let views = crate::game::derived_views::derive_views(&state, Some(active));
+        assert_eq!(views.pass_destination, None, "no manual pass is left");
+        assert_eq!(views.auto_pass_refusal, None);
+        let holder = state.waiting_for.clone();
+        apply(&mut state, active, arm_end_of_turn()).expect("the preference is stored");
+        assert!(state.auto_pass.contains_key(&active));
+        assert_eq!(state.waiting_for, holder, "arming passes nothing");
+    }
 }
